@@ -594,6 +594,25 @@ async def test_callback_refuses_a_planted_cookie_state_the_gateway_never_issued(
 
 
 @pytest.mark.asyncio
+async def test_callback_refuses_a_non_ascii_state_cookie_as_a_mismatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _allow_owner(monkeypatch)
+    exchange = AsyncMock()
+    monkeypatch.setattr(wt_oauth, "exchange_code", exchange)
+    monkeypatch.setattr(wt, "_pending_oauth_states", {})
+    wt._remember_oauth_state("good")
+    async with TestClient(TestServer(_oauth_app())) as client:
+        resp = await client.get(
+            "/api/wakatime/oauth/callback?code=abc&state=good",
+            headers={"Cookie": "wakatime_oauth_state=g\u00f6od"},
+            allow_redirects=False,
+        )
+        assert (resp.status, "state_mismatch" in resp.headers.get("Location", "")) == (302, True)
+    exchange.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_authorize_records_the_state_the_callback_accepts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

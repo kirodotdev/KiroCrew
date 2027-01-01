@@ -29,11 +29,19 @@ const controller = createPopoutController({
   mainViewUrl: () => '/chat',
 })
 
+const loaded = new URLSearchParams(window.location.search)
+/** In a file pop-out window, the address it was loaded with, also when a jump changed it before
+ *  the frame's own code was there; '' in any other window. Only the file and its chat are kept:
+ *  a sign-in token can still stand in the address when this module loads. */
+export const loadedWith = appPathname() === '/popout/file' ? `/popout/file?${filePopoutQuery(loaded.get('path') ?? '', loaded.get('sid'))}` : ''
+
 /** In a file pop-out window, the chat it was opened for (`sid`); null in any
  *  other window. That window has no active chat, so the viewer's
  *  session-scoped actions (artifact add and pin, an app's file-menu row) name
  *  this chat instead, and a restricted chat stays restricted there. */
 export function filePopoutSlot(): string | null {
+  // Not from the live address alone: a chat that is still being opened stands there for a moment.
+  if (loadedWith) return loaded.get('sid')
   return appPathname() === '/popout/file' ? new URLSearchParams(window.location.search).get('sid') : null
 }
 

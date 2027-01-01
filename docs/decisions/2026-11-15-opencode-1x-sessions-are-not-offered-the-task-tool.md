@@ -1,5 +1,6 @@
 # On the opencode 1.x line, Kiro Crew's routing seed denies opencode's own `task` tool, so the model is not offered opencode's sub-agents there; Kiro Crew's own sub-agents are unchanged
 
+Summary: On the opencode 1.x line, Kiro Crew's routing seed denies opencode's own `task` tool, so the model is not offered opencode's sub-agents there; Kiro Crew's own sub-agents are unchanged.
 Decided by: Bolin Chen (bolichen97), maintainer
 Date: 2026-11-15
 

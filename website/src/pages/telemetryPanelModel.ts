@@ -117,6 +117,11 @@ export type CostRow = {
   turns: number
   per_turn: number
   share_pct: number
+  /**
+   * The row's credits over the window's total before either is rounded: null when the
+   * window has no spend, absent from an older gateway.
+   */
+  share_ratio?: number | null
   // Absent for a name with no spend in the preceding period: there is no
   // percentage change from zero, and rendering one would invent a number.
   delta_pct?: number | null
@@ -169,8 +174,9 @@ export type CostConvo = {
    * session with nowhere for a dashboard link to go.
    */
   channel: string
-  // Present only while the conversation is still open — titles are not persisted.
   title?: string
+  /** True when no open chat has the session. Its title then comes from its transcript. */
+  closed?: boolean
   credits: number
   /**
    * What the session's sub-agents spent over the whole session, read from its

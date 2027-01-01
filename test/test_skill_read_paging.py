@@ -23,6 +23,7 @@ from kiro_crew.skills import (
     SkillReadRefusal,
     SkillsLoader,
 )
+from kiro_crew.skills_body_reads import key_of_row_file
 from kiro_crew.validation import MAX_RESPONSE_LEN, sanitize_response
 
 pytestmark = pytest.mark.xdist_group("skill_read_paging")
@@ -100,6 +101,36 @@ def skills_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def _read(key: str, **paging: int) -> str:
     return _call_tool("skill_search", {"action": "read", "key": key, **paging})
+
+
+def _post_route(monkeypatch: pytest.MonkeyPatch, loader: SkillsLoader):
+    """The model's own read call: POST to the discover route, answered by *loader*."""
+    from aiohttp import web
+    from aiohttp.test_utils import make_mocked_request
+
+    from kiro_crew.dashboard.handlers import prompts
+
+    monkeypatch.setattr(prompts, "_read_session_key", lambda request: "dashboard:scoped")
+    monkeypatch.setattr(prompts, "_deny_foreign_app_skill_slot", lambda *args, **kwargs: None)
+    monkeypatch.setattr(prompts, "_get_skills", lambda state: loader)
+    monkeypatch.setattr(prompts, "requesting_slot_project", lambda *args: None)
+    monkeypatch.setattr(prompts, "_named_slot", lambda *args: SimpleNamespace(agent="custom"))
+    monkeypatch.setattr(prompts, "session_skill_globs", lambda *args, **kw: None)
+    app = web.Application()
+    app["state"] = SimpleNamespace(sessions=None)
+
+    async def post(**body):
+        payload = json.dumps({"scope": "installed", "action": "read", **body}).encode()
+        request = make_mocked_request(
+            "POST",
+            "/api/skills/-/discover",
+            headers={"Content-Type": "application/json", "Content-Length": str(len(payload))},
+            payload=BodyStreamPayload(payload),
+            app=app,
+        )
+        return json.loads((await prompts.api_skills(request)).body)
+
+    return post
 
 
 class TestPagedRead:
@@ -185,6 +216,60 @@ class TestPagedRead:
         assert content == "" and next_offset is None
 
 
+class TestARowsFileReadsAsItsKey:
+    """An index row shows a key and a file. A model that passes the file gets that skill."""
+
+    def test_the_tool_reads_the_skill_and_names_its_key(self, skills_root: Path):
+        path = _skill(skills_root, "team/notes", "first step\n")
+        assert _read(str(path)) == _read("team/notes")
+        assert _read(str(path), offset=0) == _read("team/notes", offset=0)
+        assert "first step" in _read(str(path))
+
+    def test_a_file_no_row_shows_stays_outside_the_scope(self, skills_root: Path, tmp_path: Path):
+        path = _skill(skills_root, "notes", "body\n")
+        reference = path.parent / "references" / "SKILL.md"
+        reference.parent.mkdir()
+        reference.write_text("a reference\n", encoding="utf-8")
+        beside = path.with_name("NOTES.md")
+        beside.write_text("beside\n", encoding="utf-8")
+        outside = _skill(tmp_path / "elsewhere", "notes", "outside\n")
+        for file in (outside, beside, Path("notes/SKILL.md"), path.parent / ".." / "SKILL.md"):
+            out = _read(str(file))
+            assert out.startswith("Error:") and "outside this agent's scope" in out, file
+        # A nested SKILL.md is a skill of its own, so it reads as itself, not as its parent.
+        assert "(`notes/references`)" in _read(str(reference))
+
+    def test_only_the_scopes_own_rows_are_matched(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, opened
+    ):
+        root = tmp_path / "skills"
+        inside, outside = _skill(root, "in", "a\n"), _skill(root, "out", "b\n")
+        loader = opened(SkillsLoader(skills_path=root, install_builtins=False))
+        only = [str(inside)]
+        assert key_of_row_file(loader, str(inside), only=only) == "in"
+        assert key_of_row_file(loader, str(outside), only=only) == str(outside)
+        # A project row shows no file, so its file is no way around its trust gate.
+        project = tmp_path / "project"
+        confined = _skill(project / ".kiro" / "skills", "release", "c\n")
+        _admit_project_without_traversal(monkeypatch, loader, "release", confined, project)
+        assert loader.read_scoped_skill("release", project_dir=project)
+        assert key_of_row_file(loader, str(confined), project_dir=project) == str(confined)
+
+    @pytest.mark.asyncio
+    async def test_the_route_answers_with_the_key_and_credits_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, opened
+    ):
+        root = tmp_path / "skills"
+        path = _skill(root, "team/notes", "first step\n")
+        loader = opened(SkillsLoader(skills_path=root, install_builtins=False))
+        credited: list[list[str]] = []
+        monkeypatch.setattr(loader, "credit_skill_reads", credited.append)
+        match = (await _post_route(monkeypatch, loader)(key=str(path)))["matches"][0]
+        assert (match["key"], match["name"]) == ("team/notes", "team/notes")
+        assert match["content"].endswith("first step\n")
+        assert credited == [["team/notes"]]
+
+
 class TestRefusalMessages:
     def test_an_unknown_key_is_reported_as_outside_the_scope(self, skills_root: Path):
         _skill(skills_root, "present", "body\n")
@@ -193,6 +278,71 @@ class TestRefusalMessages:
         assert "`absent`" in out
         assert "outside this agent's scope" in out
         assert "capacity" not in out and "could not be read" not in out
+
+    @pytest.mark.parametrize("sent", ["procedure", "/elsewhere/procedure/SKILL.md"])
+    def test_a_leaf_name_or_skill_path_names_the_full_key(self, skills_root: Path, sent: str):
+        _skill(skills_root, "team/procedure", "body\n")
+        out = _read(sent)
+        assert out.startswith("Error:")
+        assert "outside this agent's scope" in out
+        assert out.endswith(" Use the full key: `team/procedure`.")
+
+    def test_a_leaf_two_skills_share_names_both_keys(self, skills_root: Path):
+        _skill(skills_root, "a/procedure", "body\n")
+        _skill(skills_root, "b/procedure", "body\n")
+        out = _read("procedure")
+        assert "Several full keys end in that name: `a/procedure`, `b/procedure`." in out
+
+    def test_a_wrong_full_key_gets_no_hint(self, skills_root: Path):
+        _skill(skills_root, "team/procedure", "body\n")
+        out = _read("other/procedure")
+        assert "full key" not in out.split("a leaf name is not a key.", 1)[1]
+
+    def test_a_signed_leaf_read_names_the_key_its_scope_search_finds(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(
+            mcp_core, "require_strict_session_key", lambda *_a: ("dashboard:signed", None)
+        )
+        monkeypatch.setattr(
+            mcp_core,
+            "_post",
+            lambda *_a, **_kw: {
+                "matches": [],
+                "refusal": {"reason": "outside_scope", "capacity": _CAPACITY},
+            },
+        )
+        searched: list[str] = []
+
+        def get(path, session_key=None):
+            searched.append(path)
+            return {"matches": [{"key": "team/k"}, {"key": "team/kk"}]}
+
+        monkeypatch.setattr(mcp_core, "_get", get)
+        out = _read("k")
+        assert out.endswith(" Use the full key: `team/k`.")
+        assert len(searched) == 1 and "q=k&" in searched[0] and "action=search" in searched[0]
+
+    def test_a_user_only_skill_named_by_the_hint_keeps_its_note(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        from kiro_crew.mcp_tools import skills as skills_tool
+
+        monkeypatch.setattr(
+            mcp_core, "require_strict_session_key", lambda *_a: ("dashboard:signed", None)
+        )
+        monkeypatch.setattr(
+            mcp_core,
+            "_post",
+            lambda *_a, **_kw: {"matches": [], "refusal": {"reason": "outside_scope"}},
+        )
+        monkeypatch.setattr(
+            mcp_core,
+            "_get",
+            lambda *_a, **_kw: {"matches": [{"key": "team/k", "user_only": True}]},
+        )
+        out = _read("k")
+        assert out.endswith(f" Use the full key: {skills_tool._USER_ONLY_NOTE}`team/k`.")
 
     def test_a_file_the_fenced_reader_refuses_is_reported_as_unreadable(
         self, skills_root: Path, tmp_path: Path
@@ -531,6 +681,7 @@ class TestGatewayContract:
 
         from kiro_crew.dashboard.handlers import prompts
         from kiro_crew.mcp_tools import skills as skill_tool
+        from kiro_crew.skills_body_reads import SKILL_READ_CAPACITY, kas_read_capacity
 
         root = tmp_path / "skills"
         text = _skill(root, _KEY, _body_over(40_000)).read_text(encoding="utf-8")
@@ -558,6 +709,8 @@ class TestGatewayContract:
             )
             return json.loads((await prompts.api_skills(request)).body)
 
+        if provider == "kas":
+            monkeypatch.setenv("KIROCREW_TOOL_REPLY_LIMIT", "29999")
         capacity = skill_tool._read_capacity(_KEY, 0)
         first = await post(key=_KEY, capacity=capacity)
         assert bool(first["matches"]) is whole
@@ -565,6 +718,10 @@ class TestGatewayContract:
             assert first["matches"][0]["content"] == text
             return
         assert first["refusal"]["reason"] == "over_capacity"
+        # A line that a caller with no call in flight counts as readable there is.
+        for key in (_KEY, "k" * 200):
+            kept = kas_read_capacity(key, SKILL_READ_CAPACITY)
+            assert kept <= skill_tool._read_capacity(key, 0)
         pages: list[str] = []
         offset: int | None = 0
         while offset is not None:

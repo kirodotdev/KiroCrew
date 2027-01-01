@@ -54,6 +54,8 @@ _READ_ONLY_BASH_PREFIXES: tuple[str, ...] = (
     "vm_stat",
     "uptime",
     "free",
+    # Only lets time pass: no option writes a file or runs a program.
+    "sleep",
     "readlink",
     "realpath",
     "basename",
@@ -959,8 +961,8 @@ _SHELL_EXPANSION_RE = re.compile(
     r"\$['\"{]"
     r"|\$[A-Za-z_][A-Za-z0-9_]*"
     r"|\$[0-9@*#?$!\-]"
-    r"|\{[^{}\s]*,[^{}\s]*\}"
-    r"|\{[^{}\s]*\.\.[^{}\s]*\}"
+    r"|\{[^{}\s,]*,[^{}\s]*\}"
+    r"|\{(?:[^{}\s.]|\.(?!\.))*+\.\.[^{}\s]*\}"
 )
 #: Pathname-expansion metacharacters. NOT part of the class above, because a glob
 #: is usually the argument itself in a read-only command (`ls *.py`) — it is
@@ -1525,7 +1527,10 @@ def _classify_bash(cmd: str, *, windows_arm: bool = True) -> str:
     prefixes = _READ_ONLY_BASH_PREFIXES
     if on_windows:
         prefixes += _WINDOWS_READ_ONLY_PREFIXES
-    parts = re.split(r"\s*(?:&&|\|\||;|\n)\s*", cmd.strip())
+    # Split on the separators alone: each part is read stripped below, so the
+    # whitespace around a separator is dropped there. A ``\s*`` before the
+    # separator would rescan a long whitespace run from each of its characters.
+    parts = re.split(r"&&|\|\||;|\n", cmd.strip())
     for part in parts:
         if not part.strip():
             continue

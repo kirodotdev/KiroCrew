@@ -7,6 +7,7 @@
  * connected fargate crew shows. One of the owners `RemoteCrewPanel.tsx`
  * composes; the facade re-exports `TurnUrlField`.
  */
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { useEffect, useState, type ReactNode } from 'react'
 import {
   Server,
@@ -301,6 +302,7 @@ export function CrewRow({
 }) {
   const connected = inst.status.state === 'connected'
   const isCloud = cloudTag !== null
+  const deleteHeld = useOwnerOnlyAction('remote_crew.delete')
   // The owner stopped this cloud crew's machine from this menu. Its tunnel is
   // refused until Start, so the row reads Stopped with Start as the next step
   // rather than as a failed connection.
@@ -715,7 +717,8 @@ export function CrewRow({
                     </Btn>
                   </>
                 )}
-                <Btn danger onClick={() => onRequestDelete(cloudTag)} disabled={actionsDisabled}
+                <Btn danger onClick={() => onRequestDelete(cloudTag)} disabled={actionsDisabled || deleteHeld}
+                  title={deleteHeld ? i18nT('sharedCrew.owner_only') : undefined}
                   aria-label={i18nT('pages.settings.remoteCrewPanel.delete_crew', { name: inst.name })}>
                   <Trash2 className="lucide-inline" /> {i18nT('pages.settings.remoteCrewPanel.delete')}
                 </Btn>

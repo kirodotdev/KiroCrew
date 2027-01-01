@@ -474,6 +474,35 @@ class TestApiEndpoint:
             assert resp.status == 200
             assert len(received) == 20
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("bad", ["http://[abc", "http://[::1", "http://[]"])
+    async def test_an_unparseable_url_gets_no_label_and_spares_the_batch(self, monkeypatch, bad):
+        # urlparse raises on such a url, and the prompt reads every url in the batch.
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+
+        from kiro_crew.dashboard import chat_nav
+        from kiro_crew.dashboard.chat_nav import api_chat_nav_resolve_links
+
+        received: list[dict] = []
+
+        async def mock_resolve(state, links):
+            received.extend(links)
+            chat_nav._build_link_summary_prompt(links)
+            return [f"Label {i + 1}" for i in range(len(links))]
+
+        monkeypatch.setattr(chat_nav, "_resolve_link_summaries", mock_resolve)
+
+        app = web.Application()
+        app["state"] = object()
+        app.router.add_post("/api/chat/nav/resolve-links", api_chat_nav_resolve_links)
+        async with TestClient(TestServer(app)) as client:
+            links = [{"url": "https://a.example"}, {"url": bad}, {"url": "https://b.example"}]
+            resp = await client.post("/api/chat/nav/resolve-links", json={"links": links})
+            assert resp.status == 200
+            assert (await resp.json())["summaries"] == ["Label 1", "", "Label 2"]
+        assert [link["url"] for link in received] == ["https://a.example", "https://b.example"]
+
 
 class TestNormalizeLink:
     def test_valid_passthrough(self):

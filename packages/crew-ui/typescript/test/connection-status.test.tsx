@@ -36,7 +36,7 @@ describe('ConnectionStatus', () => {
     const { wrapper } = gateway({ 'GET /v1/crew/grant': () => json(200, grant('paused')) });
     render(<ConnectionStatus />, { wrapper });
     await waitFor(() => expect(stateOf()).toBe('paused'));
-    expect(screen.getByRole('status').textContent).toContain('until it is resumed');
+    expect(screen.getByRole('status').textContent).toContain('paused until the owner resumes it');
   });
 
   it('offers to connect again when the access was revoked', async () => {

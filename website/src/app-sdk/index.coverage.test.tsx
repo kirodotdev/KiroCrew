@@ -65,6 +65,13 @@ describe('useAppEvents', () => {
     setHost('cov-unknown-2', [])
     renderHook(() => useAppEvents('no_such_event', vi.fn()))
     expect(warn.mock.calls[0][0]).toContain('"no_such_event" is not recognized')
+    // An event of the app's own is known by its declaration.
+    warn.mockClear()
+    // Also one that the dashboard has an event of the same name for.
+    setHost('cov-own-event', ['cov:changed', 'panel_published'])
+    renderHook(() => useAppEvents('cov:changed', vi.fn()))
+    renderHook(() => useAppEvents('panel_published', vi.fn()))
+    expect(warn).not.toHaveBeenCalled()
   })
 
   it('forwards events to the latest callback and unsubscribes on unmount', () => {

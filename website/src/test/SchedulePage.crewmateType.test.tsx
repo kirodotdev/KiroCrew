@@ -61,7 +61,10 @@ const JOBS = [
 async function renderList() {
   const { api } = await import('../api/client')
   vi.mocked(api).crons.mockResolvedValue({ jobs: JOBS })
-  renderWithProviders(<SchedulePage />)
+  // The roster query sets its own `retry`, so a failed read retries once
+  // before its notice shows. With the default delay that retry takes 1s, the
+  // same as `findBy*`'s timeout, so the notice would be at the edge of it.
+  renderWithProviders(<SchedulePage />, { queryDefaults: { retryDelay: 0 } })
   return screen.findByText('Radar triage')
 }
 

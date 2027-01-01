@@ -21,6 +21,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MONITOR_ARMED = str(
@@ -157,3 +158,123 @@ class TestTheOutputCarriesNoLoopPayload:
         assert rc == 20
         assert CANARY not in out
         assert json.loads(out) == {"armed": False, "active_loops": 1}
+
+
+def _load_script():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("monitor_armed_under_test", MONITOR_ARMED)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class TestABrieflyHeldStore:
+    """On Windows a sharing or lock violation is waited out, not read as NOT armed."""
+
+    def _refusing_open(self, module, refusals: int):
+        real_open = open
+        calls = {"n": 0}
+
+        def fake_open(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] <= refusals:
+                raise PermissionError(13, "Permission denied")
+            return real_open(*args, **kwargs)
+
+        return fake_open, calls
+
+    def test_a_windows_open_refused_for_a_moment_is_retried(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        _write_store(tmp_path, _store())
+        module = _load_script()
+        fake_open, calls = self._refusing_open(module, refusals=2)
+        monkeypatch.setattr(module, "open", fake_open, raising=False)
+        monkeypatch.setattr(module, "_WINDOWS", True)
+        monkeypatch.setattr(module, "time", SimpleNamespace(sleep=lambda _secs: None))
+
+        loops = module.load_loops(tmp_path / "autonudge.json")
+
+        assert calls["n"] == 3
+        assert [lp["id"] for lp in loops] == ["loop-1", "loop-2"]
+
+    def test_a_store_held_past_the_budget_still_raises(self, tmp_path: Path, monkeypatch) -> None:
+        _write_store(tmp_path, _store())
+        module = _load_script()
+        fake_open, calls = self._refusing_open(module, refusals=10**6)
+        monkeypatch.setattr(module, "open", fake_open, raising=False)
+        monkeypatch.setattr(module, "_WINDOWS", True)
+        monkeypatch.setattr(module, "time", SimpleNamespace(sleep=lambda _secs: None))
+
+        try:
+            module.load_loops(tmp_path / "autonudge.json")
+        except PermissionError:
+            pass
+        else:
+            raise AssertionError("a store held past the budget must still be unreadable")
+        assert calls["n"] == module._READ_ATTEMPTS
+
+    def test_off_windows_a_permission_error_is_not_retried(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        _write_store(tmp_path, _store())
+        module = _load_script()
+        fake_open, calls = self._refusing_open(module, refusals=1)
+        monkeypatch.setattr(module, "open", fake_open, raising=False)
+        monkeypatch.setattr(module, "_WINDOWS", False)
+
+        try:
+            module.load_loops(tmp_path / "autonudge.json")
+        except PermissionError:
+            pass
+        else:
+            raise AssertionError("POSIX: a permission error is a real access fault")
+        assert calls["n"] == 1
+
+
+def _write_loop_job(home: Path, *, enabled: bool = True, replaced: bool = False) -> None:
+    """A plain dashboard loop on the quiet-time schedule, as the gateway stores one."""
+    store = home / "channel-host" / "scheduling-store"
+    (store / "cron-store").mkdir(parents=True, exist_ok=True)
+    target = "wakes-loop:" + json.dumps(["chat-7", "dashboard_chat-7", "2026-12-30T00:00:00"])
+    job = {
+        "id": "job-1",
+        "enabled": enabled,
+        "target_session_key": target,
+        "message": "Re-poll PR #6712 " + CANARY,
+        "schedule": {"kind": "every", "every_secs": 300},
+    }
+    (store / "cron-store" / "crons.json").write_text(
+        json.dumps({"version": 1, "jobs": [job]}), encoding="utf-8"
+    )
+    row = {"loop_id": "loop-7", "max_cycles": 24, "replaced": replaced}
+    (store / "loops.json").write_text(json.dumps({"job-1": row}), encoding="utf-8")
+    (store / "idle.json").write_text(json.dumps({"job-1": {"end": 1.0, "wakes": 4}}))
+
+
+class TestALoopOnTheQuietTimeSchedule:
+    """A plain dashboard loop runs as a loop job: its old row, if any, reads stopped
+    ``moved_to_schedule``. Reading ``autonudge.json`` alone would say nothing is armed and
+    send the agent to arm a second loop."""
+
+    def test_a_loop_job_naming_the_pr_is_armed(self, tmp_path: Path) -> None:
+        moved = _store(active=False, stopped_reason="moved_to_schedule")
+        _write_store(tmp_path, moved)
+        _write_loop_job(tmp_path)
+        rc, out = _run(tmp_path, "--pr", "6712", "--json")
+        assert rc == 0, out
+        (loop,) = json.loads(out)["loops"]
+        assert (loop["id"], loop["slot_key"], loop["cycle_count"]) == ("loop-7", "chat-7", 4)
+        assert CANARY not in out
+
+    def test_a_loop_job_with_no_auto_nudge_store_is_armed(self, tmp_path: Path) -> None:
+        _write_loop_job(tmp_path)
+        rc, out = _run(tmp_path, "--pr", "6712")
+        assert rc == 0, out
+
+    def test_a_stopped_or_replaced_loop_job_is_not_armed(self, tmp_path: Path) -> None:
+        _write_loop_job(tmp_path, enabled=False)
+        assert _run(tmp_path, "--pr", "6712")[0] == 20
+        _write_loop_job(tmp_path, replaced=True)
+        assert _run(tmp_path, "--pr", "6712")[0] == 20

@@ -296,54 +296,6 @@ class TestAFreshFirstTurnThatFailsPreOutputStillRebuildsHistory:
         assert debt.owed is False, "a resumed session must never arm the debt"
 
     @pytest.mark.asyncio
-    async def test_a_slash_first_turn_does_not_settle_the_debt(self, tmp_path):
-        """A slash first turn (``/help``) does not settle the debt.
-
-        ``stream_command`` flips ``_turn_emitted`` but bypasses ContextBuilder, so
-        no history was sent; the next ordinary prompt pays the debt.
-        """
-        from chat_test_helpers import pin_kiro_cli_harness
-
-        pin_kiro_cli_harness()
-        state, client = _l1_state(tmp_path)
-        client.last_infra_error = None
-        debt = _DurableFirstTurnDebt()
-        for name in (
-            "first_turn_history_owed_pending",
-            "mark_first_turn_history_owed",
-            "consume_first_turn_history_owed",
-            "provider_switch_replay_pending",
-            "consume_replay_suppression",
-        ):
-            setattr(state.sessions, name, getattr(debt, name))
-
-        async def _claim(_key, **_kw):
-            return (client, True, False)
-
-        state.sessions.get_or_create = _claim
-
-        def _stream_command(_message, *_a, **_kw):
-            async def _gen():
-                # Native slash output: /help lists commands. This flips
-                # _turn_emitted, but no context was assembled.
-                yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="Available commands: ...")
-                yield LLMEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
-
-            return _gen()
-
-        client.stream_command = MagicMock(side_effect=_stream_command)
-        # stream must not be used on a slash turn; make it fail loudly if it is.
-        client.stream = MagicMock(side_effect=AssertionError("slash turn used stream()"))
-        with patch("kiro_crew.dashboard.chat.sel") as mock_sel:
-            mock_sel.return_value = MagicMock()
-            await _run_chat(state, _RecordingSlot("chat-1-slashfirst"), "/help")
-
-        assert debt.owed is True, (
-            "a slash first turn assembles no history, so it must NOT settle the "
-            "debt even though its native output flips _turn_emitted"
-        )
-
-    @pytest.mark.asyncio
     async def test_an_empty_response_first_turn_keeps_the_debt_armed(self, tmp_path):
         """A FRESH first turn that reaches ``EVENT_COMPLETE`` with NO text chunk
         and no tool call produces an empty response: the empty-response rung

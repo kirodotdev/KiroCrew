@@ -70,10 +70,17 @@ import logging
 import threading
 import weakref
 from collections.abc import Awaitable, Callable, Iterator, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from typing import TYPE_CHECKING, Any, Iterable
 
-from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
+from kiro_crew.config.resolution import (
+    DEGRADED_WHOLE_CONFIG,
+    NOT_UTF8_NOTICE,
+    ConfigNotUtf8Error,
+    degraded_now,
+    held_as_defaults,
+    tailnet_identity_unknown,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - import cycle with the loader at runtime
     from kiro_crew.config.loader import KiroCrewConfig
@@ -108,6 +115,14 @@ APPLIER_TIMEOUT_SECS = 10.0
 #: ``"credentials"`` or one key with ``"credentials.SLACK_BOT_TOKEN"``.
 CREDENTIAL_CHANGE_PREFIX = "credentials"
 
+#: ``ConfigWatch.last_error`` while a load cannot read a config file, until the hold
+#: settles (``_cycle``).
+_UNREAD_ERROR = "a config file could not be read; reading it again on the next tick"
+
+#: Ticks in a row ``_cycle`` reads an unreadable config file again before it reports
+#: the file and waits for it to change; a hold by another program ends far sooner.
+_UNREAD_RETRY_TICKS = 15
+
 Applier = Callable[["ConfigChange"], Awaitable[None] | None]
 
 
@@ -140,9 +155,18 @@ def watch_document(cfg: Any) -> dict[str, Any]:
     subscribers like any other change.
 
     An ``agent.acp_backend`` that loads as Kiro CLI also says whether it is the
-    stored pick or the floor (``config.loader_builders.KIRO_CLI_PICK_STORED_ATTR``):
-    both read ``"kiro"``, and only the pick gets the gateway's start check
-    (``process_entry._watch_saved_kiro_pick``).
+    stored pick or the floor (``config.loader_builders.KIRO_CLI_PICK_STORED_ATTR``).
+    No load answers Kiro CLI any more (a stored ``"kiro"`` reads as KAS), so this
+    marks only a document a caller built by hand.
+
+    ``dashboard.tailscale.allowed_logins`` also says whether the read left the tailnet
+    identity policy unknown (``resolution.tailnet_identity_unknown``: the file, the
+    ``dashboard`` section or a part of the tailnet section), or else whether the list
+    did not read whole (``sections_tailnet.allowlist_read_whole``). The trust is resolved
+    with the first flag (the list is enforced as written) and Shared Crew writes its seed
+    only from a list that read whole, so either flag coming or going is a change of the
+    list for its applier, the values aside: a repair that leaves the same logins must
+    still rebuild the trust and the seed.
     """
     from kiro_crew.acp_backends import STORED_BACKEND_KIRO
     from kiro_crew.config.loader_builders import (
@@ -163,6 +187,19 @@ def watch_document(cfg: Any) -> dict[str, Any]:
     kiro_cli = isinstance(agent, dict) and agent.get("acp_backend") == STORED_BACKEND_KIRO
     if kiro_cli and picked is not None:
         agent["acp_backend"] = [STORED_BACKEND_KIRO, "pick" if picked else "floor"]
+    dashboard = doc.get("dashboard")
+    tailscale = dashboard.get("tailscale") if isinstance(dashboard, dict) else None
+    if isinstance(tailscale, dict):
+        from kiro_crew.config.sections_tailnet import allowlist_read_whole
+
+        if tailnet_identity_unknown(degraded_now(cfg)):
+            mark = "identity unknown"
+        elif not allowlist_read_whole(cfg.dashboard.tailscale):
+            mark = "not read whole"
+        else:
+            mark = ""
+        if mark:
+            tailscale["allowed_logins"] = [tailscale.get("allowed_logins"), mark]
     return doc
 
 
@@ -194,8 +231,8 @@ def _refuse_restart_marked(prefixes: "Iterable[str]") -> None:
     ``restart=True`` is the admission that no applier exists for a field. An
     applier registered there would make the field hot while the UI still
     promises a restart, or hot for one consumer and boot-only for the others
-    (``agent.approval_mode``: every channel dispatcher resolves it once at
-    start). A section-wide registration (``"whatsapp"``) stays allowed -- its
+    (``agent.jail``: an agent-bearing command reads it once when it
+    starts). A section-wide registration (``"whatsapp"``) stays allowed -- its
     applier adopts the section's live fields and ignores the marked leaf. The
     check runs at construction, so the owner's own tests trip it.
     """
@@ -321,15 +358,14 @@ def _section_applier(
             # The reconfigurable is not up yet (a transport before connect): the
             # section it boots from is read fresh at that point, so nothing is lost.
             return None
-        if fail_closed and section in change.new.degraded_sections:
+        if fail_closed and section in degraded_now(change.new):
             # Authorization state must never be rebuilt from a section the loader
             # discarded: the previous values stay in force, and the skipped paths
-            # are retried once the document validates. A document that is torn as
-            # a whole never reaches an applier -- the watcher keeps the previous
-            # snapshot while the file does not parse -- so the whole-config flag,
-            # which the loader keeps for the life of the process, is not consulted
-            # here: on a dispatched change it can only be the memory of a tear
-            # that has since been repaired.
+            # are retried once the document validates. Only what the snapshot
+            # holds counts: the loader also remembers every section and tear it has
+            # seen for the life of the process, and on a dispatched change that
+            # memory can only name a section repaired since (the watcher keeps the
+            # last section a read parsed, and the whole snapshot over a torn file).
             raise ConfigDeferred(change.under(section))
         return getattr(holder, method)(getattr(change.new, section))
 
@@ -342,7 +378,7 @@ def _object_applier(
     sections = frozenset(p.split(".", 1)[0] for p in prefixes)
 
     def apply(owner: Any, change: ConfigChange) -> Any:
-        if sections & change.new.degraded_sections:
+        if sections & degraded_now(change.new):
             # Same rule as the section applier: a section the loader discarded
             # holds DEFAULTS, and handing those to ``reconfigure`` would reset an
             # approval mode or a limit to its default. The owner keeps what it
@@ -369,9 +405,12 @@ def _keep_last_valid(
     directly -- ``bind``, ``current()``, every per-turn point-of-use read -- so
     adopting that load would widen a gate for the length of the tear (a forum
     activation of ``always``, an empty allow-list). While the file does not
-    parse, the previous snapshot stays the snapshot; only the degradation flag
-    is taken from the new load, because the consumers that fail closed on it
-    (the tailnet gate, the session-control bypass) must still see it.
+    parse, the previous snapshot stays the snapshot, with the per-read flags of
+    the read its values came from: a section it held as defaults stays named, so
+    an applier deferred on it stays deferred. Only the sticky degradation set and
+    the unreadable marks are taken from the new load, because the consumers that
+    fail closed on them (the tailnet gate, the session-control bypass) must still
+    see them.
 
     *torn_now* is decided from the file itself, not from ``degraded_sections``:
     the loader remembers a degradation for the life of the process by design, so
@@ -385,9 +424,10 @@ def _keep_last_valid(
     return replace(
         prev,
         _degraded_sections=cfg.degraded_sections,
-        _read_degraded_sections=cfg._read_degraded_sections,
         _base_unreadable=cfg._base_unreadable,
         _overlay_unreadable=cfg._overlay_unreadable,
+        _host_shortage=cfg._host_shortage,
+        _config_layer_unread=cfg._config_layer_unread,
     )
 
 
@@ -401,11 +441,17 @@ def load_last_valid(prev: "KiroCrewConfig | None") -> "KiroCrewConfig":
 
     The load's own per-read flags count as torn too: a save that lands between
     the load and the probe leaves the probe reading a whole file while the load
-    holds the defaults it answered for the torn one.
+    holds the defaults it answered for the torn one. A whole file with a section
+    it could not read keeps *prev*'s section
+    (:func:`~kiro_crew.config.live_last_good.keep_last_good_sections`).
     """
     cfg = ConfigWatch._load()
     torn = cfg._base_unreadable or cfg._overlay_unreadable or ConfigWatch._document_is_torn()
-    return _keep_last_valid(prev, cfg, torn_now=torn)
+    if torn:
+        return _keep_last_valid(prev, cfg, torn_now=True)
+    from kiro_crew.config.live_last_good import keep_last_good_sections
+
+    return keep_last_good_sections(prev, cfg)
 
 
 class ConfigWatch:
@@ -424,6 +470,9 @@ class ConfigWatch:
         self._cfg: KiroCrewConfig | None = None
         self._doc: dict[str, Any] | None = None
         self._fingerprint: tuple | None = None
+        # Consecutive ticks whose load could not read a config file (``_cycle``).
+        self._unread_ticks = 0
+        self._unread_fingerprint: tuple | None = None  # the files those ticks counted
         # The ``.env`` file is tracked separately from ``config.json``: its own
         # fingerprint (``loader.env_fingerprint``) and the last raw credential
         # map read from it. ``config.json`` and ``.env`` are two different files
@@ -462,6 +511,8 @@ class ConfigWatch:
         # True while the snapshot held is the boot load of a torn file, until a read
         # adopts the file whole. The note then says defaults run, as the start report's.
         self._booted_torn = False
+        # The tear sentences of files that are not UTF-8 the start report has printed.
+        self.start_reported: frozenset[str] = frozenset()
         # The ``.env`` fingerprint a credential apply last FAILED on. A failed
         # apply keeps the fingerprint unadvanced so the next tick retries, which
         # means the same bad file re-fails every ~2s; this dedups the WARNING to
@@ -649,7 +700,7 @@ class ConfigWatch:
             fn = held() if isinstance(held, weakref.WeakMethod) else held
             if fn is None:
                 return None
-            if section in change.new.degraded_sections:
+            if section in degraded_now(change.new):
                 raise ConfigDeferred((path,))
             return fn(_value_at(change.new, path))
 
@@ -678,6 +729,19 @@ class ConfigWatch:
 
     def subscriptions(self) -> Iterator[Subscription]:
         return iter(self._live_subscriptions())
+
+    def redeliver(self, name: str, paths: Iterable[str]) -> bool:
+        """Have the next tick deliver *paths* again to the subscription called *name*.
+
+        For an applier whose work runs in a task the watcher does not await: when that
+        task fails, the document is the one adopted, so it diffs empty and without
+        this the change waits for the next edit. False when no subscription has *name*.
+        """
+        for sub in self._live_subscriptions():
+            if sub.name == name:
+                self._mark_stale(sub, frozenset(paths))
+                return True
+        return False
 
     # ── state ─────────────────────────────────────────────────────────
 
@@ -860,7 +924,16 @@ class ConfigWatch:
             logger.error("config watch task exited unexpectedly", exc_info=exc)
 
     async def _run(self) -> None:
+        from kiro_crew.config import bots_missing, config_history_writes
+
         assert self._wake is not None
+        # The version the gateway started with, before a cycle can keep a newer one. Here, not
+        # in ``start``, so a slow disk or a busy config lock does not hold up the start.
+        booted = [getattr(self._cfg, name, None) for name in ("_base_bytes", "_base_since")]
+        readable = not getattr(self._cfg, "_base_unreadable", False)
+        # Before that version is kept: the newest one is then what Kiro Crew last saved.
+        await asyncio.to_thread(bots_missing.started, booted[0], readable=readable)
+        await asyncio.to_thread(config_history_writes.keep_loaded_config, *booted, at_start=True)
         while True:
             try:
                 await asyncio.wait_for(self._wake.wait(), timeout=self._interval)
@@ -877,6 +950,8 @@ class ConfigWatch:
                 logger.exception("config watch cycle failed")
 
     async def _cycle(self) -> ConfigChange | None:
+        from kiro_crew.config import unstatable
+
         if self._cycle_lock is None:
             # Not started: a direct refresh_now() from a test or a CLI path.
             self._cycle_lock = asyncio.Lock()
@@ -887,8 +962,10 @@ class ConfigWatch:
                 return None
             force, self._force = self._force, False
             hold_gen = self._hold_gen
-            fingerprint = await asyncio.to_thread(self._current_fingerprint)
-            env_fingerprint = await asyncio.to_thread(self._current_env_fingerprint)
+            fingerprint = await asyncio.to_thread(unstatable.polled, self._current_fingerprint)
+            env_fingerprint = await asyncio.to_thread(
+                unstatable.polled, self._current_env_fingerprint
+            )
             config_changed = force or fingerprint != self._fingerprint
             env_changed = force or env_fingerprint != self._env_fingerprint
             if not config_changed and not env_changed:
@@ -950,10 +1027,42 @@ class ConfigWatch:
             try:
                 cfg, doc, found = await asyncio.to_thread(self._load_with_doc)
             except Exception as e:  # noqa: BLE001 - keep the previous snapshot
+                if self._cfg is not None:
+                    # Default-on previews must stay off when the owner's saved value is unread.
+                    self._cfg = replace(self._cfg, _config_layer_unread=True)
+                    self._doc = watch_document(self._cfg)
+                # A forced cycle has an unchanged fingerprint; retry on the next tick.
+                self._force = True
                 self.last_error = f"{type(e).__name__}: {e}"
                 logger.warning("config reload failed; keeping previous snapshot: %s", e)
                 return None
-            torn = bool(found)
+            # A load that fell back on a file (it could not read it, or the bytes did not
+            # parse) while the probe found no tear: the probe could not read the file
+            # either (held open by another program, no free descriptor), or it changed
+            # between the two reads. Nothing vouches for the load, so it is held like a
+            # tear, and until the hold settles no fingerprint is kept, so the next tick
+            # reads the files again.
+            unread = not found and (cfg._base_unreadable or cfg._overlay_unreadable)
+            if unread and fingerprint != self._unread_fingerprint:
+                # A save of either file starts the count again.
+                self._unread_ticks, self._unread_fingerprint = 0, fingerprint
+            self._unread_ticks = self._unread_ticks + 1 if unread else 0
+            # Past the bound the hold settles: each file the load could not read is
+            # reported as a tear, and the fingerprint is kept until the file changes. A
+            # host shortage never settles: it ends without the file changing.
+            settled: tuple[str, ...] = ()
+            if self._unread_ticks > _UNREAD_RETRY_TICKS and not cfg._host_shortage:
+                from kiro_crew.config.loader import config_local_path, config_path
+
+                settled = tuple(
+                    f"{path} could not be read."
+                    for path, failed in (
+                        (config_path(), cfg._base_unreadable),
+                        (config_local_path(), cfg._overlay_unreadable),
+                    )
+                    if failed
+                )
+            torn = bool(found) or unread
             if not torn and DEGRADED_WHOLE_CONFIG in cfg.degraded_sections:
                 # The probe found the file whole, yet the load carries the
                 # whole-config flag. Usually that flag is the loader's memory of an
@@ -965,23 +1074,40 @@ class ConfigWatch:
                 # snapshot stays, and the next tick reads the settled file.
                 torn = await asyncio.to_thread(self._current_fingerprint) != fingerprint
             kept = _keep_last_valid(self._cfg, cfg, torn_now=torn)
-            # Where each file fails to parse, from the probe; empty when the read
-            # is held only because the file moved under it.
+            # Where each file fails to parse, from the probe, or which file could not be
+            # read once that hold settles; empty when the read is held only because the
+            # file moved under it or could not be read on this tick.
             tear: tuple[str, ...] = ()
             if kept is not cfg:
                 # The values in force stay; the diff below is taken against them,
                 # so a repair back to them dispatches nothing and a repair to new
                 # values dispatches the new values.
-                tear = found
+                tear = found or settled
                 if tear:
                     # A new torn save always reaches the reporter, so a note the
                     # person deleted rings again; the note itself drops a repeat.
                     self._tear_sent = None
-                logger.warning(
-                    "config.json does not parse; keeping the previous settings until it does%s",
-                    (": " + " ".join(tear)) if tear else "",
-                )
+                if not unread:
+                    # Booted on this very tear: the start report said it, and that defaults run.
+                    said = self._booted_torn and bool(tear) and self.start_reported.issuperset(tear)
+                    logger.warning(
+                        "config.json does not parse; keeping the previous settings until it does%s",
+                        (": " + " ".join(tear)) if tear else "",
+                        extra={NOT_UTF8_NOTICE: said},
+                    )
+                elif self._cfg is not None and all(
+                    getattr(kept, f.name) == getattr(self._cfg, f.name) for f in fields(kept)
+                ):
+                    kept = self._cfg  # held again: the snapshot keeps its identity
                 cfg, doc = kept, watch_document(kept)
+            else:
+                # A section this read could not read keeps the one in force, the
+                # last a read parsed; its diff is then empty until a read parses it.
+                from kiro_crew.config.live_last_good import keep_last_good_sections
+
+                kept = keep_last_good_sections(self._cfg, cfg)
+                if kept is not cfg:
+                    cfg, doc = kept, watch_document(kept)
             if self._hold_depth > 0 or self._hold_gen != hold_gen:
                 # A transaction began while the file was being read, so this
                 # document may be its uncommitted intermediate state (a widened
@@ -1002,10 +1128,23 @@ class ConfigWatch:
                 )
             old = self._cfg
             # Adopt before dispatch so an applier that reads snapshot() sees the
-            # new config, and record the PRE-load fingerprint: a write landing
-            # mid-read leaves it unequal to the file, so the next tick reloads.
-            self._cfg, self._doc, self._fingerprint = cfg, doc, fingerprint
-            self.last_error = None
+            # new config, and record the PRE-load fingerprint (none for an unread
+            # load that has not settled): a write landing mid-read leaves it unequal
+            # to the file, so the next tick reloads.
+            self._cfg, self._doc = cfg, doc
+            self._fingerprint = None if unread and not settled else fingerprint
+            if not unread:
+                self.last_error = None
+            elif settled:
+                self._unread_ticks = 0  # a forced read of the same files gets a fresh budget
+                self.last_error = " ".join(settled)
+                logger.warning(
+                    "config file unreadable; keeping the previous settings until it changes: %s",
+                    self.last_error,
+                )
+            elif self.last_error != _UNREAD_ERROR:  # once per hold; the loader names the file
+                logger.warning("%s; keeping the previous settings", _UNREAD_ERROR)
+                self.last_error = _UNREAD_ERROR
             if tear or not torn:
                 self._tear = tear
             if not torn:
@@ -1086,6 +1225,10 @@ class ConfigWatch:
         if cb is None:
             self._stale.pop(id(sub), None)
             return
+        # *change* carries what was stale. Consume it before the callback runs, so a
+        # retry the callback registers itself (``redeliver`` from a task it started)
+        # outlives a callback that then returns.
+        prior = self._stale.pop(id(sub), None)
         try:
             result = cb(change)
             if inspect.isawaitable(result):
@@ -1096,6 +1239,8 @@ class ConfigWatch:
                 # stall, not protection from every misbehaving applier.
                 await asyncio.wait_for(result, timeout=APPLIER_TIMEOUT_SECS)
         except asyncio.CancelledError:
+            if prior is not None:
+                self._mark_stale(sub, prior[1])
             raise
         except ConfigDeferred as deferred:
             # The applier declined for now -- a fail-closed one refusing a torn
@@ -1103,7 +1248,6 @@ class ConfigWatch:
             # success either: the paths stay stale so the applier runs again on
             # later ticks, even when a repaired document diffs empty against the
             # snapshot.
-            prior = self._stale.get(id(sub))
             missed = deferred.paths or (
                 frozenset(p for pre in sub.prefixes for p in change.under(pre))
                 if sub.prefixes
@@ -1122,9 +1266,8 @@ class ConfigWatch:
                 len(missed),
                 reason,
             )
-            self._stale[id(sub)] = (sub, missed | (prior[1] if prior else frozenset()))
+            self._mark_stale(sub, missed | (prior[1] if prior else frozenset()))
         except asyncio.TimeoutError:
-            prior = self._stale.get(id(sub))
             level = logging.DEBUG if prior else logging.ERROR
             logger.log(
                 level,
@@ -1137,9 +1280,8 @@ class ConfigWatch:
                 if sub.prefixes
                 else change.changed
             )
-            self._stale[id(sub)] = (sub, missed | (prior[1] if prior else frozenset()))
+            self._mark_stale(sub, missed | (prior[1] if prior else frozenset()))
         except Exception:
-            prior = self._stale.get(id(sub))
             level = logging.DEBUG if prior else logging.ERROR
             logger.log(
                 level,
@@ -1152,9 +1294,7 @@ class ConfigWatch:
                 if sub.prefixes
                 else change.changed
             )
-            self._stale[id(sub)] = (sub, missed | (prior[1] if prior else frozenset()))
-        else:
-            self._stale.pop(id(sub), None)
+            self._mark_stale(sub, missed | (prior[1] if prior else frozenset()))
 
     async def _retry_stale(self, cfg: "KiroCrewConfig") -> None:
         """Re-run every applier that failed, against the current snapshot."""
@@ -1344,7 +1484,16 @@ class ConfigWatch:
     @classmethod
     def _load_with_doc(cls) -> tuple["KiroCrewConfig", dict[str, Any], tuple[str, ...]]:
         """The load, its watch document, and :meth:`_document_tear` read after it."""
-        cfg = cls._load()
+        from kiro_crew.config import bots_missing, config_history_writes, write_provenance
+
+        mark = bots_missing.seen()
+        with write_provenance.upkeep(False):
+            cfg = cls._load()
+        # A loss is written down before the version that has it is kept: a start after a
+        # crash compares with the newest kept one.
+        if not cfg._base_unreadable:
+            bots_missing.loaded(cfg._base_bytes, mark)
+        config_history_writes.keep_loaded_config(cfg._base_bytes, cfg._base_since)
         return cfg, watch_document(cfg), cls._document_tear()
 
     @staticmethod
@@ -1376,19 +1525,31 @@ class ConfigWatch:
         before; only the dispatch switch reads the list. Both checks go through
         the loader's own read, so where the sandbox seals the file and serves its
         endorsed copy, a pending delete or edit is neither torn nor unknown.
+
+        A file that cannot be read even after the loader's Windows sharing-violation
+        retry (another program holds it open without sharing, no descriptor is free)
+        is not torn either: nothing is known about its bytes. It is listed too, as is a
+        name with no file whose open fails that way. A name that is not a regular file
+        (a FIFO, a device), or that stat cannot resolve (a loop), is still torn.
         """
         import os
 
         from kiro_crew.config import loosening_provenance
-        from kiro_crew.config.loader import config_local_path, config_path, read_config_text
+        from kiro_crew.config.loader import _config_text_bytes, config_local_path, config_path
 
         torn: set[str] = set()
         unknown: set[str] = set()
         reasons: list[str] = []
         local = config_local_path()
 
-        def _read(path: Any) -> bytes:
-            return read_config_text(path).encode("utf-8")
+        def _no_file(path: Any) -> bool:
+            try:
+                os.stat(path)
+            except FileNotFoundError:
+                return True
+            except OSError:  # a loop, a parent that cannot be searched: torn
+                return False
+            return False
 
         for leaf, path in (
             ("config.json", config_path()),
@@ -1397,7 +1558,7 @@ class ConfigWatch:
             try:
                 # The bytes the loader parses: where the sandbox seals these files, an
                 # edit held as pending reads as the endorsed copy, so it is not torn.
-                content = loosening_provenance.reconciled_bytes(leaf, path, _read)
+                content = loosening_provenance.reconciled_bytes(leaf, path, _config_text_bytes)
                 if content is None:
                     # Absent to the loader. An overlay name that still stands there
                     # (a symlink whose target is gone) can hide an opt-out; an
@@ -1406,7 +1567,12 @@ class ConfigWatch:
                         unknown.add(str(local))
                     continue
                 data = json.loads(content)
-            except Exception as e:  # noqa: BLE001 - unreadable or unparseable: torn
+            except Exception as e:  # noqa: BLE001 - undecodable, unparseable, not a file: torn
+                # A regular file, or a name with no file (whose open can fail for want of
+                # a descriptor too), that cannot be read now is unknown; a FIFO is torn.
+                if isinstance(e, OSError) and (os.path.isfile(path) or _no_file(path)):
+                    unknown.add(str(path))
+                    continue
                 torn.add(str(path))
                 reasons.append(_tear_reason(path, e))
                 continue
@@ -1434,6 +1600,8 @@ def _tear_reason(path: Any, error: Exception) -> str:
         from kiro_crew.config.syntax_report import position_sentence
 
         return position_sentence(path, error.lineno, error.colno, error.msg)
+    if isinstance(error, ConfigNotUtf8Error):
+        return str(error)
     return f"{path} could not be read ({type(error).__name__})."
 
 
@@ -1518,10 +1686,33 @@ def hold() -> "contextlib.AbstractContextManager[None]":
     return watch().hold()
 
 
+def redeliver(name: str, paths: Iterable[str]) -> bool:
+    """Module-level :meth:`ConfigWatch.redeliver` on the process watcher."""
+    w = _WATCH
+    return w.redeliver(name, paths) if w is not None else False
+
+
 def snapshot() -> "KiroCrewConfig | None":
     """The last applied config on the process watcher, or ``None`` if unstarted."""
     w = _WATCH
     return w.snapshot() if w is not None else None
+
+
+def section_in_force(name: str, fallback: Any) -> Any:
+    """Section *name* of the config in force, for a live point-of-use read.
+
+    The watcher's snapshot section once it has adopted a config, which is the last
+    section a read parsed (the watcher keeps it while a later read discards it), else
+    *fallback*: before then, and while the snapshot holds that section as defaults no
+    read has replaced (:func:`~kiro_crew.config.resolution.held_as_defaults`:
+    discarded whole on the watcher's baseline and on every read since), which are not
+    what the owner saved. Never what the loader remembers for the life of the process,
+    so a repaired section applies.
+    """
+    snap = snapshot()
+    if snap is None or name in held_as_defaults(snap):
+        return fallback
+    return getattr(snap, name)
 
 
 def current(fallback: "KiroCrewConfig", *, log_prefix: str) -> "KiroCrewConfig":
@@ -1560,6 +1751,18 @@ def notify_config_written() -> None:
         w.notify_written()
 
 
+def reread_on_next_tick() -> None:
+    """Have the watcher load again on its next tick, also when no file changes.
+
+    For a load that found an upgrade it could not write down. Unlike
+    :func:`notify_config_written` it does not wake the poll: another writer can hold the
+    lock for a while, and each try would wake the next.
+    """
+    w = _WATCH
+    if w is not None:
+        w._force = True
+
+
 def reset_for_tests() -> None:
     """Drop the process watcher so a test gets a fresh, unstarted one.
 
@@ -1593,6 +1796,7 @@ __all__ = [
     "flatten_config",
     "load_last_valid",
     "notify_config_written",
+    "reread_on_next_tick",
     "reset_for_tests",
     "snapshot",
     "subscribe",

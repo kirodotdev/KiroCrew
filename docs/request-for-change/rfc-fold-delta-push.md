@@ -1,5 +1,6 @@
 ---
 title: Fold advances push deltas, not whole values -- the work board ships changed items, every receiver applies by base revision
+summary: "No maintainer acceptance is recorded, so the status stays `draft`, but most of it is on main (re-audited 2026-11-20 at `cdb601611f`): [#24749](https://github.com/kirodotdev/KiroCrew/pull/24749) ships the `work` fold as deltas on a base revision (`crew_log/fold_delta.py`, applied by every receiver) and [#25218](https://github.com/kirodotdev/KiroCrew/pull/25218) drops the whole value from the `work` advance; the change-mark delta base of section 2.1 is not built. The baseline, verified at `908099fc26`: `FoldAdvanced` carries the whole rendered `value` (`crew_log/bus.py`), `_publish_fold` and `_advance_session` in `crew_log/eager.py` render before they publish, and `_push_fold` in `dashboard/handlers/crew_log.py` broadcasts that whole value to every owner socket; no frame carries a delta or a base revision."
 status: draft
 author: kirocrew agent session
 created: 2026-10-26
@@ -278,7 +279,9 @@ A tab tells the gateway which boards it shows:
 It is sent after `fold_hello` and again whenever the set changes. The set is the roots of
 the mounted `['command-center', root, 'work']` queries, plus the slot of every mounted
 root session page (`['session-dashboard', slot, ...]`), which re-reads on its slot's
-frames. It replaces the previous set. An
+frames, plus the thread slot of every mounted Bot page (`['member-dashboard', slug, ...]`;
+`member-<slug>` or `member-<slug>.memory-<store>`, read from the slot list, so the set
+is sent again when that list changes). It replaces the previous set. An
 older gateway ignores it: the message chain in dashboard/ws.py (1366-1819) is an
 `if`/`elif` list with no `else`, so an unknown type is dropped silently.
 

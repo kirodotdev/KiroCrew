@@ -104,6 +104,33 @@ async def test_a_failure_below_the_cap_posts_no_error_row():
 
 
 @pytest.mark.asyncio
+async def test_a_line_too_slow_for_a_start_does_not_stop_background_starts(monkeypatch):
+    """No answer from Kiro is no broken agent: each waits its turn, and none is counted."""
+    from kiro_crew.acp.kas_hung_start import KasStartHung
+
+    window = 200.0  # longer than any stall of the test; the second one would be longer still
+    monkeypatch.setattr(
+        chat_runner, "_EAGER_SPAWN_BACKOFF_BASE_SECS", window
+    )  # flake-ok: only compared with, never waited for
+    slot = _ChatSlot("t1")
+    state = _state(slot, fail=True)
+    state.sessions.get_or_create.side_effect = KasStartHung()
+    tries = chat_runner._EAGER_SPAWN_FAILURE_CAP + 2
+    for _ in range(tries):
+        task = schedule_eager_spawn(state, slot)
+        assert task is not None
+        await task
+        now = time.monotonic()
+        # Compared as sums, the way the backoff is set: when the clock has not moved,
+        # as within one Windows tick, (now + window) - now can be a float error above window.
+        assert now < slot._eager_spawn_retry_at <= now + window
+        assert schedule_eager_spawn(state, slot) is None
+        slot._eager_spawn_retry_at = 0.0
+    assert state.sessions.get_or_create.await_count == tries
+    assert slot._eager_spawn_failures == 0 and _error_rows(slot) == []
+
+
+@pytest.mark.asyncio
 async def test_a_successful_start_clears_the_count():
     slot = _ChatSlot("t1")
     slot._eager_spawn_failures = chat_runner._EAGER_SPAWN_FAILURE_CAP - 1

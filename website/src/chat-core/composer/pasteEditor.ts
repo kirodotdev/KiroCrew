@@ -79,9 +79,27 @@ export function isKeyboardRepaste({ last, text, keyDown, now, valueBeforeCaret }
   return valueBeforeCaret.endsWith(last.inserted)
 }
 
-export function usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChange, showFullPastes, fencePastedCode, onUploadFiles, inputRef, valueRef, valueFromUserRef, recordCaret, ime, mentionEditRange }: {
+/** Move a caret or selection endpoint that sits strictly inside a paste token
+ *  out to the token's edge, in the direction of motion. */
+export function snapSelectionOutOfTokens(el: HTMLTextAreaElement, blocks: PasteBlock[], leftward: boolean): void {
+  const ranges = findTokenRanges(el.value, blocks)
+  const snap = (p: number) => {
+    const r = ranges.find(t => p > t.start && p < t.end)
+    return r ? (leftward ? r.start : r.end) : p
+  }
+  const { selectionStart, selectionEnd, selectionDirection } = el
+  const a = snap(selectionStart)
+  const b = snap(selectionEnd)
+  if (a === selectionStart && b === selectionEnd) return
+  el.setSelectionRange(Math.min(a, b), Math.max(a, b), selectionDirection || 'forward')
+}
+
+export function usePasteTokens({ value, onChange, onClipboardText, pasteBlocks, onPasteBlocksChange, showFullPastes, fencePastedCode, onUploadFiles, inputRef, valueRef, valueFromUserRef, recordCaret, ime, mentionEditRange }: {
   value: string
-  onChange: (v: string) => void
+  /** `typing`: the value is a short paste with at most its trailing blank lines stripped. */
+  onChange: (v: string, typing?: boolean) => void
+  /** Told a text paste's clipboard text before it edits the field. */
+  onClipboardText?: (text: string) => void
   pasteBlocks: PasteBlock[]
   onPasteBlocksChange?: (next: PasteBlock[]) => void
   showFullPastes: boolean
@@ -281,22 +299,7 @@ export function usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChan
       if (isNavKey && hasNavModifier) {
         const leftward = e.key === 'ArrowLeft' || e.key === 'Home'
         requestAnimationFrame(() => {
-          const el = inputRef.current; if (!el) return
-          const freshRanges = findTokenRanges(el.value, pasteBlocks)
-          if (!freshRanges.length) return
-          const nss = el.selectionStart ?? 0
-          const nse = el.selectionEnd ?? 0
-          const snapPos = (p: number) => {
-            for (const r of freshRanges) {
-              if (p > r.start && p < r.end) return leftward ? r.start : r.end
-            }
-            return p
-          }
-          const a = snapPos(nss)
-          const b = snapPos(nse)
-          if (a === nss && b === nse) return
-          const dir = el.selectionDirection || 'forward'
-          el.setSelectionRange(Math.min(a, b), Math.max(a, b), dir as 'forward' | 'backward' | 'none')
+          if (inputRef.current) snapSelectionOutOfTokens(inputRef.current, pasteBlocks, leftward)
         })
       }
     }
@@ -333,6 +336,7 @@ export function usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChan
     // ending in plain spaces and interior blank lines are untouched). Raw paste
     // (Cmd/Ctrl+Shift+V) opts out entirely.
     const pasted = e.clipboardData.getData('text')
+    onClipboardText?.(pasted)
     const cleaned = forceRaw ? pasted : stripTrailingBlankLines(pasted)
 
     const ta = e.currentTarget
@@ -445,7 +449,7 @@ export function usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChan
       // render — the same silent vanish by a different route.
       const nativeOk = inserted && ta.value === next
       valueFromUserRef.current = true
-      onChange(next)
+      onChange(next, !fenced && !shouldCollapsePaste(pasted))
       if (nativeOk) return // the native insert placed the caret itself
       requestAnimationFrame(() => {
         if (ta && document.activeElement === ta) {
@@ -454,7 +458,7 @@ export function usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChan
         }
       })
     }
-  }, [onUploadFiles, onPasteBlocksChange, pasteBlocks, value, onChange, showFullPastes, fencePastedCode, valueFromUserRef, mentionEditRange])
+  }, [onUploadFiles, onPasteBlocksChange, pasteBlocks, value, onChange, showFullPastes, fencePastedCode, valueFromUserRef, mentionEditRange, onClipboardText])
 
   /** Replace a collapsed-paste token with its full content in the textarea and
    *  drop the backing block. The caret lands just past the inserted content. */

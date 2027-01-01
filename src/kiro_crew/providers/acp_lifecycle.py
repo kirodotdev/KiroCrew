@@ -20,7 +20,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, AsyncContextManager, cast
 
@@ -33,13 +33,20 @@ from kiro_crew.agent_sdk.backends import (
 from kiro_crew.agent_sdk.claude_transcripts import delete_claude_session_files
 from kiro_crew.agent_sdk.codex_transcripts import delete_codex_session_files, spawn_env_overrides
 from kiro_crew.agent_sdk.opencode_transcripts import delete_opencode_session_rows
+from kiro_crew.apps.starting_servers import wait_for_starting_app_servers
 from kiro_crew.config.paths import kiro_sessions_dir
 from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
 from kiro_crew.providers.acp_model_effort import launch_effort_level
 from kiro_crew.providers.cleanup import _is_safe_path
-from kiro_crew.session_work_dir import mark_run_dir, reclaim_session_work_dir
+from kiro_crew.session_work_dir import (
+    defer_reclaim,
+    mark_run_dir,
+    reclaim_deferred,
+    reclaim_session_work_dir,
+)
 
 if TYPE_CHECKING:
+    from kiro_crew.acp.session_provider_shared import TreeSurvivors
     from kiro_crew.providers.acp import AcpProvider
 
 #: The provider's own logger: this code logged under that name before the split.
@@ -84,6 +91,9 @@ async def start(self: AcpProvider) -> None:
     if self.memory_mode != "persistent":
         self._client._resume_session_id = ""
     self.essential_delivery.invalidate()
+    # Before the first step that reads the MCP config or an agent file: a starting app's
+    # server is written to both.
+    await wait_for_starting_app_servers()
     if self._disposable_work_dir:
         # The ONE place the directory's provenance is written: before any
         # writer puts a file in it, on every (re)start, idempotent. The
@@ -154,6 +164,26 @@ async def start(self: AcpProvider) -> None:
         await self._apply_initial_effort()
 
 
+async def restart(self: AcpProvider) -> None:
+    """Replace the process of a session on its own ``AcpClient``, and so its conversation.
+
+    For a caller whose ``new_conversation`` raised. Nobody continues the old conversation,
+    so its record is deleted, as ``shutdown`` deletes one.
+    """
+    replaced = self.session_id
+    if replaced and (self.is_pi_backend or self.is_goose_backend):
+        await _delete_harness_session(self._client, replaced)
+    # ``ensure_ready`` ends a process marked stalled before it starts another. The new one
+    # would load a session id kept for a reload (``acp/disposed_session.py``).
+    self._client._stdin_stalled = True
+    self._client._resume_session_id = ""
+    try:
+        await self.start()
+    finally:
+        if self.session_id != replaced:
+            await self.cleanup_session(replaced)
+
+
 async def shutdown(self: AcpProvider) -> None:
     session_id = self.session_id
     inner = getattr(self, "_client", None)
@@ -196,6 +226,11 @@ async def shutdown(self: AcpProvider) -> None:
         required_harness.release_picks_held_by(self)
         try:
             _settle_shutdown_confirmation(self, inner, session_id, raised=raised, held=held)
+            if not self._kas_shutdown_unconfirmed:
+                # No Computer Use call that was allowed to it can come any more.
+                from kiro_crew.computer_use import card_control
+
+                card_control.engine_gone(self)
         except Exception:  # noqa: BLE001 - never mask the shutdown's own outcome
             logger.warning(
                 "AcpProvider.shutdown: recording the close verdict failed", exc_info=True
@@ -356,34 +391,115 @@ async def _reclaim_work_dir(self: AcpProvider) -> None:
     itself accepts a missing marker (the flag is its provenance) and, when a
     marker is present, requires it to name this data home and this process
     exactly; nothing about another process is probed.
+
+    A tree not confirmed dead is deferred, not dropped: the sweep takes only a
+    dead predecessor's directories, so nothing else in this gateway's lifetime
+    would reclaim it. The hourly wake (``session_work_dir.retry_deferred_reclaims``)
+    runs this same claim and reclaim once the processes the kill left are gone
+    (:func:`_retry_deferred_reclaim`).
     """
-    if getattr(self._client, "process_tree_confirmed_dead", None) is not True:
-        logger.debug("retaining run work dir until its process tree is confirmed dead")
-        return
     claim_probe = self._work_dir_claim_probe
     if claim_probe is None:
         logger.debug("retaining run work dir because no registry claim probe is installed")
         return
     work_dir = Path(self._client._work_dir)
-    try:
-        async with claim_probe() as claimed:
-            if not claimed:
-                logger.debug("retaining claimed run work dir %s", work_dir)
-                return
-            reclaim = asyncio.ensure_future(asyncio.to_thread(reclaim_session_work_dir, work_dir))
+    if getattr(self._client, "process_tree_confirmed_dead", None) is not True:
+        found = _kill_survivors(self._client)
+        if found is None:
+            logger.debug("retaining run work dir until its process tree is confirmed dead")
+            return
+        logger.debug("deferring run work dir %s until its process tree is gone", work_dir)
+        probe: Callable[[], AsyncContextManager[bool]] = claim_probe
+        survivors: TreeSurvivors = found
+
+        async def retry() -> bool:
+            return await _retry_deferred_reclaim(probe, work_dir, survivors, retry)
+
+        deferral = asyncio.ensure_future(asyncio.to_thread(defer_reclaim, work_dir, retry))
+        try:
+            await asyncio.shield(deferral)
+        except asyncio.CancelledError:
+            # A cancelled shutdown still records the deferral before it propagates.
             try:
-                removed = await asyncio.shield(reclaim)
-            except asyncio.CancelledError:
-                try:
-                    await reclaim
-                except BaseException:
-                    pass
-                raise
+                await deferral
+            except BaseException:
+                pass
+            raise
+        except Exception:
+            logger.debug("work dir reclaim deferral failed for %s", work_dir, exc_info=True)
+        return
+    try:
+        removed = await _reclaim_under_claim(
+            claim_probe, lambda: reclaim_session_work_dir(work_dir)
+        )
     except Exception:
         logger.debug("work dir reclaim failed for %s", work_dir, exc_info=True)
         return
-    if removed:
+    if removed is None:
+        logger.debug("retaining claimed run work dir %s", work_dir)
+    elif removed:
         logger.debug("reclaimed run work dir %s", work_dir)
+
+
+async def _reclaim_under_claim(
+    claim_probe: Callable[[], AsyncContextManager[bool]], reclaim: Callable[[], bool]
+) -> bool | None:
+    """Run *reclaim* off the loop while the registry claim is held.
+
+    ``None`` when the claim is refused, else whether *reclaim* removed the
+    directory. A cancellation waits for the worker before the claim is released.
+    """
+    async with claim_probe() as claimed:
+        if not claimed:
+            return None
+        worker = asyncio.ensure_future(asyncio.to_thread(reclaim))
+        try:
+            return await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            try:
+                await worker
+            except BaseException:
+                pass
+            raise
+
+
+def _kill_survivors(client: Any) -> TreeSurvivors | None:
+    """What the kill of *client*'s process tree could not show gone, or ``None``.
+
+    The PIDs (``_unreaped_pids``) and the Windows cleanup receipt of the process
+    owner: the AcpClient itself, or the runtime of a session provider. Only this
+    small record is kept for a deferred reclaim, never the provider or its client.
+    ``None`` when there is nothing to watch, so no later check could confirm it.
+    """
+    from kiro_crew.acp.session_provider_shared import TreeSurvivors
+
+    holder = client if isinstance(client, AcpClient) else getattr(client, "_runtime", client)
+    is_alive = getattr(holder, "is_alive", None)
+    if callable(is_alive) and is_alive():
+        return None  # the process itself still runs: no record of a past kill applies
+    pids = tuple(getattr(holder, "_unreaped_pids", ()) or ())
+    receipt = getattr(holder, "_windows_cleanup_receipt", None)
+    if not pids and receipt is None:
+        return None
+    return TreeSurvivors(pids, receipt)
+
+
+async def _retry_deferred_reclaim(
+    claim_probe: Callable[[], AsyncContextManager[bool]],
+    work_dir: Path,
+    survivors: TreeSurvivors,
+    retry: Callable[[], Awaitable[bool]],
+) -> bool:
+    """One hourly try of a reclaim the shutdown deferred; ``True`` once removed.
+
+    It waits until every PID the kill left is gone (``TreeSurvivors``), then runs
+    the shutdown's claim and reclaim. A refused claim (a registered session names
+    the key or the directory) keeps the deferral for the next wake.
+    """
+    if not await survivors.evict_session(""):
+        return False
+    outcome = await _reclaim_under_claim(claim_probe, lambda: reclaim_deferred(work_dir, retry))
+    return outcome is True
 
 
 async def cleanup_session(self: AcpProvider, session_id: str) -> None:

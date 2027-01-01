@@ -1,5 +1,6 @@
 # The crewmate chat draws messages only; runtime notices go to the crewmate, not the person
 
+Summary: The crewmate chat draws the person's rows and the crewmate's speech only; runtime notices go to the crewmate on its next turn or to the log, never into the crewmate chat.
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-10-09
 

@@ -789,6 +789,35 @@ class TestUpVerb:
             )
         assert "git worktree add" in capsys.readouterr().err  # git-native resolution
 
+    @pytest.mark.parametrize("gateway_cli", [True, False], ids=["gateway", "direct"])
+    def test_up_with_no_venv_builds_only_for_the_direct_cli(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, gateway_cli: bool
+    ) -> None:
+        c = self._prep(tmp_path, monkeypatch, ready=False)
+        checkout = _ready_worktree(tmp_path / "wts", "demo", venv=False, dist=False)
+        builds: list[Path] = []
+        audits: list[tuple[str, str]] = []
+        monkeypatch.setattr(pod_cli.prov, "ensure_venv", lambda path: builds.append(path) or True)
+        monkeypatch.setattr(
+            pod_cli, "_audit", lambda op, outcome, *a, **k: audits.append((op, outcome))
+        )
+        if gateway_cli:
+            monkeypatch.setenv("KIROCREW_POD_NO_BUILD", "1")
+        else:
+            monkeypatch.delenv("KIROCREW_POD_NO_BUILD", raising=False)
+
+        with pytest.raises(SystemExit) as exc:
+            pod_cli._up(c, argparse.Namespace(name="demo", checkout=str(checkout), seed=""))
+        assert exc.value.code == 1
+        err = capsys.readouterr().err
+        if gateway_cli:
+            assert builds == []
+            assert ("pod.up", "denied") in audits
+            assert "kirocrew pod provision demo --venv-only" in err
+        else:
+            assert builds == [checkout.resolve()]
+            assert "no built dist" in err
+
     def test_up_no_dist_points_at_provision(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
     ) -> None:

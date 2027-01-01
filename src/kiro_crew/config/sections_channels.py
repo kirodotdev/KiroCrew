@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from kiro_crew.config.fields import _meta, _safe_int, field_default
-from kiro_crew.config.sections_defaults import _report_clamp
+from kiro_crew.config.sections_defaults import SectionReader, _report_clamp
 
 #: Bounds of a context-threshold percentage, and the single statement of the range.
 #: The floor is 1, not 0, because a 0% threshold means "always over" and would fire the
@@ -296,7 +296,7 @@ def _coerce_whatsapp_groups(raw: object) -> list[dict]:
             mode = "mention"
         try:
             cooldown = int(entry.get("cooldown_s", _WHATSAPP_GROUP_COOLDOWN_DEFAULT))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             cooldown = _WHATSAPP_GROUP_COOLDOWN_DEFAULT
         if cooldown < 0:
             # Keyed by list position: a group id does not belong in a log line.
@@ -554,7 +554,6 @@ class WhatsAppConfig:
             "and moving it elsewhere would take the credential out from behind "
             "the one control that stops an agent reading it.",
             tags=["whatsapp"],
-            restart=True,
         ),
     )
     soft_threshold_pct: int = field(
@@ -1069,6 +1068,10 @@ class ChannelServersConfig:
     at gateway start by :func:`kiro_crew.channel_host.boot.start_channel_host`; this
     section holds only what to run. The section keeps its name: it predates the
     preview's rename and live configs already carry it.
+
+    A saved change to ``servers``, the two auto event lists or ``inboxes`` reaches
+    what runs (:mod:`kiro_crew.channel_host.live_apply`); ``wakes`` and
+    ``webhook_inbox`` are read at start.
     """
 
     servers: dict[str, dict[str, Any]] = field(
@@ -1087,9 +1090,16 @@ class ChannelServersConfig:
             "names a Bot, whose own chat then hears the messages and gets the "
             "server's tools (the Bots page writes these), "
             "allow_senders the chat user ids the bot may hear (none means it hears "
-            "no one). The dashboard answers the bot's tool approvals. A bad "
-            "entry is skipped with a warning. Takes effect after a restart.",
-            restart=True,
+            "no one). Optional allow_conversations lists the conversation ids the "
+            "bot listens in (none means every conversation; on Slack a one-to-one "
+            "direct message always passes; a group direct message must be listed). "
+            "Optional owner_id is the Crew owner's own member id on the bot's chat "
+            "app: on Slack it names the owner's messages in the workspace the "
+            "server's token proved, as words for the model only. "
+            "The dashboard answers the bot's tool approvals. A bad "
+            "entry is skipped with a warning. A change takes effect while Kiro Crew "
+            "runs: only the server of a changed entry restarts. With Slack over the "
+            "relay (slack.transport relay) it takes effect after a restart.",
             sensitive=True,
         ),
     )
@@ -1100,8 +1110,8 @@ class ChannelServersConfig:
             "Read only while the mcp_events Feature Preview is on. Kit server "
             "name -> [{name, arguments}]: for a Bot whose harness has no MCP events, "
             "each listed subscription of a server in the Bot's kit that offers MCP "
-            "events wakes the Bot. Takes effect after a restart.",
-            restart=True,
+            "events wakes the Bot. A change takes effect while Kiro Crew runs, at "
+            "the shim's next pass.",
         ),
     )
     auto_event_sessions: list[str] = field(
@@ -1110,8 +1120,102 @@ class ChannelServersConfig:
             "Auto event sessions",
             "Read only while the mcp_events Feature Preview is on. Session keys "
             "the auto events shim serves beside the open Bot threads, while their "
-            "chat is open. Takes effect after a restart.",
+            "chat is open. A change takes effect while Kiro Crew runs, at the "
+            "shim's next pass.",
+        ),
+    )
+    inboxes: dict[str, dict[str, Any]] = field(
+        default_factory=dict,
+        metadata=_meta(
+            "Inboxes",
+            "Inbox name -> {session, address, path, account} for a local file, or "
+            "{session, address, url, token} for an inbox service. session is the "
+            "session key each message starts an untrusted turn in; address is what "
+            "python -m kiro_crew.portable_events create printed; token is a "
+            "secret://NAME reference to a Settings -> Secrets entry, never a value. "
+            "Empty (the default) runs nothing. A bad entry is skipped with a warning. "
+            "A change takes effect while Kiro Crew runs: every inbox is served "
+            "again from the saved entries.",
+            sensitive=True,
+        ),
+    )
+    wakes: dict[str, Any] = field(
+        default_factory=dict,
+        metadata=_meta(
+            "Wakes",
+            "Where the wake-ups a chat schedules for itself wait until it takes them: "
+            "{path, account} for a local file, or {url, token} for an inbox service. "
+            "token is a secret://NAME reference to a Settings -> Secrets entry, never a "
+            "value. Empty (the default) keeps them in a local file made at the first "
+            "schedule. KIROCREW_SCHEDULES=0 turns the schedule, list and cancel tools off. "
+            "Takes effect after a restart.",
             restart=True,
+            sensitive=True,
+        ),
+    )
+    webhook_inbox: bool = field(
+        default=False,
+        metadata=_meta(
+            "Webhook inbox",
+            "When on, a webhook connection's message that has to wait for a busy "
+            "chat or Bot is written to a durable inbox before it is answered, and "
+            "still starts its turn after a gateway restart; a message whose turn "
+            "starts at once is not written. Off (the default), a waiting message "
+            "is kept in memory only. Takes effect after a restart.",
+            restart=True,
+        ),
+    )
+    loops_on_schedule: bool = field(
+        default=False,
+        metadata=_meta(
+            "Loop check-ins on the quiet-time schedule",
+            "When on, a chat's plain Loop check-ins (the Loop button, monitor_start, a "
+            "workflow's ctx.nudge; not PR, gated, judged, work-ledger, patrol or channel "
+            "loops) run on the chat's quiet-time schedule, so a restart or an older build no "
+            "longer stops them; running ones move there at the next restart. Each wake runs "
+            "with the rights of the turn that set it, so one set by a card or an app asks "
+            "before its tools run. Off (the default), new check-ins run as before; ones that "
+            "already moved keep running there until they end or are cleared. Not in an LTS "
+            "build. Takes effect after a restart.",
+            restart=True,
+        ),
+    )
+    wake_policy_at_claim: bool = field(
+        default=False,
+        metadata=_meta(
+            "Recheck scheduled messages that wait",
+            "When on, a message a chat scheduled for itself (a wake-up, from the schedule "
+            "tool) is checked against policy and the chat's profile each time it is handed "
+            "to the chat, also while the chat is closed, and one that is no longer allowed "
+            "does not run. Off (the default), it is checked once, when it is sent at its set "
+            "time; one sent while this was on is still checked each time it is handed to the "
+            "chat. An older build runs "
+            "a waiting wake-up without this check. Not in an LTS build. Takes effect after a "
+            "restart.",
+            restart=True,
+        ),
+    )
+    join_waiting_messages: bool = field(
+        default=False,
+        metadata=_meta(
+            "Join waiting Slack messages",
+            "When on, the Slack messages that waited while a Bot's chat ran a turn "
+            "start the next turn together, oldest first, each under its own header, "
+            "instead of one turn each. A turn joins one sender's messages in one "
+            "thread whose turns would take the same Trust; a message of more than 2,000 characters runs alone, "
+            "and one turn holds at most 8,000 characters of message text. Off (the "
+            "default), each message starts its own turn.",
+        ),
+    )
+    join_waiting_max_messages: int = field(
+        default=5,
+        metadata=_meta(
+            "Most waiting Slack messages in one turn",
+            "With Join waiting Slack messages on, how many waiting messages one turn "
+            "may take, from 1 (one message per turn) to 50.",
+            # 50: the most one server read holds (``kirocrew_channel_kit.inbox.PAGE``).
+            min=1,
+            max=50,
         ),
     )
 
@@ -1120,6 +1224,8 @@ def build_channel_servers_config(data: dict[str, Any]) -> ChannelServersConfig:
     servers = data.get("servers")
     subs = data.get("auto_event_subscriptions")
     sessions = data.get("auto_event_sessions")
+    inboxes = data.get("inboxes")
+    wakes: Any = data.get("wakes", {})
     return ChannelServersConfig(
         servers=(
             {str(k): dict(v) for k, v in servers.items() if isinstance(v, dict)}
@@ -1133,5 +1239,23 @@ def build_channel_servers_config(data: dict[str, Any]) -> ChannelServersConfig:
         ),
         auto_event_sessions=(
             [str(k) for k in sessions if isinstance(k, str)] if isinstance(sessions, list) else []
+        ),
+        inboxes=(
+            {str(k): dict(v) for k, v in inboxes.items() if isinstance(v, dict)}
+            if isinstance(inboxes, dict)
+            else {}
+        ),
+        # A missing key is empty; any other value, null too, is kept as written, so the
+        # gateway refuses it by name (``chat_wakes.entry_error``), not the local default.
+        wakes=dict(wakes) if isinstance(wakes, dict) else wakes,
+        webhook_inbox=data.get("webhook_inbox") is True,
+        loops_on_schedule=data.get("loops_on_schedule") is True,
+        wake_policy_at_claim=data.get("wake_policy_at_claim") is True,
+        join_waiting_messages=data.get("join_waiting_messages") is True,
+        join_waiting_max_messages=SectionReader(ChannelServersConfig, data).read(
+            "join_waiting_max_messages",
+            _safe_int,
+            1,
+            50,
         ),
     )

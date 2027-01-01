@@ -19,6 +19,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from kiro_crew.hooks import HOOK_EVENT_AGENT_SPAWN, HOOK_EVENT_USER_PROMPT_SUBMIT
+from kiro_crew.prompt_segments import hook_context_block
 
 if TYPE_CHECKING:
     from kiro_crew.hooks import ScriptHook, ScriptHookStore
@@ -76,4 +77,4 @@ async def prompt_hook_prefix(
     )
 
     hook_ctx = await asyncio.to_thread(_neutralize_structural_markers, "\n\n".join(injected))
-    return f"[Hook context]\n{hook_ctx}\n[End hook context]\n\n"
+    return hook_context_block(hook_ctx)

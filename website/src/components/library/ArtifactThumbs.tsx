@@ -437,9 +437,9 @@ export function WebAppThumb({ art, mini = false }: { art: Artifact; mini?: boole
   // Local-first: serve the app's local copy through the gateway preview
   // channel (works for every lifecycle state); fall back to iframing the
   // live CloudFront deployment; else a status hero.
-  const { base: previewBase, remoteFramable } = useAppPreview(art.slug, !mini && !!meta)
+  const { base: previewBase, remoteUrl } = useAppPreview(art.slug, !mini && !!meta, publicUrl)
   const frameUrl = previewBase
-    || (!mini && status === 'live' && remoteFramable ? framablePreviewUrl(publicUrl) : null)
+    || (!mini && status === 'live' && remoteUrl && remoteUrl === publicUrl.trim() ? framablePreviewUrl(remoteUrl) : null)
   const urlLabel = (() => {
     if (!publicUrl) return cloudDeployEnabled ? i18nT('pages.artifactsPage.not_deployed') : ''
     try {

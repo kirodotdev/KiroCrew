@@ -16,6 +16,7 @@ from test_local_authorization import ISSUER, REDIRECT, SUBJECT, VERIFIER, _code,
 
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard.crew_api_instance_events import GRANT_REVOKED, OWNER_STREAM, InstanceLog
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 @pytest.fixture
@@ -24,7 +25,11 @@ def clock() -> _Clock:
 
 
 @pytest.fixture
-def log(tmp_path, clock) -> InstanceLog:
+def log(tmp_path, clock, monkeypatch) -> InstanceLog:
+    # Its lines are read right after a revoke: wait for them however slow the disk is.
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.local_authorization_streams.WAIT_SECS", FALLBACK_TIMEOUT_SECS
+    )
     return InstanceLog(directory=tmp_path / "instance", clock=clock)
 
 

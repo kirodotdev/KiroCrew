@@ -121,6 +121,10 @@ def _build_member_section(
     dispatch_mounted: bool | None = None,
     briefing_out: list[str] | None = None,
     soul_override: tuple[str, bool] | None = None,
+    crew_text_out: list[str] | None = None,
+    own_library: bool = True,
+    own_worker: bool = False,
+    session_key: str | None = None,
 ) -> str:
     """Assemble the four-layer identity for a member's bound execution.
 
@@ -134,6 +138,10 @@ def _build_member_section(
         dispatch_mounted=dispatch_mounted,
         briefing_out=briefing_out,
         soul_override=soul_override,
+        crew_text_out=crew_text_out,
+        own_library=own_library,
+        own_worker=own_worker,
+        session_key=session_key,
         # Absent on a stand-in builder, which then reads as a build with no dashboard.
         dashboard_state=getattr(self, "dashboard_state", None),
     )
@@ -163,34 +171,54 @@ def _build_v2_essentials(
     dispatch_mounted: bool | None = None,
     briefing_out: list[str] | None = None,
     loads_project_memory: bool = False,
+    user_memory_loaded: frozenset[str] = frozenset(),
     soul_override: tuple[str, bool] | None = None,
+    own_library: bool = True,
+    own_worker: bool = False,
+    recalls: bool = True,
+    session_key: str | None = None,
 ) -> str:
     """Refresh complete member essentials without opening learned memory.
 
+    The whole build shares one managed root table, read when a check first needs it,
+    and reads the agent spec and the member's Soul once while each file identity stays
+    equal (one :func:`kiro_crew.build_reuse.one_build` block that opts in to them). The
+    next build reads all of them again. A build inside an open scope or block shares
+    that one instead, and keeps only what that block keeps.
+
     Contract and rationale: ``context_assembly.member.build_v2_essentials``.
     """
-    return _member.build_v2_essentials(
-        self,
-        memory_store,
-        member=member,
-        member_is_id=member_is_id,
-        project=project,
-        template_dir=template_dir,
-        workspace=workspace,
-        blocks_reads=blocks_reads,
-        context_groups=context_groups,
-        profile_overrides=profile_overrides,
-        soul_override=soul_override,
-        native_documents=native_documents,
-        native_envelope_out=native_envelope_out,
-        execution_template=execution_template,
-        member_template=member_template,
-        conditional_index=conditional_index,
-        trigger_text=trigger_text,
-        steering_dirs=steering_dirs,
-        desk_withheld=desk_withheld,
-        provider_type=provider_type,
-        dispatch_mounted=dispatch_mounted,
-        briefing_out=briefing_out,
-        loads_project_memory=loads_project_memory,
-    )
+    from kiro_crew import build_reuse
+    from kiro_crew.member_essential_context import _managed_roots_scope
+
+    with _managed_roots_scope(lazy=True), build_reuse.one_build(opt_in=True):
+        return _member.build_v2_essentials(
+            self,
+            memory_store,
+            member=member,
+            member_is_id=member_is_id,
+            project=project,
+            template_dir=template_dir,
+            workspace=workspace,
+            blocks_reads=blocks_reads,
+            context_groups=context_groups,
+            profile_overrides=profile_overrides,
+            soul_override=soul_override,
+            native_documents=native_documents,
+            native_envelope_out=native_envelope_out,
+            execution_template=execution_template,
+            member_template=member_template,
+            conditional_index=conditional_index,
+            trigger_text=trigger_text,
+            steering_dirs=steering_dirs,
+            desk_withheld=desk_withheld,
+            provider_type=provider_type,
+            dispatch_mounted=dispatch_mounted,
+            briefing_out=briefing_out,
+            loads_project_memory=loads_project_memory,
+            own_library=own_library,
+            own_worker=own_worker,
+            user_memory_loaded=user_memory_loaded,
+            recalls=recalls,
+            session_key=session_key,
+        )

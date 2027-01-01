@@ -299,8 +299,8 @@ class TestSynthesizeSystem:
     async def test_every_filesystem_step_runs_off_the_event_loop(self, monkeypatch) -> None:
         """No stat on the synthesis path may block the loop.
 
-        Three of them sit here and each stats a different tree: the sandbox probe
-        walks PATH, the cgroup wrap ensures the parent slice's limits, and the
+        Two of them sit here and each stats a different tree: the sandbox probe
+        walks PATH (and applies the cgroup scope, once), and the
         output check stats TMPDIR — which an operator can point at a network or
         FUSE mount. A stalled stat in any of them freezes every session and
         heartbeat this loop serves. Thread identity is asserted because it is the
@@ -309,15 +309,10 @@ class TestSynthesizeSystem:
         loop_thread = threading.get_ident()
         threads: dict[str, int] = {}
 
-        def record_cgroup(argv: list[str]) -> list[str]:
-            threads["cgroup"] = threading.get_ident()
-            return list(argv)
-
         def record_output(path: str) -> bool:
             threads["output"] = threading.get_ident()
             return _produced_audio(path)
 
-        monkeypatch.setattr("kiro_crew.voice_reply.cgroup_scope_argv", record_cgroup)
         monkeypatch.setattr("kiro_crew.voice_reply._produced_audio", record_output)
         fake_exec, _captured = _writing_exec("-o")
         with (
@@ -331,7 +326,7 @@ class TestSynthesizeSystem:
             result = await _synthesize_system("hello", voice="Alex")
         assert result is not None
         os.unlink(result)
-        assert set(threads) == {"cgroup", "output"}, f"a step was never reached: {threads}"
+        assert set(threads) == {"output"}, f"a step was never reached: {threads}"
         for step, tid in threads.items():
             assert tid != loop_thread, f"{step} ran on the event-loop thread"
 
@@ -1013,8 +1008,9 @@ class TestSynthesizePolly:
         proc.kill.assert_called_once()
         assert proc.communicate.await_count >= 2
         proc.wait.assert_not_awaited()
-        assert len(allocated) == 1
-        assert not os.path.exists(allocated[0])
+        # Exactly one audio file, besides it at most the one reply-text file; none is left.
+        assert [os.path.splitext(p)[1] for p in allocated] in ([".mp3"], [".mp3", ".ssml"])
+        assert not [p for p in allocated if os.path.exists(p)]
 
     @pytest.mark.asyncio
     async def test_prespawn_cancellation_removes_owned_temp(self, tmp_path, monkeypatch) -> None:
@@ -1030,8 +1026,9 @@ class TestSynthesizePolly:
             with pytest.raises(asyncio.CancelledError):
                 await _synthesize_polly("<speak>hi</speak>")
 
-        assert len(allocated) == 1
-        assert not os.path.exists(allocated[0])
+        # Exactly one audio file, besides it at most the one reply-text file; none is left.
+        assert [os.path.splitext(p)[1] for p in allocated] in ([".mp3"], [".mp3", ".ssml"])
+        assert not [p for p in allocated if os.path.exists(p)]
 
     @pytest.mark.asyncio
     async def test_sandbox_cleanup_unlinked(self, tmp_path) -> None:
@@ -1196,7 +1193,11 @@ class _CancelAlwaysProc:
 def _pin_mkstemp(monkeypatch, owned) -> None:
     """Pin ``tempfile.mkstemp`` to a known file so the tests can watch it."""
 
+    real_mkstemp = tempfile.mkstemp
+
     def fake_mkstemp(suffix: str = ""):
+        if suffix == ".ssml":  # the Polly text file, not the owned audio file
+            return real_mkstemp(suffix=suffix)
         return os.open(str(owned), os.O_WRONLY | os.O_CREAT), str(owned)
 
     monkeypatch.setattr("kiro_crew.voice_reply.tempfile.mkstemp", fake_mkstemp)

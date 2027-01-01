@@ -1,5 +1,6 @@
 # A schema step's refused directive is shown as a log line on the run
 
+Summary: A workflow step with a `schema=` that is refused a person-only directive shows the refusal as an ordinary `log` line on the run's event stream (`agent a<N> "<label>": <the refusal>`), capped per run; its validated value and `error` are unchanged, and a step without a schema keeps leading its text with the refusal.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-15
 

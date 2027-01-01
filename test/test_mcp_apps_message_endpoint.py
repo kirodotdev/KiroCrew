@@ -188,6 +188,24 @@ async def test_message_rejects_restricted_session(message_env, spool_tmp):
 
 
 @pytest.mark.asyncio
+async def test_message_rejects_alias_of_restricted_session(message_env, spool_tmp):
+    """A slot alias that resolves to a restricted session is refused too."""
+    make_client, state = message_env
+    spool_id = _spool_record()
+    secret = _cbs(spool_id)
+    state._restricted_keys = {"dashboard:sess-msg"}
+    state._slots = {"dashboard:alias": _FakeSlot(key="sess-msg")}
+    async with make_client() as client:
+        resp = await client.post(
+            "/api/mcp-apps/message",
+            headers={"X-Session-Key": "dashboard:alias"},
+            json=_msg_body(spool_id, secret),
+        )
+        assert resp.status == 403
+        assert (await resp.json())["code"] == "restricted_session"
+
+
+@pytest.mark.asyncio
 async def test_message_rejects_session_mismatch(message_env, spool_tmp):
     """A leaked spool id presented from another session is refused."""
     make_client, _state = message_env
@@ -484,6 +502,35 @@ async def test_message_resolves_channel_born_sessions(message_env, spool_tmp, mo
             resp = await client.post(
                 "/api/mcp-apps/message",
                 headers={"X-Session-Key": "cron:job42"},
+                json=_msg_body(spool_id, secret),
+            )
+            assert resp.status == 200
+            assert len(slot._queue) == 1
+    finally:
+        state._slots.clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name,key",
+    [
+        ("task-review-tok", "taskrunner:task-7c2e:chat:tok"),
+        ("workflow-r1", "dashboard:chat-closed-42"),
+    ],
+    ids=["task-review", "workflow-result"],
+)
+async def test_message_reaches_an_open_result_tab(message_env, spool_tmp, name, key):
+    make_client, state = message_env
+    spool_id = _spool_record(session_key=key)
+    secret = _cbs(spool_id)
+    slot = _FakeSlot(running=True, key=name)
+    slot.linked_session_key = key
+    state._slots[name] = slot
+    try:
+        async with make_client() as client:
+            resp = await client.post(
+                "/api/mcp-apps/message",
+                headers={"X-Session-Key": key},
                 json=_msg_body(spool_id, secret),
             )
             assert resp.status == 200

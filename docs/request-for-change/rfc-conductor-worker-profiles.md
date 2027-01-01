@@ -1,12 +1,13 @@
 ---
 title: Conductor worker guidance and repo conductor rules (v0, conductor mode chats only)
+summary: "v0 shipped in [#50644](https://github.com/kirodotdev/KiroCrew/pull/50644); left Feature previews on 2026-12-20 by maintainer bolichen97's ruling (`docs/decisions/2026-12-20-worker-grill-and-worker-guidance-graduate-from-feature-previews.md`): on in every build but LTS, with no switch. Answers [#47375](https://github.com/kirodotdev/KiroCrew/issues/47375); acceptance requested from a maintainer. Verified at `5746ad4dfd2`: a conductor mode chat dispatches `kirocrew-worker` for every leaf item (the `which_agent` section of `agent_parts/spec_prompts.py`), `WORK_DISPATCH_SCHEMA` takes no profile and no tool narrowing, and the only conductor setting is the global `agent.crew_mode_agent`. Proposes, for conductor mode chats only, worker profiles in `.kiro/crew/workers/*.md` that extend `kirocrew-worker`, repo rules in `.kiro/crew/conductor.md`, a per-chat allowed list and default stored on the ledger goal record, and a profile chip on the Board. Amended 2026-12-14: every usable file is offered, with no per-chat list or default."
 status: draft
 author: zejiangg
 created: 2026-12-04
-last-audited: 2026-12-06
-audited-at: 4132a6d9d1f
+last-audited: 2026-12-20
+audited-at: a43d0315582
 doc-pr: 47382
-implementation-prs: []
+implementation-prs: [50644]
 tracking-issues: [47375]
 supersedes: []
 superseded-by: []
@@ -15,13 +16,15 @@ revision: 3
 
 # RFC: Conductor worker guidance and repo conductor rules
 
-**Status:** draft. v0 ships behind the default-off
-`conductor_worker_guidance` Feature Preview (Settings > Developer > Feature
-previews); with it off, nothing here is read and Kiro Crew behaves as before.
-It answers
-[#47375](https://github.com/kirodotdev/KiroCrew/issues/47375); acceptance
+**Status:** draft. v0 shipped in
+[#50644](https://github.com/kirodotdev/KiroCrew/pull/50644) behind the
+`conductor_worker_guidance` Feature Preview. On 2026-12-20 maintainer bolichen97
+ruled that it leaves Feature previews: it is on in every build but LTS, with no
+switch (`docs/decisions/2026-12-20-worker-grill-and-worker-guidance-graduate-from-feature-previews.md`).
+The LTS edition, which does not offer conductor mode, reads nothing here. It
+answers [#47375](https://github.com/kirodotdev/KiroCrew/issues/47375); acceptance
 requested from a maintainer. Every claim was checked at `origin/main`
-`4132a6d9d1f`. Citations name a file and a symbol.
+`4132a6d9d1f`; the graduation at `a43d0315582`. Citations name a file and a symbol.
 
 - **Amended 2026-12-06 (owner decision):** "worker profiles" become **worker
   guidance**: named text only, no new agent-definition format. The `model`,
@@ -195,8 +198,8 @@ Above all three: the governance ceiling, the sandbox tier and approval mode.
 No layer here can change them.
 
 Existing global keys stay as they are and keep governing normal chat:
-`agent.subagent_max_turns`, `agent.subagent_timeout_secs`,
-`agent.subagent_memory`, `model`, `role_models`, `reasoning_effort`.
+`agent.subagent_timeout_secs`, `agent.subagent_memory`, `model`,
+`role_models`, `reasoning_effort`.
 
 ## Safety
 

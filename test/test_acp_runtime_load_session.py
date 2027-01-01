@@ -563,19 +563,17 @@ class TestAcpRuntimeLoadSession:
         "require_replay",
         [
             pytest.param(True, id="kas_resume"),
-            # A load that does not ask keeps no replay count, so the reader cannot
-            # tell its replay from a lost update.
+            # The MCP re-injection reload: it does not refuse a load that replays
+            # nothing, and its replay is the load's own all the same.
             pytest.param(False, id="load_without_replay_check"),
         ],
     )
-    async def test_a_load_counts_its_replay_apart_only_when_it_asked(
-        self, monkeypatch, require_replay
-    ):
-        """The replay the load asked for is dropped by design, so it is counted
+    async def test_a_load_counts_its_replay_apart(self, monkeypatch, require_replay):
+        """A load's replay is dropped by design, so it is counted
         ``method_class=replay``, apart from the ``update`` hang signature, and is
-        no frame lost on its way to a session (``unrouted_child_frames``). A live
-        frame, or another session's replay, is still a lost update. A load without
-        ``require_replay`` keeps no replay count, so its replay is one too."""
+        no frame lost on its way to a session (``unrouted_child_frames``), whether
+        or not the load asked for it. A live frame, or another session's replay,
+        is still a lost update."""
         recorded: list[tuple[str, dict]] = []
         monkeypatch.setattr(
             runtime_mod,
@@ -592,10 +590,28 @@ class TestAcpRuntimeLoadSession:
             monkeypatch, frames, require_replay=require_replay
         )
         assert isinstance(outcome, AcpSessionHandle)
-        replayed = "replay" if require_replay else "update"
         classes = [attrs["method_class"] for name, attrs in recorded if name == DROPPED_FRAMES]
-        assert classes == [replayed, replayed, "update", "update"]
-        assert rt.unrouted_child_frames() == (2 if require_replay else 4)
+        assert classes == ["replay", "replay", "update", "update"]
+        assert rt.unrouted_child_frames() == 2
+        # It replayed turns, so it restored a conversation the engine holds.
+        assert outcome.holds_engine_state is True
+
+    @pytest.mark.asyncio
+    async def test_a_load_the_host_refused_drops_its_replay_count(self, monkeypatch):
+        """A load that failed leaves no count behind: the map holds only loads in flight."""
+        rt, _, _ = _make_runtime()
+        rt._can_load_session = True
+
+        async def _fake_send(method, params, timeout=None):
+            if method == METHOD_SESSION_LOAD:
+                raise AcpRuntimeError("session not found")
+            return {}
+
+        monkeypatch.setattr(rt, "_send_and_await", _fake_send)
+        with pytest.raises(AcpRuntimeError, match="session not found"):
+            await rt.load_session("", "sid-r", agent="kirocrew")
+
+        assert rt._load_replay_frames == {}
 
     @pytest.mark.asyncio
     async def test_a_load_that_does_not_require_replay_is_unchanged(self, monkeypatch):

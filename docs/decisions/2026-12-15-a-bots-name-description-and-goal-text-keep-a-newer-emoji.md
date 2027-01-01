@@ -1,5 +1,6 @@
 # A Bot's name, description and goal text keep a newer emoji, as its conversation starters do
 
+Summary: A Bot's display name, description, and goal and key-result text keep an emoji newer than the gateway's Unicode table (an unassigned code point of U+1F000..U+1FAFF), as its conversation starters do; every other removal and the credential checks stay, and the Bot's own name, description and reading saves name each control character, joiner or bidi control removed.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-15
 

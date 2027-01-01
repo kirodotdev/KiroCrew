@@ -24,6 +24,7 @@ from kiro_crew.monitoring.github_provider_errors import (
     REASON_SHARED_COOLDOWN,
     SharedCooldown,
     classify_cli_error,
+    cli_failure,
     provider_exception_kind,
     shared_cooldown,
     shared_cooldown_summary,
@@ -51,6 +52,7 @@ from kiro_crew.monitoring.pull_request import (
     comment_body_fingerprint,
     opaque_provider_check_identity,
     provider_error_result,
+    provider_timestamp,
 )
 from kiro_crew.security import redact
 
@@ -96,7 +98,9 @@ _MAX_SUBJECTS_PER_QUERY = 25
 # interpolated into a query document. Every one of those travels as a typed
 # GraphQL variable instead.
 _ALIAS_RE = re.compile(r"^s(\d+)$")
-_PR_CORE_SELECTION = "number state isDraft headRefOid mergeable mergeStateStatus reviewDecision"
+_PR_CORE_SELECTION = (
+    "number state isDraft headRefOid mergeable mergeStateStatus reviewDecision mergedAt closedAt"
+)
 _ROLLUP_SELECTION = """
 headRefOid
 commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:PAGE_SIZE,after:$CURSOR){
@@ -242,6 +246,9 @@ class GitHubPullRequestResponse:
     pr_comment_body_digest: str = ""
     #: ``PullRequestFacts.person_comment_digest``, set from the same read.
     person_comment_digest: str = ""
+    #: ``mergedAt`` for a merged pull request, ``closedAt`` for a closed one
+    #: (``provider_timestamp``); "" while open or when GitHub sent none.
+    ended_at: str = ""
 
 
 GitHubPullRequestProbeResult = PullRequestProbeResult
@@ -486,7 +493,7 @@ class GitHubPullRequestProvider:
     ) -> set[str]:
         """Re-read the rate-limited subjects on REST and name the ones that recovered.
 
-        A watch reading only GraphQL retires on ``max_provider_errors`` whenever
+        A watch reading only GraphQL learns nothing for as long as
         the account's point budget is spent, with the REST bucket untouched and
         answering. This is the one place that asymmetry is spent.
 
@@ -995,14 +1002,14 @@ class GitHubPullRequestProvider:
             payload = _json_object(proc.stdout)
         except ValueError:
             if proc.returncode != 0:
-                return None, _classified_failure(_classify_cli_error(stderr))
+                return None, cli_failure(stderr)
             return None, (ProviderErrorKind.TRANSIENT, "provider_malformed_response")
         if not isinstance(payload.get("data"), Mapping):
             reported = _reported_error_kinds(payload.get("errors"))
             if reported:
                 return None, _classified_failure(_reduce_provider_errors(reported))
             if proc.returncode != 0:
-                return None, _classified_failure(_classify_cli_error(stderr))
+                return None, cli_failure(stderr)
             # Parseable JSON carrying no ``data`` and reporting no error is a
             # response this adapter cannot read, which is malformed rather than a
             # transport failure.
@@ -1111,6 +1118,9 @@ def _normalize_response(
         checks_complete=checks_complete,
         unresolved_review_threads=unresolved_review_threads,
         review_threads_complete=review_threads_complete,
+        ended_at=provider_timestamp(
+            raw.get("mergedAt") if raw["state"] == "MERGED" else raw.get("closedAt")
+        ),
     )
 
 
@@ -1439,6 +1449,8 @@ def _rest_primary_node(raw: Mapping[str, Any]) -> dict[str, Any]:
         "mergeable": _REST_MERGEABLE[mergeable] if isinstance(mergeable, bool) else "UNKNOWN",
         "mergeStateStatus": _rest_enum(raw.get("mergeable_state")),
         "reviewDecision": _REST_ABSENT_REVIEW_DECISION,
+        "mergedAt": raw.get("merged_at"),
+        "closedAt": raw.get("closed_at"),
     }
 
 
@@ -1617,6 +1629,7 @@ def _build_result(
         previous_observation=previous_observation,
         response=response,
         supplemental_provider_error=supplemental_provider_error,
+        ended_at=response.ended_at,
     )
 
 
@@ -1845,11 +1858,9 @@ def _exception_failure(error: BaseException) -> _Failure:
 
     ``provider_exception_kind`` returns only TRANSIENT or SETUP, so the reason is
     derivable from the kind. The split is not cosmetic: TRANSIENT becomes
-    RETRY_PROVIDER, but only until ``max_provider_errors`` (3 by default) is
-    reached, after which it too retires the monitor; SETUP is not retryable at all
-    and retires it on the FIRST occurrence (STOP_BLOCKED, outcome BLOCKED). So a
-    host fault mislabelled SETUP costs the whole watch immediately rather than
-    after the budget. If that classifier ever gains a third kind, this must gain
+    RETRY_PROVIDER until the runtime budget ends the watch; SETUP is not retryable
+    at all and retires it on the FIRST occurrence (STOP_BLOCKED, outcome BLOCKED).
+    So a host fault mislabelled SETUP costs the whole watch immediately. If that classifier ever gains a third kind, this must gain
     the matching reason rather than stamping ``"provider_setup"`` on it.
     """
     return _classified_failure(provider_exception_kind(error))

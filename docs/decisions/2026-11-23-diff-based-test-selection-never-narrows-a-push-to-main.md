@@ -1,5 +1,6 @@
 # Diff-based test selection never narrows a push to main or release/**, a merge_group run or a scheduled run
 
+Summary: The diff-based test selection from `scripts/ci_test_map.py select` never applies to a push to `main` or `release/**`, a `merge_group` run or a scheduled run; while the merge queue is off, the `CI` push run on `main` is the backstop that catches a selection miss.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-23
 

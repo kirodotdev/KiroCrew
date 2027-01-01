@@ -692,9 +692,27 @@ describe('AssistantMessage', () => {
     expect(screen.queryByText('Stopped at phase 4 as requested')).not.toBeInTheDocument()
   })
 
+  it('draws the words of a note a Stop cut on the chip, so the reply is no empty bubble', () => {
+    const { rerender } = render(<AssistantMessage content="[STEERING steer-abc: I did not repeat" isStreaming={false} slotRunning={false} />)
+    fireEvent.click(screen.getByRole('button', { name: /Steered/ }))
+    expect(screen.getByText('I did not repeat')).toBeInTheDocument()
+    rerender(<AssistantMessage content="[STEERING steer-abc" isStreaming={false} slotRunning={false} />)
+    expect(screen.getByText('Steered')).toBeInTheDocument()
+  })
+
+  it.each([true, false])('covers a credential that a steering note stood inside, streaming: %s', isStreaming => {
+    render(<AssistantMessage content="Use AKIAIOSF[STEERING steer-1a: ok]ODNN7EXAMPLE." isStreaming={isStreaming} slotRunning={isStreaming} />)
+    expect(screen.getByTestId('md').textContent?.trim()).toBe('Use [REDACTED].')
+  })
+
   it('strips the raw [STEERING] marker from the streamed prose', () => {
-    render(<AssistantMessage content={'Doing X [STEERING steer-abc: did Y]'} isStreaming={true} slotRunning={true} />)
+    const row = render(<AssistantMessage content={'Doing X [STEERING steer-abc: did Y]'} isStreaming={true} slotRunning={true} />)
     expect(screen.getByTestId('md')).not.toHaveTextContent('[STEERING')
+    // Nor any part of one that is still arriving, or that a Stop cut.
+    for (const [part, isStreaming] of [['[ST', true], ['[STEERING steer-abc: did', true], ['[STEERING steer-abc: did', false]] as const) {
+      row.rerender(<AssistantMessage content={`Doing X ${part}`} isStreaming={isStreaming} slotRunning={isStreaming} />)
+      expect(screen.getByTestId('md')).toHaveTextContent(/^Doing X$/)
+    }
   })
 
   it('spins and disables the Fork action while its fork is in flight', async () => {
@@ -1387,7 +1405,7 @@ describe('turn stats footer (elapsed time + credits)', () => {
   it('shows a "Cache rebuilt" marker with its reason only on a turn the gateway marked', () => {
     render(<AssistantMessage content="done" isStreaming={false} slotRunning={false} turnStats={{ elapsed_ms: 84_000, credits: 2.5, cache: 'rewrite' }} />)
     const chip = screen.getByTestId('turn-cache-rewrite')
-    const hint = 'This reply had to store the whole conversation again, so it cost more than usual.'
+    const hint = 'This reply stored the whole conversation again and cost more than usual.'
     expect(chip).toHaveTextContent('Cache rebuilt')
     // The reason sits on the app's info tip, which a keyboard can reach: closed,
     // the hint is its title; focus opens it and attaches the hint as its
@@ -1414,7 +1432,7 @@ describe('turn stats footer (elapsed time + credits)', () => {
     expect(chip).toHaveTextContent('Cache likely rebuilt')
     expect(screen.queryByTestId('turn-cache-rewrite')).not.toBeInTheDocument()
     const tip = within(chip).getByRole('button', { name: 'More information' })
-    expect(tip.getAttribute('title')).toMatch(/probably stored again/)
+    expect(tip.getAttribute('title')).toMatch(/likely stored again/)
     expect(tip.getAttribute('title')).toMatch(/estimate/)
     expect(chip.className).not.toMatch(/\bborder\b|\brounded-full\b/)
     expect(screen.getByTestId('turn-stats').textContent!.replace(/\s+/g, ' ').trim()).toMatch(/^2\.50 credits ·\s*1m 24s\s*·\s*Cache likely rebuilt$/)

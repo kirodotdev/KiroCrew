@@ -521,6 +521,36 @@ async def test_an_unsigned_or_forged_manifest_is_a_cache_miss(tmp_path, mock_sel
     assert mod.read_manifest(digest) is None
 
 
+@_PINNED
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sig", ["\u00e9", "\ud800"], ids=["non-ascii", "lone-surrogate"])
+async def test_a_non_ascii_signature_is_a_miss_and_the_deck_is_rendered_over_it(
+    tmp_path, mock_sel, cache, sig
+):
+    f = tmp_path / "deck.pptx"
+    digest = _write_pptx(f)
+    _seed_cache(cache, digest, 1)
+    path = cache / digest / "manifest.json"
+    planted = json.loads(path.read_text(encoding="utf-8"))
+    planted["sig"] = sig
+    path.write_text(json.dumps(planted), encoding="utf-8")
+    with (
+        _validated(f),
+        patch(f"{_MOD}.soffice_path", return_value="/usr/bin/soffice"),
+        patch(f"{_MOD}._run_soffice", AsyncMock(side_effect=_fake_soffice(2))),
+    ):
+        async with TestClient(TestServer(_make_app())) as client:
+            slide = await client.get("/api/file-office-slide", params={"path": str(f), "n": "1"})
+            assert slide.status == 404
+            assert (await slide.json())["code"] == "not_rendered"
+            resp = await client.get("/api/file-office-slides", params={"path": str(f)})
+            assert resp.status == 200
+            body = await resp.json()
+    assert body["count"] == 2
+    # The planted manifest was replaced by the fresh, verifying one.
+    assert mod.read_manifest(digest) == body
+
+
 @pytest.mark.asyncio
 async def test_a_slide_file_that_is_a_symlink_or_altered_is_refused_and_audited(
     tmp_path, mock_sel, cache

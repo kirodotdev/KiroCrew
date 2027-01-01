@@ -9,8 +9,8 @@ chance to unlink the file; a killed fetch every few minutes can fill a disk
 with hundreds of GB of ``tmp_pack_*``) — the file is simply left behind. Git
 itself never goes back for it, so this module is the one reclamation path,
 called from the fetches that run PERIODICALLY into long-lived clones, where
-orphans would pile up without bound — the auto-improvement
-clone-setup/commit/driver sites, Dev Fleet's status refresher (through the backend
+orphans would pile up without bound — the Auto-Improvement
+app's clone, commit and driver sites, Dev Fleet's status refresher (through the backend
 SDK's ``reap_stale_tmp_packs``), and
 ``platform/update_fetch.fetch_and_pin_upstream`` (the update check's 12-hourly
 fetch and the unattended apply's, both into the operator's checkout), and

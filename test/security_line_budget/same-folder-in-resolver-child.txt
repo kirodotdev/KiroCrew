@@ -1,0 +1,2 @@
++76
+The file gate's case- and Unicode-form-only folder comparison (config.paths._same_folder) moves its two lookups into the resolver child as OP_SAME_FOLDER (_child_realpath.same_folder), asked through _run_resolution_bounded, so a share that does not answer costs a killed child within the gate's deadline instead of stalling the check. A comparison with no answer raises PathResolutionStalled, which the gate refuses. A missing spelling beside one that exists is looked up again.

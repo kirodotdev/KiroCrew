@@ -123,6 +123,15 @@ describe('glance reads nothing a field holds', () => {
     expect(g.invalid).toEqual(['x'])
   })
 
+  it('a secret name on the host of a field keeps the host out of the report', () => {
+    for (const [id, controls] of [['row', [`generic|Code ${CODE}`]], ['otp', []]] as const) {
+      render(`<x-code id="${id}" tabindex="0" aria-label="Code ${CODE}"></x-code>`)
+      const root = document.querySelector('x-code')!.attachShadow({ mode: 'open' })
+      root.append(document.createElement('input'))
+      expect(glance().controls).toEqual(controls)
+    }
+  })
+
   it('an alert inside an editable region reads as nothing', () => {
     render(`<div contenteditable="true"><div role="alert">${CODE}</div></div>`)
     expect(glance().alerts).toEqual([])

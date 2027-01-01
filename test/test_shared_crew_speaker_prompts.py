@@ -88,7 +88,9 @@ class TestTurnMessage:
         assert message.count(_NOTE) == 1
         assert message.index(_NOTE) < message.index(_HEADER)
 
-    def test_a_crew_one_person_uses_gets_the_message_it_always_got(self, tmp_path) -> None:
+    def test_a_crew_one_person_uses_gets_the_message_it_always_got(
+        self, tmp_path, frozen_prompt_clock
+    ) -> None:
         plain = _message(tmp_path)
         assert _message(tmp_path, shared_crew=False) == plain
         assert "Several people use this Crew" not in plain

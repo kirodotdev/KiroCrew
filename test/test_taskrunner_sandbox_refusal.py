@@ -36,6 +36,9 @@ from kiro_crew.taskrunner import Step, StepStatus, TaskRun, TaskRunner
 from kiro_crew.taskrunner_parts.run_reporting import live_error
 from kiro_crew.testing.wait import default_timeout
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 _NO_BACKEND = "Sandbox backend unavailable and allow_unsandboxed_exec is not set. Run X."
 _UNSEALABLE = "Cannot seal computer_use.json: a dangling symlink sits there. Remove it."
 _REFUSED_MESSAGE = "the host refused a sandbox"
@@ -282,9 +285,18 @@ _CALLERS = ["machine-owner", "teammate", "app-token", "internal-secret"]
 
 def _caller_request(runner, caller: str):  # type: ignore[no-untyped-def]
     """A request from *caller*; the teammate passes the owner gate as the owner does."""
+    body = {"input": "x"}
+    if caller == "app-token":
+        # An installed app names one of its own agents: one that names none plans nothing.
+        from kiro_crew.config.paths import kiro_agents_dir
+
+        kiro_agents_dir().mkdir(parents=True, exist_ok=True)
+        own = kiro_agents_dir() / "some-app--helper.json"
+        own.write_text('{"name": "helper"}', encoding="utf-8")
+        body["agent"] = "helper"
     request = _request(
         _state(runner),
-        json_body={"input": "x"},
+        json_body=body,
         request_app="some-app" if caller == "app-token" else "",
     )
     if caller == "teammate":

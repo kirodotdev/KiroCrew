@@ -17,6 +17,8 @@ import copy
 import hashlib
 import json
 import logging
+import os
+import stat
 from pathlib import Path
 from typing import Any, Callable
 
@@ -33,6 +35,10 @@ SECTIONS = agent_state.CAPABILITY_SECTIONS
 #: A file field a Bot edit can take out that is not a capability row: the file's
 #: own ``toolsSettings`` (from an add or the upgrade move), one tool's entry per ``remove``.
 TOOLS_SETTINGS = "toolsSettings"
+
+#: How often the fence compares a path with the Bot's own name. A save can land between
+#: the two looks of one comparison and make one file look like two.
+_IDENTITY_LOOKS = 3
 
 
 def skill_catalog(member: str, catalog: Callable[[str], dict[str, str]]) -> dict[str, str]:
@@ -93,16 +99,55 @@ def _revision(spec: Any) -> str:
     return _digest(spec)
 
 
-def _load_spec(member: str) -> tuple[Any, dict]:
-    """Read the owned mate spec; refuse a path that escapes the mate dir."""
-    from kiro_crew.agent import _read_spec_capped, _spec_path_is_safe
+def _names_another_file(own: Path) -> Callable[[Path], bool]:
+    """Whether a path is not the file at *own*: the reader's fence for a Bot's own file.
+
+    The reader follows a link at the name and asks this about where it led, then about
+    the path of the file it opened. The answer is the file's identity, never its spelling:
+    one folder can hold two names that differ only in case. A link at the name is refused,
+    so one put there after the checks in :func:`_load_spec` is never read as this Bot's
+    file. A name that is gone raises ``OSError``, which the reader takes as a failed read.
+    """
+    replaced = own.parent.resolve() / f"{own.name} (deleted)"
+
+    def other(path: Path) -> bool:
+        if path == replaced:
+            # Linux marks the name of a file that was replaced after it was opened. A file
+            # that really has the marked name is another file.
+            return os.path.lexists(replaced)
+        for _ in range(_IDENTITY_LOOKS):
+            at_name = os.lstat(own)
+            if not stat.S_ISREG(at_name.st_mode):
+                return True
+            if os.path.samestat(at_name, os.stat(path)):
+                return False
+        return True
+
+    return other
+
+
+def _load_spec(member: str, *, unread: list[Path] | None = None) -> tuple[Any, dict]:
+    """Read the owned mate spec; refuse a path that escapes the mate dir.
+
+    The file that is read is the one at the Bot's own name, never one a link there leads
+    to (:func:`_names_another_file`). *unread*, when given, gets the path when the refusal
+    came from a disk that failed the read rather than from a file that was refused.
+    """
+    from kiro_crew.agent import _read_spec_capped, _spec_path_shape_refusal
     from kiro_crew.agent_capabilities import CapabilityError
 
     root = mate_agents_dir()
     path = mate_config_path(member)
-    if not _spec_path_is_safe(path, root):
+    try:
+        refusal = _spec_path_shape_refusal(path, root)
+        fence = _names_another_file(path)
+    except (OSError, RuntimeError) as exc:
+        if unread is not None and isinstance(exc, OSError):
+            unread.append(path)
+        raise CapabilityError("invalid_spec") from None
+    if refusal is not None:
         raise CapabilityError("invalid_spec")
-    spec = _read_spec_capped(path)
+    spec = _read_spec_capped(path, fence=fence, unread=unread)
     if not isinstance(spec, dict):
         raise CapabilityError("invalid_spec")
     if "systemPrompt" in spec:
@@ -143,7 +188,7 @@ def _drop_listed_skills(spec: dict, operations: list[dict]) -> dict:
     }
     if not names or not isinstance(spec.get("skills"), list):
         return spec
-    kept = [v for v in spec["skills"] if v not in names]
+    kept = [v for v in spec["skills"] if not (isinstance(v, str) and v in names)]
     if kept:
         spec["skills"] = kept
     else:
@@ -733,30 +778,45 @@ def worker_summary(member: str, catalog: dict[str, str]) -> dict[str, list[dict]
 
 def _edit(
     member: str, body: Any, catalog: dict[str, str], *, commit: bool = False
-) -> tuple[dict, dict, str]:
-    """Shared read-apply-materialize for preview and put. Returns (old, new, path-str)."""
+) -> tuple[dict, dict, dict | None]:
+    """Shared read-apply-materialize for preview and put.
+
+    Returns the tidied file before and after, and the file to write: ``None`` when
+    it would hold what this read found, so a hand edit made meanwhile stays.
+    """
     from kiro_crew.agent_capabilities import CapabilityError, _materialize, _rows, validate_request
 
     request = validate_request(body, commit=commit, sections=(*SECTIONS, TOOLS_SETTINGS))
+    from kiro_crew.agent_capabilities_write_back import read_as_written, write_back
+    from kiro_crew.platform.governance import sanitize_agent_config_governance
+
     path, spec = _load_spec(member)
     if request["revision"] != _revision(spec):
         raise CapabilityError("stale_revision")
     rows = _rows(spec, catalog)
     operations = [op for op in request["operations"] if op["section"] != TOOLS_SETTINGS]
+    # What tidying alone does to the file, which a save must not write back.
+    before = _materialize(spec, rows, catalog)
+    before["name"] = member
     _apply_operations(rows, operations, catalog)
     new_spec = _drop_listed_skills(_materialize(spec, rows, catalog), operations)
     _drop_tools_settings(new_spec, request["operations"])
     new_spec["name"] = member
-    return spec, new_spec, str(path)
+    sanitize_agent_config_governance(new_spec)
+    raw = read_as_written(path)
+    written = write_back(raw, before, new_spec)
+    written["name"] = member
+    # A new prompt must not leave kiro-cli's other spelling to win over it.
+    if before.get("prompt") != new_spec.get("prompt"):
+        written.pop("systemPrompt", None)
+    return spec, new_spec, None if _digest(written) == _digest(raw) else written
 
 
 def preview(member: str, body: Any, catalog: dict[str, str]) -> dict:
     """Preview a mate edit: the resulting view, with a per-row impact diff."""
     from kiro_crew.agent_capabilities import _rows, safe_view
-    from kiro_crew.platform.governance import sanitize_agent_config_governance
 
     old_spec, new_spec, _ = _edit(member, body, catalog)
-    sanitize_agent_config_governance(new_spec)
     view = get(member, catalog)
     # Overlay the view onto the PROPOSED spec so the pane shows the edit result.
     proposed_rows = _rows(new_spec, catalog)
@@ -856,31 +916,50 @@ def put(member: str, body: Any, catalog: dict[str, str]) -> dict:
     never sees a half-written file.
     """
     from kiro_crew.agent import agents_spec_lock
-    from kiro_crew.platform.governance import sanitize_agent_config_governance
 
     root = mate_agents_dir()
     with agents_spec_lock(root):
         path, spec = _load_spec(member)
-        _, new_spec, _ = _edit(member, body, catalog, commit=True)
-        sanitize_agent_config_governance(new_spec)
+        _, new_spec, written = _edit(member, body, catalog, commit=True)
         # The worker base wins for an approval it grants itself, so a removed one
         # is recorded where the worker merge takes it back out. Revocations land
-        # first and re-grants only after the file, so a failed write only narrows.
+        # first and re-grants only after the file. A failed write takes back the ones
+        # this save added.
+        # A file the reader would refuse is refused before either is recorded.
         from kiro_crew import mate_approval_revocations as revocations
         from kiro_crew.agent_capabilities import _rows
+        from kiro_crew.agent_capabilities_fields import file_bytes, require_readable_size
 
         removed, added = revocations.changed_approvals(
             _rows(spec, catalog), _rows(new_spec, catalog)
         )
         base_off, base_on = _base_toggles(member, body)
         regrants = list(dict.fromkeys([*added, *base_on]))
-        revocations.record(member, list(dict.fromkeys([*removed, *base_off])), [])
-        if _digest(new_spec) == _digest(spec):
+        data = b""
+        if written is not None:
+            data = file_bytes(written)
+            require_readable_size(written, data)
+        revoking = list(dict.fromkeys([*removed, *base_off]))
+        # Read before the file is written, so an unreadable record refuses the whole save.
+        held = set(revocations.revoked(member)) if revoking or regrants else set()
+        fresh = [r for r in revoking if r not in held]
+        revocations.record(member, revoking, [])
+        if written is None:
             # Nothing to write (a no-op edit, governance stripped the delta, or
             # only a base approval moved, which lives in the record).
             revocations.record(member, [], regrants)
             return get(member, catalog)
-        atomic_write(path, json.dumps(new_spec, indent=2) + "\n", restrict_to_owner=True)
+        try:
+            atomic_write(path, data, restrict_to_owner=True)
+        except BaseException:
+            # The old file still holds these approvals, so the record goes back
+            # to what it was before this save. Only the ones this save added
+            # leave it. If that fails too, the record stays narrower: more asks.
+            try:
+                revocations.record(member, [], fresh)
+            except Exception:  # noqa: BLE001 - the write's own error is the one raised
+                logger.warning("Bot %r: revocations kept after a failed write", member)
+            raise
         revocations.record(member, [], regrants)
     try:
         from kiro_crew.sel import sel

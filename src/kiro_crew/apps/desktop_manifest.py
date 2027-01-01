@@ -23,6 +23,7 @@ Parsed by :class:`kiro_crew.apps.manifest.AppManifest`; this module never import
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -33,8 +34,20 @@ _ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 _ENTRY_RE = re.compile(r"^(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.m?js$")
 _MAX_ENTRY_LEN = 200
 
-MAX_DESKTOP_WINDOWS = 4
+MAX_DESKTOP_WINDOWS = 5
 MAX_DESKTOP_SHORTCUTS = 4
+
+#: The query parameter in which a desktop shell tells ``GET /api/apps`` the level its
+#: window host serves. Absent, the base level. A query and not a header: a relayed crew
+#: pane's request carries only headers this computer's gateway lists.
+WINDOW_LEVEL_PARAM = "window_level"
+#: Every shell with a window host serves a block of this level: up to four windows.
+BASE_WINDOW_LEVEL = 1
+#: The newest level this gateway knows. Level 2 allows a fifth window.
+WINDOW_LEVEL = 2
+_BASE_LEVEL_WINDOWS = 4
+#: The row field that holds a left-out block: ``{needsWindowLevel, desktop}``.
+LEFT_OUT_FIELD = "desktopLeftOut"
 
 WINDOW_KINDS = ("overlay", "panel", "background")
 #: Where an overlay is: the display under the cursor, or every display at once with
@@ -230,6 +243,44 @@ class DesktopConfig:
         ids = {w.id for w in windows}
         shortcuts = _parse_shortcuts(raw.get("shortcuts", []), ids, errors)
         return cls(windows=windows, shortcuts=shortcuts, errors=errors)
+
+
+def window_level_of(block: Any) -> int:
+    """The level a shell's window host needs to serve a manifest's ``desktop`` *block*."""
+    windows = block.get("windows") if isinstance(block, dict) else None
+    if isinstance(windows, list) and len(windows) > _BASE_LEVEL_WINDOWS:
+        return WINDOW_LEVEL
+    return BASE_WINDOW_LEVEL
+
+
+def announced_window_level(values: Sequence[str]) -> int:
+    """The level a request's :data:`WINDOW_LEVEL_PARAM` *values* announce.
+
+    Missing, repeated or not a small positive number: the base level. Above the newest one
+    this gateway knows: the newest, since a later level serves every earlier block.
+    """
+    text = values[0].strip() if len(values) == 1 else ""
+    if not re.fullmatch(r"[0-9]{1,4}", text):
+        return BASE_WINDOW_LEVEL
+    return min(max(int(text), BASE_WINDOW_LEVEL), WINDOW_LEVEL)
+
+
+def leave_out_newer_desktop(rows: list[dict[str, Any]], level: int) -> None:
+    """Move the ``desktop`` block out of each row's manifest that needs more than *level*.
+
+    A shell refuses a block it does not know whole, and shell code of an app then stands
+    down too, so the user would see nothing. Without the block such a shell keeps what it
+    drew before. The block stays in the row under :data:`LEFT_OUT_FIELD`, which the
+    dashboard puts back, so what it shows a person about the app is complete.
+    """
+    for row in rows:
+        manifest = row.get("manifest")
+        if not isinstance(manifest, dict):
+            continue
+        needed = window_level_of(manifest.get("desktop"))
+        if needed > level:
+            row["manifest"] = {k: v for k, v in manifest.items() if k != "desktop"}
+            row[LEFT_OUT_FIELD] = {"needsWindowLevel": needed, "desktop": manifest["desktop"]}
 
 
 def _parse_windows(raw: Any, errors: list[str]) -> list[DesktopWindow]:

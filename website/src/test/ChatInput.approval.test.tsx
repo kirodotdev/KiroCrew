@@ -2,12 +2,21 @@ import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 
 vi.mock("@radix-ui/react-dropdown-menu", async () => await import("./__mocks__/@radix-ui/react-dropdown-menu"))
 vi.mock("@radix-ui/react-popover", async () => await import("./__mocks__/@radix-ui/react-popover"))
+// The card draws the command through a lazily loaded code view. Its chunk
+// would finish loading in whichever test runs next, so the plain text view
+// that the real one shows while it loads stands in for it.
+vi.mock('../pierre', async () => {
+  const actual = await vi.importActual<typeof import('../pierre')>('../pierre')
+  const { PlainCodeFallback } = await vi.importActual<typeof import('../pierre/PlainCodeFallback')>('../pierre/PlainCodeFallback')
+  return { ...actual, PierreCode: ({ file }: { file: { contents: string } }) => <PlainCodeFallback text={file.contents} /> }
+})
 
 import { act, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { renderWithProviders, createTestStore } from './helpers'
 import ChatInput from '../components/ChatInput'
 import { api, ApiError } from '../api/client'
 import { i18nT } from '../i18n/t'
+import backendPhrases from '../lib/backendPhrases.json'
 import { queryPendingApprovalAction } from '../pages/chat/composerFocus'
 import { sseSubagentPending, sseSubagentSpawn, sseSubagentTool } from '../store/chatSlice'
 import type { RootState } from '../store'
@@ -78,6 +87,18 @@ describe('ChatInput approval flow', () => {
     // A card that can take Trust needs no line explaining its absence.
   })
 
+  it.each([
+    ['wake_shared_crew', 'while the Shared Crew preview is on, and someone else may have written in this chat'],
+    ['wake_outside_turn', 'the job may have come from outside your own messages'],
+    ['a_rule_this_build_does_not_know', ''],
+  ])('says why the chat mode did not answer a job wake: %s', (reason, text) => {
+    const state = stateWithApproval()
+    Object.assign(state.chat!.messages[1].meta!, { mode_set_aside: reason })
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
+    if (text) expect(screen.getByTestId('mode-set-aside')).toHaveTextContent(text)
+    else expect(screen.queryByTestId('mode-set-aside')).toBeNull()
+  })
+
   it('keeps the tool label readable on a narrow row, so the buttons wrap below it (#47111)', () => {
     const store = createTestStore(stateWithApproval())
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
@@ -100,7 +121,7 @@ describe('ChatInput approval flow', () => {
     return createTestStore(state)
   }
 
-  it('a soft-confirm card offers Allow once, Always allow and Reject, with its warning and no Trust', () => {
+  it('a soft-confirm card offers Allow once, Always allow and Reject, with its warning and no Trust', async () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store: softConfirmCard() })
     const row = screen.getByTestId('approval-actions-row')
     expect(within(row).getByTestId('soft-confirm-allow-once')).toHaveTextContent('Allow once')
@@ -114,15 +135,47 @@ describe('ChatInput approval flow', () => {
     expect(screen.queryByText('Tired of confirming every step?')).toBeNull()
     fireEvent.click(within(row).getByTestId('soft-confirm-allow-once'))
     expect(api.decideApproval).toHaveBeenCalledWith(expect.objectContaining({ id: 'ap-123' }), 'approve', expect.stringMatching(/^r_/))
+    // The answer lands: the one-shot receipt shows at once, and the card fades out on its own clock.
+    expect(await screen.findByTestId('approval-receipt')).toHaveTextContent('Allowed once')
+    await waitFor(() => expect(screen.queryByTestId('approval-actions-row')).toBeNull())
+  })
+
+  it.each([
+    ['aws ec2', 'Allow for this session: all aws ec2 commands'],
+    ['aws ec2\nlimit:git push', 'Allow for this session: all aws ec2 commands and git push'],
+  ])('names every scope a yes covers for the session (%j), and leaves no "Allowed once" receipt', async (covers, name) => {
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: softConfirmCard({ session_allow: covers }) })
+    const allow = screen.getByTestId('soft-confirm-allow-once')
+    expect(allow.textContent).toBe(name)
+    expect(screen.getByTestId('soft-confirm-warning')).not.toHaveTextContent('Allow once')
+    fireEvent.click(allow)
+    await waitFor(() => expect(api.decideApproval).toHaveBeenCalledWith(expect.objectContaining({ id: 'ap-123', scope: 'session' }), 'approve', expect.stringMatching(/^r_/)))
+    await waitFor(() => expect(screen.queryByTestId('approval-actions-row')).toBeNull())
+    expect(document.body.textContent).not.toContain('Allowed once')
+  })
+
+  it.each([
+    ['1', 'Allow for this session'],
+    ['1\nlimit:its rule to ask before a build', 'Allow for this session: its rule to ask before a build'],
+  ])('an ordinary card whose yes covers its kind says so on its primary button (%j), beside a Trust it does not need', (covers, name) => {
+    const state = stateWithApproval()
+    // The server offers no standing grant on such a card (`_note_session_scope`).
+    for (const field of ['trust_grantable', 'trust_command_grantable', 'trust_base_grantable', 'is_read_only']) delete state.chat!.messages[1].meta![field]
+    Object.assign(state.chat!.messages[1].meta!, { session_allow: covers })
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
+    expect(screen.getByRole('button', { name })).toHaveAttribute('data-approval-primary')
+    expect(screen.queryByRole('button', { name: 'Allow once' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Trust' })).toHaveAccessibleDescription('Not needed: allowing this already covers the session.')
   })
 
   it('an Always allow tier on a soft-confirm card approves the call with no "Allowed once" receipt', async () => {
     // The tier saved a standing allow (or turned the rule off) before the call
     // was approved, so a line saying it asks again next time would be false.
-    renderWithProviders(<ChatInput {...defaultProps} />, { store: softConfirmCard({ soft_confirm_rule: 'aws s3 rb' }) })
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: softConfirmCard({ soft_confirm_rule: 'aws s3 rb', session_allow: 'aws s3' }) })
     fireEvent.click(screen.getByTestId('soft-confirm-always'))
     fireEvent.click(await screen.findByTestId('soft-confirm-always-rule'))
-    await waitFor(() => expect(api.decideApproval).toHaveBeenCalledWith(expect.objectContaining({ id: 'ap-123' }), 'approve', expect.stringMatching(/^r_/)))
+    // What was saved is the standing answer, so the approve itself covers this one call.
+    await waitFor(() => expect(api.decideApproval).toHaveBeenCalledWith(expect.not.objectContaining({ scope: 'session' }), 'approve', expect.stringMatching(/^r_/)))
     await act(async () => { await Promise.resolve() })
     expect(screen.queryByTestId('approval-receipt')).not.toBeInTheDocument()
     expect(document.body.textContent).not.toContain('Allowed once')
@@ -362,10 +415,57 @@ describe('ChatInput approval flow', () => {
     expect(screen.getByTestId('approval-input')).toHaveTextContent('#team')
   })
 
-  it('opens with a status pill where the lock was', () => {
+  it.each([
+    ['simplified', '', true], ['raw', '', false], ['raw, of a request the gateway could not verify', backendPhrases.unverifiedChildPrefix, false],
+  ] as const)('titles a Computer Use call by what it does and where, with the tool named under it: %s names', (_how, warning, simplified) => {
+    if (!simplified) {
+      localStorage.setItem('mc-chat-config', JSON.stringify({ simplifiedToolNames: false }))
+      onTestFinished(() => localStorage.removeItem('mc-chat-config'))
+    }
+    const state = stateWithApproval()
+    const msg = state.chat!.messages[1]
+    msg.content = `Tool: ${warning}@kirocrew-computer/computer_set_value`
+    msg.meta = { ...msg.meta, is_shell: '', is_read_only: '', tool_name: 'computer_set_value', mcp_server: 'kirocrew-computer', computer_control: 'Date', tool_input: '{"app":"TextEdit","element_index":4,"value":"3"}', full_command: undefined, base_command: undefined, trust_command_grantable: undefined, trust_base_grantable: undefined }
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
+    expect(screen.getByText(`${warning}Fill in "Date" in TextEdit`)).toBeInTheDocument()
+    expect(screen.queryByText('Computer set value')).not.toBeInTheDocument()
+    expect(screen.getByText('computer_set_value')).toBeInTheDocument()
+    expect(screen.getByTestId('approval-input')).toHaveTextContent('value')
+  })
+
+  it.each([['', 'Update the date', 'Fill in a field in TextEdit, button or field not named: Tidy up'], [backendPhrases.unverifiedChildPrefix, `${backendPhrases.unverifiedChildPrefix}Fill in a field in TextEdit, button or field not named: Tidy up`, 'Update the date']])(
+    'keeps a Computer Use call and the gateway\'s warning (%s) beside the agent\'s own words, the warning first', (warning, heading, under) => {
+      const state = stateWithApproval()
+      const msg = state.chat!.messages[1]
+      msg.content = `Tool: ${warning}Tidy up`
+      msg.meta = { ...msg.meta, is_shell: '', tool_name: 'computer_set_value', mcp_server: 'kirocrew-computer', tool_purpose: 'Update the date', tool_input: '{"app":"TextEdit","element_index":4,"value":"3"}', full_command: undefined, base_command: undefined }
+      renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
+      expect(screen.getByText(heading)).toBeInTheDocument()
+      expect(screen.getByTestId('approval-purpose')).toHaveTextContent(under)
+    })
+
+  it.each([['a command that is called like one', { is_shell: '1' }], ['a tool name that is no text', { is_shell: '', tool_name: 7 }]])('a card stands, with its own title, for %s', (_what, meta) => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ simplifiedToolNames: false }))
+    onTestFinished(() => localStorage.removeItem('mc-chat-config'))
+    const state = stateWithApproval()
+    const msg = state.chat!.messages[1]
+    msg.content = meta.is_shell ? 'mcp__kirocrew-computer__computer_list_apps' : 'Tidy up'
+    msg.meta = { ...msg.meta, tool_input: '', full_command: undefined, base_command: undefined, ...meta }
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
+    expect(screen.getByTestId('approval-card')).toHaveTextContent(msg.content!)
+    expect(screen.queryByText('Look at open apps')).not.toBeInTheDocument()
+  })
+
+  it('opens with a status pill where the lock was', async () => {
     const { container } = renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
-    expect(screen.getByText('Waiting for approval')).toBeInTheDocument()
+    const pill = screen.getByText('Waiting for approval')
     expect(container.querySelector('svg.lucide-lock')).toBeNull()
+    // Its dot holds still. A motion element carries an inline style, but only from
+    // its first frame on.
+    const dot = pill.querySelector('.bg-current')!
+    await act(async () => { for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame) })
+    expect(dot.getAttribute('style')).toBeNull()
+    expect(dot.className).not.toContain('animate-')
   })
 
   it('Allow once is the primary control and the chord\'s landing spot, and grants nothing standing', async () => {
@@ -394,6 +494,37 @@ describe('ChatInput approval flow', () => {
         'slot-1', 'trust_reads', { response_id: expect.stringMatching(/^r_/), request_id: 'ap-123', origin: 'native', request_mid: 'mid-123' }
       )
     })
+  })
+
+  it('keeps the card open and says why when chats are still loading', async () => {
+    vi.mocked(api.approveChatSlot).mockRejectedValueOnce(
+      new ApiError(409, 'refused', JSON.stringify({ code: 'session_loading' })),
+    )
+    const store = createTestStore(stateWithApproval())
+    renderWithProviders(<ChatInput {...defaultProps} />, { store })
+    openTrust()
+    clickTrustRow('Read-only commands')
+    await waitFor(() => {
+      expect(api.approveChatSlot).toHaveBeenCalled()
+    })
+    await waitFor(() => {
+      expect(screen.getByText(i18nT('components.approvalModePicker.chats_loading'))).toBeInTheDocument()
+    })
+    expect(screen.getByRole('button', { name: 'Allow once' })).toBeEnabled()
+  })
+
+  it.each([
+    ['Allow once', () => fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))],
+    ['Reject', () => rejectVia('Reject once')],
+  ])('tells %s on a loading chat to try again, not to pick a mode', async (_name, press) => {
+    vi.mocked(api.decideApproval).mockRejectedValueOnce(
+      new ApiError(409, 'refused', JSON.stringify({ code: 'session_loading' })),
+    )
+    const store = createTestStore(stateWithApproval())
+    renderWithProviders(<ChatInput {...defaultProps} />, { store })
+    press()
+    expect(await screen.findByText('Chats are still loading. Try again in a moment.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Allow once' })).toBeEnabled()
   })
 
   it('keeps the approval row at three controls for a read-only command', () => {
@@ -762,6 +893,24 @@ describe('ChatInput approval flow', () => {
  * (turn stopped / timed out / process replaced), so it answers 404. The card
  * must clear instead of lingering on screen with every button dead.
  */
+describe('ChatInput with several open approvals', () => {
+  it('leaves the first card in place when a second request arrives, and counts them', async () => {
+    const store = createTestStore(stateWithApproval())
+    renderWithProviders(<ChatInput {...defaultProps} />, { store })
+    expect(screen.queryByTestId('approval-position')).not.toBeInTheDocument()
+    const button = screen.getByText('Allow once')
+    act(() => {
+      store.dispatch(sseChatMessage({ slot: 'slot-1', role: 'permission', content: 'Running: rm -r dir_two', meta: { approval_id: 'ap-two', mid: 'mid-two', tool_input: '{"command":"rm -r dir_two"}', full_command: 'rm -r dir_two', base_command: 'rm', tool_call_id: 'tc-two' } }))
+    })
+    expect(screen.getByTestId('approval-position')).toHaveTextContent('1 of 2')
+    expect(screen.getByText('Allow once')).toBe(button)
+    expect(screen.getByTestId('approval-card')).not.toHaveTextContent('dir_two')
+    fireEvent.click(button)
+    await waitFor(() => expect(screen.getByTestId('approval-card')).toHaveTextContent('dir_two'))
+    expect(screen.queryByTestId('approval-position')).not.toBeInTheDocument()
+  })
+})
+
 describe('ChatInput orphaned approval (404)', () => {
   const notFound = () => new ApiError(404, 'no pending approval')
 
@@ -839,7 +988,7 @@ describe('ChatInput orphaned approval (404)', () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
     fireEvent.click(screen.getByText('Allow once'))
     // A replacement process asks again under the same approval id.
-    store.dispatch({ type: 'chat/appendMessage', payload: { role: 'permission', content: 'Running: ls /tmp', meta: { ...first.meta, mid: 'm-new' } } })
+    act(() => { store.dispatch({ type: 'chat/appendMessage', payload: { role: 'permission', content: 'Running: ls /tmp', meta: { ...first.meta, mid: 'm-new' } } }) })
     expect(store.getState().chat.messages.filter(m => m.meta?.approval_id === 'ap-123')).toHaveLength(2)
     reject(new ApiError(409, 'already answered', JSON.stringify({ code: 'already_resolved', decision: winner })))
     await waitFor(() => expect(store.getState().chat.messages.find(m => m.meta?.mid === 'm-old')?.meta?.resolved).toBe('approved'))
@@ -878,7 +1027,7 @@ describe('ChatInput orphaned approval (404)', () => {
     await waitFor(() => expect(api.decideApproval).toHaveBeenCalledTimes(1))
     // A replacement request reuses the id with a new card row before the reply.
     const first = store.getState().chat.messages.find(m => m.meta?.mid === 'mid-1')!
-    store.dispatch(sseChatMessage({ slot: 'slot-1', role: 'permission', content: first.content, meta: { ...first.meta, mid: 'mid-2' } }))
+    act(() => { store.dispatch(sseChatMessage({ slot: 'slot-1', role: 'permission', content: first.content, meta: { ...first.meta, mid: 'mid-2' } })) })
     rejectCall(notFound())
     await waitFor(() => {
       const rows = store.getState().chat.messages.filter(m => m.meta?.approval_id === 'ap-123')
@@ -979,12 +1128,14 @@ describe('ChatInput sub-agent spawn-approval banner', () => {
     expect(store.getState().chat.subagents.a1.approving).toBeFalsy()
   })
 
-  it('clicking a per-agent Reject rejects only that sub-agent', () => {
+  it('clicking a per-agent Reject rejects only that sub-agent', async () => {
     const store = createTestStore(stateWithPendingSpawn(3))
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
     fireEvent.click(screen.getByRole('button', { name: 'Reject sub-agent: task 3' }))
     expect(api.decideApproval).toHaveBeenCalledWith(spawnTarget('a3'), 'reject')
     expect(api.decideApproval).toHaveBeenCalledTimes(1)
+    // The accepted rejection ends that sub-agent's card.
+    await waitFor(() => expect(store.getState().chat.subagents.a3.status).toBe('stopped'))
   })
 
   /**
@@ -999,14 +1150,13 @@ describe('ChatInput sub-agent spawn-approval banner', () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
     fireEvent.click(screen.getByRole('button', { name: /^Reject$/ }))
     await waitFor(() => {
-      expect(store.getState().chat.subagents.a1.status).toBe('error')
+      expect(store.getState().chat.subagents.a1.status).toBe('stopped')
     })
-    // The optimistic terminate fills the same verbatim error slot the WS retire
-    // path does, so it must carry the catalog sentence, not the raw token.
-    const rejectedCopy = i18nT('hooks.useWebSocket.approval_rejected')
-    expect(rejectedCopy).toBe('The approval was rejected, so the request was denied.')
-    expect(store.getState().chat.subagents.a1.error).toBe(rejectedCopy)
-    expect(store.getState().chat.subagents.a1.error).not.toBe('rejected')
+    // The person's own no: a stop that says who made it, never an error.
+    expect(store.getState().chat.subagents.a1.startRejected).toBe(true)
+    expect(store.getState().chat.subagents.a1.error).toBeUndefined()
+    // The row shows this catalog sentence, never the raw `rejected` token.
+    expect(i18nT('hooks.useWebSocket.approval_rejected')).toBe('The approval was rejected. The request was denied.')
     // No longer pending -> the banner unmounts.
     await waitFor(() => {
       expect(screen.queryByText(/awaiting your approval to run/)).not.toBeInTheDocument()
@@ -1066,7 +1216,7 @@ describe('ChatInput sub-agent spawn-approval banner', () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
     fireEvent.click(screen.getByRole('button', { name: 'Reject sub-agent: task 2' }))
     await waitFor(() => {
-      expect(store.getState().chat.subagents.a2.status).toBe('error')
+      expect(store.getState().chat.subagents.a2.status).toBe('stopped')
     })
     expect(store.getState().chat.subagents.a1.status).toBe('pending')
     expect(store.getState().chat.subagents.a3.status).toBe('pending')
@@ -1097,11 +1247,13 @@ describe('ChatInput sub-agent spawn-approval banner', () => {
     expect(store.getState().chat.subagents.a1.approving).toBe(true)
   })
 
-  it('clicking Reject rejects the pending spawn via the approvals API', () => {
+  it('clicking Reject rejects the pending spawn via the approvals API', async () => {
     const store = createTestStore(stateWithPendingSpawn(1))
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
     fireEvent.click(screen.getByRole('button', { name: /^Reject$/ }))
     expect(api.decideApproval).toHaveBeenCalledWith(spawnTarget('a1'), 'reject')
+    // The accepted rejection ends the card.
+    await waitFor(() => expect(store.getState().chat.subagents.a1.status).toBe('stopped'))
   })
 
   it('a press on a spawn that names no request sends nothing and withdraws it as gone', async () => {
@@ -1268,7 +1420,7 @@ describe('ChatInput sub-agent spawn-approval banner', () => {
 
     // The chip's poll (or the card's re-read) answers: the inventory holds no
     // row, so the card retires and "couldn't check" is no longer true.
-    await store.dispatch(reconcileGoneSubagent({ slot: 'slot-1', id: 'a1', approval_id: 'spawn:a1' }))
+    await act(async () => { await store.dispatch(reconcileGoneSubagent({ slot: 'slot-1', id: 'a1', approval_id: 'spawn:a1' })) })
     await waitFor(() => expect(screen.queryByTestId('spawn-liveness-error')).not.toBeInTheDocument())
     expect(store.getState().chat.subagents.a1.status).toBe('stopped')
     const gone = i18nT('components.approvalCard.approval_no_longer_pending')

@@ -20,6 +20,12 @@ NEW = "2026-06-01T00:00:00+00:00"
 NOT_STRINGS = [1700000000, None, [1], {"a": 1}]
 
 
+@pytest.fixture(autouse=True)
+def _no_official_packs(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests list the person's own themes; ``test_official_themes.py`` lists ours."""
+    _floor_monkeypatch.setattr(th, "_OFFICIAL_THEME_SLUGS", ())
+
+
 @pytest.fixture
 def themes_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home = tmp_path / "crew-home"
@@ -110,4 +116,7 @@ def test_each_row_keeps_the_values_it_was_read_with(themes_dir: Path) -> None:
         "created_at": NEW,
         "source": "installed",
         "level": 3,
+        # No source record (installed by hand, not through install): not refreshable.
+        "refreshable": False,
+        "install_source": None,
     }

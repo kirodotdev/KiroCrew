@@ -1,5 +1,6 @@
 # Choosing KAS runs Kiro Crew's own engine and sign-in when kiro-cli's relay cannot run
 
+Summary: Choosing KAS means Kiro Crew's own engine and sign-in: where kiro-cli's relay cannot run, the spawn takes the bundle route, the gateway installs a missing engine, every KAS prompt points to the Kiro sign-in, and the switch is logged and shown; a stored Kiro CLI pick stays on kiro-cli.
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-10-30
 

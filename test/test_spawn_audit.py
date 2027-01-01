@@ -25,7 +25,7 @@ through that wrapper" the finding asks for.
 The agent-influenced sites — the MCP server probe
 (``mcp_discovery.probe_server``), the TaskRunner test command
 (``task_executor.run_tests``), TaskRunner git operations
-(``git_coord._git`` / ``_is_git_repo``), and authenticated source-provider
+(``git_coord._git`` / ``_probe_git_repo``), and authenticated source-provider
 fetches (``source_providers._run_json``) — are routed through
 ``sandboxed_spawn_argv`` and MUST stay routed (see
 ``test_agent_influenced_sites_are_routed``).
@@ -97,8 +97,7 @@ def _is_bundled_skill_asset(path: Path) -> bool:
     Two shapes hold the same kind of thing:
 
     * ``builtin_skills/**`` -- the top-level bundled skills.
-    * ``apps/builtins/<app>/skills/**`` -- skills an app ships with itself
-      (Auto-Improvement's ``ai-discover`` and ``metric-design``).
+    * ``apps/builtins/<app>/skills/**`` -- skills an app ships with itself.
     * ``dashboard_templates/builtin/<id>/helpers/**`` -- a Dashboard template's upkeep
       helpers, which ``dashboard_upkeep`` copies into the crewmate's upkeep skill.
 
@@ -176,8 +175,11 @@ _SPAWN_NAMES = {
     # platform_compat's timeout-kills-the-tree run; its call sites must stay visible.
     "run_killing_tree_on_timeout",
     "stdlib_run_killing_tree_on_timeout",
+    "run_stopping_own_tree_on_timeout",
     # The backend SDK's own-interpreter start; a call site of it must stay visible.
     "spawn_python",
+    # The off-loop module's whole-command-line start; its call sites must stay visible.
+    "create_subprocess_command_line",
 }
 
 # Tokens whose presence anywhere in the enclosing function marks the spawn as
@@ -859,7 +861,7 @@ def test_agent_influenced_sites_are_routed():
         "mcp_discovery_probe.py::probe_server",
         "task_executor.py::run_tests",
         "git_coord.py::_git",
-        "git_coord.py::_is_git_repo",
+        "git_coord.py::_probe_git_repo",
         "dashboard/source_providers/runner.py::_run_provider",
     ):
         assert key not in unrouted, (

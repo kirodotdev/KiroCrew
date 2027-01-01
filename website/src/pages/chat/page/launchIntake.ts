@@ -1,28 +1,28 @@
 import { useCallback, useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
-import type { SetURLSearchParams } from 'react-router-dom'
+import type { ChatAddress } from '../useChatAddress'
 
 import type { LaunchOrigin } from '../../../api/client/chat'
 import type { ChatLaunchOptions } from '../../../app-sdk'
 import { chatLaunchOpensDraft } from '../../../app-sdk/chatLaunch'
 import type { ComposerDraftStore } from '../../../chat-core/composer/draftStore'
+import { terminalCommand } from '../../../hooks/useTerminalCommand'
 import { i18nT } from '../../../i18n/t'
 import type { AppDispatch } from '../../../store'
 import { createSlot, setPendingInput } from '../../../store/chatSlice'
 import { addNotification } from '../../../store/notificationsSlice'
-import { mergeIntoDraft, setDraft } from '../../../utils/chatDrafts'
+import { mergeIntoDraft, setDraft, trimTrailingNewlines } from '../../../utils/chatDrafts'
 import { consumeChatHandoff, handoffToChat, persistClaimedChatHandoffs, subscribeChatHandoff } from '../../../utils/errorReport'
-import { PREFILL_STORAGE_KEY, writePrefill } from '../../../utils/navIntent'
+import { PREFILL_HANDOFF_PARAM, takePrefillHandoff, writePrefill } from '../../../utils/navIntent'
 import { markExternalPrefill, takeExternalPendingInput } from '../../../utils/externalPrefill'
 import { sendAsChallenge, takeChallengeAutoSend } from '../../../utils/channelChallengeSend'
-import { safeSetSessionItem } from '../../../utils/safeStorage'
 import { revealComposer } from '../composerFocus'
 import { uniqueNotificationTs } from './notificationTs'
 
 /**
  * How text reaches the composer from outside a keystroke: the Redux
- * `pendingInput` hand-off (the command palette, a follow-up card), a popout's
- * `?prefill=` fallback URL, an error surface's "Ask the agent" hand-off, an
- * app's launch intent, the auto-send those arm, and a
+ * `pendingInput` hand-off (the command palette, a follow-up card), a session
+ * link's `?prefill=` and a popout's fallback hand-off, an error surface's "Ask
+ * the agent" hand-off, an app's launch intent, the auto-send those arm, and a
  * widget action's prefill. Only an explicit request
  * (`?autoSend=1`, a signed token, an app launch) ever sends; everything else
  * seeds the composer for the user to review.
@@ -39,7 +39,7 @@ interface PendingInputIntakeOptions {
   activeSlot: string | null
   embedded: boolean | undefined
   searchParams: URLSearchParams
-  setSearchParams: SetURLSearchParams
+  writeAddress: ChatAddress['writeAddress']
   dispatch: AppDispatch
   autoSendRef: MutableRefObject<string | null>
   newSessionRef: MutableRefObject<boolean>
@@ -50,7 +50,7 @@ interface PendingInputIntakeOptions {
   raisePrefillHint: () => void
 }
 
-/** The Redux `pendingInput` hand-off and the `?prefill=` fallback URL. */
+/** The Redux `pendingInput` hand-off, the `?prefill=` fallback URL and a pop-out's `?prefillFrom=` hand-off. */
 export function usePendingInputIntake({
   pendingInput,
   pendingInputSend,
@@ -58,7 +58,7 @@ export function usePendingInputIntake({
   activeSlot,
   embedded,
   searchParams,
-  setSearchParams,
+  writeAddress,
   dispatch,
   autoSendRef,
   newSessionRef,
@@ -80,7 +80,7 @@ export function usePendingInputIntake({
       const external = takeExternalPendingInput(pendingInput)
       const shouldAutoSend = embedded || external ? false : (pendingInputSend && connected) || searchParams.get('autoSend') === '1'
       const wantNew = embedded ? false : searchParams.get('newSession') === '1'
-      if (!embedded && (searchParams.get('prefill') || shouldAutoSend)) setSearchParams({}, { replace: true })
+      if (!embedded && (searchParams.get('prefill') || shouldAutoSend)) writeAddress('?', { replace: true })
       if (shouldAutoSend) {
         autoSendRef.current = pendingInput
         newSessionRef.current = wantNew
@@ -106,29 +106,30 @@ export function usePendingInputIntake({
         raisePrefillHint()
       }
     }
-  }, [pendingInput, pendingInputSend, connected, activeSlot, dispatch, searchParams, setSearchParams, saveDraftsDebounced, embedded, raisePrefillHint, setInput,
+  }, [pendingInput, pendingInputSend, connected, activeSlot, dispatch, searchParams, writeAddress, saveDraftsDebounced, embedded, raisePrefillHint, setInput,
     autoSendRef, newSessionRef, setAutoSendTick, drafts])
 
-  // Consume ?prefill= — the no-main-window fallback path for navigation
-  // intents forwarded from a popout (see utils/popoutController.ts). The
-  // fallback opens `/chat?sid=<slot>&prefill=<prompt>` in a fresh tab, which
-  // has no sessionStorage of its own yet: seed PREFILL_STORAGE_KEY from the
-  // param so the slot-restore effect prefills the composer when the ?sid slot
-  // activates, then strip the param (keep ?sid) so the prompt doesn't leak
-  // into history/bookmarks or re-seed on refresh.
+  // Consume a session link's ?sid=&prefill= and a popout's ?sid=&prefillFrom=
+  // hand-off (the no-main-window fallback of utils/popoutController.ts). A fresh
+  // tab has no sessionStorage of its own yet: seed the keyed prefill so the
+  // slot-restore effect fills the composer when the ?sid slot activates, then
+  // strip both params (keep ?sid) so the prompt doesn't leak into
+  // history/bookmarks or re-seed on refresh. Whoever built the link chose the
+  // ?prefill= text, so it is marked like the ?new=1&prefill= seed; the hand-off
+  // is only ever written by this dashboard's own pages, and is taken (and
+  // removed) whenever the tab that names it loads.
   useEffect(() => {
     if (embedded) return
     const sp = new URLSearchParams(window.location.search)
     const prefill = sp.get('prefill')
-    if (prefill === null) return
+    const handoff = sp.get(PREFILL_HANDOFF_PARAM)
+    if (prefill === null && handoff === null) return
     const sid = sp.get('sid') || sp.get('slot')
-    if (sid && prefill) {
-      safeSetSessionItem(
-        PREFILL_STORAGE_KEY,
-        JSON.stringify({ slotKey: sid, prompt: prefill, ts: Date.now() }),
-      )
-    }
+    const handed = handoff ? takePrefillHandoff(handoff) : null
+    if (sid && handed) writePrefill(sid, handed)
+    else if (sid && prefill) writePrefill(sid, prefill, true)
     sp.delete('prefill')
+    sp.delete(PREFILL_HANDOFF_PARAM)
     const qs = sp.toString()
     // PRESERVE the existing state: react-router keeps its stack position in
     // history.state.idx, and replacing it with {} makes idx NaN for every
@@ -242,6 +243,7 @@ export function useErrorHandoffIntake({
       dispatch(addNotification({
         ts: uniqueNotificationTs(),
         kind: 'agent',
+        _local: true,
         priority: 'critical',
         title: restageTitle,
         body: restageBody,
@@ -509,6 +511,11 @@ interface AutoSendIntakeOptions {
   widgetPrefillRef: MutableRefObject<string | null>
   setInput: ComposerDraftStore['set']
   raisePrefillHint: () => void
+  /** False while the page shows no composer of its own (Split View, a crew
+   *  window): a widget's text is declined, not put in a draft nobody sees. */
+  composerShown?: boolean
+  /** The live draft: a widget's text is never added to a terminal command. */
+  getInput?: ComposerDraftStore['get']
 }
 
 /** The armed auto-send, and a widget action's composer prefill. */
@@ -521,6 +528,8 @@ export function useAutoSendIntake({
   widgetPrefillRef,
   setInput,
   raisePrefillHint,
+  composerShown = true,
+  getInput,
 }: AutoSendIntakeOptions) {
   // Auto-send when navigated with ?autoSend=1 or ?token= with prompt
   useEffect(() => {
@@ -550,15 +559,19 @@ export function useAutoSendIntake({
   // and presses Enter. We also record the pre-filled text so the resulting
   // send is tagged meta.origin='widget' for forensics.
   useEffect(() => {
+    if (!composerShown) return
     const handler = (e: Event) => {
       const text = (e as CustomEvent).detail?.text
       if (typeof text !== 'string' || !text) return
+      if (getInput && terminalCommand(getInput()) !== null) return
+      e.preventDefault() // taken: lib/widgetAction.ts says so when no chat takes it
       widgetPrefillRef.current = text
-      setInput(prev => (prev.trim() ? `${prev.trimEnd()}\n${text}` : text))
+      setInput(prev => (prev.trim() ? `${trimTrailingNewlines(prev)}\n${text}` : text))
       raisePrefillHint()
-      revealComposer()
+      // A full-screen artifact keeps the focus: the composer is behind it.
+      if (!document.querySelector('[aria-modal="true"]')) revealComposer()
     }
     window.addEventListener('mc-widget-send', handler)
     return () => window.removeEventListener('mc-widget-send', handler)
-  }, [raisePrefillHint, setInput, widgetPrefillRef])
+  }, [composerShown, getInput, raisePrefillHint, setInput, widgetPrefillRef])
 }

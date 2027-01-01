@@ -1,5 +1,6 @@
 # A named engine sub-agent keeps only the chat agent's servers where no person may answer its ask
 
+Summary: Behind the default-off `kas_subagents` preview, outside a person's own dashboard chat on the default agent and member `default`'s chat on it, a named agent run as an engine sub-agent keeps only the MCP servers it declares exactly as the chat's agent does, because no person may be there to approve a call to its other servers. Supersedes in part the 2026-11-24 entry's "own third-party MCP servers" clause for a named agent.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-24
 Supersedes: 2026-11-24-conductors-hand-work-to-sessions-and-engine-sub-agents-replace-spawn-run.md (in part, for its "with that agent's own tools and third-party MCP servers" clause only, as it applies to a named agent outside a person's own dashboard chat on the default agent and the crew member named `default`'s chat on it; every other rule of that entry stands)

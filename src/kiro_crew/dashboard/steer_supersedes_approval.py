@@ -7,7 +7,8 @@ elicitation card is cancelled. The tool result then returns, and the steer
 reaches the model at the boundary that follows.
 
 Only the owner's own steer settles a card. Steers from a peer, an app, an
-automation or a Shared Crew teammate leave the card open.
+automation or a Shared Crew teammate leave the card open. So does a phrase of a
+hands-free session for an approval: it goes by itself, so it was not said to the card.
 """
 
 from __future__ import annotations
@@ -16,6 +17,8 @@ import logging
 from typing import TYPE_CHECKING
 
 from kiro_crew.agent_sdk.elicitation import ELICITATION_CANCEL
+from kiro_crew.dashboard.crew_api_question_index import SUPERSEDED, elicitation_ended
+from kiro_crew.dashboard.deferred_approvals import is_deferred
 from kiro_crew.dashboard.interaction_coordinator import native_resolution_target
 
 if TYPE_CHECKING:
@@ -35,8 +38,10 @@ SUPERSEDED_REJECTION_REASON = (
 SUPERSEDED_SEL_OUTCOME = "rejected_by_steer"
 
 
-def reject_approvals_superseded_by_steer(state: "DashboardState", slot: "_ChatSlot") -> None:
-    """Settle every card still open on *slot*.
+def reject_approvals_superseded_by_steer(
+    state: "DashboardState", slot: "_ChatSlot", *, spoken: bool = False
+) -> None:
+    """Settle every card still open on *slot*; after a *spoken* steer, only the questions.
 
     A permission card is rejected. An MCP elicitation card is CANCELLED, MCP's
     "dismissed without a choice": the person moved past the question rather than
@@ -58,13 +63,17 @@ def reject_approvals_superseded_by_steer(state: "DashboardState", slot: "_ChatSl
     settled = False
     pending_questions = _pending_elicitation_ids(slot)
     for request_id, fut in list(slot._approval_futures.items()):
-        if fut.done():
+        if fut.done() or is_deferred(slot, request_id, fut):
+            # A card the turn went on from is not what the steer moved past.
             continue
         # Read while still pending: names the row the frame below settles.
         resolved_mid = slot.approval_instance(request_id) or ""
         if request_id in pending_questions:
             fut.set_result(ELICITATION_CANCEL)
+            elicitation_ended(state, fut, SUPERSEDED)
             settled = True
+            continue
+        if spoken:
             continue
         # Kept before the future settles, so the runner the settlement wakes finds it.
         slot.set_rejection_reason(request_id, fut, SUPERSEDED_REJECTION_REASON)

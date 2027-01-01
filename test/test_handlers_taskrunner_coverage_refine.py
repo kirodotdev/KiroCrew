@@ -39,6 +39,9 @@ from kiro_crew.dashboard.handlers.taskrunner import (
     api_taskrunner_refine_status,
 )
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 # ── refine ──
 
 
@@ -385,8 +388,39 @@ class TestRunRefine:
         assert state._refine_status == "cancelled"
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("stop_reason", ["timeout", STOP_REASON_STALE_RECOVER])
-    async def test_a_refine_the_backend_never_finished_is_an_error(self, stop_reason) -> None:
+    @pytest.mark.parametrize(
+        ("ends_in", "kept"), [("items[", "items["), ("items [STEERING steer-1: I", "items ")]
+    )
+    @pytest.mark.parametrize(
+        ("raised", "status"),
+        [(asyncio.CancelledError(), "cancelled"), (RuntimeError("gone"), "error")],
+        ids=["cancelled", "failed"],
+    )
+    async def test_a_stopped_refine_keeps_the_text_a_note_could_have_begun_in(
+        self, ends_in: str, kept: str, raised: BaseException, status: str
+    ) -> None:
+        async def _stream(_msg: str) -> Any:
+            yield AcpEvent(kind=EVENT_TEXT_CHUNK, text=f"Use {ends_in}")
+            raise raised
+
+        state = _refine_state()
+        state.sessions = self._sessions([])
+        state.sessions.get_or_create.return_value[0].stream = _stream
+        await _run_refine(state, "x")
+        assert state._refine_status == status
+        assert state.broadcast_ws.call_args.args[1]["text"] == f"Use {kept}"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("stop_reason", "told"),
+        [
+            ("timeout", "did not finish the turn"),
+            (STOP_REASON_STALE_RECOVER, "did not finish the turn"),
+            ("max_tokens", "cut at a limit"),
+            ("max_turn_requests", "cut at a limit"),
+        ],
+    )
+    async def test_a_refine_the_backend_never_finished_is_an_error(self, stop_reason, told) -> None:
         """A cut-off refine is reported as an error that names the stop reason, and
         its partial spec is still broadcast, so it cannot pass for a finished one."""
         state = _refine_state()
@@ -401,7 +435,7 @@ class TestRunRefine:
         await _run_refine(state, "build a thing")
         final = state.broadcast_ws.call_args.args[1]
         assert final["status"] == "error"
-        assert "did not finish the turn" in final["error"]
+        assert told in final["error"]
         assert stop_reason in final["error"]
         assert final["text"].endswith("Wire the CL")
 

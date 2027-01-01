@@ -23,6 +23,7 @@ from mcp_computer_helpers import _SESSION, _dispatch, _enable, _get_state
 
 from kiro_crew.computer_use import effect, gate
 from kiro_crew.computer_use import index as cu_index
+from kiro_crew.computer_use import tools
 from kiro_crew.computer_use import types as cu_types
 from kiro_crew.computer_use.index import SnapshotIndex
 from kiro_crew.computer_use.service import (
@@ -252,3 +253,29 @@ class TestTheDispatcherRecordsEveryReportedTake:
         )
         assert not result.startswith(ERROR_PREFIX), result
         assert trail.of_kind(_FOCUS_KIND) == []
+
+    @pytest.mark.parametrize("refuse", ["", "the keystrokes were not sent"])
+    def test_a_borrowed_window_is_recorded_without_the_text(
+        self, keystone: Path, fake_backend: FakeComputerUseBackend, trail, refuse: str
+    ):
+        """The driver says so before its first key, so a call that fails later is there too."""
+        typed = fake_backend.type_text
+
+        def type_text(app, rec, text, *, budget=None):
+            tools.served_call.current().borrowed()
+            result = typed(app, rec, text, budget=budget)
+            return replace(result, ok=False, text=refuse) if refuse else result
+
+        fake_backend.type_text = type_text  # type: ignore[method-assign]
+        _enable(keystone)
+        _get_state()
+        _dispatch(
+            TOOL_TYPE_TEXT, app=FAKE_FILES_APP.name, element_index=_search_index(), text="s3cret"
+        )
+        (row,) = trail.of_kind(_FOCUS_KIND)
+        assert row["resources"] == (
+            f"focus=borrowed cause=action outcome=in-call app={FAKE_FILES_APP.label}"
+        )
+        assert row["tool_name"] == f"{cu_types.AUDIT_TOOL_PREFIX}{TOOL_TYPE_TEXT}"
+        assert "s3cret" not in str(row)
+        assert tools.served_call.current().refusal() is None, "the context ended with the call"

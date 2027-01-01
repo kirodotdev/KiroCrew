@@ -100,6 +100,7 @@ def _sudo_run(
     input_text: str | None = None,
     cwd: str | None = None,
     env: dict[str, str] | None = None,
+    prompt: bool = True,
 ) -> subprocess.CompletedProcess[str]:
     """Run a command with root privilege, capturing output.
 
@@ -107,7 +108,8 @@ def _sudo_run(
     :func:`_privilege_prefix`). Sudo prompts for a password on first use;
     subsequent calls within the cached ticket window run silently. All call
     sites (``install``, ``uninstall``, ``stop``) are interactive user commands
-    invoked from a TTY, so we always allow the prompt.
+    invoked from a TTY, so the prompt is allowed by default. ``prompt=False``
+    (``sudo -n``) is for an optional step: it fails at once where sudo would ask.
 
     A missing ``sudo`` is turned into a synthetic non-zero result rather than a
     raised ``FileNotFoundError``, so best-effort callers (``restart``, ``stop``)
@@ -115,9 +117,12 @@ def _sudo_run(
     (``install`` / ``uninstall``) call :func:`_require_privilege` first, so they
     surface the precise reason before reaching here.
     """
+    prefix = _privilege_prefix()
+    if prefix and not prompt:
+        prefix = [*prefix, "-n"]
     try:
         return subprocess.run(
-            [*_privilege_prefix(), *args],
+            [*prefix, *args],
             input=input_text,
             cwd=cwd,
             env=env,
@@ -132,7 +137,7 @@ def _sudo_run(
 
 
 def _systemctl(
-    *args: str, sudo: bool = True, user: bool = False
+    *args: str, sudo: bool = True, user: bool = False, prompt: bool = True
 ) -> subprocess.CompletedProcess[str]:
     """Run ``systemctl`` against one scope: the system manager, or with
     ``user=True`` the calling account's own manager (``systemctl --user``).
@@ -147,6 +152,9 @@ def _systemctl(
     no login-session variables (a gateway started from a system unit, and every
     shell it spawns) still finds the account's bus when its socket exists, and a
     "not reachable" reading names a host condition, not a missing variable.
+
+    ``prompt=False`` keeps a system-scope call from asking for a password
+    (see :func:`_sudo_run`).
     """
     if user:
         return subprocess.run(
@@ -157,7 +165,7 @@ def _systemctl(
             **UTF8_TEXT,
         )
     if sudo:
-        return _sudo_run("systemctl", *args)
+        return _sudo_run("systemctl", *args, prompt=prompt)
     return subprocess.run(["systemctl", *args], capture_output=True, check=False, **UTF8_TEXT)
 
 
@@ -443,8 +451,8 @@ def _restart_policy_line(state: _UnitState) -> str | None:
     remedy, or ``None`` when there is nothing to say.
 
     A unit written before ``render_unit`` emitted ``Restart=always`` carries
-    ``Restart=on-failure``, which never relaunches a gateway that exits 0: the
-    stale-asset watchdog's exit, and an in-place ``kirocrew restart``, leave the
+    ``Restart=on-failure``, which never relaunches a gateway that exits 0 (a
+    SIGTERM from outside systemd ends it with 0), so such an exit leaves the
     host with no gateway. Advisory, unlike :func:`_stale_unit_lines`: a host can
     run on such a unit for good, so ``kirocrew doctor`` warns without counting it
     as an issue. Same reading as :func:`_stale_unit_line`: the manager's loaded
@@ -662,28 +670,35 @@ def _exec_start_line(state: _UnitState) -> str | None:
     linked tree's own ``service install``, which writes its path through the
     link. Same reading as :func:`_stale_unit_line`: the manager's loaded value,
     read-only, a loaded unit of ours only, and no claim when ``systemctl``
-    printed no program or the link names the legacy tree itself.
+    printed no program, when the link names the legacy tree itself, or when an
+    install under ``sudo`` would not name the link (:func:`profile_follows_link`).
     """
     if state.load != "loaded" or not state.ours:
         return None
-    from kiro_crew.platform.wheel_engine_layout import managed_venv_layout
+    from kiro_crew.service.common import (
+        _service_account_layout,
+        profile_follows_link,
+        service_venv_layout,
+    )
 
     program = _loaded_program(state)
     if not program:
         return None
-    layout = managed_venv_layout()
+    layout = service_venv_layout()
     legacy = Path(os.path.realpath(layout.legacy))
     linked = Path(os.path.realpath(layout.stable_link))
     resolved = Path(os.path.realpath(program))
     if linked == legacy or not resolved.is_relative_to(legacy):
         return None
     stable = layout.stable_link / resolved.relative_to(legacy)
-    if not (layout.is_managed_tree(layout.stable_link) and stable.is_file()):
+    if not (layout.stable_link_is_ours() and stable.is_file()):
+        return None
+    if not profile_follows_link(str(stable), program, _service_account_layout()):
         return None
     # Pasted verbatim: shell-quoted for the command, systemd-quoted for the unit value.
     if state.scope == "system":
-        # Not `sudo`: a root HOME resolves another data home, and the re-render
-        # then names the versioned tree rather than the link.
+        # Not `sudo`: it drops an operator's KIROCREW_HOME and KIROCREW_VENV, and
+        # the re-render would then not know the install's layout.
         pasted = shlex.quote(str(stable))
         remedy = f"run `{pasted} service install`, which asks for sudo itself"
     else:

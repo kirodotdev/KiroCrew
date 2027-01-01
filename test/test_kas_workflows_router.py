@@ -13,6 +13,7 @@ from kas_workflow_helpers import AnswersByFuture, framed_identity
 from kiro_crew.kas_workflows import policy, wire
 from kiro_crew.kas_workflows.chat_sessions import ChatSessions
 from kiro_crew.kas_workflows.router import (
+    DashboardHooks,
     KasWorkflowError,
     KasWorkflowRouter,
     StepNotStarted,
@@ -54,10 +55,12 @@ class FakeRuntime(AnswersByFuture):
         answer = self.answers.get(method, {})
         return answer(params) if callable(answer) else answer
 
-    async def send_response(self, request_id, result, *, withdrawal_check=None):
+    async def send_response(self, request_id, result, *, withdrawal_check=None, on_written=None):
         if withdrawal_check is not None:
             withdrawal_check()  # under the write lock, as the runtime runs it
         self.responses.append((request_id, result))
+        if on_written is not None:
+            on_written(b"")
 
     async def kill(self, *, expected=False, reason=""):
         self.alive = False
@@ -152,6 +155,28 @@ async def test_start_in_session_creates_and_invokes_the_run_with_the_chat_as_par
     assert new_params["runLabel"] == "nightly"
     assert chat_rt.calls[1][1] == {"workflowId": "w9"}
     assert row["workflowId"] == "w9"
+
+
+@pytest.mark.asyncio
+async def test_a_run_whose_start_is_refused_still_reaches_the_dashboard(tmp_path):
+    # Given: a chat process that creates the run and then refuses its start
+    def refuse(_params):
+        raise RuntimeError("refused")
+
+    router, _ = _router()
+    shown: list[list[str]] = []
+    router.set_dashboard_hooks(
+        DashboardHooks(changed=lambda _rev: shown.append([r["workflowId"] for r in router.rows()]))
+    )
+    chat_rt = FakeRuntime()
+    chat_rt.answers[wire.METHOD_NEW] = {"workflowId": "w9", "initialState": {"status": "running"}}
+    chat_rt.answers[wire.METHOD_INVOKE] = refuse
+    launch = router.launch_request(str(tmp_path), "bundled://x", {})
+    # When: the launch fails
+    with pytest.raises(KasWorkflowError):
+        await router.start_in_session(chat_rt, "acp-parent", launch)
+    # Then: the dashboard was told while the run was in the list it reads
+    assert shown and shown[-1] == ["w9"]
 
 
 def test_session_binding_reads_only_a_kas_provider():

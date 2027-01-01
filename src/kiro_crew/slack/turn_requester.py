@@ -58,10 +58,13 @@ import logging
 import threading
 import weakref
 from collections.abc import Mapping
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.atomic_write import atomic_write
+from kiro_crew.cron_service import run_mode
+from kiro_crew.cron_turn_agents import end_report_note
 
 if TYPE_CHECKING:
     from kiro_crew.slack.people import Person
@@ -89,11 +92,57 @@ def note_turn_requester(task: "asyncio.Task[Any]", user_id: str, *, typed: bool 
             _typed_turns.add(task)
 
 
-def forget_turn_requester(slot: Any) -> None:
-    """Drop the record for *slot*'s running turn: other text reached it."""
+#: The dashboard slot whose turn the running task serves, bound when the turn starts:
+#: a refusal notice steered from below the dashboard (the ACP permission floor, the
+#: batch write guard) reaches the turn from the same task, so it ends that check-in.
+_TURN_SLOT: ContextVar[Any] = ContextVar("kirocrew_turn_slot", default=None)
+
+
+def bind_turn_slot(slot: Any) -> None:
+    """Name *slot* as the slot the running task's turn serves (see :data:`_TURN_SLOT`)."""
+    _TURN_SLOT.set(slot)
+
+
+def end_goal_checkin(slot: Any) -> None:
+    """*slot*'s running turn stops being one of a Bot's own check-ins: outside text reached it.
+
+    Outside text is text someone outside Crew can shape: a person's words, a tool
+    call's own arguments or title, a page's text. Crew's own fixed-wording notices,
+    and content the turn's own prompt already carried (lessons, pinned memory), are
+    not: a tool's result already reaches a check-in, so they add nothing it lacks.
+    The whole of it for a path that adds text but leaves who asked unchanged (a
+    refusal notice naming the call); :func:`forget_turn_requester` runs it too.
+    """
+    if slot is not None:
+        slot._turn_goal_checkin = False
+
+
+def end_bound_goal_checkin() -> None:
+    """:func:`end_goal_checkin` for the slot the running task's turn serves, if any."""
+    end_goal_checkin(_TURN_SLOT.get())
+
+
+def forget_turn_requester(slot: Any, *, queued: bool = False) -> None:
+    """Drop the record for *slot*'s running turn: other text reached it.
+
+    What a routine lent the chat ends with it (``run_mode.take_back``). *queued*: the text is
+    what the chat's queue held for the turn, a routine's own request or a sub-agent's result
+    among it; anyone else's took it back as it was queued (``append_pending_context``).
+
+    The turn also stops reporting as a sub-agent run's agent
+    (``cron_turn_agents.end_report_note``), and stops being one of a Bot's own
+    check-ins (``slot._turn_goal_checkin``): a self-apply list skips the card only
+    in a check-in no other text reached, the owner's included.
+    """
+    end_goal_checkin(slot)
     task = getattr(slot, "task", None)
     if task is not None:
         _requesters.pop(task, None)
+    slot_key = getattr(slot, "key", None)
+    if isinstance(slot_key, str):
+        end_report_note(slot_key)
+        if not queued:
+            run_mode.take_back(slot_key)
 
 
 def live_card_requester(entry: Any) -> str:
@@ -326,6 +375,23 @@ def shared_session_marked(session_key: str) -> bool:
     return marked
 
 
+def shared_session_marked_in_memory(session_key: str) -> bool:
+    """:func:`shared_session_marked` for the event loop: never reads the record or waits.
+
+    True for every named session until the record was read (:func:`shared_session_marked`,
+    off the loop, reads it), and while another thread holds it, as that read does.
+    """
+    key = session_mark_key(session_key)
+    if not key:
+        return False
+    if not _marks_lock.acquire(blocking=False):
+        return True
+    try:
+        return _shared_sessions is None or key in _shared_sessions
+    finally:
+        _marks_lock.release()
+
+
 def any_session_marked() -> bool:
     """Whether any session is marked (every one is, while the record is unreadable)."""
     with _marks_lock:
@@ -429,19 +495,42 @@ def _running_turn_openers(session_key: str) -> set[str]:
     }
 
 
+def running_turn_opener(session_key: str) -> str:
+    """The person key of the one opener on record of *session_key*'s running turn.
+
+    ``""`` with no opener or more than one. It reads memory only (the running tasks),
+    so the event loop may call it.
+    """
+    from kiro_crew.slack.people import CHANNEL_SLACK, person_key
+
+    openers = _running_turn_openers(session_key)
+    return person_key(CHANNEL_SLACK, openers.pop()) if len(openers) == 1 else ""
+
+
 def running_turn_member(session_key: str) -> "tuple[str, Person] | None":
     """The member whose own Slack message opened *session_key*'s running turn.
 
     ``(person key, person)``, or ``None`` for every other turn: one with no opener
     on record (a wake, a linked slot's queue drain, a button's answer), one a guest
     or the owner opened, one with more than one opener on record, and any failure.
+    It reads the people record, so the event loop awaits
+    :func:`running_turn_member_off_loop` instead.
     """
-    from kiro_crew.slack.people import CHANNEL_SLACK, person_key
-
     try:
-        openers = _running_turn_openers(session_key)
-        key = person_key(CHANNEL_SLACK, openers.pop()) if len(openers) == 1 else ""
+        key = running_turn_opener(session_key)
         person = _member(key) if key else None
+    except Exception:
+        logger.debug("running turn opener read failed for %s", session_key, exc_info=True)
+        return None
+    return (key, person) if person is not None else None
+
+
+async def running_turn_member_off_loop(session_key: str) -> "tuple[str, Person] | None":
+    """:func:`running_turn_member` for the event loop: the running turn's opener is read
+    on the loop, and the people record in a worker thread."""
+    try:
+        key = running_turn_opener(session_key)
+        person = await asyncio.to_thread(_member, key) if key else None
     except Exception:
         logger.debug("running turn opener read failed for %s", session_key, exc_info=True)
         return None
@@ -563,8 +652,14 @@ def note_slack_turn(session_key: str, user_id: str, *, typed: bool = True) -> No
     Anyone else (a trusted bot, an allowed user who is neither) leaves it as it is.
     """
     # circular import: slack.handler imports the modules that call this.
+    from kiro_crew.agent_sdk.background_tasks import STORE
     from kiro_crew.slack import handler
 
+    # Whose jobs this turn's are: their end's turn follows the owner's settings or none.
+    # The owner's press on an agent-posted button leaves it as it is, as it does the mark.
+    _owner = bool(user_id) and handler.is_owner(user_id)
+    if typed or not _owner:
+        STORE.note_opener(session_key, owner=_owner)
     if handler.is_shared_listed(user_id):
         mark_shared_session(session_key, user_id)
     elif (
@@ -574,6 +669,67 @@ def note_slack_turn(session_key: str, user_id: str, *, typed: bool = True) -> No
         and not _session_held_elsewhere(handler.get_dashboard_state(), session_key)
     ):
         clear_shared_session(session_key)
+
+
+#: Marks of a turn whose text no person typed: injected or runner-written text, a retry or
+#: continuation, an agent's own turn, a wake, and a button's answer (its label is the
+#: model's; a channel's typed text carries ``_commands_off`` too, but not this one).
+_NOT_TYPED = (
+    "_text_injected",
+    "_synthetic_payload",
+    "_synthetic_recovery_turn",
+    "_agent_started",
+    "_kas_observe",
+    "_router_marker",
+    "_job_wake",
+    "_directive_self_wake",
+    "_expansions_off",
+)
+
+
+def note_dashboard_opener(turn: Any, slot: Any) -> None:
+    """Whose jobs *turn*'s are, noted as its prompt goes out on *slot*'s bound session.
+
+    :func:`note_slack_turn`'s note for a dashboard tab's turn, read from the text the turn
+    runs: its queue entries, else its own row. A Slack sender named there who is not the
+    owner marks the jobs, by a button's press too. Any other turn no person typed
+    (:data:`_NOT_TYPED`) leaves the note as it is. Slack text with no sender to read marks
+    the jobs, and only text that is all the owner's, typed in Slack or in the dashboard,
+    ends the mark. A card's or an app's turn has its own note
+    (``background_tasks.note_jobs_outside``). Never raises.
+    """
+    from kiro_crew.agent_sdk.background_tasks import STORE
+    from kiro_crew.dashboard.background_tasks import wake_withholds_grants
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.slack import handler
+    from kiro_crew.slack.sender_label import label_of
+
+    marks = ("_directive_user_origin", "_directive_channel_origin", "_directive_owner_origin")
+    try:
+        entries = turn._queued_entries or (
+            {**(slot._turn_row or {}), **{mark: getattr(turn, mark) for mark in marks}},
+        )
+        slack = [e for e in entries if e.get("_directive_channel_origin") is True or label_of(e)]
+        senders = [row_sender_id(e) for e in slack]
+        others = any(sender and not handler.is_owner(sender) for sender in senders)
+        if not others and any(getattr(turn, mark, False) is True for mark in _NOT_TYPED):
+            return
+        # A sender line read back from disk is nobody's word.
+        if others or (slack and (turn._turn_provenance_restored or not all(senders))):
+            STORE.note_opener(effective_session_key(slot), owner=False)
+        elif (
+            turn._message_is_typed
+            and not turn._card_origin
+            and all(
+                e in slack
+                or (e.get("_directive_owner_origin") is True and e.get("_directive_user_origin"))
+                for e in entries
+            )
+            and not wake_withholds_grants(slot)
+        ):
+            STORE.note_opener(effective_session_key(slot), owner=True)
+    except Exception:  # noqa: BLE001 -- the turn runs on; the jobs keep the note they had
+        logger.warning("could not note who opened a turn's jobs", exc_info=True)
 
 
 def note_slack_text_for_slot(slot: Any, user_id: str, *, opens_turn: bool) -> None:

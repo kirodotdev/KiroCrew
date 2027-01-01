@@ -12,7 +12,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { setHtml } from './domFixture'
 
 const HARNESS_DIR = join(__dirname, '../../../src/kiro_crew/browser_harness')
@@ -122,6 +122,27 @@ describe('secretValues', () => {
     setHtml(root, '<input id="c" name="cvv">')
     fill('c', '999', root)
     expect(walker().secretValues()).toBe(1)
+  })
+})
+
+describe('passwordBoxes', () => {
+  it('counts drawn password and filled secret fields, through shadow roots and frames', () => {
+    setHtml(
+      document.body,
+      '<input type="password"><input name="passcode" value="1"><input name="otp"><input name="email" value="a">' +
+        '<div id="host"></div><iframe id="f"></iframe>',
+    )
+    setHtml(document.getElementById('host')!.attachShadow({ mode: 'open' }), '<input type="password">')
+    const doc = document.implementation.createHTMLDocument('inner')
+    setHtml(doc.body, '<input name="cvv" value="1">')
+    Object.defineProperty(document.getElementById('f')!, 'contentDocument', { get: () => doc, configurable: true })
+    const box = { width: 9, height: 9 } as DOMRect
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(box)
+    const boxes = () => (walker() as unknown as { passwordBoxes: () => number }).passwordBoxes()
+    expect(boxes()).toBe(4)
+    rect.mockReturnValue({ width: 0, height: 0 } as DOMRect)
+    expect(boxes()).toBe(0)
+    rect.mockRestore()
   })
 })
 

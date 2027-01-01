@@ -516,7 +516,10 @@ class TestContextGroups:
 
 class TestPidHelpers:
     def test_is_pid_alive_delegates_to_platform(self) -> None:
-        with patch.object(sa.platform_compat, "pid_exists", return_value=True) as probe:
+        with (
+            patch.object(sa.platform_compat, "pid_exists", return_value=True) as probe,
+            patch.object(sa.platform_compat, "pid_is_zombie", return_value=False),
+        ):
             assert SubagentManager._is_pid_alive(4242) is True
         probe.assert_called_once_with(4242)
 

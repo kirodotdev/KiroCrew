@@ -1,5 +1,6 @@
 ---
 title: Remove the pencil and scratch editor from chat code blocks
+summary: "The one-pager [#44643](https://github.com/kirodotdev/KiroCrew/issues/44643) (`tier:T3`) asks for; accepted by maintainer bolichen97 on [#44906](https://github.com/kirodotdev/KiroCrew/pull/44906). Built in [#44702](https://github.com/kirodotdev/KiroCrew/pull/44702), merged 2026-12-02. Verified at `f6b999609c`: `EditableCodeBlock` and its pencil and scratch editor are gone, and chat code blocks draw through `RunnableCodeBlock` (`components/RunnableCodeBlock.tsx`), which keeps Copy, Run in terminal on a completed shell block and `RunYourselfCard`. The tall-block bottom row left with [#44694](https://github.com/kirodotdev/KiroCrew/pull/44694): a tall block's header stays in view as it scrolls."
 status: implemented
 author: amadsalmon, with Kiro Crew
 created: 2026-11-30

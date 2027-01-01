@@ -1,5 +1,6 @@
 ---
 title: Named conductor rule sets, chosen per chat, on the shipped conductor
+summary: "Nothing built; it changes no code. Answers [#49102](https://github.com/kirodotdev/KiroCrew/issues/49102); acceptance requested from a maintainer. Verified at `df746b9bf5`: `conductor.md` is one file per layer that every conductor mode chat in a workspace reads (`rules_files` and `conductor_rules_section` in `worker_guidance.py`), and an edit of `agent.crew_mode_agent` moves every open conductor mode chat (`_apply_crew_mode_agent` in `dashboard/server_runtime/config_watch.py`). Proposes named rule sets in `<layer>/conductors/<name>.md`, one or none picked per chat on the guidance chip and added after the shipped conductor's prompt as text only, building on `rfc-conductor-worker-profiles.md` v0; and, separately, that an edit of `agent.crew_mode_agent` applies to new chats only."
 status: draft
 author: jeeshofone
 created: 2026-12-08
@@ -27,8 +28,8 @@ otherwise) and a symbol.
 ## Summary
 
 [rfc-conductor-worker-profiles.md](rfc-conductor-worker-profiles.md) v0, shipped in
-[#50644](https://github.com/kirodotdev/KiroCrew/pull/50644) behind the
-`conductor_worker_guidance` feature preview, already lets an owner give workers named
+[#50644](https://github.com/kirodotdev/KiroCrew/pull/50644) and on in every build but
+LTS since 2026-12-20, already lets an owner give workers named
 guidance per chat and give every conductor the rules in `conductor.md`. This RFC adds
 one thing on top: **named conductor rule sets**. An owner keeps several files such as
 `release.md` and `docs.md`, and picks at most one per conductor mode chat. The chosen
@@ -53,7 +54,7 @@ today. It changes no tool, server, skill, model, approval, sandbox or memory.
   Crew.
 - A rule set is text only and grants nothing.
 - Reuse what v0 shipped: its file reader, its caps, its owner route, its chip and its
-  preview.
+  edition gate.
 
 ## Non-goals
 
@@ -105,10 +106,11 @@ the rule sets in its "Conductor rules" section with one choice, "None" first, an
 each file's description, path and errors as it does for worker guidance. Nothing is
 added to the composer.
 
-### 5. Preview
+### 5. Edition
 
-Behind the existing `conductor_worker_guidance` preview. With it off, no `conductors/`
-file is read, the stored choice is ignored and every prompt is as on `main`.
+Wherever worker guidance is on: every build but LTS (`worker_guidance.enabled`). In the
+LTS edition no `conductors/` file is read, the stored choice is ignored and every prompt
+is as on `main`.
 
 ## Security considerations
 
@@ -137,7 +139,7 @@ key. It ships as its own small PR if accepted.
 | Phase | What | Exit criteria |
 |---|---|---|
 | 0 | This revision accepted | `status: accepted` |
-| 1 | `conductors/` files, the `conductor_rules` field, prompt layering | With set X chosen, the conductor's prompt ends with X's section after `conductor.md`; its tools, grants and servers equal `kirocrew-conductor`'s; an unknown or broken name adds nothing and the chip shows the error; preview off renders as on `main` |
+| 1 | `conductors/` files, the `conductor_rules` field, prompt layering | With set X chosen, the conductor's prompt ends with X's section after `conductor.md`; its tools, grants and servers equal `kirocrew-conductor`'s; an unknown or broken name adds nothing and the chip shows the error; an LTS build renders as on `main` |
 | 2 | Chip section | One choice or none per chat; the change applies on the next turn; a child conductor gets its parent's set |
 | S | The separate settings proposal, if accepted | An owner's edit of `agent.crew_mode_agent` moves no open chat; a shipped-default change with the key unset still moves chats on the old default |
 

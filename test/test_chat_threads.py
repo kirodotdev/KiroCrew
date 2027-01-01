@@ -14,7 +14,7 @@ import os
 import pathlib
 import threading
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 from aiohttp import web
@@ -23,7 +23,8 @@ from chat_test_helpers import _make_state
 from redaction_structured_cases import github_classic
 
 from kiro_crew import history_projection, name_grant, pinned_fs, platform_compat, session_directive
-from kiro_crew.acp_backends import ACP_BACKEND_KIRO
+from kiro_crew.acp.types import EVENT_MODEL_FALLBACK, AcpEvent
+from kiro_crew.acp_backends import ACP_BACKEND_CODEX, ACP_BACKEND_KIRO
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import chat_threads, ws
 from kiro_crew.dashboard.chat_threads import (
@@ -44,6 +45,7 @@ from kiro_crew.dashboard.ws import broadcast_thread_reply
 from kiro_crew.history import ThreadStoreUnreadable
 from kiro_crew.members import DM_SLOT_MODE
 from kiro_crew.name_grant_refusals import Refusal
+from kiro_crew.testing.links import make_dir_link
 
 _MEMBER_SLOT = "member-radar"
 _ANSWER = "Five are covered by open PRs, three are queued."
@@ -474,7 +476,7 @@ def test_a_sidecar_that_cannot_be_looked_at_stops_the_reclaim_scan(tmp_path, mon
     # A link where `.threads` should be refuses the scan, so no reclaim can be
     # fed a path outside the session store.
     sidecar.parent.rmdir()
-    sidecar.parent.symlink_to(tmp_path, target_is_directory=True)
+    make_dir_link(sidecar.parent, tmp_path)
     monkeypatch.setattr(session_storage, "_crew_sessions_dir", lambda: sidecar.parent.parent)
     with pytest.raises(NotADirectoryError):
         session_storage._unit_paths("", (stem,), archives={}, cli_files={})
@@ -694,7 +696,7 @@ def test_delete_refuses_when_the_threads_directory_is_a_link(tmp_path):
     real = path.read_bytes()
     path.unlink()
     path.parent.rmdir()
-    path.parent.symlink_to(elsewhere, target_is_directory=True)
+    make_dir_link(path.parent, elsewhere)
     assert log.delete_session(key) is False
     assert log._path(key).exists()
     assert (elsewhere / path.name).read_text(encoding="utf-8") == "victim"
@@ -1674,12 +1676,13 @@ async def test_a_claude_turn_on_an_unverified_adapter_runs_no_tools(tmp_path, mo
     assert THREAD_BOUNDARY_PROMPT_NO_TOOLS in streamed["message"]
 
 
+@pytest.mark.parametrize("answer", ["", "\n\n"])
 @pytest.mark.asyncio
-async def test_empty_answer_becomes_the_visible_boundary_line(tmp_path, monkeypatch):
+async def test_empty_answer_becomes_the_visible_boundary_line(tmp_path, monkeypatch, answer):
     state = _make_state(tmp_path)
     events = _capture_broadcasts(state)
     slot, mid = _member_slot(state)
-    _arm_turn(state, monkeypatch, answer="")
+    _arm_turn(state, monkeypatch, answer=answer)
     await _run_thread_turn(
         state, slot, mid, "run-1", "hi", _parent(), [], f"{slot.key}:{mid}", _identity(state, slot)
     )
@@ -1819,19 +1822,23 @@ async def test_a_refused_spec_still_sends_its_final_frame_when_the_audit_fails(
     assert flight not in chat_threads._in_flight
 
 
+@pytest.mark.parametrize("cut", ["", " [STEERING steer-1a: I left"], ids=["words", "a note"])
 @pytest.mark.asyncio
-async def test_a_turn_cancelled_mid_stream_keeps_the_partial_answer(tmp_path, monkeypatch):
+async def test_a_turn_cancelled_mid_stream_keeps_the_partial_answer(tmp_path, monkeypatch, cut):
     """A gateway restart cancels the turn after a delta streamed: the redacted
     partial answer is stored under the interruption marker, so the reopened
     thread does not show the user's question with nothing under it."""
     state = _make_state(tmp_path)
-    _capture_broadcasts(state)
+    events = _capture_broadcasts(state)
     slot, mid = _member_slot(state)
     _arm_turn(state, monkeypatch, answer="Five are covered")
     streamed = asyncio.Event()
 
-    async def _hang(provider, message, *, on_chunk=None, **kwargs):
-        on_chunk("Five are covered")
+    async def _hang(provider, message, *, on_chunk=None, on_event=None, **kwargs):
+        if cut:  # A refused model's note, cut open too, must not take in the next one's answer.
+            on_chunk(cut)
+            await on_event(AcpEvent(kind=EVENT_MODEL_FALLBACK))
+        on_chunk(f"Five are covered{cut}")
         streamed.set()
         await asyncio.Event().wait()
 
@@ -1849,8 +1856,11 @@ async def test_a_turn_cancelled_mid_stream_keeps_the_partial_answer(tmp_path, mo
         await task
     rows = _threads(state, slot)[mid]
     assert rows[-1]["role"] == "assistant"
-    assert rows[-1]["content"].startswith("Five are covered")
-    assert chat_threads._INTERRUPTED_MARKER in rows[-1]["content"]
+    # A steering note cut open would take in the marker, and the reader would not see it.
+    # The panel's live row had the same words; the redactor still held an unfinished one.
+    live = "".join(d["content"] for _, d in events).strip()
+    assert live == ("Five are covered" if cut else "Five are")
+    assert rows[-1]["content"] == f"Five are covered\n\n{chat_threads._INTERRUPTED_MARKER}"
     assert flight not in chat_threads._in_flight
 
 
@@ -1950,30 +1960,39 @@ async def test_a_crewmate_written_after_the_snapshot_warmed_answers_after_one_re
     await _run_thread_turn(
         state, slot, mid, "run-1", "hi", _parent(), [], f"{slot.key}:{mid}", _identity(state, slot)
     )
-    refreshes.assert_called_once()
+    # The turn's own rescan passes no argument; the off-loop read of the chat's model
+    # (``side_model_pick``) refreshes too, as every off-loop resolve does, with one.
+    assert refreshes.call_args_list.count(call()) == 1
     rows = [r for r in _threads(state, slot)[mid] if r["role"] == "assistant"]
     assert [r["content"] for r in rows] == [_ANSWER]
 
 
 @pytest.mark.asyncio
-async def test_a_signed_out_harness_says_so(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("backend", "latched"), [(ACP_BACKEND_KIRO, 1), (ACP_BACKEND_CODEX, 0)])
+async def test_a_signed_out_harness_says_so(tmp_path, monkeypatch, backend, latched):
     state = _make_state(tmp_path)
     events = _capture_broadcasts(state)
     slot, mid = _member_slot(state)
-    _arm_turn(state, monkeypatch, answer="never")
+    _arm_turn(state, monkeypatch, answer="never", backend=backend)
 
     class AcpAuthRequired(Exception):
         """Stands in for the harness's own signed-out error, matched by name."""
 
+    error = AcpAuthRequired("signed out; the mask hides ~/.aws")
+    error.backend = backend
+
     async def _signed_out(*args, **kwargs):
-        raise AcpAuthRequired("signed out")
+        raise error
 
     monkeypatch.setattr(chat_threads, "stream_and_collect", _signed_out)
-    monkeypatch.setattr("kiro_crew.dashboard.chat_runner._mark_kiro_signed_out", lambda state: None)
+    latch = MagicMock()
+    monkeypatch.setattr("kiro_crew.dashboard.chat_runner._mark_kiro_signed_out", latch)
     await _run_thread_turn(
         state, slot, mid, "run-1", "hi", _parent(), [], f"{slot.key}:{mid}", _identity(state, slot)
     )
+    # Codex signs in on its own, so its sign-out never latches Kiro signed-out.
+    assert latch.call_count == latched
     final = _finals(events)[-1]
     assert final["is_error"] is True
-    assert final["content"]
+    assert final["content"] == str(error)
     assert _threads(state, slot) == {}

@@ -24,6 +24,8 @@ vi.mock('../../api/client', () => ({
     kirocrewConfig: vi.fn(),
     patchConfig: vi.fn(),
     tailnetStatus: vi.fn(),
+    viewerOwnerOk: async () => true,
+    viewerOwnerOnlyActions: async () => ['config.access'],
   },
 }))
 
@@ -104,13 +106,21 @@ describe('SecurityPanel — tailnet origin', () => {
     expect(sw).not.toHaveAttribute('aria-disabled')
   })
 
+  it('active: a teammate reads the origin and copies it, and cannot turn it off', async () => {
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(false)
+    await renderTailnet(status())
+    expect(await screen.findByTestId('owner-only-notice')).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: TITLE })).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('button', { name: /Copy/ })).toBeEnabled()
+  })
+
   it('active: states the session-pin limitation plainly and links issue #1762', async () => {
     await renderTailnet(status())
 
     // Not softened: the pin CANNOT bind, and what that means for the link is
     // said plainly.
     expect(screen.getByText(/cannot bind behind tailscale serve/i)).toBeInTheDocument()
-    expect(screen.getByText(/works from any device on your tailnet\. Treat the link as a password/)).toBeInTheDocument()
+    expect(screen.getByText(/opens from any device on your tailnet\. Treat the link as a password/)).toBeInTheDocument()
 
     const link = screen.getByRole('link', { name: /Tracking issue #1762/ })
     expect(link).toHaveAttribute('href', expect.stringContaining('/issues/1762'))
@@ -162,7 +172,7 @@ describe('SecurityPanel — tailnet origin', () => {
     expect(screen.getByText('Nothing added')).toBeInTheDocument()
     expect(screen.getByText('Never')).toBeInTheDocument()
     // The whole point of the state: on, but the Origin check still refuses.
-    expect(screen.getByText(/tailscale serve is still refused/i)).toBeInTheDocument()
+    expect(screen.getByText(/tailscale serve is refused until you restart/i)).toBeInTheDocument()
     expect(screen.queryByText('Dashboard origin')).not.toBeInTheDocument()
 
     // No daemon claim of any kind — the endpoint ships no daemon-state field, so
@@ -187,6 +197,15 @@ describe('SecurityPanel — tailnet origin', () => {
     const sw = screen.getByRole('switch', { name: TITLE })
     expect(sw).toHaveAttribute('aria-checked', 'false')
     expect(sw).not.toHaveAttribute('aria-disabled')
+  })
+
+  it.each(['off', 'active', 'unresolved', 'pinned'] as const)('%s: one visible line at the switch says what it lets pass', async state => {
+    await renderTailnet(status({ enabled: state !== 'off', governance_pinned: state === 'pinned', state }))
+
+    const line = screen.getByText('Lets devices on your tailnet reach this dashboard through tailscale serve.')
+    expect(line).toBeVisible()
+    // Read with the switch, so a screen reader says it before the press too.
+    expect(screen.getByRole('switch', { name: TITLE })).toHaveAccessibleDescription(line.textContent!)
   })
 
   it('pinned: the control is DISABLED and carries the administrator note', async () => {

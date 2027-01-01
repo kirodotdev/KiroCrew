@@ -20,7 +20,7 @@ export default function MigrationBanner({ appName, migratedTo }: MigrationBanner
   const targetName = migratedTo.includes(':') ? migratedTo.split(':').slice(1).join(':') : migratedTo
 
   return (
-    <div className="mx-6 mt-4 mb-2 bg-warn/10 border border-warn/30 rounded-lg p-4 flex items-start gap-3 animate-rise">
+    <div className="mx-6 mt-4 mb-2 bg-warn/10 border border-warn/30 rounded-lg pl-rail-offset-4 pr-rail-offset-4 py-4 flex items-start gap-3 animate-rise">
       <AlertTriangle size={18} className="text-warn shrink-0 mt-0.5" />
       <div className="flex-1 min-w-0">
         <div className="text-[13px] font-medium text-text">

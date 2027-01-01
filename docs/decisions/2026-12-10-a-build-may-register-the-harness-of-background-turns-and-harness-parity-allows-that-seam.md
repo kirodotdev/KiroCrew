@@ -1,5 +1,6 @@
 # A build may register the harness of background turns, and harness-parity allows that one seam
 
+Summary: A build may register a policy that picks the harness its `kirocrew-lite` background turns run on, even off a Kiro CLI pick; the public core registers none, and `harness-parity` lists `background_backend_for` under Allowed.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-10
 

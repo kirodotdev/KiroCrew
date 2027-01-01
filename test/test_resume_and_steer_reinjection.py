@@ -102,8 +102,10 @@ async def test_a_resume_from_another_surface_leaves_the_next_turns_runtime_line_
     await send(old, build(env, old, fresh=True, runtime_source="dashboard"))
     for _ in range(2):
         await send(old, build(env, old, runtime_source="dashboard"))
-    # Bound in this conversation: sent once, then held.
-    assert [dashboard in m for m in old.client.messages[1:]] == [True, False]
+    # Bound in this conversation by the start's own [RUNTIME] header, which names the
+    # same surface, so neither follow-up sends the line again.
+    assert "[RUNTIME]" in old.client.messages[0]
+    assert [dashboard in m for m in old.client.messages[1:]] == [False, False]
     resumed = provider(env.project)
     await send(
         resumed,

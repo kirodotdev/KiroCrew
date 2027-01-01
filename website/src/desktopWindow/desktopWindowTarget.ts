@@ -11,6 +11,8 @@
  * Pure, so `main.tsx` can read it at document load before any provider mounts.
  */
 
+import { appPathname } from '../lib/basePath'
+
 /** Document-path prefix of a hosted window. Keep in sync with `app-window-host.js`. */
 export const DESKTOP_WINDOW_PREFIX = '/popout/desktop'
 
@@ -30,6 +32,14 @@ export function desktopWindowTarget(pathname: string): DesktopWindowTarget | nul
   const [app, window] = segs
   if (!APP_NAME_RE.test(app) || !WINDOW_ID_RE.test(window)) return null
   return { app, window }
+}
+
+/**
+ * This document is a hosted window. The shell denies every `window.open` from one,
+ * so nothing in it offers a pop-out.
+ */
+export function isHostedDesktopWindow(): boolean {
+  return desktopWindowTarget(appPathname()) !== null
 }
 
 /** A box in the page's own pixels. */
@@ -64,6 +74,8 @@ export interface DesktopWindowBridge {
   onDrag?(cb: (phase: 'start' | 'move' | 'end', x?: number, y?: number) => void): () => void
   showSession?(slotKey: string): Promise<boolean>
   openExternal?(url: string): void
+  /** For `DesktopWindowRoot` alone, not for apps: bring the dashboard to one of its pages. */
+  openRoute?(route: string): void
   /** Level 2: the capabilities this window was opened with (declared and approved). */
   capabilities?: readonly string[]
   /** Level 2, `localFiles`: show an existing local file in the system file manager. */

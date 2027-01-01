@@ -10,14 +10,15 @@ from __future__ import annotations
 
 from typing import Any
 
+from kiro_crew.acp.mcp_relay_launch import hideable_tools
 from kiro_crew.acp.mcp_session_report import WITHHELD_TOOL_LIMIT
 from kiro_crew.acp.session_mcp import (
+    CONTROL_PLANE_SERVERS,
     _global_settings,
     session_mcp_disabled_servers,
     session_mcp_disabled_tools,
     session_mcp_servers,
 )
-from kiro_crew.acp.session_mcp_restricted import session_mcp_restricted_servers
 
 
 def spec_withheld(
@@ -29,8 +30,8 @@ def spec_withheld(
     The same rule the session array applies (``session_mcp.session_mcp_servers``
     *withheld_out*, with only the ``disabled`` switches muted, as
     ``SessionMcpProjection.withheld`` keeps them). *tool_limit_withheld* adds each
-    server a switched-off tool withholds whole, for a harness with no per-tool deny
-    for it (codex: ``codex_withheld_servers``).
+    server a switched-off tool withholds whole, for a harness that hides one through
+    Crew's relay: a pattern the relay cannot match (codex: ``codex_withheld_servers``).
 
     shortcut: a withdrawn worker stub and a work-ledger server narrowed per tool
     depend on the start, so a live session's report names those. Blocking (reads the
@@ -46,7 +47,8 @@ def spec_withheld(
     )
     if tool_limit_withheld:
         disabled_tools = session_mcp_disabled_tools(agent, spec=spec, settings=settings)
-        for name in sorted(session_mcp_restricted_servers(disabled_tools)):
+        _hidden, unhideable = hideable_tools(disabled_tools)
+        for name in sorted(unhideable - frozenset(CONTROL_PLANE_SERVERS)):
             if name in _servers_of(spec):
                 held.setdefault(name, WITHHELD_TOOL_LIMIT)
     return tuple(held.items())

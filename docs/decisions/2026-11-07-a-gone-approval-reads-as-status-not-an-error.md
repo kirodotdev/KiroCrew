@@ -1,5 +1,6 @@
 # A press that finds its approval gone is shown as status, not as an error, on every dashboard approval surface
 
+Summary: A press that finds its approval gone (`isTerminalApprovalRefusal`) is shown as status, not as an `ErrorNotice`, on every dashboard approval surface; a decide that failed while the approval may still be pending stays an `ErrorNotice`.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-07
 

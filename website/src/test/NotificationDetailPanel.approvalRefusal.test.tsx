@@ -64,6 +64,21 @@ describe('NotificationDetailPanel approval decisions', () => {
     await userEvent.click(screen.getByRole('button', { name: /Reject/ }))
     expect(api.decideApproval).toHaveBeenCalledWith({ origin: 'coordinator', id: 'apr-gone', slot: '', instance: 'inst-cron' }, 'reject')
   })
+  it('names what a yes covers for the rest of the session', () => {
+    const n: Notification = { ...approvalNote, session_allow: 'aws ec2' }
+    const store = createTestStore({ notifications: { items: [n] } as RootState['notifications'] })
+    renderWithProviders(<NotificationDetailPanel n={n} onClose={vi.fn()} />, { store })
+    expect(screen.getByRole('button', { name: 'Allow for this session: all aws ec2 commands' })).toBeInTheDocument()
+    expect(screen.getByTestId('high-risk-line')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Approve/ })).toBeNull()
+  })
+  it('warns on a cloud command that cannot be undone outside Trust too', () => {
+    const n: Notification = { ...approvalNote, soft_confirm: 'aws-s3-rb' }
+    const store = createTestStore({ notifications: { items: [n] } as RootState['notifications'] })
+    renderWithProviders(<NotificationDetailPanel n={n} onClose={vi.fn()} />, { store })
+    expect(screen.getByRole('button', { name: 'Allow once' })).not.toHaveClass('bg-ok')
+    expect(screen.getByTestId('high-risk-line')).toBeInTheDocument()
+  })
   it('a decision that lands removes the row and closes the panel', async () => {
     vi.mocked(api.decideApproval).mockResolvedValue({})
     const { store, onClose } = renderPanel()

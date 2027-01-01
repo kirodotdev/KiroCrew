@@ -7,6 +7,7 @@ is being torn down.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import threading
 import time
@@ -1030,8 +1031,13 @@ class TestGetOrCreatePoolClaim:
     """Test get_or_create claiming from warm pool."""
 
     @pytest.mark.asyncio
-    async def test_claims_from_pool_on_new_session(self, cfg):
+    async def test_claims_from_pool_on_new_session(self, cfg, monkeypatch):
+        from kiro_crew.acp import kas_background_jobs
         from kiro_crew.providers.acp import AcpProvider
+
+        # A KAS chat that gets background jobs cold-starts; this one pins the pool, so
+        # agent-started turns are off and the chat gets no jobs.
+        monkeypatch.setattr(kas_background_jobs, "started_turns_on", lambda cfg=None: False)
 
         cfg.session.pool_size = 1
         mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
@@ -1060,12 +1066,17 @@ class TestGetOrCreatePoolClaim:
         await mgr.close_all()
 
     @pytest.mark.asyncio
-    async def test_pool_claim_resets_stale_context_and_skips_compaction(self, cfg):
+    async def test_pool_claim_resets_stale_context_and_skips_compaction(self, cfg, monkeypatch):
         """End-to-end: a pooled provider carrying a previous session's
         context stats must not hand them to the claiming session. The claim
         path calls client.rekey(), whose reset makes the first turn-end
         check_context_usage read 0%/unknown instead of firing compaction on
         an empty conversation."""
+        from kiro_crew.acp import kas_background_jobs
+
+        # A KAS chat that gets background jobs cold-starts; this one pins the pool, so
+        # agent-started turns are off and the chat gets no jobs.
+        monkeypatch.setattr(kas_background_jobs, "started_turns_on", lambda cfg=None: False)
         from kiro_crew.acp.client import AcpClient
         from kiro_crew.providers.acp import AcpProvider
 
@@ -1459,6 +1470,13 @@ class TestSessionState:
         await mgr.close_all()
 
 
+def _tries():
+    """Imported in the test, so that this file is collected without the module too."""
+    from kiro_crew.agent_sdk import start_tries
+
+    return start_tries
+
+
 class TestRealClaimJoinsAnInFlightEagerStart:
     """A real claim that arrives while the key's eager (speculative) start is
     still starting waits for that start and claims its session, instead of
@@ -1474,8 +1492,10 @@ class TestRealClaimJoinsAnInFlightEagerStart:
             failing = fail_first and not providers
 
             async def _start():
+                m.context = contextvars.copy_context()
                 await gate.wait()
                 if failing:
+                    _tries().note_engines_spent(2)
                     raise RuntimeError("eager start failed")
 
             m.start = _start
@@ -1561,6 +1581,35 @@ class TestRealClaimJoinsAnInFlightEagerStart:
         await mgr.close_all()
 
     @pytest.mark.asyncio
+    async def test_a_send_with_a_start_of_its_own_does_not_wait_for_the_eager_one(self, cfg):
+        """So the eager start keeps its long last try, and the send all three of its engines."""
+        from kiro_crew.start_priority import StartPriority
+
+        gate, providers, spent = asyncio.Event(), [], []
+        mgr = SessionManager(
+            cfg, provider_factory=self._gated_factory(gate, providers, fail_first=True)
+        )
+        key, low = "dashboard:beside-eager", StartPriority.BACKGROUND
+        with patch.object(SessionManager, "_dispatch_hard_kill"):
+            eager = asyncio.create_task(
+                mgr.get_or_create(key, speculative=True, start_priority=low)
+            )
+            await async_wait_until(lambda: len(providers) == 1, describe=lambda: len(providers))
+            with _tries().one_try(spent=spent.append):
+                real = asyncio.create_task(
+                    mgr.get_or_create(key, start_priority=StartPriority.FOREGROUND)
+                )
+            await async_wait_until(lambda: len(providers) == 2, describe=lambda: len(providers))
+            assert providers[0].context.run(_tries().claim_waits) is False
+            gate.set()
+            with pytest.raises(RuntimeError, match="eager start failed"):
+                await await_until(eager, what="eager start")
+            provider, is_new, _ = await await_until(real, what="real claim")
+        assert (provider, is_new, spent) == (providers[1], True, [])
+        mgr.release(key)
+        await mgr.close_all()
+
+    @pytest.mark.asyncio
     async def test_a_send_joins_the_eager_start_that_replaced_a_cancelled_one(self, cfg):
         """An agent switch cancels the chat's eager start and starts another for the
         new agent while the first is still unwinding. A message sent then must join
@@ -1627,8 +1676,10 @@ class TestRealClaimJoinsAnInFlightEagerStart:
 
     @pytest.mark.asyncio
     async def test_a_send_cold_starts_when_the_eager_start_fails(self, cfg):
+        """It is told how many engines that start spent, which knew that the send waited."""
         gate = asyncio.Event()
         providers: list = []
+        spent: list[int] = []
         mgr = SessionManager(
             cfg, provider_factory=self._gated_factory(gate, providers, fail_first=True)
         )
@@ -1637,11 +1688,15 @@ class TestRealClaimJoinsAnInFlightEagerStart:
         with patch.object(SessionManager, "_dispatch_hard_kill"):
             eager = asyncio.create_task(mgr.get_or_create(key, speculative=True))
             await async_wait_until(lambda: len(providers) == 1, describe=lambda: len(providers))
-            real = asyncio.create_task(mgr.get_or_create(key))
+            await async_wait_until(lambda: "context" in vars(providers[0]))
+            assert providers[0].context.run(_tries().claim_waits) is False
+            with _tries().one_try(spent=spent.append):
+                real = asyncio.create_task(mgr.get_or_create(key))
             await async_wait_until(
                 lambda: self._real_claim_parked(mgr, key, providers),
                 describe=lambda: len(providers),
             )
+            assert providers[0].context.run(_tries().claim_waits) is True
 
             gate.set()
             with pytest.raises(RuntimeError, match="eager start failed"):
@@ -1649,6 +1704,8 @@ class TestRealClaimJoinsAnInFlightEagerStart:
             real_provider, real_new, _ = await await_until(real, what="real claim")
 
         assert len(providers) == 2
+        assert spent == [2]
+        assert providers[0].context.run(_tries().claim_waits) is None  # it is over
         assert real_provider is providers[1]
         assert real_new is True
         assert mgr.count == 1

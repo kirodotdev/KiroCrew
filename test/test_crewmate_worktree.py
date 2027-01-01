@@ -35,6 +35,7 @@ from crewmate_worktree_helpers import (  # noqa: F401 - fixtures
     _git,
     _init,
     _not_a_worktree_reason,
+    _Slot,
     edition_runtime_fixture,
     git_here_fixture,
     repo_fixture,
@@ -51,7 +52,15 @@ from kiro_crew.dashboard import chat_runner
 # ── job 1: one worktree per crewmate and repository, on its own branch ──
 
 
-def test_two_crewmates_on_one_repo_get_their_own_worktree_and_branch(sandboxed_git, repo, tmp_path):
+def test_two_crewmates_on_one_repo_get_their_own_worktree_and_branch(
+    sandboxed_git, repo, tmp_path, monkeypatch
+):
+    # Real-sandbox composition only (22 spawns). The hook scan is not this case's
+    # subject (testing-conventions: "Scan only the cases whose subject is the hook
+    # scan"); the one unstubbed scan-under-sandbox case is the minimal test below.
+    from kiro_crew.dashboard.handlers import worktree as wt
+
+    monkeypatch.setattr(wt, "config_hook_disable_args_sandboxed", lambda *_a, **_kw: [])
     atlas_ws, briar_ws = str(tmp_path / "ws-atlas"), str(tmp_path / "ws-briar")
     atlas = cw.ensure("atlas", atlas_ws, repo)
     briar = cw.ensure("briar", briar_ws, os.path.join(repo, "docs"))
@@ -66,6 +75,14 @@ def test_two_crewmates_on_one_repo_get_their_own_worktree_and_branch(sandboxed_g
     # The repository's own checkout stays on its own branch, untouched.
     assert _git(repo, "branch", "--show-current") == "main"
     assert _git(repo, "status", "--porcelain") == ""
+
+
+def test_one_git_call_runs_its_hook_scan_under_the_sandbox(sandboxed_git, repo):
+    """The one unstubbed hook-scan-under-sandbox case for this module (four spawns)."""
+    from kiro_crew.dashboard.handlers import worktree as wt
+
+    proc = wt._run_git(["status", "--porcelain"], repo)
+    assert proc.returncode == 0 and proc.stdout == ""
 
 
 def test_two_crewmates_sharing_a_workspace_get_separate_folders(repo, tmp_path):
@@ -171,7 +188,7 @@ def test_a_repository_the_edition_works_in_place_has_no_worktree(
 
     scope, config = _scope_env(monkeypatch, ws)
     monkeypatch.setattr(scope, "_worker_crewmate", lambda _c, _e: "Atlas")
-    slot = SimpleNamespace(project=repo, key="w1", _dirty=False)
+    slot = _Slot(project=repo, key="w1", _dirty=False)
     out = asyncio.run(
         scope.scope_worker_turn(SimpleNamespace(), slot, config, None, f'build "{repo}/docs"')
     )
@@ -594,7 +611,7 @@ def test_the_unfinished_add_lock_is_read_anywhere(tmp_path, monkeypatch, lock, r
     monkeypatch.setattr(cw, "repo_root", lambda _p: str(repo))
     monkeypatch.setattr(cw, "_works_in_place", lambda _r: False)
     monkeypatch.setattr(wt, "_worktree_branches", lambda _r: {wt._norm_path(dest): "crew/x"})
-    monkeypatch.setattr(wt, "_lock_reason", lambda _r, d: lock if d == dest else None)
+    monkeypatch.setattr(wt, "_lock_reason", lambda _r, d, _u: lock if d == dest else None)
     monkeypatch.setattr(wt, "_git_toplevel", lambda _p: None)
     if refused:
         with pytest.raises(cw.WorktreeRefused, match="did not finish"):
@@ -844,13 +861,13 @@ def test_the_extended_spelling_of_a_folder_is_that_folder(tmp_path):
 # ── job 3: removal with the crewmate ──
 
 
-def test_removal_removes_clean_worktrees_and_keeps_everything_else(
-    sandboxed_git, repo, tmp_path, monkeypatch
-):
-    # The removal's git runs under the real sandbox; the hook scan is not this case's
-    # subject (testing-conventions: "Scan only the cases whose subject is the hook
-    # scan"), and its three extra sandboxed gits per call took this case to 177 s on
-    # macOS. The scan under the sandbox stays covered by the two-crewmates case.
+def test_removal_removes_clean_worktrees_and_keeps_everything_else(repo, tmp_path, monkeypatch):
+    # This case's subject is removal semantics, not the sandbox or the hook scan
+    # (testing-conventions: "Sandbox only the cases whose subject is the sandbox" and
+    # "Scan only the cases whose subject is the hook scan"). Its ~56 git calls under
+    # the real sandbox took 154-158 s and timed out past 180 s on macOS; plain git via
+    # the git_here fixture keeps it well inside the limit. The sandboxed scan stays
+    # covered by the two-crewmates case.
     from kiro_crew.dashboard.handlers import worktree as wt
 
     monkeypatch.setattr(wt, "config_hook_disable_args_sandboxed", lambda *_a, **_kw: [])
@@ -1229,7 +1246,7 @@ def test_a_path_of_the_same_repository_leaves_a_worker_in_its_worktree(repo, tmp
     spelled = "~/" + os.path.relpath(os.path.join(found.path, "README.md"), str(tmp_path))
     state = SimpleNamespace(sessions=SimpleNamespace(get_provider=lambda _k: object()))
     for named in (spelled, repo):
-        slot = SimpleNamespace(project=found.cwd, key="w1", _dirty=False)
+        slot = _Slot(project=found.cwd, key="w1", _dirty=False)
         out = asyncio.run(scope.scope_worker_turn(state, slot, config, None, f'edit "{named}"'))
         assert out == "" and slot.project == found.cwd, named
         assert not hasattr(slot, "_pending_reset_history_key") and slot._dirty is False
@@ -1260,11 +1277,12 @@ def test_a_new_worktree_moves_the_project_and_resets_a_running_session(monkeypat
 
     monkeypatch.setattr(scope, "_worker_crewmate", lambda *_a: "Atlas")
     monkeypatch.setattr(scope, "resolve_worker_project", lambda *_a: hit)
+    monkeypatch.setattr(scope, "_settled_place", lambda *_a: None)  # the paths are made up
     monkeypatch.setattr(chat_utils, "effective_session_key", lambda slot: "dashboard:" + slot.key)
     state = SimpleNamespace(
         sessions=SimpleNamespace(get_provider=lambda _key: object()), push_slots_update=push
     )
-    slot = SimpleNamespace(project="/r/src", key="w1", _dirty=False)
+    slot = _Slot(project="/r/src", key="w1", _dirty=False)
     # A failed push is repaired by the next one.
     assert asyncio.run(scope.scope_worker_turn(state, slot, None, None, "")) == hit.cwd
     assert (slot.project, slot._dirty) == (hit.cwd, True)
@@ -1275,7 +1293,7 @@ def test_a_new_worktree_moves_the_project_and_resets_a_running_session(monkeypat
     monkeypatch.setattr(scope, "resolve_worker_project", lambda *_a: None)
     assert asyncio.run(scope.scope_worker_turn(state, slot, None, None, "")) == ""
     # No running session: the move arms no reset.
-    idle = SimpleNamespace(project="", key="w2", _dirty=False)
+    idle = _Slot(project="", key="w2", _dirty=False)
     monkeypatch.setattr(scope, "resolve_worker_project", lambda *_a: hit)
     assert asyncio.run(scope.scope_worker_turn(SimpleNamespace(), idle, None, None, "")) == hit.cwd
     assert not hasattr(idle, "_pending_reset_history_key")
@@ -1289,6 +1307,7 @@ def test_a_project_a_person_picked_is_kept_on_later_turns(monkeypatch):
     hit = cw.CrewmateWorktree(repo="/r", path="/ws/wt/atlas/r", branch="crew/atlas/r", cwd="/ws/a")
     monkeypatch.setattr(scope, "_worker_crewmate", lambda *_a: "Atlas")
     monkeypatch.setattr(scope, "resolve_worker_project", lambda *_a: hit)
+    monkeypatch.setattr(scope, "_settled_place", lambda *_a: None)  # the paths are made up
     slot = _ChatSlot("w3")
     slot.project = "/r"
     slot._project_picked = True
@@ -1316,6 +1335,7 @@ def test_a_pick_made_during_the_worktree_lookup_stands(monkeypatch):
 
     monkeypatch.setattr(scope, "_worker_crewmate", lambda *_a: "Atlas")
     monkeypatch.setattr(scope, "resolve_worker_project", lookup)
+    monkeypatch.setattr(scope, "_settled_place", lambda *_a: None)  # the paths are made up
     assert asyncio.run(scope.scope_worker_turn(SimpleNamespace(), slot, None, None, "")) == ""
     assert slot.project == "/r"
 
@@ -1331,7 +1351,7 @@ def test_a_drive_path_on_a_posix_gateway_never_reaches_the_gateways_own_checkout
     ws = str(tmp_path / "ws-atlas")
     scope, config = _scope_env(monkeypatch, ws)
     monkeypatch.setattr(scope, "_worker_crewmate", lambda _c, _e: "Atlas")
-    slot = SimpleNamespace(project="", key="w1", _dirty=False)
+    slot = _Slot(project="", key="w1", _dirty=False)
     out = asyncio.run(
         scope.scope_worker_turn(SimpleNamespace(), slot, config, None, "fix C:\\tools\\x now")
     )

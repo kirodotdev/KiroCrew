@@ -9,9 +9,9 @@ and exits 1 before ``initialize``. Nothing about the next spawn differs, so a
 respawn only reproduces it, and a generic "process exited (rc=1)" card would
 send the user to a retry that cannot help. The refusal is a fact about the
 host, so it is recorded the way the gateway's KAS floor records a
-kiro-cli that does not list the engine (``platform.bootstrap.apply_kas_cli_floor``):
-KAS is marked unservable here, the Kiro-CLI-offers-v3 evidence is withdrawn, and
-the live config is reloaded so new sessions take the Kiro CLI launch.
+kiro-cli that did not list the engine: KAS is marked unservable here, and
+the live config is reloaded. KAS is the governance floor in every build, so
+nothing falls back and the session's error says so.
 
 The runtime records it where every KAS start's stderr passes, its pre-``initialize``
 latch (``AcpRuntime._drain_stderr``), so the verdict lands whoever spawned the
@@ -21,10 +21,9 @@ The verdict also outlives the process. :data:`KAS_ENGINE_START_LEAF` in the data
 home keeps, per kiro-cli binary identity (path, mtime, size), whether its v3 engine
 started or was refused: the start check (``agent_sdk.kas_engine_start_verdict``)
 runs once per kiro-cli install instead of once per process, and a gateway restarted
-on a host that refused falls back at its KAS floor before the first chat, as a later
-``kirocrew chat`` or ``kirocrew run`` does before its config load
-(``agent_sdk.backends.ensure_kiro_cli_kas_verdict``). A new kiro-cli (an update, a
-reinstall) is a new identity and is checked again.
+on a host that refused already knows it. A new kiro-cli (an update, a reinstall) is a
+new identity and is checked again. No KAS spawn runs kiro-cli any more
+(``acp.kas_route``), so this reads only an engine a test or an older record names.
 
 This module owns the one signature every reader matches (the floor's start check
 and the runtime's stderr latch), the reason clause the floor notices and
@@ -110,9 +109,7 @@ def record_kas_engine_refusal() -> bool:
     """Record kiro-cli's v3 refusal as this process's KAS verdict; whether KAS falls back.
 
     Marks KAS unservable (``mark_backend_unservable``, a no-op where KAS is the
-    governance floor) and withdraws the evidence that moved a Kiro CLI pick onto
-    KAS (``revoke_kiro_cli_offers_kas``), so the next config load resolves a
-    default, an explicit KAS and a promoted pick to the Kiro CLI launch. The first
+    governance floor, which it is in every build now). The first
     time in a process it also logs the verdict, evicts the dashboard's cached KAS
     install probe and wakes the config watcher for a forced reload, which rebuilds
     the provider factory from that load. The wake does not wait: this runs inside a
@@ -124,11 +121,9 @@ def record_kas_engine_refusal() -> bool:
     from kiro_crew.agent_sdk.backends import (
         ACP_BACKEND_KAS,
         mark_backend_unservable,
-        revoke_kiro_cli_offers_kas,
         selectable_backends,
     )
 
-    revoke_kiro_cli_offers_kas()
     mark_backend_unservable(ACP_BACKEND_KAS, KAS_ENGINE_REFUSED_REASON)
     falls_back = ACP_BACKEND_KAS not in selectable_backends()
     if not _recorded:

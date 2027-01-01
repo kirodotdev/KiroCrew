@@ -6,7 +6,6 @@ import {
   extensionOf,
   kindForFilename,
   planFileImport,
-  wasContentRedacted,
 } from './artifactImport'
 
 /** Build a File without depending on a real filesystem. */
@@ -172,35 +171,5 @@ describe('planFileImport', () => {
       ok: false,
       reason: 'unreadable',
     })
-  })
-})
-
-describe('wasContentRedacted', () => {
-  it('accepts a verbatim round-trip', () => {
-    expect(wasContentRedacted('# notes\nplain text', '# notes\nplain text')).toBe(false)
-  })
-
-  it('detects content the store rewrote', () => {
-    // What the API does to credential material on read: the value is replaced,
-    // so the returned text no longer matches what was posted.
-    expect(
-      wasContentRedacted('aws_secret_access_key: AKIAIOSFODNN7EXAMPLE', 'aws_secret_access_key: [REDACTED]'),
-    ).toBe(true)
-  })
-
-  it('treats absent content as a round-trip, not a mismatch', () => {
-    // A response without a `content` field is no evidence of redaction —
-    // refusing the import on that basis would reject every good file if the
-    // API ever stopped echoing content back.
-    expect(wasContentRedacted('anything', undefined)).toBe(false)
-    expect(wasContentRedacted('anything', null)).toBe(false)
-  })
-
-  it('detects a truncated round-trip', () => {
-    expect(wasContentRedacted('full text here', 'full text')).toBe(true)
-  })
-
-  it('does not flag empty-string equality', () => {
-    expect(wasContentRedacted('', '')).toBe(false)
   })
 })

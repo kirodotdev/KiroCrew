@@ -329,7 +329,7 @@ def listener_secret_path(port: int, host: str) -> Path:
     return _run_dir() / listener_secret_file_name(port, host)
 
 
-def write_login_host(port: int, address: str) -> None:
+def write_login_host(port: int, address: str) -> bool:
     """Best-effort: record the loopback address login links for *port* name, or clear it.
 
     The gateway writes *address*, the loopback literal it holds, when it could
@@ -338,6 +338,8 @@ def write_login_host(port: int, address: str) -> None:
     carrying a credential names the held literal instead. Any other outcome
     passes ``""``, which removes the record, including one a crashed generation
     left. Never raises: without the record every link names ``localhost``.
+    Returns whether the record now says what was asked, so a caller that relies
+    on it can act on a failed write.
     """
     try:
         path = _run_dir() / f"{_MARKER_PREFIX}{int(port)}{_LOGIN_HOST_SUFFIX}"
@@ -347,6 +349,8 @@ def write_login_host(port: int, address: str) -> None:
             path.unlink(missing_ok=True)
     except OSError as exc:
         logger.warning("Could not record the login-link host for port %s: %s", port, exc)
+        return False
+    return True
 
 
 def read_login_host(port: int) -> str:
@@ -882,6 +886,11 @@ def _record_names_another_live_gateway(port: int, pid: int) -> bool:
     if recorded_pid == pid or not recorded_token:
         return False
     if not platform_compat.pid_exists(recorded_pid):
+        return False
+    if platform_compat.pid_is_zombie(recorded_pid) is True:
+        # Exited, not yet reaped: on a host whose PID 1 never reaps (a container
+        # started on a plain command) a crashed pod's gateway stays a zombie with
+        # its start time readable, and it serves no port.
         return False
     if pid == os.getpid() and platform_compat.is_exec_supervisor_of_this_process(recorded_pid):
         # An in-app restart through a supervising launcher leaves the previous

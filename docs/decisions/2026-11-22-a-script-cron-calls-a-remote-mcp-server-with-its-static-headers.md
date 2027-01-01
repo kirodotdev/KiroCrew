@@ -1,5 +1,6 @@
 # A script cron calls a remote MCP server with its static headers
 
+Summary: A script cron's `ctx.call_tool` and `kirocrew cron preview` call a remote (URL) MCP server that speaks streamable HTTP, sending the entry's static headers filled in like a local server's `env`.
 Decided by: Bolin Chen (bolichen97), Kiro Crew maintainer, 2026-11-22
 Date: 2026-11-22
 

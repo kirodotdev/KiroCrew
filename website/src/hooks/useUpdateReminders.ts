@@ -18,6 +18,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
 import { failedWithNoData } from '../api/queryState'
+import { updateInfoQuery } from '../api/updateInfoQuery'
 import { useAppSelector } from '../store'
 
 export const UPDATE_REMINDERS_PATH = 'dashboard.update_reminders'
@@ -56,4 +57,28 @@ export function useUpdateReminders({ enabled = true }: { enabled?: boolean } = {
 export function useUpdateRemindersShown(opts: { enabled?: boolean } = {}): boolean {
   const required = useAppSelector(s => s.dashboard.status?.update_required === true)
   return useUpdateReminders(opts).on || required
+}
+
+/** The live states whose `version` is an update on offer. */
+const OFFER_STATES = new Set<UpdateState['state']>(['found', 'available', 'downloading', 'downloaded', 'installing'])
+
+/**
+ * Whether the desktop app's last install did not land and nothing newer has
+ * come since. Two sources, both cache-only and filled by
+ * `useUpdateSubscription`: the failed version that `getInfo()` reports after the
+ * app opened again on the old one, and an install error in the live state, for
+ * an install that was undone without a restart.
+ */
+export function useFailedInstall(): boolean {
+  const { data: failed } = useQuery({ ...updateInfoQuery, enabled: false, select: info => info?.installRetryFailed })
+  const { data: live } = useQuery<UpdateState | null>({
+    queryKey: ['update-state'], queryFn: () => null, enabled: false, staleTime: Infinity,
+  })
+  if (live?.state === 'error' && live.phase === 'install') return true
+  // Another version on offer, or one that did not download: nobody tried to
+  // install that one yet. Other states carry the running version, which says
+  // nothing about an offer.
+  const offers = live && (OFFER_STATES.has(live.state) || (live.state === 'error' && live.phase === 'download'))
+  const offered = offers ? live.version : undefined
+  return !!failed && !(offered && offered !== failed)
 }

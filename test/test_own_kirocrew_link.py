@@ -58,6 +58,10 @@ def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     base = tmp_path / "base"
     base_python = _executable(base / "python")
     monkeypatch.setenv("HOME", str(home))
+    # mise's data dir comes from these before HOME, so an inherited one would put the
+    # real home's mise shims on the lookup path.
+    for name in ("MISE_DATA_DIR", "MISE_CONFIG_DIR", "MISE_STATE_DIR", "XDG_DATA_HOME"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(own_mod, "peek_data_home", lambda: crew_home)
     monkeypatch.setattr("kiro_crew.config.paths.data_home", lambda: crew_home)
     monkeypatch.setattr(agent_mod, "_resolve_kirocrew_bin", lambda: str(this_install))
@@ -645,6 +649,28 @@ class TestTheWindowsExeEntry:
 
         assert len(starts) == 3
         assert sorted(os.listdir(forwarder_dir)) == ["kirocrew.cmd", "kirocrew.exe.refused"]
+
+    @pytest.mark.parametrize("winerror", [32, 33])
+    def test_a_held_staged_file_is_not_recorded_as_refused(
+        self, forwarder_dir, monkeypatch, winerror
+    ) -> None:
+        """A scanner holding the new file is transient, so the next start tries again."""
+        starts: list[Path] = []
+
+        def _held(launcher: Path) -> bool:
+            starts.append(launcher)
+            exc = PermissionError(13, "held by another process")
+            exc.winerror = winerror
+            raise exc
+
+        forwarder_dir.mkdir(parents=True)
+        (forwarder_dir / "kirocrew.cmd").write_bytes(b"@echo today\r\n")
+        monkeypatch.setattr(own_mod, "_prints_this_version", _held)
+        for _ in range(2):
+            own_mod.replace_windows_exe(forwarder_dir / "kirocrew.exe", b"STUB")
+
+        assert len(starts) == 2
+        assert sorted(os.listdir(forwarder_dir)) == ["kirocrew.cmd"]
 
     def test_the_stub_is_read_from_this_prefix_never_from_sys_path(
         self, tmp_path, monkeypatch, real_exe_stub

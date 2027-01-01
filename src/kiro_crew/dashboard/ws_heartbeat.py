@@ -12,7 +12,8 @@ closing when the timer runs more than :data:`PONG_LATE_TOLERANCE_S` past its
 deadline (the loop was not running when the window ended, so the peer never had
 it) or when data has arrived and its reset is queued (the peer answered). A timer
 that runs on time with nothing received still closes the socket, so a dead peer is
-dropped at most one window later per stall.
+dropped at most one window later per stall, and aborts its connection, so the bytes
+queued for it are freed at once.
 """
 
 from __future__ import annotations
@@ -44,4 +45,9 @@ class LagTolerantWebSocketResponse(web.WebSocketResponse):
                 )
                 return
         self[CLOSE_SIDE_KEY] = "heartbeat"
+        transport = self._req.transport if self._req is not None else None
         super()._pong_not_received()
+        # aiohttp's ``close()`` holds the unsent bytes until the peer reads them, and
+        # this peer missed a whole PONG window: drop them and free the connection now.
+        if self._closed and transport is not None:
+            transport.abort()

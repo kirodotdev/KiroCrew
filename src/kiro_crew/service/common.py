@@ -11,9 +11,13 @@ import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePath, PurePosixPath
+from typing import TYPE_CHECKING
 
 from kiro_crew.config import loader
-from kiro_crew.config.paths import CONFIG_DIR_NAME
+from kiro_crew.config.paths import CONFIG_DIR_NAME, _is_unsafe_home
+
+if TYPE_CHECKING:
+    from kiro_crew.platform.wheel_engine_layout import ManagedVenvLayout
 
 SERVICE_NAME = "kirocrew"  # systemd unit name (without .service)
 LAUNCHD_LABEL = "dev.kirocrew.gateway"  # launchd Label
@@ -28,6 +32,23 @@ LAUNCHD_LABEL = "dev.kirocrew.gateway"  # launchd Label
 _AUTH_ENV_VAR = "KIRO_API_KEY"
 
 
+def _has_control_character(value: str) -> bool:
+    """True when *value* holds a C0 control character or DEL."""
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
+def inheritable_path_entry(entry: str) -> bool:
+    """True when an inherited ``PATH`` entry may be written into a service definition.
+
+    The entry must be absolute: a relative one names a directory relative to the
+    working directory of whichever process searches it, so a checkout's
+    ``node_modules/.bin`` could shadow a configured tool. It must hold no control
+    character either: no service definition can carry one, and the renderers
+    refuse the whole value.
+    """
+    return entry.startswith("/") and not _has_control_character(entry)
+
+
 def systemd_quote(value: str) -> str:
     """Double-quote a value for a systemd unit token.
 
@@ -39,7 +60,7 @@ def systemd_quote(value: str) -> str:
     Control characters are rejected rather than escaped: a newline would end
     the physical value and let the remainder be parsed as fresh unit directives.
     """
-    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+    if _has_control_character(value):
         raise ValueError(
             "refusing to render a systemd unit value containing a control "
             "character (possible unit-file injection): " + repr(value)
@@ -121,8 +142,10 @@ def kirocrew_bin() -> str:
        are reaped out from under a persisted path.
     3. ``shutil.which("kirocrew")`` — the installed console script, for an
        install whose console script does not sit beside its interpreter.
+       Skipped inside an AppImage runtime mount, like source 2.
     4. ``sys.argv[0]`` — for development installs where ``kirocrew`` isn't on
-       the global PATH.
+       the global PATH. Returned even inside an AppImage runtime mount, so a
+       caller can name it; ``service install`` refuses such a program.
     """
     override = os.environ.get("KIROCREW_SERVICE_BIN", "").strip()
     if override:
@@ -131,13 +154,175 @@ def kirocrew_bin() -> str:
     # a later update's prune can remove it after this process exits.
     from kiro_crew.platform.tree_liveness import through_stable_link
 
+    layout = _service_account_layout()
+    launcher = _install_launcher()
+    stable = through_stable_link(launcher, layout)
+    if stable == launcher or profile_follows_link(stable, launcher, layout):
+        return stable
+    return launcher
+
+
+def _install_launcher() -> str:
+    """The launcher :func:`kirocrew_bin` names, before the stable link is applied."""
     running = _running_install_bin()
     if running is not None:
-        return through_stable_link(running)
-    found = shutil.which("kirocrew")
-    if found:
-        return through_stable_link(found)
-    return through_stable_link(os.path.realpath(sys.argv[0]))
+        return running
+    # Every PATH match, not only the first: a bundled launcher early on PATH must
+    # not hide a lasting one later.
+    # An unset PATH is the platform default, as for `which`; an empty one is nothing.
+    search = os.environ.get("PATH", os.defpath)
+    for entry in search.split(os.pathsep) if search else []:
+        # An empty entry in a non-empty PATH is the working directory, as for `which`.
+        found = shutil.which("kirocrew", path=entry or os.curdir)
+        if not found:
+            continue
+        # Absolute: systemd refuses a relative ExecStart, and a PATH entry may be
+        # one. Joined, not normalized: a `..` after a link must keep its meaning.
+        if not os.path.isabs(found):
+            found = os.path.join(os.getcwd(), found)
+        if not _in_mount(found):
+            return found
+    return os.path.realpath(sys.argv[0])
+
+
+def _account_can_run(uid: int, program: str) -> bool:
+    """Can account *uid* run *program* and its interpreter, by the mode bits of both and of
+    every folder on the way? ``os.access`` answers for this process, which is root. ACLs are
+    not read. "No" too when a third account owns one of them: it could replace what runs.
+    """
+    import pwd  # Unix-only; lazy so this module still imports on Windows.
+
+    from kiro_crew.platform_compat import traversed_components
+    from kiro_crew.service import selinux
+
+    if not os.path.isfile(program):  # a FIFO would hold the read below
+        return False
+    interpreter = selinux._interpreter_of(os.path.realpath(program))
+    if interpreter == "/bin/sh":  # pip's launcher in a long path: sh starts the venv's Python
+        interpreter = os.path.join(os.path.dirname(os.path.realpath(program)), "python3")
+    try:
+        entry = pwd.getpwuid(uid)
+        groups = os.getgrouplist(entry.pw_name, entry.pw_gid)
+        for file in filter(None, (program, interpreter)):
+            walked = traversed_components(file)
+            if walked is None:
+                return False
+            for path in walked:
+                info, need = os.stat(path), 0o5 if path == walked[-1] else 0o1
+                shift = 6 if info.st_uid == uid else 3 if info.st_gid in groups else 0
+                third = info.st_uid not in (0, uid)
+                if third or info.st_mode >> shift & need != need:
+                    return False
+    except (KeyError, OSError):
+        return False
+    return True
+
+
+def profile_follows_link(stable: str, launcher: str, layout: "ManagedVenvLayout | None") -> bool:
+    """Can the service of a ``sudo -H`` install, whose ``SUDO_USER`` layout is *layout*,
+    start *stable* (the running *launcher*, named through the stable link) and keep
+    its AppArmor profile on every launcher the link can lead to?
+
+    Those are the update trees' and the installer venv's own, wherever a symlink
+    puts it. One that does not exist counts too: a later run of the installer
+    creates it and points the link at it. True on a host that needs no profile, when
+    neither path can have one, and for an install that is not under ``sudo -H``
+    (*layout* is ``None``). On every host "no" when the account cannot run *stable*
+    (:func:`_account_can_run`), and when it is refused and *launcher* is not.
+
+    One answer for the unit and the profile: on "no" :func:`kirocrew_bin` names the
+    running launcher and :func:`apparmor.service_attachment` keeps its exact path.
+    The unattended update then waits for a new ``service install``, unless the link
+    already led to a newer version when the service was installed.
+    """
+    if layout is None:
+        return True
+    from kiro_crew.service import apparmor, linux  # circular import: both import this module
+
+    uid = linux._current_uid(os.environ.get("SUDO_USER", "").strip())
+    if uid is None:
+        return True
+    resolved, _problem = apparmor.validate_exec_path(stable, expected_uid=uid)
+    if not _account_can_run(uid, stable):
+        return False
+    if resolved is None and apparmor.validate_exec_path(launcher, expected_uid=uid)[0] is not None:
+        return False
+    if not apparmor.should_install()[0]:
+        return True
+    if os.environ.get("KIROCREW_SERVICE_BIN", "").strip() or not layout.stable_link_is_ours():
+        return False  # the unit does not name the link
+    if resolved is None:
+        return True  # neither gets a profile
+    attachment = apparmor.layout_attachment(resolved, layout, uid)
+    installed = os.path.realpath(layout.legacy / "bin" / "kirocrew")
+    return attachment != str(resolved) and apparmor.attachment_covers(attachment, installed)
+
+
+def _service_account_layout() -> "ManagedVenvLayout | None":
+    """The ``SUDO_USER`` account's managed-venv layout when this process acts for
+    that account from another home, else ``None`` (this process's own is right).
+
+    ``sudo -H kirocrew service install`` runs the user's own install with root's
+    ``HOME`` and without ``KIROCREW_HOME``, so this process's layout is one beside
+    root's data home, which holds none of the trees the unit and its AppArmor
+    profile name. A ``KIROCREW_HOME`` of ``~`` or ``~/...`` is read from the
+    account's home, as the service reads it. An explicit ``KIROCREW_VENV`` still
+    wins, and so does this process's own layout when it runs from one of its trees.
+    """
+    account = os.environ.get("SUDO_USER", "").strip()
+    if (
+        account in ("", "root")
+        or not sys.platform.startswith("linux")
+        or os.environ.get("KIROCREW_VENV", "").strip()
+    ):
+        return None
+    from kiro_crew.platform.wheel_engine_layout import (
+        ManagedVenvLayout,
+        running_from_managed_venv,
+    )
+    from kiro_crew.service import linux  # circular import: linux imports this module at load
+
+    if running_from_managed_venv():
+        return None
+    legacy = Path(f"{_service_data_home(linux._home_for_user(account))}-venv")
+    return ManagedVenvLayout(legacy=legacy, stable_link=legacy.with_name(f"{legacy.name}-current"))
+
+
+def _service_data_home(home: str) -> Path:
+    """The data home the installed service resolves when its ``HOME`` is *home*.
+
+    ``config_dir()``'s rule for the ``KIROCREW_HOME`` the service is given
+    (:func:`_service_crew_home`): one that leads to a system directory is ignored,
+    like an unset one, and the default data home is used.
+    """
+    crew_home = _service_crew_home()
+    if crew_home:
+        in_home = crew_home == "~" or crew_home.startswith("~/")
+        expanded = home + crew_home[1:] if in_home else os.path.expanduser(crew_home)
+        # realpath, not resolve(): that raises on a symlink loop.
+        override = Path(os.path.realpath(expanded))
+        if not _is_unsafe_home(override):
+            return override
+    return Path(home, CONFIG_DIR_NAME)
+
+
+def service_venv_layout() -> "ManagedVenvLayout":
+    """The managed-venv layout the installed service's program belongs to.
+
+    The one layout the unit's ``ExecStart`` and ``PATH``, its AppArmor attachment
+    and the status check of a loaded unit read, so they never disagree. This
+    process's own, except as :func:`_service_account_layout` says.
+    """
+    from kiro_crew.platform import wheel_engine
+
+    return _service_account_layout() or wheel_engine.managed_venv_layout()
+
+
+def _in_mount(path: str) -> bool:
+    """Whether *path*, as written or resolved, is inside an AppImage runtime mount."""
+    from kiro_crew.config.paths import _in_ephemeral_tree
+
+    return _in_ephemeral_tree(Path(path)) or _in_ephemeral_tree(Path(os.path.realpath(path)))
 
 
 def service_exec_path(bin_path: str) -> str:
@@ -314,24 +499,32 @@ def service_environment(home: str) -> "dict[str, str]":
     port = os.environ.get("KIROCREW_PORT", "").strip()
     if port:
         env["KIROCREW_PORT"] = port
-    # Without KIROCREW_HOME the service resolves the default ~/.kiro/crew and
-    # silently starts a new, empty crew beside the one the installer uses.
-    # Made absolute because the service runs from a different cwd. A leading
-    # "~" stays as typed: config_dir() expands it against the baked HOME, and
-    # expanding it here would name root's home under `sudo -H`.
-    # Unstripped, because config_dir() resolves the raw value: a trimmed copy
-    # would name a different directory from the installer's own. Not
-    # normalized either: abspath() collapses ".." before symlinks resolve, so
-    # it could name another directory than config_dir()'s resolve().
-    # A pod's home is throwaway (`pod down` deletes it), so it is never baked.
-    crew_home = os.environ.get("KIROCREW_HOME", "")
-    if crew_home and not os.environ.get("KIROCREW_POD"):
-        env["KIROCREW_HOME"] = (
-            crew_home
-            if crew_home.startswith("~") or os.path.isabs(crew_home)
-            else os.path.join(os.getcwd(), crew_home)
-        )
+    crew_home = _service_crew_home()
+    if crew_home:
+        env["KIROCREW_HOME"] = crew_home
     return env
+
+
+def _service_crew_home() -> str:
+    """The ``KIROCREW_HOME`` baked into the installed service, or ``""`` for none.
+
+    Without it the service resolves the default ``~/.kiro/crew`` and silently
+    starts a new, empty crew beside the one the installer uses. Made absolute
+    because the service runs from a different cwd. A leading ``~`` stays as typed:
+    ``config_dir()`` expands it against the baked ``HOME``, and expanding it here
+    would name root's home under ``sudo -H``. Unstripped, because ``config_dir()``
+    resolves the raw value: a trimmed copy would name a different directory from
+    the installer's own. Not normalized either: ``abspath()`` collapses ``..``
+    before symlinks resolve, so it could name another directory than
+    ``config_dir()``'s ``resolve()``. A pod's home is throwaway (``pod down``
+    deletes it), so it is never baked.
+    """
+    crew_home = os.environ.get("KIROCREW_HOME", "")
+    if not crew_home or os.environ.get("KIROCREW_POD"):
+        return ""
+    if crew_home.startswith("~") or os.path.isabs(crew_home):
+        return crew_home
+    return os.path.join(os.getcwd(), crew_home)
 
 
 def service_dotenv(
@@ -545,14 +738,21 @@ def service_path(home: str) -> str:
     ``SUDO_USER`` account's nvm install from *home*. A LaunchAgent belongs to the
     account that installs it, so macOS has no such case.
 
-    No entry names a versioned install tree, the rule ``ExecStart`` follows
+    An entry names a versioned install tree only where ``ExecStart`` does too
     (:func:`_persistable_path_entry`): the next update replaces that tree.
+
+    An installer entry that is not absolute, or that holds a control character,
+    is dropped (:func:`inheritable_path_entry`), as the cutover's ``PATH`` drops it.
+    So is one inside an AppImage runtime mount: the mount goes away when the app
+    exits, and another account could then recreate the folder.
 
     The installer's ``$PATH`` is split on the host's ``os.pathsep``: on Windows
     a ``:`` split cuts ``C:\\x;C:\\y`` into ``\\x;C``, a UNC-looking piece.
     """
     env_path = [
-        _persistable_path_entry(p, home) for p in os.environ.get("PATH", "").split(os.pathsep) if p
+        _persistable_path_entry(p, home)
+        for p in os.environ.get("PATH", "").split(os.pathsep)
+        if inheritable_path_entry(p)
     ]
     required = [f"{home}/.local/bin"]
     linux, darwin = sys.platform.startswith("linux"), sys.platform == "darwin"
@@ -571,14 +771,16 @@ def service_path(home: str) -> str:
     ]
     # dict.fromkeys dedupes on first occurrence and preserves insertion order,
     # so the required prefixes keep their precedence over the installer's $PATH.
-    return ":".join(dict.fromkeys(required + env_path))
+    # Every entry, the required ones too: mise's dir comes from the environment.
+    return ":".join(e for e in dict.fromkeys(required + env_path) if not _in_mount(e))
 
 
 def _persistable_path_entry(entry: str, home: str) -> str:
     """*entry* as the service PATH may persist it.
 
     A managed-venv dir (``crew-venv-<version>/bin``) is named through
-    ``crew-venv-current``. A Toolbox tool-version dir under
+    ``crew-venv-current``, unless the unit would not name its launcher through that
+    link (:func:`profile_follows_link`). A Toolbox tool-version dir under
     ``~/.toolbox/tools/`` is replaced by ``~/.toolbox/bin``, which reaches
     every tool across updates; the next update removes that version.
     """
@@ -587,7 +789,11 @@ def _persistable_path_entry(entry: str, home: str) -> str:
     toolbox_tools = PurePosixPath(home, ".toolbox", "tools")
     if PurePosixPath(entry).is_relative_to(toolbox_tools):
         return str(PurePosixPath(home, ".toolbox", "bin"))
-    return through_stable_link(entry)
+    layout = _service_account_layout()
+    stable = through_stable_link(entry, layout)
+    if stable == entry or profile_follows_link(f"{stable}/kirocrew", f"{entry}/kirocrew", layout):
+        return stable
+    return entry
 
 
 def _mise_shims_dir(home: str) -> str | None:

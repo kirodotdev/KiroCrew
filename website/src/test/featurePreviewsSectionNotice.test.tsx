@@ -11,8 +11,9 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 
 import { api } from '../api/client'
 import { __resetPreviewFlagServerSyncForTests, usePreviewFlagServerSync } from '../hooks/usePreviewFlagServerSync'
+import { crewModeEnabled } from '../lib/crewMode'
 import { FeaturePreviewsSection } from '../pages/settings/FeaturePreviewsSection'
-import { PREVIEW_ARTIFACT_DEPLOY, PREVIEW_WEBHOOKS } from '../utils/previewFlags'
+import { PREVIEW_ARTIFACT_DEPLOY } from '../utils/previewFlags'
 
 function Where() {
   return <div data-testid="where">{useLocation().pathname}</div>
@@ -57,7 +58,6 @@ afterEach(() => {
 describe('Feature previews section, refused toggles', () => {
   it.each([
     [/artifact deploy/i, 'Artifact Deploy'],
-    [/webhooks/i, 'Webhooks'],
     [/chat on a crew/i, 'Chat on a crew'],
     [/folder conductor/i, 'Folder conductor'],
     [/session environments/i, 'Session Environments'],
@@ -65,7 +65,6 @@ describe('Feature previews section, refused toggles', () => {
     [/^explore/i, 'Explore'],
     [/visual refresh/i, 'Visual refresh'],
     [/phone widgets/i, 'Phone widgets'],
-    [/quick worker check/i, 'Quick worker check before a hard choice'],
   ])('names the %s switch when the owner-only write is refused', async (name, label) => {
     vi.spyOn(api, 'patchConfig').mockRejectedValue(Object.assign(new Error('owner only'), { status: 403 }))
     renderSection()
@@ -82,8 +81,8 @@ describe('Feature previews section, refused toggles', () => {
     vi.spyOn(api, 'patchConfig').mockRejectedValue(Object.assign(new Error('boom'), { status: 500 }))
     renderSection()
     await waitFor(() => expect(api.kirocrewConfig).toHaveBeenCalled())
-    await act(async () => { screen.getAllByRole('switch', { name: /webhooks/i })[0].click() })
-    await waitFor(() => expect(notice()).toMatch(/couldn’t save “webhooks”, so it was switched back/i))
+    await act(async () => { screen.getAllByRole('switch', { name: /artifact deploy/i })[0].click() })
+    await waitFor(() => expect(notice()).toMatch(/couldn’t confirm the change to “artifact deploy”\. check its switch before pressing it again/i))
     await waitFor(() => expect(api.kirocrewConfig).toHaveBeenCalledTimes(2))
   })
 })
@@ -91,11 +90,10 @@ describe('Feature previews section, refused toggles', () => {
 describe('Feature previews section, ingress links', () => {
   it.each([
     [PREVIEW_ARTIFACT_DEPLOY, /open artifact deploy/i, '/deploy'],
-    [PREVIEW_WEBHOOKS, /open webhooks/i, '/webhooks'],
   ])('opens the page %s reveals', async (flag, link, path) => {
     localStorage.setItem(flag, '1')
     vi.mocked(api.kirocrewConfig).mockResolvedValue(
-      { dashboard: { feature_previews: { artifact_deploy: true, webhooks: true } } } as never,
+      { dashboard: { feature_previews: { artifact_deploy: true } } } as never,
     )
     renderSection()
     await act(async () => { screen.getByRole('button', { name: link }).click() })
@@ -103,15 +101,23 @@ describe('Feature previews section, ingress links', () => {
   })
 })
 
+describe('Feature previews section, switches that moved away', () => {
+  it('lists neither the KAS engine nor conductor mode, which is on with no preview', () => {
+    renderSection()
+    expect(screen.queryByTestId('kas-bundle-card')).toBeNull()
+    expect(screen.queryByRole('switch', { name: 'Conductor mode' })).toBeNull()
+    expect(crewModeEnabled()).toBe(true)
+  })
+})
+
 describe('Feature previews section, App tools in bot chats', () => {
-  it('says each call follows the bot\'s own approval setting, never that the bot always asks', async () => {
+  it('says where each app is allowed, never that the bot always asks', async () => {
     // At a Trust posture a call runs without a prompt, so "the bot still asks"
     // would be a false safety claim on the switch that turns this on.
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ dashboard: { feature_previews: {} } } as never)
     renderSection()
     const row = (await screen.findByText('App tools in bot chats')).closest('[data-setting-label]')
-    const card = row?.querySelector('[data-settings-hint] [title]')?.getAttribute('title') ?? ''
-    expect(card).toMatch(/each call follows the bot's approval setting\./)
-    expect(card).not.toMatch(/asks before/i)
+    expect(row).toHaveTextContent('You allow each app on its own page.')
+    expect(row).not.toHaveTextContent(/asks before/i)
   })
 })

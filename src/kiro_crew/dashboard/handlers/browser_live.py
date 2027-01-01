@@ -52,6 +52,7 @@ from kiro_crew.browser_harness.live_hub import (
 )
 from kiro_crew.browser_harness.takeover import InputEventError
 from kiro_crew.dashboard import full_chat_waits
+from kiro_crew.dashboard.handlers import browser_ask
 from kiro_crew.dashboard.handlers._shared import (
     read_bounded_json,
     require_owner_dashboard_request,
@@ -178,10 +179,33 @@ async def end_app_browser_views(state: Any, app: str) -> None:
 AUDITED, QUIET, UNGATED = "audited", "quiet", "ungated"
 
 
+def _read_only_app(app: str) -> bool:
+    """Whether *app*'s browser is read-only (``permissions.browserReadOnly``). Blocking."""
+    from kiro_crew.apps.browser_sites import app_browser_read_only  # noqa: PLC0415
+
+    return app_browser_read_only(app)
+
+
+#: Why a read-only app's chat refuses a person's hands on its tab.
+READ_ONLY_TAKEOVER_TEXT = (
+    "this app's browser is read-only: nobody takes over its tab or opens its window; "
+    "open the page in your own browser instead"
+)
+
+
 async def _run(
-    request: web.Request, operation: str, action: Action, *, policy: str = AUDITED
+    request: web.Request,
+    operation: str,
+    action: Action,
+    *,
+    policy: str = AUDITED,
+    takeover: bool = False,
 ) -> web.Response:
-    """The shared shape: gate, policy, body, session, one hub call."""
+    """The shared shape: gate, policy, body, session, one hub call.
+
+    A *takeover* route (claim, input, open-in-browser, reopen) is refused for a
+    read-only app's chat: its tab must never become a signed-in one by hand.
+    """
     refusal = await _owner_gate(request, operation)
     if refusal is not None:
         return refusal
@@ -206,6 +230,11 @@ async def _run(
         # takeover alive, and say why.
         await end_live_view(hub, key)
         return _error("app_disabled", "the app that owns this chat is turned off", 403)
+    read_only: bool = bool(takeover and app) and await asyncio.to_thread(_read_only_app, app)
+    if read_only:
+        if policy == AUDITED:
+            _audit(request, operation=operation, outcome="denied", error="read_only_app")
+        return _error("read_only_app", READ_ONLY_TAKEOVER_TEXT, 403)
     try:
         result = await action(hub, key, body)
     except InputEventError as exc:
@@ -252,11 +281,14 @@ async def api_browser_input_claim(request: web.Request) -> web.Response:
     """POST /api/browser/input/claim: the person takes mouse and keyboard."""
 
     async def act(hub: LiveHub, key: str, body: dict[str, Any]) -> dict[str, Any] | web.Response:
+        held_already = hub.in_control(key)
         if not await hub.claim(key):
             return _error("input_held", "input is held by another controller", 409)
+        if not held_already:
+            await browser_ask.taken_over(hub, key)
         return {"in_control": True}
 
-    return await _run(request, "browser_input_claim", act)
+    return await _run(request, "browser_input_claim", act, takeover=True)
 
 
 async def api_browser_input_release(request: web.Request) -> web.Response:
@@ -267,7 +299,8 @@ async def api_browser_input_release(request: web.Request) -> web.Response:
     most ``HANDBACK_CHOICE_MAX``); either one too long, or not a string, is 400 and
     nothing is handed back. The answer's ``delivered`` says where they went:
     ``agent`` (its waiting op takes them), ``chat`` (no turn is left to: the card
-    sends them as the person's next message), or ``""``.
+    sends them as the person's next message), or ``""``. A quick ask that waited
+    through the takeover ends with it (``browser_ask.handed_back``).
     """
 
     async def act(hub: LiveHub, key: str, body: dict[str, Any]) -> dict[str, Any] | web.Response:
@@ -284,6 +317,8 @@ async def api_browser_input_release(request: web.Request) -> web.Response:
                     400,
                 )
             said[field] = text
+        # First, so the card never shows the ask again between the two.
+        await browser_ask.handed_back(hub, key)
         delivered = await hub.release(key, note=said.get("note", ""), choice=said.get("choice", ""))
         return {"in_control": False, "delivered": delivered}
 
@@ -309,7 +344,7 @@ async def api_browser_input_event(request: web.Request) -> web.Response:
             out["focus"] = await hub.focused_field(key)
         return out
 
-    return await _run(request, "browser_input_event", act, policy=QUIET)
+    return await _run(request, "browser_input_event", act, policy=QUIET, takeover=True)
 
 
 async def api_browser_live_open_in_browser(request: web.Request) -> web.Response:
@@ -321,7 +356,7 @@ async def api_browser_live_open_in_browser(request: web.Request) -> web.Response
             return _error("browser_not_open", "the browser window for this chat is not open", 409)
         return {"focused": True}
 
-    return await _run(request, "browser_live_open_in_browser", act)
+    return await _run(request, "browser_live_open_in_browser", act, takeover=True)
 
 
 #: A hub ``turn_id`` is a uuid4 hex; bounded the same way as the session key.
@@ -374,7 +409,7 @@ async def api_browser_live_reopen(request: web.Request) -> web.Response:
             return _error("live_off", "the live view is turned off", 409)
         return {"live": True}
 
-    return await _run(request, "browser_live_reopen", act)
+    return await _run(request, "browser_live_reopen", act, takeover=True)
 
 
 async def api_browser_live_close(request: web.Request) -> web.Response:

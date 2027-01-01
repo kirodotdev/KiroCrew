@@ -1,9 +1,15 @@
 """Computer Use's place in the gateway's startup and cleanup, for both entrypoints.
 
 The dashboard server and the headless API entrypoint each call :func:`register` once,
-before the app's signal lists freeze. It registers the desktop driver child's stop
-(:mod:`.driver_runtime.lifecycle`) and, on Linux, the private desktop's hooks, so a new
-Computer Use hook lands here rather than in each entrypoint.
+before the app's signal lists freeze. It registers the display hold's release
+(:mod:`.display_awake`) on cleanup and before an in-place restart and, on Linux, the
+private desktop's hooks, so a new Computer Use hook lands here rather than in each
+entrypoint.
+
+A graceful shutdown releases the display hold through ``on_cleanup``. An in-place
+restart's ``exec`` skips every cleanup hook while keeping the pid, which the display
+helper follows, so the same release is registered with :mod:`kiro_crew.pre_exec_stops`
+too; the cleanup hook unregisters it.
 
 The private desktop's hooks are in-memory wiring and never import
 :mod:`.private_desktop`. Startup marks this process as the gateway (:func:`in_gateway`)
@@ -16,6 +22,7 @@ never uses the private desktop pays nothing for it.
 from __future__ import annotations
 
 import asyncio
+import logging
 import sys
 from collections.abc import Callable
 from typing import Any
@@ -23,6 +30,10 @@ from typing import Any
 from kiro_crew.computer_use import backend as backend_mod
 from kiro_crew.computer_use.types import PLATFORM_LINUX
 
+logger = logging.getLogger(__name__)
+
+#: The display hold's entry in :mod:`kiro_crew.pre_exec_stops`.
+DISPLAY_HOLD_PRE_EXEC_NAME = "Computer Use display hold"
 #: The private desktop's module, looked up in ``sys.modules`` and never imported here.
 PRIVATE_DESKTOP_MODULE = "kiro_crew.computer_use.private_desktop"
 #: The private desktop's entry in :mod:`kiro_crew.pre_exec_stops`.
@@ -101,10 +112,37 @@ def _register_private_desktop(app: Any) -> None:
     app.on_cleanup.append(_cleanup)
 
 
+async def _release_display_hold() -> None:
+    from kiro_crew.computer_use import display_awake
+
+    try:
+        await asyncio.to_thread(display_awake.stop_shared)
+    except Exception:  # noqa: BLE001 - a release that fails must not block shutdown
+        logger.debug("computer-use display-awake stop failed", exc_info=True)
+
+
+def _register_display_hold(app: Any) -> None:
+    from kiro_crew.pre_exec_stops import register_pre_exec_stop
+
+    holder: dict[str, Callable[[], None]] = {}
+
+    async def _startup(_app: Any) -> None:
+        holder["pre_exec"] = register_pre_exec_stop(
+            DISPLAY_HOLD_PRE_EXEC_NAME, _release_display_hold
+        )
+
+    async def _cleanup(_app: Any) -> None:
+        unregister = holder.pop("pre_exec", None)
+        if unregister is not None:
+            unregister()
+        await _release_display_hold()
+
+    app.on_startup.append(_startup)
+    app.on_cleanup.append(_cleanup)
+
+
 def register(app: Any) -> None:
     """Register every Computer Use startup, cleanup and pre-restart hook on *app*."""
-    from kiro_crew.computer_use.driver_runtime import lifecycle
-
-    lifecycle.register(app)
+    _register_display_hold(app)
     if backend_mod.platform_id_for_current_os() == PLATFORM_LINUX:
         _register_private_desktop(app)

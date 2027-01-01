@@ -684,7 +684,12 @@ async def test_an_apps_stored_reminder_with_no_agent_still_delivers() -> None:
     turn.assert_not_awaited()
     orch._alert_cron_failure.assert_not_awaited()
     orch.dashboard_state.notify.assert_called_once_with(
-        "cron", "Reminder: app reminder", "remember this", meta={"job_id": "jn3"}
+        "cron",
+        "Reminder: app reminder",
+        "remember this",
+        meta={"job_id": "jn3"},
+        # A reminder the person asked for waits on them (Smart notification).
+        waits_on_person=True,
     )
     orch.slack.post_message.assert_awaited_once()
     assert "remember this" in orch.slack.post_message.call_args.args[1]
@@ -1078,7 +1083,7 @@ def test_the_apps_lifecycle_leaves_a_released_child_running(
     # ``sel`` is a name several bridge owners bind, so it is patched through the facade.
     monkeypatch.setattr(bridges, "sel", lambda: sel_calls)
     monkeypatch.setattr(bridges_crons, "_admitted_app_cron_defs", lambda name: ([], Path()))
-    monkeypatch.setattr(bridges_crons, "list_apps", lambda: [{"name": APP, "enabled": False}])
+    monkeypatch.setattr(bridges_crons, "list_apps", lambda **_kw: [{"name": APP, "enabled": False}])
     removed = svc.add_job("removed", "task", every_secs=3600, created_by=f"app:{APP}")
     released = svc.add_job("released", "task", every_secs=3600, session_key=f"cron:{removed.id}")
     svc.remove_jobs_sync([removed.id], actor="cli", source="cli")
@@ -1121,8 +1126,12 @@ def test_a_failed_release_restores_the_owner_and_app_origin(svc, monkeypatch, re
     maker = f"cron:{parent.id}:finished-run"
     child = svc.add_job("child", "task", every_secs=3600, session_key=maker)
 
-    def fail_save() -> None:
-        assert (child.session_key, child.released_app_origin, child.created_by) == ("", APP, "")
+    def fail_save(jobs=None) -> None:
+        # The batch saves a list of its own, and the child it lists stays as it is till then.
+        assert (jobs is None) is (release != "batch")
+        assert jobs is None or child.session_key == maker
+        saved = next(job for job in jobs or svc._jobs if job.id == child.id)
+        assert (saved.session_key, saved.released_app_origin, saved.created_by) == ("", APP, "")
         raise OSError(28, "No space left on device")
 
     with monkeypatch.context() as mp, pytest.raises(OSError, match="No space left on device"):

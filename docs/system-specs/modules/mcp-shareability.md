@@ -162,7 +162,10 @@ Management, and the answer is stored in `mcp_gateway.cwd_use` (`uses_cwd`,
   and respawn, `hazards.retreat_codes` excludes `roots_requested`: roots alone
   follow the folder-use rule and its saved-answer, vault and edition exceptions.
   Any other observed hazard for the launch, including `unroutable_server_request`,
-  still forces a private backend. The batch share remains on `_stub_eligibility`
+  still forces a private backend. Prewarming reads the same answer:
+  `HotKeyStore.top_register_payloads` skips a hot key not registered `poolable`
+  or whose launch has a retreat code, and a connection served privately is not
+  recorded as a hot key. The batch share remains on `_stub_eligibility`
   and skips any server with the hazard.
   The fingerprint keeps `stub_servers` and the managed-launch signature based on
   the configured roster. `roots_excluded` holds the names the common check made
@@ -359,10 +362,15 @@ the tab calls made for it are governed by the producing agent's profile too. A c
 indices are its own, listings in replies show only its tabs renumbered from 0,
 and the sibling close tool closes only its tabs. The tab a caller was on is
 kept by index while another chat holds the page; after the caller closes an
-earlier tab of its own, that index moves down by one. A browser server with one page and no tab a caller could own (a
-`*navigate` tool taking `url`, and no tabs tool of that shape: puppeteer) is
-recorded as `single_page_browser` from its tool list, and the next chat gets its
-own copy through the hazard retreat. Tabs a departed chat left open
+earlier tab of its own, that index moves down by one. A browser server with one page and no tab a caller could own (no
+tabs tool of that shape, and either a `*navigate` tool taking `url`: puppeteer,
+or a `*navigate_page` taking `url` and no `pageId` beside a `*select_page`:
+chrome-devtools-mcp without page ids, whose tools act on the page selected last)
+is recorded as `single_page_browser` from its tool list, and the next chat gets its
+own copy through the hazard retreat. chrome-devtools-mcp started directly on its
+saved profile folder (its default, or `--userDataDir`) stays shared: Chrome
+refuses a second copy on that folder, so only the first chat would have a browser.
+`--isolated` in its arguments gives each chat its own copy. Tabs a departed chat left open
 stay until the backend goes (shortcut: closed on detach once a detach can queue
 work on the gate).
 
@@ -424,7 +432,7 @@ Path: `<records dir>/observed-hazards.json`, a sibling of `hot-keys.json`. Write
 Codes are a closed vocabulary; an unknown code is refused on write and dropped on read, because a typo that silently became a permanent hazard would disqualify a server for ever with no way to read why:
 
 - `unroutable_server_request` — a server-initiated request arrived with no `relatedRequestId` while more than one stub shared the backend. Unroutable without a cross-tenant leak, so no chat gets it: the gateway answers the server at once with `-32601` (`backend_routing._reply_to_server_request`), as a client without that capability would, and marks the backend `unshareable_reason`. The backend is not killed at once, so a co-tenant's call in flight keeps running; once the pool retires the marked backend to the draining list, a call still running after `DRAIN_DEADLINE_SECS` (60 s) is failed there, as on any drain. Each attached connection moves to a private backend on its next request once it has nothing in flight there (`daemon/connection._should_leave_unshareable`), and the request is sent to that replacement; `pool.get_or_create` hands the marked backend to no new connection. A request that arrives with no stub attached (during a respawn's handshake) is refused the same way and marks nothing.
-- `unattributable_notification` — a request-scoped notification could not be attributed to a pending call, so it was dropped rather than broadcast. A request-scoped frame on a 2026-07-28 `subscriptions/listen` stream (its acknowledgement, a list change) is attributed by the listen id its `_meta` carries (`io.modelcontextprotocol/subscriptionId`): the server saw the gateway's forward id, so the frame goes only to the stub whose pending listen that is, tagged back with the stub's own id (`backend_routing._listen_stream_frame`). A `notifications/resources/updated` on such a stream goes the same way, but only when its URI is one that listen named (`_PendingRequest.listen_uris`): the tag is the server's word, the URI list the stub's. Any other update is routed by URI through the `resources/subscribe` table, and dropped when no stub subscribed to it.
+- `unattributable_notification` — a request-scoped notification could not be attributed to a pending call, so it was dropped rather than broadcast. A request-scoped frame on a 2026-07-28 `subscriptions/listen` stream (its acknowledgement, a list change) is attributed by the listen id its `_meta` carries (`io.modelcontextprotocol/subscriptionId`): the server saw the gateway's forward id, so the frame goes only to the stub whose pending listen that is, tagged back with the stub's own id (`backend_routing._listen_stream_frame`). A `notifications/resources/updated` on such a stream goes the same way, but only when its URI is one that listen named (`_PendingRequest.listen_uris`): the tag is the server's word, the URI list the stub's. Any other update is routed by URI through the `resources/subscribe` table, and dropped when no stub subscribed to it. A `notifications/progress` is attributed by the token its request went upstream with: on a shared backend each request gets its own (`backend_stubs._upstream_progress_token`), so two chats that chose the same `progressToken` do not record this code.
 
 - `single_page_browser` — the tool list shows one browser page per process and no tab a caller could own, so another chat's call would move that page. Recorded with one client attached too; `hazards.retreat_codes` keeps it, so the next chat gets a private backend.
 - `roots_requested` — the server sent `roots/list`, asking its client for the chat's roots. It works on the project folder, so one copy for every chat would mix projects. The request is routed to the chat that owns it unless the gateway answers it itself (above), which also retracts the observation for that launch. `hazards.retreat_codes` leaves this code out: whether it keeps the server per chat is `folder_use.roots_keeps_per_chat`'s call (above).
@@ -590,7 +598,12 @@ review dialog or folder question for such a server.
   (`~/.kiro/crew/mcp.json`, `~/.kiro/settings/mcp.json`;
   `auto_share.mcp_sources_fingerprint`), the watch first rebuilds the agent specs
   (`auto_share.refresh_agent_specs`), since nothing else rebuilds them from such an
-  edit on every platform. When the declared stdio launches change (a server added, removed, or
+  edit on every platform. When a declaration file moved, it also brings
+  `kirocrew-worker.json`, a copy of `kirocrew.json`'s servers, up to date
+  (`auto_share.refresh_worker_mirror`, the worker spawn's own check) before it reads
+  the launches: an app registration writes `kirocrew.json` alone, and a copy left to
+  the first worker spawn would change the declared launches a second time and reset
+  the open chats twice for one change. When the declared stdio launches change (a server added, removed, or
   its command, args or env edited by hand), it re-runs the pass and applies it
   through `_apply_mcp_stub`. A new value of a per-launch env nonce
   (`agent_spec_format.volatile_env_keys()`) is not such an edit: the launch
@@ -603,16 +616,15 @@ review dialog or folder question for such a server.
   to the bare name that resolves to it changes no launch; a command that
   resolves nowhere keeps its written spelling, and a bare name that now resolves
   to another file is a changed launch. No `args` and `[]`, and no `env` and `{}`,
-  are one launch. It forces a broker restart (`launch_approved=True`,
-  which also resets open chats so they pick the change up) only when the pass
+  are one launch. The broker changes only when the pass
   changed the shared set or the launch of a server the broker routes moved
   (`auto_share.changed_launch_names`); an edit to a per-chat server, or sharing
-  switched back on with nothing new to share, applies without one. An unrelated
-  spec edit restarts nothing. When the launch of routed servers is the only
-  thing that moved, the running daemon swaps just their targets first
-  (`_replace_mcp_targets`, the `replace-targets` frame in
-  `mcp-gateway-daemon-lifecycle.md`) and only the chats whose stubs registered
-  for them are reset; the restart runs only when that swap does not apply.
+  switched back on with nothing new to share, applies without it. An unrelated
+  spec edit changes nothing. The running daemon takes just the added, dropped and
+  edited servers (`_replace_mcp_targets`, "Changing one server in place" in
+  `mcp-gateway-daemon-lifecycle.md`), and only the chats that need the change are
+  reset. When it cannot, the watch forces a broker restart (`launch_approved=True`),
+  which resets every open chat.
   A launch is keyed by its declaring file too, so the same server added to one
   more agent counts as a change. That change is not a restart: when only the
   files that declare a routed server moved and its launch did not
@@ -765,7 +777,11 @@ a new one, which starts unadopted.
 `*.listChanged` is deliberately absent from all of the above: those notifications
 are global broadcasts (`backend._GLOBAL_BROADCAST_NOTIFICATIONS`) and are safe to
 fan out to every attached stub. One that arrives on a `subscriptions/listen`
-stream carries that stream's listen id and goes to its listener only.
+stream carries that stream's listen id and goes to its listener only. A SEP-3415
+push frame (`notifications/events/*`, `list_changed` aside) carries its
+`events/stream` request id under the same key and goes to that subscriber only,
+tagged with the subscriber's own id (`_listen_stream_frame`); one tagged with any
+other request is dropped.
 
 Degradation detection is by PRESENCE of the capability key: in MCP an empty
 object is the standard way to advertise a capability that takes no sub-options,

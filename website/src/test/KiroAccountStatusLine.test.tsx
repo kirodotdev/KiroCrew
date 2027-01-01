@@ -56,8 +56,20 @@ describe('KiroAccountStatusLine', () => {
     expect(screen.queryByTestId('kiro-account-api-key-ignored')).toBeNull()
     act(() => { queryClient.setQueryData(['kirocrewConfig'], { agent: { acp_backend: 'kas' } }) })
     await waitFor(() => expect(screen.getByTestId('kiro-account-status')).toHaveTextContent(expected))
-    if (hint) expect(screen.getByTestId('kiro-account-api-key-ignored')).toHaveTextContent('To sign in with the key, set agent.kas_api_key_sign_in to true and restart Kiro Crew.')
+    if (hint) expect(screen.getByTestId('kiro-account-api-key-ignored')).toHaveTextContent('To sign in with the key, set agent.kas_api_key_sign_in to true.')
     else expect(screen.queryByTestId('kiro-account-api-key-ignored')).toBeNull()
+  })
+
+  it('signed out with a saved key that is not used: names no setting, since the card turns the key on', async () => {
+    kasLoginStatus.mockResolvedValue({ ...SIGNED_IN, authenticated: false, provider: '', identity: '' })
+    const { queryClient } = renderWithProviders(<KiroAccountStatusLine />)
+    act(() => {
+      queryClient.setQueryData(['kirocrewConfig'], { agent: { acp_backend: 'kas' } })
+      queryClient.setQueryData(['kas-bundle'], { api_key_in_use: false, api_key_ignored: true, api_key_source: 'env_file' })
+    })
+    await waitFor(() => expect(screen.getByTestId('kiro-account-status')).toHaveTextContent('Not signed in'))
+    expect(screen.queryByTestId('kiro-account-api-key-ignored')).toBeNull()
+    expect(screen.getByRole('link', { name: 'Go to Kiro account' })).toBeInTheDocument()
   })
 
   it('signed in with a KIRO_API_KEY set: says the sign-in is used instead, and names no setting', async () => {

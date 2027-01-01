@@ -68,8 +68,8 @@ REPLAY_REPLAYED = "replayed"
 _REQUEST_ID_RE = re.compile(r"[0-9a-f]{32}")
 
 #: Seconds a finished reply stays available to a resend. Well past the client's
-#: whole retry window (``mcp_session_once.LOST_REPLY_ATTEMPTS`` posts of up to 30 s
-#: each; a broadcast posts once), so a resend never finds its reply already gone.
+#: whole retry window (``mcp_session_once.CALL_BUDGET_SECS``, 110 s, shared by every
+#: post of one call; a broadcast posts once), so a resend never finds its reply gone.
 REPLAY_TTL_SECS = 600.0
 
 #: Most replies kept at once, running or finished, across every caller.

@@ -70,6 +70,7 @@ __all__ = sorted(name for name in set(globals()) | set(_EXPORTS) if not name.sta
 if TYPE_CHECKING:  # every owner-defined name this module forwards, for type checkers
     from kiro_crew.dashboard.handlers.artifacts_parts.artifact_comments import (  # noqa: F401
         _comment_identity,
+        _comments_full,
         _redact_anchor_context,
         api_artifact_comments,
         api_artifact_delete_comment,
@@ -173,6 +174,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
     from kiro_crew.dashboard.handlers.artifacts_parts.publish_sharing import (  # noqa: F401
         _ARTIFACT_PROVIDER_RE,
         _VALID_VISIBILITY,
+        _serialized_after_change,
         _sharing_model_dict,
         _sync_error_response,
         _validate_expiry_body,
@@ -270,7 +272,9 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.artifact_source import classify_source  # noqa: F401
     from kiro_crew.artifact_store.comments import thread_root  # noqa: F401
     from kiro_crew.artifact_store.dashboard_package import DASHBOARD_KIND  # noqa: F401
+    from kiro_crew.artifact_store.images import IMAGE_NEEDS_PICTURE  # noqa: F401
     from kiro_crew.artifact_store.model import CommentParentNotFoundError  # noqa: F401
+    from kiro_crew.artifact_store.model import CommentsFullError  # noqa: F401
     from kiro_crew.artifact_store_pool import artifact_store_executor  # noqa: F401
     from kiro_crew.artifacts import EXPECT_ABSENT  # noqa: F401
     from kiro_crew.artifacts import MAX_AUTO_WIDGET_ARTIFACTS  # noqa: F401
@@ -292,6 +296,7 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.artifacts import slug_is_well_formed  # noqa: F401
     from kiro_crew.artifacts import webapp_metadata_from_dict  # noqa: F401
     from kiro_crew.artifacts_canvas_assets import MAX_CANVAS_ASSET_BYTES  # noqa: F401
+    from kiro_crew.chat_list_pool import chat_list_pool_off_loop  # noqa: F401
     from kiro_crew.constants import md_link_destination  # noqa: F401
     from kiro_crew.dashboard.artifact_masked_merge import MaskedMergeError  # noqa: F401
     from kiro_crew.dashboard.artifact_masked_merge import carries_placeholder  # noqa: F401
@@ -339,9 +344,11 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.publish_provider import list_providers  # noqa: F401
     from kiro_crew.security import _B64_CHUNK_RE  # noqa: F401
     from kiro_crew.security import _HARD_CREDENTIAL_RE  # noqa: F401
+    from kiro_crew.security import as_written_refusal  # noqa: F401
     from kiro_crew.security import gate_expands_spelling  # noqa: F401
     from kiro_crew.security import is_sensitive_canonical_path  # noqa: F401
     from kiro_crew.security import is_sensitive_path  # noqa: F401
     from kiro_crew.security import redact_credentials  # noqa: F401
     from kiro_crew.security import redact_exfiltration_urls  # noqa: F401
+    from kiro_crew.security.redaction import _wrapped_b64_runs  # noqa: F401
     from kiro_crew.validation import infer_use_case  # noqa: F401

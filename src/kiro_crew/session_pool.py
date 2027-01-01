@@ -22,13 +22,11 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
 from kiro_crew import kiro_cli
-from kiro_crew.agent_sdk.kas_floor_wait import (
-    await_kas_floor_verdict,
-    note_warm_pool_start_failed,
-    warm_pool_start_held,
-)
+from kiro_crew.agent_sdk.kas_floor_wait import note_warm_pool_start_failed, warm_pool_start_held
+from kiro_crew.agent_sdk.start_tries import one_try
 from kiro_crew.config.loader import resolve_agent_identity
 from kiro_crew.kiro_prerequisite import pre_spawn_identity, spawn_pid, stamp_spawn_identity
+from kiro_crew.mcp_hot_reload import live_sessions_apply_mcp_live, mark_reinjecting_providers
 
 if TYPE_CHECKING:
     from kiro_crew.providers.base import LLMProvider
@@ -293,9 +291,14 @@ class WarmSessionPool:
         fill loop compares this generation across the start and marks such a
         provider at its enqueue re-check, so its first turn re-sends the
         projection like every other re-injecting session. A provider that
-        does not re-inject ignores the mark, as it does everywhere else.
+        cannot apply the change live is discarded there and started again.
         """
         self._mcp_config_generation += 1
+
+    def prestart_stamp(self) -> tuple[float, int]:
+        """What a session started ahead of its use must still find: another value says that
+        the account changed or an MCP config was written since."""
+        return self._pool_identity_epoch, self._mcp_config_generation
 
     def mark_identity_epoch(self) -> None:
         """Disqualify every already-queued provider from future claims.
@@ -343,9 +346,7 @@ class WarmSessionPool:
                 await self._ensure_background_unless_lazy()
                 await self._owner._fill_warm_pool()
                 if self._pool_size:
-                    self._pool_health_task = asyncio.create_task(self._owner._pool_health_loop())
-                    self._owner._background_tasks.add(self._pool_health_task)
-                    self._pool_health_task.add_done_callback(self._owner._background_tasks.discard)
+                    self._start_health_loop()
 
             task = asyncio.create_task(_start_bg_and_pool())
             self._owner._background_tasks.add(task)
@@ -357,13 +358,33 @@ class WarmSessionPool:
         await self._ensure_background_unless_lazy()
         self._deps.logger.info("Background session ready")
 
+        # This start runs in its caller's task, which ``close_all`` does not
+        # cancel; a close that began during the awaits above has already
+        # cancelled the pool's tasks, so a fill or loop made now outlives it.
+        if getattr(self._owner, "final_drain_started", False) is True:
+            return
         if self._pool_size:
             task = asyncio.create_task(self._owner._fill_warm_pool())
             self._owner._background_tasks.add(task)
             task.add_done_callback(self._owner._background_tasks.discard)
-            self._pool_health_task = asyncio.create_task(self._owner._pool_health_loop())
-            self._owner._background_tasks.add(self._pool_health_task)
-            self._pool_health_task.add_done_callback(self._owner._background_tasks.discard)
+            self._start_health_loop()
+
+    def _start_health_loop(self) -> None:
+        """Start the pool's health loop unless the one ``_pool_health_task`` names runs.
+
+        A start that follows a ``_pool_started`` reset with no cancel (the sessions
+        restart after its provider reload, or a second config apply that lands while
+        the first start is still filling) keeps the running loop, so one loop sweeps
+        the queue. A caller that wants a fresh loop cancels the running one and
+        clears ``_pool_health_task`` before it starts the pool.
+        """
+        running = self._pool_health_task
+        if running is not None and not running.done():
+            return
+        task = asyncio.create_task(self._owner._pool_health_loop())
+        self._pool_health_task = task
+        self._owner._background_tasks.add(task)
+        task.add_done_callback(self._owner._background_tasks.discard)
 
     async def _ensure_background_unless_lazy(self) -> None:
         """Start the persistent background session now, unless it can wait.
@@ -431,9 +452,6 @@ class WarmSessionPool:
                 # identity change is discarded at the enqueue re-check below
                 # rather than seeded behind the drain, and refused on age at
                 # claim time, whatever order it and the teardown run in.
-                # A defaulted KAS waits (bounded) for the kiro-cli floor first, so a
-                # pooled process is never KAS on a kiro-cli that rejects it.
-                await await_kas_floor_verdict()
                 async with self._pool_fill_lock:
                     factory = self._owner._provider_factory
                     if factory is None or self._warm_pool.qsize() >= self._pool_size:
@@ -504,13 +522,14 @@ class WarmSessionPool:
                             and self._warm_pool.qsize() < self._pool_size
                         )
                         stale_identity = self._claimed_under_previous_identity(provider, spawn_time)
-                        if factory_ok and not stale_identity:
-                            if self._mcp_config_generation != mcp_generation:
-                                # An MCP write landed while this provider started,
-                                # after the gate's snapshots could include it.
-                                mark = getattr(provider, "mark_mcp_config_changed", None)
-                                if callable(mark):
-                                    mark()
+                        # An MCP write landed while this provider started, after the
+                        # gate's snapshots could include it: one that cannot apply
+                        # it live is not enqueued, any other is marked.
+                        mcp_changed = self._mcp_config_generation != mcp_generation
+                        stale_mcp = mcp_changed and not live_sessions_apply_mcp_live([provider])
+                        if factory_ok and not stale_identity and not stale_mcp:
+                            if mcp_changed:
+                                mark_reinjecting_providers([provider])
                             self._warm_pool.put_nowait((provider, spawn_time))
                             provider = None
                     if provider is None:
@@ -522,7 +541,8 @@ class WarmSessionPool:
                         )
                 finally:
                     if provider is not None:
-                        # Enqueue refused (factory swapped, pool full, or the
+                        # Enqueue refused (factory swapped, pool full, an MCP
+                        # change it cannot apply, or the
                         # provider authenticated before an identity epoch), or
                         # the stamp was cancelled: the child started but is
                         # unusable, so discard it here rather than leak it.
@@ -737,7 +757,9 @@ class WarmSessionPool:
         """Schedule a refill task owned by the facade."""
         if not self._pool_size:
             return
-        task = asyncio.create_task(self._owner._fill_warm_pool())
+        # A claim schedules it too. That claim starts its own chat again, never the pool.
+        with one_try(None):
+            task = asyncio.create_task(self._owner._fill_warm_pool())
         self._owner._background_tasks.add(task)
         task.add_done_callback(self._owner._background_tasks.discard)
 

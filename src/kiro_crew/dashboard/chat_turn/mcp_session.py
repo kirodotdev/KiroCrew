@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
+from collections.abc import Collection
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.backends import (
@@ -21,12 +22,14 @@ from kiro_crew.dashboard.chat_utils import (
     _live_child_instance,
     _redact_meta_for_role,
 )
+from kiro_crew.dashboard.chat_utils_injected_rows import TOOLS_WITHHELD_NOTICE_KIND
 from kiro_crew.dashboard.mcp_banner_dedupe import (
     forget_mcp_banner,
     rejected_banner_is_repeat,
 )
 from kiro_crew.dashboard.mcp_oauth_expiry_watch import watch_open_oauth_banners
 from kiro_crew.dashboard.mcp_oauth_provenance import record_emitted
+from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers
 from kiro_crew.dashboard.session_notice_marks import _session_notice_is_new
 from kiro_crew.dashboard.state import SlotOrigin
 from kiro_crew.dashboard.urls import is_loopback
@@ -121,7 +124,7 @@ def _connections_managed_mcp_names() -> frozenset[str]:
 
 
 def _card_signs_in_on_kas(slug: str) -> bool:
-    """Whether *slug*'s Connect signs in on the KAS engine, False when unknown. Blocking."""
+    """Whether *slug*'s Connect saves its sign-in for KAS chats, False when unknown. Blocking."""
     # Local so importing the chat runner does not load the Connections mint engine.
     from kiro_crew.connections.mint_kas import kas_sign_in_entry
 
@@ -133,7 +136,7 @@ def _card_signs_in_on_kas(slug: str) -> bool:
 
 
 async def _card_owns_sign_in(client: Any, server_name: str, managed: frozenset[str]) -> bool:
-    """Whether *server_name*'s card owns its consent: membership, and on KAS a Connect on KAS."""
+    """Whether *server_name*'s card owns its consent: membership, and on KAS a saved KAS sign-in."""
     if not server_name or server_name not in managed:
         return False
     if capabilities_of(client).backend == ACP_BACKEND_KAS:  # harness-ok: KAS Connect sign-in
@@ -268,6 +271,19 @@ def _publish_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", prov
         if isinstance(name, str) and name:
             forget_mcp_banner(slot, name)
             forget_mcp_banner(slot, _redact_acp_string(name))
+    # The engine answers a sign-in request after 60 s at the latest, while the sign-in
+    # runs on. Its real end is the server that turns to failed: the Authorize link is
+    # dead then. One that was failed already says nothing about a link drawn since.
+    before = (getattr(slot, "_mcp_report", None) or {}).get("failed") or ()
+    failures = (payload or {}).get("failures") or {}
+    for name in (payload or {}).get("failed") or ():
+        error = failures.get(name, "")
+        if name in before:
+            continue
+        if "timed out" in error.lower():
+            _expire_ended_mcp_oauth_banners(state, slot, name)
+        else:
+            _mark_mcp_oauth_completed(state, slot, name, success=False, error=error)
     _notice_mcp_sign_in_needed(state, slot, payload, provider)
     _notice_mcp_may_need_sign_in(state, slot, payload, provider)
     # A server that waits for a client secret or the organization sign-in has no
@@ -278,10 +294,14 @@ def _publish_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", prov
     # session's — so without the id a reader cannot tell a current answer from a
     # replaced session's, which is the leak every teardown patch chased.
     session_id = str(getattr(provider, "session_id", "") or "")
-    if slot.set_mcp_report(payload, session_id):
+    # Only the MCP panel reads a named start failure's row text and detail; the
+    # stored payload keeps the hint for every other reader (``/mcp``, workers).
+    shape = getattr(getattr(report, "start_failure_reason", None), "panel", None)
+    panel = shape(payload) if callable(shape) else payload
+    if slot.set_mcp_report(payload, session_id, *(() if panel is payload else (panel,))):
         state.broadcast_ws(
             "mcp_report_update",
-            {"slot": slot.key, "mcp_report": payload},
+            {"slot": slot.key, "mcp_report": panel},
         )
 
 
@@ -356,7 +376,12 @@ async def _notice_unresolved_control_plane(
         if isinstance(cause, str) and cause:
             return
     append_and_surface(
-        state, slot, "notice", _unresolved_control_plane_notice(missing), "msg msg-warn"
+        state,
+        slot,
+        "notice",
+        _unresolved_control_plane_notice(missing),
+        "msg msg-warn",
+        meta={"kind": TOOLS_WITHHELD_NOTICE_KIND},
     )
 
 
@@ -367,8 +392,10 @@ _LEFT_OUT_NOTICE_NAMES = 8
 MCP_SERVERS_LEFT_OUT_KIND = "mcp_servers_left_out"
 
 
-def _crew_left_out_notice(provider: Any) -> str:
-    """The session-start notice naming the servers Crew left out as unstartable, or ``""``.
+def _crew_left_out_notice(provider: Any, told: Collection[str] = ()) -> str:
+    """The notice naming the servers Crew left out as unstartable, or ``""``.
+
+    A name in *told* is left out.
 
     Read off the session's MCP report (``crew_left_out``, filled by
     ``record_pruned`` from the array prune and the spec writer's command-not-found
@@ -388,7 +415,7 @@ def _crew_left_out_notice(provider: Any) -> str:
         return ""
     failed = set(payload.get("failed") or ())
     failures = payload.get("failures") or {}
-    names = [n for n in left_out if isinstance(n, str) and n in failed]
+    names = [n for n in left_out if isinstance(n, str) and n in failed and n not in told]
     if not names:
         return ""
     shown = [
@@ -411,14 +438,18 @@ def _crew_left_out_notice(provider: Any) -> str:
     )
 
 
-def _notice_crew_left_out_mcp(state: "DashboardState", slot: "_ChatSlot", provider: Any) -> None:
+def _notice_crew_left_out_mcp(
+    state: "DashboardState", slot: "_ChatSlot", provider: Any, told: Collection[str] = ()
+) -> None:
     """One notice row on a new session that Crew started without some of its MCP servers.
 
     A server whose command was not found never reaches the harness: the spec
-    writer drops it, or the array prune leaves it out. Apart from this row only
-    the session report and the Connections page say so. Best-effort.
+    writer drops it, or the array prune leaves it out. One that did not come up may be
+    replaced by an empty one (``acp.mcp_relay_note``), which a chat may learn only as
+    its first turn answers, so *told* names the servers an earlier row has. Apart from
+    this row only the session report and the Connections page say so. Best-effort.
     """
-    notice = _crew_left_out_notice(provider)
+    notice = _crew_left_out_notice(provider, told)
     if notice:
         append_and_surface(
             state, slot, "notice", notice, "msg msg-warn", meta={"kind": MCP_SERVERS_LEFT_OUT_KIND}
@@ -626,6 +657,8 @@ def notice_mcp_restart_to_load(state: "DashboardState", names: list[str]) -> int
     other session keeps the server set it started with, so each such session's
     report lists *names* in ``restart_to_load`` and its chat gets one notice row
     naming them. Nothing is restarted. A server already listed is not told again.
+    A chat started ahead of its use is in no list, so nobody reads a row there: it gets
+    none and is closed instead of used (``SessionManager.prestart_stamp``).
 
     Returns how many sessions were marked. Best-effort: a write already landed,
     so a slot that cannot be read is skipped rather than failing the request.
@@ -641,6 +674,7 @@ def notice_mcp_restart_to_load(state: "DashboardState", names: list[str]) -> int
         return 0
     seen: set[int] = set()
     marked = 0
+    unlisted = unlisted_ready_workers(state)
     for slot in list(slots.values()):
         try:
             provider = state.sessions.get_provider(effective_session_key(slot))
@@ -663,6 +697,8 @@ def notice_mcp_restart_to_load(state: "DashboardState", names: list[str]) -> int
             if not fresh:
                 continue
             marked += 1
+            if slot.key in unlisted:
+                continue
             append_and_surface(
                 state,
                 slot,
@@ -710,6 +746,10 @@ def _record_session_mcp_event(
     _publish_session_mcp_report(state, slot, provider)
 
 
+def _left_out_names(provider: Any) -> set[str]:
+    return set(getattr(_session_mcp_report(provider), "crew_left_out", ()))
+
+
 def _watch_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", provider: Any) -> None:
     """Republish this slot's MCP report each time the session's servers move it.
 
@@ -717,7 +757,9 @@ def _watch_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", provid
     those moves (a server that simply connects) yield no turn event. Called at
     turn admission, after the report was published once: the hook belongs to the
     session's current report, so each turn sets it on the report it will read.
+    A server Crew learns it left out after that gets its row here.
     """
+    told = _left_out_names(provider)
 
     def republish() -> None:
         # Only while the slot still shows THIS session's report: a reset clears
@@ -725,6 +767,10 @@ def _watch_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", provid
         session_id = str(getattr(provider, "session_id", "") or "")
         if session_id and slot._mcp_report_session_id == session_id:
             _publish_session_mcp_report(state, slot, provider)
+            left_out = _left_out_names(provider)
+            if left_out - told:
+                _notice_crew_left_out_mcp(state, slot, provider, frozenset(told))
+                told.update(left_out)
 
     provider.set_mcp_report_changed_hook(republish)
 
@@ -944,7 +990,14 @@ def _emit_mcp_oauth_request(
             # and the file stays operator-written, out-of-band.
             if sanitized_oauth_endpoint_display(oauth_url) is not None:
                 entry = json.dumps({"host": rejected_host, "path": rejected_path})
-                rejected_meta["error"] += (
+                # One wording for both cases that get the advice: a provider Kiro Crew does
+                # not know, and a built-in endpoint whose client_id only an operator entry
+                # exempts. So it says what this sign-in needs, not who the provider is. The
+                # helper above alone decides who gets the advice.
+                rejected_meta["error"] = (
+                    "Kiro Crew did not open this sign-in page. For this sign-in, its address "
+                    "must first be on your own list of sign-in pages "
+                    f"(endpoint: {rejected_host}{rejected_path})"
                     ". If you trust this identity provider, add "
                     f'{entry} to "additional_authorization_endpoints" in '
                     f"{oauth_endpoints_path()} and retry"

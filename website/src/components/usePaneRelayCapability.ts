@@ -133,9 +133,11 @@ export function usePaneRelayCapability(
     (id: string): boolean => availableRef.current && !!warmRef.current[id]?.relayCapability,
     [warmRef],
   )
+  // A direct pane is always served over plain http (loopbackPaneUrl), even under
+  // an https hub, so its origin never takes the hub's scheme.
   const paneTargetOrigin = useCallback(
     (id: string, port: number): string =>
-      isRelayPaneId(id) ? '*' : `${window.location.protocol}//${window.location.hostname}:${port}`,
+      isRelayPaneId(id) ? '*' : `http://${window.location.hostname}:${port}`,
     [isRelayPaneId],
   )
   const replyOrigin = useCallback(

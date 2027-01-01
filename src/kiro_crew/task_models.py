@@ -15,10 +15,10 @@ MAX_RECOVERIES = 2  # process crash recovery budget per task
 MAX_REPLAN = 2  # plan revision attempts after task exhausts retries
 MAX_TOTAL_TASKS = 50  # hard cap on total tasks (including replans)
 SESSION_PREFIX = "taskrunner"
-TEST_TIMEOUT = 5400  # 90 min for test command
+TEST_TIMEOUT = 90 * 60
 PROGRESS_FILE = "TASK_PROGRESS.md"
-STALL_TIMEOUT = 3600  # 60 min with no task progress → notify
-STALL_CANCEL_TIMEOUT = 7200  # 2 hours → watchdog resets stuck session
+STALL_TIMEOUT = 60 * 60  # no task progress → notify
+STALL_CANCEL_TIMEOUT = 2 * 60 * 60  # watchdog resets stuck session
 #: Task.resume_hint's text: a step whose prompt may already have run resumes
 #: from current state instead of restating its work.
 RESUME_HINT = (
@@ -67,9 +67,11 @@ class Task:
     # regardless of attempt count. Set when a process death may have left the
     # step's prompt run (an ambiguous-delivery death, or one after output or a
     # tool call) and when a mid-stream compaction after output may restate the
-    # step on a fresh session. Cleared ONLY when an attempt completes normally: it survives
-    # give-ups, restarts and a replan, because a step whose work may have run
-    # must never be replayed verbatim, and keeping the hint costs one inspection.
+    # step on a fresh session, and for the re-run of a step a review rejected
+    # (it says whether the step's changes were taken back). Cleared ONLY when the
+    # step passes: it survives a question to the person, a failed test, give-ups,
+    # restarts and a replan, because a step whose work may have run must never be
+    # replayed verbatim, and keeping the hint costs one inspection.
     resume_hint: str = ""
     # Set when a revised plan replaced this step (the step that failed, and the
     # original steps that never started). A resume never sets it back to pending,
@@ -98,6 +100,15 @@ class Task:
     # The commit this step's latest attempt made (git_coord.commit_step), "" when it
     # made none. In memory only: the review and revert that read it follow the commit.
     commit_sha: str = ""
+    # The run branch's HEAD when this step began (git_coord.mark_step_start), "" when
+    # unknown. In memory only: what the step changed is measured from it.
+    start_sha: str = ""
+    # The files at that point, uncommitted ones included (git_coord.snapshot). In memory only.
+    start_tree: str = ""
+    # That commit also took files of an earlier step that no commit had taken yet (a passed
+    # step's ``uncommitted_work``, or ``Project.keep_worktree``), so git_coord.revert_step
+    # leaves it. In memory only.
+    commit_carries_passed_work: bool = False
 
     if not TYPE_CHECKING:
 
@@ -186,6 +197,14 @@ class Project:
     commit_hashes: list[str] = field(default_factory=list)
     worktree_path: str = ""
     repo_root: str = ""  # original repo root (for worktree cleanup)
+    # The worktree was found off the run's branch, or git could not tell, and the user was
+    # told that the work is in it: git_coord.finalize keeps it. Cleared by the next commit
+    # there (git_coord.commit_step) and by a new worktree. Persisted: a retry ends with
+    # finalize, also after a restart.
+    keep_worktree: bool = False
+    # The Windows path-length check stopped the run before it wrote TASK_PROGRESS.md, which
+    # still holds an earlier run's record: nothing that ends this run writes it. Persisted.
+    progress_kept: bool = False
     git_enabled: bool = (
         True  # False when the workspace is not a git repo (run in place, no git ops)
     )
@@ -196,6 +215,10 @@ class Project:
     auto_approve: bool = (
         False  # per-run trust intent (UI flag); the live, expiring, audited grant is held in SafetyOverride (scope taskrunner:{task_id}:autoapprove)
     )
+    # Started from a turn whose sender the channel denies the owner's grants: the
+    # run's tool calls and the spawns its steps make get none of them
+    # (``messaging.owner_grants``). Persisted with the run.
+    owner_grants_withheld: bool = False
     workflow_run_id: str = ""  # shared workflow-history run driven by TaskRunner
     workflow_id: str = ""  # saved definition provenance, when invoked by name
     workflow_slug: str = ""

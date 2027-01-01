@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import zlib
+from collections.abc import Mapping
 from importlib import resources
 from typing import TYPE_CHECKING
 
@@ -133,11 +134,17 @@ def launcher_program_source() -> str:
     return source
 
 
-def render_namespace_launcher(plan: ConfinementPlan) -> str:
+def render_namespace_launcher(
+    plan: ConfinementPlan, created_documents: Mapping[str, str] | None = None
+) -> str:
     """The launcher program for *plan*: its source with the plan's data substituted.
 
     The data is embedded as a Python literal, which is why
     :func:`~kiro_crew.sandbox_plan.namespace_payload` carries no booleans or nulls.
     """
-    payload = json.dumps(namespace_payload(plan))
+    data = namespace_payload(plan)
+    # Only when a policy file is masked, so every other spawn renders the same launcher.
+    if created_documents:
+        data["created_documents"] = dict(created_documents)
+    payload = json.dumps(data)
     return launcher_program_source().replace(PLAN_PLACEHOLDER, _PLAN_LINE.format(payload), 1)

@@ -1,5 +1,6 @@
 ---
 title: Crewmate guides, change cards and Mate, a first crewmate
+summary: "Shipped in [#18301](https://github.com/kirodotdev/KiroCrew/pull/18301) (`kirocrew-guide`, `src/kiro_crew/mcp_guide.py`) and [#18317](https://github.com/kirodotdev/KiroCrew/pull/18317) (Mate, `agent_materialization/first_crewmate.py`). Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: buluoray
 created: 2026-10-08
@@ -106,6 +107,16 @@ person started (409 `guide_in_progress`).)
 an installed app's own session may also start an `app.show` guide for its own
 app, and the person's own dashboard session may start one for any enabled app,
 checked against that app's declared targets.)
+(Amended 2026-12-22 for [#57252](https://github.com/kirodotdev/KiroCrew/issues/57252);
+accepted by maintainer buluoray on 2026-12-28, after looking at the guide pictures
+in [#57294](https://github.com/kirodotdev/KiroCrew/pull/57294): an installed app's
+page may show its own steps on its own marked controls, with no agent and no gateway
+call. The app may also draw the outline and the step with its own components, for its
+own steps and for an agent's `app.show` on its page, and those components are handed
+the step's Next and Close. Kiro Crew draws both by default, and always draws which app
+the guide is from and a Close button. That the person starts a page's guide is a
+documented rule for the app, not a check: an app's page can already draw anything on
+the dashboard.)
 
 **Where the rules live.** The safety rules live in each tool's description and
 in the server's `next` hints, not in an agent prompt. They hold for every

@@ -13,8 +13,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-import yaml
 from jsonschema import Draft202012Validator
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.dashboard import crew_api_chat_names as names
 from kiro_crew.dashboard import crew_api_chat_rows as rows_mod
@@ -28,7 +28,7 @@ from kiro_crew.shared_crew.contracts import (
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 _SPEC = Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api"
-_COMPONENTS = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))["components"]
+_COMPONENTS = load_yaml_file(_SPEC / "components.yaml")["components"]
 KEY = b"k" * 32
 OWNER = Principal(id="p_" + "a" * 32, kind=PrincipalKind.HUMAN)
 TEAMMATE = Principal(id="p_" + "b" * 32, kind=PrincipalKind.HUMAN)
@@ -91,7 +91,8 @@ def _build(rows: list[dict], slots: dict | None = None, **kw: Any) -> list[dict]
 
 def test_the_allowlist_is_the_schema() -> None:
     schema = _COMPONENTS["schemas"][names.SCHEMA]
-    assert set(rows_mod.FIELDS) == set(schema["properties"]) == set(schema["required"])
+    # ``crew`` is only in the answer to a change of a chat (test_crew_api_chat_edit.py).
+    assert set(rows_mod.FIELDS) == set(schema["properties"]) - {"crew"} == set(schema["required"])
     assert schema["additionalProperties"] is False
     assert schema["properties"]["object"]["const"] == names.OBJECT
     assert schema["properties"]["id"]["pattern"].startswith("^" + names.ID_PREFIX)
@@ -378,3 +379,12 @@ def test_a_hydrated_chat_with_a_recorded_creation_time_keeps_it() -> None:
     slot = _slot(created_at=created, _disk_meta_observed=True, _disk_meta_created_at=created)
     (row,) = _build([_row("a", created=created)], {"a": slot})
     assert row["created_at"] == rows_mod.unix_seconds(created)
+
+
+def test_redacted_title_never_cuts_through_a_flag():
+    stem = "a" * (rows_mod.TITLE_MAX_CHARS - 1)
+    assert rows_mod.redacted_title(stem + "\U0001f1fa\U0001f1f8b") == stem
+
+
+def test_redacted_title_is_none_when_the_first_cluster_is_too_long():
+    assert rows_mod.redacted_title("e" + "\u0301" * 100) is None

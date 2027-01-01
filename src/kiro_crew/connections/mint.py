@@ -5,7 +5,8 @@ session is created with no prompt and makes no model call: MCP initialization is
 eager, so the server's OAuth challenge is buffered during init and readable as
 soon as the session is ready. While chats run on KAS, a sign-in the KAS engine can
 hold runs on that engine instead (:mod:`kiro_crew.connections.mint_kas`), so its
-tokens land in the grant vault KAS chats read rather than in kiro-cli's cache.
+tokens land in the grant vault KAS chats read rather than in kiro-cli's cache, or,
+with MCP sign-ins not saved, stay in that engine's memory.
 
 The process is HELD once the URL is in hand, not disposed. The PKCE verifier is a
 value in that process's memory and the loopback listener that answers the
@@ -130,6 +131,12 @@ class MintState(TypedDict, total=False):
     # The loopback port a Crew sign-in could not bind; only beside
     # reason == "crew_oauth_callback_port_busy".
     port: int
+    # A ``granted`` row whose sign-in the KAS engine keeps in memory only, set when
+    # it made a consent URL (``mint_kas``): the card says the sign-in was not saved.
+    not_saved: bool
+    # Beside reason == "mint_sign_in_rejected": the person said no on the consent page
+    # (``consent_declined``). Every other refusal shares that reason and leaves this unset.
+    declined: bool
     started: float
     token: str  # row identity; see _new_mint_token
     client: Any
@@ -228,7 +235,7 @@ def _mint_spec_name(alias: str) -> str:
 # cross-process lock.
 _MINT_MANIFEST_NAME = "mint-specs.json"
 _MINT_NAME_RE = re.compile(
-    rf"^{re.escape(_MINT_AGENT_PREFIX)}[a-z0-9_.-]+-\d+-[0-9a-f]{{8}}\.json$"
+    rf"^{re.escape(_MINT_AGENT_PREFIX)}[a-z0-9_.-]+-\d+-[0-9a-f]{{8}}\.json\Z"
 )
 
 
@@ -270,7 +277,7 @@ def _is_reapable_spec(recorded: str) -> bool:
         return False
     # 4: our own name shape, on the path being unlinked -- a planted row naming a
     # real spec in that same directory does not match.
-    if not _MINT_NAME_RE.match(lexical.name):
+    if not _MINT_NAME_RE.fullmatch(lexical.name):
         return False
     # 5: never one of our long-lived managed specs.
     return lexical.name not in OWNED_KIRO_AGENT_FILES
@@ -611,6 +618,23 @@ async def _grant_change_proven(
     return await _validate_existing_grant(slug, mcp_url, pinned)
 
 
+#: An engine's own words for a callback that brought OAuth's one error for a person who
+#: says no (RFC 6749 4.1.2.1).
+_DECLINED = re.compile(r"OAuth authorization failed: access_denied\b")
+
+
+def consent_declined(report: Any, slug: str) -> bool:
+    """Whether *slug*'s server failed because the person said no on the consent page.
+
+    Only what the browser brought back proves that: :data:`_DECLINED`. The same code from
+    the token request, or anywhere in a vendor's own text, says nothing about the person's
+    choice. kiro-cli's own engine reports no refused callback (it asks for a token with no
+    code), so a sign-in it runs is never read as declined.
+    """
+    failure = ((report.payload() or {}).get("failures") or {}).get(mcp_server_alias(slug))
+    return isinstance(failure, str) and _DECLINED.match(failure) is not None
+
+
 async def _sign_in_refused(client: Any, slug: str) -> bool:
     """Whether the held process reports ``slug``'s server failed since its URL went out.
 
@@ -662,7 +686,7 @@ async def _mint_watcher(
     revalidation: list[float] = []
     try:
         deadline = time.monotonic() + _MINT_TTL_SECONDS
-        refused = False
+        refused = declined = False
         while time.monotonic() < deadline:
             await asyncio.sleep(_MINT_GRANT_POLL_SECONDS)
             entry = _mints.get(slug)
@@ -680,6 +704,9 @@ async def _mint_watcher(
                 )
             )
             if refused and not granted:
+                declined = client is not None and consent_declined(
+                    client.mcp_session_report(), slug
+                )
                 break
             if not granted:
                 continue
@@ -707,6 +734,8 @@ async def _mint_watcher(
                 entry["state"] = "failed" if refused else "expired"
                 if refused:
                     entry["reason"] = "mint_sign_in_rejected"
+                if declined:
+                    entry["declined"] = True
                 doomed = entry
         if doomed is not None:
             await _dispose_mint(doomed)
@@ -1087,11 +1116,12 @@ async def start_oauth_mint(
 
     # A chat on KAS reads a remote server's sign-in from Crew's grant vault, never
     # from kiro-cli's cache, so while chats run there the sign-in runs on a KAS
-    # engine instead (see :mod:`kiro_crew.connections.mint_kas`). Function-local:
-    # that module imports this one.
+    # engine instead, saved or kept in its memory as the owner chose (see
+    # :mod:`kiro_crew.connections.mint_kas`). Function-local: that module imports
+    # this one.
     from kiro_crew.connections import mint_kas
 
-    kas_entry = await asyncio.to_thread(mint_kas.kas_sign_in_entry, slug, pinned)
+    kas_entry = await asyncio.to_thread(mint_kas.kas_connect_entry, slug, pinned)
     if kas_entry is not None:
         await mint_kas.mint_on_kas(slug, mcp_url, my_token, kas_entry)
         return
@@ -1518,4 +1548,6 @@ def pending_mint_for(slug: str) -> MintState | None:
         view["rejected_endpoint"] = entry["rejected_endpoint"]
     if entry.get("port"):
         view["port"] = entry["port"]
+    if entry.get("not_saved"):
+        view["not_saved"] = True
     return view

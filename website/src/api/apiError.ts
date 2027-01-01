@@ -71,12 +71,25 @@ export const isNotFoundError = (e: unknown): boolean =>
 export const apiErrorCode = (e: unknown): string =>
   e instanceof ApiError ? errorBodyCode(e.body) : ''
 
+/** A string field besides `code` that a refusal body carries, or `''` (see {@link apiErrorCode}). */
+export const apiErrorField = (e: unknown, field: string): string =>
+  e instanceof ApiError ? errorBodyField(e.body, field) : ''
+
 /**
  * True for the gateway's refusal of a call to an app that is switched off: the
  * `app_not_enabled` code the app reverse proxy answers with. Keyed on the code,
  * not the 403, because the same routes answer 403 to other refusals too.
  */
 export const isAppNotEnabledError = (e: unknown): boolean => apiErrorCode(e) === 'app_not_enabled'
+
+/** The remote crew proxy's codes for a request that never reached the crew:
+ *  the tunnel is down, has no credential, the crew did not answer, or it
+ *  refused the tunnel's credential. */
+const CREW_UNREACHABLE_CODES: ReadonlySet<string> = new Set(['proxy_peer_not_connected', 'proxy_no_credential', 'proxy_peer_unreachable', 'proxy_unauthorized', 'instances_manager_unavailable'])
+
+/** Whether a call through the remote crew proxy failed because the crew could
+ *  not be reached, not because the crew said no. */
+export const isCrewUnreachable = (e: unknown): boolean => CREW_UNREACHABLE_CODES.has(apiErrorCode(e))
 
 /**
  * Refusal codes that mean "this caller is not permitted", not "the call failed":
@@ -109,12 +122,14 @@ export const isPermissionRefusal = (e: unknown): boolean => {
  * {@link apiErrorCode}, for readers that run before an ApiError exists --
  * `friendlyErrText` builds the ApiError's message from the raw body.
  */
-const errorBodyCode = (body: string): string => {
+const errorBodyCode = (body: string): string => errorBodyField(body, 'code')
+
+const errorBodyField = (body: string, field: string): string => {
   try {
     const parsed = JSON.parse(body) as unknown
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return ''
-    const code = (parsed as { code?: unknown }).code
-    return typeof code === 'string' ? code : ''
+    const value = (parsed as Record<string, unknown>)[field]
+    return typeof value === 'string' ? value : ''
   } catch {
     return ''
   }
@@ -389,6 +404,10 @@ export const friendlyErrText = (status: number, body: string): string => {
   // keeps the slot attached, so every surface showing it says what to stop.
   const msg = jsonMessage(trimmed, ['error', 'detail', 'message'])
   if (msg) return [msg, slotAttachedDetail(trimmed)].filter(Boolean).join('\n')
+  // A proxy that gave up waiting (504, Cloudflare-style 524) answers with its own
+  // text, which names its upstream socket rather than the failure. Say what
+  // happened; the raw body stays on `ApiError.body` and in the error report.
+  if (status === 504 || status === 524) return i18nT('api.client.gateway_took_too_long_http_status', { status })
   // An error PAGE has no message field to unwrap, so returning it verbatim put
   // `<!DOCTYPE html><html><head><meta charset="utf…` in the dashboard's topbar.
   if (looksLikeHtmlDocument(trimmed)) return ''
@@ -399,7 +418,8 @@ export const friendlyErrText = (status: number, body: string): string => {
  * The message for a failure whose body carried no human message
  * ({@link friendlyErrText} returned `''`). A proxy's own 502/503 page, sent
  * while the gateway restarts or is unreachable, says the outage is temporary;
- * anything else, a 504 included (the request may have run), reads `HTTP <status>`.
+ * anything else reads `HTTP <status>` (a proxy timeout never reaches here:
+ * {@link friendlyErrText} names it).
  */
 export const statusErrText = (status: number, body: string): string =>
   (status === 502 || status === 503) && looksLikeHtmlDocument(body)

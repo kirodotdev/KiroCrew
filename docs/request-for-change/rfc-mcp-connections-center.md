@@ -1,5 +1,6 @@
 ---
 title: MCP Connections Center — credentials, last error and fix hints, and a curated list on the MCP Servers tab
+summary: "Accepted 2026-11-25 by maintainer bolichen97 in [the sign-off on #39645](https://github.com/kirodotdev/KiroCrew/pull/39645#pullrequestreview-6063857798), stage 2b included. Stage 3 is built: a row with a failed probe on record shows when it last failed, the saved error and one fix hint (`mcp_error_hint.py`, `McpLastFailure.tsx`). Stages 2a, 2b and 4 are not built. Answers [#38054](https://github.com/kirodotdev/KiroCrew/issues/38054). Stage 1 (the per-row Test button) shipped in [#38055](https://github.com/kirodotdev/KiroCrew/pull/38055). Verified at `3d36b459fd`: no field to enter a server key, `probe_server` refuses a `secret://` env, before stage 3 the quarantine store saved a server's last error but no row showed it, and the featured list is eight bundled rows in file order. Stage 2a covers command servers only and saves the reference through `PUT /api/mcp/custom/{name}`, which keeps the enabled state and carried keys; the owner approves the changed launch again. Stage 2b resolves a reference only for a launch the stored approval admits."
 status: partial
 author: RohanK6
 created: 2026-11-19
@@ -45,10 +46,11 @@ from and who may resolve it.
 
 Every claim below was checked at `3d36b459fd`.
 
-- **Keys are named, not entered.** `McpBrowserModal` lists a discovered
-  server's required env names after install
-  (`website/src/components/McpBrowserModal.tsx`, `requiredEnv`). It has no
-  field to type a value, so the person edits a config file by hand.
+- **Keys are named, not entered.** The add dialog of that commit lists a
+  discovered server's required env names after install (`requiredEnv`). It has no
+  field to type a value, so the person edits a config file by hand. The dialog
+  that replaced it (`website/src/pages/overview/McpAddServerDialog.tsx`) asks for
+  the values.
 - **The vault and its write route exist.** `SecretVault`
   (`src/kiro_crew/secrets/vault.py`) is an encrypted per-entry store.
   `POST /api/secrets` writes it, and its handler `api_secrets_set` is
@@ -112,7 +114,7 @@ Every claim below was checked at `3d36b459fd`.
   hint.
 - **The popular list is eight bundled rows, in file order.** The Add Server modal shows the
   `mcp_servers` rows of `src/kiro_crew/data/discovery_featured.json` when the
-  search is empty (the `featured: true` query in `McpBrowserModal.tsx`, and
+  search is empty (the `featured: true` query, now in `McpBrowse.tsx`, and
   `_featured_results` in `src/kiro_crew/dashboard/handlers/mcp_discover.py`). The rows carry
   `id`, `name`, `provider`, `title`, `description`, `repo_url` and `methods`.
   `featured_entries` in `src/kiro_crew/discovery_featured.py` returns them in

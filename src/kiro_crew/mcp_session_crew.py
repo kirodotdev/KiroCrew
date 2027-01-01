@@ -21,7 +21,6 @@ from kiro_crew.mcp_dashboard_tool_list import (  # noqa: F401 - served as this m
 )
 from kiro_crew.mcp_session_once import (
     CREW_CLOSE_MAY_STILL_LAND,
-    LOST_REPLY_ATTEMPTS,
     _post_once,
     lost_reply_error,
     possible_double,
@@ -30,6 +29,17 @@ from kiro_crew.mcp_session_read_fit import fit_read_reply
 from kiro_crew.mcp_tools.dashboard_client import DashboardError
 from kiro_crew.mcp_tools.table import ToolContext
 from kiro_crew.platform import redact_via_context as redact
+
+
+def jobs_stopped(resp: dict[str, Any]) -> str:
+    """The close receipt's line for the background jobs the close stopped, or ""."""
+    running = resp.get("background_jobs_running")
+    if isinstance(running, int) and not isinstance(running, bool) and running > 0:
+        return (
+            f" It had {running} background job(s) running when its tab closed; this "
+            "receipt does not confirm that they stopped."
+        )
+    return ""
 
 
 def _on(resp: dict[str, Any]) -> str:
@@ -52,7 +62,7 @@ def _unknown_outcome(
     outcome: str,
     check: str,
     *,
-    tries: int = LOST_REPLY_ATTEMPTS,
+    tries: int | None = None,
 ) -> str:
     """The reply for a crew *verb* that may still have happened, or "" for a refusal.
 
@@ -95,6 +105,8 @@ def run_crew_create(args: dict[str, Any], ctx: ToolContext) -> str:
     resp = created.resp
     title = f" ({resp['title']})" if resp.get("title") else ""
     agent = f" bound to `{resp['agent']}`" if resp.get("agent") else ""
+    # The pin the crew stored, as the local create names its own.
+    on_model = f" on model `{resp['model']}`" if resp.get("model") else ""
     note = f" The title was not set: {resp['title_error']}." if resp.get("title_error") else ""
     if resp.get("work_item_id"):
         note += f" It is bound to {resp['work_item_id']}; do not bind it again."
@@ -137,7 +149,7 @@ def run_crew_create(args: dict[str, Any], ctx: ToolContext) -> str:
     if created.resent_unprotected:
         note += f" Warning: {possible_double('a second crew session may have been opened')}."
     return redact(
-        f"\U0001f195 Opened `{resp.get('target')}`{title} {_on(resp)}{agent}. It is empty "
+        f"\U0001f195 Opened `{resp.get('target')}`{title} {_on(resp)}{agent}{on_model}. It is empty "
         f"and waiting in that crew's sidebar group.{note} Pass crew and this key as "
         f"target to session_send, session_read_message, session_stop and session_close.{patrol}"
     )
@@ -261,5 +273,5 @@ def run_crew_close(args: dict[str, Any], ctx: ToolContext) -> str:
         return redact(f"Error: could not close that crew session: {refused.error}")
     return redact(
         f"\U0001f5d1\ufe0f Closed `{resp.get('target')}` {_on(resp)}; that crew archives it "
-        "to its own history."
+        f"to its own history.{jobs_stopped(resp)}"
     )

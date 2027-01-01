@@ -1,5 +1,6 @@
 ---
 title: Perpetual agents — self-scheduled, goal-driven, supervised
+summary: "The accepted decision is one owner-controlled Perpetual mode switch per crewmate: on means an active auto-nudge loop with no cycle or elapsed-time cap, and off blocks new wakes while current work finishes. The decision lands before its implementation because the First Principles lane reads product shape from the base branch. Implementation is [#11582](https://github.com/kirodotdev/KiroCrew/pull/11582). Verified at `631f8e6dc`: the implementation is not on main yet Re-audited 2026-11-14 against `1d08e941b3`: its implementation [#11582](https://github.com/kirodotdev/KiroCrew/pull/11582) closed unmerged on 2026-10-29; nothing is on main."
 status: accepted
 revision: 4
 author: zezhexu

@@ -48,14 +48,15 @@ log.
 > **Kiro Crew runs on your machine, with your files and credentials.** So it only
 > talks to people you name — and only in private chats.
 
-- Trusted numeric IDs go in `allowed_user_ids`; an empty list means nobody.
+- Trusted numeric IDs go in `allowed_user_ids`; an empty list means nobody. Anyone on
+  Telegram can find a bot by its @username, so the list is what keeps others out.
 - **Everyone on `allowed_user_ids` runs your tools.** Their turns follow
   `agent.approval_mode`: under the default `auto`, their tool calls run without a
   prompt, as yours do. The deny rules, sensitive-path checks, governance ceiling
   and OS sandbox still apply to them as they do to you. Only add people you would
   let run your tools. To have their calls that need approval denied, set
   `agent.approval_mode` to `interactive` and `telegram.owner_user_id` to your own
-  ID, then restart the gateway: you get the prompt for your own calls, and theirs
+  ID. Both apply with no restart: you get the prompt for your own calls, and theirs
   are denied (see [Approving a tool](#approving-a-tool)).
 - Direct messages always work. A **group** is served only when it is a supergroup
   with Topics on, `allow_forum` is `true`, AND its `chat_id` is in
@@ -84,7 +85,9 @@ At startup the bot publishes the menu commands from `COMMAND_SPEC` through `setM
   drive, so it expires on one clock everywhere. There is deliberately no
   `telegram.yolo` setting and no per-channel wrapper around it: an approval grant
   is global by nature, and an operator who turns auto-approve off expects it off
-  everywhere rather than off in whichever surface they happened to type it in. It
+  everywhere rather than off in whichever surface they happened to type it in.
+  While YOLO is off in the dashboard, as it is by default, `/yolo on` is refused:
+  turn YOLO on in Settings > Security first. It
   does not weaken the PreToolUse gate: sensitive-path, governance-ceiling and
   deny-list blocks still refuse a tool. Only the owner can change it: the ID in
   `telegram.owner_user_id`, or, when that is unset, the one ID in
@@ -199,7 +202,8 @@ failing silently.
 
 When the agent wants to run something that needs your say-so, you get three
 buttons: **Approve** this one, **Deny** it, or **Trust this conversation** —
-which auto-approves the rest of this conversation's tools. The prompt shows the
+which auto-approves the rest of this conversation's tools, except a cloud command that
+cannot be undone, which asks each time. The prompt shows the
 tool's actual arguments, so "approve bash?" becomes "approve `rm -rf
 /tmp/build`?", which is the difference between a decision and a guess. These
 prompts appear only while `agent.approval_mode` is `interactive`; under the
@@ -216,7 +220,11 @@ Only the owner (the same person `/yolo` names) answers these prompts. A turn
 someone else on `allowed_user_ids` started gets no prompt, so a tool that needs
 approval is denied, and their press on Approve or Trust counts as Deny. The same
 holds while the owner's `/yolo` grant is on or the conversation is trusted: neither
-approves a tool for someone else on the list. Teams and Webex keep the same owner
+approves a tool for someone else on the list. A sub-agent their turn or `/spawn`
+starts, continues or steers, and every run under it, gets neither grant nor
+`hooks.auto_approve_subagent_spawn`: its start asks, and only the owner answers.
+A Task Runner run their turn or `/task run` starts gets neither grant either.
+Teams and Webex keep the same owner
 rule but still post the prompt, in the chat the turn runs in, and anyone else's
 press there counts as Deny.
 
@@ -293,7 +301,7 @@ Everything lives in the `telegram` section of `config.json`:
 |---|---|---|
 | `enabled` | `false` | Turns the channel on |
 | `allowed_user_ids` | `[]` | Numeric IDs allowed to use this Crew; they run your tools (empty = nobody) |
-| `soft_threshold_pct` | `80` | Context % where the bot suggests `/compact` |
+| `soft_threshold_pct` | `80` | Context % where the bot can suggest `/compact` or `/new`, on a harness that can compact |
 | `show_thinking` | `false` | Post the model's reasoning after each answer as a collapsed, expandable quote. Off by default: Telegram's rate limit is per chat and shared with the streaming edits the answer already spends, so this costs one extra message per turn |
 | `voice_replies` | `false` | Speak each answer as a voice/audio message alongside the text, using the global `voice_reply` provider settings. The default for a new conversation; toggle one conversation with `/voice on\|off`. Off because it costs a second message per turn and TTS may not be installed |
 | `allow_forum` | `false` | Serve a supergroup's Topics as per-Topic conversations |

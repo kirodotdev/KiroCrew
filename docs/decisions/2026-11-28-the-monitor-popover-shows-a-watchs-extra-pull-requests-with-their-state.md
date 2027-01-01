@@ -1,5 +1,6 @@
 # The monitor popover shows a watch's extra pull requests with their state
 
+Summary: The chat composer's monitor popover lists a pull-request watch's `also_wake_on` extras under the watched pull request, each with its state.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-28
 

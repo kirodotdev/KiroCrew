@@ -142,8 +142,7 @@ def test_relay_mode_reads_no_os_proxy(monkeypatch, build: Callable[..., Any]):
     # The relay connection reads the proxy variables only, and so does its answer door.
     web_api.use_relay(
         RelayRoute(
-            api_url=lambda: "https://slack.relay.invalid/api/",
-            host_token=lambda: "host-token",
+            door=lambda: ("https://slack.relay.invalid/api/", "host-token"),
             gate_channel=lambda: "C0GATE",
         )
     )
@@ -182,8 +181,7 @@ async def test_a_caller_on_the_loop_reads_the_settings_once_in_a_worker_thread(
 async def test_relay_mode_answers_the_loop_without_reading_the_settings(monkeypatch):
     web_api.use_relay(
         RelayRoute(
-            api_url=lambda: "https://slack.relay.invalid/api/",
-            host_token=lambda: "host-token",
+            door=lambda: ("https://slack.relay.invalid/api/", "host-token"),
             gate_channel=lambda: "C0GATE",
         )
     )

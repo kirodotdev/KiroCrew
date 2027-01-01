@@ -25,6 +25,7 @@ as tailnet-specific (its own example is ``userfoo.tailscale.net``, not
 from __future__ import annotations
 
 import asyncio
+import functools
 import ipaddress
 import json
 import logging
@@ -49,7 +50,6 @@ from kiro_crew.platform.governance_profiles import (
     vet_and_audit,
 )
 from kiro_crew.platform_compat import IS_POSIX
-from kiro_crew.sandbox import scrub_env
 from kiro_crew.shared_crew.preview import preview_enabled
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
@@ -247,6 +247,8 @@ def _cli_env() -> dict[str, str]:
     VPN the user had quit. Tailscale documents ``TAILSCALE_BE_CLI=1`` as the way
     to force CLI mode.
     """
+    from kiro_crew.sandbox import scrub_env  # deferred: every request reads this module
+
     return {**scrub_env(), _CLI_MODE_ENV_KEY: _CLI_MODE_ENV_VALUE}
 
 
@@ -549,7 +551,7 @@ def probe_daemon() -> DaemonProbe:
             installed=True,
             reachable=True,
             logged_in=True,
-            detail="Tailscale is stopped, so this machine is not connected to its tailnet.",
+            detail="Tailscale is stopped on this machine.",
             stopped=True,
         )
     if backend_state == "NeedsMachineAuth":
@@ -831,6 +833,8 @@ class TailnetOriginState:
         compare=False,
     )
     task: asyncio.Task[None] | None = field(default=None, repr=False, compare=False)
+    #: Told once recovery trusts the origin, for a caller that records the tailnet path.
+    on_activated: Callable[[], None] | None = field(default=None, repr=False, compare=False)
 
 
 def running_tailnet_origin(
@@ -890,60 +894,77 @@ async def _origin_governance_pinned(*, audit_tool: str = "") -> bool:
         return True
 
 
-async def _recover_tailnet_origin(app: web.Application, state: TailnetOriginState) -> None:
-    """Retry until one validated origin is activated or the opt-in is removed."""
+def _log_no_loader() -> None:
+    logger.error(
+        "tailnet origin recovery stopped: config loader is unavailable; "
+        "the request boundary remains unchanged"
+    )
+
+
+async def _try_activate_origin(app: web.Application, state: TailnetOriginState) -> bool | None:
+    """One attempt to trust this machine's tailnet origin.
+
+    ``True`` when the origin is trusted now, ``False`` when there is nothing left to
+    try (the opt-in is off, or the app has no origin set), ``None`` to try again later.
+    """
 
     load_enabled = state.load_enabled
     if load_enabled is None:
+        _log_no_loader()
+        return False
+
+    enabled = await _origin_configured_enabled(load_enabled)
+    if enabled is False:
+        logger.info("tailnet origin recovery stopped because the setting is off")
+        return False
+    if enabled is None or await _origin_governance_pinned(audit_tool="tailnet_origin_recover"):
+        return None
+
+    host = await asyncio.to_thread(self_dns_name)
+    if not host:
+        return None
+
+    # Re-check both controls immediately before widening the request boundary.
+    # No await occurs between the final decision and the set/state update.
+    enabled = await _origin_configured_enabled(load_enabled)
+    if enabled is False:
+        return False
+    if enabled is None or await _origin_governance_pinned(audit_tool="tailnet_origin_recover"):
+        return None
+
+    allowed_origins = app.get("allowed_origins")
+    if not isinstance(allowed_origins, set):
         logger.error(
-            "tailnet origin recovery stopped: config loader is unavailable; "
+            "tailnet origin recovery stopped: allowed_origins is unavailable; "
             "the request boundary remains unchanged"
         )
-        return
+        return False
 
+    origin = tailnet_https_origin(host, state.https_port)
+    allowed_origins.add(origin)
+    state.host = host
+    state.resolved_at = _origin_resolved_now()
+    logger.info(
+        "tailnet origin recovered in background: trusting %s (bind and auth unchanged)",
+        origin,
+    )
+    if state.on_activated is not None:
+        state.on_activated()
+    return True
+
+
+async def _recover_tailnet_origin(app: web.Application, state: TailnetOriginState) -> None:
+    """Retry until one validated origin is activated or the opt-in is removed."""
+
+    if state.load_enabled is None:
+        _log_no_loader()
+        return
     delay = _ORIGIN_RECOVERY_INITIAL_SECS
     while True:
         await asyncio.sleep(delay)
-
-        enabled = await _origin_configured_enabled(load_enabled)
-        if enabled is False:
-            logger.info("tailnet origin recovery stopped because the setting is off")
+        if await _try_activate_origin(app, state) is not None:
             return
-        if enabled is None or await _origin_governance_pinned(audit_tool="tailnet_origin_recover"):
-            delay = min(delay * 2, _ORIGIN_RECOVERY_MAX_SECS)
-            continue
-
-        host = await asyncio.to_thread(self_dns_name)
-        if not host:
-            delay = min(delay * 2, _ORIGIN_RECOVERY_MAX_SECS)
-            continue
-
-        # Re-check both controls immediately before widening the request boundary.
-        # No await occurs between the final decision and the set/state update.
-        enabled = await _origin_configured_enabled(load_enabled)
-        if enabled is False:
-            return
-        if enabled is None or await _origin_governance_pinned(audit_tool="tailnet_origin_recover"):
-            delay = min(delay * 2, _ORIGIN_RECOVERY_MAX_SECS)
-            continue
-
-        allowed_origins = app.get("allowed_origins")
-        if not isinstance(allowed_origins, set):
-            logger.error(
-                "tailnet origin recovery stopped: allowed_origins is unavailable; "
-                "the request boundary remains unchanged"
-            )
-            return
-
-        origin = tailnet_https_origin(host, state.https_port)
-        allowed_origins.add(origin)
-        state.host = host
-        state.resolved_at = _origin_resolved_now()
-        logger.info(
-            "tailnet origin recovered in background: trusting %s (bind and auth unchanged)",
-            origin,
-        )
-        return
+        delay = min(delay * 2, _ORIGIN_RECOVERY_MAX_SECS)
 
 
 async def _run_origin_recovery_guarded(
@@ -1226,18 +1247,21 @@ def whois_identity(data: object) -> tuple[str, str] | None:
     return login, name.rstrip(".")
 
 
-def _whois_cached(addr: str) -> tuple[str, str] | None:
+def _whois_cached(addr: str, *, fresh: bool = False) -> tuple[str, str] | None:
     """Cache wrapper around :func:`_whois_node`, TTL'd and bounded.
 
     Runs in a worker thread (the daemon call blocks). The lock is held across
     the miss path deliberately: under a request storm every concurrent miss for
     the same address waits for the ONE in-flight daemon call and then reads the
     fresh cache entry, instead of each forking its own subprocess.
+
+    *fresh* skips the read and replaces the entry with the daemon's new answer, a
+    failure included, so a request right after sees what the re-check saw.
     """
     with _whois_lock:
         now = time.monotonic()
         hit = _whois_cache.get(addr)
-        if hit is not None and hit[0] > now:
+        if not fresh and hit is not None and hit[0] > now:
             _whois_cache.move_to_end(addr)
             return hit[1]
         result, transient = _whois_node(addr)
@@ -1348,7 +1372,9 @@ def is_forwarded_tailnet_request(request: web.Request, trust: TailnetTrust) -> b
     return False
 
 
-async def resolve_forwarded_peer(request: web.Request, trust: TailnetTrust) -> ForwardedPeer | None:
+async def resolve_forwarded_peer(
+    request: web.Request, trust: TailnetTrust, *, fresh: bool = False
+) -> ForwardedPeer | None:
     """Resolve the daemon-verified peer behind a local proxy, or ``None``.
 
     ``None`` covers every unresolvable case — trust off, non-loopback peer, a
@@ -1357,6 +1383,8 @@ async def resolve_forwarded_peer(request: web.Request, trust: TailnetTrust) -> F
     down, timeout, malformed output, or a corroborating header that disagrees
     with the daemon. ``None`` names nobody; whether the request is still
     admitted is :func:`forwarded_peer_refusal`'s decision, not this one's.
+
+    *fresh* asks the daemon again instead of reading the cache.
 
     The blocking daemon call is offloaded to a worker thread so it never runs
     on the event loop; the WebSocket path resolves once here at upgrade, never
@@ -1380,7 +1408,11 @@ async def resolve_forwarded_peer(request: web.Request, trust: TailnetTrust) -> F
     # worker for up to the daemon timeout behind _whois_lock, and starving the
     # process-wide default pool with header-driven work would stall unrelated
     # gateway offloads (the cross-starvation subprocess_executor exists to stop).
-    resolved = await loop.run_in_executor(subprocess_executor(), _whois_cached, addr)
+    # A scheduled re-check must see revocation now, not whatever an earlier
+    # request left in the 30-second cache.
+    resolved = await loop.run_in_executor(
+        subprocess_executor(), functools.partial(_whois_cached, addr, fresh=fresh)
+    )
     if resolved is None:
         return None
     login, node = resolved
@@ -1644,9 +1676,10 @@ async def governed_tailnet_trust(
     if trust.identity_unknown:
         named = ", ".join(unreadable_files) or "dashboard.tailscale in config.json"
         logger.error(
-            "tailnet identity policy could not be read (%s), so the login "
-            "allowlist is unknown — forwarded tailnet peers are DENIED until it "
-            "is fixed and the gateway restarted. Access from this machine "
+            "tailnet identity policy could not be read in full (%s), so the "
+            "login allowlist is not known as written — every forwarded tailnet "
+            "peer it does not name is DENIED, and while a whole file cannot be "
+            "read it names none. Access from this machine "
             "itself is unaffected, so on a headless host repair over SSH (or an "
             "SSH port-forward to the dashboard), not over the tailnet.",
             named,

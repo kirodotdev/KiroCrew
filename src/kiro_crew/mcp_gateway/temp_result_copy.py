@@ -230,24 +230,44 @@ class _Dest:
     On POSIX the folder is opened once with ``O_NOFOLLOW`` and every name is
     created, removed and opened relative to that fd, so every call reaches the
     folder that was opened. On Windows (no ``dir_fd``) names are joined to the
-    path; neither the server nor a chat is sandboxed there.
+    path; neither the server nor a chat is sandboxed there. The spill folder itself
+    is *held* there: while it is open it cannot be renamed or deleted, and a new file
+    must really sit in it. Windows turns only an empty folder into a link in place, so
+    the held folder keeps one small open file of its own until ``close``.
     """
 
-    def __init__(self, path: Path, fd: Optional[int]) -> None:
+    def __init__(
+        self,
+        path: Path,
+        fd: Optional[int],
+        held: "platform_compat.PinnedDirectory | None" = None,
+    ) -> None:
         self.path = path
         self.fd = fd
+        self.held = held
+        self.kept: tuple[int, str] | None = None
+
+    def keep_not_empty(self) -> None:
+        """Make the held folder's own file, before anything else is done by name."""
+        name = f".held-{secrets.token_hex(8)}"
+        self.kept = (self.create(name), name)
 
     def _name(self, name: str) -> Any:
         return name if self.fd is not None else self.path / name
 
     def create(self, name: str) -> int:
+        if self.held is not None:
+            return self.held.create_file(name)
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
         flags |= getattr(os, "O_NOFOLLOW", 0)
         return os.open(self._name(name), flags, 0o600, dir_fd=self.fd)
 
     def unlink(self, name: str) -> None:
         with contextlib.suppress(FileNotFoundError):
-            os.unlink(self._name(name), dir_fd=self.fd)
+            if self.held is not None:
+                self.held.unlink(name)
+            else:
+                os.unlink(self._name(name), dir_fd=self.fd)
 
     def subfolder(self, name: str) -> "_Dest":
         os.mkdir(self._name(name), 0o700, dir_fd=self.fd)
@@ -273,6 +293,14 @@ class _Dest:
         if self.fd is not None:
             os.close(self.fd)
             self.fd = None
+        if self.kept is not None:
+            fd, name = self.kept
+            self.kept = None
+            os.close(fd)
+            with contextlib.suppress(OSError):  # the daily cleanup takes what stays
+                self.unlink(name)
+        if self.held is not None:
+            self.held.close()
 
 
 def _open_spill_dir() -> _Dest:
@@ -280,8 +308,20 @@ def _open_spill_dir() -> _Dest:
     if _WINDOWS:
         if platform_compat.is_link_or_junction(directory):
             raise _Refused("the spill folder is a link")
-        platform_compat.make_owner_only_dir(directory)
-        return _Dest(directory, None)
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(directory, 0o700)  # never looks behind a link put there meanwhile
+        try:
+            held = platform_compat.pinned_directory(directory, links_only=True)
+        except OSError as exc:
+            raise _Refused(f"the spill folder cannot be held ({exc.strerror})") from exc
+        folder = _Dest(directory, None, held)
+        try:
+            folder.keep_not_empty()
+            platform_compat.make_owner_only_dir(directory)
+        except BaseException:
+            folder.close()
+            raise
+        return folder
     with contextlib.suppress(FileExistsError):
         os.mkdir(directory, 0o700)  # mkdir never follows a link at the name
     try:
@@ -774,7 +814,10 @@ def copy_named_temp_files(line: bytes, temp_dir: Path, server_name: str) -> byte
 
 
 def cleanup_spill_copy_folders() -> int:
-    """Remove copied folders older than the spill folder's own 24 h (gateway start)."""
+    """Remove copied folders older than the spill folder's own 24 h.
+
+    Runs at gateway start and hourly while it is up.
+    """
     return cleanup_old_copy_folders(spill._SPILL_MAX_AGE_SECS, time.time())
 
 
@@ -783,60 +826,37 @@ def cleanup_old_copy_folders(max_age_secs: float, now: float) -> int:
 
     ``spill.cleanup_old_spill_files`` removes copied files (regular files in that
     folder); this takes the folders a named folder was copied into. A link at the
-    spill folder or at an entry is never followed, and each removal is pinned to
-    the folder that was judged (``rmtree_force(expect=...)``).
+    spill folder or at an entry is never followed. Every delete goes through a
+    handle (``pinned_directory``), so a folder swapped for a link after the check
+    loses nothing in the link's target.
     """
     directory = spill._spill_dir()
     if platform_compat.is_link_or_junction(directory) or not directory.is_dir():
         return 0
-    if _WINDOWS:
-        return _cleanup_by_path(directory, max_age_secs, now)
-    # Listed, judged and removed through ONE fd opened without following a link
-    # (``rmtree`` with ``dir_fd`` refuses a link at the name too).
-    try:
-        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except OSError:
-        return 0
     removed = 0
-    try:
-        for entry in list(os.scandir(fd)):
-            if COPY_TAG not in entry.name:
-                continue
-            try:
-                info = os.stat(entry.name, dir_fd=fd, follow_symlinks=False)
-            except OSError:
-                continue
-            if not stat.S_ISDIR(info.st_mode) or now - info.st_mtime <= max_age_secs:
-                continue
-            shutil.rmtree(entry.name, dir_fd=fd, ignore_errors=True)
-            try:
-                os.stat(entry.name, dir_fd=fd, follow_symlinks=False)
-            except FileNotFoundError:
-                removed += 1
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
+    with contextlib.suppress(OSError):
+        with platform_compat.pinned_directory(directory, links_only=True) as held:
+            for name in held.names():
+                info = held._lstat(name) if COPY_TAG in name else None
+                if info is None or not stat.S_ISDIR(info.st_mode):
+                    continue
+                if now - info.st_mtime <= max_age_secs:
+                    continue
+                with contextlib.suppress(OSError):
+                    with held.child(name) as folder:  # refuses a link at the name
+                        _empty(folder)
+                    held.rmdir(name)
+                    removed += 1
     return removed
 
 
-def _cleanup_by_path(directory: Path, max_age_secs: float, now: float) -> int:
-    removed = 0
-    try:
-        entries = list(os.scandir(directory))
-    except OSError:
-        return 0
-    for entry in entries:
-        if COPY_TAG not in entry.name:
-            continue
-        try:
-            info = os.lstat(entry.path)
-        except OSError:
-            continue
-        if not stat.S_ISDIR(info.st_mode) or platform_compat.lstat_is_name_surrogate(info):
-            continue
-        if now - info.st_mtime <= max_age_secs:
-            continue
-        if platform_compat.rmtree_force(entry.path, expect=(info.st_dev, info.st_ino)):
-            removed += 1
-    return removed
+def _empty(folder: platform_compat.PinnedDirectory) -> None:
+    """Delete everything in *folder* through its handle. What cannot go stays."""
+    for name in folder.names():
+        with contextlib.suppress(OSError):
+            if not folder.is_dir(name):
+                folder.unlink(name)
+                continue
+            with folder.child(name) as inner:
+                _empty(inner)
+            folder.rmdir(name)

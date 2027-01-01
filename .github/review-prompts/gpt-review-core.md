@@ -46,6 +46,23 @@ narrow what blocks. A BLOCKING item in one of them carries its class:
      and never from a PR description (Anchor: residual/guard-removal).
 Any other defect that passes the bar is BLOCKING with `Anchor: defect`.
 
+NAMED CLASS — CREW-LOG HISTORY READ. The crew log is append-only and every
+read of it continues from a saved state and watermark
+(docs/system-specs/modules/crew-log-projection.md § 4.1). A change under
+`src/kiro_crew/crew_log/`, or a caller that reads the crew log, that ADDS a
+read or a writer job whose count grows with the units or entries a
+slot has retained is BLOCKING, on a carry, maintenance, fallback or cold path
+as much as on the hot path. It is a named class, so the "concrete input" bar
+is met by a slot that has lived long (many units or entries): that is a
+condition that occurs in practice, and you do not need a measured store.
+State (a) the read or job and what its count grows with, (b) the call path
+from the caller to it, (c) the outcome that call path shows: a stalled read or
+backfill, writer time held, appends waiting, or a rolled-back write. Name only
+the consequence the path establishes; a read that holds no writer does not
+delay appends. Anchor: defect. Fix: continue from
+the saved state and read only what was appended since; with no state, do less
+(skip, keep the last good value, log why).
+
 A BLOCKING item is not subject to a cost test on its fix. Report it
 BLOCKING even when the fix the author would ship needs a new function,
 module, abstraction, config knob, dependency, or an edit to untouched

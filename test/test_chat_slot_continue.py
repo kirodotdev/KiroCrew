@@ -9,6 +9,7 @@ against one slot.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -21,8 +22,10 @@ from kiro_crew.dashboard.chat_handlers import (
     session_start_failure_streak,
 )
 from kiro_crew.dashboard.chat_utils import SESSION_START_FAILED_KIND, SYNTHETIC_RECOVERY_KIND
+from kiro_crew.dashboard.deny_override import opener_is_outside
 from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
+from kiro_crew.system_notice_kinds import SESSION_SWITCH_KIND
 
 
 def _make_app(state: DashboardState) -> web.Application:
@@ -671,6 +674,21 @@ def _resumed(slot: _ChatSlot) -> None:
     )
 
 
+def _typed_switch(slot: _ChatSlot, agent: str = "B") -> None:
+    """Append the line a typed ``/agent`` switch leaves (``agent_switch`` route)."""
+    slot.append(
+        "assistant",
+        f"Switched to agent: {agent}",
+        "msg msg-a",
+        meta={"kind": SESSION_SWITCH_KIND, "announced": True},
+    )
+
+
+def _picker_switch(slot: _ChatSlot) -> None:
+    """Append the boundary row the agent picker leaves: the notice kind, no mark."""
+    slot.append("assistant", "Switched agent to B", "msg msg-a", meta={"kind": SESSION_SWITCH_KIND})
+
+
 class TestSessionStartFailureStreak:
     """The predicate mirrors `sessionStartFailureStreak` in website/src/lib/chatErrorRecovery.ts."""
 
@@ -752,6 +770,50 @@ class TestSessionStartFailureStreak:
         slot.append("error", _START_TIMEOUT, "msg msg-err")
         assert session_start_failure_streak(slot.messages) == 0
 
+    def test_a_typed_agent_switch_starts_the_count_over(self):
+        # The next start runs on the agent just typed, so the old agent's
+        # failure is not part of its streak.
+        slot = _ChatSlot("s")
+        slot.append("user", "hi", "msg msg-u")
+        _start_failed(slot)
+        _typed_switch(slot)
+        _resumed(slot)
+        _start_failed(slot)
+        assert session_start_failure_streak(slot.messages) == 1
+
+    def test_two_typed_switches_each_start_the_count_over(self):
+        slot = _ChatSlot("s")
+        slot.append("user", "hi", "msg msg-u")
+        _start_failed(slot)
+        _typed_switch(slot, "B")
+        _resumed(slot)
+        _start_failed(slot)
+        _typed_switch(slot, "C")
+        assert session_start_failure_streak(slot.messages) == 0
+        _resumed(slot)
+        _start_failed(slot)
+        assert session_start_failure_streak(slot.messages) == 1
+
+    def test_the_picker_switch_notice_is_walked_past(self):
+        # Only the typed line carries the mark; the picker's notice row keeps
+        # the walk going, as on main.
+        slot = _ChatSlot("s")
+        slot.append("user", "hi", "msg msg-u")
+        _start_failed(slot)
+        _picker_switch(slot)
+        _resumed(slot)
+        _start_failed(slot)
+        assert session_start_failure_streak(slot.messages) == 2
+
+    def test_a_user_row_carrying_the_mark_still_ends_the_streak(self):
+        slot = _ChatSlot("s")
+        _start_failed(slot)
+        slot.append(
+            "user", "again", "msg msg-u", meta={"kind": SESSION_SWITCH_KIND, "announced": True}
+        )
+        _start_failed(slot)
+        assert session_start_failure_streak(slot.messages) == 1
+
 
 class TestChatSlotContinueAfterRepeatedStartFailures:
     @pytest.mark.asyncio
@@ -822,6 +884,55 @@ class TestChatSlotContinueAfterRepeatedStartFailures:
             resp = await client.post("/api/chat/slots/s/continue")
             assert resp.status == 200, await resp.text()
 
+    @pytest.mark.asyncio
+    async def test_a_typed_agent_switch_keeps_the_new_agents_first_resume(self, _patched):
+        # Agent A's start times out, the person types /agent B and resumes, and
+        # B's first start times out too: that is B's first failure, so its
+        # first Resume is offered, not refused as a repeat.
+        slot = _ChatSlot("s")
+        slot.append("user", "do the thing", "msg msg-u")
+        _start_failed(slot)
+        _typed_switch(slot)
+        _resumed(slot)
+        _start_failed(slot)
+        state = _mock_state(slot)
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post("/api/chat/slots/s/continue")
+            assert resp.status == 200, await resp.text()
+        assert len(slot._queue) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_picker_switch_between_failures_still_refuses(self, _patched):
+        slot = _ChatSlot("s")
+        slot.append("user", "do the thing", "msg msg-u")
+        _start_failed(slot)
+        _picker_switch(slot)
+        _resumed(slot)
+        _start_failed(slot)
+        state = _mock_state(slot)
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post("/api/chat/slots/s/continue")
+            assert resp.status == 409
+            body = await resp.json()
+        assert body["code"] == "session_start_repeat"
+
+    @pytest.mark.asyncio
+    async def test_resume_after_a_typed_switch_resends_the_unsent_prompt(self, _patched):
+        # The prompt failed before dispatch, so the agent never got it; the
+        # typed switch line after the error must not hide it from Resume.
+        slot = _ChatSlot("s")
+        slot.append("user", "Leave the watchers on", "msg msg-u")
+        meta = {"code": "memory_unavailable"}
+        error = slot.append("error", "memory_unavailable: nothing sent", "msg msg-err", meta=meta)
+        slot._unsent_resends = (error, "Leave the watchers on", {"files": ["/w/a.png"]})
+        _typed_switch(slot)
+        async with TestClient(TestServer(_make_app(_mock_state(slot)))) as client:
+            resp = await client.post("/api/chat/slots/s/continue")
+            assert resp.status == 200, await resp.text()
+        (entry,) = list(slot._queue)
+        assert entry["content"] == "Leave the watchers on"
+        assert entry["meta"]["files"] == ["/w/a.png"]
+
 
 @pytest.mark.asyncio
 async def test_a_failing_audit_write_does_not_strand_the_queued_continue():
@@ -866,3 +977,135 @@ class TestContinueOfACardTurn:
             assert resp.status == 200
         (entry,) = list(slot._queue)
         assert (entry.get("meta") or {}).get(CARD_ORIGIN_META_KEY) is (True if card_row else None)
+
+
+_OUTSIDE = {"outsideText": True}
+
+
+class TestContinueKeepsWhoseRequestItIs:
+    """A Continue adds no words, so its turn takes the chat's Trust or YOLO only when the
+    request it continues did, and never when another person or an app presses it."""
+
+    @staticmethod
+    def _entry_takes_no_mode(slot) -> bool:
+        (entry,) = list(slot._queue)
+        return opener_is_outside(SimpleNamespace(_queued_entries=(entry,)))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("claims", "row_meta", "owner", "outside"),
+        [
+            ({"app": "", "user": "local-app"}, None, True, False),
+            ({"app": "", "user": "local-app"}, _OUTSIDE, False, True),
+            ({"app": "", "user": "telegram:4242"}, None, False, True),
+            ({"internal_auth": True}, None, False, False),
+            ({"internal_auth": True}, _OUTSIDE, False, True),
+        ],
+        ids=["owner", "owner_of_theirs", "another_person", "the_cli", "the_cli_of_theirs"],
+    )
+    async def test_the_route(self, _patched, claims, row_meta, owner, outside):
+        @web.middleware
+        async def _claims(request, handler):
+            for key, value in claims.items():
+                request[key] = value
+            return await handler(request)
+
+        slot = _ChatSlot("s")
+        slot.append("user", "do the thing", "msg msg-u", meta=row_meta)
+        state = _mock_state(slot)
+        state.owner_id = ""
+        app = _make_app(state)
+        app.middlewares.append(_claims)
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post("/api/chat/slots/s/continue")
+            assert resp.status == 200
+        assert self._entry_takes_no_mode(slot) is outside
+        assert slot._queue[0].get("_directive_owner_origin", False) is owner
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("row_meta", [None, _OUTSIDE], ids=["the_crews", "another_persons"])
+    async def test_a_continue_no_person_pressed(self, _patched, row_meta):
+        """A usage limit that reset, or Resume all (``directive_owner_origin`` unset)."""
+        from kiro_crew.dashboard.chat_handlers import continue_slot_turn
+
+        slot = _ChatSlot("s")
+        slot.append("user", "do the thing", "msg msg-u", meta=row_meta)
+        await continue_slot_turn(_mock_state(slot), slot, directive_user_origin=True)
+        assert self._entry_takes_no_mode(slot) is (row_meta is not None)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("marked", [True, False])
+    async def test_a_request_the_window_no_longer_holds(self, _patched, monkeypatch, marked):
+        from kiro_crew.dashboard import card_send, prompt_above
+        from kiro_crew.dashboard.chat_handlers import continue_slot_turn
+
+        row = {"role": "user", "content": "do it", "meta": _OUTSIDE if marked else {}}
+        monkeypatch.setattr(card_send, "older_request_is_card", lambda *_a: False)
+        monkeypatch.setattr(
+            prompt_above, "newest_durable_prompt_before", lambda *_a, **_k: (0, row)
+        )
+        slot = _ChatSlot("s")
+        slot.append("assistant", "working on it", "msg msg-a")
+        slot._disk_older_count = slot._disk_older_durable_count = 3
+        state = _mock_state(slot)
+        state.conversation_log = object()
+        await continue_slot_turn(state, slot, directive_user_origin=True)
+        assert self._entry_takes_no_mode(slot) is marked
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("remembered", [True, False], ids=["remembered", "restarted"])
+    async def test_a_request_a_teammates_words_reached(self, _patched, remembered):
+        """The Continue names whose words the request ran (``turn_sender.of_rows``); with
+        nobody named here (a restart) it takes no chat mode and no owner rights."""
+        from kiro_crew.dashboard.chat_handlers import continue_slot_turn
+        from kiro_crew.shared_crew import turn_sender
+
+        who = ("ssm:a11ce0000001",)
+        slot = _ChatSlot("s")
+        row = slot.append("user", "do the thing", "msg msg-u")
+        turn_sender.note_row(slot, row, who)
+        if not remembered:
+            slot._row_senders.clear()
+        await continue_slot_turn(
+            _mock_state(slot), slot, directive_user_origin=True, directive_owner_origin=True
+        )
+        (entry,) = list(slot._queue)
+        assert self._entry_takes_no_mode(slot) is (not remembered)
+        # Nobody named here: it rests on words no one can name, never admitted.
+        assert entry.get("_directive_teammate_origin", ()) == (
+            who if remembered else turn_sender.UNNAMED
+        )
+        assert entry.get("_directive_owner_origin", False) is remembered
+
+    @pytest.mark.asyncio
+    async def test_a_request_out_of_the_window_with_its_steer_still_in_it(
+        self, _patched, monkeypatch
+    ):
+        """The saved request is read back past the steer that stayed in the window."""
+        from kiro_crew.dashboard import card_send, prompt_above
+        from kiro_crew.dashboard.chat_handlers import continue_slot_turn
+        from kiro_crew.shared_crew import turn_sender
+
+        request = {
+            "role": "user",
+            "content": "do it",
+            "meta": {"mid": "m-req", turn_sender.TEAMMATE_WORDS_META_KEY: True},
+        }
+        steer = {"role": "user", "content": "also this", "meta": {"steer": True, "mid": "m-s"}}
+        found = {3: (2, steer), 2: (0, request)}
+        monkeypatch.setattr(card_send, "older_request_is_card", lambda *_a: False)
+        monkeypatch.setattr(
+            prompt_above,
+            "newest_durable_prompt_before",
+            lambda _log, _key, before, **_k: found.get(before),
+        )
+        slot = _ChatSlot("s")
+        slot.append("user", "and more", "msg msg-u", meta={"steer": True})
+        slot.append("assistant", "working on it", "msg msg-a")
+        slot._disk_older_count = slot._disk_older_durable_count = 3
+        state = _mock_state(slot)
+        state.conversation_log = object()
+        await continue_slot_turn(
+            state, slot, directive_user_origin=True, directive_owner_origin=True
+        )
+        assert self._entry_takes_no_mode(slot) is True, "nobody here names the request's"

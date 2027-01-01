@@ -23,6 +23,7 @@ from kiro_crew.artifacts import (
     ArtifactValidationError,
     get_default_store,
 )
+from kiro_crew.chat_list_pool import chat_list_pool_off_loop
 from kiro_crew.constants import md_link_destination
 from kiro_crew.dashboard.chat_folders import (
     archived_session_names_in_folders,
@@ -49,7 +50,6 @@ from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     logger,
 )
 from kiro_crew.dashboard.state import _normalize_slot_key
-from kiro_crew.executors import discovery_executor
 
 
 def _clean_pinned_filter(raw: Any) -> bool | None:
@@ -303,8 +303,8 @@ async def _chat_folder_session_names(state: Any, folder_id: str) -> set[str]:
 
     Empty for no dashboard state, an unknown id, or a folder subtree with no
     sessions. The open slots are read on the loop that owns the slot table;
-    the transcript scan for archived sessions runs on the discovery pool, so
-    process-tree walks on the subprocess pool cannot hold it up.
+    the archived sessions come from the listing index on the chat listing pool, so
+    process-tree walks and catalog scans on other pools cannot hold it up.
     """
     if state is None:
         return set()
@@ -313,7 +313,7 @@ async def _chat_folder_session_names(state: Any, folder_id: str) -> set[str]:
         return set()
     names = live_slot_names_in_folders(state, folder_ids)
     names |= await asyncio.get_running_loop().run_in_executor(
-        discovery_executor(), archived_session_names_in_folders, state, folder_ids
+        await chat_list_pool_off_loop(), archived_session_names_in_folders, state, folder_ids
     )
     return names
 
@@ -334,6 +334,18 @@ async def api_artifacts_list(request: web.Request) -> web.Response:
     q_lower = (q or "").lower()
     # ?content=1 broadens ?q from a name-only substring to name + tags + content.
     do_content = content_match and bool(q_lower)
+    # An app (its own token, or the internal secret from a session it owns) gets the
+    # records only: a body is read with the ``artifacts.read`` grant, not from this
+    # list. So it gets no ``snippet``, and its ``content=1`` search reads the name,
+    # tags and description its rows already carry, never a body. Inside the
+    # function: a module-level import would add a name the facade serves.
+    from kiro_crew.apps.manifest_names import app_name_error  # noqa: PLC0415
+
+    app_claim = request.get("app")
+    records_only = False
+    if isinstance(app_claim, str) and app_claim and app_name_error(app_claim) is None:
+        want_snippet = False
+        records_only, do_content = do_content, False
     # ``folder`` scopes the browse view to one folder id. Absent = all folders
     # (unscoped); present-but-empty ("?folder=") = the unfiled/root bucket. We
     # must distinguish the two, so read the raw key rather than ``or None``.
@@ -400,7 +412,7 @@ async def api_artifacts_list(request: web.Request) -> web.Response:
                 kind=kind,
                 # When content-matching, don't let the store's name-only filter
                 # exclude content/tag matches: filter in this layer instead.
-                name_contains=None if do_content else q,
+                name_contains=None if do_content or records_only else q,
                 source=source,
                 source_path=source_path,
                 folder=folder,
@@ -413,6 +425,11 @@ async def api_artifacts_list(request: web.Request) -> web.Response:
     except (ArtifactError, OSError) as exc:
         logger.warning("artifact list failed: %s", exc)
         return _err(str(exc), status=500)
+    if records_only:
+        # The scan's own match text, without the body it ends with.
+        items = [
+            a for a in items if q_lower in f"{a.name} {' '.join(a.tags)} {a.description} ".lower()
+        ]
     # File reads + regex stripping are sync — keep them off the event loop so
     # a large-library content scan can't stall unrelated requests. Cached
     # content (version-keyed) makes repeated keystroke queries cheap.

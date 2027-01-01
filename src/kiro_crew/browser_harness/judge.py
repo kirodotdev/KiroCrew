@@ -62,6 +62,7 @@ from urllib.parse import urlsplit
 from kiro_crew.browser_harness import budgets as _budgets
 from kiro_crew.browser_harness import decide as _decide
 from kiro_crew.browser_harness import ops as _ops
+from kiro_crew.credential_cut import cut_head
 
 logger = logging.getLogger(__name__)
 
@@ -152,7 +153,9 @@ def scrub(text: str) -> str:
     from kiro_crew.browser_harness.change_report import clean
     from kiro_crew.platform import context as redaction
 
-    line = clean(text, 4 * NOTE_CAP)
+    # ``clean`` leaves out a line over 2,000 characters, so nothing is cut there: its cut
+    # can halve a key that the edits below then bring into the note.
+    line = cut_head(clean(text, 1 << 20), 4 * NOTE_CAP)
     if not line:
         return ""
     line = _VALUE_RE.sub("", line)
@@ -163,7 +166,9 @@ def scrub(text: str) -> str:
     line = _REF_RE.sub("an element", line)
     # Once more over the line as it is kept: the edits above join what they cut.
     line = " ".join(redaction.redact_via_context(line).split())
-    return line if len(line) <= NOTE_CAP else line[: NOTE_CAP - 1] + "…"
+    # The note is sent again with later requests, and a short key that the redactor and
+    # the token rule both leave is one the gate reads.
+    return cut_head(line, NOTE_CAP)
 
 
 def host_of(url: Any) -> str:
@@ -432,7 +437,6 @@ async def _judge(
     snap = await _decide._snapshot(ctx)
     if snap is None:
         return None
-    outline, title, _nodes = snap
     # The outline names controls and headings only; the page's own words (a
     # confirmation, an error) are its visible text.
     text = await _visible_text(ctx)
@@ -443,13 +447,15 @@ async def _judge(
         earlier = await asyncio.to_thread(recall, host, store)
     state: dict[str, Any] = {
         "goal": goal,
-        "page_title": title,
-        "page": outline,
-        "text": text[:PAGE_TEXT_CAP],
+        "page_title": snap.title,
+        "page": snap.outline,
+        "text": await asyncio.to_thread(_decide.clip, text, PAGE_TEXT_CAP),
         "loop_stop": stop,
         # Step words are page text (element names): they ride the fenced state and
         # the questions name them by key only.
-        "steps": {f"s{i}": f"{s.label[:STEP_CAP]} -> {s.outcome}" for i, s in enumerate(steps)},
+        "steps": {
+            f"s{i}": f"{cut_head(s.label, STEP_CAP)} -> {s.outcome}" for i, s in enumerate(steps)
+        },
     }
     if earlier:
         state[_decide.NOTES_KEY] = {f"n{i}": n for i, n in enumerate(earlier)}

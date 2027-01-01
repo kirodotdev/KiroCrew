@@ -1,5 +1,6 @@
 # `computer_get_state` returns its screenshot as an image only when the call asks with `inline: true` and the RFC's conditions hold
 
+Summary: Supersedes, in part, the 2026-11-23 browser-screenshot entry: `computer_get_state` with an opt-in `inline: true` also returns its in-memory capture as an image when every condition in section 5.3 of `rfc-computer-use-inline-screenshots` holds (an attested macOS session on a harness in `ACP_BACKENDS_TOOL_RESULT_IMAGES`, starting as KAS only, with image support, past the capture floors, governance permitting a read of the spooled file, the frame fitting the budgets unchanged), also for a call approved without a person; phase 1 documents a `filesystem.read` deny on the spool directory as stopping the image and the file-read tool, not as keeping pixels out, which only turning Computer Use off does; the browser op's rule is unchanged and no other tool returns an image.
 Decided by: Bolin Chen (bolichen97), Kiro Crew maintainer, 2026-12-18
 Date: 2026-12-18
 Supersedes: 2026-11-23-a-browser-screenshot-returns-its-image-only-when-asked-inline.md (in part: "No other tool returns an image" no longer holds for `computer_get_state` under the conditions below; the browser `screenshot` op's rule is unchanged, and every other tool still returns no image)

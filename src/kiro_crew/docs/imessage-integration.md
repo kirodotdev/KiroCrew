@@ -9,7 +9,8 @@ account. Kiro Crew talks to Messages.app locally, so nothing about the
 conversation is relayed through a third party. That is the point of the channel,
 not a footnote: hosted services exist that will hand you an iMessage-capable
 number and let any server talk to it over an API, and this integration
-deliberately does not use one.
+deliberately does not use one. Your prompts still go to the model provider the
+agent is configured with, as on any channel.
 
 ## What you need
 
@@ -98,6 +99,11 @@ signal iMessage offers — a sent message cannot be edited, so there is no
 placeholder to update the way the other channels do. Long answers arrive as
 several messages, split at paragraph boundaries.
 
+A message you send while a reply is running is folded into that reply, or, when
+it cannot be, dropped with a note asking you to send it again in a minute. Each
+of those two notes is sent at most once per conversation every 30 seconds, so a
+burst of messages gets a few notes rather than one each.
+
 Markdown is flattened before sending, since Messages renders none of it. Code
 blocks are the exception: their contents pass through exactly as written, so
 what you copy out of the message is what the agent wrote.
@@ -124,6 +130,17 @@ Commands, sent as an ordinary message:
 | `session_folder` | `""` | Optional sidebar folder for conversations that start here. |
 
 There is no credential to configure — that is the whole idea. The bridge's location is not configurable either; see [What you need](#what-you-need).
+
+In Settings:
+
+- **Enable iMessage channel**: The channel starts with the gateway on this Mac.
+- **Allowed handles**: Phone numbers or Apple Account emails allowed to message the agent. Empty
+  denies everyone, because anyone who knows this Mac's handle can send to it. Formatting is
+  ignored.
+- **Messages database path**: Override where the Messages database is read from. Leave empty to
+  use the default location.
+- **Send replies over**: Which service outbound replies use. Inbound is unaffected: messages are
+  accepted whichever service they arrive over.
 
 ## Why the gateway must run here
 
