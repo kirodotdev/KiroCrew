@@ -2603,11 +2603,20 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
   never close share their suffixes), the Python lexer the inline-payload reader walks
   (`inline_payload._lex`, read to its end once per view), and the `git_push` program-word
   read (`argv_floor_git._git_push_name_may_run`, whose one other input, the submitted
-  command, is kept before any floor runs). Only a PURE reader may be marked:
-  its answer is decided by its one argument and module constants, never by the
+  command, is kept before any floor runs). So are the reads of a frame that the payload walks
+  of a command's several readings meet again: its self-floor tokens (`_self_tokens`), nested
+  payloads (`_frame_payloads`), substitution bodies, programs and run positions, and the
+  ssh-family verbs of its words. Only a PURE reader may be marked:
+  its answer is decided by its arguments and module constants, never by the
   filesystem, the clock or configuration, which is what makes one read and many reads the
-  same verdict. Outside a call every reader computes afresh, and nothing is kept between
-  calls, judgements or sessions. `test_deny_gate_call_sharing.py` judges a corpus with the
+  same verdict. A reader whose answer a context variable also decides names it with `state`,
+  which then belongs to the key. A reader whose answers are much larger than their texts
+  bounds what one call keeps with `most`: `read_commands` keeps those of
+  `_KEPT_COMMANDS_CHARS` characters and reads the rest afresh. A read that ran out of
+  stack says so (`read_cut_short`), and no answer that rests on it is kept, because a caller
+  less deep can read the same text in full. Outside a call every reader
+  computes afresh, and nothing is kept between calls, judgements or sessions.
+  `test_deny_gate_call_sharing.py` judges a corpus with the
   memo and without and requires one verdict. A leaf: it imports nothing from the package,
   so `shell_normalizer_walk.py` and every reader above it can import it.
 - `shell_commands.py` — the shared quote-aware command reader. `read_commands(text, track)`

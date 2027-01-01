@@ -34,6 +34,7 @@ from .argv_rules_windows import (
     WINDOWS_PREDICATES,
     with_path_backslashes_as_slashes,
 )
+from .call_views import once_per_call
 from .denied_rules import _SHELL_TITLE_PREFIX, BUILTIN_DENIED_RULES, PIN_ONLY_DENIED_RULES
 from .shell_normalizer import _strip_win_program_suffix
 from .shell_normalizer_programs import _PYTHON_PROGRAM_RE
@@ -400,6 +401,7 @@ def _split_commands(tokens: "list[str]", glue_split: bool = False) -> "list[list
     return [*out, *(sub for argv in out for sub in _find_exec_argvs(argv))]
 
 
+@once_per_call(fresh=set, words=True)
 def _executed_program_indices(
     tokens: "list[str]", cased: "list[str] | None" = None, glue_split: bool = False
 ) -> "set[int]":
@@ -464,6 +466,7 @@ _LISTING_PROGRAMS = frozenset(
 )
 
 
+@once_per_call(fresh=set, words=True)
 def _glued_operand_indices(tokens: "list[str]", cased: "list[str] | None") -> "set[int]":
     """Indices the unsplit reading runs that bash passes as operands (``cd /tmp;ls s* l*``).
 
@@ -592,6 +595,7 @@ def _without_redirections(command: "list[tuple[int, str]]") -> "list[tuple[int, 
     return out
 
 
+@once_per_call(fresh=lambda found: tuple(map(set, found)), words=True)
 def _case_arm_pattern_indices(
     tokens: "list[str]", glue_split: bool = False
 ) -> "tuple[set[int], set[int]]":
