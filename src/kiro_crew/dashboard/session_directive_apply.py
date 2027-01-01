@@ -577,6 +577,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         CREW_MODE_NOT_DELIVERED,
         CREW_MODE_NOT_SAVED,
         CREW_MODE_SENT,
+        CREW_MODE_UNAVAILABLE,
         QUIET_END_REFUSED_USER_TURN,
         _push,
         _slot_has_pending_interaction,
