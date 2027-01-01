@@ -1779,6 +1779,23 @@ to the conversation the next workflow reuse ends.
   later tick. Only a process running the session cleanup loop sweeps, so a standalone
   `kirocrew run` that ends before its entries are due leaves them for the next process that
   runs the loop, such as the gateway.
+- **With the runtime fabric on**, `terminate_session` and `delete_session_record` end a KAS
+  session through `kas_session_end_fabric.end`. The engine's delete lists the sessions of
+  the folder, to look for sub-agents' sessions below the one it deletes, and keeps the list
+  as `<bucket>/.index/index.json`; while that file exists, every engine of the Kiro home
+  reads and writes the whole of it at each session start and change. So the session is
+  closed instead, and once the engine has let it go `delete_unheld` removes the record, off
+  the event loop. The entry is written before the close, due 60 s later, and dropped with
+  the record. The engine's delete is sent, without a close, for a record that is not found,
+  for one that may have sessions below it (`workflows/` in its bucket, the `kas_subagents`
+  preview on, or that preview's helper among the agents its own `session.json` names), and
+  in a folder that has the list already: the session's row there holds the first words of
+  the chat, and only the engine takes it out. The caller waits its usual bound at most and
+  the ending goes on without it; two endings of one session are one. What an ending leaves
+  (a close not answered within 30 s, an exit, a file another program has open) the sweep
+  deletes. There a record that is held waits for a later tick, behind the due ones not
+  tried yet, and is never sent to the engine, and a lease nobody has touched for an hour
+  holds nothing.
 - **Starting the loop.** `SessionManager.start_pool` always starts the cleanup loop, so a
   gateway that never allocates still runs the boot sandbox reclaim, the periodic sweeps and
   this hook. `get_or_create`, and `open_task_session` when it sets a delay, start it again; the start is

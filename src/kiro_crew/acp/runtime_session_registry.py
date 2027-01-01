@@ -441,6 +441,12 @@ async def terminate_session(self: AcpRuntime, session_id: str) -> None:
             self._unconfirmed_teardowns.add(session_id)
             _set_close_in_flight(self, session_id, True)
             try:
+                if runtime_fabric_on() and policy.method == METHOD_KAS_SESSION_DELETE:
+                    from kiro_crew import kas_session_end_fabric  # noqa: PLC0415 -- on only
+
+                    ended = await kas_session_end_fabric.end(self, session_id, _TERMINATE_TIMEOUT)
+                    if ended is not None:
+                        return
                 if policy.notification:
                     # A verb the host does not answer. Awaiting a reply here would
                     # spend the whole teardown budget on every eviction and report
@@ -793,6 +799,12 @@ async def delete_session_record(
     if self._dead or self._process is None or policy.notification:
         return False
     try:
+        if runtime_fabric_on() and policy.method == METHOD_KAS_SESSION_DELETE:
+            from kiro_crew import kas_session_end_fabric  # noqa: PLC0415 -- on only
+
+            ended = await kas_session_end_fabric.end(self, session_id, timeout)
+            if ended is not None:
+                return ended
         answer = await self._send_and_await(
             policy.method,
             {"sessionId": session_id},

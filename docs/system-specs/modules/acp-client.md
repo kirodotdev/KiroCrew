@@ -9922,7 +9922,10 @@ deletes the kiro-cli replay log (`agent_sdk/codex_transcripts.py`,
   (`released_sessions.sweeps`, set by each cleanup tick from `agent.acp_backend`): on a
   gateway whose main backend is another one, before the first tick, in a sandboxed
   process (its `released-sessions/` is masked), or when the entry cannot be stored, the
-  delete is sent on the session's runtime, and one that fails is scheduled. A KAS `AcpProvider.cleanup_session` hands the call
+  delete is sent on the session's runtime, and one that fails is scheduled. With the
+  runtime fabric on a delete sent there is a `session/close`, and Kiro Crew removes the
+  record itself wherever it can ([session](session.md), "Released KAS session records").
+  A KAS `AcpProvider.cleanup_session` hands the call
   to the `AcpSessionProvider` its runtime start put in `_client`, so a provider
   `get_or_create` hands out unshared takes the same path after its shutdown.
   `AcpProvider.shutdown` does not make that call on KAS: a non-persistent session

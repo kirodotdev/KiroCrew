@@ -36,6 +36,7 @@ from collections.abc import Collection
 from pathlib import Path
 
 from kiro_crew.config.paths import kiro_home
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.platform_compat_files import rmtree_force
 from kiro_crew.platform_compat_liveness import pid_exists
 
@@ -48,6 +49,7 @@ _BUCKET_RE = re.compile(r"[0-9a-f]{16}")
 DELETED = "deleted"  # the directory was removed
 ABSENT = "absent"  # no bucket holds it: nothing to delete
 ENGINE = "engine"  # a condition did not hold: the engine's delete is needed
+LATER = "later"  # runtime fabric only: held, or a file of it is open; asked again, never the engine
 
 
 def _sessions_root() -> Path:
@@ -65,6 +67,11 @@ def _held(session_id: str) -> bool:
     another host, or one whose process is still there.
     """
     lease = _leases_dir() / f"{session_id}.lease"
+    if runtime_fabric_on():
+        from kiro_crew.kas_session_end_fabric import left_behind  # noqa: PLC0415 -- on only
+
+        if left_behind(lease):
+            return False
     try:
         data = json.loads(lease.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -87,6 +94,13 @@ def _owns_dependents(bucket: Path, session_id: str) -> bool:
     """
     if (bucket / "workflows").exists():
         return True
+    if runtime_fabric_on():
+        # No index says nothing: with the fabric on a bucket has one only if another
+        # program, or an engine's own delete, made it.
+        from kiro_crew.kas_session_end_fabric import may_have_children  # noqa: PLC0415 -- on only
+
+        if may_have_children(bucket / session_id):
+            return True
     index = bucket / ".index" / "index.json"
     try:
         data = json.loads(index.read_text(encoding="utf-8"))
@@ -167,6 +181,8 @@ def delete_unheld(session_ids: Collection[str]) -> dict[str, str]:
     for sid in wanted:
         try:
             if _held(sid):
+                if runtime_fabric_on():
+                    answers[sid] = LATER
                 continue
             bucket = found.get(sid)
             if bucket is None:
@@ -188,6 +204,8 @@ def delete_unheld(session_ids: Collection[str]) -> dict[str, str]:
             # ``expect``: the directory checked above, not one put at its path since.
             if rmtree_force(target, expect=(checked.st_dev, checked.st_ino)):
                 answers[sid] = DELETED
+            elif runtime_fabric_on():
+                answers[sid] = LATER
         except Exception:  # noqa: BLE001 - one record never stops the rest of the sweep
             # Its answer stays ENGINE, so the engine's delete still runs for it.
             logger.warning("kas record files: could not delete one record", exc_info=True)

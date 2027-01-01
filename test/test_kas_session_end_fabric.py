@@ -1,0 +1,751 @@
+"""With the runtime fabric on, ending a KAS session asks no engine to list its sessions.
+
+``_kiro/session/delete`` makes the engine list the session's folder, and the list it then
+keeps on disk is rewritten by every engine at every session start and change. So each
+ending closes the session and Crew's own code removes the record. ``_Engine`` is what an
+ending meets of the real engine (0.66.202, seen on the wire): a store of records, a lease
+that goes a moment AFTER the close is answered, and a delete that leaves the list behind.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from kiro_crew import (
+    cpu_lane,
+    kas_record_files,
+    kas_session_end_fabric,
+    released_sessions,
+    sandbox_launch_mark,
+)
+from kiro_crew.acp import kas_engine_subagents, runtime_session_registry
+from kiro_crew.acp.person_background import PersonBackgroundSession
+from kiro_crew.acp.runtime import AcpRuntime, AcpRuntimeError
+from kiro_crew.acp.session_handle import AcpSessionHandle
+from kiro_crew.acp.session_handle_lifecycle import delete_native_record
+from kiro_crew.acp.session_handle_runtime_contract import AcpRuntimeDead
+from kiro_crew.acp.session_provider import AcpSessionProvider
+from kiro_crew.acp.types import (
+    ACP_BACKEND_KAS,
+    METHOD_KAS_SESSION_DELETE,
+    METHOD_SESSION_CLOSE,
+    METHOD_SESSION_TERMINATE,
+)
+from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.testing.wait import async_wait_until, default_timeout, finished
+
+_SID = "sess_3f2a9c1e-7b4d-4e8a-9c2f-1a2b3c4d5e6f"
+_OTHER = "sess_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+_BUCKET = "0123456789abcdef"
+_NOW = 1_900_000_000.0
+_CLOSE, _DELETE = METHOD_SESSION_CLOSE, METHOD_KAS_SESSION_DELETE
+
+
+class _Engine:
+    """One KAS engine and its store, as an ending sees them."""
+
+    def __init__(self, home: Path, runtime: AcpRuntime) -> None:
+        self.home, self.runtime = home, runtime
+        self.folder = home / "sessions" / _BUCKET
+        self.list = self.folder / ".index" / "index.json"
+        self.sent: list[str] = []
+        self.closed: set[str] = set()
+        #: How many looks still find a closed session's lease: the engine lets go later.
+        self.lets_go_after = 1
+        self.answering = asyncio.Event()
+        self.answering.set()
+        runtime._process = SimpleNamespace(returncode=None)  # type: ignore[assignment]
+        runtime._agent_capabilities = {"sessionCapabilities": {"close": {}, "delete": {}}}
+        runtime._send_and_await = self._answer  # type: ignore[method-assign]
+
+    def start(self, sid: str = _SID, **record) -> Path:
+        """Store *sid*, whose first prompt was its own id, and take its lease."""
+        folder = self.folder / sid
+        folder.mkdir(parents=True)
+        (folder / "session.json").write_text(json.dumps({"id": sid} | record))
+        (folder / "messages.jsonl").write_text(json.dumps({"text": f"my name is {sid}"}))
+        self.lease(sid)
+        return folder
+
+    def lease(self, sid: str = _SID, *, touched: float = _NOW, **fields) -> Path:
+        path = self.home / "session-leases" / f"{sid}.lease"
+        path.parent.mkdir(exist_ok=True)
+        data = {"v": 1, "pid": os.getpid(), "hostId": socket.gethostname()} | fields
+        path.write_text(json.dumps(data))
+        os.utime(path, (touched, touched))
+        return path
+
+    def list_sessions(self) -> None:
+        """What a listing leaves: a row for each session, titled with its first prompt."""
+        self.list.parent.mkdir(exist_ok=True)
+        rows = [{"id": p.name, "title": f"My name is {p.name}"} for p in self.folder.glob("sess_*")]
+        self.list.write_text(json.dumps({"entries": rows}))
+
+    def left_of(self, sid: str = _SID) -> list[str]:
+        """The files of the store that hold anything the chat said."""
+        files = [p for p in self.home.rglob("*") if p.is_file() and p.suffix != ".lease"]
+        return [p.name for p in files if sid in p.read_text()]
+
+    def look(self, sid: str, held) -> bool:
+        if sid in self.closed:
+            if self.lets_go_after == 0:
+                (self.home / "session-leases" / f"{sid}.lease").unlink(missing_ok=True)
+            self.lets_go_after = max(0, self.lets_go_after - 1)
+        return held(sid)
+
+    async def _answer(self, method: str, params: dict, timeout: float = 0.0, **_kw) -> dict:
+        self.sent.append(method)
+        await self.answering.wait()
+        sid = params["sessionId"]
+        self.closed.add(sid)
+        if method == _CLOSE:
+            return {}
+        assert method == _DELETE, method
+        if not (self.folder / sid).exists():
+            return {"success": False}
+        shutil.rmtree(self.folder / sid)
+        self.list_sessions()
+        return {"success": True}
+
+
+@pytest.fixture
+def clock(monkeypatch) -> dict[str, float]:
+    at = {"now": _NOW}
+    frozen = SimpleNamespace(time=lambda: at["now"])
+    monkeypatch.setattr(released_sessions, "time", frozen)
+    monkeypatch.setattr(kas_session_end_fabric, "time", frozen)
+    return at
+
+
+@pytest.fixture
+def engine(tmp_path, monkeypatch, runtime_fabric_on, clock) -> _Engine:
+    home = tmp_path / "kiro"
+    (home / "sessions").mkdir(parents=True)
+    monkeypatch.delenv(sandbox_launch_mark.SANDBOX_MARKER, raising=False)
+    monkeypatch.setattr(kas_record_files, "kiro_home", lambda: home)
+    monkeypatch.setattr(kas_session_end_fabric, "_PAUSES", (0.0,) * 4)
+    runtime = AcpRuntime(work_dir=tmp_path / "ws", sandbox_mode="off", acp_backend=ACP_BACKEND_KAS)
+    one = _Engine(home, runtime)
+    held = kas_record_files._held
+    monkeypatch.setattr(kas_record_files, "_held", lambda sid: one.look(sid, held))
+    return one
+
+
+@pytest.fixture
+def gone_pid() -> int:
+    """The pid of a process that has exited: a child started and waited for here."""
+    child = subprocess.Popen([sys.executable, "-c", ""])
+    child.wait()
+    return child.pid
+
+
+def _entries() -> dict[str, float]:
+    folder = released_sessions.released_sessions_dir()
+    found = [json.loads(p.read_text()) for p in folder.glob("*.json")] if folder.exists() else []
+    return {e["session_id"]: e["delete_at"] for e in found}
+
+
+async def _sweep(engine: _Engine) -> None:
+    """One tick of a KAS gateway's sweep, its background session on *engine*."""
+    background = SimpleNamespace(_runtime=engine.runtime, destroy=AsyncMock())
+    manager = SimpleNamespace(get_bg_session=AsyncMock(return_value=background))
+    await released_sessions.sweep(manager, ACP_BACKEND_KAS)
+
+
+def _handle(engine: _Engine, **fields) -> AcpSessionHandle:
+    handle = AcpSessionHandle(_SID, asyncio.Queue(), engine.runtime)
+    engine.runtime._session_queues[_SID] = handle._queue
+    for name, value in fields.items():
+        setattr(handle, name, value)
+    return handle
+
+
+# -- every way a session ends ------------------------------------------------------
+
+
+async def _a_start_that_failed(engine, monkeypatch):
+    handle = SimpleNamespace(
+        session_id=_SID,
+        _session_key="dashboard:a",
+        wait_mcp_ready=AsyncMock(side_effect=AcpRuntimeError("a managed server did not start")),
+        settle_kas_model_select=AsyncMock(),
+    )
+    registry = "kiro_crew.acp.runtime"
+    monkeypatch.setattr(f"{registry}.required_managed_servers", lambda *_a, **_k: {"core"})
+    monkeypatch.setattr(f"{registry}.active_custom_agent", lambda *_a, **_k: None)
+    with pytest.raises(AcpRuntimeError):
+        await engine.runtime._wait_managed_mcp(handle, {}, "worker", 30.0, 0)
+
+
+async def _a_handle(engine, monkeypatch, **fields):
+    await _handle(engine, **fields).destroy()
+
+
+async def _a_background_question(engine, monkeypatch):
+    await PersonBackgroundSession(_handle(engine), engine.runtime, lease=None).destroy()
+
+
+async def _a_delay_whose_close_failed(engine, monkeypatch):
+    """``session.kas_delete_delay_secs``: the release is refused once, so the teardown runs."""
+    monkeypatch.setattr(engine.runtime, "release_session", AsyncMock(return_value=False))
+    await _handle(engine, delete_delay_secs=1800.0).destroy()
+
+
+async def _a_provider(engine, monkeypatch, *, swept):
+    """An incognito chat on an engine of its own, which is killed with it."""
+    monkeypatch.setattr(released_sessions, "_swept_backend", swept)
+
+    async def kill(**_kw) -> None:
+        engine.runtime._dead = True
+        (engine.home / "session-leases" / f"{_SID}.lease").unlink(missing_ok=True)
+
+    monkeypatch.setattr(engine.runtime, "kill", kill)
+    handle = _handle(engine, memory_mode="incognito")
+    provider = AcpSessionProvider(handle, engine.runtime, owns_runtime=True)
+    provider.memory_mode = "incognito"
+    await provider.shutdown()
+
+
+async def _a_cleanup(engine, monkeypatch, *, swept, sandboxed=False):
+    monkeypatch.setattr(released_sessions, "_swept_backend", swept)
+    monkeypatch.setattr(sandbox_launch_mark, "_launched_in_sandbox", sandboxed)
+    await delete_native_record(engine.runtime, _SID)
+
+
+_WAYS = {
+    "a start that failed": _a_start_that_failed,
+    "a task step or a worker": _a_handle,
+    "an incognito chat": lambda e, m: _a_handle(e, m, memory_mode="incognito"),
+    "a temporary chat": lambda e, m: _a_handle(e, m, memory_mode="temporary"),
+    "a kept-for-a-while session": lambda e, m: _a_handle(e, m, delete_delay_secs=1800.0),
+    "one whose first close failed": _a_delay_whose_close_failed,
+    "a one-off background question": _a_background_question,
+    "its own engine, KAS the main backend": lambda e, m: _a_provider(e, m, swept=ACP_BACKEND_KAS),
+    "its own engine, another main backend": lambda e, m: _a_provider(e, m, swept=""),
+    "a cleanup left to the sweep": lambda e, m: _a_cleanup(e, m, swept=ACP_BACKEND_KAS),
+    "a cleanup on another main backend": lambda e, m: _a_cleanup(e, m, swept=""),
+    "a cleanup in a sandboxed process": lambda e, m: _a_cleanup(e, m, swept=None, sandboxed=True),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("way", _WAYS, ids=lambda way: way.replace(" ", "-"))
+async def test_no_way_of_ending_a_session_asks_the_engine_to_list(engine, clock, monkeypatch, way):
+    engine.start()
+    sibling = engine.start(_OTHER)
+
+    await _WAYS[way](engine, monkeypatch)
+    clock["now"] += 86400.0
+    await _sweep(engine)
+
+    assert _DELETE not in engine.sent
+    assert not engine.list.exists()
+    assert engine.left_of(_SID) == []
+    assert _entries() == {}
+    assert sibling.exists()
+
+
+@pytest.mark.asyncio
+async def test_a_session_that_is_only_closed_keeps_its_record(engine, clock):
+    """Parked, or ended inside the keep scope: nothing names it for a delete."""
+    parked, left = engine.start(), engine.start(_OTHER)
+
+    await engine.runtime.evict_session(_SID)
+    with engine.runtime.keep_record_on_teardown(_OTHER):
+        await engine.runtime.terminate_session(_OTHER)
+    clock["now"] += 86400.0
+    await _sweep(engine)
+
+    assert engine.sent == [_CLOSE, _CLOSE]
+    assert parked.exists() and left.exists()
+    assert _entries() == {}
+
+
+# -- the order: entry, close, lease, record ----------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_record_goes_off_the_loop_once_the_engine_has_let_go(engine, monkeypatch):
+    record = engine.start()
+    engine.lets_go_after = 3
+    on: dict[str, list[threading.Thread]] = {"_locate": [], "_held": [], "rmtree_force": []}
+    for name, threads in on.items():
+        call = getattr(kas_record_files, name)
+
+        def watched(*args, _call=call, _threads=threads, **kwargs):
+            _threads.append(threading.current_thread())
+            return _call(*args, **kwargs)
+
+        monkeypatch.setattr(kas_record_files, name, watched)
+
+    await engine.runtime.terminate_session(_SID)
+
+    assert not record.exists()
+    assert engine.sent == [_CLOSE]
+    assert len(on["_held"]) > 3 and len(on["rmtree_force"]) == 1
+    assert not any(threading.main_thread() in threads for threads in on.values())
+    assert _SID not in engine.runtime._unconfirmed_teardowns
+
+
+@pytest.mark.asyncio
+async def test_the_entry_is_written_before_the_close_and_due_after_every_wait(engine):
+    engine.start()
+    engine.answering.clear()
+
+    ending = asyncio.create_task(engine.runtime.terminate_session(_SID))
+    await async_wait_until(lambda: engine.sent == [_CLOSE])
+    named = _entries()
+    engine.answering.set()
+    await finished(ending, "the ending")
+
+    assert named[_SID] > _NOW + runtime_session_registry._CLOSE_TIMEOUT
+    assert _entries() == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("slow", ["the look at the record", "the close", "the engine's delete"])
+async def test_a_caller_leaves_at_its_bound_and_the_ending_goes_on(engine, monkeypatch, slow):
+    record = engine.start()
+    looked, claim = threading.Event(), kas_session_end_fabric._claim
+    if slow == "the look at the record":  # every thread of the pool is busy, say
+        monkeypatch.setattr(
+            kas_session_end_fabric,
+            "_claim",
+            lambda sid: looked.wait(default_timeout()) and claim(sid),
+        )
+    else:
+        engine.answering.clear()
+    if slow == "the engine's delete":
+        engine.list_sessions()
+    monkeypatch.setattr(runtime_session_registry, "_TERMINATE_TIMEOUT", 0.0)
+
+    await finished(engine.runtime.terminate_session(_SID), "the caller")
+    gone = await finished(
+        engine.runtime.delete_session_record(_SID, timeout=0.0), "a second caller"
+    )
+
+    assert gone is False
+    assert record.exists()
+    assert _SID in engine.runtime._unconfirmed_teardowns
+    assert _SID not in engine.runtime._session_queues
+    [ending] = kas_session_end_fabric._ENDING.values()
+    looked.set()
+    engine.answering.set()
+    assert await finished(ending, "the ending") is True
+    assert engine.left_of() == []
+    assert engine.sent == [_DELETE if slow == "the engine's delete" else _CLOSE]
+    assert _SID not in engine.runtime._unconfirmed_teardowns
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_caller_does_not_stop_the_ending(engine):
+    record = engine.start()
+    engine.answering.clear()
+    caller = asyncio.create_task(engine.runtime.terminate_session(_SID))
+    await async_wait_until(lambda: engine.sent == [_CLOSE])
+
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await finished(caller, "the cancelled caller")
+    [ending] = kas_session_end_fabric._ENDING.values()
+    engine.answering.set()
+    await finished(ending, "the ending")
+
+    assert not record.exists()
+    assert _entries() == {}
+    assert engine.sent == [_CLOSE]
+
+
+@pytest.mark.asyncio
+async def test_two_endings_of_one_session_are_one(engine, monkeypatch):
+    engine.start()
+    removed: list[str] = []
+    delete = kas_record_files.delete_unheld
+    monkeypatch.setattr(
+        kas_record_files, "delete_unheld", lambda ids: removed.extend(ids) or delete(ids)
+    )
+
+    _one, _two, gone = await asyncio.gather(
+        engine.runtime.terminate_session(_SID),
+        engine.runtime.terminate_session(_SID),
+        engine.runtime.delete_session_record(_SID),
+    )
+
+    assert engine.sent == [_CLOSE]
+    assert removed == [_SID]
+    assert gone is True
+    assert kas_session_end_fabric._ENDING == {}
+
+
+@pytest.mark.asyncio
+async def test_an_ending_joined_after_its_close_leaves_the_session_confirmed(engine, monkeypatch):
+    """Each caller marks the session unconfirmed first, and only the first one's close
+    would take the mark away."""
+    engine.start()
+    marked = engine.runtime._unconfirmed_teardowns
+    go, remove = threading.Event(), kas_session_end_fabric._remove
+    monkeypatch.setattr(
+        kas_session_end_fabric, "_remove", lambda sid: go.wait(default_timeout()) and remove(sid)
+    )
+    first = asyncio.create_task(engine.runtime.terminate_session(_SID))
+    await async_wait_until(lambda: _SID in engine.closed and _SID not in marked)
+
+    second = asyncio.create_task(engine.runtime.terminate_session(_SID))
+    await async_wait_until(lambda: _SID in marked)
+    go.set()
+    await finished(asyncio.gather(first, second), "both callers")
+
+    assert _SID not in marked
+    assert engine.sent == [_CLOSE]
+
+
+@pytest.mark.asyncio
+async def test_an_ending_begun_by_background_work_is_not_held_for_a_persons_turn(
+    engine, monkeypatch
+):
+    """Such a thread call waits up to 2 s, and an ending makes several."""
+    engine.start()
+    classes: list[bool] = []
+    look = kas_record_files._held
+    monkeypatch.setattr(
+        kas_record_files,
+        "_held",
+        lambda sid: classes.append(cpu_lane.THREAD_GATE.background_now()) or look(sid),
+    )
+
+    async def worker() -> None:
+        cpu_lane.set_priority(cpu_lane.StartPriority.BACKGROUND)
+        assert cpu_lane.THREAD_GATE.background_now()
+        await engine.runtime.terminate_session(_SID)
+
+    await asyncio.create_task(worker(), context=contextvars.copy_context())
+
+    assert classes and not any(classes)
+
+
+@pytest.mark.asyncio
+async def test_a_close_that_is_not_confirmed_leaves_the_record_to_the_sweep(
+    engine, clock, monkeypatch
+):
+    record = engine.start()
+    answer = engine.runtime._send_and_await
+    refuse = AsyncMock(side_effect=asyncio.TimeoutError)
+    monkeypatch.setattr(engine.runtime, "_send_and_await", refuse)
+
+    await engine.runtime.terminate_session(_SID)
+
+    assert record.exists()
+    assert _SID in engine.runtime._unconfirmed_teardowns
+    assert list(_entries()) == [_SID]
+    # The engine gets to the close in the end; the next tick after that finds it let go.
+    monkeypatch.setattr(engine.runtime, "_send_and_await", answer)
+    (engine.home / "session-leases" / f"{_SID}.lease").unlink()
+    clock["now"] += 300.0
+    await _sweep(engine)
+    assert not record.exists()
+    assert _entries() == {}
+    assert engine.sent == []
+
+
+class _Killed(BaseException):
+    """Nothing after this line runs, as in a process that is killed there."""
+
+
+def _raise_killed(_sid: str) -> str:
+    raise _Killed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dies", ["the gateway", "the engine", "both"])
+async def test_a_death_between_the_close_and_the_removal_leaves_the_record_to_the_next_sweep(
+    engine, clock, monkeypatch, gone_pid, dies
+):
+    record = engine.start()
+    engine.lets_go_after = 0  # long before the next tick
+    if dies == "the engine":
+        # Dead before it answered: its lease stays, and names a process that has exited.
+        dead = AsyncMock(side_effect=AcpRuntimeDead("the engine exited"))
+        monkeypatch.setattr(engine.runtime, "_send_and_await", dead)
+        await engine.runtime.terminate_session(_SID)
+    else:
+        with monkeypatch.context() as killed:
+            killed.setattr(kas_session_end_fabric, "_remove", _raise_killed)
+            with pytest.raises(_Killed):
+                await engine.runtime.terminate_session(_SID)
+    if dies != "the gateway":
+        engine.lease(pid=gone_pid)
+    assert record.exists()
+    assert list(_entries()) == [_SID]
+
+    clock["now"] += 300.0
+    await _sweep(engine)
+
+    assert engine.left_of() == []
+    assert not engine.list.exists()
+    assert _entries() == {}
+
+
+@pytest.mark.asyncio
+async def test_an_entry_the_session_already_has_keeps_its_due_time(engine, monkeypatch):
+    """A caller that wrote one owns it: the sweep and ``leave_record_to_sweep`` read it back."""
+    engine.start()
+    released_sessions.schedule(_SID, backend=ACP_BACKEND_KAS, delay_secs=5.0)
+    monkeypatch.setattr(kas_session_end_fabric, "_PAUSES", ())
+
+    assert await engine.runtime.delete_session_record(_SID) is False
+
+    assert _entries() == {_SID: _NOW + 5.0}
+
+
+# -- who may not be deleted --------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_session_another_program_has_open_waits_until_it_is_let_go(engine, clock):
+    """The engine's own delete would remove it under its holder."""
+    record = engine.start()
+    engine.lets_go_after = 10**6
+
+    await engine.runtime.terminate_session(_SID)
+    clock["now"] += 300.0
+    engine.lease(touched=clock["now"])
+    await _sweep(engine)
+
+    assert record.exists()
+    assert engine.sent == [_CLOSE]
+    assert list(_entries()) == [_SID]
+    engine.lets_go_after = 0
+    await _sweep(engine)
+    assert not record.exists()
+    assert _entries() == {}
+
+
+@pytest.mark.asyncio
+async def test_a_record_that_waits_lets_the_next_tick_try_the_rest(engine, clock, monkeypatch):
+    """A sweep takes the longest due first, and a record can stay held for good."""
+    monkeypatch.setattr(released_sessions, "_SWEEP_BATCH", 1)
+    held, other = engine.start(), engine.start(_OTHER)
+    (engine.home / "session-leases" / f"{_OTHER}.lease").unlink()
+    for sid in (_SID, _OTHER):
+        released_sessions.schedule(sid, backend=ACP_BACKEND_KAS, delay_secs=0.0)
+        clock["now"] += 1.0
+
+    await _sweep(engine)
+    assert held.exists() and other.exists()
+    await _sweep(engine)
+    assert held.exists() and not other.exists()
+
+    (engine.home / "session-leases" / f"{_SID}.lease").unlink()
+    await _sweep(engine)
+    assert not held.exists() and _entries() == {}
+    assert engine.sent == []
+
+
+@pytest.mark.parametrize(
+    "left",
+    [{"hostId": "this-host-before-it-was-renamed"}, {"pid": os.getpid()}, None],
+    ids=["another-host-name", "a-pid-in-use-again", "unreadable"],
+)
+def test_a_lease_nobody_has_touched_for_an_hour_holds_nothing(
+    tmp_path, monkeypatch, runtime_fabric_on, clock, left
+):
+    """An engine killed with its gateway leaves its leases; each live one is touched
+    every half minute."""
+    monkeypatch.setattr(kas_record_files, "kiro_home", lambda: tmp_path)
+    path = tmp_path / "session-leases" / f"{_SID}.lease"
+    path.parent.mkdir()
+    data = {"pid": os.getpid(), "hostId": socket.gethostname()} | (left or {})
+    path.write_text("{" if left is None else json.dumps(data))
+    os.utime(path, (_NOW, _NOW))
+
+    clock["now"] = _NOW + 3599.0
+    assert kas_record_files._held(_SID) is True
+    clock["now"] = _NOW + 3601.0
+    assert kas_record_files._held(_SID) is False
+
+
+@pytest.mark.asyncio
+async def test_a_file_still_open_is_tried_again_and_never_sent_to_the_engine(
+    engine, clock, monkeypatch
+):
+    """Windows refuses to delete an open file. The engine could not delete it either, and
+    asking it would leave the list behind."""
+    record = engine.start()
+    other = engine.start(_OTHER)
+    (engine.home / "session-leases" / f"{_OTHER}.lease").unlink()
+    remove, refusals = kas_record_files.rmtree_force, [False, False]
+    monkeypatch.setattr(
+        kas_record_files,
+        "rmtree_force",
+        lambda *a, **k: refusals.pop() if refusals else remove(*a, **k),
+    )
+
+    await engine.runtime.terminate_session(_SID)
+    assert not record.exists()
+
+    refusals.append(False)
+    released_sessions.schedule(_OTHER, backend=ACP_BACKEND_KAS, delay_secs=0.0)
+    await _sweep(engine)
+    assert other.exists() and list(_entries()) == [_OTHER]
+    await _sweep(engine)
+    assert not other.exists() and _entries() == {}
+    assert engine.sent == [_CLOSE]
+
+
+# -- what stays the engine's to delete ---------------------------------------------
+
+
+def _with_sub_agents(engine: _Engine, monkeypatch) -> None:
+    """The chat began with the preview on; whether a sub-agent ever ran is not asked."""
+    agents = [{"id": "kirocrew"}, {"id": kas_engine_subagents.KAS_HELPER_AGENT}]
+    record = {"id": _SID, "_meta": {"kiro": {"customAgents": agents}}}
+    (engine.folder / _SID / "session.json").write_text(json.dumps(record))
+
+
+def _resumed_with_sub_agents(engine: _Engine, monkeypatch) -> None:
+    """The preview was turned on since: the engine keeps only the agents of the start."""
+    cfg = KiroCrewConfig()
+    cfg.dashboard.feature_previews = {kas_engine_subagents.KAS_SUBAGENTS_PREVIEW: True}
+    monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda _cls, *_a, **_k: cfg))
+
+
+def _with_an_unreadable_record(engine: _Engine, monkeypatch) -> None:
+    def refuse(path):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(kas_session_end_fabric, "open_file_for_shared_read", refuse)
+
+
+_THE_ENGINES = {
+    "a list in the folder": lambda engine, _mp: engine.list_sessions(),
+    "workflow runs in the folder": lambda engine, _mp: (engine.folder / "workflows").mkdir(),
+    "sub-agents of the engine": _with_sub_agents,
+    "sub-agents since it was resumed": _resumed_with_sub_agents,
+    "an unreadable record": _with_an_unreadable_record,
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("why", _THE_ENGINES, ids=lambda why: why.replace(" ", "-"))
+async def test_a_record_crew_must_leave_alone_is_deleted_by_the_engine(engine, monkeypatch, why):
+    """In one request, as main does, and with nothing of the chat left in the list."""
+    engine.start()
+    _THE_ENGINES[why](engine, monkeypatch)
+
+    await engine.runtime.terminate_session(_SID)
+
+    assert engine.sent == [_DELETE]
+    assert engine.left_of() == []
+    assert _entries() == {}
+    assert _SID not in engine.runtime._unconfirmed_teardowns
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_has_the_engine_delete_what_crew_must_leave_alone(engine, clock):
+    """Of an engine that is gone, so the sweep's own runtime is asked."""
+    engine.start()
+    (engine.folder / "workflows").mkdir()
+    (engine.home / "session-leases" / f"{_SID}.lease").unlink()
+    released_sessions.schedule(_SID, backend=ACP_BACKEND_KAS, delay_secs=0.0)
+    clock["now"] += 1.0
+
+    await _sweep(engine)
+
+    assert engine.sent == [_DELETE]
+    assert engine.left_of() == []
+    assert _entries() == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sid", [_SID, "a-local-id"])
+async def test_a_session_whose_record_is_not_known_is_ended_by_the_engine(engine, sid):
+    """Not in this store, or there under a name no engine gives one: only it can tell."""
+    engine.start(_OTHER if sid == _SID else sid)
+
+    await engine.runtime.terminate_session(sid)
+
+    assert engine.sent == [_DELETE]
+    assert _entries() == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine_deletes", [True, False])
+async def test_a_record_refused_after_the_close_goes_to_the_engine(
+    engine, clock, monkeypatch, engine_deletes
+):
+    """The look before the close could not see it: a bucket behind a link, say."""
+    record = engine.start()
+    monkeypatch.setattr(
+        kas_record_files, "delete_unheld", lambda ids: dict.fromkeys(ids, kas_record_files.ENGINE)
+    )
+    if not engine_deletes:
+        monkeypatch.setattr(engine.runtime, "delete_session_record", AsyncMock(return_value=False))
+
+    await engine.runtime.terminate_session(_SID)
+
+    assert engine.sent == [_CLOSE, _DELETE][: 1 + engine_deletes]
+    assert record.exists() is not engine_deletes
+    assert list(_entries()) == [_SID]  # the sweep asks again, or finds nothing and drops it
+
+
+# -- where main's request still goes -----------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_an_engine_that_cannot_close_is_sent_the_delete(engine):
+    engine.start()
+    engine.runtime._agent_capabilities = {"sessionCapabilities": {"delete": {}}}
+
+    await engine.runtime.terminate_session(_SID)
+
+    assert engine.sent == [_DELETE]
+    assert engine.left_of() == []
+    assert _entries() == {}
+
+
+@pytest.mark.asyncio
+async def test_another_host_is_ended_with_its_own_verb(engine, tmp_path, monkeypatch):
+    """Also one that could free a session and keep its record."""
+    record = engine.start()
+    runtime = AcpRuntime(work_dir=tmp_path / "ws", sandbox_mode="off", acp_backend="")
+    runtime._process = SimpleNamespace(returncode=None)  # type: ignore[assignment]
+    monkeypatch.setattr(runtime, "can_release", lambda: True)
+    send = AsyncMock(return_value={})
+    monkeypatch.setattr(runtime, "_send_and_await", send)
+
+    await runtime.terminate_session(_SID)
+    await runtime.delete_session_record(_SID)
+
+    assert [c.args[0] for c in send.await_args_list] == [METHOD_SESSION_TERMINATE] * 2
+    assert record.exists()
+
+
+@pytest.mark.asyncio
+async def test_with_the_fabric_off_the_delete_is_sent_and_no_fabric_module_loaded(
+    engine, monkeypatch
+):
+    engine.start()
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    monkeypatch.delitem(sys.modules, kas_session_end_fabric.__name__)
+    monkeypatch.delattr("kiro_crew.kas_session_end_fabric")
+
+    await engine.runtime.terminate_session(_SID)
+    released_sessions.schedule(_OTHER, backend=ACP_BACKEND_KAS, delay_secs=0.0)
+    await _sweep(engine)
+
+    assert engine.sent == [_DELETE]
+    assert engine.list.exists()
+    assert kas_session_end_fabric.__name__ not in sys.modules

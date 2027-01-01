@@ -48,6 +48,7 @@ from kiro_crew import kas_record_files, platform_compat
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.paths import data_home
+from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
 
@@ -348,6 +349,10 @@ async def sweep(sessions: Any, backend: str) -> int:
             if answers.get(entry.session_id) in (kas_record_files.DELETED, kas_record_files.ABSENT):
                 await asyncio.to_thread(forget, entry.session_id, delete_at=entry.delete_at)
                 deleted += 1
+        if runtime_fabric_on():
+            from kiro_crew.kas_session_end_fabric import wait_behind  # noqa: PLC0415 -- on only
+
+            await wait_behind(entries, answers)
         entries = [e for e in entries if answers.get(e.session_id) == kas_record_files.ENGINE]
         if not entries:
             logger.info("released sessions: deleted %d record(s) that were due", deleted)

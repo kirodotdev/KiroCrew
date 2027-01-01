@@ -79,6 +79,7 @@ _CONTAINERS = (
     ("kiro_crew.acp.kas_deferral_share_fabric", "_LAST"),
     ("kiro_crew.acp.abandoned_load_fabric", "_CLOSING"),
     ("kiro_crew.agent_scratch_trees_fabric", "_FILES_UNSAVED"),
+    ("kiro_crew.kas_session_end_fabric", "_ENDING"),
     ("kiro_crew.mcp_gateway.http_session", "_KEPT_STUBS"),
     ("kiro_crew.mcp_gateway.http_session", "_PASS_TOLD"),
     ("kiro_crew.mcp_gateway.http_session", "_UNREVOKED"),
