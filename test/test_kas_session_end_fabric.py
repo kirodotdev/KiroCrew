@@ -33,7 +33,9 @@ from kiro_crew import (
     released_sessions,
     sandbox_launch_mark,
 )
-from kiro_crew.acp import kas_engine_subagents, runtime_session_registry
+from kiro_crew.acp import kas_engine_subagents
+from kiro_crew.acp import runtime as runtime_facade
+from kiro_crew.acp import runtime_session_registry
 from kiro_crew.acp.person_background import PersonBackgroundSession
 from kiro_crew.acp.runtime import AcpRuntime, AcpRuntimeError
 from kiro_crew.acp.session_handle import AcpSessionHandle
@@ -184,6 +186,12 @@ def _entries() -> dict[str, float]:
     return {e["session_id"]: e["delete_at"] for e in found}
 
 
+def _no_entry_can_be_written() -> None:
+    folder = released_sessions.released_sessions_dir()
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    folder.write_text("")
+
+
 async def _sweep(engine: _Engine) -> None:
     """One tick of a KAS gateway's sweep, its background session on *engine*."""
     background = SimpleNamespace(_runtime=engine.runtime, destroy=AsyncMock())
@@ -280,6 +288,12 @@ _WAYS = {
     "a cleanup on another main backend": lambda e, m: _a_cleanup(e, m, swept=""),
     "a cleanup in a sandboxed process": lambda e, m: _a_cleanup(e, m, swept=None, sandboxed=True),
 }
+#: The ways that leave the record to the sweep on purpose.
+_BY_THE_SWEEP = {
+    "a kept-for-a-while session",
+    "its own engine, KAS the main backend",
+    "a cleanup left to the sweep",
+}
 
 
 @pytest.mark.asyncio
@@ -290,6 +304,7 @@ async def test_no_way_of_ending_a_session_asks_the_engine_to_list(engine, clock,
 
     await _WAYS[way](engine, monkeypatch)
     await async_wait_until(lambda: not kas_session_end_fabric._ENDING)
+    assert bool(engine.left_of()) is (way in _BY_THE_SWEEP)
     clock["now"] += _DAY
     await _sweep(engine)
 
@@ -394,7 +409,7 @@ async def test_a_caller_leaves_at_its_bound_and_the_ending_goes_on(
         engine.answering.clear()
     if slow == "the engine's delete":
         engine.list_sessions()
-    monkeypatch.setattr(runtime_session_registry, "_TERMINATE_TIMEOUT", 0.0)
+    monkeypatch.setattr(runtime_facade, "_TERMINATE_TIMEOUT", 0.0)
 
     await finished(engine.runtime.terminate_session(_SID), "the caller")
     gone = await finished(
@@ -428,10 +443,8 @@ async def test_an_ending_the_engine_answers_late_still_ends(engine, monkeypatch,
     if asked == _DELETE:
         engine.list_sessions()
     if ledger == "not writable":
-        folder = released_sessions.released_sessions_dir()
-        folder.parent.mkdir(parents=True, exist_ok=True)
-        folder.write_text("")
-    monkeypatch.setattr(runtime_session_registry, "_TERMINATE_TIMEOUT", 0.0)
+        _no_entry_can_be_written()
+    monkeypatch.setattr(runtime_facade, "_TERMINATE_TIMEOUT", 0.0)
     monkeypatch.setattr(runtime_session_registry, "_CLOSE_TIMEOUT", 0.0)
     monkeypatch.setattr(released_sessions, "_DELETE_TIMEOUT_SECS", 0.0)
     answers, written = engine.on_its_own_wire()
@@ -466,20 +479,21 @@ async def test_a_close_the_engine_refuses_is_followed_by_its_own_delete(engine, 
 
 
 @pytest.fixture
-def sleeps(monkeypatch) -> SimpleNamespace:
+def sleeps(monkeypatch, clock) -> SimpleNamespace:
     """An ending's waits: written down, and each after the third over once ``go`` is set. A
     caller's own bound is past the end of the test."""
     waits = SimpleNamespace(slept=[], go=asyncio.Event())
 
     async def sleep(secs: float) -> None:
         waits.slept.append(secs)
+        clock["now"] += secs
         if len(waits.slept) > 3:
             await waits.go.wait()
 
     monkeypatch.setattr(kas_session_end_fabric, "asyncio", _asyncio_with(sleep=sleep))
     monkeypatch.setattr(kas_session_end_fabric, "_PAUSES", _PAUSES)
     late = 9 * default_timeout()
-    monkeypatch.setattr(runtime_session_registry, "_TERMINATE_TIMEOUT", late)
+    monkeypatch.setattr(runtime_facade, "_TERMINATE_TIMEOUT", late)
     monkeypatch.setitem(AcpRuntime.delete_session_record.__kwdefaults__, "timeout", late)
     return waits
 
@@ -516,7 +530,7 @@ async def test_a_caller_does_not_wait_for_another_program(engine, monkeypatch, s
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("then", ["lets go", "dies", "never does"])
+@pytest.mark.parametrize("then", ["lets go", "dies"])
 @pytest.mark.parametrize("by", ["its chat", "a cleanup"])
 async def test_a_caller_waits_until_its_own_engine_has_let_go(engine, sleeps, gone_pid, by, then):
     """One of many that end at once is let go long after its answer, and whoever ended them
@@ -538,10 +552,39 @@ async def test_a_caller_waits_until_its_own_engine_has_let_go(engine, sleeps, go
     sleeps.go.set()
     gone = await finished(caller, "the caller")
 
-    kept = then == "never does"  # the engine tries that once; the sweep has the record then
-    assert record.exists() is kept
-    assert list(_entries()) == [_SID] * kept
-    assert gone is (None if by == "its chat" else not kept)
+    assert not record.exists()
+    assert _entries() == {}
+    assert gone is (None if by == "its chat" else True)
+    assert _SID not in engine.runtime._unconfirmed_teardowns
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ledger", ["written", "not writable"])
+@pytest.mark.parametrize("then, looks", [("a minute later", 30), ("never", 10**6)])
+async def test_an_engine_that_lets_go_late_is_waited_for_without_the_caller(
+    engine, monkeypatch, sleeps, then, looks, ledger
+):
+    """Its other chats can keep it from that for long, and a sweep that serves another
+    engine or finds no entry never has the record. An engine that could not delete its
+    lease has not touched it for an hour."""
+    engine.start()
+    engine.lets_go_after = looks
+    if ledger == "not writable":
+        _no_entry_can_be_written()
+    monkeypatch.setattr(runtime_facade, "_TERMINATE_TIMEOUT", 0.0)
+
+    await finished(engine.runtime.terminate_session(_SID), "the caller")
+    assert engine.left_of() != []
+    ending = _ending()
+    sleeps.go.set()
+    assert await finished(ending, "the ending") is True
+
+    low, high = (50.0, 70.0) if then == "a minute later" else (3600.0, 3610.0)
+    assert low < sum(sleeps.slept) < high
+    assert max(sleeps.slept) == _PAUSES[-1]
+    assert engine.left_of() == []
+    assert ledger == "not writable" or _entries() == {}
+    assert engine.sent == [_CLOSE]
     assert _SID not in engine.runtime._unconfirmed_teardowns
 
 

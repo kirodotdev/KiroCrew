@@ -1794,8 +1794,8 @@ to the conversation the next workflow reuse ends.
   only the engine takes it out. It is also sent after a close the engine refuses. The
   caller waits its usual bound at most, and only for the engine: not for another program
   that has the record or a file of it open. The ending goes on without it until the engine
-  has answered, however late, or is gone, and then tries the record for 5 s; two endings of
-  one session on one engine are one. What an exit cuts off and what another program keeps
+  has let the session go, however late, or is gone; another program it waits for 5 s. Two
+  endings of one session on one engine are one. What an exit cuts off and what another program keeps
   open the sweep deletes. There a record that is held waits for a later tick, behind the
   due ones not tried yet, and is never sent to the engine, and a lease nobody has touched
   for an hour holds nothing.

@@ -12,8 +12,8 @@ find, and one that may have sub-agents' sessions below it. And one in a folder t
 list already: the session's row in it holds the first words of the chat, and only the
 engine takes a row out. It is asked too when it refuses the close.
 
-An ending goes on without its callers until the engine has answered, however late, or is
-gone. A record is named in ``released_sessions`` before the close is sent and until it is
+An ending goes on without its callers until the engine has let the session go, however
+late, or is gone. A record is named in ``released_sessions`` before the close is sent and until it is
 gone, so that sweep has what an exit cuts off and what another program keeps open.
 """
 
@@ -45,9 +45,10 @@ _ITS_LIFE_SECS = 1e9
 #: has not answered yet, and the sweep leaves a record alone that an engine holds.
 _SWEEP_AFTER_SECS = 60.0
 
-#: The waits between two tries at a record, 5 s in all. The engine lets a session go a few
-#: milliseconds after it answered the close, one of many that end at once up to 2.5 s after,
-#: and on Windows another program (a virus scanner) can hold a file for a moment.
+#: The waits between two tries at a record, 5 s in all, the last one again and again while
+#: the session's own engine has not let it go. That is a few milliseconds after it answered
+#: the close, and many seconds when its other chats keep it busy. On Windows another program
+#: (a virus scanner) can hold a file for a moment.
 _PAUSES = tuple(0.005 * 2**n for n in range(10))
 
 #: A live engine touches its lease every 30 s, and takes over another's after 135 s.
@@ -111,15 +112,18 @@ async def _end(runtime: Any, session_id: str, held: asyncio.Future[bool]) -> boo
     its = session_id in runtime._session_queues or session_id in runtime._unconfirmed_teardowns
     lease = await _off_loop(_claim, session_id)
     if lease is not None and await runtime.evict_session(session_id):
-        for pause in (0.0, *_PAUSES):
-            await asyncio.sleep(pause)
+        pauses = iter(_PAUSES)
+        while True:
             # One that has died lets nothing go, and its lease names a dead process.
             lets_go = its and runtime.is_alive()
             answer = await _off_loop(_remove, session_id, lease if lets_go else b"")
             if answer == kas_record_files.LATER and not held.done():
                 held.set_result(True)
-            if answer not in (None, kas_record_files.LATER):
+            # Its own engine is waited for as long as it lives, another program for 5 s.
+            pause = next(pauses, _PAUSES[-1] if answer is None else None)
+            if pause is None or answer not in (None, kas_record_files.LATER):
                 break
+            await asyncio.sleep(pause)
     if answer == kas_record_files.ENGINE and not await runtime.delete_session_record(
         session_id, timeout=_ITS_LIFE_SECS
     ):
@@ -159,6 +163,10 @@ def _claim(session_id: str) -> bytes | None:
     return _lease(session_id)
 
 
+def _lease_file(session_id: str) -> Path:
+    return kas_record_files._leases_dir() / f"{session_id}.lease"
+
+
 def _lease(session_id: str) -> bytes:
     """What the record's lease says, nothing if there is none.
 
@@ -166,8 +174,7 @@ def _lease(session_id: str) -> bytes:
     that does not share the file would be in its way.
     """
     try:
-        path = kas_record_files._leases_dir() / f"{session_id}.lease"
-        with open(open_file_for_shared_read(path), "rb") as lease:
+        with open(open_file_for_shared_read(_lease_file(session_id)), "rb") as lease:
             return lease.read()
     except OSError:
         return b""
@@ -175,7 +182,7 @@ def _lease(session_id: str) -> bytes:
 
 def _remove(session_id: str, lease: bytes) -> str | None:
     """One try at the record, None while the engine with *lease* has not let go of it yet."""
-    if lease and _lease(session_id) == lease:
+    if lease and _lease(session_id) == lease and not left_behind(_lease_file(session_id)):
         return None
     answer = kas_record_files.delete_unheld([session_id])[session_id]
     if answer in (kas_record_files.DELETED, kas_record_files.ABSENT):
