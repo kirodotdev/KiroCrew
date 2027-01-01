@@ -59,6 +59,87 @@ class TestBaselineRules:
         stats.apply_cost_cumulative(7.00)
         assert stats.cost_usd == 0.0
 
+    def test_restore_into_a_new_object_bills_the_spend_since_the_last_reading(self, caplog):
+        old = AcpPromptStats()
+        old.begin_cost_session("s1")
+        old.apply_cost_cumulative(5.00)
+        new = AcpPromptStats()
+        new.restore_cost_session("s1")
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.acp.types"):
+            new.apply_cost_cumulative(5.03)
+        assert math.isclose(new.cost_usd, 0.03)
+        assert "cost baseline unknown" not in caplog.text
+
+    def test_restore_of_a_session_seen_only_by_begin_bills_from_zero(self):
+        AcpPromptStats().begin_cost_session("s1")
+        new = AcpPromptStats()
+        new.restore_cost_session("s1")
+        new.apply_cost_cumulative(0.02)
+        assert math.isclose(new.cost_usd, 0.02)
+
+    def test_restore_of_an_unseen_session_still_bills_nothing_and_warns(self, caplog):
+        old = AcpPromptStats()
+        old.begin_cost_session("s1")
+        old.apply_cost_cumulative(5.00)
+        new = AcpPromptStats()
+        new.restore_cost_session("s2")
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.acp.types"):
+            new.apply_cost_cumulative(7.00)
+        assert new.cost_usd == 0.0
+        assert "restored session s2" in caplog.text
+
+    def test_seeded_restore_never_rebills_a_lower_ledger(self):
+        old = AcpPromptStats()
+        old.begin_cost_session("s1")
+        old.apply_cost_cumulative(5.00)
+        new = AcpPromptStats()
+        new.restore_cost_session("s1")
+        new.apply_cost_cumulative(2.00)
+        assert new.cost_usd == 0.0
+        new.apply_cost_cumulative(2.05)
+        assert math.isclose(new.cost_usd, 0.05)
+
+    def test_the_second_restore_starts_from_the_readings_in_between(self):
+        first = AcpPromptStats()
+        first.begin_cost_session("s1")
+        first.apply_cost_cumulative(1.00)
+        second = AcpPromptStats()
+        second.restore_cost_session("s1")
+        second.apply_cost_cumulative(1.50)
+        third = AcpPromptStats()
+        third.restore_cost_session("s1")
+        third.apply_cost_cumulative(1.75)
+        assert math.isclose(third.cost_usd, 0.25)
+
+    def test_the_map_is_bounded_and_drops_the_least_recently_seen(self, monkeypatch):
+        from kiro_crew.acp import cost_last_seen
+
+        monkeypatch.setattr(cost_last_seen, "MAX_TRACKED_SESSIONS", 2)
+        cost_last_seen.note_cost_reading("a", 1.0)
+        cost_last_seen.note_cost_reading("b", 2.0)
+        cost_last_seen.note_cost_reading("a", 1.5)
+        cost_last_seen.note_cost_reading("c", 3.0)
+        assert cost_last_seen.last_seen_cost("b") is None
+        assert cost_last_seen.last_seen_cost("a") == 1.5
+        assert cost_last_seen.last_seen_cost("c") == 3.0
+
+    @pytest.mark.parametrize("kind", ["list", "dict", "int", "oversized"])
+    def test_an_unusable_adapter_session_id_is_ignored_not_retained(self, kind):
+        from kiro_crew.acp import cost_last_seen
+        from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
+
+        bad = {
+            "list": ["s1"],
+            "dict": {"id": "s1"},
+            "int": 7,
+            "oversized": "x" * (MAX_ACP_SESSION_ID_LEN + 1),
+        }[kind]
+        stats = AcpPromptStats()
+        stats.begin_cost_session(bad)
+        stats.apply_cost_cumulative(1.00)
+        AcpPromptStats().restore_cost_session(bad)
+        assert len(cost_last_seen._last_cumulative) == 0
+
     def test_unknown_survives_the_turn_boundary(self):
         stats = AcpPromptStats()
         stats.restore_cost_session("s1")
@@ -185,3 +266,20 @@ class TestClientRestartSequence:
 
         self._cost(client, 0.02)
         assert client.last_prompt_stats.cost_usd == pytest.approx(0.02)
+
+    @pytest.mark.asyncio
+    async def test_a_second_client_resuming_a_session_bills_only_the_new_turn(self, tmp_path):
+        first = self._client(tmp_path)
+        self._answer(first, {"sessionId": "s1"})
+        await first._initialize_session()
+        self._cost(first, 5.00)
+
+        second = self._client(tmp_path)
+        self._transcript("s1")
+        second._resume_session_id = "s1"
+        self._answer(second, {"modes": ["chat"]})
+        await second._initialize_session()
+        assert second._resumed is True
+
+        self._cost(second, 5.03)
+        assert second.last_prompt_stats.cost_usd == pytest.approx(0.03)

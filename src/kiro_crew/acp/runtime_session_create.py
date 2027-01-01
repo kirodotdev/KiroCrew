@@ -1456,6 +1456,8 @@ async def _finish_create_session(
         bound_cwd=str(session_work_dir),
         mcp_report=report,
     )
+    # session/new opens a ledger at zero: the baseline a later restore starts from.
+    handle.last_prompt_stats.begin_cost_session(session_id)
     handle.memory_mode = memory_mode
     handle.kas_memory_mode = kas_memory_mode
     handle.minted_session_id = session_id
