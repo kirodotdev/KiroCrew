@@ -9,6 +9,13 @@ vi.mock('../../utils/markdownDepthBound', async importOriginal => {
   return { ...actual, capWhitespaceRuns: vi.fn(actual.capWhitespaceRuns) }
 })
 
+const language = vi.hoisted(() => ({ generation: 0, warning: 'Warning' }))
+vi.mock('../../i18n/useLanguageGeneration', () => ({ languageGeneration: () => language.generation }))
+vi.mock('../../i18n/t', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../i18n/t')>()
+  return { ...actual, i18nT: (key: string, ...rest: unknown[]) => key.endsWith('callout_warning') ? language.warning : (actual.i18nT as (...a: unknown[]) => string)(key, ...rest) }
+})
+
 const row = (role: string, ts: string, content: string) => ({ role, content, ts, cls: '' }) as unknown as ChatMessage
 
 describe('findQuotedReply', () => {
@@ -68,6 +75,15 @@ describe('findQuotedReply', () => {
       el.textContent = reply
       expect(quotedTextRange(el, `> ${selected}`)?.toString()).toBe(selected)
     }
+  })
+
+  it('matches a callout title in the language it is drawn in now', () => {
+    const reply = row('assistant', 't1', '> [!WARNING]\n> Body')
+    language.warning = 'Warning'
+    expect(findQuotedReply([reply], '> Warning', 1)).toBe(reply)
+    language.warning = 'Warnung'
+    language.generation++
+    expect(findQuotedReply([reply], '> Warnung', 1)).toBe(reply)
   })
 
   it('offers nothing for a quote with no letters or digits', () => {
