@@ -1,3 +1,4 @@
+import { useId } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import { saveFailureText } from '../../api/apiError'
@@ -58,7 +59,9 @@ export function memoryCloudSyncPolicy(answer: unknown, settled: boolean): Memory
  *
  * Under a security policy that forbids account sync the switch is off and
  * disabled with the policy line, as the tailnet card does: nothing is synced
- * then, whatever the config holds, and an enabling write would be refused.
+ * then, whatever the config holds, and an enabling write would be refused. The
+ * line sits under the row, which is dimmed while disabled, and describes the
+ * switch from there.
  *
  * Saved through the ordinary config PATCH. The switch moves only when the
  * re-read config says so, so a refused or failed save leaves it at the saved
@@ -71,6 +74,7 @@ export function memoryCloudSyncPolicy(answer: unknown, settled: boolean): Memory
  */
 export default function MemoryCloudSyncSetting() {
   const qc = useQueryClient()
+  const policyNoteId = useId()
   const held = useOwnerOnlyAction('data_sharing.consent')
   const cfgQ = useQuery<{ memory?: { cloud_sync_enabled?: unknown } }>({
     queryKey: ['kirocrewConfig'],
@@ -114,13 +118,19 @@ export default function MemoryCloudSyncSetting() {
         configKey="memory.cloud_sync_enabled"
         label={i18nT('pages.overview.memoryTab.account_sync')}
         labelBadge={forbidden ? <Badge variant="muted">{i18nT('pages.settings.securityPanel.disabled_by_policy')}</Badge> : undefined}
-        description={forbidden ? i18nT('privacyDisclosure.governanceOverrideNote') : i18nT('pages.overview.memoryTab.account_sync_desc')}
+        description={forbidden ? undefined : i18nT('pages.overview.memoryTab.account_sync_desc')}
+        describedBy={forbidden ? policyNoteId : undefined}
         hint={i18nT('pages.overview.memoryTab.account_sync_account_switch')}
         checked={checked}
         onChange={value => { if (editable) save.mutate(value) }}
         disabled={!editable}
         busy={save.isPending || loading}
       />
+      {forbidden && (
+        <p id={policyNoteId} className="text-[12px] text-muted mt-1">
+          {i18nT('privacyDisclosure.governanceOverrideNote')}
+        </p>
+      )}
       {/* No hand-off, for the same unsaved drafts as the card's other notices. */}
       <ErrorNotice
         title={i18nT('pages.overview.memoryTab.settings_load_failed')}

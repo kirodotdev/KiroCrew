@@ -116,6 +116,8 @@ describe('MemoryCloudSyncSetting', () => {
     expect(pressable()).toBe(false)
     expect(theSwitch()).toHaveAttribute('aria-checked', 'false')
     expect(theSwitch()).toHaveAccessibleDescription(POLICY_LINE)
+    // The reason sits outside the dimmed row, so it stays readable.
+    expect(screen.getByText(POLICY_LINE).closest('[data-setting-key]')).toBeNull()
     expect(screen.queryByText(HELP)).not.toBeInTheDocument()
 
     await userEvent.click(theSwitch())
