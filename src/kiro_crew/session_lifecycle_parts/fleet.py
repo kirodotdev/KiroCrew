@@ -17,6 +17,8 @@ import asyncio
 import functools
 from typing import TYPE_CHECKING, Any, Collection
 
+from kiro_crew.agent_sdk.start_tries import given_up_engines_ended
+from kiro_crew.close_slot import CLOSE_SLOTS
 from kiro_crew.kas_record_retirement import never_prompted_session, retire_never_prompted
 from kiro_crew.metrics.sessions import (
     END_REASON_RETIRED,
@@ -596,11 +598,13 @@ async def close_all(self: SessionLifecycleService, drain_timeout: float | None =
         await record_sessions_ended(sessions, end_reason=END_REASON_SHUTDOWN)
 
     # Provider shutdown can enqueue multiple blocking process-maintenance
-    # jobs, so the fan-out stays bounded.
+    # jobs, so the fan-out stays bounded. A teardown gives its slot back while it
+    # only waits for its engine to exit (``close_slot.wait_outside_slot``).
     close_sem = asyncio.Semaphore(constants.close_all_concurrency)
 
     async def _close_one(provider: Any) -> None:
         async with close_sem:
+            CLOSE_SLOTS.set(close_sem)  # This provider's own task, so its context ends with it.
             try:
                 await provider.shutdown()
             except Exception:
@@ -613,12 +617,11 @@ async def close_all(self: SessionLifecycleService, drain_timeout: float | None =
                     logger.debug("close_all: KAS record delete not scheduled", exc_info=True)
 
     all_providers = [session.provider for session in sessions.values()] + pool_providers
-    if not all_providers:
-        return
-
     try:
         await asyncio.wait_for(
             asyncio.gather(
+                # No session holds the engine of a start that was given up a moment ago.
+                given_up_engines_ended(),
                 *[_close_one(provider) for provider in all_providers],
                 return_exceptions=True,
             ),

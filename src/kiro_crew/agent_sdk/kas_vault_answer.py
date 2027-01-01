@@ -10,6 +10,7 @@ from __future__ import annotations
 from kiro_crew.acp.kas_host_auth import (
     HostAuthCallbackError,
     HostNotSignedIn,
+    HostSignInNotRenewed,
     answer_from_vault,
     vault_sign_in_refused,
 )
@@ -19,4 +20,5 @@ __all__ = [
     "HostNotSignedIn",
     "answer_from_vault",
     "vault_sign_in_refused",
+    "HostSignInNotRenewed",
 ]

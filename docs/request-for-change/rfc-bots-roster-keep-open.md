@@ -1,5 +1,6 @@
 ---
 title: Keep the Bots roster open on every visit, with an opt-in switch kept per browser
+summary: "Superseded 2026-12-21 by [#56353](https://github.com/kirodotdev/KiroCrew/issues/56353) (maintainer zezhexu). The switch it added (`KeepBotsRosterOpenSetting`, `mc-members-roster-keep-open`) and the switcher's \"Always keep it open\" are removed; `useMembersPageLayout.ts` keeps the roster pin itself in localStorage (`mc-members-roster-pinned`) and reads the old key once, then drops it. Shipped originally in [#45762](https://github.com/kirodotdev/KiroCrew/pull/45762)."
 status: superseded
 author: jingchaodev, with Kiro Crew
 created: 2026-12-08

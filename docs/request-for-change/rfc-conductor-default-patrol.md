@@ -1,5 +1,6 @@
 ---
 title: Conductor default patrol -- a dispatch (bind or session_create) arms a work-ledger watch when the caller has no live loop
+summary: "Phase 1 ([#17069](https://github.com/kirodotdev/KiroCrew/pull/17069)), phase 2 ([#19742](https://github.com/kirodotdev/KiroCrew/pull/19742): `patrol_reason` in `dashboard/handlers/session_control.py` and `work_ledger_conductor.py`) and the §10 member-thread arm ([#27948](https://github.com/kirodotdev/KiroCrew/pull/27948): `autonudge_authz.admits_member_default_patrol`) are on main. The bind route's `ensure_patrol` call is in `dashboard/handlers/work_ledger_conductor.py`. Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 revision: v2
 author: iamwhatever, with kirocrew-worker

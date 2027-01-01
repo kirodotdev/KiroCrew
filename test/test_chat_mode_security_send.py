@@ -286,6 +286,9 @@ _TURN_ONLY_BODY_KEYS = frozenset(
         "launch_origin",
         # Names the wait this send answers; it can only have the send refused.
         "answers",
+        # The owner's own words of this message again. The slot keeps the local addresses in
+        # them (``named_addresses``), read on the owner's dashboard send alone.
+        "typed",
     }
 )
 _SETTINGS_BODY_KEYS: dict[str, object] = {
@@ -331,10 +334,15 @@ def test_every_api_chat_body_key_is_classified() -> None:
     """
     from kiro_crew.dashboard import chat_handlers
 
-    # The send race that reads ``base_revision`` lives in the send path's gates owner.
+    # The send race that reads ``base_revision`` lives in the send path's gates owner,
+    # and the caller's ``meta`` is read by the row-meta owner.
     functions = {
         node.name: node
-        for owner in (chat_handlers._owner_chat_send, chat_handlers._owner_send_gates)
+        for owner in (
+            chat_handlers._owner_chat_send,
+            chat_handlers._owner_send_gates,
+            chat_handlers._owner_send_row_meta,
+        )
         for node in ast.parse(inspect.getsource(owner)).body
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
     }

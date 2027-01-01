@@ -49,7 +49,8 @@ import { desktopWindowBridge, desktopWindowTarget } from './desktopWindow/deskto
 // importing it here would render English for every user whatever they picked.
 import { ensureCatalog, i18next, initI18n, isCatalogChunkError } from './i18n/lazy'
 import { isSpeculativeTerminalChunkError } from './components/terminalSessions'
-import { isSpeculativeAppRegistryChunkError } from './components/appRegistryPrefetch'
+import { isSpeculativeAppRegistryChunkError, loadAppRegistry } from './components/appRegistryPrefetch'
+import { setWidgetIconRegistryLoader } from './lib/widgetIconRegistry'
 import { isSpeculativePublishPanelChunkError } from './components/publishPanelLoad'
 import { isSpeculativeNotificationSheetChunkError } from './components/notifications/notificationSheetLoad'
 import { isUnpromptedChunkError } from './components/unpromptedChunkLoads'
@@ -82,6 +83,9 @@ import './styles/message-font-size.css'
 import './styles/crew-notes.css'
 // The shared-modules registry for app bundles loads with the first app bundle
 // (components/appBundleImport.ts), not here: it holds every lucide icon.
+// A chat widget that names an icon loads it too, through this loader, which
+// never reloads the page when the chunk is gone (lib/widgetIconRegistry.ts).
+setWidgetIconRegistryLoader(() => loadAppRegistry({ demanded: false }))
 
 // Initialize RUM as early as possible
 initRum(__APP_VERSION__)

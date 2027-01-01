@@ -97,6 +97,23 @@ describe('restartGateway', () => {
     expect(text).toContain('nightly-sync')
   })
 
+  it('names a chat by its title, never by its key', async () => {
+    const ask = stubAppConfirm(false)
+    fetchMock.mockImplementation(async (url: string) => (url.startsWith('/api/chat/slots')
+      ? res(200, [{ key: 'chat-9-1798650808', title: 'Plan the trip' }])
+      : res(409, {
+        ...WORK,
+        holders: [{ kind: 'turn', name: 'chat-9-1798650808', since_secs: null, count: 1 }],
+        holders_more: 0,
+      })))
+
+    await api.restartGateway().catch(() => undefined)
+
+    const text = confirmText(ask.mock.calls[0][0])
+    expect(text).toContain('Plan the trip')
+    expect(text).not.toContain('chat-9')
+  })
+
   it('keeps the tab once across a keepTab restart, through the confirm, and never for a plain one', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))

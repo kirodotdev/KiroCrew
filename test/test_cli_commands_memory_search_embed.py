@@ -149,14 +149,24 @@ class TestMemorySearchQueryEmbedding:
         assert h.store.kwargs["query_embedding"] is not None
 
     def test_absent_model_degrades_to_keyword_without_kicking_a_download(
-        self, capsys: pytest.CaptureFixture[str]
+        self, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A one-shot CLI must not start a 610MB download it abandons at exit."""
+        monkeypatch.delenv("KIROCREW_EMBED_MODEL_PATH", raising=False)
         with _Harness(model_present=False) as h:
             cc._memory_cmd(_search_args())
         assert h.store.kwargs["query_embedding"] is None
         assert h.embedder_lookups == 0 and h.embed_fn_builds == 0
         assert cc._SEARCH_KEYWORD_ONLY_NO_MODEL in capsys.readouterr().err
+
+    def test_a_custom_model_whose_file_is_gone_promises_no_download(
+        self, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("KIROCREW_EMBED_MODEL_PATH", "/no/such/model.gguf")
+        with _Harness(model_present=False):
+            cc._memory_cmd(_search_args())
+        said = capsys.readouterr().err
+        assert cc._SEARCH_KEYWORD_ONLY_NOT_READY in said and "downloads it" not in said
 
     def test_an_ollama_server_embeds_without_a_model_file(self) -> None:
         """With ``memory.embedding_provider = "ollama_http"`` no GGUF is ever on disk."""

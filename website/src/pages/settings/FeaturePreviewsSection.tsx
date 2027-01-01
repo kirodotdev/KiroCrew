@@ -17,7 +17,7 @@ import { api } from '../../api/client'
 import { ApiError } from '../../api/apiError'
 import { useSharedCrewPreviewSetting } from './sharedCrewPreviewSetting'
 import { useSharedCrewCapabilities } from '../../hooks/sharedCrew/useSharedCrew'
-import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_ASK_KIRO_CREW, PREVIEW_AUTOMATIONS, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BOT_MESSAGING, PREVIEW_BRIDGE_APPROVALS, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, PREVIEW_WECOM_V2, previewMissing, SLACK_V2_DOC, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_EXPLORE, PREVIEW_FIRST_RUN_CARDS, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_LINK_PEEKS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_VISUAL_REFRESH, PREVIEW_WIDGETS, readPreviewFlag, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
+import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_ASK_KIRO_CREW, PREVIEW_AUTOMATIONS, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BOT_MESSAGING, PREVIEW_BRIDGE_APPROVALS, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, PREVIEW_WECOM_V2, previewMissing, SLACK_V2_DOC, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_DECISION_CARDS, PREVIEW_EXPLORE, PREVIEW_FIRST_RUN_CARDS, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_LINK_PEEKS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_VISUAL_REFRESH, PREVIEW_WIDGETS, readPreviewFlag, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import { DecisionsCard } from './DecisionsCard'
 import { RemoteDispatchCard } from './RemoteDispatchCard'
@@ -117,6 +117,7 @@ function previewFlagLabel(flag: string): string {
     case PREVIEW_ASK_KIRO_CREW: return i18nT('desktopAgent.ask')
     case PREVIEW_AUTOMATIONS: return i18nT('pages.developer.featurePreviewsTab.automations')
     case PREVIEW_FIRST_RUN_CARDS: return i18nT('pages.developer.featurePreviewsTab.first_run_cards')
+    case PREVIEW_DECISION_CARDS: return i18nT('pages.developer.featurePreviewsTab.decision_cards')
     case PREVIEW_CREW_CLIENT: return i18nT('pages.developer.featurePreviewsTab.crew_client')
     case PREVIEW_APP_BROWSER_SDK: return i18nT('pages.developer.featurePreviewsTab.app_browser_sdk')
     case PREVIEW_INSTALLED_APP_CREW_API: return i18nT('pages.developer.featurePreviewsTab.installed_app_crew_api')
@@ -279,6 +280,7 @@ export function FeaturePreviewsSection() {
   const askKiroCrew = usePreviewFlag(PREVIEW_ASK_KIRO_CREW)
   const askKiroCrewOffered = useDesktopAgentOffered()
   const askKiroCrewWorksHere = useDesktopAgentWorksHere()
+  const decisionCards = usePreviewFlag(PREVIEW_DECISION_CARDS)
   const crewClient = usePreviewFlag(PREVIEW_CREW_CLIENT)
   // Kiro Managed Environments needs sign-in values a plain install does not hold, so
   // its row shows where the gateway says they are set (`managed_env_available`) OR
@@ -465,7 +467,7 @@ export function FeaturePreviewsSection() {
           <div>
             <SettingsToggle
               label={i18nT('sharedCrew.preview_title')}
-              hint={i18nT('sharedCrew.preview_hint')}
+              description={i18nT('sharedCrew.preview_hint')}
               checked={!!sharedCrewSetting && (sharedCrewSetting.env_override || sharedCrewSetting.enabled)}
               disabled={!sharedCrewSetting || sharedCrewSetting.env_override || sharedCrewPreview.saving}
               onChange={sharedCrewPreview.set}
@@ -499,7 +501,6 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (
           <SettingsToggle
             label={i18nT('pages.developer.featurePreviewsTab.chat_on_a_crew')}
-            hint={i18nT('pages.developer.featurePreviewsTab.chat_on_a_crew_desc')}
             checked={remoteCrewChat}
             onChange={v => setRemoteCrewChat(v)}
           />
@@ -520,7 +521,6 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (
           <SettingsToggle
             label={i18nT('pages.developer.featurePreviewsTab.folder_conductor')}
-            hint={i18nT('pages.developer.featurePreviewsTab.folder_conductor_desc')}
             checked={folderConductor}
             onChange={v => setPreviewFlag(PREVIEW_FOLDER_CONDUCTOR, v)}
           />
@@ -530,7 +530,6 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (
           <SettingsToggle
             label={i18nT('pages.developer.featurePreviewsTab.crew_reply_status')}
-            hint={i18nT('pages.developer.featurePreviewsTab.crew_reply_status_desc')}
             checked={crewReplyStatus}
             onChange={v => setPreviewFlag(PREVIEW_CREW_REPLY_STATUS, v)}
           />
@@ -541,7 +540,7 @@ export function FeaturePreviewsSection() {
           <SettingsToggle
             /* no-config-key: a previewFlags.ts toggle, written through setPreviewFlag */
             label={i18nT('pages.developer.featurePreviewsTab.crew_api_data')}
-            hint={i18nT('pages.developer.featurePreviewsTab.crew_api_data_desc')}
+            description={i18nT('pages.developer.featurePreviewsTab.crew_api_data_desc')}
             checked={crewApiData}
             onChange={v => setPreviewFlag(PREVIEW_CREW_API_DATA, v)}
           />
@@ -552,7 +551,6 @@ export function FeaturePreviewsSection() {
           <SettingsToggle
             /* no-config-key: a previewFlags.ts toggle, written through setPreviewFlag */
             label={i18nT('pages.developer.featurePreviewsTab.automations')}
-            hint={i18nT('pages.developer.featurePreviewsTab.automations_desc')}
             checked={automationsPage}
             onChange={v => setPreviewFlag(PREVIEW_AUTOMATIONS, v)}
           />
@@ -563,9 +561,20 @@ export function FeaturePreviewsSection() {
           <SettingsToggle
             /* no-config-key: a previewFlags.ts toggle, written through setPreviewFlag */
             label={i18nT('pages.developer.featurePreviewsTab.first_run_cards')}
-            hint={i18nT('pages.developer.featurePreviewsTab.first_run_cards_desc')}
+            description={i18nT('pages.developer.featurePreviewsTab.first_run_cards_desc')}
             checked={firstRunCards}
             onChange={v => setPreviewFlag(PREVIEW_FIRST_RUN_CARDS, v)}
+          />
+        )}
+        {/* Decision cards (`decision_cards`): a gateway switch read by the decision-card
+            routes and the Bot's tools (`dashboard/decision_cards_gate.py`). NO ingress
+            button: the cards appear in a tray at the bottom of every page. */}
+        {!previewsOff && (
+          <SettingsToggle
+            /* no-config-key: a preview flag, synced to the gateway by previewFlags.ts */
+            label={i18nT('pages.developer.featurePreviewsTab.decision_cards')}
+            checked={decisionCards}
+            onChange={v => setPreviewFlag(PREVIEW_DECISION_CARDS, v)}
           />
         )}
         {/* Kiro Managed Environments (`crew_client`): a gateway switch read by the
@@ -574,7 +583,7 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (managedEnvAvailable || crewClient) && (
           <SettingsToggle
             label={i18nT('pages.developer.featurePreviewsTab.crew_client')}
-            hint={i18nT('pages.developer.featurePreviewsTab.crew_client_desc')}
+            description={i18nT('pages.developer.featurePreviewsTab.crew_client_desc')}
             checked={crewClient}
             onChange={v => setPreviewFlag(PREVIEW_CREW_CLIENT, v)}
           />
@@ -597,7 +606,6 @@ export function FeaturePreviewsSection() {
             /* no-config-key: a previewFlags.ts toggle, written through setPreviewFlag */
             label={i18nT('pages.developer.featurePreviewsTab.slack_v2')}
             descriptionBadge={slackV2NeedsRestart ? restartBadge : undefined}
-            hint={i18nT('pages.developer.featurePreviewsTab.slack_v2_desc')}
             description={
               <>
                 {/* One string with both links inside, so a translator can move them
@@ -645,7 +653,6 @@ export function FeaturePreviewsSection() {
           <SettingsToggle
             /* no-config-key: a previewFlags.ts toggle, written through setPreviewFlag */
             label={i18nT('pages.developer.featurePreviewsTab.wecom_v2')}
-            hint={i18nT('pages.developer.featurePreviewsTab.wecom_v2_desc')}
             descriptionBadge={wecomV2NeedsRestart ? restartBadge : undefined}
             checked={wecomV2}
             disabled={wecomV2Missing.length > 0}
@@ -662,7 +669,7 @@ export function FeaturePreviewsSection() {
           <SettingsToggle
             /* no-config-key: a previewFlags.ts toggle, written through setPreviewFlag */
             label={i18nT('pages.developer.featurePreviewsTab.bot_messaging')}
-            hint={i18nT('pages.developer.featurePreviewsTab.bot_messaging_desc')}
+            description={i18nT('pages.developer.featurePreviewsTab.bot_messaging_desc')}
             descriptionBadge={botMessagingNeedsRestart ? restartBadge : undefined}
             checked={botMessaging}
             onChange={v => setPreviewFlag(PREVIEW_BOT_MESSAGING, v)}
@@ -678,7 +685,6 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (
           <SettingsToggle
             label={i18nT('pages.developer.featurePreviewsTab.explore')}
-            hint={i18nT('pages.developer.featurePreviewsTab.explore_desc')}
             checked={explore}
             onChange={v => setPreviewFlag(PREVIEW_EXPLORE, v)}
           />
@@ -697,7 +703,6 @@ export function FeaturePreviewsSection() {
               /* no-config-key: a previewFlags.ts toggle, written through setPreviewFlag */
               label={i18nT('desktopAgent.ask')}
               describedBy={askKiroCrewWorksHere === false ? 'ask-kiro-crew-where' : undefined}
-              hint={i18nT('pages.developer.featurePreviewsTab.ask_kiro_crew_desc')}
               settingId="developer.ask-kiro-crew"
               checked={askKiroCrew}
               disabled={!askKiroCrewWorksHere && !askKiroCrew}
@@ -728,7 +733,7 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (
           <SettingsToggle
             label={i18nT('pages.developer.featurePreviewsTab.bridge_approvals')}
-            hint={i18nT('pages.developer.featurePreviewsTab.bridge_approvals_desc')}
+            description={i18nT('pages.developer.featurePreviewsTab.bridge_approvals_desc')}
             checked={bridgeApprovals}
             onChange={v => setPreviewFlag(PREVIEW_BRIDGE_APPROVALS, v)}
           />
@@ -740,7 +745,7 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (
           <SettingsToggle
             label={i18nT('pages.developer.featurePreviewsTab.app_browser_sdk')}
-            hint={i18nT('pages.developer.featurePreviewsTab.app_browser_sdk_desc')}
+            description={i18nT('pages.developer.featurePreviewsTab.app_browser_sdk_desc')}
             checked={appBrowserSdk}
             onChange={v => setPreviewFlag(PREVIEW_APP_BROWSER_SDK, v)}
           />
@@ -753,7 +758,7 @@ export function FeaturePreviewsSection() {
           <SettingsToggle
             /* no-config-key: a previewFlags.ts toggle, written through setPreviewFlag */
             label={i18nT('pages.developer.featurePreviewsTab.installed_app_crew_api')}
-            hint={i18nT('pages.developer.featurePreviewsTab.installed_app_crew_api_desc')}
+            description={i18nT('pages.developer.featurePreviewsTab.installed_app_crew_api_desc')}
             checked={installedAppCrewApi}
             onChange={v => setPreviewFlag(PREVIEW_INSTALLED_APP_CREW_API, v)}
           />
@@ -764,7 +769,7 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (
           <SettingsToggle
             label={i18nT('pages.developer.featurePreviewsTab.widgets')}
-            hint={i18nT('pages.developer.featurePreviewsTab.widgets_desc')}
+            description={i18nT('pages.developer.featurePreviewsTab.widgets_desc')}
             checked={widgets}
             onChange={v => setPreviewFlag(PREVIEW_WIDGETS, v)}
           />
@@ -774,7 +779,7 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (
           <SettingsToggle
             label={i18nT('pages.developer.featurePreviewsTab.visual_refresh')}
-            hint={i18nT('pages.developer.featurePreviewsTab.visual_refresh_desc')}
+            description={i18nT('pages.developer.featurePreviewsTab.visual_refresh_desc')}
             checked={visualRefresh}
             onChange={v => setPreviewFlag(PREVIEW_VISUAL_REFRESH, v)}
           />
@@ -784,7 +789,6 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (
           <SettingsToggle
             label={i18nT('pages.developer.featurePreviewsTab.link_peeks')}
-            hint={i18nT('pages.developer.featurePreviewsTab.link_peeks_desc')}
             configKey="dashboard.feature_previews.link_peeks"
             checked={linkPeeks}
             onChange={v => setPreviewFlag(PREVIEW_LINK_PEEKS, v)}
@@ -801,7 +805,7 @@ export function FeaturePreviewsSection() {
           <SettingsToggle
             /* no-config-key: a previewFlags.ts toggle, written through setPreviewFlag */
             label={i18nT('pages.developer.featurePreviewsTab.mcp_events')}
-            hint={i18nT('pages.developer.featurePreviewsTab.mcp_events_desc')}
+            description={i18nT('pages.developer.featurePreviewsTab.mcp_events_desc')}
             settingId="developer.mcp-events"
             descriptionBadge={mcpEventsNeedsRestart ? restartBadge : undefined}
             checked={mcpEvents}
@@ -831,7 +835,6 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (
           <SettingsToggle
             label={i18nT('pages.developer.featurePreviewsTab.session_harness')}
-            hint={i18nT('pages.developer.featurePreviewsTab.session_harness_desc')}
             checked={sessionHarness}
             onChange={v => setPreviewFlag(PREVIEW_SESSION_HARNESS, v)}
           />
@@ -839,7 +842,6 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (
           <SettingsToggle
             label={i18nT('sessionEnvironments.title')}
-            hint={i18nT('sessionEnvironments.description')}
             checked={sessionEnvironments}
             onChange={value => setPreviewFlag(PREVIEW_SESSION_ENVIRONMENTS, value)}
           />
@@ -853,7 +855,7 @@ export function FeaturePreviewsSection() {
           <div>
             <SettingsToggle
               label={i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing')}
-              hint={i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing_desc')}
+              description={i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing_desc')}
               checked={chatRuntimeSharing}
               onChange={v => setPreviewFlag(PREVIEW_CHAT_RUNTIME_SHARING, v)}
             />
@@ -862,13 +864,12 @@ export function FeaturePreviewsSection() {
         )}
         {/* KAS sub-agents (`kas_subagents`): a gateway switch read at each KAS
             session start (`acp/kas_engine_subagents.kas_subagents_preview_on`). A
-            title, one line and the switch, with the row's info tip: NO ingress
+            title, one line and the switch: NO ingress
             button and NO intro, since the change shows only inside a chat's replies. */}
         {!previewsOff && (
           <SettingsToggle
             label={i18nT('pages.developer.featurePreviewsTab.kas_subagents')}
             description={i18nT('pages.developer.featurePreviewsTab.kas_subagents_permissions')}
-            hint={i18nT('pages.developer.featurePreviewsTab.kas_subagents_desc')}
             checked={kasSubagents}
             onChange={v => setPreviewFlag(PREVIEW_KAS_SUBAGENTS, v)}
           />
@@ -879,7 +880,7 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (
           <SettingsToggle
             label={i18nT('pages.developer.featurePreviewsTab.bot_chat_app_tools')}
-            hint={i18nT('pages.developer.featurePreviewsTab.bot_chat_app_tools_desc')}
+            description={i18nT('pages.developer.featurePreviewsTab.bot_chat_app_tools_desc')}
             checked={botChatAppTools}
             onChange={v => setPreviewFlag(PREVIEW_BOT_CHAT_APP_TOOLS, v)}
           />
@@ -893,7 +894,7 @@ export function FeaturePreviewsSection() {
             descriptionBadge={connectedComputersUnavailable && (
               <Badge variant="muted">{i18nT('connectedComputers.preview.shared_crew_off')}</Badge>
             )}
-            hint={i18nT('connectedComputers.preview.hint')}
+            description={i18nT('connectedComputers.preview.hint')}
             checked={!connectedComputersUnavailable && connectedComputers}
             disabled={connectedComputersUnavailable}
             onChange={value => setPreviewFlag(PREVIEW_CONNECTED_COMPUTERS, value)}
@@ -913,7 +914,7 @@ export function FeaturePreviewsSection() {
           <div>
             <SettingsToggle
               label={i18nT('pages.developer.featurePreviewsTab.artifact_deploy')}
-              description={i18nT('pages.developer.featurePreviewsTab.artifact_deploy_desc_summary')} hint={i18nT('pages.developer.featurePreviewsTab.artifact_deploy_desc')}
+              description={i18nT('pages.developer.featurePreviewsTab.artifact_deploy_desc_summary')}
               checked={artifactDeploy}
               onChange={v => setPreviewFlag(PREVIEW_ARTIFACT_DEPLOY, v)}
             />
@@ -937,7 +938,6 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (
           <SettingsToggle
             label={i18nT('pages.developer.featurePreviewsTab.crew_oauth')}
-            hint={i18nT('pages.developer.featurePreviewsTab.crew_oauth_desc')}
             checked={crewOauth}
             onChange={v => setPreviewFlag(PREVIEW_CREW_OAUTH, v)}
           />
@@ -952,7 +952,6 @@ export function FeaturePreviewsSection() {
             <SettingsToggle
               label={i18nT('pages.developer.featurePreviewsTab.pod_host_sign_in')}
               description={i18nT('pages.developer.featurePreviewsTab.pod_host_sign_in_desc_summary')}
-              hint={i18nT('pages.developer.featurePreviewsTab.pod_host_sign_in_desc')}
               checked={podHostSignIn}
               onChange={v => setPreviewFlag(PREVIEW_POD_HOST_SIGN_IN, v)}
             />

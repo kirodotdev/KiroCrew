@@ -25,7 +25,7 @@ from kiro_crew.cron_service.model import USAGE_LIMIT_HELD_KIND
 from kiro_crew.executors import _CRON_QUEUE_WAIT_SECS, cron_gate_budget
 
 if TYPE_CHECKING:
-    from kiro_crew.cron_service.model import CronJob
+    from kiro_crew.cron_service.model import CronJob, CronSchedule
 
 # Margin the per-wake budget must leave above a command/script subprocess
 # timeout: the wake deadline cancels only the executor FUTURE (threads are
@@ -122,6 +122,17 @@ def _vet_allowance(job: CronJob | None) -> int:
     return _gate_budget_allowance(job)
 
 
+#: What a hook job's run spends outside its hook's own ``timeout_secs``: the wait for
+#: its app's lifecycle lock (10 s) and the hook's start, with 10 s to spare, so the
+#: hook's timeout ends the run, not the deadline.
+HOOK_RUN_ALLOWANCE_SECS = 20
+
+
+def _hook_run_allowance(job: CronJob | None) -> int:
+    """Seconds added to a hook job's run deadline (``HOOK_RUN_ALLOWANCE_SECS``); 0 otherwise."""
+    return HOOK_RUN_ALLOWANCE_SECS if job is not None and job.hook else 0
+
+
 def effective_wake_budget(job: CronJob) -> int:
     """Seconds :meth:`CronService._execute_with_timeout` will allow this run.
 
@@ -149,6 +160,20 @@ def effective_wake_budget(job: CronJob) -> int:
     return int(raw) if 1 <= raw <= 86400 else seams._JOB_TIMEOUT_SECS
 
 
+def starts_before_due(schedule: CronSchedule, trigger: str, started_at: float) -> bool:
+    """Whether a run is a person's Run of an ``at`` job whose time has not come.
+
+    Such a run is an extra one: the job still owes its run at the set time, so it is
+    neither removed nor parked (:func:`one_shot_consume_owed`, :func:`run_parks_one_shot`).
+    """
+    return (
+        trigger == "manual"
+        and schedule.kind == "at"
+        and schedule.at_ts is not None
+        and started_at < schedule.at_ts
+    )
+
+
 def runs_once(job: CronJob) -> bool:
     """Whether ``job`` is a one-shot: a run that succeeds is its last.
 
@@ -171,8 +196,10 @@ def run_parks_one_shot(job: CronJob) -> bool:
     plain one-shot refused for a reason it should not retry on every tick
     (``refusal_cannot_clear``: one in its own configuration, which a retry meets
     again, or a Crew API schedule's refusal other than a busy one), so it is parked.
+    A run before the job's time (``run_before_due``) never parks it, however it ended:
+    the job is not due yet, so left enabled it waits for its time.
     """
-    if job.schedule.kind != "at":
+    if job.schedule.kind != "at" or job.run_before_due:
         return False
     if job.fire_time_denied:
         return True
@@ -181,21 +208,49 @@ def run_parks_one_shot(job: CronJob) -> bool:
     return not job.run_never_started or job.refusal_cannot_clear
 
 
+def routine_changed(run: CronJob | None, listed: CronJob) -> bool:
+    """Whether ``run`` began as a routine that works in apps and ``listed``, the job as it is now,
+    is none any more: how the run ends neither pauses the job nor counts against it."""
+    return run is not None and run.routine_at_start and not listed.works_in_apps
+
+
+def routine_reworded(run: CronJob, listed: CronJob) -> bool:
+    """Whether the owner gave the one-time routine that ``run`` fired other words since, and it
+    is still theirs. They were not done: the job is kept, paused, for the owner to resume."""
+    same_time = listed.schedule == run.schedule and run.schedule.kind == "at"
+    extra = run.run_before_due  # by hand before its time, which is still to come
+    began = run.routine_at_start and not run.run_never_started
+    return began and not extra and same_time and listed.message != run.message
+
+
+def changed_since_fire(run: CronJob, listed: CronJob) -> bool:
+    """Whether another writer changed what ``run`` fired: ``listed``, the job as it is now, has
+    another schedule, is a routine no more or has other words as one. The fired one-shot's park
+    and its consume are then not this job's."""
+    return (
+        listed.schedule != run.schedule
+        or routine_changed(run, listed)
+        or routine_reworded(run, listed)
+    )
+
+
 def one_shot_consume_owed(record: CronJob, listed: CronJob | None) -> bool:
     """Whether the run ``record`` closes deletes its ``delete_after_run`` one-shot.
 
     The one copy of the rule, for the finalizer's early queue and the merge's
     consume. No consume for a fire-time DENIED run (an at-job must resume when
-    policy loosens) or a run that never STARTED (the job stays enabled and
-    retries). A failed run is parked, not consumed: its auto-pause rides the held
-    run record. Nor for a ``listed`` row another writer gave a new schedule since
-    the fire: the consume was the fired schedule's, as its park is.
+    policy loosens), a run that never STARTED (the job stays enabled and
+    retries) or a run before the job's time (``run_before_due``: it still runs
+    then). A failed run is parked, not consumed: its auto-pause rides the held
+    run record. Nor for a ``listed`` row another writer changed since the fire
+    (:func:`changed_since_fire`): the consume was the fired job's, as its park is.
     """
     return (
         record.delete_after_run
+        and not record.run_before_due
         and record.last_status != "error"
         and not (record.fire_time_denied or record.run_never_started)
-        and (listed is None or listed.schedule == record.schedule)
+        and (listed is None or not changed_since_fire(record, listed))
     )
 
 
@@ -206,12 +261,13 @@ def auto_pause_failed_one_shot(job: CronJob, last_status: str | None) -> None:
     ``error``: an error, a timeout, a cancel or a reap) is kept and auto-paused
     instead of consumed. The pause is execution-owned, so ``apply_run_record``
     persists it under the generation fence. A fire-time denial and a run whose
-    payload never started are not failed runs and keep their own handling. A job
+    payload never started are not failed runs and keep their own handling, and a run
+    before the job's time (``run_before_due``) leaves it to run then. A job
     already auto-paused is left alone, so the transition is audited once.
     """
     if not job.delete_after_run or last_status != "error" or job.auto_paused:
         return
-    if job.fire_time_denied or job.run_never_started:
+    if job.fire_time_denied or job.run_never_started or job.run_before_due:
         return
     job.enabled, job.auto_paused = False, True
     job._audit_pause_change("auto_paused")

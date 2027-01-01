@@ -1,5 +1,6 @@
 ---
 title: Host memory guard — the gateway stops the heaviest non-gateway tree at critical memory, and the conductor keeps the host healthy
+summary: "Accepted when #39188 merged on 2026-11-18. PR A (fast layer: `pressure_reclaim` in `session_memory_guard.py`, `apply_guard_report` in `work_ledger_writes.py`) shipped in [#39270](https://github.com/kirodotdev/KiroCrew/pull/39270) with the follow-up [#39755](https://github.com/kirodotdev/KiroCrew/pull/39755); PR B (per-worker view, posture-change wake, host-health rule) shipped in [#39289](https://github.com/kirodotdev/KiroCrew/pull/39289); the `psi-cgroup` trigger for a memory cgroup out of view shipped in [#40991](https://github.com/kirodotdev/KiroCrew/pull/40991). Re-audited 2026-11-22 against `229e86afa1`."
 status: implemented
 author: zejiangg (drafted with an agent session)
 created: 2026-11-18
@@ -396,8 +397,12 @@ marked command that is the harness's only child is still a root.
 when one is seen to grow.` Many small `rg`, each under the floor, stop
 nothing: on this host about 360 of them would be needed to exhaust memory.
 
-**Ranking.** Within a tier, by tree RSS
-(`_rss_tree_mb_for_pids`, `runtime_process_tree.py`). A tree under
+**Ranking.** Within a tier, by the memory the tree holds. On Linux that is the
+sum of its members' proportional set size (`smaps_rollup`, `_linux_pss_mb`):
+resident pages count a page the members share once in each of them, so a forked
+tree would read several times what stopping it frees. A member whose
+`smaps_rollup` cannot be read counts by its resident pages. macOS sums
+footprints. A tree under
 **512 MB** is never picked in any tier: stopping it frees too little to be
 worth the lost work. On Linux, the trees of a runtime whose scope uses more
 than its own `memory.high` (`memory.current` over it, which Crew sets at 99%
@@ -674,6 +679,21 @@ On Linux too a command is its process group with the groups its processes starte
 for the live sessions and for the runtimes no session entry holds, such as a sub-agent's
 companion runtime (`session_memory_guard_hold.session_engines`). A cron run's or a
 sub-agent's session is found by the engine it runs on.
+
+The per-engine memory limit compares a resident total, which counts a page several
+processes share once in each of them. So on Linux a job has two sizes, read together
+(`job_groups`): its resident size, and what it holds (PSS, which splits a shared page among
+its sharers; a process whose PSS cannot be read counts by its resident size). Of the jobs
+whose resident size alone covers what the total is over by, the limit stops the one that
+holds the most; when none covers it, the one with the largest resident size
+(`heaviest_job`). By held memory alone it could stop a job that leaves the total over the
+limit, and then another on the next tick. While sizes hold steady and a stop ends the whole
+job, the rule stops no more jobs than the largest resident size would each time; sizes that
+move between the total's read and the jobs' can break that. Of the jobs that cover the
+overshoot, the one with the highest measured PSS is not always the one whose stop frees the
+most: a page it shares with a process outside the job stays in memory. A forked job that
+holds little is still the one stopped when only its stop brings the total under the limit.
+macOS and Windows have one size for a job, and there the largest is stopped.
 
 ### 4.7 The loop watchdog through a host memory stall
 

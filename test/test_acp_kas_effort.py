@@ -251,10 +251,30 @@ async def test_clearing_to_a_workspace_default_uses_the_config_option() -> None:
 def test_a_model_kas_serves_no_effort_option_for_takes_no_level() -> None:
     provider = _kas_provider()
     assert provider.supports_effort() is True
-    # kiro-cli 3.8.1 serves no effortLevel select for amazon-ergo.
-    provider._client._model = "amazon-ergo"
+    # The model's name says it takes a level; the session's options do not.
     provider._client.supports_config_option = MagicMock(side_effect=lambda cid: cid == "model")
     assert provider.supports_effort() is False
+
+
+@pytest.mark.asyncio
+async def test_ergo_takes_no_level_from_a_kas_build_that_serves_the_option() -> None:
+    """Ergo runs at one fixed effort, so the served select offers nothing real.
+
+    A level saved for it while Crew offered one stays stored and is not sent.
+    """
+    provider = _kas_provider()
+    provider._client._model = provider._client.served_model = "amazon-ergo"
+    provider._effort_per_model = {"amazon-ergo": "high"}
+    assert provider._client.supports_config_option("effortLevel") is True
+
+    assert provider.supports_effort() is False
+    assert await provider.change_effort("high") is False
+    assert await provider.reapply_live_effort("high") is True
+    await provider._apply_initial_effort()
+
+    provider._client.set_config_option.assert_not_awaited()
+    provider._client.send_command.assert_not_awaited()
+    assert provider._effort_per_model == {"amazon-ergo": "high"}
 
 
 @pytest.mark.asyncio

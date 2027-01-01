@@ -46,6 +46,7 @@ if TYPE_CHECKING:
         should_recover_promise_only,
     )
     from kiro_crew.dashboard.chat_turn.host_refusals import _open_refusal_reasons
+    from kiro_crew.dashboard.chat_turn.prompt_assembly import _quiet_cancel_kept
     from kiro_crew.dashboard.chat_turn.recovery import _recovery_delay, _should_suppress_requeue
     from kiro_crew.dashboard.chat_turn.steer_queue import _has_user_queued_followup
     from kiro_crew.dashboard.chat_turn.tool_approval import _slot_is_trusted
@@ -815,7 +816,7 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
     # reads this, and the success record in _turn_context_usage counts the turn;
     # both read this one answer, so they cannot disagree.
     turn._turn_lands = (
-        _stop_reason != STOP_REASON_CANCELLED
+        (_stop_reason != STOP_REASON_CANCELLED or _quiet_cancel_kept(turn))
         and not _retrying_empty
         and not _recovering_promise
         and not _recovering_compaction

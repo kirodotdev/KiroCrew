@@ -883,8 +883,11 @@ applied after the env scrub at boot. Each `pod up` replaces the overrides, so an
 - Every pod's `config.json` forces `enabled=false` on the tunnel and on every
   channel that carries a config-level enable (`runtime.SEED_DISABLED_SECTIONS`),
   and `relay_enabled=false` on the tunnel, so a pod never dials the Kiro relay,
-  and the booted env scrubs `SLACK_*`, `WECOM_*`, `MICROSOFT_APP_*`, `FEISHU_*` and non-AWS
-  `*_TOKEN`, so a pod can never grab a live messaging identity — not even a
+  and the booted env scrubs `SLACK_*`, `WECOM_*`, `MICROSOFT_APP_*`, `FEISHU_*`, the loader's
+  credential keys and non-AWS names ending in `_TOKEN`, `_API_KEY`, `_SECRET`, `_PASSWORD` or
+  `_PAT` (bar two entries a pod keeps: `KIRO_API_KEY`, the pod agent's model credential, and
+  `KIROCREW_OWNER_ID`, the dashboard owner's ID, which is not a messaging credential), so a pod can
+  never grab a live messaging identity — not even a
   seeded one, which is the point: `--seed ~/.kiro/crew` clones the real config.
   It also drops every inherited temp or scratch variable (`TMPDIR`, `TMP`, `TEMP`,
   `KIROCREW_SCRATCH`, `KIRO_CHAT_LOG_FILE`) that points under the caller's scratch

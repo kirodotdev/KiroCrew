@@ -342,6 +342,7 @@ class AcpSessionHandle:
     agent_turn_pending = _sh_agent_turns.agent_turn_pending
     _take_agent_turn_frames = _sh_agent_turns._take_agent_turn_frames
     _rearm_agent_turn = _sh_agent_turns._rearm_agent_turn
+    _hold_job_wake_frame = _sh_agent_turns._hold_job_wake_frame
     stream_unsolicited = _sh_agent_turns.stream_unsolicited
     # The per-turn event loop: ``kiro_crew.acp.session_handle_dispatch``.
     _dispatch_events = _sh_dispatch._dispatch_events
@@ -543,6 +544,7 @@ class AcpSessionHandle:
         self._oracle = LivenessOracle(
             sample_min_secs=self._watchdog.wellness_sample_secs,
             cleanup_tenancy=lambda: self._runtime.session_tenancy(self._session_id),
+            cleanup_session_id=lambda: self._session_id,
             sandbox_wrapped_by_crew=lambda: self._runtime.sandbox_wrapped_by_crew,
             engine_is_child=lambda: self._runtime.engine_is_child,
             server_launches=self._remote_flat_launches,
@@ -761,6 +763,10 @@ class AcpSessionHandle:
         # not read EVENT_ELICITATION_REQUEST can never leave the tool call
         # waiting on an answer nobody will give.
         self.accepts_elicitation: bool = False
+        # (sub-session id, toolCallId) of every shell call this turn approved: KAS's
+        # folder round of one of them is yielded as the listing it is
+        # (``kas_folder_round``).
+        self._approved_shell_calls: set[tuple[str, str]] = set()
         # Request id -> the parsed ask, for every elicitation yielded and not
         # yet answered. answer_elicitation validates against it; the per-turn
         # reset and teardown cancel whatever is left.
@@ -1315,6 +1321,9 @@ class AcpSessionHandle:
     _on_agent_turn: Callable[[], None] | None = None
     _agent_turn_reading: bool = False
     _agent_turn_hold_end: asyncio.Event | None = None
+    # A job's turn a compaction request found in the queue, from its first frame on:
+    # that request's reader keeps it aside for the turn's own (``_hold_job_wake_frame``).
+    _held_job_wake: tuple[JsonRpcMessage, ...] = ()
     #: Whether a KAS job's wake turn is open in this queue (its ``turn_start`` queued,
     #: its ``turn_end`` not yet), and the permission requests it raised, newest last:
     #: a channel refuses those asks whoever reads them (``slack.wake_turns``).

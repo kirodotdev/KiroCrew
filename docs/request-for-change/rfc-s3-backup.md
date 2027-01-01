@@ -1,5 +1,6 @@
 ---
 title: Off-host backup — a bundle a dead machine cannot take with it
+summary: "The off-host destination, moved to the AWS Control app. Verified at `d6f2ed5a91`: `backup.run_snapshot_backup` and `backup.run_sessions_backup` upload through `storage.put_file`, with `nightly_enabled`, `list_remote_backups` and `_prune_remote_archives` for scheduling, listing and retention -- so crew state does reach a remote store, which the previous row denied. `snapshot.COMPONENTS` carries `memory`, `crons`, `config`, `skills`, `crew-teams`, `workspace`, `notifications`, `security`, `artifacts` and `uploads`, still no session component: sessions ride as the archive kind in the app rather than as a bundle component. The proposed `kirocrew backup setup` / `snapshot --to-s3` / `restore s3://` commands did not ship. The sessions kind is refused on Windows for want of `openat`; the snapshot kind is offered on every platform, and the document's proposed snapshot refusal on a platform with no staging mask is not shipped (fix tracked in #13550)"
 status: partial
 author: mingweic
 created: 2026-08-11

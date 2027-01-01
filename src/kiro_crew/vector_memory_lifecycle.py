@@ -434,7 +434,10 @@ def init(self: VectorMemoryStore) -> None:
         with self._db_lock:
             row = self.db.execute("PRAGMA journal_mode").fetchone()
             main = self.db.execute("PRAGMA database_list").fetchone()
-        in_wal = row is not None and str(row[0]).lower() == "wal"
+            in_wal = row is not None and str(row[0]).lower() == "wal"
+            if not in_wal:
+                # That one connection serves every read, so it keeps what it read.
+                sqlite_wal.widen_page_cache_on_network(self.db)
         # SQLite names the -wal and -shm after the path it opened, which database_list gives.
         opened = str(main[2]) if in_wal and main is not None and main[2] else ""
         self._wal_files = (opened, sqlite_wal.wal_files_on_disk(opened)) if opened else None

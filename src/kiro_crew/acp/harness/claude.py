@@ -218,6 +218,48 @@ def is_stdin_settings_refusal(error: BaseException) -> bool:
     return CLAUDE_SETTINGS_FLAG_CONFLICT in text or CLAUDE_SETTINGS_STDIN_UNKNOWN in text
 
 
+#: The latest refusing file at each real path; a refusal at a new path past the cap
+#: drops the oldest, which then just tries stdin once more.
+_STDIN_SETTINGS_REFUSED: dict[str, tuple[int, int, int, int]] = {}
+_STDIN_SETTINGS_REFUSED_CAP = 64
+
+
+def claude_cli_identity(path: str | None) -> tuple[str, int, int, int, int] | None:
+    """The file behind the Claude CLI at *path*: its real path, device, inode, size and
+    mtime. ``None`` when no path is named (the adapter's SDK runs its own binary) or it
+    cannot be read. Blocking (one ``stat``)."""
+    if not path:
+        return None
+    try:
+        real = os.path.realpath(path)
+        st = os.stat(real)
+    except OSError:
+        return None
+    return (real, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def note_stdin_settings_refused(identity: tuple[str, int, int, int, int] | None) -> None:
+    """Record that the CLI with *identity* refused settings over stdin; a no-op for
+    ``None``. It replaces the file last recorded at the same path. Logged once per file."""
+    if identity is None or stdin_settings_refused(identity):
+        return
+    real, stamp = identity[0], identity[1:]
+    _STDIN_SETTINGS_REFUSED.pop(real, None)
+    if len(_STDIN_SETTINGS_REFUSED) >= _STDIN_SETTINGS_REFUSED_CAP:
+        del _STDIN_SETTINGS_REFUSED[next(iter(_STDIN_SETTINGS_REFUSED))]
+    _STDIN_SETTINGS_REFUSED[real] = stamp
+    logger.info(
+        "Claude Code at %s refused settings over stdin; later sessions that start it "
+        "pass settings that fit the command line in --settings",
+        identity[0],
+    )
+
+
+def stdin_settings_refused(identity: tuple[str, int, int, int, int] | None) -> bool:
+    """Whether the CLI with *identity* refused settings over stdin in this process."""
+    return identity is not None and _STDIN_SETTINGS_REFUSED.get(identity[0]) == identity[1:]
+
+
 #: How the name of every claude session Crew creates starts, and the whole name of one
 #: Crew has no label for (:func:`session_title`).
 CLAUDE_SESSION_TITLE = "Kiro Crew"
@@ -584,6 +626,7 @@ class ClaudeProcessSession(ProcessSession, Protocol):
     _claude_keeps_commands_in_own_sandbox: bool
     _claude_process_loads_user_memory: bool
     _claude_cli_named: bool
+    _claude_cli_identity: tuple[str, int, int, int, int] | None
 
     async def _seed_session_settings(self) -> None:
         """Seed the session's own settings file, best-effort."""
@@ -754,8 +797,9 @@ class ClaudeLaunch(ProcessAdapter):
         and records on the session whether a settings file keeps its commands in
         Claude Code's own sandbox (:func:`_settings_keep_commands_in_own_sandbox`):
         Crew's sandbox wrap is already decided when this runs. Whether this environment
-        lets Claude Code load the user's memory files, and whether it names the CLI
-        (``_claude_cli_named``), are recorded beside it.
+        lets Claude Code load the user's memory files, whether it names the CLI
+        (``_claude_cli_named``) and the named CLI's file (``_claude_cli_identity``) are
+        recorded beside it.
         """
         _apply_claude_env_defaults(env, self.backend, self._work_dir, chat=self._serves_chat)
         self.prompt_cache_lifetime_secs = claude_prompt_cache_lifetime(env)
@@ -763,6 +807,9 @@ class ClaudeLaunch(ProcessAdapter):
         if self._session is not None:
             self._session._claude_process_loads_user_memory = loads_user_memory
             self._session._claude_cli_named = bool(env.get("CLAUDE_CODE_EXECUTABLE"))
+            self._session._claude_cli_identity = claude_cli_identity(
+                env.get("CLAUDE_CODE_EXECUTABLE")
+            )
             self._session._claude_keeps_commands_in_own_sandbox = (
                 _settings_keep_commands_in_own_sandbox(
                     self._session, self._work_dir, claude_config_dir(env, work_dir=self._work_dir)

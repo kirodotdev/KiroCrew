@@ -368,7 +368,7 @@ function PlaceholderPane({
     .filter((s) => !occupied.includes(s.key))
     .filter(
       (s) =>
-        !search.trim() || includesFolded((s.title || '') + s.key + (s.agent || ''), search),
+        !search.trim() || includesFolded((s.title || '') + s.key + (s.agent || ''), search.trim()),
     )
     .sort((a, b) => {
       if (!!a.pending_approval !== !!b.pending_approval) return a.pending_approval ? -1 : 1

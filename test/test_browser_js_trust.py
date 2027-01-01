@@ -30,6 +30,8 @@ _PAGE = "https://app.example/form"
 def _quiet(_floor_monkeypatch: pytest.MonkeyPatch) -> Any:
     from unittest.mock import MagicMock
 
+    # The synthetic app slot belongs to an installed app with an acting browser.
+    _floor_monkeypatch.setattr(mod.browser_sites, "app_browser_mode", lambda app: "act")
     _floor_monkeypatch.setattr(mod, "_sel", lambda: MagicMock())
     _floor_monkeypatch.setattr(bht, "_pending", {})
     hub_mod.reset_live_hub()

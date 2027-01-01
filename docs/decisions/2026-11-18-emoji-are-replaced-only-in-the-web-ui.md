@@ -1,5 +1,6 @@
 # Emoji are replaced with icons only where a person sees the web UI
 
+Summary: Emoji are replaced with lucide icons only where a person sees the web UI (the dashboard and the backend text it shows); the command line, `kirocrew doctor`, CI output, Slack and other chat apps may keep emoji.
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-11-18
 

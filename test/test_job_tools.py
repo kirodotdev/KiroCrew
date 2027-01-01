@@ -71,8 +71,11 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     "kirocrew-mate-worker": 1_200,
     # ``nothing_to_do`` alone, 257 measured with :func:`_engine_tokens`; plus 5%, the
     # next 50 up; then cut by the prompt diet (2026-12, -16 tokens: 257 -> 241), and
-    # that plus 5%, the next 50 up, is still 300.
-    "kirocrew-mate-conductor": 300,
+    # that plus 5%, the next 50 up, is still 300; then +6,050 for the conductor's
+    # dispatch row less ``wait``, ``session_status``, ``work_brief`` and
+    # ``monitor_start`` (5,767 measured: 241 -> 6,008, plus 5%, the next 50 up), so a
+    # Bot's first dispatch, ledger write and patrol read each skip a load step.
+    "kirocrew-mate-conductor": 6_350,
     # 7,653 with ``mcp_server_wait`` (63 tokens, on every row): the next 50 up; then
     # +50 for the ``git_commit`` acceptance shape in ``work_ledger_record``; then +100
     # for the reach sentence on the session_send, session_read_message and
@@ -95,9 +98,11 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # for ``guidance`` on ``work_dispatch``, served in every build but LTS since worker
     # guidance left Feature previews (88 measured: 9,089 -> 9,177, the next 50 up);
     # then cut by the prompt diet (2026-12, -202 tokens: 9,177 -> 8,975, the next 50
-    # up), from ``resource_status``, ``session_status`` and ``wait``.
-    "kirocrew-pipeline-conductor": 9_000,
-    "kirocrew-security-conductor": 9_000,
+    # up), from ``resource_status``, ``session_status`` and ``wait``; then +50 for
+    # ``deliver`` on ``monitor_start``, its one-line description cut to the minimum (38
+    # measured: 8,990 -> 9,028, the next 50 up).
+    "kirocrew-pipeline-conductor": 9_050,
+    "kirocrew-security-conductor": 9_050,
     # 7,808 with it: the next 50 up; then +50 for the ``git_commit`` shape; then +100
     # for the same reach sentence (7,888 -> 7,996, the next 50 up); then +150 for
     # ``skills`` (7,996 -> 8,133, the next 50 up); then +100 for ``pending_wake_at``
@@ -107,10 +112,11 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # and ``session_status`` (8,379 -> 9,194, the next 50 up); then +50 for the same
     # served limits (45 measured: 9,196 -> 9,241, the next 50 up); then +100 for the
     # same ``guidance`` field (88 measured: 9,249 -> 9,337, the next 50 up); then cut
-    # by the prompt diet (2026-12, -202 tokens: 9,337 -> 9,135, the next 50 up).
-    "kirocrew-conductor": 9_150,
-    "kirocrew-ledger-conductor": 9_150,
-    "kirocrew-team-lead": 9_150,
+    # by the prompt diet (2026-12, -202 tokens: 9,337 -> 9,135, the next 50 up); then
+    # +50 for the same ``deliver`` argument (38 measured: 9,150 -> 9,188, the next 50 up).
+    "kirocrew-conductor": 9_200,
+    "kirocrew-ledger-conductor": 9_200,
+    "kirocrew-team-lead": 9_200,
 }
 
 
@@ -206,10 +212,10 @@ def test_the_custom_agent_row_fits_its_budget():
 
 
 #: The same bound for :data:`DESKTOP_CHAT_TOOLS`, in every request of a desktop agent chat
-#: beside its agent's row: 4,643 measured with :func:`_schema_tokens` (3,137 for the eleven
-#: Computer Use tools, 1,506 for the five the chat is given; ``computer_click`` 660,
-#: ``computer_drag`` 624, ``screen_draw`` 830), plus 5%, the next 50 up.
-DESKTOP_CHAT_TOOL_BUDGET = 4_900
+#: beside its agent's row: 4,928 measured with :func:`_schema_tokens` (3,166 for the eleven
+#: Computer Use tools, 1,762 for the five the chat is given; ``computer_click`` 660,
+#: ``computer_drag`` 624, ``screen_draw`` 903), plus 5%, the next 50 up.
+DESKTOP_CHAT_TOOL_BUDGET = 5_200
 
 
 def test_the_desktop_chats_tools_are_the_real_ones_and_fit_their_budget():
@@ -306,11 +312,35 @@ class TestJobToolIds:
         assert "kirocrew-core::spawn_run" not in mate_worker
         assert set(worker) - set(mate_worker) == {"kirocrew-core::spawn_run"}
 
-    def test_a_bots_chat_keeps_only_its_quiet_end_direct(self):
-        """A Bot's heartbeat wake ends on ``nothing_to_do``; deferred, every quiet
-        wake would pay a load first. Nothing else the Bot's chat mounts joins it."""
-        assert job_tool_ids("kirocrew-mate-conductor", {"tools": _ALL_SERVERS}) == [
+    def test_a_bots_chat_keeps_its_dispatch_tools_and_quiet_end_direct(self):
+        """A Bot's chat dispatches as a conductor does, so its dispatch and patrol
+        tools ride with ``nothing_to_do``, the call a quiet heartbeat wake ends on.
+        Its spec file never names ``@kirocrew-dashboard``: that server arrives at
+        session level, and the row's dashboard tools are listed anyway."""
+        bot_spec = {"tools": ["tool_search", "@kirocrew-core", "@kirocrew-work"]}
+        left_out = {
+            "kirocrew-core::wait",
+            "kirocrew-core::monitor_start",
+            "kirocrew-dashboard::session_status",
+            "kirocrew-work::work_brief",
+        }
+        expected = (set(JOB_TOOLS["kirocrew-conductor"]) - left_out) | {
             "kirocrew-core::nothing_to_do"
+        }
+        assert job_tool_ids("kirocrew-mate-conductor", bot_spec) == sorted(expected)
+        assert "kirocrew-dashboard::work_dispatch" in expected
+
+    def test_only_a_bots_chat_counts_the_session_level_dashboard(self):
+        """Another agent whose spec does not mount ``@kirocrew-dashboard`` gets none
+        of its row's dashboard tools."""
+        spec = {"tools": ["tool_search", "@kirocrew-core", "@kirocrew-work"]}
+        assert not [
+            t for t in job_tool_ids("kirocrew-conductor", spec) if t.startswith("kirocrew-dash")
+        ]
+        assert not [
+            t
+            for t in job_tool_ids("kirocrew-mate-conductor", spec, custom=True)
+            if t.startswith("kirocrew-dash")
         ]
 
     def test_a_spec_under_a_shipped_name_that_mounts_no_row_tool_lists_nothing(self):

@@ -1,5 +1,6 @@
 ---
 title: Serve app UI scripts from the protected copy by default
+summary: "Nothing on main. Proposes turning `agent.apps_ui_protected_copy` on by default; the code is [#48798](https://github.com/kirodotdev/KiroCrew/pull/48798). Read at main `1cc96c31c2`."
 status: draft
 author: JLargent42, with Kiro Crew
 created: 2026-12-10

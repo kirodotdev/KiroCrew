@@ -602,6 +602,7 @@ starts with. If none is set, it uses the proxy in the Windows or macOS settings.
   If your computer can look the host up itself, the proxy is asked for the host's address,
   not its name. A proxy that allows by name only can refuse that.
 - Only an `https://` address goes through the proxy. An `http://` address is reached directly.
+- A value without a scheme, such as `proxy.example.com:8080`, is used as `http://proxy.example.com:8080`.
 - A setup (PAC) script or a SOCKS proxy alone is not used. Set `HTTPS_PROXY` instead.
 
 Restart the gateway after a change to a variable, then start a new chat.
@@ -653,6 +654,11 @@ on another port with `KIROCREW_PORT`.
 
 ### Context window filling up
 
+To compact a chat yourself, open the context meter under the message box and
+press **Compact now**, or send `/compact`. Your messages stay on screen; the
+agent continues from a summary of them. The button is not shown on a backend
+that has no manual compaction, and it waits while a response is running.
+
 Kiro Crew auto-compacts at `session.autocompact_pct` context usage (70% by
 default for a new install — an existing `config.json` keeps whatever value it
 already stores, which for installs created before this default changed is
@@ -696,7 +702,7 @@ dropped, compacts as an ordinary KAS chat does (above). If compaction fires ofte
 Building and testing apply to a Kiro Crew source checkout, not to an installed
 package. The backend's test tools live in the `dev` extra, so a plain
 `pip install -e .` has no `pytest`. Install with `pip install -e ".[dev]"` and run
-the change-scoped gate with `python3 scripts/local-gate.py`; the
+the tests your change can break with `python3 scripts/local-gate.py`; the
 [install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/install.md#b-from-source-development)
 and
 [CONTRIBUTING.md](https://github.com/kirodotdev/KiroCrew/blob/main/CONTRIBUTING.md#tests)

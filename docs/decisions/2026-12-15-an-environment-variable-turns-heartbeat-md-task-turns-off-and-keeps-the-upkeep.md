@@ -1,5 +1,6 @@
 # An environment variable, `KIROCREW_HEARTBEAT_TASKS`, turns HEARTBEAT.md task turns off and the heartbeat's upkeep keeps running
 
+Summary: `KIROCREW_HEARTBEAT_TASKS=0` (or `false`, `no`) in the gateway's environment starts no turn for the tasks in `HEARTBEAT.md` while the heartbeat's backup, search index rebuild, retention and idle consolidation keep running; the tasks stay in the file, it is on when unset, and there is no config key or Settings field for it.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-15
 

@@ -68,7 +68,7 @@ describe('desktop agent panel: the menu bar item\'s face', () => {
     await waitFor(() => expect(bridge.reportState).toHaveBeenLastCalledWith({ live: true, listening: true, tray: 'mic' }))
     act(() => { view.store.dispatch(setQuestionCard({ slot: SLOT, ask_id: 'ask-1', questions: QUESTIONS })) })
     await faceIs('needs')
-    expect(screen.getByTestId('desktop-agent-panel')).toHaveAttribute('data-view', 'orb')
+    expect(screen.getByTestId('desktop-agent-panel')).toHaveAttribute('data-view', 'mark')
   })
 
   it('is needs while a card waits after the run ended with its ending unread, and the ending\'s once it is answered', async () => {
@@ -90,10 +90,8 @@ describe('desktop agent panel: the menu bar item\'s face', () => {
   it.each([
     ['shows at once', false],
     ['waits for the window\'s room first', true],
-  ])('gives an ending that comes while the run is open no badge, and the next summons shows the input: it %s', async (_how, waits) => {
+  ])('gives an ending that comes while the person looks at the run no badge, and the next summons shows the input: it %s', async (_how, waits) => {
     const view = mount(state('running'))
-    await viewIs('mark')
-    fireEvent.click(screen.getByTestId('desktop-agent-mark'))
     await viewIs('island')
     fx.held = waits
     act(() => {
@@ -117,7 +115,7 @@ describe('desktop agent panel: the menu bar item\'s face', () => {
 
   it('keeps an ending that came under a card\'s own face unread: once the card goes, done', async () => {
     const view = mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
     act(() => { view.store.dispatch(setQuestionCard({ slot: SLOT, ask_id: 'ask-3', questions: QUESTIONS })) })
     await screen.findByTestId('compact-question-card')
     await viewIs('island')
@@ -152,7 +150,7 @@ describe('desktop agent panel: the menu bar item\'s face', () => {
       expect(bridge.hidePanel).not.toHaveBeenCalled()
       fireEvent.pointerEnter(screen.getByTestId('desktop-agent-frame'), { pointerType: 'mouse' })
       act(() => { vi.advanceTimersByTime(200) })
-      expect(screen.getByTestId('desktop-agent-caption')).toHaveTextContent('It is 4.')
+      expect(screen.getByTestId('desktop-agent-reply')).toHaveTextContent('It is 4.')
       expect(lastFace()).toBe('rest')
       fireEvent.pointerLeave(screen.getByTestId('desktop-agent-frame'), { pointerType: 'mouse' })
       act(() => { vi.advanceTimersByTime(500) })
@@ -197,8 +195,8 @@ describe('desktop agent panel: the menu bar item\'s face', () => {
     type('add milk to my groceries')
     enter()
     await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
-    // The request is on its way: the icon again.
-    await viewIs('orb')
+    // The request is on its way: the icon and its line again.
+    await viewIs('mark')
     act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('running')) })
     const orb = () => screen.getByTestId('desktop-agent-orb')
     await waitFor(() => expect(document.activeElement).toBe(orb()))
@@ -240,7 +238,7 @@ describe('desktop agent panel: the menu bar item\'s face', () => {
     expect(lastFace()).toBe('done')
     act(() => shortcut())
     await viewIs('island')
-    expect(screen.getByTestId('desktop-agent-now')).toHaveTextContent('Done')
+    expect(screen.getByTestId('desktop-agent-reply')).toHaveTextContent('It is 4.')
     await faceIs('rest')
   })
 
@@ -258,9 +256,12 @@ describe('desktop agent panel: the menu bar item\'s face', () => {
     await viewIs('island')
     expect(lastFace()).toBe('done')
     escape()
-    // Closed to the run's one row, which waits for room too.
-    await viewIs('mark')
+    // With nothing running it hides the panel.
+    expect(bridge.hidePanel).toHaveBeenCalledTimes(1)
+    act(() => panelHidden())
+    await viewIs('orb')
     expect(lastFace()).toBe('done')
+    act(() => panelShown())
     fx.held = false
     act(() => shortcut())
     await viewIs('island')

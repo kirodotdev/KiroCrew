@@ -15,7 +15,7 @@ Read the gateway-wide settings on a fixed list.
 | Stability | experimental |
 | Callers the API defines | The owner, with the owner's own sign-in. |
 
-Proposed amendment, 2026-12-23. An owner whose gateway has no dashboard reads these settings and no others: agent.model, agent.fallback_model, agent.acp_backend, agent.max_subagents, cron.max_workers, agent.log_level and timezone. Each has the value the gateway loads (value), what config.json stores (saved), which file sets it (source) and whether a restart is needed before the value is in use (restart_pending). While a save is on its way an answer may show a value that is not saved yet; read again. No other setting is named or returned. An unreadable config.json is 500 config_unreadable. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+Proposed amendment, 2026-12-23. An owner whose gateway has no dashboard reads these settings and no others: agent.model, agent.fallback_model, agent.acp_backend, agent.max_subagents, cron.max_workers, agent.log_level and timezone. Each has the value the gateway loads (value), what config.json stores (saved), which file sets it (source) and whether a restart is needed before the value is in use (restart_pending). While a save is on its way an answer may show a value that is not saved yet; read again. It also says what a change needs (accepted amendment, 2026-12-29): the version to send, whether the setting can be changed (writable), when a change takes effect (takes_effect) and, for the harness, the choices. No other setting is named or returned. An unreadable config.json is 500 config_unreadable. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
 
 Request headers:
 
@@ -24,7 +24,7 @@ Request headers:
 | `Crew-API-Version` | string | no | The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old. |
 | `X-Request-Id` | string | no | A caller may supply its own; an id assigned by an intermediary in front of the gateway wins. |
 
-Response `200`: Every setting on the list.
+Response `200`: Every setting on the list, and the version a change must send.
 
 Response headers:
 
@@ -37,6 +37,7 @@ Response body fields (`application/json`), [OwnerSettings](schemas.md#ownersetti
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `version` | string | no | Send it with a change. It moves when config.json or config.local.json holds another value for a setting on the list, and only then. |
 | `settings` | object | yes | One entry per setting on the list, by its key, such as agent.model. |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
@@ -47,3 +48,57 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | 403 | `owner_only`, `lts_gate_closed` | owner_only: the caller is not the host owner; lts_gate_closed: an LTS build is locked until its owner signs in to Kiro |
 | 500 | `config_unreadable`, `internal_error` | config_unreadable: config.json could not be read as settings; internal_error: the gateway could not answer |
 | 503 | `audit_unavailable`, `instance_unavailable` | audit_unavailable: the security event log cannot start; instance_unavailable: the crew is offline |
+
+## PATCH /v1/crew/owner/settings
+
+Change one or more of those settings in one write.
+
+| About | This endpoint |
+|---|---|
+| Status | Available now: owner only |
+| Tier | Owner |
+| Stability | experimental |
+| Callers the API defines | The owner, with the owner's own sign-in. |
+
+Accepted amendment, 2026-12-29. Send the version of the last read and the settings to change. All of them are saved in one write, or none is. A setting that is not on the list is 400 setting_not_available and its value is never returned; param names it. Each value passes the checks the dashboard makes for the same setting, else 400 invalid_request. A harness this machine's policy does not allow, or a setting this build fixes, is 403 locked_by_policy. An empty agent.acp_backend is judged as the harness new sessions would then use. An unreadable file is 500 config_unreadable and a failed save 500 config_write_failed. After any of these, and after a 409, nothing is saved, unless the message says the settings were saved. Three errors can say so: 503 setup_marker_write_failed, when the record that first setup is complete was not written, 500 config_unreadable, when another program broke the file before it was read back, and 500 internal_error, when a step after the save failed. A new chat uses a new harness or model, and so does the next turn of a POST /v1/responses conversation, unless a more specific setting decides it. An open chat that picked its own keeps it. Another open chat can move to the new one, at its next turn or when its engine session next starts. A Bot that cannot use the new harness runs on KAS. A setting that needs a restart is saved and answered with restart_pending true; the gateway does not restart by itself. Each changed setting is recorded in the SEL before the save and again after it, with the caller, the version sent and the value before and after. The settings sent that change nothing are recorded together in one row, and a change that is not made writes one row with the reason and the names of the settings on the list that were sent, with no value; when the log cannot be written, the answer is 503 audit_unavailable and nothing is saved. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before the body is read. From another machine, the owner's dashboard sign-in on the gateway's own port can make this change, and an owner_remote credential cannot: it gets 403 owner_only.
+
+Request headers:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `Crew-API-Version` | string | no | The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old. |
+| `X-Request-Id` | string | no | A caller may supply its own; an id assigned by an intermediary in front of the gateway wins. |
+
+Request body fields (`application/json`), [OwnerSettingsUpdate](schemas.md#ownersettingsupdate):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `version` | string | yes | The version of the last read. |
+| `settings` | object | yes | The new value of each setting to change, by its key. |
+
+Response `200`: Every setting on the list after the change, and the new version.
+
+Response headers:
+
+| Name | Type | Description |
+|---|---|---|
+| `X-Request-Id` | string | One id per request, supplied by the caller or an intermediary, or generated by the gateway. Also written to the audit log and the error body. |
+| `Crew-API-Version` | string | The server's minor version, for example 1.3. |
+
+Response body fields (`application/json`), [OwnerSettings](schemas.md#ownersettings):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `version` | string | no | Send it with a change. It moves when config.json or config.local.json holds another value for a setting on the list, and only then. |
+| `settings` | object | yes | One entry per setting on the list, by its key, such as agent.model. |
+
+Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
+
+| Status | Codes | Notes |
+|---|---|---|
+| 400 | `invalid_request`, `setting_not_available` | invalid_request: the body or a value is not valid; setting_not_available: a setting that is not on the list. param names the field or the setting. Nothing was saved |
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only`, `locked_by_policy`, `lts_gate_closed` | owner_only: the caller is not the host owner; locked_by_policy: this machine's policy does not allow the value, or this build fixes the setting; lts_gate_closed: an LTS build is locked until its owner signs in to Kiro. Nothing was saved |
+| 409 | `settings_changed`, `config_overlay_owned`, `acp_backend_sandbox_refused`, `file_pending_review` | settings_changed: a setting on the list changed since the version sent; config_overlay_owned: config.local.json decides this setting and would override the saved value; acp_backend_sandbox_refused: the harness cannot start in this machine's sandbox; file_pending_review: the save waits on an edit of the settings file the owner has not reviewed. Nothing was saved |
+| 500 | `config_unreadable`, `config_write_failed`, `internal_error` | config_unreadable: config.json could not be read as settings, before the save or, when the message says the settings were saved, after it; config_write_failed: the save failed and nothing was saved; internal_error: the gateway could not answer; read the settings again to see what is saved |
+| 503 | `audit_unavailable`, `setup_marker_write_failed`, `prune_in_progress`, `instance_unavailable` | audit_unavailable: the change could not be recorded, so nothing was saved; setup_marker_write_failed: the settings were saved, but the record that first setup is complete was not; prune_in_progress: the Bot roster is being tidied, retry later; instance_unavailable: the crew is offline |

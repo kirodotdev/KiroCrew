@@ -30,7 +30,7 @@ from .ingestion import FileTooLargeError, run_to_completion
 from .kiroignore import KIROIGNORE_FILENAME
 from .kiroignore import load as load_kiroignore
 from .readers import FileReader, open_shared
-from .store import is_auto_registered
+from .store import MOUNT_POINT_PROP, is_auto_registered
 
 # Paths are logged with %r: a name read from disk may hold a line break, and %s
 # would write the text after it as a log record of its own.
@@ -364,6 +364,20 @@ def max_files_prop(props: dict) -> int:
     return int(value) or DEFAULT_MAX_FILES
 
 
+def scan_max_files(props: dict) -> int:
+    """The ``max_files`` cap a folder scan applies, shared with the add-source preview.
+
+    A non-negative, non-bool int is used as stored, ``0`` included, so ``0`` caps
+    every file. Any other value reads through :func:`max_files_prop`: a string,
+    float or null would raise in the scan's comparison or slice, and a negative int
+    would slice from the end and drop the oldest files.
+    """
+    value = props.get("max_files", DEFAULT_MAX_FILES)
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return max_files_prop(props)
+
+
 def estimate_scan_cost(discovered: list[tuple[str, float]], *,
                        max_files: int = DEFAULT_MAX_FILES) -> dict:
     """What a first full scan of *discovered* would cost, in files and LLM calls.
@@ -487,11 +501,7 @@ class FolderWatcher:
             logger.warning("Folder source %s path missing: %r", source_id, uri)
             return {"error": f"Directory not found: {uri}"}
 
-        # An int cap is used as stored, 0 included. Any other shape (a string, a
-        # float, null) would raise in the comparison or the slice below, so it
-        # reads through max_files_prop, as the preview and spend estimate do.
-        raw_cap = props.get("max_files", DEFAULT_MAX_FILES)
-        max_files = raw_cap if isinstance(raw_cap, int) else max_files_prop(props)
+        max_files = scan_max_files(props)
         source_type = source.get("source_type", "local_folder")
         filters = walk_filters(props, source_type)
 
@@ -508,10 +518,36 @@ class FolderWatcher:
         pattern_ignored: set[str] = set()
         unlisted: set[str] = set()
         unseen_real: set[str] = set()
-        discovered = await asyncio.to_thread(
-            self._walk, uri, screened_out=screened, tracked=set(existing),
-            pattern_ignored=pattern_ignored, unlisted=unlisted,
-            unlisted_real=unseen_real, **filters)
+
+        def _look() -> tuple[list[tuple[str, float]], bool, bool]:
+            def _folder() -> tuple[str, bool]:
+                root = os.path.realpath(uri)  # ``ismount`` says no to a link
+                return root, os.path.ismount(root)
+
+            before = _folder()
+            found = self._walk(
+                uri, screened_out=screened, tracked=set(existing),
+                pattern_ignored=pattern_ignored, unlisted=unlisted,
+                unlisted_real=unseen_real, **filters)
+            after = _folder()
+            return found, before[1] or after[1], before == after
+
+        discovered, on_drive, steady = await asyncio.to_thread(_look)
+        # A drive that is off leaves its mount point behind as an empty folder. Nothing was
+        # deleted, so the scan ends, as does one under which a drive or a link changed.
+        # From the row: *source* can be a copy from before the last scan.
+        row = await asyncio.to_thread(lambda: self.store.db.execute(
+            "SELECT properties FROM sources WHERE id = ?", (source_id,)).fetchone())
+        was_mount = _source_props(dict(row or {})).get(MOUNT_POINT_PROP) is True
+        unseen = not steady or (was_mount and not on_drive and not discovered)
+        # Before the end below: a drive that goes in its first scan is known in the next.
+        if on_drive != was_mount and (on_drive or not unseen):
+            await asyncio.to_thread(
+                self.store.merge_source_properties, source_id,
+                set_keys={MOUNT_POINT_PROP: on_drive})
+        if unseen:
+            logger.warning("Folder source %r drive off or changed in the scan: %r", source_id, uri)
+            return {"error": "The folder's drive is off, or the folder changed during the scan"}
 
         # Capture all discovered paths before cap (for accurate deletion detection)
         all_discovered_paths = {fp for fp, _ in discovered}

@@ -39,6 +39,27 @@ describe('AssistantMessage Read aloud item', () => {
     expect(onSpeak).toHaveBeenCalledWith(reply)
   })
 
+  it('reads the version on screen, not the stored one', () => {
+    const onSpeak = vi.fn()
+    const note = '[STEERING steer-1a: I left it.]'
+    renderWithProviders(
+      <AssistantMessage content={note} isStreaming={false} slotRunning={false} variants={[{ content: reply }, { content: note }]} variantIdx={1} onSpeak={onSpeak} />,
+    )
+    fireEvent.click(screen.getByLabelText('Previous version'))
+    openOverflow()
+    fireEvent.click(screen.getByTestId('speak-message'))
+    expect(onSpeak).toHaveBeenCalledWith(reply)
+  })
+
+  it('offers no reading for a reply that is only a steering note, which the voice leaves out', () => {
+    renderWithProviders(
+      <AssistantMessage content="[STEERING steer-1a: I left it.]" isStreaming={false} slotRunning={false} onSpeak={() => {}} onRegenerate={() => {}} />,
+    )
+    const more = screen.queryByTitle('More actions')
+    if (more) openOverflow()
+    expect(screen.queryByTestId('speak-message')).toBeNull()
+  })
+
   it('reads "Stop reading" while audio plays, because picking it then stops the reading', () => {
     const { store, onSpeak } = mountInStore()
     act(() => { store.dispatch(setVoicePlaying(true)) })

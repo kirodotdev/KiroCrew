@@ -32,6 +32,7 @@ import { reopenCrewSession } from './CrewWorkerList'
 import { spawnHoldReason } from '../../../utils/spawnApprovalText'
 import { approveLabel, asNamed, isIrreversible } from '../../../components/chat-input/sessionAllow'
 import { SessionRiskLine } from '../../../components/HighRiskLine'
+import { SafetyFlagLine } from '../../../components/SafetyFlagLine'
 
 export function RestoredQuestionNotice({ slot, question, title, onDismiss, onOpenSession }: {
   slot: string
@@ -120,10 +121,12 @@ function CrewCardNotice({ item, title, onOpenSession, bare }: {
   // Nothing is lost: the request waits on the server, and a retry is one click.
   const reopenNotice = reopenFailed && <ErrorNotice variant="inline" message={t('commandCenter.worker_reopen_failed')} askAgent />
   const onCard = <p className="text-[12px] text-warn break-words min-w-0 flex-1">{t('commandCenter.crew_approval_on_card', { name: rootTitle })}</p>
+  const flag = <SafetyFlagLine flagged={item.safety_flagged || item.approval?.safety_flagged} />
   // In the bell the host row already shows the heading and its session, and the way out
   // is drawn as on every other card that leaves the bell.
   if (bare && (!rootRow || onOpenSession)) return <section className={cardFrame(bare, 'space-y-2')} data-testid="crew-approval-notice">
     {onCard}
+    {flag}
     <div className="flex" data-answer-actions>
       <Btn className={LEAVE_BTN_CLASS} onClick={rootRow ? () => onOpenSession?.(root) : openClosedRoot} disabled={reopening} data-testid={rootRow ? undefined : 'crew-approval-reopen-root'}>{linkLabel}</Btn>
     </div>
@@ -141,6 +144,7 @@ function CrewCardNotice({ item, title, onOpenSession, bare }: {
     </div>
     {!bare && !rollup && <p className="text-[12px] text-muted break-words">{t('commandCenter.from_session', { name: title })}</p>}
     {!bare && onCard}
+    {flag}
     {reopenNotice}
   </section>
 }
@@ -158,6 +162,7 @@ function MateChatNotice({ item, title, bare }: { item: AttentionItem; title: str
       <Link to={mate?.agent ? `/members?member=${encodeURIComponent(mate.agent)}` : '/members'} state={mate?.agent ? openSessions : undefined} className="text-accent text-[12px] inline-flex items-center gap-1 shrink-0">{t('pages.membersPage.team_open_chat')}<ArrowUpRight size={13} /></Link>
     </div>
     <p className="text-[12px] text-warn break-words">{t('pages.membersPage.team_waiting_in_chat')}</p>
+    <SafetyFlagLine flagged={item.safety_flagged} />
   </section>
 }
 
@@ -380,6 +385,7 @@ export default function AttentionCard({ item, title, context, onDraftChange, dra
         and an approval the decide found gone is status too. */}
     <StatusNotice tone="info" message={expired ? t('components.approvalCard.approval_no_longer_pending') : null} />
     <ErrorNotice message={restored ? restoredNotice : expired ? null : failure} />
+    <SafetyFlagLine flagged={item.safety_flagged} />
     {restored ? null
       : delivered ? <p role="status" className="text-sm text-ok flex items-center gap-2"><Check size={15} />{t('commandCenter.recorded')}</p>
       : item.question ? <QuestionCard questions={followUpQuestions || item.question.questions} askId={item.question.ask_id} draftAnswers={seed} submitLabel={t('commandCenter.send_answer')} busy={mutation.isPending || sending} onDraftChange={keepDraft} onSubmit={answers => submit({ answers })} />
@@ -396,6 +402,7 @@ export default function AttentionCard({ item, title, context, onDraftChange, dra
           {!bare && <p className="text-[12px] text-muted">{t('commandCenter.reject_help')}</p>}
           {!bare && <p className="text-[12px] text-muted">{t('commandCenter.shared_request_help')}</p>}
           <SessionRiskLine sessionAllow={item.approval.session_allow} softConfirm={item.approval.soft_confirm} />
+          <SafetyFlagLine flagged={item.approval.safety_flagged} />
           {beforeActions}
           {/* No `data-answer-actions` (a host card's sticky foot): these buttons
               authorize the request above, so they never stay in view without it. */}

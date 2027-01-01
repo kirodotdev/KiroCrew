@@ -274,6 +274,11 @@ class AgentAuthDeclaration:
     #: re-spell where its file lands, never name a different file.
     override_relative_leaves: Tuple[str, ...] = ()
 
+    #: What a person types to sign in: the command to run in a terminal, then what to
+    #: type inside it (``("pi", "/login")``). The panel shows it beside the remedy, so
+    #: it is a command and never prose. Empty when no one command signs it in.
+    sign_in_steps: Tuple[str, ...] = ()
+
     #: The phrase in this harness's OWN error text that means it cannot reach a
     #: model until the operator signs it in or configures a provider.
     #:
@@ -442,6 +447,21 @@ KAS_SIGN_IN_NOT_RENEWED = (
     "Couldn't renew your Kiro sign-in. You don't need to sign in again. Try again in a "
     "minute. If it keeps happening, check your network."
 )
+
+
+def renewal_failure(organization_blocked: bool) -> tuple[str, str]:
+    """The text and the error tag of a renewal that failed without a refusal.
+
+    *organization_blocked* is that renewal's own answer, never an older one's: the rule
+    wins over "try again in a minute", since waiting changes nothing.
+    """
+    from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED_TEXT
+
+    if organization_blocked:
+        return ORGANIZATION_BLOCKED_TEXT, "organization_blocked"
+    return KAS_SIGN_IN_NOT_RENEWED, "sign_in_not_renewed"
+
+
 #: The same sign-in as a terminal names it: the command first, because a host
 #: reached by ssh may have no browser to open the dashboard in.
 KAS_TERMINAL_SIGN_IN = f"Sign in with `kirocrew kas login` (or in the dashboard: {_KAS_CARD})"
@@ -531,6 +551,7 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         # still refuses that leaf to the AGENT's file tools, so the two controls
         # cover different readers rather than cancelling each other.
         adapter_own_leaves=(".codex/auth.json",),
+        sign_in_steps=("codex login",),
         sign_in_remedy=(
             "Codex is a separate tool that signs in on its own — complete its "
             "sign-in, or name a model provider in ~/.codex/config.toml "
@@ -564,6 +585,7 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         # nothing to carve an exception out of. Declaring an exclusion anyway would
         # be an assertion about a control that never runs.
         adapter_own_leaves=(),
+        sign_in_steps=("claude",),
         sign_in_remedy=(
             "Claude Code is a separate app you sign into yourself — run claude in "
             "a terminal on the gateway host and complete its sign-in. "
@@ -598,6 +620,7 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         # States the ACTION only, and asserts no state, because for this harness
         # there may be no state to assert: a model served locally on the operator's
         # own machine needs no sign-in at all.
+        sign_in_steps=("opencode auth login",),
         sign_in_remedy=(
             "OpenCode signs in on its own — run opencode auth login in a terminal "
             f"on the gateway host to reach a hosted model. {HOST_TERMINAL_NOTE} "
@@ -670,6 +693,7 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         # Action only, and no state, because for this harness there may be no state
         # to assert: a model served locally on the operator's own machine needs no
         # provider secret at all.
+        sign_in_steps=("goose configure",),
         sign_in_remedy=(
             "goose signs in on its own — run goose configure in a terminal on the "
             "gateway host to name a provider and store its key. "
@@ -723,6 +747,7 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         adapter_own_leaves=(".pi/agent/auth.json",),
         # Action only, no state: a model served locally on the operator's own
         # machine needs no sign-in, only a provider entry.
+        sign_in_steps=("pi", "/login"),
         sign_in_remedy=(
             "Pi signs in on its own — run pi in a terminal on the gateway host and use "
             f"its /login command to reach a hosted model. {HOST_TERMINAL_NOTE} "
@@ -869,6 +894,7 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         adapter_own_leaves=(".copilot/config.json",),
         # Action only, and no state: a provider of the operator's own
         # (``COPILOT_PROVIDER_BASE_URL``) needs no GitHub sign-in at all.
+        sign_in_steps=("copilot login",),
         sign_in_remedy=(
             "GitHub Copilot CLI signs in on its own — run copilot login in a "
             "terminal on the gateway host, or sign the GitHub CLI in there with gh "
@@ -914,6 +940,7 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         adapter_own_leaves=(".local/share/mimocode/auth.json",),
         # Action only, no state: a provider configured in the project's
         # mimocode.json may need no sign-in at all.
+        sign_in_steps=("mimo providers login",),
         sign_in_remedy=(
             "MiMo Code signs in on its own — run mimo providers login in a terminal "
             "on the gateway host to reach a hosted model, or name a provider in the "

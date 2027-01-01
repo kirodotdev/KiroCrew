@@ -156,6 +156,7 @@ def _tool_stall_recovery_message(turn: _ChatTurn) -> str:
 async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
     """Recover from the stop reasons the turn can retry on its own."""
     from kiro_crew.dashboard import gateway_notice as gn
+    from kiro_crew.dashboard.failed_job_turns import cut_by_engine_death
 
     _is_synthetic = turn._is_synthetic
     _prompt_depth = turn._prompt_depth
@@ -522,6 +523,14 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                     **_rc_args,
                 )
                 turn.died_notice = "chat_stopped_agent_restarting"
+        elif cut_by_engine_death(turn):
+            _emit_error(
+                turn,
+                f"⟳ Connection lost{_rc_suffix} — retrying...",
+                will_retry=True,
+                notice=gn.GATEWAY_NOTICE_CONNECTION_LOST_RETRYING,
+                **_rc_args,
+            )
         else:
             _emit_error(
                 turn,
@@ -529,10 +538,9 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                 notice=gn.GATEWAY_NOTICE_CONNECTION_LOST_GIVE_UP,
                 **_rc_args,
             )
-            # No bell here: this arm runs only for a NESTED turn
-            # (_prompt_depth > 0) whose parent turn is still live and may
-            # absorb the death, so ringing would report a stop the operator
-            # does not yet own.
+            # No bell here: a NESTED turn (_prompt_depth > 0) has a parent turn that is
+            # still live and may absorb the death, so ringing would report a stop the
+            # operator does not yet own.
         return _Flow.END
     return None
 
@@ -730,6 +738,8 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
         and not getattr(turn, "_recovering_provider_artifact", False)
         and not _noticed_leak
         and not _recovering_infra
+        # A background job's turn that ran before a waiting retry: the budgets are that retry's.
+        and not (turn._agent_started and _next_queued_is_recovery_continuation(slot))
     ):
         # A landed turn closes this slot's L1 run of infrastructure failures
         # (a no-op when none was open); the ladder measures the outage. An
@@ -778,6 +788,19 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
         # a landed turn proves recovery worked, so the next shared death
         # starts its own count instead of inheriting one.
         runtime_death.clear_shared_deaths(slot.key)
+        # The same landed turn clears the failure streaks of the pull request watches on
+        # MCP events that wake this conversation. Looked up, never imported: with MCP
+        # events off the module is not loaded. It waits only for its mark's small journal
+        # write, bounded and only while a live watch wakes this chat, never for a row
+        # lock; a failure is logged and never fails this turn.
+        from sys import modules as _loaded
+
+        _watch_turns = _loaded.get("kiro_crew.dashboard.mcp_watch_turns")
+        if _watch_turns is not None:
+            try:
+                await _watch_turns.landed(slot)
+            except Exception:
+                logger.debug("a watch's landed turn was not noted", exc_info=True)
         # A turn that LANDED proves this session can start, so clear any
         # start-failure streak a monitoring loop bound to this slot recorded.
         # Any landed turn counts, a human's as much as a cycle's: the streak
@@ -845,7 +868,8 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
             "refusal recovery follows" if _owed_refusal_reasons(turn) else "no recovery is owed",
         )
     elif _stop_reason == STOP_REASON_CANCELLED:
-        logger.info("Turn cancelled by user for slot %s", slot.key)
+        if not turn._quiet_repeat:
+            logger.info("Turn cancelled by user for slot %s", slot.key)
     elif (
         not _retrying_empty
         and not _recovering_promise

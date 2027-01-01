@@ -1,5 +1,6 @@
 # A failed tool call's card in a Slack reply closes as done and names its outcome
 
+Summary: In a Slack reply's tool-call plan, a call that fails, is refused, cancelled or rejected closes its card `complete` with the exact outcome in its details; no tool-call card is sent as `error`. The code-channel board's own plan is not covered.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-24
 

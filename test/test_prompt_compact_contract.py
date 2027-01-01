@@ -40,12 +40,12 @@ CONFIG = ROOT / "src" / "kiro_crew" / "config"
 # agent-reader span gone, as every session a person reads gets them, marker lines
 # gone. The `{{MAX_SUBAGENTS}}`
 # and `{{WIDGET_BLOCK}}` slots are still counted as their raw tokens.
-# prompt.md measured 28,962 bytes so, with the rule that an agent stops its own process
-# by PID and never by name (31,123 before the duplicated and wordy text
+# prompt.md measured 29,846 bytes so, with the rule to make independent calls in one step
+# and the parent's own work beside its sub-agents (31,123 before the duplicated and wordy text
 # came out; the ceiling was 40,676). The margin is under 500 bytes on purpose: the
 # next rule that needs room gets it from a reviewed bump of this number.
 BABYSIT_SKILL_DIR = CONFIG.parent / "builtin_skills" / "kirocrew-dev" / "babysit"
-PROMPT_BYTE_CEILINGS = {"prompt.md": 28_980}
+PROMPT_BYTE_CEILINGS = {"prompt.md": 29_870}
 # The Browser section between its markers (4,583 bytes measured; 5,546 before the
 # per-op mechanics moved to the `browser` tool's own description). The same rule
 # holds: raise it in a reviewed change rather than cutting a rule to fit.
@@ -158,7 +158,8 @@ def test_single_task_default_survives_prompt_compaction() -> None:
             section,
             r"END YOUR TURN",
             r"still-running result",
-            r"receipt says parent work is supported.*at most one minute",
+            r"receipt says parent work is supported, go on with your own ready work that no "
+            r"child has, for as long as there is any",
         )
         if name == "prompt.md":
             _require(
@@ -197,6 +198,23 @@ def test_single_task_default_survives_prompt_compaction() -> None:
             "context isolation",
         ):
             assert retired.lower() not in section.lower(), (name, retired)
+
+
+def test_the_time_a_result_takes_is_used() -> None:
+    """Independent calls go in one step, and a slow result does not stop the later steps
+    that can start without it. Two limits belong to the rule: no gate is passed early, and
+    no work is added."""
+    _require(
+        _read(),
+        r"Make calls together, and use the time a result takes\.",
+        r"Put all calls that do not need each other's results in one step",
+        r"Before you start something slow or wait for it \([^)]*\), go through every later step",
+        r"Start these in the same step as the slow thing",
+        r"\(rerun a requested check on the result\)",
+        r"Once all work left needs the whole result, end the turn if the result wakes you, "
+        r"else wait\.",
+        r"Never pass a gate early or add unrequested work",
+    )
 
 
 def test_cron_modes_and_session_ownership_remain_explicit(monkeypatch) -> None:
@@ -590,7 +608,8 @@ def test_the_babysit_skill_keeps_the_monitor_contract() -> None:
         r"token cap applies only when usage is reported.*`token_usage_known`",
         r"runtime always caps, turns only if set positive",
         r"never pass `0` for unlimited work",
-        r"pending application request, not proof that the monitor armed.*END THE TURN",
+        r"pending application request, not proof that the monitor armed.*go on with work that "
+        r"does not need its answer, and with none left end the turn",
         r"Terminal records are read-only; restarting requires an explicit new watch",
         r"never add wait/poll beside it",
         r"Missing hosting context permits bounded in-turn wait/poll",
@@ -613,7 +632,7 @@ def test_browser_keeps_the_gate_takeover_and_ref_rules() -> None:
         browser,
         r"Public http\(s\) URLs only",
         r"loopback, private or link-local address are refused",
-        r"Local preview origins.*never add one yourself",
+        r"Browser → More → Local addresses.*never add one yourself",
         # A listed local page opens only for an agent that tries it, in a helper too: a
         # chat asked to have a helper open one otherwise answers that it is blocked.
         r"Do not guess whether one is listed: try `navigate`, or start the helper you were"
@@ -721,7 +740,7 @@ def test_the_mechanics_the_browser_section_leaves_out_are_the_tools_own_text() -
         r"fill \{ref, text",
         r"wait_for_element \{selector",
         r"upload \{ref \| x,y, path, via\?\}",
-        r"at most 100 files and 25 MiB",
+        r"at most 100 files and 200 MiB",
         r"drop drops them on the ref, a drop zone",
         r"set_appearance \{scheme: light\|dark\|reset\}",
         r"resize \{width, height\} sets the current tab's viewport in CSS pixels",

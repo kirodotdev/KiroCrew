@@ -38,7 +38,6 @@ export default function AwsConsentGate({
   onConfirm,
   onConfirmed,
   withdrawable = true,
-  withdrawEffect,
   compact = false,
   askAgent = false,
   target,
@@ -55,8 +54,6 @@ export default function AwsConsentGate({
   onConfirm?: () => number
   /** Off while the host shows another way to stop the service: the receipt then only informs. */
   withdrawable?: boolean
-  /** What withdrawing does here, where the shared sentence does not say it. */
-  withdrawEffect?: string
   /**
    * Render as ONE ROW instead of the full card, for a host that already owns a
    * "Paid services" card and stacks several gates in a `divide-y` list. Every
@@ -330,7 +327,7 @@ export default function AwsConsentGate({
               click it, and the row is its only surface on the landing pane. */}
           {withdrawable && (
             <div className="mt-0.5 text-[12px] text-muted" data-testid="aws-consent-withdraw-effect">
-              {withdrawEffect ?? i18nT('components.awsConsentGate.withdraw_effect')}
+              {i18nT('components.awsConsentGate.withdraw_effect')}
             </div>
           )}
         </div>

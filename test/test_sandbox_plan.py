@@ -25,7 +25,7 @@ from typing import Any
 import pytest
 from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 
-from kiro_crew import agent, sandbox, sandbox_plan, sandbox_seatbelt
+from kiro_crew import agent, sandbox, sandbox_argv, sandbox_plan, sandbox_seatbelt
 from kiro_crew.dashboard.urls import dashboard_socket_name
 from kiro_crew.sandbox_plan import (
     BACKEND_NAMESPACE,
@@ -564,9 +564,9 @@ def test_the_carve_out_candidates_are_the_spellings_the_plan_validates() -> None
     request = SandboxRequest(
         tier="strict", extra_writable_dirs=(PROBE,), crew_home_aliases=(alias,)
     )
-    assert sandbox_plan.carveout_candidates(request) == ("/real/crew/run/mcp-tmp/probe-1",)
+    assert sandbox_argv._carveout_candidates(request) == ("/real/crew/run/mcp-tmp/probe-1",)
     seatbelt = replace(request, backend=BACKEND_SEATBELT)
-    assert sandbox_plan.carveout_candidates(seatbelt) == (PROBE,)
+    assert sandbox_argv._carveout_candidates(seatbelt) == (PROBE,)
 
 
 # The environment scrub and the namespace identities.

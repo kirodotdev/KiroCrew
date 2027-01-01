@@ -80,7 +80,6 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("POST", "/api/computer-use/desktop-agent/pause"),
         ("POST", "/api/computer-use/desktop-agent/resume"),
         ("POST", "/api/computer-use/desktop-agent/panel-input"),
-        ("POST", "/api/computer-use/desktop-agent/addressed"),
         ("POST", "/api/computer-use/desktop-agent/opened"),
         ("GET", "/api/computer-use/desktop-agent/voice-provider"),
         ("PUT", "/api/computer-use/desktop-agent/voice-provider"),
@@ -100,6 +99,33 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         # The crew_api_data preview reads items only after slot detail gives the host
         # owner's own dashboard a chat id. A relayed pane keeps the /api rows.
         ("GET", "/v1/crew/chats/{chat_id}/items"),
+        # Kiro Workflows' routes and a chat's Use workflows pick stay deny-other in
+        # the baseline: a relayed pane does not read or drive the remote's workflow
+        # runs. Its engine read fails, so the Kiro Workflows panels there show as
+        # they do with the switch off, and a Use workflows pick fails.
+        ("DELETE", "/api/workflows/kas/recipes"),
+        ("GET", "/api/workflows/engine"),
+        ("GET", "/api/workflows/kas/recipes"),
+        ("GET", "/api/workflows/kas/recipes/detail"),
+        ("GET", "/api/workflows/kas/runs"),
+        ("GET", "/api/workflows/kas/runs/{workflow_id}"),
+        ("GET", "/api/workflows/kas/runs/{workflow_id}/steps/{node_id}/transcript"),
+        ("GET", "/api/workflows/kas/slots/{slot}/runs"),
+        ("GET", "/api/workflows/kas/state"),
+        ("POST", "/api/chat/slots/{slot}/workflow-launch"),
+        ("POST", "/api/workflows/kas/approvals/{key}"),
+        ("POST", "/api/workflows/kas/questions/{key}"),
+        ("POST", "/api/workflows/kas/recipes"),
+        ("POST", "/api/workflows/kas/runs"),
+        ("POST", "/api/workflows/kas/runs/{workflow_id}/restart"),
+        ("POST", "/api/workflows/kas/runs/{workflow_id}/retry"),
+        ("POST", "/api/workflows/kas/runs/{workflow_id}/steps/{node_id}/cancel"),
+        ("POST", "/api/workflows/kas/runs/{workflow_id}/steps/{node_id}/complete"),
+        ("POST", "/api/workflows/kas/runs/{workflow_id}/steps/{node_id}/grant"),
+        ("POST", "/api/workflows/kas/runs/{workflow_id}/steps/{node_id}/model"),
+        ("POST", "/api/workflows/kas/runs/{workflow_id}/steps/{node_id}/reply"),
+        ("POST", "/api/workflows/kas/runs/{workflow_id}/{action}"),
+        ("POST", "/api/workflows/kas/slots/{slot}/reconnect"),
         # The one-time Kiro CLI removal notice is the host owner's own read; a
         # relayed pane never shows it, so it never dismisses it.
         ("POST", "/api/kas-bundle/kiro-cli-notice/dismiss"),
@@ -1160,7 +1186,8 @@ def test_only_the_webhook_list_itself_is_owner_only(path: str) -> None:
 # ── the reads an app's pod call is refused beside the owner-only ones ──
 
 #: Listed only because a ``{token}`` matches any run of characters, so the listed route
-#: above each takes it: ``/api/skills/{name}`` and ``/api/cloud/launch/{id}``.
+#: above each takes it: ``/api/skills/{name}``, ``/api/cloud/launch/{id}`` and, for a
+#: picture called ``export``, ``/api/chat/slots/{slot}/export``.
 _TAKEN_BY_A_LISTED_READ = frozenset(
     {
         "/api/skills/-/audit",
@@ -1171,6 +1198,7 @@ _TAKEN_BY_A_LISTED_READ = frozenset(
         "/api/skills/-/pending/{slug}",
         "/api/skills/-/discover/preview",
         "/api/cloud/launch/{id}/task",
+        "/api/chat/slots/{slot}/card-picture/{name}",
     }
 )
 

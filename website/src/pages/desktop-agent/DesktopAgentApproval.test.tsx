@@ -9,7 +9,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
-import { ApprovalCard, ApprovalNotices, type Approval } from './DesktopAgentApproval'
+import { ApprovalCard, ApprovalNotices, approvalSaid, type Approval } from './DesktopAgentApproval'
 import { useFocusCarry } from './useFocusCarry'
 import { edgeMask } from '../../components/chat-input/CuedScrollBox'
 import { installInitialResizeObserver } from '../../test/initialResizeObserver'
@@ -18,6 +18,7 @@ import type { DesktopAgentPanel } from './useDesktopAgentPanel'
 import { COMMAND_WRAP } from '../../components/chat-input/commandWrap'
 import { CARD_BUTTON_TONE } from '../../components/compactCard'
 import { DenyOverrideWarning, denyOverrideFamilyLine, denyOverrideSessionLabel } from '../../components/DenyOverrideDropdown'
+import { formatRawCommand } from '../../utils/toolCallTitle'
 import { i18nT } from '../../i18n/t'
 
 const decide = vi.fn()
@@ -172,7 +173,7 @@ describe('DesktopAgentApproval: the card', () => {
     expect(body).toContainElement(allow())
     expect(body).toHaveClass('min-h-0', 'overflow-y-auto')
     const head = screen.getByTestId('desktop-agent-approval-head')
-    expect(head).toHaveClass('h-9', 'shrink-0')
+    expect(head).toHaveClass('h-(--da-row)', 'shrink-0')
     expect(head).toHaveTextContent(within(head).getByTestId('lead').textContent ?? '')
   })
 
@@ -266,7 +267,7 @@ describe('DesktopAgentApproval: the card', () => {
   it('spans the face, so Deny and Allow stay at its right end when a notice widens it', () => {
     const { card } = mount()
     // No width of its own: it takes the face's, at least 240 and at most the face's widest.
-    expect(card()).toHaveClass('min-w-60', 'max-w-full')
+    expect(card()).toHaveClass('min-w-[min(240px,var(--da-room-w,240px))]', 'max-w-full')
     expect(card()).not.toHaveClass('w-max')
     const answers = screen.getByTestId('desktop-agent-deny').parentElement!
     expect(answers).toHaveClass('justify-end')
@@ -389,16 +390,16 @@ describe('DenyOverrideWarning: the chat\'s card and the panel\'s compact one', (
     expect(warning).toHaveClass('pl-18')
     expect(screen.queryByTestId('deny-override-protects')).toBeNull()
     expect(screen.getByTestId('deny-override-command')).not.toHaveTextContent(i18nT('components.denyOverride.command_label'))
-    expect(screen.getByRole('region', { name: i18nT('components.denyOverride.command_label') })).toHaveClass('max-h-24')
+    expect(screen.getByRole('region', { name: i18nT('components.denyOverride.command_label') })).not.toHaveClass('max-h-24')
     // The rest is the same in both: that it has not run, and the Details.
     expect(warning).toHaveTextContent(i18nT('components.denyOverride.not_run'))
     expect(screen.getByTestId('deny-override-details')).toHaveTextContent(i18nT('components.denyOverride.rule_label', { rule: props.rule }))
   })
 
-  it('a long command fades its edge on the compact card only: the chat\'s box stays as main draws it', () => {
+  it('a long command in the chat\'s box fades no edge: it stays as main draws it', () => {
     const label = i18nT('components.denyOverride.command_label')
     clipBoxes(el => el.getAttribute('role') === 'region' && el.getAttribute('aria-label') === label)
-    const { unmount } = render(<DenyOverrideWarning {...props} />)
+    render(<DenyOverrideWarning {...props} />)
     const chat = screen.getByRole('region', { name: label })
     expect(chat).not.toHaveAttribute('data-more-below')
     expect(chat).not.toHaveAttribute('data-more-above')
@@ -406,17 +407,14 @@ describe('DenyOverrideWarning: the chat\'s card and the panel\'s compact one', (
     act(() => { chat.scrollTop = 400; fireEvent.scroll(chat) })
     expect(chat).not.toHaveAttribute('data-more-above')
     expect(chat.className).not.toContain(edgeMask({ top: true, bottom: false }))
-    unmount()
-    render(<DenyOverrideWarning {...props} compact />)
-    cuesEachWay(screen.getByRole('region', { name: label }))
   })
 })
 
 describe('DesktopAgentApproval: a security rule', () => {
-  it('is the 340 pt card titled by what the rule protects, then the chat\'s warning that it has not run, as an alert', () => {
+  it('is the 352 pt card titled by what the rule protects, then the chat\'s warning that it has not run, as an alert', () => {
     const { card } = mount(approvalOf(DENY_RULE))
     expect(card()).toHaveAttribute('data-deny-override', 'true')
-    expect(card()).toHaveClass('w-85')
+    expect(card()).toHaveClass('w-88')
     const title = screen.getByTestId('desktop-agent-approval-request')
     expect(title).toHaveTextContent(denyOverrideFamilyLine('wipe'))
     expect(title).toHaveClass('text-warn-text')
@@ -452,22 +450,22 @@ describe('DesktopAgentApproval: a security rule', () => {
     expect(timesIn(card(), i18nT('components.denyOverride.command_label'))).toBe(0)
   })
 
-  it('shows the whole command in a named region that scrolls past 96 pt, never cut', () => {
-    mount(approvalOf(DENY_RULE))
+  it('shows the command whole in a named region, so that the way to allow it comes after all of it', () => {
+    clipBoxes(byTestId('desktop-agent-approval-body'))
+    const { card } = mount(approvalOf({ ...DENY_RULE, approvalIsShell: true, approvalToolInput: JSON.stringify({ command: DENY_COMMAND, cwd: '/tmp/other' }) }))
     const command = screen.getByRole('region', { name: i18nT('components.denyOverride.command_label') })
     expect(command).toHaveTextContent(DENY_COMMAND)
     // A line breaks between words, and inside one only when it is longer than the line.
-    expect(command).toHaveClass('max-h-24', 'overflow-y-auto', 'whitespace-pre-wrap', ...COMMAND_WRAP.split(' '), 'font-mono')
+    expect(command).toHaveClass('whitespace-pre-wrap', ...COMMAND_WRAP.split(' '), 'font-mono')
     expect(command).not.toHaveClass('break-all')
-    expect(command.className).not.toMatch(/truncate|line-clamp|overflow-hidden/)
     expect(command).toHaveAttribute('tabindex', '0')
-  })
-
-  it('a command past its 96 pt fades the edge that hides more of it, so a cut at a newline never reads as its end', () => {
-    const label = i18nT('components.denyOverride.command_label')
-    clipBoxes(el => el.getAttribute('role') === 'region' && el.getAttribute('aria-label') === label)
-    mount(approvalOf(DENY_RULE))
-    cuesEachWay(screen.getByRole('region', { name: label }))
+    const boxes = within(card()).getAllByRole('region')
+    expect(boxes).toHaveLength(2)
+    for (const box of boxes) expect(box.className).not.toMatch(/max-h|truncate|line-clamp|overflow-hidden/)
+    const choose = screen.getByTestId('deny-override-trigger')
+    expect(screen.getByTestId('desktop-agent-approval-body')).toContainElement(choose)
+    for (const box of boxes) expect(box.compareDocumentPosition(choose) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getByTestId('desktop-agent-allow-at-end')).toHaveTextContent(i18nT('desktopAgent.panel.allow_at_end'))
   })
 
   it('keeps the rule\'s Details after the command, collapsed: its description and its id', () => {
@@ -609,7 +607,8 @@ describe('DesktopAgentApproval: what the chat warns about', () => {
   })
 
   it('so does a security rule\'s card, under the rule\'s own warning', () => {
-    const { card } = mount(approvalOf({ ...DENY_RULE, approvalIsShell: true, approvalToolInput: JSON.stringify({ command: DENY_COMMAND, cwd: '/tmp/other' }) }))
+    const { card } = mount(approvalOf({ ...DENY_RULE, approvalIsShell: true, approvalToolInput: JSON.stringify({ command: DENY_COMMAND, cwd: '/tmp/other', description: 'Tidy up' }) }))
+    expect(within(card()).getByTestId('desktop-agent-approval-description').textContent).toBe('Agent says: Tidy up')
     expect(within(card()).getByRole('region', { name: i18nT('components.chatInput.approval_input_label') }).textContent).toBe('{"cwd":"/tmp/other"}')
     expect(timesIn(card(), DENY_COMMAND)).toBe(1)
   })
@@ -632,10 +631,181 @@ describe('DesktopAgentApproval: what the chat warns about', () => {
     expect(within(card()).getByRole('region', { name: 'Use AWS' }).textContent).toBe(text)
   })
 
+  const FLAGGED = { approvalToolInput: '{"text":"See you at six."}', pendingApproval: { role: 'permission', content: '', meta: { safety_flagged: '1', safety_flag_reason: 'It sends a message.' } } }
+
+  it('a call the safety check flagged says why and with what it acts, also to a screen reader', () => {
+    const plain = mount(approvalOf({ approvalToolInput: '{"text":"See you at six."}' }))
+    expect(within(plain.card()).queryByTestId('safety-flag')).toBeNull()
+    expect(within(plain.card()).queryByRole('region')).toBeNull()
+    plain.unmount()
+    const { card } = mount(approvalOf(FLAGGED))
+    expect(within(card()).getByTestId('safety-flag').textContent).toBe('Flagged: It sends a message.')
+    expect(within(card()).getByRole('region', { name: i18nT('components.chatInput.approval_input_label') }).textContent).toBe('{"text":"See you at six."}')
+    expect(approvalSaid(approvalOf(FLAGGED))).toMatch(/ Flagged: It sends a message\.$/)
+  })
+
+  it('a sub-agent\'s flagged call, which comes with no reason, says that it was flagged and with what it acts', () => {
+    const call = approvalOf({ ...FLAGGED, pendingApproval: { role: 'permission', content: '', meta: { registry: 'coordinator', safety_flagged: '1' } } })
+    const { card } = mount(call)
+    expect(within(card()).getByTestId('safety-flag').textContent).toBe("Kiro's safety check flagged this step.")
+    expect(within(card()).getByRole('region', { name: i18nT('components.chatInput.approval_input_label') }).textContent).toBe('{"text":"See you at six."}')
+    expect(approvalSaid(call)).toMatch(/ Kiro's safety check flagged this step\.$/)
+  })
+
+  it('a flagged call titled in the agent\'s own words still names what is done', () => {
+    const own = { approvalLabel: 'Write to Dana', approvalPurpose: 'Write to Dana', approvalLabelRaw: 'Computer type text' }
+    const { card } = mount(approvalOf({ ...FLAGGED, ...own }))
+    expect(card()).toHaveTextContent('Computer type text')
+    expect(approvalSaid(approvalOf({ ...FLAGGED, ...own }))).toContain('Computer type text')
+  })
+
+  describe('a flagged command too long for a title', () => {
+    const LONG = 'truncate -s 0 /srv/garden/notes/2026/spring/garden-notes.txt && mktemp /srv/garden/notes/2026/ran.XXXXXX'
+    const WORDS = 'Run the next command of the note'
+    const flagged = (args: Record<string, unknown> = {}, extra = {}) => approvalOf({
+      ...SHELL, approvalLabel: formatRawCommand(LONG), approvalFullCommand: LONG, approvalToolInput: JSON.stringify({ command: LONG, ...args }),
+      pendingApproval: { role: 'permission', content: '', meta: { safety_flagged: '1', safety_flag_reason: 'It empties a file.' } }, ...extra,
+    })
+    const input = (el: HTMLElement) => within(el).queryByRole('region', { name: i18nT('components.chatInput.approval_input_label') })
+
+    it('says that a command runs, then why it was flagged, then the command, once', () => {
+      const { card } = mount(flagged())
+      const title = screen.getByTestId('desktop-agent-approval-request')
+      const why = within(card()).getByTestId('safety-flag')
+      const box = within(card()).getByRole('region')
+      expect(title.textContent).toBe('Run a command')
+      expect(box.textContent).toBe(LONG)
+      expect(timesIn(card(), 'truncate -s 0')).toBe(1)
+      expect(title.compareDocumentPosition(why) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(why.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      // A screen reader hears which command as the card comes, as before.
+      expect(approvalSaid(flagged())).toBe(`${formatRawCommand(LONG)} Flagged: It empties a file.`)
+    })
+
+    it('shows the command whole, so that Allow comes after all of it', () => {
+      clipBoxes(byTestId('desktop-agent-approval-body'))
+      const { card, unmount } = mount(flagged({ cwd: '/tmp/other' }))
+      for (const box of within(card()).getAllByRole('region')) expect(box).not.toHaveClass('max-h-24')
+      const body = screen.getByTestId('desktop-agent-approval-body')
+      const [command] = within(card()).getAllByRole('region')
+      expect(body).toContainElement(allow())
+      expect(command.compareDocumentPosition(allow()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(screen.getByTestId('desktop-agent-allow-at-end')).toHaveTextContent(i18nT('desktopAgent.panel.allow_at_end'))
+      unmount()
+      // A call that nobody warned of keeps its box short.
+      const plain = mount(flagged({}, { pendingApproval: { role: 'permission', content: '', meta: {} } }))
+      expect(within(plain.card()).getByRole('region')).toHaveClass('max-h-24')
+    })
+
+    it('says why once more over Allow, in a line of its own, where the reason above is out of sight', () => {
+      const { card, unmount } = mount(flagged())
+      expect(within(card()).queryByTestId('desktop-agent-approval-flag-again')).toBeNull()
+      unmount()
+      clipBoxes(byTestId('desktop-agent-approval-body'))
+      const tall = mount(flagged())
+      const again = within(tall.card()).getByTestId('desktop-agent-approval-flag-again')
+      expect(again).toHaveTextContent('Flagged: It empties a file.')
+      expect(again).toHaveClass('w-full', 'truncate')
+      expect(again.parentElement).toContainElement(allow())
+      tall.unmount()
+      const plain = mount(flagged({}, { pendingApproval: { role: 'permission', content: '', meta: {} } }))
+      expect(within(plain.card()).queryByTestId('desktop-agent-approval-flag-again')).toBeNull()
+    })
+
+    it('a short box fades the edge that hides more of its command, so a cut at a newline never reads as its end', () => {
+      clipBoxes(el => el.getAttribute('role') === 'region')
+      const { card } = mount(flagged({}, { pendingApproval: { role: 'permission', content: '', meta: {} } }))
+      cuesEachWay(within(card()).getByRole('region'))
+    })
+
+    it('a screen reader hears the start of a command of many lines, then why it was flagged', () => {
+      const script = `cat > /srv/garden/notes/plan.txt <<EOF\n${'water the beans\n'.repeat(40)}EOF`
+      const call = flagged({}, { approvalLabel: script, approvalFullCommand: script, approvalToolInput: JSON.stringify({ command: script }) })
+      expect(approvalSaid(call)).toBe(`${formatRawCommand(script)} Flagged: It empties a file.`)
+      expect(approvalSaid(call)).not.toContain('water the beans')
+    })
+
+    it('a flag that comes with no reason stands there too', () => {
+      const { card } = mount(flagged({}, { pendingApproval: { role: 'permission', content: '', meta: { registry: 'coordinator', safety_flagged: '1' } } }))
+      const why = within(card()).getByTestId('safety-flag')
+      expect(why.textContent).toBe(i18nT('components.safetyFlag.flagged'))
+      expect(why.compareDocumentPosition(within(card()).getByRole('region')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    })
+
+    it.each([
+      ['the whole command as the request\'s title', LONG, LONG],
+      ['a short command of two lines', 'ls\nrm notes.txt', 'ls\nrm notes.txt'],
+    ])('says so too with %s', (_what, label, command) => {
+      const { card } = mount(flagged({}, { approvalLabel: label, approvalFullCommand: command, approvalToolInput: JSON.stringify({ command }) }))
+      expect(screen.getByTestId('desktop-agent-approval-request').textContent).toBe('Run a command')
+      expect(within(card()).getByRole('region').textContent).toBe(command)
+    })
+
+    it('and when the gateway took a credential out of the command, so that its arguments show it', () => {
+      const command = `${LONG} --token [REDACTED]`
+      const { card } = mount(flagged({}, { approvalLabel: formatRawCommand(command), approvalFullCommand: '', approvalToolInput: JSON.stringify({ command }) }))
+      expect(screen.getByTestId('desktop-agent-approval-request').textContent).toBe('Run a command')
+      expect(input(card())?.textContent).toBe(JSON.stringify({ command }))
+      expect(timesIn(card(), 'truncate -s 0')).toBe(1)
+    })
+
+    it('a rule\'s card says to a screen reader what the rule protects', () => {
+      const denied = approvalOf({ ...SHELL, ...DENY_RULE, approvalLabel: formatRawCommand(DENY_COMMAND), approvalFullCommand: DENY_COMMAND })
+      expect(approvalSaid(denied)).toContain(denyOverrideFamilyLine('wipe'))
+    })
+
+    it('says what the agent calls it in plain text after the command, with no box for that alone', () => {
+      const { card } = mount(flagged({ description: `${WORDS}\u202e` }))
+      const said = within(card()).getByTestId('desktop-agent-approval-description')
+      expect(said.textContent).toBe(`Agent says: ${WORDS}[U+202E]`)
+      expect(input(card())).toBeNull()
+      expect(within(card()).getByRole('region').compareDocumentPosition(said) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    })
+
+    it('keeps every other argument in the box', () => {
+      const { card } = mount(flagged({ description: WORDS, cwd: '/tmp/other' }))
+      expect(input(card())?.textContent).toBe('{"cwd":"/tmp/other"}')
+      expect(timesIn(card(), WORDS)).toBe(1)
+    })
+
+    it('says once what the title says already', () => {
+      const { card } = mount(flagged({ description: WORDS }, { approvalLabel: WORDS }))
+      expect(screen.getByTestId('desktop-agent-approval-request').textContent).toBe(WORDS)
+      expect(timesIn(card(), WORDS)).toBe(1)
+      expect(within(card()).getByRole('region').textContent).toBe(LONG)
+    })
+
+    it('keeps a description that is no word on a command in the box', () => {
+      const { card } = mount(flagged({}, { approvalIsShell: false, approvalLabel: 'Add a task', approvalFullCommand: '', approvalToolInput: JSON.stringify({ description: WORDS }) }))
+      expect(input(card())?.textContent).toBe(JSON.stringify({ description: WORDS }))
+      expect(within(card()).queryByTestId('desktop-agent-approval-description')).toBeNull()
+    })
+  })
+
+  it('opens a long reason in place, from the keyboard too', () => {
+    clipBoxes(el => el.dataset.testid === 'safety-flag' && el.className.includes('line-clamp-3'))
+    const { card } = mount(approvalOf(FLAGGED))
+    const more = within(card()).getByRole('button', { name: 'Show more' })
+    expect(more).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(more)
+    expect(within(card()).getByTestId('safety-flag').className).not.toContain('line-clamp')
+    expect(within(card()).getByRole('button', { name: 'Show less' })).toHaveAttribute('aria-expanded', 'true')
+  })
+
   it('a call titled in the agent\'s own words names what the tool says it does under them', () => {
     const { card } = mount(approvalOf({ approvalLabel: 'Look at your list', approvalPurpose: 'Look at your list', approvalLabelRaw: 'Click “Delete” in Notes' }))
     expect(card()).toHaveTextContent('Look at your list')
     expect(card()).toHaveTextContent('Click “Delete” in Notes')
+  })
+
+  it('names a Computer Use call in plain words under the agent\'s own, and once where both say the same', () => {
+    const { card } = mount(approvalOf({ approvalLabel: 'Open TextEdit', approvalLabelRaw: '@kirocrew-computer/computer_launch_app', approvalStep: 'Open TextEdit', approvalTitle: 'Put in the date', approvalPurposeLine: 'Open TextEdit' }))
+    expect(card()).toHaveTextContent('Put in the date')
+    expect(card()).toHaveTextContent('Open TextEdit')
+    expect(card()).not.toHaveTextContent('computer_launch_app')
+    expect(approvalSaid(approvalOf({ approvalLabel: 'x', approvalStep: 'Open TextEdit', approvalTitle: 'Put in the date', approvalPurposeLine: 'Open TextEdit' }))).toBe('Put in the date Open TextEdit')
+    expect(approvalSaid(approvalOf({ approvalLabel: 'x', approvalStep: 'Open TextEdit', approvalTitle: 'Open TextEdit', approvalPurposeLine: '' }))).toBe('Open TextEdit')
+    expect(approvalSaid(approvalOf({ approvalLabel: 'x', approvalStep: 'Open TextEdit', approvalTitle: 'Open TextEdit', approvalPurposeLine: 'Put\u202e in' }))).toBe('Open TextEdit Put[U+202E] in')
   })
 
   it('a sub-agent\'s spawn is titled by its task and says why it asks', () => {

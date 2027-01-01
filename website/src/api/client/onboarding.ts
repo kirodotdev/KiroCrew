@@ -4,6 +4,7 @@
  */
 
 import type { ClientTransport } from './transport'
+import { setupRead } from '../setupRead'
 
 export interface KiroPrerequisiteStatus {
   platform: string
@@ -120,7 +121,7 @@ export interface KiroPrerequisiteStatus {
   sandbox_detail: string
   /**
    * Machine-readable host mechanism behind a Linux user-namespace denial:
-   * 'apparmor_userns' | 'max_user_namespaces' | 'userns_cap_zero' | 'no_user_ns' | 'wsl_no_user_ns' |
+   * 'apparmor_userns' | 'container_apparmor_userns' | 'max_user_namespaces' | 'userns_cap_zero' | 'no_user_ns' | 'wsl_no_user_ns' |
    * 'userns_denied' | ''. 'userns_cap_zero' is the cap read as 0 (user namespaces
    * disabled), on either failure kind.
    * Selects which concrete remedy the gate renders — the errno alone leaves the
@@ -471,6 +472,9 @@ export interface KasLoginPollResult {
    *  can use, and the one to preselect. The sign-in waits until a poll names one. */
   profiles?: KasLoginProfile[]
   selected?: string
+  /** On a failed or expired browser sign-in: the person picked an AWS account on the
+   *  Kiro page, so a code for the button they first pressed would not finish it. */
+  aws_choice?: boolean
 }
 
 /** The stored company sign-in's profiles, offered again: `login_id` takes the pick or the cancel. */
@@ -487,10 +491,14 @@ export interface KasLoginProfileChoice {
  * dashboard opens `auth_url` in the user's browser; the portal redirects back
  * to `http://localhost:<port>` on this machine, and the gateway finishes the
  * exchange itself — the user confirms nothing. Polled with the same login_id.
+ * `reach_check` is what `reach_url` answers this page before `auth_url` is opened
+ * (`utils/browserReach.ts`); an older gateway sends neither.
  */
 export interface KasLoginLoopbackSession extends KasLoginDeviceSession {
   auth_url: string
   port: number
+  reach_url?: string
+  reach_check?: string
 }
 
 export interface AgentImportCategory {
@@ -575,7 +583,7 @@ export function createOnboardingEndpoints({ get, post, put, j, jNullable, jKasLo
       const params = new URLSearchParams()
       if (refresh) params.set('refresh', refresh)
       const s = params.toString()
-      return get(`/api/kiro-prerequisite${s ? `?${s}` : ''}`).then(
+      return setupRead(() => get(`/api/kiro-prerequisite${s ? `?${s}` : ''}`)).then(
         j,
       ) as Promise<KiroPrerequisiteStatus>
     },
@@ -593,7 +601,7 @@ export function createOnboardingEndpoints({ get, post, put, j, jNullable, jKasLo
     // read; every step that changes sign-in state is a POST for the same
     // CSRF/audit reasons as the spec repair above. Error responses carry a
     // machine-readable `code` field alongside the human message.
-    kasLoginStatus: () => get('/api/kas-login').then(jKasLoginRead) as Promise<KasLoginStatus>,
+    kasLoginStatus: () => setupRead(() => get('/api/kas-login')).then(jKasLoginRead) as Promise<KasLoginStatus>,
     // Read-only: which stored sign-in sessions run as, and what each account is called.
     kasLoginSources: () => get('/api/kas-login/sources').then(jKasLoginRead) as Promise<KasLoginSources>,
     // `replaces` names the vault slot (`KasLoginStatus.identity`) a signed-in
@@ -629,6 +637,7 @@ export function createOnboardingEndpoints({ get, post, put, j, jNullable, jKasLo
       provider: string,
       extra?: {
         replaces?: string
+        start_url?: string
         external_idp_domain?: string
         external_idp_start_url?: string
         region?: string
@@ -656,7 +665,7 @@ export function createOnboardingEndpoints({ get, post, put, j, jNullable, jKasLo
       post('/api/kas-login/api-key', body).then(j) as Promise<{ ok: boolean }>,
     kasApiKeyRemove: () =>
       post('/api/kas-login/api-key/remove').then(j) as Promise<{ ok: boolean }>,
-    kasBundleStatus: () => get('/api/kas-bundle').then(j) as Promise<KasBundleStatus>,
+    kasBundleStatus: () => setupRead(() => get('/api/kas-bundle')).then(j) as Promise<KasBundleStatus>,
     kasBundleInstall: () => post('/api/kas-bundle/install').then(j) as Promise<KasBundleStatus>,
     kiroCliRemovedNoticeDismiss: () =>
       post('/api/kas-bundle/kiro-cli-notice/dismiss').then(j) as Promise<{ kiro_cli_removed_notice: boolean }>,

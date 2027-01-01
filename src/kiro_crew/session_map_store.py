@@ -16,8 +16,8 @@ binds it by name, so it reads and writes the map's own state on the instance, an
 the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_batch_depth``, ``_batch_dirty``, ``_data``, ``_dirty``,
-``_flush_task``, ``_load_failed``, ``_reread_task``, ``_set_aside_owed``, ``_snapshot_seq``,
-``_thread_to_session``, ``_written_seq``.
+``_flush_task``, ``_inline_seq``, ``_load_failed``, ``_reread_task``, ``_set_aside_owed``,
+``_snapshot_seq``, ``_synced_seq``, ``_thread_to_session``, ``_written_seq``.
 
 Instance fields read: ``_io_lock``, ``_path``.
 """
@@ -37,7 +37,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, ParamSpec, TypeVar
 
-from kiro_crew.atomic_write import read_bytes_with_retry, replace_with_retry
+from kiro_crew.atomic_write import on_event_loop, read_bytes_with_retry, replace_with_retry
 from kiro_crew.messaging.link import ChannelLink, canonical_key, split_dm_session_key
 from kiro_crew.user_json import loads_user_json
 
@@ -126,62 +126,73 @@ def _load(self: SessionMap) -> None:
     themselves, and both are bounded (see the class threading contract).
     """
     self._thread_to_session = {}
-    if self._path.exists():
-        try:
-            # ``read_bytes_with_retry`` rides out a transient Windows sharing
-            # violation, so only a read failure that outlasts its window trips
-            # the refuse-writes state below. A bad UTF-8 sequence raises
-            # ``UnicodeDecodeError``, a ``ValueError``, and is kept aside.
-            raw = loads_user_json(read_bytes_with_retry(self._path).decode("utf-8"))
-        except (ValueError, RecursionError):
-            # Not usable JSON, so ``_data`` starts empty; the first write moves
-            # the file aside before it lands (``_write_payload``), so a hand
-            # edit gone wrong keeps its bindings in a ``.corrupt-`` copy.
-            logger.warning(
-                "Could not parse %s; starting empty and keeping it aside on the first write",
-                self._path,
-                exc_info=True,
-            )
-            self._set_aside_owed = True
-            self._data = {}
-            return
-        except OSError:
-            # The file is there but unread, so ``_data`` is NOT the map on disk,
-            # and every mutation rewrites the whole file from ``_data``.
-            # ``_write_payload`` raises while this is set, so a failed read
-            # cannot erase every binding and no durability point reports a
-            # write that did not happen; ``_reread_after_failed_load`` or the
-            # next start that reads it recovers.
-            logger.exception(
-                "Could not read %s; session-map writes will fail until an async flush re-reads it "
-                "or a restart does",
-                self._path,
-            )
-            self._load_failed = True
-            self._data = {}
-            return
-        if not isinstance(raw, dict):
-            logger.warning(
-                "%s holds a JSON %s, not an object; "
-                "starting empty and keeping it aside on the first write",
-                self._path,
-                type(raw).__name__,
-            )
-            self._set_aside_owed = True
-            self._data = {}
-            return
-        self._data, migrated = _canonical_entries(raw)
-        self._rebuild_thread_index()
-        if migrated:
-            # Inline, not deferred: this is a one-time legacy-format repair
-            # running from __init__ on an instance no task should capture,
-            # and readers of the FILE (a fresh instance, a cotenant scan)
-            # rely on the migrated shape being durable once construction
-            # returns. It costs nothing on the steady state — an already
-            # migrated map never takes this branch.
-            self._write()
-    else:
+    try:
+        # ``read_bytes_with_retry`` rides out a transient Windows sharing
+        # violation, so only a read failure that outlasts its window trips
+        # the refuse-writes state below. A bad UTF-8 sequence raises
+        # ``UnicodeDecodeError``, a ``ValueError``, and is kept aside.
+        raw = loads_user_json(read_bytes_with_retry(self._path).decode("utf-8"))
+    except (ValueError, RecursionError):
+        # Not usable JSON, so ``_data`` starts empty; the first write moves
+        # the file aside before it lands (``_write_payload``), so a hand
+        # edit gone wrong keeps its bindings in a ``.corrupt-`` copy.
+        logger.warning(
+            "Could not parse %s; starting empty and keeping it aside on the first write",
+            self._path,
+            exc_info=True,
+        )
+        self._set_aside_owed = True
         self._data = {}
+        return
+    except FileNotFoundError:
+        # Only the read's own error proves the file absent. ``Path.exists`` cannot:
+        # it may answer False for any ``OSError``, a folder it cannot enter included.
+        self._data = {}
+        return
+    except OSError:
+        # The file may be there but is unread, so ``_data`` is NOT the map on disk,
+        # and every mutation rewrites the whole file from ``_data``.
+        # ``_write_payload`` raises while this is set, so a failed read
+        # cannot erase every binding and no durability point reports a
+        # write that did not happen; ``_reread_after_failed_load`` or the
+        # next start that reads it recovers.
+        logger.exception(
+            "Could not read %s; session-map writes will fail until an async flush re-reads it "
+            "or a restart does",
+            self._path,
+        )
+        self._load_failed = True
+        self._data = {}
+        return
+    if not isinstance(raw, dict):
+        logger.warning(
+            "%s holds a JSON %s, not an object; "
+            "starting empty and keeping it aside on the first write",
+            self._path,
+            type(raw).__name__,
+        )
+        self._set_aside_owed = True
+        self._data = {}
+        return
+    self._data, migrated = _canonical_entries(raw)
+    if raw and not self._data:
+        logger.warning(
+            "%s holds %d rows and none is usable; "
+            "starting empty and keeping it aside on the first write",
+            self._path,
+            len(raw),
+        )
+        self._set_aside_owed = True
+        return
+    self._rebuild_thread_index()
+    if migrated:
+        # Inline, not deferred: this is a one-time legacy-format repair
+        # running from __init__ on an instance no task should capture,
+        # and readers of the FILE (a fresh instance, a cotenant scan)
+        # rely on the migrated shape being durable once construction
+        # returns. It costs nothing on the steady state — an already
+        # migrated map never takes this branch.
+        self._write()
 
 
 def _canonical_entries(raw: dict) -> tuple[dict[str, dict], bool]:
@@ -249,11 +260,14 @@ def _canonical_entries(raw: dict) -> tuple[dict[str, dict], bool]:
 
 
 def _read_map_file(path: pathlib.Path) -> dict[str, dict]:
-    """The map file's bindings as :func:`_load` would take them; raises if it is not an object."""
+    """The map file's bindings as :func:`_load` would take them; raises if it would keep it aside."""
     raw = loads_user_json(read_bytes_with_retry(path).decode("utf-8"))
     if not isinstance(raw, dict):
         raise ValueError(f"{path} holds a JSON {type(raw).__name__}, not an object")
-    return _canonical_entries(raw)[0]
+    entries = _canonical_entries(raw)[0]
+    if raw and not entries:
+        raise ValueError(f"{path} holds {len(raw)} rows and none is usable")
+    return entries
 
 
 async def _reread_after_failed_load(self: SessionMap) -> None:
@@ -405,14 +419,16 @@ def _claim_for_flush(self: SessionMap) -> tuple[str, int] | None:
     The shared predicate behind :meth:`flush` and :meth:`aflush`. Progress-
     based, not just the dirty mark: a flush task that has already CLAIMED a
     snapshot (consuming the mark) but whose worker-thread write has not
-    landed leaves ``_snapshot_seq`` ahead of ``_written_seq``, and treating
+    landed leaves ``_snapshot_seq`` ahead of ``_synced_seq``, and treating
     that as clean would hand the caller a stale file. A stale read of
-    ``_written_seq`` (it advances under ``_io_lock``, not this lock) only
+    ``_synced_seq`` (it advances under ``_io_lock``, not this lock) only
     errs toward one redundant write, never toward skipping a needed one.
+    An inline write lands without a disk sync, so a map that was last written
+    inline is still owed: the claimed snapshot repeats it, and is synced off the loop.
     """
     if self._batch_depth:
         return None
-    if not self._dirty and self._snapshot_seq <= self._written_seq:
+    if not self._dirty and self._snapshot_seq <= self._synced_seq:
         return None
     self._dirty = False
     return self._serialize()
@@ -504,9 +520,19 @@ def writes_refused(self: SessionMap) -> bool:
     return self._load_failed
 
 
+def bindings_unknown(self: SessionMap) -> bool:
+    """Whether the file was there but could not be read, or held something and no usable row.
+
+    A reader that acts on a MISSING row asks this. A damaged file still takes writes, so
+    :func:`writes_refused` is False for it.
+    """
+    return self._load_failed or self._set_aside_owed
+
+
 @_guarded
 def _write(self: SessionMap) -> None:
     payload, seq = self._serialize()
+    self._inline_seq = seq
     self._write_payload(payload, seq)
 
 
@@ -518,32 +544,45 @@ def _write_payload(self: SessionMap, payload: str, seq: int) -> None:
     The per-instance ``_io_lock`` and seq ticket stop a slow flush overwriting a
     newer write; instances sharing the file rely on the class contract's rule 3
     (only the live map writes). tmp+rename means a crash leaves at worst an OLDER
-    well-formed map. After a failed :meth:`_load` it raises ``OSError`` without
+    well-formed map. The deferred flush also syncs its temp, before it takes
+    ``_io_lock``, so a power cut cannot leave an empty map; a write under
+    ``_MAP_LOCK`` or on the loop does not, because a slow disk would then stall the
+    loop. After a failed :meth:`_load` it raises ``OSError`` without
     touching the file, so ``flush``/``aflush`` re-owe the state instead of
     reporting a save. After an unparsable load, the first write moves the file to
     ``<name>.corrupt-<utc>`` (:func:`_move_unparsed_aside`).
     """
     if self._load_failed:
         raise OSError(f"{self._path} was not readable at load; refusing to replace it")
-    with self._io_lock:
-        if seq <= self._written_seq:
-            return
-        if self._set_aside_owed:
-            _move_unparsed_aside(self._path)
-            self._set_aside_owed = False
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_fd, tmp_path = tempfile.mkstemp(dir=str(self._path.parent), suffix=".tmp")
-        try:
-            with os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
-                f.write(payload)
+    if seq <= self._written_seq:
+        return
+    self._path.parent.mkdir(parents=True, exist_ok=True)
+    syncs = seq != self._inline_seq and not on_event_loop()
+    tmp_fd, tmp_path = tempfile.mkstemp(dir=str(self._path.parent), suffix=".tmp")
+    landed = False
+    try:
+        with os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
+            f.write(payload)
+            if syncs:
+                f.flush()
+                os.fsync(f.fileno())
+        with self._io_lock:
+            if seq <= self._written_seq:
+                return
+            if self._set_aside_owed:
+                _move_unparsed_aside(self._path)
+                self._set_aside_owed = False
             replace_with_retry(tmp_path, str(self._path))
-        except Exception:
+            landed = True
+            self._written_seq = seq
+            if syncs:
+                self._synced_seq = seq
+    finally:
+        if not landed:
             try:
                 os.unlink(tmp_path)
             except OSError:
                 pass
-            raise
-        self._written_seq = seq
 
 
 def _move_unparsed_aside(path: pathlib.Path) -> None:

@@ -1,5 +1,6 @@
 # Crew Mode is a composer switch to the conductor template
 
+Summary: Crew Mode is a per-chat composer switch to the conductor template named by `agent.crew_mode_agent`; a conductor's crew members are ordinary sessions kept out of the person's own lists and folders and shown under their root in the Crew panel.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-10-27
 

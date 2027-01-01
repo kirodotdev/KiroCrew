@@ -281,22 +281,16 @@ def tool_names_block(
 #: knows a deferred tool by its bare name alone looks for a command of that name in the
 #: shell.
 _LOADER_IDS: tuple[str, ...] = ("kirocrew-core::browser",)
-#: The ones an agent's block adds, for a tool its own prompt sends it to and its job-tool
-#: row leaves behind the loader: a Bot's chat hands work to a worker with this one.
-_AGENT_LOADER_IDS: dict[str, tuple[str, ...]] = {
-    "kirocrew-mate-conductor": ("kirocrew-dashboard::session_create",),
-}
 
 
-def _kas_loader_line(agent: str | None) -> str:
+def _kas_loader_line() -> str:
     """How to load a deferred tool on KAS.
 
     It quotes the engine's two answers for a call to a deferred tool and its loader's two
     spellings, and says the loader's own "not available" is not the direct-call fallback
     above it, which keys on a refusal of the same words.
     """
-    ids = (*_LOADER_IDS, *_AGENT_LOADER_IDS.get(agent or "", ()))
-    spelled = ", ".join(f"`{i.partition('::')[2]}` is `tool::{i}`" for i in ids)
+    spelled = ", ".join(f"`{i.partition('::')[2]}` is `tool::{i}`" for i in _LOADER_IDS)
     return (
         "- `This tool is deferred` or `has not been loaded yet` means load the tool first. "
         "The loader is `load_resource` or `tool_load` by engine build: use the one your tool "
@@ -327,7 +321,7 @@ def _kas_block(agent: str | None) -> str:
         "calls, never to loader inputs or executor IDs.\n"
         "Deferred tools and executors:\n"
         + ("" if recall_direct else _RECALL_LOAD_LINE)
-        + _kas_loader_line(agent)
+        + _kas_loader_line()
         + "- Before loading, copy the exact ID from the current catalogue; do not construct "
         "it from the direct-call examples above. Follow the available loader's instructions "
         "and wait for the schema result before calling.\n"

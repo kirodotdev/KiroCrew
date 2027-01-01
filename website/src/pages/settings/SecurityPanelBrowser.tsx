@@ -73,7 +73,6 @@ function LocalNetworkCard() {
                   <span className="block mt-0.5">{i18nT('pages.settings.securityPanel.browserSection.local_network_off')}</span>
                 </>
               }
-              hint={i18nT('pages.settings.securityPanel.browserSection.local_network_hint')}
               checked={checked}
               busy={set.isPending}
               configKey={LOCAL_NETWORK_KEY}

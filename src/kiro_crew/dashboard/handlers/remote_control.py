@@ -4,7 +4,8 @@
 the relay is connected now, (``problem``) why config keeps it from starting,
 (``stop_reason``) why the relay stopped, and (``restart_needed``) whether only a
 restart connects it. ``cannot_host_yet`` is added when a personal Crew on only by
-default cannot host yet.
+default cannot host yet, and ``edition_tunnel`` when an edition composed its own
+tunnel, so the relay never runs here and no restart is offered.
 
 ``PUT {"enabled": false}`` is one-click off: it writes an explicit ``false`` (so it
 stays off across a restart), answers, and then stops a running relay once the
@@ -47,8 +48,15 @@ _OPERATION = "remote_control"
 async def _view(request: web.Request) -> dict[str, Any]:
     requested = await asyncio.to_thread(setting.requested)
     locked = setting.locked()
+    # An edition with its own tunnel never runs the relay: no restart connects it.
+    # A locked build already says so.
+    edition = not locked and setting.edition_tunnel()
     # Why a requested relay refuses to start, so the card never asks for a restart.
-    problem = await asyncio.to_thread(setting.start_problem) if requested and not locked else None
+    problem = (
+        await asyncio.to_thread(setting.start_problem)
+        if requested and not (locked or edition)
+        else None
+    )
     guard = guard_mod.current_guard()
     connected = connecting = cannot_host_yet = False
     stop_reason = endpoint_id = ""
@@ -78,9 +86,11 @@ async def _view(request: web.Request) -> dict[str, Any]:
             )
         except Exception:  # noqa: BLE001 - a status read must not fail the page
             logger.debug("Remote Control connection probe failed", exc_info=True)
-    # Config asks for the relay and nothing keeps it from starting (a lock, a problem,
-    # or --no-tunnel, which no restart lifts).
-    restart_needed = waits and requested and not (locked or problem or publish_disabled())
+    # Config asks for the relay and nothing keeps it from starting (a lock, an
+    # edition's own tunnel, a problem, or --no-tunnel, which no restart lifts).
+    restart_needed = (
+        waits and requested and not (locked or edition or problem or publish_disabled())
+    )
     return {
         "requested": requested,
         # This build ignores the setting, so no restart connects (LTS tunnel lock).
@@ -102,6 +112,9 @@ async def _view(request: web.Request) -> dict[str, Any]:
         # A personal Crew on only by default that waits on its own sign-in or
         # account: nothing is connected, and the card says what it needs.
         **({"cannot_host_yet": True} if cannot_host_yet else {}),
+        # An edition composed its own tunnel, not the relay: the card says this build
+        # manages Remote Control, as on a locked build, and offers no restart.
+        **({"edition_tunnel": True} if edition else {}),
         # Delivered by the Kiro relay or a trusted front: the card shows the state
         # but no Turn off.
         "relayed": _remote_reason(request) is not None,

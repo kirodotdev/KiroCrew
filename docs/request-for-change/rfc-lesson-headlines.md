@@ -1,5 +1,6 @@
 ---
 title: Lesson headlines -- when the standing rules outgrow the session-start budget, every left-out rule arrives as one line, its full text on demand
+summary: "Nothing built; it changes no code. Verified at `a9d10cd1f1`: the standing rules share a 37,000-character session-start budget (`_LESSONS_STARTUP_CAP` in `context_assembly/budget.py`), `render_lesson_tier` (`lesson_validation.py`) skips a rule that does not fit and adds an omission line with a count, and with `memory.lesson_topic_index` at `enforce` a left-out rule is only counted inside a topic line, so on a synthetic store of 200 rules 114 reach the session with no text. Proposes `memory.lesson_headlines` (`off` by default, `shadow`, `enforce`): under `enforce` each left-out rule gets one line after the omission line, its first sentence cut to 120 characters and its lesson key, so `memory_recall mode=open` returns the whole rule, in its own room of at most 16,000 characters that never takes room from the rule block or the findings block. A default install sends the same bytes. Three slices, ten open questions. Tracks [#20445](https://github.com/kirodotdev/KiroCrew/issues/20445)."
 status: draft
 author: javenciu
 created: 2026-12-08

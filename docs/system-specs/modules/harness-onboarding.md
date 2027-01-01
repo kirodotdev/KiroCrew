@@ -100,6 +100,7 @@ vocabulary.
 | `ACP_BACKENDS_ACP_RUNTIME` | Driven through `AcpRuntime` — one process demultiplexing N sessions — rather than its own per-session `AcpClient` spawn branch. Every reader takes the frozenset itself: `AcpProvider.is_acp_runtime_backend` for the FOREGROUND start path, and `session._bg_runtime_backends`, which intersects it with the set below and with selectability. Membership states the TRANSPORT and nothing more — the `cli.json` effort and Tool Search overlay is gated on its readers' own sets (`ACP_BACKENDS_EFFORT_OVERLAY`, `ACP_BACKENDS_TOOL_SEARCH_OVERLAY`) at every site that writes, reads or clears it, so a member reading no such file never collects one. |
 | `ACP_BACKENDS_SESSION_EVICTION` | The teardown verb Crew SENDS this harness evicts the session from the adapter's own session map, freeing what it held. Multiplexing is not that claim: a harness can serve N sessions perfectly and still have no verb that disposes one, and the gap shows only on a process that outlives many sessions, where every non-evicting teardown leaves its session addressable with its context resident. Every path that creates and destroys sessions on a shared process reads this set — `session._bg_runtime_backends` (title generation, suggestions, folders and nav each take their own ephemeral `sessionId`, many per conversation, at a rate the operator never controls), `AcpSessionProvider.new_conversation` (warm pooled reuse) and the runtime's entitlement probe — so a harness that has not declared eviction reaches none of them and leaks on none of them. Declare it from the verb Crew SENDS, measured, rather than from what the adapter advertises, and mind the delivery: codex-acp advertises `session/close` and `session/delete`, and for as long as Crew sent it `session/cancel` the same sessionId kept serving a prompt whose `cachedReadTokens` showed the context survived, so codex was out. Crew now sends `session/close` as a request, after which the sessionId stops answering (measured live against codex-acp 1.11.0; the same verb as a notification is ignored and evicts nothing), so codex is in. A gated live test re-runs that measurement on every install with the adapter, which is what lets the membership stand on a fact rather than a memory. |
 | `ACP_BACKENDS_CLIENT_NEW_CONVERSATION` | A harness on its own `AcpClient` starts a fresh conversation on its live process: `AcpClient.new_conversation` opens and sets up a new session as a cold start does and ends the old one with the harness's teardown verb (`session/close` on claude, `_kiro.dev/session/terminate` on kiro), so a reused workflow worker, a consolidation pass or a knowledge pool worker skips the spawn and `initialize`, and the shared background session starts a new conversation every few prompts. A non-member is reset by kill and respawn, which gives the same empty conversation; its background session keeps one conversation until it is recycled. Declare it from a live capture showing two sessions on one process and the ended id no longer answering, and bring your harness's own session-setup steps into the method (`ClaudeAcpClient` runs claude's; the base client runs the cold start's without `initialize`); a wrong membership leaves an old session resident or a new one set up without your harness's posture. |
+| `ACP_BACKENDS_SUBAGENT_CONTINUATION` | A finished subagent run was shown to go on with its context after `spawn_continue`: a driven restore of a finished session. It is the set behind the card's "A subagent chat can be picked up later" line. Every member must also be one whose restore Crew sends (the kiro family or `ACP_BACKENDS_HARNESS_OWNED_SESSIONS`); a harness Crew sends the restore to without a driven capture is declared not measured on the card instead. |
 | `ACP_BACKENDS_HARNESS_OWNED_SESSIONS` | The harness owns persisted session records and can restore from a `sessionId` without a Crew-side transcript or `_kiro.dev/session_file`. |
 | `ACP_BACKENDS_LOAD_WITHOUT_MODES` | A successful restore response may omit `modes`; membership prevents that valid load from being mistaken for a failed restore and replaced by a fresh session. |
 | `ACP_BACKENDS_RESUME_WITHOUT_LOAD` | The harness restores with standard ACP `session/resume` and advertises `sessionCapabilities.resume`, rather than using `session/load`. Membership selects both the capability key and verb. |
@@ -140,6 +141,7 @@ vocabulary.
 | `ACP_BACKENDS_SIDE_READONLY` | A Side Chat turn may execute read-only tools under `READ_ONLY` because the harness confines the side session (kiro-cli: the derived `<agent>--readonly` spec; claude: a session with only its read built-ins, no MCP server, pinned to `default` mode; strands: no MCP server and only its own proven `read` runs). A harness with an independent pre-approval surface stays out until every tool call either runs natively as a read or is proven to reach this policy. |
 | `ACP_BACKENDS_COMPACT` | The manual `/compact` entry points are offered. A non-member refuses the manual command up front rather than stranding the status waiter on a harness that emits no compaction status of its own. |
 | `ACP_BACKENDS_INLINE_COMPACTION` | A strict subset: the compaction finishes INSIDE the `session/prompt` turn, so `wait_for_compaction()` answers `completed` from the capability instead of from the queue. A non-member's result arrives separately and must be awaited. Awaiting a member strands for the full timeout; telling a non-member it is done acknowledges a compaction that has not happened. |
+| `ACP_BACKENDS_UNHELPFUL_COMPACT_KEEPS_SESSION` | A subset of `ACP_BACKENDS_COMPACT`: an automatic `/compact` that does not help is answered by the failure cooldown and a retry, and the session, its process and its history stay. Two cases: the `/compact` fails, or it completes and frees under 5 points while the reading is 95% or more. Every other member that is not harness-managed is restarted in the first and reset in the second. A `/compact` that outlives Crew's wait is cancelled before the session is kept, so the kept process takes the next prompt; a cancel that does not end the turn within 5 s restarts the session. The direct callers (`messaging.commands.start_compaction`: the channels, the Task Runner, the CLI chat) take the same cancel at their own 120 s wait, and Slack, Discord and Telegram, which discard the native conversation after a failed `/compact`, keep it for a member. Both drop the agent's history, so keeping the session is granted by membership with a reason: strands, whose `/compact` is Crew's gate module asking the session's own model for a summary, and which Crew never restarted at the threshold before it could compact it. |
 | `ACP_BACKENDS_HARNESS_MANAGED_COMPACTION` | The harness compacts on its OWN initiative and reports it on its ACP surface, so Crew's context meter falls back below the threshold without Crew acting. This is what makes declining a non-member of `ACP_BACKENDS_COMPACT` honest rather than merely quiet. |
 | `ACP_BACKENDS_CONTEXT_RECYCLE` | A full context is answered by recycling the session. The only destructive arm, so it is granted by membership and never by exclusion — a harness in none of the three compaction sets declines and is logged at WARNING, rather than inheriting a behaviour that ends conversations. |
 | `ACP_BACKENDS_ADVERTISED_MODEL_SELECTION` | Membership buys two things, and a harness can need only one. First the CAPTURE: the list the harness advertises at `session/new` is written to the cross-session provider-model cache under the harness's own namespace, which is what `GET /api/models` reads back. Second the FOLD: a stored id is rewritten to the served spelling, at spawn and on a warm-pool `set_model`. A harness whose wire ids are already exact gets a no-op fold, so it joins for the capture alone — which is the whole point when its advertised select is the only source of ids it accepts back (codex). claude joins for both. |
@@ -150,6 +152,7 @@ vocabulary.
 | `ACP_BACKENDS_MCP_SSE_RELAY` | A server on the older `sse` transport starts through Crew's relay as a stdio one, because the harness has no `sse` client: it starts without the server, or refuses the whole `session/new`. Give a new harness an element typed `sse` and read which it does (providers.md, "The MCP relay in a session's array"). |
 | `ACP_BACKENDS_MCP_SSE_BY_TYPE` | The harness speaks `sse` and only needs the element's `type` to say so. Disjoint from the relay set. In neither: the harness, or the adapter in front of it, finds the transport itself. |
 | `ACP_BACKENDS_MCP_FAILURE_ENDS_START` | One element that fails to connect fails the whole `session/new`, so every third-party server starts through the relay, which answers in its place. Measured with a refused, a crashing, a missing and a silent server. |
+| `ACP_BACKENDS_MCP_FAILURE_ENDS_TURN` | The session starts, but one element that does not load ends every turn. A server whose last status check failed starts through the relay. Measured with a server that answers 401 and a process that exits at once. |
 | `ACP_BACKENDS_MCP_SILENCE_HOLDS_START` | A server that accepts the connection and never answers holds `session/new`, or the first turn, past Crew's limit. A server whose last status check failed, and a local one with no check yet, start through the relay. |
 | `ACP_BACKENDS_STRUCTURED_REFUSAL` | The harness reports a model-side refusal with a **reason** — on the Kiro path a `_kiro.dev/metadata` frame with `stopReason: CONTENT_FILTERED` and a `refusal {category, explanation, recommendedModel}` object — and `acp/_dispatch.parse_refusal` is consulted on that frame. Every harness still lands on the same `RefusalInfo` and the same dashboard card; a non-member's card just has no category line. A harness whose refusal wire carries a reason in a different shape adds a parser and joins here — it must not widen the metadata reader to guess. |
 | `ACP_BACKENDS_REPORT_USAGE` | Every turn lands its billing or token counts in `TurnUsage`, so a turn that reports none billed none (agent-host-contract.md §6). Read through `AcpProvider.reports_turn_usage`; memory consolidation takes an empty, unbilled reply as free only on a member. A harness joins once a captured turn, or its driver's tested accounting (KAS's `turn_completion` credits), shows its spend reaching `TurnUsage`; context occupancy alone (`usage_update` `used` / `size`) is not that evidence. |
@@ -182,30 +185,33 @@ channel none of them describes, add a set — do not widen an existing one.
 ### And this appears on the card
 
 Every decision in this stage is READ BACK to the operator. Settings > Agent
-Harness is a LIST of harnesses — radio rows built from the same pieces as first-run
-setup's "Use other coding agents" picker (`website/src/components/agentHarness/`:
-row, status badge, install block, Use / Check again actions; the ids, order and
-names come from `harnessList.ts` and the rows from `HarnessPickerList.tsx`, which
-the built-in engine's first-run harness step uses too) — and a DETAIL that
-opens directly under whichever row is checked, and the detail carries that
-harness's capability card — each line projected from these memberships by
+Harness has a **Default harness** menu, a **Bot harnesses** list and **Set up
+harnesses**: a LIST of rows that open and close, built from the same pieces as
+first-run setup's "Use other coding agents" picker
+(`website/src/components/agentHarness/`: status badge, install block, Check again;
+the ids and names come from `harnessList.ts`) — and a DETAIL that opens directly
+under the row, and the detail carries that harness's capability card — each line projected from these memberships by
 `agent_sdk/backend_cards.py`. So a membership is not only what the code branches
 on, it is what an operator comparing two harnesses is shown before they pick one.
 
 Exactly one card is ever on screen, so the capability list is not split behind a
-disclosure of its own. The whole card sits in one closed **About \<name\>** fold under
-the Use button, whose always-visible summary carries the `N of M features` count and
-the safety-note count, so the picker and the switch come first. Checking a row shows its
-card and never switches the backend — the one **Use \<name\>** button does that —
-so a harness this machine cannot run still gets a row and a full card. Under the
+disclosure of its own. The whole card sits in one closed **About \<name\>** fold at
+the foot of the detail, whose always-visible summary carries the `N of M features`
+count and the safety-note count. Opening a row shows its card and never switches the
+backend — the Default harness menu does that — so a harness this machine cannot run
+still gets a row and a full card. Under the
 old control an unselectable harness had no chip at all, which meant the harnesses
 an operator most needed to read about were the ones the page had least room for.
 
-For Kiro Agent, Claude Code and Codex the detail opens with one translated line
-that names the account the harness uses (`description` in `AgentBackendTab.tsx`).
-It sits above the install state and outside the **About** fold, so it is read
-before the harness is installed or picked. The line is optional: a harness without
-one still states its sign-in through `sign_in_remedy`, inside the fold.
+The detail opens with one translated line that names the account the harness uses
+(`description` in `AgentBackendTab.tsx`): its own for Kiro Agent, Claude Code and
+Codex, a shared one for any other harness that signs in separately. It sits above
+the install state and outside the **About** fold, so it is read before the harness is
+installed or picked. Once installed, the next line says what to run to sign in, on
+the gateway host, and that its owner can open a terminal there in the Terminal panel.
+The commands come from the declaration's `sign_in_steps` (`agent_sdk/host_auth.py`), so
+a new harness needs no locale edit. A harness that signs in separately reads "\<name\> is
+installed.", never "ready to use", because nobody checked that sign-in.
 
 Check again re-probes one row and puts the answer in place. When a finished
 Check again leaves that row missing (`installed: 'missing'`), one status line
@@ -214,7 +220,7 @@ host."), in Settings, in the setup gate's picker and Kiro Agent card, and in
 the first-run harness step, so a check that changed nothing still shows that
 it ran.
 
-The row that is in use and a harness this build never offers carry no Use button.
+A harness this build never offers is not in the default menu.
 Kiro CLI gets no row of its own: the Kiro CLI harness is removed, a saved Kiro CLI
 pick loads as Kiro Agent, and `GET /api/acp-backends` carries no kiro-cli probe
 answer. There is no case where it comes back, whatever kiro-cli or the
@@ -286,7 +292,7 @@ cell with its reason. If it declines because the harness cannot, leave the cross
 telling those two apart is the entire reason the third level exists.
 
 The one genuinely graded fact is Stage 4's routing, rendered from `Routing`'s own six
-mechanisms. It sits first inside the card's About fold with the security notes; the fold's always-visible summary counts the safety lines, and an `unverified` mechanism or Claude's own pre-approved tools also set the written warning **Some tools may run without asking**, so a closed fold still says a safety fact is there.
+mechanisms. It sits first inside the card's About fold with the security notes; the fold's always-visible summary counts the safety lines (on Claude Code, all but its ignored preToolUse hooks, which the fold lists), and an `unverified` mechanism or Claude's own pre-approved tools also set the written warning **Some tools may run without asking**, so a closed fold still says a safety fact is there.
 
 **Some lines are gated on an advertised field, not membership alone.** The runtime refuses claude's steer without `_meta.steering.supported`, KAS's `/compact` without `_kiro/session/compact` in its extension methods, and an effort or model picker with no advertised option. `ADVERTISED_FIELD_BY_LINE` in `backend_cards.py` names those lines and their fields. `test_backend_cards_advertised.py` counts the runtime sites that gate one of them on a deciding `ACP_BACKENDS_*` set, against a shrink-only allowlist: if your harness gates such a line, read the advertised field rather than adding a set test.
 
@@ -508,11 +514,14 @@ When the command needs a tool a stock Linux image can lack, the launch record na
 in `linux_install_tool` (goose's installer unpacks a `.tar.bz2`, so `bzip2`). On a Linux
 host without it the probe sets `install_tool_missing`, and the card gives the `apt` and
 `dnf` commands that install the tool before the harness's own command.
+OpenCode's command names its package in `--allow-scripts`: npm 12 blocks a package's
+install script otherwise, and OpenCode's puts the program in place.
 OpenCode starts on major 1 only, and the probe reads its release from the npm manifest,
 never by running it. An npm install of another major is `missing` with `found_version`.
 An install with no readable manifest (the opencode.ai/install script's) stays
 `installed` with `required_version` `1.x`: the card says that the version can't be read
-and which one works, in place of "ready to use", and the agent can still be chosen.
+and which one works, in place of "ready to use", its badge is not green, and the agent
+can still be chosen.
 
 **A harness in `ACP_BACKEND_LAUNCH` needs no probe and no row.** `_PROBES` binds
 `_probe_self_served` to every member of `ACP_BACKENDS_SELF_SERVED_ACP`, and that
@@ -1093,7 +1102,7 @@ and it IS selectable.
 | Stage | State |
 |---|---|
 | 1 vocabulary | Done — `ACP_BACKEND_STRANDS`, `PROVIDER_LABEL_STRANDS`, policy name mapped, its own `strands` model namespace. |
-| 2 capability sets | Decided for every set against Strands CLI **0.2.3** (`@strands-agents/cli`) over `strands-harness` 0.3.3, and re-checked on CLI **0.6.0** over `strands-harness` 0.6.0 (strands-agents 1.67.0). In the session MCP array (none of it on the wire), the zero-tool ban, `ACP_BACKENDS_HARNESS_OWNED_SESSIONS`, `ACP_BACKENDS_LOAD_WITHOUT_MODES`, `ACP_BACKENDS_LOCAL_CLEAR`, `ACP_BACKENDS_MCP_SSE_BY_TYPE` (it lists and calls an `sse` server's tools once the element is typed) and `ACP_BACKENDS_MCP_SILENCE_HOLDS_START` (a silent server ended the start with its own loading timeout); the new sets are `ACP_BACKENDS_MODEL_AT_LAUNCH` and `ACP_BACKENDS_EFFORT_AT_LAUNCH` (the model and effort are the CLI's `--model` and `--effort` launch arguments, project-mode ACP has no channel for either, and a change relaunches the process and reloads the session). Not a compaction, steering, usage or advertised-model member: project-mode ACP sends no model list and no compaction status, and the per-turn usage 0.6.0 started sending (a `usage_update` and prompt-result `usage`) is not yet read for it. Deliberately outside `ACP_BACKENDS_CONTEXT_RECYCLE` too: a full context is left to the project's own Strands context manager (strands-harness's `context_manager` defaults to `"auto"`), so Crew neither compacts nor recycles it and the gate logs the unclassified decline. That is a recorded gap, not a claim of harness-managed compaction: it closes when the CLI reports usage and offers `/compact` in project mode. |
+| 2 capability sets | Decided for every set against Strands CLI **0.2.3** (`@strands-agents/cli`) over `strands-harness` 0.3.3, and re-checked on CLI **0.6.0** over `strands-harness` 0.6.0 (strands-agents 1.67.0). In the session MCP array (none of it on the wire), the zero-tool ban, `ACP_BACKENDS_HARNESS_OWNED_SESSIONS`, `ACP_BACKENDS_LOAD_WITHOUT_MODES`, `ACP_BACKENDS_LOCAL_CLEAR`, `ACP_BACKENDS_MCP_SSE_BY_TYPE` (it lists and calls an `sse` server's tools once the element is typed) and `ACP_BACKENDS_MCP_SILENCE_HOLDS_START` (a silent server ended the start with its own loading timeout); the new sets are `ACP_BACKENDS_MODEL_AT_LAUNCH` and `ACP_BACKENDS_EFFORT_AT_LAUNCH` (the model and effort are the CLI's `--model` and `--effort` launch arguments, project-mode ACP has no channel for either, and a change relaunches the process and reloads the session). Not a steering, usage or advertised-model member: project-mode ACP sends no model list, and the per-turn usage 0.6.0 started sending (a `usage_update` and prompt-result `usage`) is not yet read for billing. A member of `ACP_BACKENDS_COMPACT` and `ACP_BACKENDS_INLINE_COMPACTION` since CLI **0.7.1**, through Crew's gate module and not through the CLI: project-mode ACP parses no slash command and sends no compaction status, so the gate module's stream wrapper serves `/compact` for the agent the CLI serves, with the SDK's own summarizer, and saves the session (`test/fixtures/acp_frames/strands/compact-live.jsonl`, a stdio drive with a scripted model). The only member of `ACP_BACKENDS_UNHELPFUL_COMPACT_KEEPS_SESSION`: an automatic `/compact` that fails, or that frees too little at a critical reading, takes the cooldown and is tried again, and the session is neither restarted nor reset. Deliberately outside `ACP_BACKENDS_CONTEXT_RECYCLE` and `ACP_BACKENDS_HARNESS_MANAGED_COMPACTION`: the project's own Strands context manager (strands-harness's `context_manager` defaults to `"auto"`) still runs inside a turn and reports nothing, and an operator's project may switch it off, so that is not claimed. |
 | native Windows | Runs behind the Windows harness mask: the adapter sets its session's `wrap_child` and sends the gate read-back through the same wrap; `~/.strands` is its state folder. `agent.sandbox` must not be `"off"`; no Strands-specific bypass exists. The Windows launch pieces (the `strands.cmd` shim, `.venv\Scripts\python.exe`, the PowerShell `&` setup command) serve the masked launch. |
 | 3 spawn path | Done — `strands --acp-server --agent <crew home>/pi-gate/strands/agent.py [--model <id>] [--mcp-config <file>]` off the shared self-served ladder (`acp/harness/strands.py`). The Node under it is checked against the CLI's `engines.node` (22) with the same choice pi's launch makes. |
 | 4 handshake | Done — integer `1`. The CLI answers `agentInfo.version` with its release (0.2.x answered a constant `0.0.1`); the verified release is read from its `package.json`. |
