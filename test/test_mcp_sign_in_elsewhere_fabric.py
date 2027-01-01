@@ -613,14 +613,14 @@ async def test_rf_row_58_a_worker_that_starts_unsigned_is_named_to_its_conductor
     """One line in the conductor's chat however often the worker publishes, and one in the
     worker's own saying how: also once a person's plain chat named the server, after which
     main names it in no other chat of the run."""
-    world = _World(
-        _runtime(s1=_ON, s2=_ON, s4=_ON), monkeypatch, s1="Plan", s2="Fix the parser", s4="Mine"
-    )
+    chats = {"s1": "Plan", "s2": "Fix the parser", "s4": "Mine", "s5": "Mine too"}
+    world = _World(_runtime(**dict.fromkeys(chats, _ON)), monkeypatch, **chats)
     if named_before:
-        world.slot("s4")._origin = "user"
-        _publish(world, "s4", monkeypatch, "remote")
-        await asyncio.gather(*world._background_tasks)
-        assert _kinds(world, "s4") == ["mcp_sign_in_needed"]
+        for session_id, named in (("s4", ["mcp_sign_in_needed"]), ("s5", [])):
+            world.slot(session_id)._origin = "user"
+            _publish(world, session_id, monkeypatch, "remote")
+            await asyncio.gather(*world._background_tasks)
+            assert _kinds(world, session_id) == named
         assert world._mcp_sign_in_notice_servers == {"remote"}
 
     for _publishes in range(3):

@@ -161,15 +161,6 @@ def _is_open(meta: dict[str, Any]) -> bool:
     return not (meta.get("card_owned") and live.adopted().connections_ui)
 
 
-def _tell_elsewhere(state: DashboardState, slot: _ChatSlot, server: str, holder: _ChatSlot) -> None:
-    """Name *holder*'s card in *slot*, once per sign-in."""
-    from kiro_crew.dashboard.session_notice_marks import _session_notice_is_new
-
-    card = _card(holder, server)
-    if card and _session_notice_is_new(slot, MCP_SIGN_IN_ELSEWHERE_KIND, card):
-        _tell(state, slot, GATEWAY_NOTICE_MCP_SIGN_IN_ELSEWHERE, server, holder, "")
-
-
 def turn_admitted(state: DashboardState, slot: _ChatSlot, client: Any, *, person: bool) -> None:
     """A turn of *slot* starts on *client*: record whose it is, and be told when a sign-in it
     asked for waits in line or one whose card it shows ends."""
@@ -240,11 +231,16 @@ def _passed_over(
 async def _tell_passed_over(
     state: DashboardState, slot: _ChatSlot, client: Any, server: str
 ) -> None:
-    """Name *slot*'s card in each chat that called too and still has none of its own."""
+    """Name *slot*'s card, once per sign-in, in each chat that called too and still has none
+    of its own."""
+    from kiro_crew.dashboard.session_notice_marks import _session_notice_is_new
+
     try:
         await asyncio.sleep(_OWN_CARD_SECS)
-        for other in _passed_over(state, slot, client, server):
-            _tell_elsewhere(state, other, server, slot)
+        card = _card(slot, server)
+        for other in _passed_over(state, slot, client, server) if card else ():
+            if _session_notice_is_new(other, MCP_SIGN_IN_ELSEWHERE_KIND, card):
+                _tell(state, other, GATEWAY_NOTICE_MCP_SIGN_IN_ELSEWHERE, server, slot, "")
     except Exception:  # noqa: BLE001 - an informational row
         logger.warning("Failed to tell other chats of a sign-in card", exc_info=True)
 
@@ -315,11 +311,9 @@ def _say_how(state: DashboardState, slot: _ChatSlot, servers: list[str]) -> None
     )
 
 
-async def _tell_conductor(
-    state: DashboardState, slot: _ChatSlot, server: str, card: str
-) -> _ChatSlot | None:
+async def _tell_conductor(state: DashboardState, slot: _ChatSlot, server: str, card: str) -> bool:
     """Name *slot* and *server* in its conductor's chat, once per sign-in *card* (``""``: the
-    worker started unsigned, which a card already told covers); that chat or None."""
+    worker started unsigned, which a card already told covers); False when it has none."""
     from kiro_crew import session_ledger, work_ledger
     from kiro_crew.dashboard.handlers.work_ledger import _worker_slot
     from kiro_crew.dashboard.session_notice_marks import _session_notice_is_new
@@ -331,10 +325,10 @@ async def _tell_conductor(
     # A channel conductor's tab has another name than the key its board is under.
     conductor = (_worker_slot(state, key) or _conductor_slot(state, key)) if key else None
     if conductor is None or conductor is slot:
-        return None
+        return False
     await load_window_off_loop(conductor)  # the row below is appended to its messages
     if state._slots.get(conductor.key) is not conductor:
-        return None
+        return False
     # Kept on the worker: a conductor of many workers would drop its oldest marks.
     marks = {
         mark: _session_notice_is_new(
@@ -344,7 +338,7 @@ async def _tell_conductor(
     }
     if marks[card]:
         _tell(state, conductor, GATEWAY_NOTICE_MCP_SIGN_IN_WORKER, server, slot, "")
-    return conductor
+    return True
 
 
 __all__ = ["MCP_SIGN_IN_ELSEWHERE_KIND", "card_drawn", "turn_admitted", "worker_needs"]
