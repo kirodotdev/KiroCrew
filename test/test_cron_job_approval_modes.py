@@ -525,3 +525,96 @@ def test_a_running_reads_job_switched_to_trust_gains_nothing(agent_sequence):
     # The turn was taken under Reads: a save to Trust reaches the next fire only.
     answers = _answers_across_an_edit(agent_sequence, job_modes.READS, job_modes.TRUST)
     assert answers == [True, False]
+
+
+# ── a grant that ends mid-turn leaves the job's own mode ─────────────
+
+
+def _permission(request_id: str, *, title: str, **identity):
+    from kiro_crew.acp.types import EVENT_PERMISSION_REQUEST, AcpEvent
+
+    return AcpEvent(
+        kind=EVENT_PERMISSION_REQUEST,
+        request_id=request_id,
+        title=title,
+        options=[{"id": "approve"}],
+        **identity,
+    )
+
+
+def _memory_call(request_id: str, tool: str):
+    return _permission(
+        request_id,
+        title=f"Running: @kirocrew-core/{tool}",
+        mcp_server_name="kirocrew-core",
+        tool_name=tool,
+        mcp_identity_trusted=True,
+    )
+
+
+@pytest.mark.parametrize(
+    "grant, agent_sequence",
+    # A Bot's Trust never covers a sequence step.
+    [("bot", []), ("own", []), ("own", ["alpha", "beta"])],
+    ids=["bot", "trust-single", "trust-multi"],
+)
+def test_a_grant_ending_mid_turn_leaves_reads_unasked(grant, agent_sequence):
+    """The calls after the grant ends are judged as the job's own: the hook gate."""
+    from unittest.mock import AsyncMock, patch
+
+    from test_cron_sequence_delivery import _Gateway, _job
+
+    from kiro_crew import llm_helpers
+    from kiro_crew.hooks import HookManager
+
+    job = _job(agent_sequence, approval_mode=job_modes.TRUST if grant == "own" else "")
+    holds = {"now": True}
+    asked: list[str] = []
+    answers: list[tuple[bool, list[str]]] = []
+
+    async def _prompt(event):
+        asked.append(event.request_id)
+        return False
+
+    async def _turn(_client, _message, **kwargs):
+        if answers:
+            return "reply"
+        gateway.gw.cron_svc.get_job = {job.id: job}.get
+        provider = MagicMock()
+        provider.approve_tool = AsyncMock(return_value=True)
+        provider.reject_tool = AsyncMock(return_value=True)
+        calls = [
+            _memory_call("granted-write", "memory_store"),
+            _permission("read", title="Reading file: notes.md", tool_kind="read"),
+            _memory_call("write", "memory_store"),
+        ]
+        for index, call in enumerate(calls):
+            holds["now"] = index == 0
+            if grant == "own" and index == 1:
+                job.approval_mode = job_modes.NORMAL
+            asked.clear()
+            approved = await llm_helpers._resolve_permission(
+                provider,
+                call,
+                kwargs["approval_policy"],
+                HookManager(),
+                on_tool_approval=kwargs["on_tool_approval"],
+                session_key=kwargs["session_key"],
+                agent="kirocrew",
+                **({"auto_holds": kwargs["auto_holds"]} if "auto_holds" in kwargs else {}),
+            )
+            answers.append((approved, list(asked)))
+        return "reply"
+
+    gateway = _Gateway(_turn)  # type: ignore[arg-type]
+    gateway.gw._interactive_approval = MagicMock(return_value=_prompt)
+    with (
+        patch(
+            "kiro_crew.cron_service.owner_grant.owner_grant_holds",
+            lambda job, execution, config: holds["now"],
+        ),
+        patch("kiro_crew.sel.sel", lambda: MagicMock()),
+    ):
+        gateway.fire(job)
+
+    assert answers == [(True, []), (True, []), (False, ["write"])]
