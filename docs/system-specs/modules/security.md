@@ -10106,7 +10106,9 @@ surfaces write the same `@server/tool` entry to their own list,
 `hooks.auto_approve_tool_identities`, and never to `hooks.auto_approve_tools`
 (the operator's list, which keeps its title fallback for hand-written entries): a per-tool toggle on Customize → MCP Servers
 (`/api/security/tool-grants`, `handlers/tool_grants.py`; GET lists the
-exact grants and a server's refusal code, POST adds, `/remove` drops) and the
+exact grants and a server's refusal code, POST adds, `/remove` drops, and `/later` saves
+whether a tool the server gains later asks first, in the server's own entry and not in this
+list: `docs/architecture/mcp.md`) and the
 approval card's "Always allow this tool" row (`always_allow_tool` on
 `api_chat_slot_approve`). Both are the owner's and an admitted Shared Crew
 teammate's, who writes the grant for the whole machine (no owner-only row in

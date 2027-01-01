@@ -311,6 +311,7 @@ def register(app: web.Application) -> None:
     app.router.add_get("/api/security/tool-grants", handlers.api_tool_grants_list)
     app.router.add_post("/api/security/tool-grants", handlers.api_tool_grant_add)
     app.router.add_post("/api/security/tool-grants/remove", handlers.api_tool_grant_remove)
+    app.router.add_post("/api/security/tool-grants/later", handlers.api_tool_grants_later)
     # Read-only governance policy viewer — effective Level-1 ∩ Level-2 ceiling
     # across every governed scope (no write path; the ceiling is file-authored).
     app.router.add_get("/api/governance/policy", handlers.api_governance_policy)

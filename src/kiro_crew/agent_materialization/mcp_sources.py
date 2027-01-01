@@ -63,6 +63,7 @@ from kiro_crew.mcp_provenance import (
     SOURCE_KEY,
     WITHHELD_KEY,
     asked_by_mount,
+    chosen_by_mount,
     command_is_ours,
     is_missing_mute,
     is_withheld_mute,
@@ -1705,8 +1706,8 @@ def sync_shared_server_refs(
     whose alias family it is in: every grant goes; :func:`add_sibling_grants` then grants each
     known tool no deny names when only the deny withholds an installed, non-*mount_only* server.
     Named in *mount_only* (mid-chat additions): the bare grant goes, per-tool ones stay; with an
-    Ask list (``ASK_TOOLS_KEY``) each other known tool is granted, under a deny too. A
-    placeholder that installs nothing (:func:`mcp_entry_installs_server`): nothing changes.
+    Ask list each other known tool is granted, with a ``CHOSEN_TOOLS_KEY`` list only its tools
+    are (an unreadable list: none), under a deny too. A placeholder that installs nothing: as is.
     Any other: the grants the spec holds stay, and a missing bare ``@server`` is added.
     """
     kirocrew_mcp = sources.kirocrew
@@ -1743,6 +1744,7 @@ def sync_shared_server_refs(
     _stand_in_refs: list[str] = []
     _shared_mount_only: list[str] = []
     _asked = asked_by_mount(kirocrew_mcp, _mounted_alias_by_source, mount_only)
+    _chosen = chosen_by_mount(kirocrew_mcp, _mounted_alias_by_source, mount_only)
     # ``disabled`` is TIGHTEST-WINS across scopes, because the scopes disagree by
     # design: ``POST /api/mcp/toggle enabled:false`` writes ``disabled: true``
     # into the kiro global ONLY, so a same-named dashboard-store entry legitimately
@@ -1907,8 +1909,8 @@ def sync_shared_server_refs(
             # A mount-only server (the default agent's mid-chat addition, see
             # ``template_mcp_additions``) is mounted and never takes the rebuild's
             # whole-server grant. Only the bare ``@server`` grant is the rebuild's
-            # own: a per-tool grant the user wrote is theirs, and the card that
-            # added the server lists it as still applying, so it is kept. When
+            # own: a per-tool grant the user wrote is theirs, and is kept unless
+            # the page's list of chosen tools (``_chosen``) says which ones hold. When
             # the ceiling withholds too, the ceiling's stricter arm below runs.
             # Matched on the server's own name, never its alias family: a
             # separately installed ``time-2`` is a different server, and its
@@ -1918,9 +1920,7 @@ def sync_shared_server_refs(
                     config.setdefault("tools", []).append(ref)
                     if ref not in _shared_added:
                         _shared_added.append(ref)
-                allowed_list = config.get("allowedTools")
-                if isinstance(allowed_list, list) and ref in allowed_list:
-                    allowed_list[:] = [t for t in allowed_list if t != ref]
+                _strip_owned_refs("allowedTools", strip_per_tool=alias in _chosen)
                 if ref not in _shared_mount_only:
                     _shared_mount_only.append(ref)
                 continue
@@ -1944,16 +1944,17 @@ def sync_shared_server_refs(
                 # grant they would have had. A mount-only one had none, but for an Ask list.
                 if (
                     mcp_entry_installs_server(spec)
-                    and (alias in _asked or (name not in mount_only and alias not in mount_only))
+                    and (alias in _asked or alias in _chosen or not {name, alias} & mount_only)
                     and not any(
                         _grant_ref_is_in_alias_family(ref, b) for b in _disabled_grant_families
                     )
                 ):
                     _stand_in_refs.append(ref)
     # After every scope's strip, so a later placeholder cannot remove them again.
-    _split = [ref[1:] for ref in _shared_mount_only if ref[1:] in _asked]
+    _split = [r[1:] for r in _shared_mount_only if r[1:] in _asked or r[1:] in _chosen]
+    _may = auto_approve._may_auto_approve
     _shared_stand_ins = add_sibling_grants(
-        config, _stand_in_refs, auto_approve._may_auto_approve, split=_split, asked=_asked
+        config, _stand_in_refs, _may, split=_split, asked=_asked, chosen=_chosen
     )
     if _shared_added:
         agent_mod.sel().log_api_access(

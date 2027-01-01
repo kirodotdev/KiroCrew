@@ -1253,6 +1253,7 @@ from kiro_crew.dashboard.handlers.ssh_auth_sock_consent import (  # noqa: E402, 
 from kiro_crew.dashboard.handlers.tool_grants import (  # noqa: E402, F401
     api_tool_grant_add,
     api_tool_grant_remove,
+    api_tool_grants_later,
     api_tool_grants_list,
 )
 

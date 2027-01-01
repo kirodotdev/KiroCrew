@@ -45,6 +45,18 @@ chose. The line above the tools names the file; change it there to be asked. A r
 your own `permissions.yaml` is not read here, so a tool it allows can say **Ask** and
 still run.
 
+An update can give a server new tools. They run without asking too, unless you turn on
+**Ask first for tools added later** above the server's tools. Then only the tools that say
+**Always allow** run without asking, and a new one asks until you choose **Always allow**
+for it. The choice stays after a restart and after you switch the server off and on. Turn
+the server on before you change it. A pattern of your own in `hooks.auto_approve_tools`
+still counts for new tools that match it. The page names those patterns under the switch.
+
+If Kiro Crew can't read the choices it saved for a server, they approve none of its tools.
+The server keeps working, its tools ask, and the page says so above the tools. Turn on
+**Ask first for tools added later** there to save new choices, then choose
+**Always allow** for the tools you want.
+
 Always allow covers one tool by its exact name. When it is greyed out, the
 reason is shown above the tool list (on the card, under the choice). For
 example, Kiro Crew's own tools never take this grant (the default agent already
