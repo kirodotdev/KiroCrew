@@ -146,6 +146,32 @@ async def test_a_partial_failure_retries_only_the_tokens_that_failed(
 
 
 @pytest.mark.asyncio
+async def test_a_session_that_appears_while_the_daemon_refuses_is_delivered(
+    daemon: _Daemon, manager: manager_mod.GatewayManager
+) -> None:
+    """A session opened inside the refusing window sent its own frames into the refusal."""
+    await _remember_sessions("tok-a")
+    daemon.claims.clear()
+    daemon.bindings.clear()
+    daemon.refuse_claims = {"*": 10_000}
+    daemon.refuse_bindings = {"*": 10_000}
+    refused = asyncio.Event()
+    daemon.on_refusal = lambda _token: refused.set()
+    replay = asyncio.ensure_future(manager._replay_bindings_when_ready())
+
+    await asyncio.wait_for(refused.wait(), timeout=30)
+    await claim_mod.send_claim("/s", _PID_B, "dashboard:tok-b", None, "tok-b")
+    await claim_mod.send_agent_binding("/s", _PID_B, "tok-b", frozenset({"agent"}))
+    assert daemon.claims == [] and daemon.bindings == []
+    daemon.refuse_claims = {}
+    daemon.refuse_bindings = {}
+    await asyncio.wait_for(replay, timeout=30)
+
+    assert sorted(daemon.claims) == ["tok-a", "tok-b"]
+    assert sorted(daemon.bindings) == ["tok-a", "tok-b"]
+
+
+@pytest.mark.asyncio
 async def test_a_session_closed_meanwhile_is_not_bound_again(
     daemon: _Daemon, manager: manager_mod.GatewayManager
 ) -> None:

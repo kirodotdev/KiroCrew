@@ -760,6 +760,16 @@ def _new_generation(recorded: Optional[str], current: Optional[str]) -> bool:
     return recorded is not None and current is not None and recorded != current
 
 
+def remembered_claim_tokens() -> set[str]:
+    """The session tokens whose claim :func:`replay_claims` would send now."""
+    return set(_SENT_CLAIMS)
+
+
+def remembered_binding_tokens() -> set[str]:
+    """The session tokens whose binding :func:`replay_agent_bindings` would send now."""
+    return set(_BOUND_AGENTS)
+
+
 async def replay_agent_bindings(
     socket_path: Optional[str],
     tokens: Optional[set[str]] = None,
