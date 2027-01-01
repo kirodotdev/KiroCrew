@@ -1,5 +1,6 @@
 ---
 title: Memory Sources — scheduled, consent-gated reads from a connector into the consolidation extractor
+summary: "Proposes Memory Sources: scheduled, consent-gated connector reads (an MCP tool over a time window), filtered and redacted, fed to the consolidation extractor and written with `source=\"source:<id>\"`, behind a `memory_sources` preview flag the owner confirms after a dry run. Nothing built; answers [#45301](https://github.com/kirodotdev/KiroCrew/issues/45301), and verified at `4a81d767d4` that memory's only input is a session transcript (`_consolidate(key)` in `history_consolidation_pass.py`)."
 status: draft
 author: garohop, with kirocrew
 created: 2026-12-01
