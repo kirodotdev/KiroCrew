@@ -497,14 +497,16 @@ def four_places(monkeypatch) -> None:
 
 @pytest.mark.asyncio
 async def test_a_burst_over_many_chats_loses_no_start_and_no_end(log) -> None:  # noqa: F811
-    state, keys = _fleet(300)
+    """Every chat has the places of two turns, as ``SHARED_BY`` says."""
+    state, keys = _fleet(100)
     back = _stall(state)
-    for key in keys:
-        _start(state, key)
-    assert all([_end(state, key) for key in keys])
+    for turn in (1, 2):
+        for key in keys:
+            _start(state, key, turn)
+        assert all([_end(state, key, turn) for key in keys])
     back.set()
     await _settle(state)
-    assert _told(log) == {_chat(key): [STARTED, ENDED] for key in keys}
+    assert _told(log) == {_chat(key): [STARTED, ENDED] * 2 for key in keys}
 
 
 @pytest.mark.asyncio
