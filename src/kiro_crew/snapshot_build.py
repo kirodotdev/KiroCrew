@@ -630,28 +630,39 @@ def _build_snapshot(
         tarball_data = tar_buffer.getvalue()
         tarball_sha = hashlib.sha256(tarball_data).hexdigest()
 
-        # Check redaction and prepare redacted copy if needed.
+        # Check redaction and prepare redacted copy if needed (for remote targets only).
+        # Local targets keep the full archive; upload redaction is for off-host backups.
         from kiro_crew.snapshot import RedactionFailed, prepare_redacted_copy
 
-        # Write temp tarball for redaction check into the work directory.
-        with scratch_tree("redact-", work) as redact_workdir:
-            tmp_for_redact = redact_workdir / "archive-for-redact.tar.gz"
-            try:
-                # F630 fix: Use 'with raw' to ensure the handle closes before cleanup.
-                raw = open(tmp_for_redact, "xb", opener=owner_only_opener)
-                with raw:
-                    raw.write(tarball_data)
-                # Belt and suspenders: restrict again before external code touches it
-                platform_compat.restrict_to_owner(str(tmp_for_redact))
-                redacted = prepare_redacted_copy(tmp_for_redact, redact_workdir, list(selected))
-                if redacted is not None:
-                    # Use redacted data for upload
-                    tarball_data = redacted.read_bytes()
-                    tarball_sha = hashlib.sha256(tarball_data).hexdigest()
-            except RedactionFailed:
-                raise
-            finally:
-                tmp_for_redact.unlink(missing_ok=True)
+        # Original tarball data for local targets
+        original_tarball_data = tarball_data
+        original_tarball_sha = tarball_sha
+
+        # Only apply redaction for remote targets (those without is_local=True)
+        is_local_target = getattr(backup_target, "is_local", False)
+        if not is_local_target:
+            # Write temp tarball for redaction check into the work directory.
+            with scratch_tree("redact-", work) as redact_workdir:
+                tmp_for_redact = redact_workdir / "archive-for-redact.tar.gz"
+                try:
+                    # F630 fix: Use 'with raw' to ensure the handle closes before cleanup.
+                    raw = open(tmp_for_redact, "xb", opener=owner_only_opener)
+                    with raw:
+                        raw.write(tarball_data)
+                    # Belt and suspenders: restrict again before external code touches it
+                    platform_compat.restrict_to_owner(str(tmp_for_redact))
+                    redacted = prepare_redacted_copy(tmp_for_redact, redact_workdir, list(selected))
+                    if redacted is not None:
+                        # Use redacted data for remote upload
+                        tarball_data = redacted.read_bytes()
+                        tarball_sha = hashlib.sha256(tarball_data).hexdigest()
+                except RedactionFailed:
+                    raise
+                finally:
+                    tmp_for_redact.unlink(missing_ok=True)
+        else:
+            # Local targets: skip redaction entirely, keeping the full archive
+            pass
 
         # Use a synthetic install_id for local targets (they don't need a real one)
         effective_install_id = install_id or "local"

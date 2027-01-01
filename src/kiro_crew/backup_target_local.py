@@ -32,6 +32,9 @@ class LocalDirectoryBackupTarget:
     restrict_to_owner before rename, then atomic rename.
     """
 
+    # Local targets never apply upload redaction: the full archive stays on disk.
+    is_local: bool = True
+
     def __init__(self, out_dir: Path, *, archive_name: str) -> None:
         """Create a target that writes to *out_dir*.
 
