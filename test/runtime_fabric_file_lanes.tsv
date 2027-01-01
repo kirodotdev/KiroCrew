@@ -187,6 +187,7 @@ src/kiro_crew/dashboard/handlers/session_memory_scope.py	L7b
 src/kiro_crew/dashboard/handlers/spawn_resume.py	L4
 src/kiro_crew/dashboard/handlers/taskrunner.py	L4
 src/kiro_crew/dashboard/handlers/taskrunner_fabric.py	L4
+src/kiro_crew/dashboard/handlers/taskrunner_run_names.py	L4
 src/kiro_crew/dashboard/handlers/work_grant_mcp.py	L5b-2
 src/kiro_crew/dashboard/handlers/work_ledger.py	L8a
 src/kiro_crew/dashboard/handlers/work_ledger_bind_checks.py	L8a

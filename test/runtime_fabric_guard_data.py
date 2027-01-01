@@ -147,6 +147,7 @@ BYTE_MOVE: dict[str, str] = {
     "kiro_crew.dashboard.chat_turn.overflow": "L9",
     "kiro_crew.dashboard.chat_turn.prompt_mentions": "L9",
     "kiro_crew.dashboard.chat_turn.turn_channel_pin": "L9",
+    "kiro_crew.dashboard.handlers.taskrunner_run_names": "L4",
     "kiro_crew.dashboard.handlers.work_ledger_bind_checks": "L8a",
     "kiro_crew.dashboard.handlers.work_ledger_store_route": "L8a",
     "kiro_crew.dashboard.session_control_parts.spawn_edge": "L8b",
