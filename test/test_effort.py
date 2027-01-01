@@ -17,6 +17,7 @@ from kiro_crew.effort import (
     EFFORT_VALUES,
     effort_settings_key,
     is_valid_effort,
+    model_effort_known,
     model_supports_effort,
     resolve_effort_for_model,
 )
@@ -65,9 +66,11 @@ class TestModelSupportsEffort:
 
     @pytest.mark.parametrize("model", ["amazon-ergo", "amazon-ergo-1.0", "amazon.ergo-1.0"])
     def test_ergo_unsupported(self, model: str):
-        # One fixed effort: a level is accepted and ignored. The last id has no
-        # registry row, so the name fallback answers for it.
+        # One fixed effort: a level is accepted and ignored. Each spelling must
+        # resolve to the registry's ``False``, not ``None``: a ``None`` lets an
+        # adapter's advertised effort option show a control Ergo ignores.
         assert not model_supports_effort(model)
+        assert model_effort_known(model) is False
 
     @pytest.mark.parametrize(
         "model",
