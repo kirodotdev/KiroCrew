@@ -8353,7 +8353,7 @@
       "title": "Tool-Nutzung von {{name}} bestätigen",
       "claude_body": "{{name}} kann Dateien lesen und verbundene Tools (MCP) nutzen, die deine Claude-Einstellungen bereits erlauben, ohne dich zu fragen. {{productName}} prüft diese Aufrufe nicht vorher.",
       "unverified_body": "{{productName}} kann nicht bestätigen, dass {{name}} dich fragt, bevor es ein Tool ausführt. Jedes seiner Tools kann ohne Rückfrage laufen.",
-      "applies_to_default": "Mit dem Akzeptieren erlaubst du {{name}}, diese Tools ohne Genehmigungsanfrage in {{productName}} auszuführen. Das gilt für Chats und Bots, die den Standard-Harness nutzen.",
+      "applies_to_default": "Mit dem Akzeptieren machst du {{name}} zum Standard-Harness und erlaubst ihm, diese Tools ohne Genehmigungsanfrage in {{productName}} auszuführen. Das gilt für Chats und Bots, die den Standard-Harness nutzen.",
       "applies_to_bot": "Mit dem Akzeptieren erlaubst du {{name}}, diese Tools ohne Genehmigungsanfrage in {{productName}} auszuführen. Das gilt für {{bot}}.",
       "accept": "Akzeptieren"
     },
