@@ -490,7 +490,7 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
         if (elsewhere.errorKey) failureKey = elsewhere.errorKey
       }
       if (conductorUnattended) {
-        reason = i18nT('components.linkedSurfacesSection.conductor_unattended', { label })
+        reason = i18nT('components.linkedSurfacesSection.conductor_unattended')
       }
       failRow(failureKey, conductorRefused
         ? i18nT('components.linkedSurfacesSection.conductor_needs_owner_dm', { label })

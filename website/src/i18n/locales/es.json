@@ -4140,7 +4140,7 @@
       "conductor_origin_no_unlink": "Este chat de Conductor comenzó en {{label}}. Inicia un nuevo chat de Conductor en el panel para conectar {{target}}.",
       "conductor_target_not_owner_dm": "Este chat de Conductor no puede conectarse a {{target}} porque no es tu DM de Slack. Elige Slack · Direct Message en su lugar.",
       "conductor_mirror_use_owner_dm": "Este chat de Conductor no puede conectarse a {{target}} aquí. Inicia un nuevo chat de Conductor en el panel y elige allí tu Direct Message.",
-      "conductor_unattended": "Este Conductor se ejecuta en una pestaña programada o automatizada. Ábrelo en tu propia pestaña del panel y luego conecta Slack · Direct Message en lugar de {{label}}.",
+      "conductor_unattended": "Este Conductor se ejecuta en una pestaña programada o automatizada. Ábrelo en tu propia pestaña del panel y luego conecta Slack · Direct Message.",
       "conductor_already_mirrored": "Este chat de Conductor ya está conectado en otro lugar. Desvincúlalo en el menú del chat y luego conecta {{label}}.",
       "unavailable": "Este destino no está disponible.",
       "unknown_error": "error desconocido",

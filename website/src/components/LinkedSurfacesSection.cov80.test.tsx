@@ -640,7 +640,7 @@ describe('LinkedSurfacesSection', () => {
       await waitFor(() => expect(notifications(store)).toEqual([
         `error:${L('connect_failed', {
           label: 'zzq-slack-eng',
-          reason: L('conductor_unattended', { label: 'zzq-slack-eng' }),
+          reason: L('conductor_unattended'),
         })}`,
       ]))
       expect(notifications(store)[0]).not.toContain('scheduled or automated tab')
