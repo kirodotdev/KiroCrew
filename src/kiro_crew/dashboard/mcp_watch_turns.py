@@ -107,6 +107,21 @@ def approval_answered(slot_key: str) -> None:
     _release_soon(slot_key)
 
 
+def released_by_hand(slot_key: str, *, complete: bool) -> None:
+    """A person's Run now released *slot_key*'s held watches itself (``EventBridge.fire_now``).
+    Once that release is stored in full, no hold is wanted there; until then it stays
+    wanted, and the release is tried again as a person's answer tries it. The chat's
+    waiting note goes once none is held."""
+    _STALLED.discard(slot_key)
+    if complete:
+        _WANTED.pop(slot_key, None)
+        _HELD.discard(slot_key)
+    else:
+        _WANTED[slot_key] = False
+        _hold_soon(slot_key, False)
+    _withdraw_soon(slot_key)
+
+
 def _release_soon(slot_key: str) -> None:
     if slot_key and (slot_key in _HELD or not _HELD_READ.get("read")):
         _WANTED[slot_key] = False
@@ -677,6 +692,12 @@ async def bind(
 
     _SOURCE[:] = [source]
     source.journal(drain)
+    # The auto-nudge service answers for this source's watch rows from now on: the
+    # popover and the monitor tools see and change them (``event_bridge``).
+    from kiro_crew.autonudge import get_instance
+    from kiro_crew.autonudge_service import event_bridge
+
+    await event_bridge.bind(get_instance(), source)
     if events_on is not None:
         _EVENTS_ON[:] = [events_on]
     if held is not None:
@@ -871,11 +892,25 @@ def _count(value: Any) -> Optional[int]:
     return value
 
 
+async def service_started(svc: Any) -> None:
+    """The auto-nudge service *svc* started: it answers for the watch rows of a source
+    bound before it, as one that binds after it is joined by :func:`bind`. Nothing
+    orders the two at boot, so each side joins the other when it comes second."""
+    if _SOURCE:
+        from kiro_crew.autonudge_service import event_bridge
+
+        await event_bridge.bind(svc, _SOURCE[0])
+
+
 def unbind(source: "McpSource") -> None:
     """*source* closed or failed to start: its watch turns report nowhere until the next
     source is bound. The turns are kept: that source reads the same rows."""
     if _SOURCE and _SOURCE[0] is source:
         _SOURCE.clear()
+        from kiro_crew.autonudge import get_instance
+        from kiro_crew.autonudge_service import event_bridge
+
+        event_bridge.unbind(get_instance())
 
 
 def _logged(task: "asyncio.Future[Any]") -> None:
@@ -896,10 +931,15 @@ def stop_notice(orch: Any) -> Any:
 
     async def told(row: dict[str, Any], monitor: Any) -> None:
         from kiro_crew.events import pr_watch_gated
+        from kiro_crew.monitoring.models import MonitorOutcome
 
         notify = getattr(orch, "_notify_nudge_expired", None)
         slot_key = str((row.get("state") or {}).get("slot") or "")
         if notify is None or monitor is None or not slot_key:
+            return
+        if getattr(monitor, "outcome", None) is MonitorOutcome.USER_STOP:
+            # A person's or the agent's own stop (``event_bridge``): not an expiry, so it
+            # is not told as one, as a loop's stop is not.
             return
         loop = NudgeLoop(id=row["id"], slot_key=slot_key, message="", monitor=monitor)
         gated = (row.get("state") or {}).get("loop")

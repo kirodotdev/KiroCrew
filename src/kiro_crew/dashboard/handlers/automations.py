@@ -64,12 +64,13 @@ _LIVE_LOOP_FIELDS = (
 def _autonudge_loaded(service: Any) -> dict[str, dict[str, Any]] | None:
     """The loops a running AutoNudge service accepted, by id; ``None`` when it
     does not run. Read on the event loop, which is the thread that changes them."""
+    from kiro_crew.autonudge_service import event_bridge
     from kiro_crew.autonudge_service.model import is_structured_monitor_loop
 
     if not _autonudge_running(service):
         return None
     loaded = {}
-    for loop in service.list_all():
+    for loop in event_bridge.with_watches(service):
         fields = {name: getattr(loop, name) for name in _LIVE_LOOP_FIELDS}
         # As `/api/autonudge` reads it (`paused_for_approval`): a structured
         # monitor's tick never reads the flag and keeps firing, so it is no hold.
@@ -89,7 +90,15 @@ def _autonudge_jobs(service: Any) -> list[dict[str, Any]]:
     if service is None:
         return []
     fields = ("id", "slot_key", "banner", *_LIVE_LOOP_FIELDS)
-    return [{name: getattr(loop, name) for name in fields} for loop in bridged_loops(service)]
+    jobs = []
+    for loop in bridged_loops(service):
+        job = {name: getattr(loop, name) for name in fields}
+        monitor = getattr(loop, "monitor", None)
+        if monitor is not None:
+            # A watch (``event_bridge``) reads as a saved monitor row: its kind and target.
+            job["monitor"] = {"kind": monitor.kind, "target": monitor.target}
+        jobs.append(job)
+    return jobs
 
 
 def _autonudge_hidden(service: Any) -> list[str]:
