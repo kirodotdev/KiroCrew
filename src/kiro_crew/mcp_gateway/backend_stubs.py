@@ -587,6 +587,13 @@ async def forward_from_stub(
                 retry_pending.retry_frame = msg
 
     self.touch()
+    if method == "tools/call" and runtime_fabric_on():
+        from kiro_crew.mcp_gateway import first_list_fabric  # noqa: PLC0415 -- on only
+
+        ready = first_list_fabric.ready(self, msg, stub_frame, admitted)
+        if ready is None:
+            return  # held until the server's tool list is known; written from there
+        msg = ready
     gate = _scope_hooks.state(self).call_gate
     if gated_fid is not None and gate is not None:
         # One call in flight at a time (``call_gate``); queued, never awaited

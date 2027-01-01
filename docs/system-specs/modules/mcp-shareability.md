@@ -231,6 +231,20 @@ the one per-caller hook on the forward path):
   answer to those tools after the daemon has read it (`--granted-tools`;
   `docs/architecture/mcp.md`, "A stub lists the tools `tools` grants"), so the
   scopes and this verdict still read every tool the backend publishes.
+- **A call before the list is known.** A client asks for the list once, when its
+  session starts, so a server or a gatewayd that was started again meets chats that
+  only call. With the runtime fabric on, such a call waits
+  (`mcp_gateway/first_list_fabric.py`): the gateway asks the process for its whole
+  list, once in the life of the process, and the calls that come in meanwhile wait
+  for the same answer and go out in the order they came. None waits longer than
+  `WAIT_SECS` (4 s). Without a list by then, a folder argument the call gives is told
+  by its name, by the rule the list is read with, so a call that also gives a command
+  or a URL stays as it was sent; one that was left out is not filled, and the server
+  says what it misses. A list that comes later is used from then on. A waiting call is
+  cancelled, or handed to the server's replacement, like one queued at the call gate
+  (below). Kiro Crew's own servers, a chat's own copy (it runs in the chat's folder)
+  and a process that has not answered its handshake are neither asked nor held. With
+  the fabric off the call goes out at once as it came, as on main.
 - **`tools/call`** of a third-party server: a relative folder argument
   (`repo_path`, `cwd`, ...) becomes absolute against the caller's folder, and a
   missing required one is filled with it. Other path arguments (`path`,
