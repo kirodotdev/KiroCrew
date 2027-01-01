@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 from mcp_http_front_helpers import needs_listener_handoff, start_front
+from test_mcp_http_ended_sessions import SUBSCRIBE
 from test_mcp_http_front_rejoin import ENGINE, OLD, THIRD, TOKEN, daemon, opened_before
 from test_mcp_http_rejoin_carry import gateway
 from windows_sim import atomic_write_retries_as_on_windows, replace_sharing_violation
@@ -270,6 +271,15 @@ async def test_an_answer_that_changes_what_a_chat_is_owed_waits_for_its_row(own,
         assert not acting.done()
     said = await finished(acting, "the answer")
     assert ("result" in said) == (answer == "of the call that made state")
+
+
+@pytest.mark.asyncio
+async def test_a_chat_goes_on_with_its_copy_once_its_session_is_over_on_file(own):
+    sid = await own.open("browser")
+    assert "result" in await own.send(sid, SUBSCRIBE, "browser")
+    assert "result" in await _acts(own, sid)
+    await own.crash()
+    assert await own.call(sid, "browser") == 404
 
 
 @pytest.mark.asyncio
