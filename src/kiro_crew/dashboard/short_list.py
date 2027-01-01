@@ -44,6 +44,7 @@ from kiro_crew.dashboard import owed_tabs, short_list_boot
 from kiro_crew.dashboard import short_list_store as store
 from kiro_crew.dashboard.short_list_boot import LastRows
 from kiro_crew.dashboard.short_list_store import DirectoryIdentity, Saved, SavedRow
+from kiro_crew.edition_locks import runtime_fabric_on
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -293,6 +294,9 @@ def _keep(log: ConversationLog, book: _Book, name: str, slot: Any, *, again: boo
     stamp = log.file_identity(key)
     if stamp is None:
         return _Kept(row, generation, SavedRow(None, {}))
+    if runtime_fabric_on() and held is not None and held.saved.stamp == stamp:
+        # The line read for this very file said that a start shows the chat.
+        return _Kept(row, generation, SavedRow(stamp, row.shown(book.clean)))
     line, readable = log.get_metadata_status(key)
     if not readable or not short_list_boot.shows_again(line):
         return None
