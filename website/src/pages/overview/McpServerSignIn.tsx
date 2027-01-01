@@ -29,16 +29,20 @@ export interface McpSignInPlan {
  * or a hand edit added keeps the chat guidance, and the gateway refuses its
  * mint regardless. The gateway never sets `ownerSignIn` on a name it would
  * refuse to mint for, so this check is the whole rule here.
+ *
+ * With `connections_ui` off chat asks for sign-ins. No chat can renew one Crew
+ * holds, so once its provider refused it the row still can.
  */
 function signInTargetFor(s: McpServer, managedProvider: ConnectionProvider | undefined, connectionsUi: boolean): McpSignInTarget | undefined {
-  if (!connectionsUi || s.connectionNeedsCrewSignIn === true) return undefined
+  const refused = !!s.authCrewHeld && !!s.authGrantRefused
+  if ((!connectionsUi && !refused) || s.connectionNeedsCrewSignIn === true) return undefined
   // Slack's vault-only client needs the card to normalize the URL before minting.
   // A row with headers of its own signs in by itself, and the mint refuses it with
   // 409 `crew_sign_in_required`.
   // shortcut: any header counts, not only a credential one; a harmless header
-  // gets the card link instead of Sign in. Upgrade if such rows turn up.
+  // gets the card link instead of Sign in, unless Crew holds its sign-in.
   if (managedProvider?.slug === 'slack'
-    && (s.url !== managedProvider.mcp_url || Object.keys(s.headers ?? {}).length > 0)) return undefined
+    && (s.url !== managedProvider.mcp_url || (!refused && Object.keys(s.headers ?? {}).length > 0))) return undefined
   if (managedProvider) return { slug: managedProvider.slug }
   return s.ownerSignIn === true ? { server: s.name } : undefined
 }

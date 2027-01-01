@@ -500,6 +500,18 @@ async def _record_refusal(server: McpServerInfo, resp: aiohttp.ClientResponse) -
         server.error = _redirect_error(resp.status, resp.headers, server.url)
 
 
+async def _finish_probe(server: McpServerInfo) -> None:
+    """Cache the result, with Crew's custody read whatever the anonymous request answered.
+
+    A rate limit, an outage or a bare 401 says nothing of the grant Crew holds, so a
+    refused one still offers Sign in again. An OAuth challenge was answered with the
+    grant already (:func:`_record_grant_presence`).
+    """
+    if not (server.status == "needs_auth" and server.auth_challenge):
+        await _record_crew_custody(server)
+    _cache_probe(server)
+
+
 async def _probe_over_sse(
     server: McpServerInfo, channel: SseChannel, init_body: dict[str, Any], timeout: float
 ) -> bool:
@@ -667,15 +679,14 @@ async def _probe_remote(
                             note_transport(server.url, sse=True)
                             if await _probe_over_sse(server, opened, init_body, probe_timeout):
                                 server.status = "ok"
-                                await _record_crew_custody(server)
                         elif opened is not None:
                             await _record_refusal(server, opened)
                         if opened is not None:
-                            _cache_probe(server)
+                            await _finish_probe(server)
                             return server
                 if resp.status != 200:
                     await _record_refusal(server, resp)
-                    _cache_probe(server)
+                    await _finish_probe(server)
                     return server
                 note_transport(server.url, sse=False)
                 # A stateful Streamable HTTP server issues a session id on
@@ -688,7 +699,7 @@ async def _probe_remote(
                 if fallback := downgrade_protocol_version(data, protocol_version):
                     return await _probe_remote(server, protocol_version=fallback)
                 if _refused_reply(server, data):
-                    _cache_probe(server)
+                    await _finish_probe(server)
                     return server
 
             if mcp_session_id:
@@ -732,19 +743,14 @@ async def _probe_remote(
                     # badge certifies "tools usable", so this is a failed probe.
                     server.status = "error"
                     server.error = f"tools/list: HTTP {resp.status}"
-                    if _needs_authorization(resp.status, resp.headers, hdrs):
-                        # A server that asks for OAuth only on tool calls: a
-                        # refused Crew-held grant offers Sign in again here too.
-                        await _record_crew_custody(server)
                     return None
 
             data = await list_every_page(ask, probe_timeout)
             if server.status == "error" or not _take_tools(server, data):
-                _cache_probe(server)
+                await _finish_probe(server)
                 return server
 
         server.status = "ok"
-        await _record_crew_custody(server)
     except UnfurlRejected as exc:
         # Refused by the SSRF vet before contact. Logged by server NAME, never
         # the url: a user-typed url can carry a credential in its userinfo or
@@ -787,5 +793,5 @@ async def _probe_remote(
         server.error = _sanitize_probe_error(exc)
         logger.warning("MCP probe failed [%s]: %s", server.name, server.error)
 
-    _cache_probe(server)
+    await _finish_probe(server)
     return server

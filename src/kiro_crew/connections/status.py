@@ -210,6 +210,8 @@ class ConnectionStatus(TypedDict, total=False):
     mintFailure: str
     #: The mint row's ``port``, beside ``mintFailure`` ``crew_oauth_callback_port_busy``.
     mintFailurePort: int
+    #: Its ``config_file``, beside ``mintFailure`` ``crew_oauth_config_unreadable``.
+    mintFailureFile: str
     #: True while the provider's mint row is ``minting`` or ``waiting`` and is not an
     #: unclaimed premint, whatever ``status`` says: over grant files already on disk
     #: the row reads ``connected`` while that mint runs. Present only when true.
@@ -919,6 +921,8 @@ async def collect_connection_statuses(
             entry["mintFailure"] = str(failed.get("reason") or failed["state"])
             if failed.get("port"):
                 entry["mintFailurePort"] = failed["port"]
+            if failed.get("config_file"):
+                entry["mintFailureFile"] = failed["config_file"]
         if mint_states[slug] in ("minting", "waiting") and slug not in unclaimed:
             entry["mintInFlight"] = True
         if mint_states[slug] == "granted" and slug not in unclaimed:

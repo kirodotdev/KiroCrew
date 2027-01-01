@@ -1127,6 +1127,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MAX_CHALLENGE_LEN,
         _MAX_REDIRECT_TARGET_LEN,
         _expand_header_placeholders,
+        _finish_probe,
         _header_reference_unresolved,
         _hold_answer,
         _is_bearer_challenge,

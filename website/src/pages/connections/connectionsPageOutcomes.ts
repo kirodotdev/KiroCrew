@@ -17,16 +17,17 @@ export interface MintFailure {
   reason?: string
   endpoint?: string
   port?: number
+  file?: string
 }
 
 /** The line for a sign-in that ended with no connection. */
-export function mintFailureFeedback({ provider, reason, endpoint, port }: MintFailure): Feedback {
+export function mintFailureFeedback({ provider, reason, endpoint, port, file }: MintFailure): Feedback {
   const name = provider.name
   if (isDeclinedReason(reason)) return declinedFeedback(provider, reason, false)
   const actionFailed = (error: string) => i18nT('pages.connectionsPage.action_failed', { error })
   const failed: Feedback = {
     kind: 'error',
-    text: actionFailed(mintFailureText(name, { reason, endpoint, port }) ?? i18nT('pages.connectionsPage.mint_failure_unknown')),
+    text: actionFailed(mintFailureText(name, { reason, endpoint, port, file }) ?? i18nT('pages.connectionsPage.mint_failure_unknown')),
   }
   switch (reason) {
     case 'crew_oauth_callback_invalid_scope':

@@ -5,7 +5,7 @@ import { i18nT } from '../../i18n/t'
  *  nothing the user can read. */
 export function mintFailureText(
   name: string,
-  { reason, endpoint, port }: { reason?: string; endpoint?: string; port?: number },
+  { reason, endpoint, port, file }: { reason?: string; endpoint?: string; port?: number; file?: string },
 ): string | undefined {
   switch (reason) {
     case 'crew_oauth_callback_access_denied':
@@ -25,6 +25,8 @@ export function mintFailureText(
       return i18nT('pages.connectionsPage.mint_failure_callback_refused', { provider: name })
     case 'crew_oauth_callback_port_busy':
       return i18nT('pages.connectionsPage.mint_failure_callback_port_busy', { port })
+    case 'crew_oauth_config_unreadable':
+      return file ? i18nT('pages.connectionsPage.mint_failure_config_unreadable', { file }) : undefined
     case 'mint_timeouterror':
       return i18nT('pages.connectionsPage.mint_failure_timed_out')
     case 'mint_process_gone':

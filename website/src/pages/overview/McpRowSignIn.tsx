@@ -186,10 +186,10 @@ function McpRowSignInControl({
    *  says for the same reason. A URL the credential gate refused also names its
    *  endpoint when the backend could reduce it to one: retrying alone never clears
    *  that refusal, and the endpoint is what the user lists in oauth_endpoints.json. */
-  const failMint = ({ state, reason, rejected_endpoint: endpoint = '', port }: ConnectionMintState) => {
+  const failMint = ({ state, reason, rejected_endpoint: endpoint = '', port, config_file: file }: ConnectionMintState) => {
     setPhase('error')
     setRejectedEndpoint(reason === 'mint_url_rejected' ? endpoint : '')
-    setError(mintFailureText(serverName, { reason: reason ?? state, endpoint, port })
+    setError(mintFailureText(serverName, { reason: reason ?? state, endpoint, port, file })
       ?? i18nT('pages.overview.mcpTab.sign_in_mint_failed'))
   }
 

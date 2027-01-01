@@ -190,6 +190,15 @@ describe('a sign-in whose callback port is in use', () => {
   })
 })
 
+describe('a sign-in stopped by a config file that cannot be read', () => {
+  it('names the file to repair instead of the generic setup failure', async () => {
+    const alert = await refuse('notion', 'crew_oauth_config_unreadable', { config_file: '~/.kiro/settings/mcp.json' })
+    await waitFor(() => expect(alert).toHaveTextContent(
+      "~/.kiro/settings/mcp.json can't be read, and it may say which permissions to ask for. Repair it, then connect again.",
+    ))
+  })
+})
+
 describe('the redirect address an org admin allows', () => {
   const icon = () => within(card('atlassian')).getByRole('button', { name: 'Atlassian prerequisites' })
   function openTip() {

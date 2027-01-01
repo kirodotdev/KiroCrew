@@ -288,7 +288,7 @@ export function useConnectionsPageState(servicesEnabled: boolean) {
     const readsBefore = statusReadsStarted
     const cleared: string[] = []
     const mintFailures: Array<{
-      provider: ConnectionProvider; reason?: string; endpoint?: string; port?: number
+      provider: ConnectionProvider; reason?: string; endpoint?: string; port?: number; file?: string
       pending?: PendingConnect
       fence: { sinceTs: number; completedBefore: boolean }
     }> = []
@@ -330,6 +330,7 @@ export function useConnectionsPageState(servicesEnabled: boolean) {
           reason: mint.reason ?? (mint.state === 'expired' ? 'expired' : undefined),
           endpoint: mint.rejected_endpoint,
           port: mint.port,
+          file: mint.config_file,
           pending,
           // Only the banner the attempt was fenced on (`sinceTs`) can say it was
           // still open; any other newest banner leaves the fence shut.
@@ -377,6 +378,7 @@ export function useConnectionsPageState(servicesEnabled: boolean) {
         provider,
         reason: status.mintFailure,
         port: status.mintFailurePort,
+        file: status.mintFailureFile,
         fence: { sinceTs: banner?.timestamp ?? 0, completedBefore: banner ? !!banner.completed : true },
       })
     }
