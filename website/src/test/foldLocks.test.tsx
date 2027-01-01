@@ -30,6 +30,7 @@ vi.mock('../hooks/useDrawerSwipe', async (orig) => ({
 }))
 
 import { useSidebarResize } from '../pages/chat-sidebar/resize'
+import { CHAT_PANE_MIN_W } from '../pages/chat/useSidePanelSize'
 import { SIDEBAR_LS_KEY } from '../pages/chat-sidebar/persistence'
 import { setFocusModeEnabled, __resetFocusMode } from '../hooks/useFocusMode'
 import { setRailWidth, __resetRailWidth } from '../hooks/useRailWidth'
@@ -296,6 +297,17 @@ describe('the sessions list beside a reported fold', () => {
       expect(result.current.foldLocked).toBe(true)
       expect(localStorage.getItem(SIDEBAR_LS_KEY)).toBe('300')
     })
+
+    for (const dock of [420, 460, 470, 477]) {
+      it(`with the expanded rail and a ${dock}px dock, the chat pane keeps its minimum width`, () => {
+        act(() => { setRailWidth(236); setBottomTerminalWidth(dock) })
+        const { result } = renderHook(() => useSidebarResize({ onWidthChange: undefined, onDragChange: undefined, boardActive: false }))
+        const list = result.current.paintedSidebarWidth
+        // The row left beside rail and dock goes to the chat pane first, up to its minimum.
+        expect(list).toBeGreaterThanOrEqual(0)
+        expect(867 - dock - 236 - list).toBeGreaterThanOrEqual(Math.min(CHAT_PANE_MIN_W, 867 - dock - 236))
+      })
+    }
 
     it('with the terminal closed or fullscreen, the list ends at the fold again', () => {
       act(() => { setRailWidth(74) })

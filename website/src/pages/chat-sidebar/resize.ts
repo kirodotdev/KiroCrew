@@ -84,7 +84,9 @@ export function useSidebarResize({ onWidthChange, onDragChange, onFoldLockChange
   const paintedSidebarWidth = foldLocked && segments
     ? Math.min(
       foldSidebarWidth({ segments, railW: room.railW, leading, inset: foldInset() + focusGutter }),
-      terminalW > 0 ? sidebarRoomWidth({ ...room, winW: room.winW - terminalW }) : Infinity,
+      // Unfloored: beside a right dock the chat pane keeps its minimum first, so
+      // the list gives up width, down to 0, rather than push the chat off screen.
+      terminalW > 0 ? Math.max(0, room.winW - terminalW - (room.insetX ?? 0) - room.railW - room.chatMin) : Infinity,
     )
     : sidebarPaintWidth({ stored: Math.min(sidebarWidth, viewMax), ...room })
   // The root's inline style. A switch between list and board view repaints at
