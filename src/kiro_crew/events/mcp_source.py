@@ -56,7 +56,7 @@ from kiro_crew.events.mcp_source_listing import (  # noqa: F401 - facade re-expo
     server_entry,
     sources_page,
 )
-from kiro_crew.events.mcp_watch_rows import WatchRows, _finished_watch
+from kiro_crew.events.mcp_watch_rows import WatchRows, _finished_watch, holds_nothing
 from kiro_crew.events.resource_source import AsyncSend, _next_day_starts, utc_day
 
 logger = logging.getLogger(__name__)
@@ -373,6 +373,7 @@ class McpSource(WatchRows, RowChanges, SourceReads, BoundRows):
         on_watch_ended: Optional[Callable[[dict[str, Any]], Awaitable[None]]] = None,
         owner_now: bot_rows.OwnerNow = bot_rows.unknown_owner,
         bindings: Optional[bot_bindings.BotBindings] = None,
+        held_back: Callable[[dict[str, Any]], bool] = holds_nothing,
     ) -> None:
         from kiro_crew.events import pr_watch_gated
 
@@ -391,6 +392,9 @@ class McpSource(WatchRows, RowChanges, SourceReads, BoundRows):
         self._turn_running = turn_running
         #: Told when a gated watch row ends, however it ends (``WatchRows._watch_ended``).
         self._on_watch_ended = on_watch_ended
+        #: Whether a watch row must not be resumed at start (its way back to today's
+        #: engine is due); the gateway hands its switch's check in, and none holds nothing.
+        self._held_back = held_back
         self._async_send = async_send
         self._build = build_event
         self._permitted = permitted
@@ -590,6 +594,8 @@ class McpSource(WatchRows, RowChanges, SourceReads, BoundRows):
         rows = await self._polled_rows()
         await self._seed_and_drain(rows)
         for row in rows:
+            if self._watch_held_back(row):
+                continue  # Moving back to today's engine: it polls and sends nothing.
             if row["id"] in owing:
                 self._send_or_hold(row)
             if _terminal(row):

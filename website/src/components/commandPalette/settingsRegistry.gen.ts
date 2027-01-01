@@ -3325,6 +3325,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.use-the-new-checker-for-pull-request-goals-in-chats",
+    "label": "Use the new checker for pull request goals in chats",
+    "labelKey": "pages.settings.devSwitchesSection.watches_on_events",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "channel_servers.watches_on_events"
+  },
+  {
     "id": "developer.visual-refresh",
     "label": "Visual refresh",
     "labelKey": "pages.developer.featurePreviewsTab.visual_refresh",

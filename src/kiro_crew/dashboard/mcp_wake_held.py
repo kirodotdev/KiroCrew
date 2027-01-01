@@ -31,6 +31,21 @@ def watch_wake_held(row_id: str, occurrence: str) -> bool | None:
     return None if live is None else bool(live)
 
 
+def watch_wake_in_chat_mode(row_id: str, occurrence: str, inbox: str) -> bool:
+    """Whether the bound source says the wake *occurrence* of watch row *row_id* may run
+    in the chat of *inbox*'s mode now (``McpSource.wake_in_chat_mode``). No when no source
+    is bound, it has not read its rows, or the question failed: unlike
+    :func:`watch_wake_held`, nothing here ever says yes for want of a source."""
+    module = sys.modules.get("kiro_crew.dashboard.mcp_watch_turns")
+    bound = getattr(module, "_SOURCE", None) if module is not None else None
+    if not bound:
+        return False
+    try:
+        return bound[0].wake_in_chat_mode(row_id, occurrence, inbox) is True
+    except Exception:  # noqa: BLE001 - unreadable is "no": the wake runs untrusted
+        return False
+
+
 def _events_on() -> bool:
     """Whether MCP event subscriptions are on in the config the gateway runs with (the
     in-memory snapshot; off when none is loaded yet)."""

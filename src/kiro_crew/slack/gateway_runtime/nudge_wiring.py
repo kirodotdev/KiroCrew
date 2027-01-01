@@ -64,6 +64,9 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
     """Initialize and start the auto-nudge service (feature-flagged)."""
     if not autonudge_enabled():
         logger.info("AutoNudge disabled via feature flag")
+        from kiro_crew.dashboard import watches_on_events
+
+        watches_on_events.way_back_ran()  # No service to move watches into: none moves.
         return
 
     # Keep the disabled gateway boot path free of controller and provider
@@ -751,7 +754,16 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
     # observer first so that transition cannot fall between startup and
     # terminal replay.
     self.autonudge_svc.subscribe(_observer)
-    await self.autonudge_svc.start()
+    # Watches armed under channel_servers.watches_on_events go back to this engine when the
+    # gateway started with it off (or the Event path missing): loaded, before any timer.
+    from kiro_crew.dashboard import watches_on_events
+
+    self.autonudge_svc.before_arm = watches_on_events.way_back_hook(data_home(), self)
+    try:
+        await self.autonudge_svc.start()
+    finally:
+        # A start that raised or returned before its hook still lets the Event source start.
+        watches_on_events.way_back_ran()
     # A source of watches on MCP events that bound first is joined now; one that binds
     # later joins the service itself (``mcp_watch_turns.bind``).
     watch_turns = sys.modules.get("kiro_crew.dashboard.mcp_watch_turns")

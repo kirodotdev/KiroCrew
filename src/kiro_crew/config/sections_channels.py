@@ -1071,7 +1071,7 @@ class ChannelServersConfig:
 
     A saved change to ``servers``, the two auto event lists or ``inboxes`` reaches
     what runs (:mod:`kiro_crew.channel_host.live_apply`); ``wakes``, ``webhook_inbox``,
-    ``webhook_wake_inbox`` and ``patrol_wake_outbox`` are read at start.
+    ``webhook_wake_inbox``, ``patrol_wake_outbox`` and ``watches_on_events`` are read at start.
     """
 
     servers: dict[str, dict[str, Any]] = field(
@@ -1257,6 +1257,25 @@ class ChannelServersConfig:
             restart=True,
         ),
     )
+    watches_on_events: bool = field(
+        default=False,
+        metadata=_meta(
+            "Use the new checker for pull request goals in chats",
+            "Which checker a chat goal that follows a pull request runs on. On, a dashboard "
+            "chat's new goal on one GitHub pull request (monitor_watch with no also_wake_on, "
+            "or monitor_start naming one github.com pull request) is checked by the Event "
+            "service, with no deliver argument, while MCP event subscriptions, a chat wake "
+            "inbox that carries events, a stub server and kirocrew-watch are all set up at "
+            "start; otherwise it is checked as before this switch. The goal looks the same "
+            "in the chat. Off (the default): every such goal is checked as before this "
+            "switch; a goal an earlier start put on the Event service goes back at the next "
+            "start and keeps running. Rarely one comes back paused, for its owner to resume: "
+            "a gated goal whose last turn the restart left unsettled. A typed goal whose "
+            "last turn was waiting for an approval comes back stopped, as it would before "
+            "this switch. Only the owner can change it. Takes effect after a restart.",
+            restart=True,
+        ),
+    )
     join_waiting_messages: bool = field(
         default=False,
         metadata=_meta(
@@ -1317,6 +1336,7 @@ def build_channel_servers_config(data: dict[str, Any]) -> ChannelServersConfig:
         webhook_wake_inbox=data.get("webhook_wake_inbox") is True,
         missed_minute_at_start=data.get("missed_minute_at_start") is True,
         patrol_wake_outbox=data.get("patrol_wake_outbox") is True,
+        watches_on_events=data.get("watches_on_events") is True,
         join_waiting_messages=data.get("join_waiting_messages") is True,
         join_waiting_max_messages=SectionReader(ChannelServersConfig, data).read(
             "join_waiting_max_messages",

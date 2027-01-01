@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
 from kiro_crew.channel_host.bot_id import caller_owner
+from kiro_crew.dashboard import watches_on_events
 from kiro_crew.dashboard.resource_event_sink import ChatInbox, store_path
 from kiro_crew.events import bot_rows
 from kiro_crew.events.api import TYPE_MATCH, Refused
@@ -48,7 +49,9 @@ _OUTSIDE = (
 def signed_event(
     row: dict[str, Any], occurrence: str, text: str, payload: dict[str, Any], due: float
 ) -> dict[str, Any]:
-    """One MCP event wake, signed as never following the chat's mode. Blocking.
+    """One MCP event wake, signed as never following the chat's mode, but for a pull
+    request watch's wake a turn that followed the chat's mode armed under
+    ``channel_servers.watches_on_events`` (``mcp_watch_rows.chat_mode_row``). Blocking.
 
     For a Bot's address, and for a pull request watch's wake (its payload names its row),
     it raises ``Fault("unavailable")`` while this process cannot read the signing key: a
@@ -62,13 +65,23 @@ def signed_event(
     if held and not wake_rights.key_readable():
         raise KeyUnreadable()
 
+    from kiro_crew.events.mcp_watch_rows import chat_mode_row
+
     source = row["source"]
+    # Only a pull request watch's own wake armed under ``channel_servers.watches_on_events``
+    # by a turn that followed the chat's mode says yes; its turn runs in that mode only
+    # through ``wake_rights.runs_as_watch_wake``, which asks again at delivery.
+    follows = (
+        isinstance(payload, dict)
+        and payload.get("watch") == row["id"]
+        and chat_mode_row(row, row.get("state") or {})
+    )
     return wake_rights.signed_event(
         row["to"],
         f"evt_{row['id']}_{occurrence}",
         due,
         text,
-        follows=False,
+        follows=follows,
         kind=TYPE_MATCH,
         # A server wrote most of the text: it never passes as the setter's own.
         own=False,
@@ -352,6 +365,8 @@ async def start_mcp_events(
         on_watch_ended=mcp_watch_turns.watch_ended,
         owner_now=owner_at,
         bindings=_bot_bindings(orch, specs, held),
+        # Which rows the way back to today's engine holds at start.
+        held_back=watches_on_events.held_back,
     )
     holders: Any = EventHolders(
         socket_path,
@@ -378,6 +393,10 @@ async def start_mcp_events(
             mcp_watch_turns.held_notice(orch),
             events_on=functools.partial(_events_switch, orch),
         )
+        # Before the start asks which rows the way back holds: its last fact, read once.
+        await watches_on_events.read_offer()
+        # Not before the way back ran: no row is resumed, cancelled or armed while it moves.
+        await watches_on_events.way_back_done(home)
         await source.start()
         await bots.start()
     except BaseException:

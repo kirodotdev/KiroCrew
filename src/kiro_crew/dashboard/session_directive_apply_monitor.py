@@ -33,6 +33,7 @@ from kiro_crew.dashboard.session_directive_apply_outcome import (
     _DirectiveDenied,
     _surface_arm_success,
 )
+from kiro_crew.events.api import WATCH_EVENT, WATCH_SERVER
 
 logger = logging.getLogger("kiro_crew.dashboard.session_directive_apply")
 
@@ -277,9 +278,17 @@ async def _monitor_start(
     from kiro_crew.autonudge_authz import authorize_and_add_nudge
     from kiro_crew.monitoring.models import MonitorCreationSurface
 
-    if args.get("deliver") == "events":
+    if args.get("deliver") == "events" or await _under_switch(
+        state, session_key, args, slot, gated=True
+    ):
         return await _monitor_watch_events(
-            state, session_key, args, slot=slot, self_arm_ok=self_arm_ok, gated=True
+            state,
+            session_key,
+            args,
+            slot=slot,
+            self_arm_ok=self_arm_ok,
+            gated=True,
+            under_switch="deliver" not in args,
         )
     svc = get_instance()
     # Not-applied paths RAISE so the wrapper audits them as denied — a plain
@@ -401,9 +410,22 @@ async def _monitor_start(
 
 #: The server a watch on MCP events subscribes on, the one the gateway owns
 #: (``mcp_gateway.owned_targets``), and the event it subscribes to.
-EVENTS_WATCH_SERVER = "kirocrew-watch"
-EVENTS_WATCH_EVENT = "pull_request.changed"
+EVENTS_WATCH_SERVER = WATCH_SERVER
+EVENTS_WATCH_EVENT = WATCH_EVENT
 _EVENTS_NOT_SET_UP = "Watch on MCP events NOT set up: "
+
+
+async def _under_switch(
+    state: Any, session_key: str, args: dict[str, Any], slot: Any, *, gated: bool
+) -> bool:
+    """Whether ``channel_servers.watches_on_events`` sends this arm with no ``deliver`` to
+    the Event service (``dashboard.watch_route``); off, no."""
+    from kiro_crew.dashboard.watch_route import routes_to_events
+
+    binding = _structured_binding(session_key)
+    if not binding:
+        return False
+    return await routes_to_events(state, session_key, binding, args, slot=slot, gated=gated)
 
 
 async def _monitor_watch_events(
@@ -415,6 +437,8 @@ async def _monitor_watch_events(
     self_arm_ok: bool,
     gated: bool = False,
     replacing: str = "",
+    under_switch: bool = False,
+    switch_keys: dict[str, Any] | None = None,
 ) -> str:
     """``monitor_watch`` with ``deliver: "events"``: the same watch, held as a watch row of
     the Event service (``events.pr_watch``) on the gateway's ``kirocrew-watch`` instead
@@ -434,6 +458,11 @@ async def _monitor_watch_events(
     With *gated*, the call is ``monitor_start`` with ``deliver: "events"``: the row is a
     gated watch (``events.pr_watch_gated``) that wakes the chat with the owner's message,
     judged by the ``monitor_start`` ceiling.
+
+    With *under_switch*, the call had no ``deliver`` and ``channel_servers.watches_on_events``
+    routed it here (``dashboard.watch_route``): the row says so, with whether the turn that
+    armed it followed the chat's mode, so its wake may too (``mcp_event_sink``), and it goes
+    back to today's engine when the switch is off at a later start.
     """
     import asyncio
 
@@ -548,6 +577,15 @@ async def _monitor_watch_events(
         text = ""
     else:
         initial, target, arguments, text = _typed_initial(args, binding)
+    if under_switch:
+        from kiro_crew.channel_host import wake_rights
+        from kiro_crew.dashboard import watches_on_events
+
+        initial[watches_on_events.UNDER_SWITCH] = True
+        initial[watches_on_events.CHAT_MODE] = wake_rights.setter_follows(slot) is True
+    # A Restart keeps what the stopped row said: armed under the switch, it still goes back
+    # when the switch is off, and its wake keeps the rights it had.
+    initial.update(switch_keys or {})
     audit_refusal = await audit_arm(
         binding,
         source="mcp-directive",
@@ -600,7 +638,12 @@ async def _monitor_watch_events(
 
 
 async def restart_events_watch(
-    state: Any, made_by: str, monitor: Any, loop_id: str, interval: int
+    state: Any,
+    made_by: str,
+    monitor: Any,
+    loop_id: str,
+    interval: int,
+    switch_keys: dict[str, Any] | None = None,
 ) -> str:
     """Restart, from the popover, a stopped typed watch on MCP events: the same watch armed
     again on its row, with its settings, through the arm every ``deliver: "events"`` watch
@@ -620,7 +663,13 @@ async def restart_events_watch(
         "wake_on_terminal": monitor.wake_on_terminal,
     }
     return await _monitor_watch_events(
-        state, made_by, args, slot=None, self_arm_ok=False, replacing=loop_id
+        state,
+        made_by,
+        args,
+        slot=None,
+        self_arm_ok=False,
+        replacing=loop_id,
+        switch_keys=switch_keys or {},
     )
 
 
@@ -768,9 +817,16 @@ async def _monitor_watch(
         MonitorState,
     )
 
-    if args.get("deliver") == "events":
+    if args.get("deliver") == "events" or await _under_switch(
+        state, session_key, args, slot, gated=False
+    ):
         return await _monitor_watch_events(
-            state, session_key, args, slot=slot, self_arm_ok=self_arm_ok
+            state,
+            session_key,
+            args,
+            slot=slot,
+            self_arm_ok=self_arm_ok,
+            under_switch="deliver" not in args,
         )
     svc = get_instance()
     if svc is None:

@@ -130,7 +130,7 @@ class _World:
         self.made = 0
         self.source = self.start()
 
-    def start(self) -> Any:
+    def start(self, **kwargs: Any) -> Any:
         async def told(row: dict[str, Any], monitor: MonitorState) -> None:
             self.stopped.append(monitor)
 
@@ -147,6 +147,7 @@ class _World:
             fetch_reading=self.forge,
             turn_running=mcp_watch_turns.holds,
             on_watch_ended=mcp_watch_turns.watch_ended,
+            **kwargs,
         )
 
     async def bind(self) -> None:

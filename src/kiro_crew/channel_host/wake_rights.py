@@ -26,6 +26,8 @@ import json
 import logging
 from typing import Any, Literal, Union
 
+from kiro_crew.events.api import WATCH_EVENT, WATCH_SERVER
+
 logger = logging.getLogger(__name__)
 
 #: The ``type`` of a wake-up's event. Every ``kiro.*`` type is Kiro Crew's own: its id never
@@ -194,6 +196,66 @@ def runs_in_chat_mode(inbox: str, event: dict[str, Any]) -> bool:
         and data.get("own") is True
         and "payload" not in data
     )
+
+
+#: The gateway-owned server and event a pull request watch polls, and the only payload
+#: keys its wake carries (``events.mcp_source``).
+_WATCH_SOURCE = f"mcp:{WATCH_SERVER}"
+_WATCH_PAYLOAD = {"server": WATCH_SERVER, "event": WATCH_EVENT}
+#: Every key a watch wake's data may have: the signed ones, the signature, and the ids
+#: ``dashboard.mcp_event_sink.signed_event`` adds. Anything else (a held-text reference
+#: included) and the turn would read more than the signed text, so it runs untrusted.
+_WATCH_DATA_KEYS = frozenset({*_SIGNED, "due", "mac", "v", "source", "subject", "payload"})
+
+
+def watch_wake_of(event: dict[str, Any]) -> tuple[str, str] | None:
+    """The ``(watch row, occurrence)`` a pull request watch's wake *event* names, or None
+    for any other event (a watch row's notice included): its type, its id
+    ``evt_<row>_<occurrence>`` of an Event service row (``evs_...``), and the payload
+    naming the same row. Parses only; whether it is signed is asked apart."""
+    from kiro_crew.events.api import TYPE_MATCH
+
+    if event.get("type") != TYPE_MATCH:
+        return None
+    data = event.get("data")
+    payload = data.get("payload") if isinstance(data, dict) else None
+    watch = payload.get("watch") if isinstance(payload, dict) else None
+    prefix = f"evt_{watch}_" if isinstance(watch, str) and watch.startswith("evs_") else ""
+    event_id = str(event.get("id") or "")
+    if not prefix or not event_id.startswith(prefix) or len(event_id) == len(prefix):
+        return None
+    return str(watch), event_id[len(prefix) :]
+
+
+def runs_as_watch_wake(inbox: str, event: dict[str, Any]) -> bool:
+    """Whether *event* is a pull request watch's wake that starts the chat's own turn, as
+    today's engine runs a watch's wake: this gateway signed it with a yes; its signed id
+    names the same watch row and occurrence as its payload; that is the row's wake in
+    flight now, for this *inbox*, on a row armed under ``channel_servers.watches_on_events``
+    by a turn that followed the chat's mode (``dashboard.mcp_wake_held``); its source is
+    the gateway-owned ``kirocrew-watch``; and its data holds nothing but the signed text
+    and those ids, so the turn reads only what the gateway wrote from typed facts and the
+    setter's own words. :func:`runs_in_chat_mode` is not loosened: every other event, a
+    watch notice and an opt-in ``deliver: "events"`` row stay untrusted. Blocking."""
+    if event_follows(inbox, event) is not True:
+        return False
+    data = event.get("data")
+    if not isinstance(data, dict) or not set(data) <= _WATCH_DATA_KEYS:
+        return False
+    payload = data.get("payload")
+    if (
+        data.get("source") != _WATCH_SOURCE
+        or not isinstance(payload, dict)
+        or set(payload) != {*_WATCH_PAYLOAD, "watch"}
+        or any(payload.get(key) != value for key, value in _WATCH_PAYLOAD.items())
+    ):
+        return False
+    found = watch_wake_of(event)
+    if found is None:
+        return False
+    from kiro_crew.dashboard.mcp_wake_held import watch_wake_in_chat_mode
+
+    return watch_wake_in_chat_mode(found[0], found[1], inbox)
 
 
 def _listed_mac(mac: str) -> str:

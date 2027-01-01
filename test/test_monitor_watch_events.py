@@ -484,3 +484,82 @@ def test_a_stop_kept_while_it_is_set_up_is_asked_at_the_save(
     assert admit() is True
     rows[SLOT] = SimpleNamespace(active=False, stopped_reason="user_stop", monitor=None)
     assert admit() is False
+
+
+# ── Under channel_servers.watches_on_events ──
+
+
+@pytest.mark.parametrize("follows", [True, False])
+def test_an_arm_under_the_switch_marks_its_row_and_whether_it_follows(
+    wired: None, monkeypatch: pytest.MonkeyPatch, follows: bool
+) -> None:
+    """The row says it was armed under the switch, and whether the turn that armed it
+    followed the chat's mode; an opt-in ``deliver: "events"`` row says neither."""
+    from kiro_crew.channel_host import wake_rights
+    from kiro_crew.dashboard.session_directive_apply_monitor import _monitor_watch_events
+
+    monkeypatch.setattr(wake_rights, "setter_follows", lambda slot: follows)
+    state = _state(_slot())
+    plain = {k: v for k, v in EVENTS.items() if k != "deliver"}
+    asyncio.run(
+        _monitor_watch_events(state, KEY, plain, slot=None, self_arm_ok=False, under_switch=True)
+    )
+    armed = state._mcp_events.source.kw[0]["state"]
+    assert armed["under_switch"] is True and armed["chat_mode"] is follows
+    opt_in = _state(_slot())
+    _apply(opt_in, EVENTS)
+    assert "under_switch" not in opt_in._mcp_events.source.kw[0]["state"]
+
+
+def test_a_restart_keeps_what_the_stopped_row_said_of_the_switch(wired: None) -> None:
+    """The owner's Restart of a watch armed under the switch arms it under the switch again,
+    with the rights its wake had, so it still goes back when the switch is off."""
+    from kiro_crew.dashboard.session_directive_apply_monitor import _monitor_watch_events
+
+    state = _state(_slot())
+    plain = {k: v for k, v in EVENTS.items() if k != "deliver"}
+    kept = {"under_switch": True, "chat_mode": True}
+    asyncio.run(
+        _monitor_watch_events(
+            state, KEY, plain, slot=None, self_arm_ok=False, replacing="evs_1", switch_keys=kept
+        )
+    )
+    armed = state._mcp_events.source.kw[0]["state"]
+    assert (armed["under_switch"], armed["chat_mode"]) == (True, True)
+
+
+@pytest.mark.parametrize("tool", ["monitor_watch", "monitor_start"])
+@pytest.mark.parametrize("routed", [False, True])
+def test_the_switch_decides_the_engine_of_an_arm_without_deliver(
+    monkeypatch: pytest.MonkeyPatch, tool: str, routed: bool
+) -> None:
+    """Off (or not eligible): today's path, untouched. On and eligible: the events arm,
+    under the switch. ``deliver: "events"`` stays the opt-in whatever the switch says."""
+    from kiro_crew.dashboard import session_directive_apply_monitor as applier
+    from kiro_crew.dashboard import watch_route
+
+    seen: list[dict[str, Any]] = []
+
+    async def events_arm(*_a: Any, **kw: Any) -> str:
+        seen.append(kw)
+        return "events"
+
+    async def route(*_a: Any, **_k: Any) -> bool:
+        return routed
+
+    monkeypatch.setattr(applier, "_monitor_watch_events", events_arm)
+    monkeypatch.setattr(watch_route, "routes_to_events", route)
+    import kiro_crew.autonudge as autonudge
+
+    monkeypatch.setattr(autonudge, "get_instance", lambda: None)
+    run = applier._monitor_watch if tool == "monitor_watch" else applier._monitor_start
+    args = dict(BASE) if tool == "monitor_watch" else {"message": f"Watch {PR}"}
+    if routed:
+        assert asyncio.run(run(object(), KEY, args, producer_is_channel=False)) == "events"
+        assert seen[-1]["under_switch"] is True
+    else:
+        with pytest.raises(Exception, match="auto-nudge is disabled"):
+            asyncio.run(run(object(), KEY, args, producer_is_channel=False))
+        assert seen == [], "today's path"
+    asyncio.run(run(object(), KEY, {**args, "deliver": "events"}, producer_is_channel=False))
+    assert seen[-1]["under_switch"] is False, "the opt-in stays one"

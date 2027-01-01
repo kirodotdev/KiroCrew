@@ -552,6 +552,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _structured_monitor_update,
         _structured_stop_reason,
         _typed_initial,
+        _under_switch,
         _with_event_watch,
         restart_events_watch,
     )
@@ -596,6 +597,10 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.directive_origin import (  # noqa: F401
         has_user_surface as _shared_has_user_surface,
+    )
+    from kiro_crew.events.api import (  # noqa: F401
+        WATCH_EVENT,
+        WATCH_SERVER,
     )
     from kiro_crew.messaging.link import (  # noqa: F401
         is_channel_session_key,

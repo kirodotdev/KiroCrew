@@ -121,6 +121,27 @@ describe('AutoNudgePopover goal baseline', () => {
     expect(gw.store.message).toBe('a newer stored goal')
   })
 
+  it('a refused edit shows the reason in the popover\'s own words and keeps the typed text, nothing fired', async () => {
+    // A pull request watch armed on the Event service keeps its link in the goal text.
+    const URL = 'https://github.com/acme/app/pull/7'
+    const SERVER = `Your edit was not saved: this goal follows ${URL}. Put that link back in the message or the judge brief, then save.`
+    const WHY = `Not saved: this goal finds its pull request by the link ${URL}; it keeps running with its old text. Put that link back in “Goal description”, then press the lightning button (“${SAVE_AND_NUDGE}”) again.`
+    const gw = fakeGateway({ message: 'the stored goal', token: 'tok-0' })
+    const served = fetch as unknown as (url: string, init?: RequestInit) => Promise<unknown>
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => (
+      String(url) === '/api/autonudge/l1' && init?.method === 'PATCH'
+        ? Promise.resolve({ ok: false, status: 400, json: () => Promise.resolve({ error: SERVER, code: 'watch_link_kept', url: URL }) })
+        : served(url, init)
+    )) as unknown as typeof fetch)
+    renderOpen(frameLoop())
+    await waitFor(() => expect(slotReads()).toHaveLength(1))
+    await editGoalAndSave('keep it green')
+    expect(screen.getByTestId('auto-nudge-error')).toHaveTextContent(WHY)
+    expect(goalBox().value).toBe('keep it green')
+    expect(fires()).toHaveLength(0)
+    expect(gw.store.message).toBe('the stored goal')
+  })
+
   it('a second save after one that landed is fenced by the token that save handed back', async () => {
     const gw = fakeGateway({ message: 'the stored goal', token: 'tok-0' })
     renderOpen(frameLoop())

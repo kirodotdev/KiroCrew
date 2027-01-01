@@ -475,6 +475,9 @@ class AutoNudgeService:
         self._store = LoopStore(self._base_dir)
         self._on_fire = on_fire
         self._on_monitor_tick = on_monitor_tick
+        #: Awaited in :meth:`start` once the store is loaded and before any timer is armed,
+        #: for loops that move here from another engine (``event_way_back.before_arm``).
+        self.before_arm: Callable[[AutoNudgeService], Awaitable[Any]] | None = None
         #: Reads the wake judge's evidence for one loop. Injected rather than called
         #: directly because authorizing a session read needs ``DashboardState``,
         #: which this service does not hold -- the same reason ``on_fire`` and
@@ -983,6 +986,9 @@ class AutoNudgeService:
                     logger.warning(
                         "AutoNudge: could not persist loaded-state repair", exc_info=True
                     )
+            # Loaded, nothing armed yet: loops moving here from another engine land now.
+            if self.before_arm is not None:
+                await self.before_arm(self)
             # Loops due at boot are released one at a time through a fresh pacer,
             # as fast as the host posture allows (``boot_pacer``), so the sessions
             # they wake cold-start in turn instead of together.

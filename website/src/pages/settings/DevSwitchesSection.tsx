@@ -74,6 +74,7 @@ type DevSwitchKey =
   | 'channel_servers.webhook_wake_inbox'
   | 'channel_servers.missed_minute_at_start'
   | 'channel_servers.patrol_wake_outbox'
+  | 'channel_servers.watches_on_events'
 const eventSubscriptionsKey = ['mcp_gateway', 'event_subscriptions', 'enabled'].join('.') as DevSwitchKey
 const resourceSubscriptionsKey = ['mcp_gateway', 'resource_subscriptions', 'enabled'].join('.') as DevSwitchKey
 const eventServiceKey = ['mcp_gateway', 'resource_subscriptions', 'event_service'].join('.') as DevSwitchKey
@@ -84,6 +85,7 @@ const claimPolicyKey = ['channel_servers', 'wake_policy_at_claim'].join('.') as 
 const wakeWebhooksKey = ['channel_servers', 'webhook_wake_inbox'].join('.') as DevSwitchKey
 const missedKey = ['channel_servers', 'missed_minute_at_start'].join('.') as DevSwitchKey
 const patrolOutboxKey = ['channel_servers', 'patrol_wake_outbox'].join('.') as DevSwitchKey
+const watchesKey = ['channel_servers', 'watches_on_events'].join('.') as DevSwitchKey
 /** The docs section that sets up a chat inbox, for rows that need one. */
 const CHAT_INBOX_DOC = 'https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/configuration.md#chat-inbox-for-events'
 
@@ -92,7 +94,7 @@ type KirocrewConfigShape = {
     event_subscriptions?: { enabled?: boolean }
     resource_subscriptions?: { enabled?: boolean; event_service?: boolean }
   }
-  channel_servers?: { webhook_inbox?: boolean; loops_on_schedule?: boolean; slack_listen_rules?: boolean; wake_policy_at_claim?: boolean; webhook_wake_inbox?: boolean; missed_minute_at_start?: boolean; patrol_wake_outbox?: boolean }
+  channel_servers?: { webhook_inbox?: boolean; loops_on_schedule?: boolean; slack_listen_rules?: boolean; wake_policy_at_claim?: boolean; webhook_wake_inbox?: boolean; missed_minute_at_start?: boolean; patrol_wake_outbox?: boolean; watches_on_events?: boolean }
 }
 
 /** Each key's saved value; anything but `true` is off, as the loader reads it. */
@@ -108,6 +110,7 @@ function savedValues(cfg: KirocrewConfigShape): Record<DevSwitchKey, boolean> {
     [wakeWebhooksKey, cfg.channel_servers?.webhook_wake_inbox === true],
     [missedKey, cfg.channel_servers?.missed_minute_at_start === true],
     [patrolOutboxKey, cfg.channel_servers?.patrol_wake_outbox === true],
+    [watchesKey, cfg.channel_servers?.watches_on_events === true],
   ]) as Record<DevSwitchKey, boolean>
 }
 
@@ -123,6 +126,7 @@ function switchLabel(key: DevSwitchKey): string {
     case claimPolicyKey: return i18nT('pages.settings.devSwitchesSection.wake_policy_at_claim')
     case wakeWebhooksKey: return i18nT('pages.settings.devSwitchesSection.webhook_wake_inbox')
     case patrolOutboxKey: return i18nT('pages.settings.devSwitchesSection.patrol_wake_outbox')
+    case watchesKey: return i18nT('pages.settings.devSwitchesSection.watches_on_events')
     default: return i18nT('pages.settings.devSwitchesSection.missed_minute_at_start')
   }
 }
@@ -310,6 +314,7 @@ export function DevSwitchesSection() {
     [claimPolicyKey]: [lts && ltsLine(claimPolicyKey)],
     [missedKey]: [lts && ltsLine(missedKey)],
     [patrolOutboxKey]: [lts && ltsLine(patrolOutboxKey)],
+    [watchesKey]: [lts && ltsLine(watchesKey)],
     [wakeWebhooksKey]: [lts ? ltsLine(wakeWebhooksKey) : !inboxOn ? needsWebhookInbox : localMissing && localReason],
   } as Record<DevSwitchKey, Array<ReactNode | null | false>>
   const describedBy = (key: DevSwitchKey) => (rowReasons[key].some(Boolean) || ltsOff(key) ? reasonId(key) : undefined)
@@ -548,6 +553,25 @@ export function DevSwitchesSection() {
                 configKey="channel_servers.patrol_wake_outbox"
               />
               {reasonsOf(patrolOutboxKey, rowReasons[patrolOutboxKey])}
+            </div>
+          </OwnerOnly>
+          {/* The owner's (`config.security`): it picks which engine new pull request
+              watches run on, and so which rights their wakes run with. */}
+          <OwnerOnly action="config.security">
+            <div>
+              <SettingsToggle
+                label={i18nT('pages.settings.devSwitchesSection.watches_on_events')}
+                description={!lts ? i18nT('pages.settings.devSwitchesSection.watches_on_events_effect') : undefined}
+                hint={!lts ? i18nT('pages.settings.devSwitchesSection.watches_on_events_hint') : undefined}
+                descriptionBadge={badge(watchesKey)}
+                describedBy={describedBy(watchesKey)}
+                checked={saved[watchesKey]}
+                disabled={lts || heldOn(watchesKey)}
+                onChange={toggle(watchesKey)}
+                busy={busy}
+                configKey="channel_servers.watches_on_events"
+              />
+              {reasonsOf(watchesKey, rowReasons[watchesKey])}
             </div>
           </OwnerOnly>
         </SettingsCard>

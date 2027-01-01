@@ -1253,6 +1253,7 @@ _OWNER_ORDER = (
     "model",
     "schedule_bridge",
     "event_bridge",
+    "event_way_back",
     "memory_hold",
     "subject",
     "store",

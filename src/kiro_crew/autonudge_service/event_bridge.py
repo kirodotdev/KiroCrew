@@ -21,7 +21,9 @@ no source binds, nothing is in the table, and every reader answers as before.
 
 An Event watch never takes a chat's one place (:attr:`EventBridge.holds_slot`): a chat
 can hold one beside an old-engine loop, as before. The service's own loop is then the one
-a slot read answers, and :func:`other_line` names the Event watch beside it.
+a slot read answers, and :func:`other_line` names the Event watch beside it. One armed
+under ``channel_servers.watches_on_events`` still holds the chat for an old-engine arm
+(:func:`switch_watch`): refused there, or retired by a person's replace (:meth:`retire`).
 """
 
 from __future__ import annotations
@@ -247,6 +249,14 @@ class EventBridge:
         row = self._rows.get(loop_id)
         return watch_controls.armed_interval(row) if row is not None else 0
 
+    def switch_keys(self, loop_id: str) -> dict[str, Any]:
+        """What watch *loop_id*'s state says of ``channel_servers.watches_on_events``: its
+        ``under_switch`` and ``chat_mode`` marks, which a Restart of it keeps."""
+        from kiro_crew.dashboard.watches_on_events import CHAT_MODE, UNDER_SWITCH
+
+        state = (self._rows.get(loop_id) or {}).get("state") or {}
+        return {key: state[key] for key in (UNDER_SWITCH, CHAT_MODE) if key in state}
+
     def made_by(self, loop_id: str) -> str:
         """The session that armed watch *loop_id*, else ""."""
         row = self._rows.get(loop_id)
@@ -406,7 +416,13 @@ class EventBridge:
                 f"judge brief names a session. {new_watch}"
             )
         if not targets.names_pull_request(message) and not _judge_pr_targets(judge):
-            return
+            from kiro_crew.dashboard.watches_on_events import under_switch
+
+            if not under_switch((self._rows.get(view.id) or {}).get("state")):
+                return
+            # Armed under the switch, it may go back to today's engine, which finds its pull
+            # request only in the message or the judge brief: one of them keeps naming it.
+            raise ValueError(f"{LINK_KEPT_PREFIX}{url}. {LINK_KEPT_FIX}")
         texts = await asyncio.to_thread(read_session_texts, message, view.slot_key)
         found = infer_subject(message, judge, slot_key=view.slot_key, session_texts=texts)
         watched = view.monitor.target if view.monitor is not None else ""
@@ -508,8 +524,16 @@ class EventBridge:
         return view
 
     async def retire(self, loop_id: str) -> bool:
-        """Never: an old-engine arm does not replace an Event watch (:attr:`holds_slot`)."""
-        return False
+        """An old-engine arm replaced watch *loop_id*: only one armed under
+        ``channel_servers.watches_on_events`` (:func:`switch_watch`), which is deleted as a
+        replaced loop is. Any other watch sits beside the old engine's loop
+        (:attr:`holds_slot`), so this says no."""
+        from kiro_crew.dashboard.watches_on_events import under_switch
+
+        row = self._rows.get(loop_id)
+        if row is None or not under_switch(row.get("state")):
+            return False
+        return await self.remove(loop_id, "replaced") is not None
 
     async def fire_now(self, loop_id: str) -> tuple[NudgeLoop | None, str, int]:
         from kiro_crew.events import watch_controls as controls
@@ -686,6 +710,13 @@ def is_watch(svc: Any, loop_id: str) -> bool:
     return bridge is not None and bridge.by_id(loop_id) is not None
 
 
+#: The refusal of an edit that drops a switch watch's pull request: this prefix, the url,
+#: then :data:`LINK_KEPT_FIX`. The popover answers it coded (``watch_link_kept``) and words it
+#: with its own field and button; a tool caller reads these words.
+LINK_KEPT_PREFIX = "Your edit was not saved: this goal follows "
+LINK_KEPT_FIX = "Put that link back in the message or the judge brief, then save."
+
+
 def slot_or_watch(svc: Any, slot_key: str) -> NudgeLoop | None:
     """``get_by_slot`` for the readers a watch on MCP events answers in (the popover, the
     monitor tools, the heartbeat skip): the loop holding *slot_key*'s place, else the
@@ -695,6 +726,25 @@ def slot_or_watch(svc: Any, slot_key: str) -> NudgeLoop | None:
         found: NudgeLoop | None = svc.get_by_slot(slot_key)
         return found
     return cast("NudgeLoop | None", svc.get_by_slot(slot_key, events=True))
+
+
+def switch_watch(svc: Any, slot_key: str) -> NudgeLoop | None:
+    """The live watch, running or paused, in *slot_key*'s chat armed under
+    ``channel_servers.watches_on_events``,
+    else None: the one an old-engine arm there is refused by or replaces
+    (``schedule_bridge.arm_holder``). An opt-in ``deliver: "events"`` watch is not one."""
+    from kiro_crew.dashboard.watches_on_events import under_switch
+
+    bridge = bridge_of(svc)
+    if bridge is None:
+        return None
+    for row in bridge._rows.values():
+        view = view_of(row)
+        # Paused is not ended: it holds the chat until a person replaces or removes it.
+        if view is not None and view.slot_key == slot_key and not _row_ended(row):
+            if under_switch(row.get("state")):
+                return view
+    return None
 
 
 def person_stopped(svc: Any, slot_key: str) -> NudgeLoop | None:
@@ -856,21 +906,33 @@ _VERBS: Mapping[str, Callable[..., Awaitable[Any]]] = MappingProxyType(
 )
 
 
+#: :func:`restart`'s answer for a watch armed under ``channel_servers.watches_on_events``
+#: while this gateway does not route to the Event service: today's engine arms it again.
+TO_TODAYS_ENGINE = ("todays-engine", "", 0)
+
+
 async def restart(
     svc: AutoNudgeService | None, state: Any, loop_id: str, monitor: Any
 ) -> tuple[NudgeLoop | None, str, int] | None:
     """The popover's Restart of a stopped typed watch on MCP events: armed again on its
     own row as it was armed, through the arm every such watch takes, then its edited
-    interval put back. ``(view, error, status)``, or None when *loop_id* is not one."""
+    interval put back. ``(view, error, status)``, or None when *loop_id* is not one. A
+    watch armed under the switch, while this gateway does not route there (the switch
+    off, or a start fact false), answers :data:`TO_TODAYS_ENGINE`: the route arms it on
+    today's engine, then removes this row (:func:`removed_after_restart`)."""
     from kiro_crew.dashboard import session_directive_apply as directives
+    from kiro_crew.dashboard import watches_on_events
 
     bridge = bridge_of(svc)
     if bridge is None or bridge.by_id(loop_id) is None:
         return None
+    switch_keys = bridge.switch_keys(loop_id)
+    if switch_keys.get(watches_on_events.UNDER_SWITCH) and not watches_on_events.routes():
+        return TO_TODAYS_ENGINE  # type: ignore[return-value]
     interval = bridge.armed_interval(loop_id)
     try:
         await directives.restart_events_watch(
-            state, bridge.made_by(loop_id), monitor, loop_id, interval
+            state, bridge.made_by(loop_id), monitor, loop_id, interval, switch_keys
         )
     except directives._DirectiveDenied as exc:
         return None, str(exc), 409
@@ -884,3 +946,10 @@ async def restart(
     if restarted is None:
         return None, "structured monitor not found", 404
     return restarted, "", 200
+
+
+async def removed_after_restart(svc: AutoNudgeService | None, loop_id: str) -> None:
+    """The stopped watch *loop_id* was armed again on today's engine: its row goes."""
+    bridge = bridge_of(svc)
+    if bridge is not None:
+        await bridge.clear(loop_id)

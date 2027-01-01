@@ -557,7 +557,7 @@ class WakeReceiver:
         # One that carries what a third party wrote stays untrusted whatever its grant
         # says; its signature still names its turn and skips the outside-inbox policy.
         crew = signed is True and await asyncio.to_thread(
-            wake_rights.runs_in_chat_mode, chat.inbox, message.event
+            wake_batch.chat_mode, chat.inbox, message.event
         )
         listed = signed is False and await asyncio.to_thread(
             wake_rights.runs_as_listed, chat.inbox, message.event
