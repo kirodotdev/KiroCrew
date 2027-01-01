@@ -4460,8 +4460,9 @@ The owners, lowest layer first:
   gives it: a row is built again when its slot was created, replaced, or re-stated
   by another frame during the pass, or its turn started or
   ended since the row was built (its `running` no longer matches), and every row when the
-  display redaction moved; a sub-agent patch sent meanwhile has its two counts copied
-  onto the rows already built. A row is re-stated by a `slot_patch` and by the frames
+  display redaction moved; a sub-agent patch due meanwhile has its two counts copied
+  onto the rows already built, whether or not a page is connected to receive it. A row
+  is re-stated by a `slot_patch` and by the frames
   `fabric_slots_push.note_frame` names, those a page puts on one chat's row or, for an
   agent switch, reads the list again for: `slot_title`, `todo_update`,
   `mcp_report_update`, `steer_push`, `queue_push`, `slot_agent_switch`, and a

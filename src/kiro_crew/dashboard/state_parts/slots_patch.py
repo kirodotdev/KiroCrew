@@ -225,13 +225,13 @@ def push_subagent_patch(self: DashboardState) -> None:
         )
     if self._has_legacy_slots_audience():
         self.push_slots_update(legacy_only=True)
-    if self._has_slot_patch_clients():
-        if runtime_fabric_on():  # a sliced pass in flight copies them onto its rows
-            from kiro_crew.fabric_slots_push import (  # noqa: PLC0415 -- on only
-                note_subagent_rows,
-            )
+    if runtime_fabric_on():  # a sliced pass in flight copies them onto its rows
+        from kiro_crew.fabric_slots_push import (  # noqa: PLC0415 -- on only
+            note_subagent_rows,
+        )
 
-            note_subagent_rows(self, rows)
+        note_subagent_rows(self, rows)
+    if self._has_slot_patch_clients():
         self._send_slot_patch({"slots": rows})
 
 

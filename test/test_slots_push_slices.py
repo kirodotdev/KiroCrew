@@ -1103,6 +1103,13 @@ def _agent_switches(state: DashboardState, slot: Any) -> None:
     state.broadcast_ws("slot_agent_switch", {"slot": slot.key, "agent": slot.agent})
 
 
+def _sub_agent_starts(state: DashboardState, slot: Any) -> None:
+    subs = _Subagents()
+    subs.running.add(f"dashboard:{slot.key}")
+    state.subagents = subs  # type: ignore[assignment]
+    state.push_subagent_patch()
+
+
 _TIMES = ("last_ts", "last_turn_ts", "last_activity_ts")
 
 
@@ -1149,7 +1156,13 @@ async def test_the_list_never_undoes_a_chats_own_frame_sent_while_it_was_built(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "change, field", [(_plan_moves, "todo"), (_note_lands, "last_ts")], ids=["typed", "appended"]
+    "change, field",
+    [
+        (_plan_moves, "todo"),
+        (_note_lands, "last_ts"),
+        (_sub_agent_starts, "subagents_running"),
+    ],
+    ids=["typed", "appended", "sub-agent"],
 )
 async def test_a_page_opened_while_the_list_is_built_keeps_a_change_made_before_it_opened(
     monkeypatch, built, clock, change, field
