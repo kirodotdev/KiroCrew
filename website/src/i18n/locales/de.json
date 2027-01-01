@@ -23781,6 +23781,7 @@
       "status_done": "Fertig",
       "step_not_done": "Nicht erledigt",
       "voice_setup": "Richte die Spracheingabe in den Einstellungen ein",
+      "agent_says": "Der Agent sagt: {{words}}",
       "allow_at_end": "Zum Erlauben ans Ende scrollen",
       "card_needs_ok": "Braucht dein OK",
       "card_has_question": "Hat eine Frage",

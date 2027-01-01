@@ -23238,6 +23238,7 @@
       "status_done": "완료",
       "step_not_done": "완료되지 않음",
       "voice_setup": "설정에서 음성 입력을 설정하세요",
+      "agent_says": "에이전트 설명: {{words}}",
       "allow_at_end": "허용하려면 끝까지 스크롤하세요",
       "card_needs_ok": "허용 필요",
       "card_has_question": "질문 있음",

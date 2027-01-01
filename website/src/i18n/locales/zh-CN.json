@@ -23238,6 +23238,7 @@
       "status_done": "完成",
       "step_not_done": "未完成",
       "voice_setup": "请在设置中设置语音输入",
+      "agent_says": "智能体的说明：{{words}}",
       "allow_at_end": "要允许，请滚动到末尾",
       "card_needs_ok": "需要你允许",
       "card_has_question": "有一个问题",
