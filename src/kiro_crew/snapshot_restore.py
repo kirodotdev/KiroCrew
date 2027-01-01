@@ -1816,3 +1816,47 @@ def _restore_everything_from_rollback(
     else:
         print("↩️  Previous state restored.")
     return failed
+
+
+def _print_replace_settings_notice(
+    snap: Path, mc: Path, components: list[str] | None, include_config: bool
+) -> None:
+    """Say which settings files a Replace installs and which it keeps, before it writes.
+
+    Printed ahead of the dry-run branch so ``--dry-run`` shows it too. A document is
+    installed when it is picked or when this install has no live file; the warning about a
+    foreign archive follows whenever any is installed. Nothing is said when the archive
+    carries none of the three files or the config component is not selected.
+    """
+    installing = _settings_installed_by_replace(snap, mc, components, include_config)
+    kept = _settings_kept_by_replace(snap, mc, components, include_config)
+    withheld = _settings_withheld_by_replace(snap, mc, components, include_config)
+    if kept:
+        print(
+            f"Settings: a Replace keeps this install's live {', '.join(kept)}. "
+            "Add --include-config to overwrite them with the archive's."
+        )
+    if withheld:
+        print(
+            f"Settings: {', '.join(withheld)} will not be installed because this install's "
+            "config.json is kept. Add --include-config to install it."
+        )
+    if not installing:
+        return
+    if include_config:
+        print(
+            f"Settings: --include-config overwrites {', '.join(installing)} with the "
+            "archive's. Hooks that run commands, and cron jobs that run commands or scripts, "
+            "come back disabled or paused."
+        )
+    else:
+        print(
+            f"Settings: this install has no {', '.join(installing)}, so the archive's "
+            "will be installed. Hooks that run commands, and cron jobs that run commands or "
+            "scripts, come back disabled or paused."
+        )
+    print(
+        "Warning: This archive may not come from this install. Its config can change sandbox, "
+        "approval and channel settings, and a running gateway applies it within seconds "
+        "(agent.jail needs a restart)."
+    )
