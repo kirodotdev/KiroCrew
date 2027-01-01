@@ -94,9 +94,9 @@ def _default_home() -> Path:
     if env_home:
         return Path(env_home)
     # Fall back to platform default
-    from kiro_crew.platform_compat import data_home
+    from kiro_crew.config import config_dir
 
-    return data_home()
+    return config_dir()
 
 
 def register_backup_parser(sub: _Commands) -> None:
