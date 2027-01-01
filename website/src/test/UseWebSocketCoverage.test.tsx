@@ -419,7 +419,7 @@ describe('useWebSocket frame router', () => {
     }
   })
 
-  it.each(['live', 'reconciled'])('fences %s approval commands while preserving its purpose policy', async delivery => {
+  it.each(['live', 'reconciled'])('fences %s approval commands and says what the call is for', async delivery => {
     const approval = {
       id: 'ap-literal', instance: 'inst-ap-literal', source: 'cron', tool: 'execute_bash',
       tool_input: 'echo ```; rm -rf *cache*', tool_purpose: '**Reason:** cleanup', ts: 5,
@@ -432,8 +432,7 @@ describe('useWebSocket frame router', () => {
       act(() => { ws.simulateMessage({ type: 'approval', data: approval }) })
     }
     const note = testStore.getState().notifications.items.find(n => n.approval_id === approval.id)
-    const body = '**Source:** cron\n\n````approval-command\necho ```; rm -rf *cache*\n````'
-    expect(note?.body).toBe(delivery === 'live' ? `${body}\n\n**Reason:** cleanup` : body)
+    expect(note?.body).toBe('**Source:** cron\n\n````approval-command\necho ```; rm -rf *cache*\n````\n\n**Reason:** cleanup')
   })
 
   it('a fresh tab removes a stored approval row the authority no longer holds, and keeps the live one', async () => {
@@ -1483,6 +1482,15 @@ describe('useWebSocket frame router', () => {
     })
     const steer = chat().messages.find(m => m.content === 'B mid-turn')
     expect(steer?.meta?.author).toEqual(author)
+  })
+
+  it("a card answer's steer echo keeps its card, so the row is drawn as that card at once", () => {
+    const { ws } = mount()
+    const meta = { decisionCardId: 'card-1', decisionCardFace: { title: 'Ship it?' } }
+    act(() => {
+      ws.simulateMessage({ type: 'steer_push', data: { slot: ACTIVE, content: 'Ship', ts: '34', meta } })
+    })
+    expect(chat().messages.find(m => m.content === 'Ship')?.meta).toMatchObject(meta)
   })
 
   it('a steer echo keeps its paste blocks and knowledge mark, so another tab draws the chips', () => {

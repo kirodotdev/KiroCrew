@@ -79,6 +79,84 @@ test("a live run keeps its panel: the item asks, and a Hide from a menu opened b
   assert.deepEqual(labels(h), [HIDE_ITEM]);
 });
 
+for (const [what, keep, hides] of [
+  ["the shortcut", (h) => { h.menuBar.tray = null; }, true],
+  ["the menu bar item", (h) => h.invoke(SET, h.dashboard(), { enabled: true, hotkey: "" }), true],
+  ["neither", async (h) => { h.menuBar.tray = null; await h.invoke(SET, h.dashboard(), { enabled: true, hotkey: "" }); }, false],
+]) {
+  test(`the panel's own button hides a live run while ${what} can stop it: ${hides}`, BOUNDED, async () => {
+    const { h, win, wc } = await onScreen();
+    await report(h, wc, { live: true });
+    await keep(h);
+    assert.equal(win.visible, true);
+    await h.send("desktop-agent:hide", wc);
+    assert.equal(win.visible, !hides);
+    await report(h, wc, { live: false });
+    await h.send("desktop-agent:hide", wc);
+    assert.equal(win.visible, false, "with nothing live it always hides");
+  });
+}
+
+test("a run hidden by its panel's button comes back up, without the keys, once nothing else can stop it", BOUNDED, async () => {
+  const { h, win, wc } = await onScreen();
+  await report(h, wc, { live: true });
+  await h.send("desktop-agent:hide", wc);
+  await h.invoke(SET, h.dashboard(), { enabled: true, hotkey: "" });
+  assert.equal(win.visible, false, "the menu bar still has its Stop");
+  const focused = win.calls.filter(([call]) => call === "focus").length;
+  h.menuBar.tray = null;
+  await h.agent.refresh();
+  assert.equal(win.visible, true);
+  assert.equal(win.calls.filter(([call]) => call === "focus").length, focused, "the app in front keeps the keys");
+});
+
+for (const [what, change, error, back] of [
+  ["a shortcut the preview's end refuses, with the old one let go", async (h, set) => { h.state.preview = async () => false; return set("Alt+K"); }, "unavailable", true],
+  ["a shortcut another program holds, with the old one gone too", async (h, set) => {
+    h.globalShortcut.taken.add("Alt+K").add(SUGGESTED_HOTKEY);
+    return set("Alt+K");
+  }, "unavailable", true],
+  ["a shortcut another program holds, with the old one put back", async (h, set) => { h.globalShortcut.taken.add("Alt+K"); return set("Alt+K"); }, "unavailable", false],
+  ["a malformed request", (h, set) => set(7), "invalid", false],
+  ["no shortcut", (h, set) => set(""), "", true],
+  ["another shortcut", (h, set) => set("Alt+K"), "", false],
+]) {
+  test(`with no menu bar icon, a hidden run comes back up after ${what}: ${back}`, BOUNDED, async () => {
+    const { h, win, wc } = await onScreen();
+    await report(h, wc, { live: true });
+    h.menuBar.tray = null;
+    await h.send("desktop-agent:hide", wc);
+    assert.equal(win.visible, false);
+    const answer = await change(h, (hotkey) => h.invoke(SET, h.dashboard(), { enabled: true, hotkey }));
+    assert.deepEqual(answer, { ok: error === "", error });
+    assert.equal(win.visible, back);
+    assert.equal((await h.invoke("desktop-agent:get-config", wc)).stopsOutside, !back);
+  });
+}
+
+test("a read that finds nothing new still brings up a hidden run nothing else can stop", BOUNDED, async () => {
+  const { h, win, wc } = await onScreen();
+  await report(h, wc, { live: true });
+  await h.invoke(SET, h.dashboard(), { enabled: true, hotkey: "" });
+  await h.send("desktop-agent:hide", wc);
+  assert.equal(win.visible, false, "the menu bar has its Stop");
+  h.menuBar.tray = null;
+  await h.invoke("desktop-agent:get-config", h.dashboard());
+  assert.equal(win.visible, true);
+});
+
+test("a run hidden while the screen was locked comes back up at the unlock, once nothing else can stop it", BOUNDED, async () => {
+  const { h, win, wc } = await onScreen();
+  h.menuBar.tray = null;
+  await report(h, wc, { live: true });
+  await h.send("desktop-agent:hide", wc);
+  h.powerMonitor.emit("lock-screen");
+  await h.invoke(SET, h.dashboard(), { enabled: true, hotkey: "" });
+  assert.equal(win.visible, false, "not behind the lock");
+  h.powerMonitor.emit("unlock-screen");
+  assert.equal(win.visible, true);
+});
+
 test("a Hide behind a live report still at the gate keeps the panel: the run that starts has its Stop", BOUNDED, async () => {
   const { h, win, wc } = await onScreen();
   // A new document pays the gate again, so its first report waits there.
@@ -224,6 +302,7 @@ test("a page's read of the settings leaves the tray's menu as it is while nothin
 async function withoutKeys(t) {
   const clock = { now: 1_000 };
   t.mock.method(performance, "now", () => clock.now);
+  t.mock.method(Date, "now", () => 7_000);
   const { h, press, win, wc } = await onScreen();
   win.keys(false);
   clock.now += 10_000;
@@ -233,8 +312,11 @@ async function withoutKeys(t) {
     wc.emit("before-mouse-event", { preventDefault: () => { kept = false; } }, { type, button: "left", x: 52, y: 18, ...at });
     return kept;
   };
-  /** Where the page was told the activating click was. */
-  const told = () => wc.sent.filter(([channel]) => channel === "desktop-agent:first-click").map(([, at]) => at);
+  /** Where the page was told the activating click was, each with the time it was at. */
+  const told = () => wc.sent.filter(([channel]) => channel === "desktop-agent:first-click").map(([, { when, ...at }]) => {
+    assert.equal(when, 7_000);
+    return at;
+  });
   return { h, press, win, wc, clock, passes, told };
 }
 
@@ -337,6 +419,96 @@ test("the page is told where the activating press went down, and its release, in
   p.passes("mouseUp", { button: "right" });
   assert.deepEqual(p.told().slice(2), [{ down: true, x: 26, y: 9 }]);
   p.h.agent.dispose();
+});
+
+test("the activating press goes on to the page that asks for it, with its release, once", BOUNDED, async (t) => {
+  const again = (p) => p.h.invoke("desktop-agent:press-again", p.wc);
+  const p = await withoutKeys(t);
+  p.win.keys(true);
+  assert.equal(p.passes(), false);
+  p.clock.now += 799;
+  assert.equal(await again(p), true);
+  assert.deepEqual(p.wc.input, ["mouseDown 52,18"]);
+  assert.equal(p.passes("mouseUp", { x: 53 }), true, "the release is the page's own");
+  assert.equal(p.told().length, 1, "so the page is not told of it");
+  assert.equal(await again(p), false);
+  assert.equal(p.wc.input.length, 1, "once");
+  p.win.keys(false);
+  // A tap: its release is there before the page asks.
+  p.clock.now += 5_000;
+  p.win.keys(true);
+  p.passes();
+  p.passes("mouseUp", { x: 53 });
+  await again(p);
+  assert.deepEqual(p.wc.input.slice(1), ["mouseDown 52,18", "mouseUp 53,18"]);
+  p.win.keys(false);
+  p.clock.now += 5_000;
+  p.win.keys(true);
+  p.passes("mouseDown", { clickCount: 2 });
+  p.passes("mouseUp", { clickCount: 2 });
+  await again(p);
+  assert.deepEqual(p.wc.input.slice(3), ["mouseDown 52,18 click 2", "mouseUp 52,18 click 2"], "the rest of a double-click stays that: a card takes it for none of its own");
+  p.h.agent.dispose();
+});
+
+test("the activating press does not wait behind a call of the panel's that asks the gateway", BOUNDED, async (t) => {
+  const p = await withoutKeys(t);
+  p.win.keys(true);
+  p.passes();
+  p.h.gateway.hold();
+  const opens = p.h.invoke("desktop-agent:open-in-app", p.wc, { route: "/chat", id: "ap-1" });
+  const asked = await p.h.gateway.next();
+  assert.equal(await p.h.invoke("desktop-agent:press-again", p.wc), true);
+  assert.deepEqual(p.wc.input, ["mouseDown 52,18"]);
+  asked.respond({ body: { open: false } });
+  assert.equal(await opens, false);
+  p.h.agent.dispose();
+});
+
+test("no press goes on late, without the keys, for another page, or that activated nothing", BOUNDED, async (t) => {
+  const cases = {
+    "after most of a second": ({ clock }) => { clock.now += 800; },
+    "the person clicked again": (p) => { p.clock.now += 50; assert.equal(p.passes(), true, "this one is the page's own"); },
+    "the person pressed a key here": ({ wc }) => wc.emit("before-input-event", {}, { type: "keyDown" }),
+    "the keys went again": ({ win }) => win.keys(false),
+    "the panel hid": ({ win }) => win.hide(),
+    "another page asks": () => "another",
+  };
+  for (const [name, act] of Object.entries(cases)) {
+    const p = await withoutKeys(t);
+    p.win.keys(true);
+    p.passes();
+    const from = act(p) === "another" ? p.h.dashboard() : p.wc;
+    assert.equal(await p.h.invoke("desktop-agent:press-again", from), false, name);
+    assert.deepEqual(p.wc.input, [], name);
+    p.h.agent.dispose();
+    t.mock.restoreAll();
+  }
+  const p = await withoutKeys(t);
+  p.win.keys(true);
+  p.passes("mouseDown", { button: "right" });
+  await p.h.invoke("desktop-agent:press-again", p.wc);
+  p.clock.now += 1_000;
+  p.passes();
+  await p.h.invoke("desktop-agent:press-again", p.wc);
+  assert.deepEqual(p.wc.input, [], "the page had that one");
+  p.h.agent.dispose();
+});
+
+test("the panel's page hears where the pointer is, in its own pixels, while the panel shows", BOUNDED, async () => {
+  const { h, win, wc } = await onScreen();
+  const at = (from = wc) => h.invoke("desktop-agent:pointer-at", from);
+  const { x, y } = win.getBounds();
+  h.screen.pointer = { x: x + 30, y: y + 12 };
+  assert.deepEqual(await at(), { x: 30, y: 12 });
+  wc.zoom = 1.5;
+  assert.deepEqual(await at(), { x: 20, y: 8 });
+  h.screen.pointer = { x: x - 15, y: y - 3 };
+  assert.deepEqual(await at(), { x: -10, y: -2 }, "outside the window too");
+  assert.equal(await at(h.dashboard()), null, "no other page hears it");
+  win.hide();
+  assert.equal(await at(), null);
+  h.agent.dispose();
 });
 
 test("an edited config file that turns the agent off is found by a read, with no shortcut held", BOUNDED, async () => {

@@ -6,6 +6,7 @@ import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { createTestStore } from './helpers'
 import { ThemeProvider } from '../hooks/useTheme'
+import { sharedCrewKeys } from '../hooks/sharedCrew/sharedCrewSocket'
 import { __resetGatewayConnectedForTests, setGatewayConnected } from '../utils/errorReport'
 
 // Render framer-motion elements as plain DOM (jsdom can't run projection).
@@ -75,11 +76,12 @@ Object.defineProperty(window, 'matchMedia', {
   })),
 })
 
+import { api } from '../api/client'
 import ChatSidebar from '../pages/ChatSidebar'
 import type { RootState } from '../store'
 import type { ChatSlot } from '../types'
 
-function renderSidebar(slots: ChatSlot[], unread: string[] = [], onSelectSlot?: (key: string) => void) {
+function renderSidebar(slots: ChatSlot[], unread: string[] = [], onSelectSlot?: (key: string) => void, seed?: (qc: QueryClient) => void) {
   const store = createTestStore({
     dashboard: {
       status: {}, connected: true, slots, approvalMode: 'normal',
@@ -92,6 +94,7 @@ function renderSidebar(slots: ChatSlot[], unread: string[] = [], onSelectSlot?: 
   })
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   qc.setQueryData(['chat-folders'], [])
+  seed?.(qc)
   const view = render(
     <QueryClientProvider client={qc}>
       <Provider store={store}>
@@ -107,7 +110,7 @@ function renderSidebar(slots: ChatSlot[], unread: string[] = [], onSelectSlot?: 
       </Provider>
     </QueryClientProvider>,
   )
-  return { ...view, store }
+  return { ...view, store, qc }
 }
 
 beforeEach(() => {
@@ -115,6 +118,8 @@ beforeEach(() => {
   held.actions.clear()
   setGatewayConnected(true)
   startNow.mockReset().mockResolvedValue({ ok: true })
+  vi.mocked(api.sharedCrewCapacity).mockResolvedValue([] as never)
+  vi.mocked(api.chatFolders).mockResolvedValue([])
 })
 afterEach(() => {
   __resetGatewayConnectedForTests()
@@ -133,7 +138,79 @@ describe('chat sidebar, Start now on a queued row', () => {
   it('says what Start now costs beside the row button', () => {
     const { getByTestId } = renderSidebar([queuedRow])
     const button = getByTestId('start-now')
-    expect(document.getElementById(button.getAttribute('aria-describedby') ?? '')).toHaveTextContent('Runs this turn past the Crew limit. Other queued turns keep their place. Up to two can start early at once.')
+    expect(document.getElementById(button.getAttribute('aria-describedby') ?? '')).toHaveTextContent('Runs this turn now, ahead of the limit, using one early start. Other queued turns keep their place. Up to two can start early at once.')
+  })
+
+  it('shows one list notice for a failed capacity refresh and keeps the warning in each button’s tip', async () => {
+    startNow.mockResolvedValue({ ok: false, code: 'not_queued' })
+    const second: ChatSlot = { ...queuedRow, key: 'k-wait-2', title: 'also waiting', admission_work_id: 'w-row-2' }
+    const selectSlot = vi.fn()
+    const { getAllByTestId, findByTestId, queryByTestId, qc, store } = renderSidebar([queuedRow, second], [], selectSlot)
+    const buttons = getAllByTestId('start-now')
+    expect(buttons).toHaveLength(2)
+    await waitFor(() => expect(qc.getQueryState(sharedCrewKeys.capacity)?.status).toBe('success'))
+    expect(queryByTestId('sidebar-capacity-error')).toBeNull()
+    vi.mocked(api.sharedCrewCapacity).mockRejectedValue(new Error('capacity read failed'))
+    fireEvent.click(buttons[0])
+    const notice = await findByTestId('sidebar-capacity-error')
+    expect(getAllByTestId('sidebar-capacity-error')).toHaveLength(1)
+    expect(within(notice).getByText('Could not check how many turns can start early.')).toBeVisible()
+    expect(notice).not.toHaveTextContent('Start now may still work.')
+    expect(document.body).not.toHaveTextContent('capacity read failed')
+    expect(queryByTestId('row-capacity-hint')).toBeNull()
+    expect(within(notice).queryByRole('button', { name: 'Try again' })).toBeNull()
+    for (const button of buttons) {
+      expect(document.getElementById(button.getAttribute('aria-describedby') ?? '')).toHaveTextContent('May be refused: the number of early starts is not known.')
+    }
+    fireEvent.click(within(notice).getByRole('button', { name: 'Ask the agent' }))
+    expect(selectSlot).not.toHaveBeenCalled()
+    expect(store.getState().chat.activeSlot).toBeNull()
+  })
+
+  it('removes the notice when the only visible queued row has no work ID', async () => {
+    vi.mocked(api.sharedCrewCapacity).mockRejectedValue(new Error('capacity read failed'))
+    const olderRow = { ...queuedRow, key: 'z', title: 'Zebra', admission_work_id: undefined }
+    const { getByPlaceholderText, getByText, findByTestId, queryByTestId } = renderSidebar([queuedRow, olderRow])
+    expect(await findByTestId('sidebar-capacity-error')).toBeVisible()
+    fireEvent.change(getByPlaceholderText('Search sessions…'), { target: { value: 'z' } })
+    await waitFor(() => expect(queryByTestId('start-now')).toBeNull())
+    expect(getByText('Zebra')).toBeVisible()
+    expect(queryByTestId('sidebar-capacity-error')).toBeNull()
+  })
+
+  it('keeps the notice off the list while its only Start now button is inside a collapsed folder', async () => {
+    const folder = { id: 'f1', name: 'Waiting turns', order: 0, collapsed: true }
+    vi.mocked(api.chatFolders).mockResolvedValue([folder])
+    vi.mocked(api.sharedCrewCapacity).mockRejectedValue(new Error('capacity read failed'))
+    const { getByTestId, queryByTestId, qc } = renderSidebar([{ ...queuedRow, folder_id: folder.id }], [], undefined,
+      client => client.setQueryData(['chat-folders'], [folder]))
+    await waitFor(() => {
+      expect(getByTestId('start-now').closest('[inert]')).toBeTruthy()
+      expect(document.getElementById(getByTestId('start-now').getAttribute('aria-describedby') ?? '')).toHaveTextContent('May be refused')
+    })
+    expect(qc.getQueryState(sharedCrewKeys.capacity)?.status).toBe('error')
+    expect(queryByTestId('sidebar-capacity-error')).toBeNull()
+  })
+
+  it('leaves the offline notice to the connection banner', async () => {
+    const error = Object.assign(new Error('host offline'), { status: 503, body: '{"reason":"crew_not_connected"}' })
+    vi.mocked(api.sharedCrewCapacity).mockRejectedValue(error)
+    const { getByTestId, queryByTestId } = renderSidebar([queuedRow])
+    const button = getByTestId('start-now')
+    await waitFor(() => expect(document.getElementById(button.getAttribute('aria-describedby') ?? '')).toHaveTextContent('May be refused'))
+    expect(queryByTestId('sidebar-capacity-error')).toBeNull()
+  })
+
+  it('shows a teammate no count-unknown warning when the shared capacity read has failed', () => {
+    held.actions.add('start_now.use')
+    const { getByText, queryByTestId } = renderSidebar([queuedRow], [], undefined, qc => {
+      qc.getQueryCache().build(qc, { queryKey: sharedCrewKeys.capacity }).setState({ status: 'error', error: new Error('capacity read failed'), fetchStatus: 'idle' })
+    })
+    expect(getByText('Queued')).toBeTruthy()
+    expect(queryByTestId('start-now')).toBeNull()
+    expect(queryByTestId('sidebar-capacity-error')).toBeNull()
+    expect(document.body).not.toHaveTextContent('Could not check how many turns can start early.')
+    expect(document.body).not.toHaveTextContent('May be refused')
   })
 
   it('offers a teammate nothing on the row the owner gets it on', () => {
@@ -155,7 +232,7 @@ describe('chat sidebar, Start now on a queued row', () => {
     const statusLine = button.closest('.truncate')
     expect(statusLine).toBeTruthy()
     expect(statusLine?.contains(feedback)).toBe(false)
-    expect(feedback).toHaveTextContent('Two turns already started early')
+    expect(feedback).toHaveTextContent('Two messages already started early')
   })
 
   const refuse = async () => {
@@ -223,5 +300,12 @@ describe('chat sidebar, Start now on a queued row', () => {
     const notice = await findByTestId('start-now-error')
     fireEvent.click(within(notice).getByRole('button', { name: 'Ask the agent' }))
     expect(store.getState().chat.activeSlot).toBeNull()
+  })
+
+  it('keeps Ask the agent beside the sentence in the wide popover', async () => {
+    startNow.mockRejectedValue(new Error('start failed at runtime'))
+    const { getByTestId, findByTestId } = renderSidebar([queuedRow])
+    fireEvent.click(getByTestId('start-now'))
+    expect(await findByTestId('start-now-error')).not.toHaveClass('flex-wrap')
   })
 })

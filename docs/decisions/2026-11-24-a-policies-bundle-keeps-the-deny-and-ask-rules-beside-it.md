@@ -1,5 +1,6 @@
 # A permissions block that names a policies bundle keeps its deny and ask rules and leaves the bundle and its allow rules out
 
+Summary: A `permissions` block that names a `policies` bundle leaves out only the bundle and the `allow` rules beside it; its `deny` and `ask` rules reach KAS as written and decide which built-ins stay at the prompt.
 Decided by: Ray Xu (buluoray), Kiro Crew maintainer
 Date: 2026-11-24
 

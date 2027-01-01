@@ -269,6 +269,8 @@ async def api_chat_mode(request: web.Request) -> web.Response:
     the shape every cron-gate refusal on the chat routes shares.
     """
     state: DashboardState = request.app["state"]
+    # Before any wait: a YOLO asked for before an off-switch never outlives it.
+    off_fence = safety_override().off_epoch
     denied = await deny_session_approval_caller(request, "chat_mode")
     if denied is not None:
         return denied
@@ -493,12 +495,13 @@ async def api_chat_mode(request: web.Request) -> web.Response:
             still_live=mode_scope.apply_fence(undo_pick, slot, mode),
             clears_wake_mark=wake_since,
             admitted=still,
+            off_fence=off_fence,
         )
     except BaseException:
         undo_pick()
         raise
     if answer.status == 200:
-        await mode_scope.after_pick(state, slot, owner_set=owner_set, pick=undo_pick)
+        await mode_scope.after_pick(state, slot, owner_set=owner_set, pick=undo_pick, mode=mode)
     else:
         undo_pick()
         if still is not None and not still():
@@ -521,6 +524,7 @@ async def apply_approval_mode(
     clears_wake_mark: int | None = None,
     ends_yolo: bool = True,
     admitted: Callable[[], bool] | None = None,
+    off_fence: int | None = None,
 ) -> web.Response:
     """Apply an approval mode to ONE resolved slot (or every slot when ``slot`` is None).
 
@@ -553,7 +557,12 @@ async def apply_approval_mode(
 
     *ends_yolo* False leaves the gateway's YOLO on, for a mode chosen before it was turned
     on and written only now: the chat has that mode once YOLO ends.
+
+    *off_fence* is ``SafetyOverride.off_epoch`` as read when the request arrived
+    (here when the caller passes none): ``yolo`` is refused after a later off-switch.
     """
+    if off_fence is None and mode == "yolo":
+        off_fence = safety_override().off_epoch
     if admitted is not None:
         fence, admitted_now = still_live, admitted
         still_live = lambda: admitted_now() and (fence is None or fence())  # noqa: E731
@@ -670,14 +679,16 @@ async def apply_approval_mode(
             stops, enabled = _deny_scope.rule_stops_now(), deny_override_enabled()
             if admitted is not None and not admitted():
                 return stops, enabled, None
-            return stops, enabled, safety_override().activate("dashboard")
+            return stops, enabled, safety_override().activate("dashboard", off_fence=off_fence)
 
         _stop_of, _deny_enabled, result = await asyncio.to_thread(_read_stops_then_arm)
         if result is None:
             from kiro_crew.dashboard.deny_override import teammate_access_ended
 
             return teammate_access_ended()
-        if not result.active:
+        # An off-switch that ran after the arm went in refuses it too: nothing below
+        # may write a grant's effects for a grant already ended.
+        if not result.active or safety_override().off_epoch != off_fence:
             # Arming can be refused for two reasons and the client needs to tell
             # them apart: an ``approval_modes`` deny of ``yolo`` is a permanent
             # policy answer (403, same code the picker already understands),
@@ -688,6 +699,12 @@ async def apply_approval_mode(
                     operation="mode_change:yolo",
                     mode="yolo",
                     resource=slot_key or "",
+                )
+            if safety_override().off_epoch != off_fence:
+                from kiro_crew.dashboard.mode_scope import refuse_yolo_off
+
+                return await refuse_yolo_off(
+                    audit_caller("dashboard:chat_mode"), "mode_change:yolo", slot_key or ""
                 )
             return web.json_response(
                 {"ok": False, "error": "safety override activation refused"},

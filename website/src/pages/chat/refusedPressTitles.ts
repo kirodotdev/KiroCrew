@@ -21,6 +21,7 @@ export const REFUSED_PRESS_TITLE_KEYS = {
   fresh_session: 'pages.chatPage.could_not_start_fresh_session',
   repair_images: 'pages.chatPage.could_not_repair_images',
   edit_resend: 'pages.chatPage.could_not_edit_and_resend',
+  compact: 'pages.chatPage.could_not_compact',
   // The workflows page's words for a run that did not start; the composer's
   // /workflow-run uses them so both name the same failure the same way.
   workflow_run: 'apps.workflows.workflowsPage.couldn_t_start_the_run',

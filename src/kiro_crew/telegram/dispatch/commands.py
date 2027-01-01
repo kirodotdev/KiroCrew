@@ -24,10 +24,12 @@ from kiro_crew.messaging.commands import (
     compact_unsupported_reply,
     cron_command_reply,
     format_ttl,
+    keeps_session_on_unhelpful_compaction,
     normalize_task_arg,
     parse_dashboard_ttl,
     run_yolo_command,
     spawn_task_reply,
+    start_compaction,
     task_arg_reply,
 )
 from kiro_crew.messaging.link import (
@@ -813,9 +815,7 @@ async def _handle_compact(
             # nested inside another timeout, or the graceful "timed out"
             # branch is unreachable and a slow-but-healthy session gets
             # destroyed by the outer TimeoutError.
-            await asyncio.wait_for(
-                provider.compact(focus) if focus else provider.compact(), timeout=120
-            )
+            await start_compaction(provider, focus)
             cr = await provider.wait_for_compaction(
                 timeout=self.sessions.compact_wait_budget_secs()
             )
@@ -836,10 +836,13 @@ async def _handle_compact(
             # ``destroy`` would silently unlink a mirrored conversation.
             # Housekeeping never unlinks (see ``SessionMap.prune`` and
             # ``SessionManager._recycle_held``).
-            try:
-                await self.sessions.discard_conversation(target_key)
-            except Exception:
-                logger.debug("Telegram: discard after compact failure failed", exc_info=True)
+            # Not on a backend that keeps its session: ``start_compaction`` ended
+            # the turn, so nothing is wedged and the conversation stays.
+            if not keeps_session_on_unhelpful_compaction(provider):
+                try:
+                    await self.sessions.discard_conversation(target_key)
+                except Exception:
+                    logger.debug("Telegram: discard after compact failure failed", exc_info=True)
 
         final = result_text or "✅ Context compacted."
         # The status line is only a placeholder: when it cannot be edited (deleted

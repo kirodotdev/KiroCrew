@@ -93,6 +93,7 @@ from kiro_crew.computer_use.macos_ffi_bind import (
     DRAG_STEP_DELAY_SECS,
     DRAG_STEPS,
     INPUT_SOURCE_STATES,
+    K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION,
     K_CG_HID_EVENT_TAP,
     K_CG_MOUSE_EVENT_CLICK_STATE,
     K_CG_SCROLL_DELTA_AXIS_1,
@@ -421,8 +422,12 @@ def post_text(
     done: int = 0,
     total: int = 0,
     why_stop: "Callable[[], str] | None" = None,
+    soft_breaks: bool = False,
 ) -> None:
     """Type *text* into *pid* as unicode key events.
+
+    *soft_breaks*: each ``\\n`` goes out as Option+Return, which macOS text views take as a new
+    line and never as the Return that sends. The character U+000A counts as that Return there.
 
     Uses ``CGEventKeyboardSetUnicodeString`` with a keycode of 0 rather than a
     per-character keycode lookup: that makes the path layout-independent and able
@@ -464,7 +469,7 @@ def post_text(
     with no key held, and the refusal says how many characters were typed. *why_stop* is asked
     at the same place for every text, and any reason it gives ends the typing there.
     """
-    from kiro_crew.computer_use import served_call, structured
+    from kiro_crew.computer_use import keymap, served_call, structured
 
     libs = _frameworks()
     encoded = typable(text)
@@ -474,6 +479,8 @@ def post_text(
         buf = (c_uint16 * (len(units) // 2)).from_buffer_copy(units)
 
         def build(is_down: bool, buf: "Array[c_uint16]" = buf) -> "c_void_p | None":
+            if soft_breaks and buf[0] == 0x0A:
+                return _key_event(libs, keymap.KEYCODES["return"], is_down, keymap.FLAG_ALTERNATE)
             return _key_event(libs, 0, is_down, 0, buf)
 
         where = {"index": typed + 1, "total": total, "typed": typed}
@@ -882,6 +889,18 @@ def seconds_since_input(event_type: int) -> float:
     return min(ages)
 
 
+def inputs_so_far(event_type: int) -> int:
+    """How many events of *event_type* this login session has had.
+
+    ``CGEventSourceCounterForEventType`` on the combined session table, which has what is
+    done at this Mac and over Screen Sharing. A key that repeats counts once. What a gateway
+    posted to the HID event tap counts as well, and what it posted to a pid does not
+    (:data:`INPUT_SOURCE_STATES`). Raises when the frameworks cannot be bound.
+    """
+    count = _frameworks().cg.CGEventSourceCounterForEventType
+    return int(count(K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION, int(event_type)))
+
+
 def post_mouse_drag_global(
     start: tuple[float, float],
     end: tuple[float, float],
@@ -964,8 +983,10 @@ __all__ = [
     "ax_is_process_trusted",
     "ax_owned_attr",
     "ax_perform",
+    "ax_range",
     "ax_range_length",
     "ax_retained_elements",
+    "ax_set_range",
     "ax_set_str",
     "ax_set_true",
     "ax_str",
@@ -977,6 +998,7 @@ __all__ = [
     "cf_is",
     "cf_number_int",
     "cf_string",
+    "cf_string_units",
     "cf_string_value",
     "TextTooLong",
     "TextLimit",
@@ -984,6 +1006,7 @@ __all__ = [
     "event_source",
     "executable_path",
     "frameworks",
+    "inputs_so_far",
     "jpeg_dimensions",
     "mouse_button_codes",
     "post_key",
@@ -1040,6 +1063,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ax_value_point,
         _ax_value_size,
         _bounded,
+        _copied_at,
         _hit_window_id,
         _may_send,
         _NotGranted,
@@ -1049,6 +1073,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         accessibility_trusted,
         ax_actions,
         ax_app_element,
+        ax_app_element_at,
         ax_application,
         ax_array_part,
         ax_attr,
@@ -1067,11 +1092,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         ax_perform,
         ax_perform_bounded,
         ax_pid,
+        ax_range,
         ax_range_length,
         ax_read_scope,
         ax_read_timed_out,
         ax_retained_elements,
         ax_set_bool,
+        ax_set_range,
         ax_set_str,
         ax_set_true,
         ax_set_true_bounded,
@@ -1146,7 +1173,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         K_CG_EVENT_RIGHT_MOUSE_DOWN,
         K_CG_EVENT_RIGHT_MOUSE_DRAGGED,
         K_CG_EVENT_RIGHT_MOUSE_UP,
-        K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION,
         K_CG_EVENT_SOURCE_STATE_HID_SYSTEM,
         K_CG_EVENT_SOURCE_STATE_PRIVATE,
         K_CG_MOUSE_BUTTON_CENTER,
@@ -1202,6 +1228,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         cf_number_double,
         cf_number_int,
         cf_string,
+        cf_string_units,
         cf_string_value,
         cf_true,
     )

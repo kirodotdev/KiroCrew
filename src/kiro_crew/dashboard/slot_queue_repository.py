@@ -1349,6 +1349,7 @@ class SlotQueueRepository:
                 MENTION_TYPED_WORDS_META_KEY,
                 RESOURCE_WAKE_KIND,
                 TEXT_INJECTED_META_KEY,
+                TYPED_ONLY_META_KEY,
             )
 
             kind = item.get("kind")
@@ -1414,6 +1415,8 @@ class SlotQueueRepository:
                 # replacement text is the editor's, so the name goes.
                 item["meta"].pop("slack_sender", None)
                 item["meta"].pop(SENDER_META_KEY, None)
+                # The composer said the old text was all typing; nothing says it of this one.
+                item["meta"].pop(TYPED_ONLY_META_KEY, None)
                 # Nor are they a thread reply that may go unanswered: the editor is owed a reply.
                 item["meta"].pop(MIRROR_REPLY_ONLY_META_KEY, None)
                 # Nor are the editor's words in the linked thread, so they echo.

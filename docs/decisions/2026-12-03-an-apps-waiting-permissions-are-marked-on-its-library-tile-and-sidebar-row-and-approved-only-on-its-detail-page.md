@@ -1,5 +1,6 @@
 # An app's waiting permissions are marked on its Library tile and sidebar row and approved only on its detail page
 
+Summary: An enabled app whose detail page asks for approval wears a quiet "Permissions waiting for approval" mark on its Library tile and sidebar row, read with that page's banner test; it is not a count, stays out of the tab title and approves nothing, and nothing outside the detail page offers Approve or Review all.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-03
 

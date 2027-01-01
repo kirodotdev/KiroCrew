@@ -27,7 +27,7 @@ from aiohttp import web
 import kiro_crew
 from kiro_crew import platform_compat
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.config.paths import config_dir, data_home
+from kiro_crew.config.paths import config_dir, data_home, peek_data_home
 from kiro_crew.dashboard import dev_switches_at_start, entry_gate, system_windows_probes
 from kiro_crew.dashboard.state import (
     DashboardState,
@@ -641,6 +641,52 @@ def _local_ip() -> str:
         return "127.0.0.1"
 
 
+def _disk_roots() -> list[str]:
+    """Paths whose filesystems the disk reading covers: ``/`` and the data home.
+
+    The data home is read without creating it, then walked up to its nearest
+    existing ancestor, the filesystem a later write there would land on. A host
+    whose home sits on its own mount is then measured too, not only the root.
+    """
+    roots = ["/"]
+    try:
+        home = peek_data_home()
+        while not home.exists() and home.parent != home:
+            home = home.parent
+        roots.append(str(home))
+    except Exception:
+        # An unresolvable data home leaves the root filesystem as the only reading.
+        pass
+    return roots
+
+
+def _fullest_disk() -> tuple[int, int] | None:
+    """``(total, free)`` bytes of the fullest filesystem among :func:`_disk_roots`.
+
+    Each filesystem is read once, so two paths on one device count once. Free
+    space keeps the macOS purgeable-space clamp. ``None`` when none is readable
+    and sized.
+    """
+    fullest: tuple[int, int] | None = None
+    seen: set[int] = set()
+    for root in _disk_roots():
+        try:
+            dev = os.stat(root).st_dev
+            if dev in seen:
+                continue
+            seen.add(dev)
+            total, _used, free = shutil.disk_usage(root)
+        except OSError:
+            continue
+        if total <= 0:
+            continue  # a filesystem with no size has no fullness to compare
+        free = min(total, max(free, platform_compat.macos_volume_available_bytes(root) or 0))
+        # Fuller means a smaller free/total; compared cross-multiplied, without division.
+        if fullest is None or free * fullest[0] < fullest[1] * total:
+            fullest = (total, free)
+    return fullest
+
+
 def _collect_system_metrics() -> dict[str, object]:
     """Collect system metrics synchronously (runs in thread pool).
 
@@ -825,14 +871,13 @@ def _collect_system_metrics() -> dict[str, object]:
         # No readable interface counters: the network fields are left out.
         pass
 
-    # Disk — cross-platform (shutil.disk_usage works on all platforms)
+    # Disk — cross-platform (shutil.disk_usage works on all platforms). Reports the
+    # fullest of "/" and the filesystem holding the data home.
     try:
-        disk_total_v, _used, disk_free_v = shutil.disk_usage("/")
-        disk_free_v = min(
-            disk_total_v, max(disk_free_v, platform_compat.macos_volume_available_bytes("/") or 0)
-        )
-        data["disk_total_gb"] = round(disk_total_v / (1024**3), 1)
-        data["disk_free_gb"] = round(disk_free_v / (1024**3), 1)
+        fullest = _fullest_disk()
+        if fullest is not None:
+            data["disk_total_gb"] = round(fullest[0] / (1024**3), 1)
+            data["disk_free_gb"] = round(fullest[1] / (1024**3), 1)
     except Exception:
         # A failed disk read leaves its fields out; the other metrics still report.
         pass

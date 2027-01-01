@@ -1,5 +1,6 @@
 ---
 title: Canvas artifact kind — a static whiteboard saved as JSON Canvas
+summary: "Shipped in [#35618](https://github.com/kirodotdev/KiroCrew/pull/35618), merged 2026-11-19, on maintainer dodgeblaster's owner decision recorded on that pull request. Verified at `c157748343`: `ALLOWED_KINDS` in `artifact_store/rules.py` has `canvas` and `.canvas` maps to it, and `website/src/components/canvas/` holds the editor that reads and writes the JSON Canvas superset the document proposes."
 status: implemented
 author: dodgeblaster
 created: 2026-11-16

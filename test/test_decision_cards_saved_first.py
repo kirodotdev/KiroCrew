@@ -630,6 +630,8 @@ async def test_an_answer_is_saved_with_the_meta_and_the_room_it_is_delivered_wit
         chat_runner._requeue_unconsumed_steers(state, slot)
     while decision_cards_kept._keep:  # the record follows the queue's entry
         await asyncio.gather(*decision_cards_kept._keep)
+        # A gather of done tasks does not yield; let their discard callbacks run.
+        await asyncio.sleep(0)
     await _written(state, slot)
     (entry,) = _after_a_restart(state, slot)
     saved, room = first[0]

@@ -38,7 +38,7 @@ const FEATURE_NAME_KEYS = [
   'components.slashCommandMenu.desc_workflow_resume',
   'components.slashCommandMenu.desc_workflow_status',
   'components.slashCommandMenu.desc_workflow_cancel',
-  'pages.developer.featurePreviewsTab.kas_workflows_desc',
+  'pages.developer.featurePreviewsTab.kas_workflows',
 ] as const
 
 /** The old feature-name forms, in any case: "Kiro Agent workflow(s)" and

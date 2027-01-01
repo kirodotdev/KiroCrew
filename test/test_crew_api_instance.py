@@ -41,12 +41,14 @@ OWNER_SERVED = {
     "chat_create",
     "chat_edit",
     "chat_message_files",
+    "chat_queue",
     "file_uploads",
     "gateway_settings",
     "gateway_settings_change",
     "inbound_webhooks",
     "mid_turn_question",
     "owner_bot_mcp_servers",
+    "owner_bot_mcp_servers_change",
     "tool_call_details",
 }
 _SPEC = Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api"

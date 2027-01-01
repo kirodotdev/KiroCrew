@@ -1,5 +1,6 @@
 ---
 title: Kiro Crew runs only its own KAS engine and drops kiro-cli
+summary: "Nothing built; it changes no code. Records the maintainer decision of 2026-12-17 that every Kiro session runs Kiro Crew's own KAS engine and sign-in and the Kiro CLI harness is removed, in four phases (bundle route stops calling kiro-cli, images stop installing it, no relay fallback, harness removed). Decision entry: [2026-12-17](../decisions/2026-12-17-kiro-crew-runs-only-its-own-kas-engine-and-drops-kiro-cli.md). Tracks [#21843](https://github.com/kirodotdev/KiroCrew/issues/21843). Verified at `b7ea2d9db8`."
 status: accepted
 author: bolichen97
 created: 2026-12-17

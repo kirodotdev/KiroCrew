@@ -1,5 +1,6 @@
 # The Kiro CLI removal is announced once per install, to an install that used Kiro CLI
 
+Summary: The release that removes the Kiro CLI harness shows the owner of an install that used Kiro CLI (a saved `"kiro"` harness or Bot pin) one dialog saying Kiro Crew now includes its own Kiro Agent engine and a saved Kiro CLI choice now runs on it, with a link to Settings > Agent Harness; closed once per install, never during first run, never to a teammate.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-18
 

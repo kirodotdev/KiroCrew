@@ -1,5 +1,6 @@
 # A cron run's transcript reopened from History is read-only
 
+Summary: A sequence agent's or a stateless run's cron transcript reopened from History with no linked session is a read-only tab: a reply is refused with a reason (`cron_run_read_only`) and Edit, Regenerate, Continue and Resume all are not offered; it is not bound to the run's session.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-19
 

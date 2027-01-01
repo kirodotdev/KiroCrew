@@ -84,6 +84,7 @@ from kiro_crew.mcp_gateway.resource_holder_sse import (  # noqa: F401 -- re-expo
 from kiro_crew.mcp_gateway.resource_holder_stored import (  # noqa: F401 -- re-exported
     _session_binding,
     entry_for_provider,
+    remote_names_for_provider,
     stored_entry,
 )
 
@@ -583,11 +584,14 @@ class _RemoteLink:
             ):
                 # The current upstream session already confirmed this URI.
                 self._refs.setdefault(uri, set()).add(holder)
+                self._events.reopen_if_owed(uri, holder)
                 return {"jsonrpc": "2.0", "result": {}}
             # A server may send the first update before the subscribe's answer: it
             # is held for the pending holder and reported once the answer accepts.
             held = self._pending.setdefault(uri, {})
             held[holder] = ""
+            # Pending now, so a replay its row asked for reaches it.
+            self._events.reopen_if_owed(uri, holder)
             try:
                 reply = await self._hold_uri(
                     uri,
@@ -1104,6 +1108,10 @@ class _RemoteLink:
 
     def _unwatch(self, holder: "RemoteResourceHolder") -> None:
         unwatch = getattr(self._tokens, "unwatch", None)
+        # A session's resource holder and its Event rows' holder share one owner name
+        # on this reader: the entry stops vouching only once neither is on the link.
+        if any(other.owner == holder.owner for other in self._holders if other is not holder):
+            return
         if unwatch is not None:
             unwatch(holder.owner)
 

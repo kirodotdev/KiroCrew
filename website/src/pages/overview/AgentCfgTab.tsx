@@ -3,7 +3,6 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Check } from 'lucide-react'
 import { api } from '../../api/client'
 import { Card, CardTitle, Btn } from '../../components/ui'
-import InfoTip from '../../components/InfoTip'
 import ErrorNotice from '../../components/ErrorNotice'
 import StatusNotice from '../../components/StatusNotice'
 import { useProvider } from '../../providers'
@@ -75,7 +74,7 @@ export default function AgentCfgTab() {
   })
 
   return (
-    <Card>{confirmDialog}<CardTitle>{configFileLabel} <InfoTip text={i18nT('pages.overview.agentCfgTab.agent_config_tip', { process: provider.labels.sessionProcess })} /> <Btn onClick={() => {
+    <Card>{confirmDialog}<CardTitle>{configFileLabel} <Btn onClick={() => {
       setSaveError('')
       setValidationNotice('')
       try { const config = JSON.parse(cfg); saveMut.mutate(config, { onSuccess: () => setSavedCfg(cfg) }) } catch { saveMut.reset(); setValidationNotice(i18nT('pages.overview.agentCfgTab.invalid_json')) }

@@ -1,5 +1,6 @@
 ---
 title: Append-Only Session Transcript — revision records instead of window rewrites
+summary: "Nothing. Verified at `2a665e735`: `_save_slot_to_history` still re-serializes the whole in-memory window on every flush, and `rewrite_session` / `sliding_window` still have no production caller"
 status: draft
 author: zezhexu
 created: 2026-08-16

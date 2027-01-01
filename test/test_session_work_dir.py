@@ -1543,6 +1543,167 @@ class TestProviderReclaimsAtShutdown:
         assert events == ["claim-enter", "worker-enter", "worker-return", "claim-exit"]
 
 
+class TestDeferredReclaimAfterASurvivor:
+    """A kill that left a process running defers the reclaim; the hourly wake finishes it.
+
+    The dir a KAS sub-agent leaves holds only the marker. Before the deferral a
+    shutdown whose kill left a survivor kept it for the gateway's whole life,
+    because the sweep takes only a dead predecessor's directories.
+    """
+
+    SURVIVOR = 2**22 + 12345
+
+    def _provider(self, work_dir: Path, *, claimed: bool = True):
+        provider = TestProviderReclaimsAtShutdown._provider(
+            work_dir, disposable=True, claimed=claimed
+        )
+        provider._client.process_tree_confirmed_dead = False
+        # The owned runtime as AcpRuntime.kill leaves it with a descendant running.
+        provider._client._runtime = SimpleNamespace(
+            process_tree_confirmed_dead=False,
+            _windows_cleanup_receipt=None,
+            _unreaped_pids=(self.SURVIVOR,),
+            is_alive=lambda: False,
+        )
+        return provider
+
+    @staticmethod
+    def _marker_only(root: Path, name: str = "subagent_0123456789abcdef") -> Path:
+        work_dir = root / name
+        assert session_work_dir.mark_run_dir(work_dir)
+        assert os.listdir(work_dir) == [session_work_dir.RUN_DIR_MARKER]
+        return work_dir
+
+    @staticmethod
+    def _survivor_gone(gone: bool):
+        return unittest.mock.patch(
+            "kiro_crew.session_pid_tracking._pid_gone_or_unmanaged", return_value=gone
+        )
+
+    @staticmethod
+    async def _retry() -> int:
+        # What the hourly wake runs; a build without the retry reclaims nothing.
+        retry = getattr(session_work_dir, "retry_deferred_reclaims", None)
+        return 0 if retry is None else await retry()
+
+    @pytest.mark.asyncio
+    async def test_the_marker_only_dir_goes_once_the_survivor_is_gone(self, tmp_path) -> None:
+        work_dir = self._marker_only(tmp_path)
+        await self._provider(work_dir).shutdown()
+        assert work_dir.exists(), "the survivor may still run in it"
+        swept = session_work_dir.sweep_predecessor_work_dirs(
+            tmp_path, retained_gateway_pids=frozenset(), live_work_dirs=[], min_age_secs=0
+        )
+        assert swept == 0, "the predecessor sweep never takes this process's directory"
+        with self._survivor_gone(True):
+            assert await self._retry() == 1
+        assert not work_dir.exists()
+        assert session_work_dir._DEFERRED_RECLAIMS == {}
+
+    @pytest.mark.asyncio
+    async def test_a_survivor_still_running_keeps_the_dir_for_the_next_wake(self, tmp_path) -> None:
+        work_dir = self._marker_only(tmp_path)
+        await self._provider(work_dir).shutdown()
+        with self._survivor_gone(False):
+            assert await self._retry() == 0
+        assert work_dir.exists()
+        with self._survivor_gone(True):
+            assert await self._retry() == 1
+        assert not work_dir.exists()
+
+    @pytest.mark.asyncio
+    async def test_a_session_starting_in_the_dir_takes_it_back(self, tmp_path) -> None:
+        from kiro_crew.acp.runtime_session_setup import _ensure_unbound_session_workspace
+
+        first = self._marker_only(tmp_path, "subagent_0123456789abcdef")
+        second = self._marker_only(tmp_path, "subagent_fedcba9876543210")
+        await self._provider(first).shutdown()
+        await self._provider(second).shutdown()
+        # A continuation on a shared runtime, and a dedicated start, in each.
+        _ensure_unbound_session_workspace(str(first))
+        assert session_work_dir.mark_run_dir(second)
+        with self._survivor_gone(True):
+            assert await self._retry() == 0
+        assert first.exists() and second.exists()
+
+    @pytest.mark.asyncio
+    async def test_a_refused_claim_keeps_the_dir_for_the_next_wake(self, tmp_path) -> None:
+        work_dir = self._marker_only(tmp_path)
+        provider = self._provider(work_dir, claimed=False)
+        claims: list[bool] = [False]
+
+        @asynccontextmanager
+        async def taken_once():
+            yield claims.pop() if claims else True
+
+        provider.set_work_dir_claim_probe(taken_once)
+        await provider.shutdown()
+        with self._survivor_gone(True):
+            assert await self._retry() == 0
+            assert work_dir.exists(), "a registered session names it"
+            assert await self._retry() == 1
+        assert not work_dir.exists()
+
+    @pytest.mark.asyncio
+    async def test_a_dir_that_gained_a_file_is_kept(self, tmp_path) -> None:
+        work_dir = self._marker_only(tmp_path)
+        await self._provider(work_dir).shutdown()
+        (work_dir / "report.md").write_text("kept", encoding="utf-8")
+        with self._survivor_gone(True):
+            assert await self._retry() == 0
+        assert (work_dir / "report.md").exists()
+
+    @pytest.mark.asyncio
+    async def test_a_refused_removal_of_residue_is_tried_again(self, tmp_path) -> None:
+        work_dir = self._marker_only(tmp_path)
+        await self._provider(work_dir).shutdown()
+        with self._survivor_gone(True):
+            with unittest.mock.patch.object(
+                session_work_dir, "reclaim_session_work_dir", return_value=False
+            ):
+                assert await self._retry() == 0
+            assert work_dir.exists(), "the filesystem refused this wake"
+            assert await self._retry() == 1
+        assert not work_dir.exists()
+
+    @pytest.mark.asyncio
+    async def test_a_tree_with_nothing_to_watch_is_not_deferred(self, tmp_path) -> None:
+        work_dir = self._marker_only(tmp_path)
+        provider = self._provider(work_dir)
+        provider._client._runtime._unreaped_pids = ()
+        await provider.shutdown()
+        assert work_dir.exists()
+        assert session_work_dir._DEFERRED_RECLAIMS == {}
+
+    @pytest.mark.asyncio
+    async def test_a_deferral_does_not_keep_the_finished_provider(self, tmp_path) -> None:
+        import gc
+        import weakref
+
+        work_dir = self._marker_only(tmp_path)
+        provider = self._provider(work_dir)
+        await provider.shutdown()
+        assert session_work_dir._DEFERRED_RECLAIMS
+        gone = weakref.ref(provider)
+        del provider
+        gc.collect()
+        assert gone() is None
+
+    def test_the_registry_is_bounded(self, tmp_path, monkeypatch) -> None:
+        monkeypatch.setattr(session_work_dir, "DEFERRED_RECLAIM_MAX_ENTRIES", 2)
+        for name in ("a", "b", "c"):
+            session_work_dir.defer_reclaim(tmp_path / name, AsyncMock(return_value=False))
+        kept = [path.name for path, _token in session_work_dir.deferred_reclaims()]
+        assert kept == ["b", "c"]
+
+    def test_the_hourly_wake_retries_the_deferrals_after_the_sweep(self) -> None:
+        from kiro_crew.slack.gateway_runtime import process_entry
+
+        source = Path(process_entry.__file__).read_text(encoding="utf-8")
+        sweep = source.index("_sweep_predecessor_session_work_dirs,\n")
+        assert source.index("await session_work_dir.retry_deferred_reclaims()", sweep) > sweep
+
+
 # One lost-run ceiling for every wait in a test together, never a race: the slowest
 # single wait below measured 1.8s with every off-loop hop 0.2s late on a GIL-starved
 # host, so only a wedged registry spends it. With the hold it stays under half the
@@ -1696,6 +1857,26 @@ class TestRegistryLeavesASiblingsDirectory:
         assert successor.provider._disposable_work_dir is True
         await mgr.close_all()
         assert not work_dir.exists()
+
+    @pytest.mark.asyncio
+    async def test_a_provider_without_a_weakref_slot_gets_mains_claim(self, tmp_path) -> None:
+        """A stand-in or ``__slots__`` provider is held strongly, as main held it."""
+        from kiro_crew.session import SessionManager
+
+        class Slotted:
+            __slots__ = ("cwd", "claim")
+
+            def set_work_dir_claim_probe(self, probe) -> None:
+                self.claim = probe
+
+        mgr = SessionManager(_cfg(tmp_path), provider_factory=lambda **_: None)
+        boundary = mgr._allocation_boundary()
+        boundary._install_work_dir_claim_probe("k", SimpleNamespace(cwd=str(tmp_path)))
+        slotted = Slotted()
+        slotted.cwd = str(tmp_path)
+        boundary._install_work_dir_claim_probe("k", slotted)
+        async with slotted.claim() as claimed:
+            assert claimed is True
 
     @pytest.mark.asyncio
     async def test_a_successor_registering_during_shutdown_keeps_its_directory(

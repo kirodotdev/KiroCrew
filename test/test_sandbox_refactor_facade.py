@@ -229,6 +229,10 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _masked_leaf_multilink_detail _masked_leaf_alias_search_hint masked_credential_leaf_aliases
         _app_declared_leaves _hidden_leaves _hardlink_refused_leaves
         _app_declared_readonly_leaves _establish_app_readonly_dirs _app_data_dir_settled
+        credential_alias_refused _name_check_targets _same_entry _tree_holds
+        _may_have_another_name _ALIAS_SCAN_SLOTS _ALIAS_SCAN_DEADLINE_SECS _bounded_alias_scan
+        _alias_scan AliasCheckUnavailable _spellings_on_disk _SpellingsUnknown _children_hold
+        _matching_entries _spelling_memo _with_resolved
         """.split()),
     "kiro_crew.sandbox_staging": tuple("""
         _materialize_maskable_dirs _materialize_declared_mask_dirs _materialize_live_target_mask_target
@@ -302,6 +306,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _PROBE_MULTITHREADED_REASON _probe_reason_is_multithreaded_collapse
         _PROBE_CHILD_GONE_ERRNOS _PROBE_HANDSHAKE_TIMEOUT_SECS
         _SANDBOX_BACKEND_PROBE_TIMEOUT_SECS REMEDY_APPARMOR_USERNS
+        REMEDY_CONTAINER_APPARMOR_USERNS CONTAINER_APPARMOR_GUIDE_URL
         REMEDY_MAX_USER_NAMESPACES REMEDY_NO_USER_NS REMEDY_WSL_NO_USER_NS REMEDY_USERNS_DENIED
         REMEDY_MOUNT_DENIED _remedy_for_step _LINUX_REMEDY_GUIDANCE _linux_remedy_guidance
         _WSL_DISTRO_NAME_RE _WSL_NAME_HINT wsl_distro_name

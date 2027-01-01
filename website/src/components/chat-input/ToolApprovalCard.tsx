@@ -1,27 +1,27 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useState, type ReactNode } from 'react'
-import { motion, useIsPresent } from 'framer-motion'
+import { Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { animate, motion, PresenceContext, usePresence } from 'framer-motion'
 import { useReducedMotion } from '../../hooks/useReducedMotion'
 import { useScrollEdgesY } from '../../hooks/useScrollEdges'
 import { COMMAND_WRAP, CommandText, CuedScrollBox, edgeAttrs, edgeMask } from './CuedScrollBox'
+import { COMMAND_SURFACE, CommandBox, CommandToggle } from './ExactCommand'
 import { useRequestRegionCap } from './requestRegionCap'
 import { Plug, Target, Terminal } from 'lucide-react'
-import DenyOverrideDropdown, { DenyOverrideWarning } from '../DenyOverrideDropdown'
+import { DenyOverrideWarning } from '../DenyOverrideDropdown'
 import ModeSetAsideNote from '../ModeSetAsideNote'
-import RejectDropdown from '../RejectDropdown'
-import TrustDropdown, { TrustUnavailable } from '../TrustDropdown'
+import { SafetyFlagLine, SafetyFlagReason } from '../SafetyFlagLine'
 import { APPROVAL_MODE_ADJUSTED_LS_KEY } from '../ApprovalModePicker'
 import { FormattedPayloadCard } from '../../pages/chat/ToolDetails'
 import { fmtDateFields, fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { safeSetItem } from '../../utils/safeStorage'
 import { showInvisible } from '../../utils/invisibleText'
-import { approvalBtnClass, approvalPrimaryBtnClass, callPayload, type useToolApproval } from './approval'
+import type { useToolApproval } from './approval'
 import { RaisedBy } from './TypingLockBanner'
 import { Glass } from '../Glass'
 import { Btn } from '../ui'
+import { ApprovalChoices, useApprovalCall } from './ApprovalChoices'
 import { AskedBySubagent, ApprovalSpawnReason, ApprovalSubagentTask } from './ApprovalSubagent'
-import { SoftConfirmActions, SoftConfirmWarning } from './SoftConfirmCard'
-import { allowLabel } from './sessionAllow'
+import { SoftConfirmWarning } from './SoftConfirmCard'
 import { DOCK_CARD_ATTR, DOCK_CARD_MAX_H } from '../../pages/chat/composerDockMetrics'
 
 /* The pending tool approval as a card above the composer, and the one-line
@@ -56,15 +56,19 @@ export const approvalPillLayoutId = (slot: string | null, request: string) => `a
  *  swap at once (`settleMotion`). */
 export const APPROVAL_SETTLE = { duration: 0.45, ease: [0.4, 0, 0.2, 1] } as const
 
-/** Fade props for the card and the receipt, or none when the reader asked for
- *  less motion. `data-motion` names which, so the reduced path is checkable. */
+/** Fade props for the receipt, or none when the reader asked for less motion.
+ *  `data-motion` names which, so the reduced path is checkable. */
 export function settleMotion(reduced: boolean) {
   return reduced
     ? { initial: false as const, animate: { opacity: 1 }, exit: { opacity: 0, transition: { duration: 0 } }, transition: { duration: 0 }, 'data-motion': 'instant' }
     : { initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 }, transition: APPROVAL_SETTLE, 'data-motion': 'settle' }
 }
 
-/** The card's fade-in. Its controls take no input until the fade ends: a button
+/** The longest a fade may take. A page too busy or too hidden to run frames
+ *  must not hold a waiting request back, nor an answered one in place. */
+export const APPROVAL_FADE_LIMIT_MS = 1500
+
+/** The card's fade. Its controls take no input until the fade-in ends: a button
  *  at near-zero opacity is one a person can hit, or reach by keyboard, before
  *  they can read what it allows. `inert` holds both, and is set before the first
  *  paint. Under reduced motion there is no fade, so nothing waits. A card
@@ -72,29 +76,78 @@ export function settleMotion(reduced: boolean) {
  *  ends (the next request lands within it) fades in again and waits again.
  *  So does a queued request that takes the card in place when the one on it is
  *  answered (`requestKey` changes while the card stays mounted): the second
- *  click of a double click must not approve a request nobody has read yet. */
+ *  click of a double click must not approve a request nobody has read yet.
+ *
+ *  One number says how visible the card is, and `show` writes the opacity and
+ *  `inert` from it together, so a card that cannot be seen never takes a click.
+ *  A script drives the number, not a `motion` element: the browser reports the
+ *  end of such an element's fade in a later event, and one that arrives after
+ *  the next fade has begun leaves the new request on an invisible card.
+ *
+ *  The presence removes the card once everything that joined it has left. Only
+ *  this component joins: an element inside it that a next request replaces would
+ *  be waited for for ever, and the card would stay as an empty box. So the
+ *  content reads the presence without joining it. */
 export function ApprovalCardMotion({ reduced, requestKey, children }: { reduced: boolean; requestKey: string; children: ReactNode }) {
-  const isPresent = useIsPresent()
-  const [settled, setSettled] = useState(reduced)
-  const [wasPresent, setWasPresent] = useState(isPresent)
-  const [shownKey, setShownKey] = useState(requestKey)
-  if (wasPresent !== isPresent) {
-    setWasPresent(isPresent)
-    if (isPresent) setSettled(reduced)
-  }
-  if (shownKey !== requestKey) {
-    setShownKey(requestKey)
-    setSettled(reduced)
-  }
-  const live = settled && isPresent
-  const [el, setEl] = useState<HTMLDivElement | null>(null)
-  useLayoutEffect(() => { if (el) el.inert = !live }, [el, live])
+  const [isPresent, leave] = usePresence()
+  const presence = useContext(PresenceContext)
+  const readOnlyPresence = useMemo(() => presence && { ...presence, register: () => () => {}, onExitComplete: () => {} }, [presence])
+  const card = useRef<HTMLDivElement>(null)
+  const visible = useRef(0)
+  const shownKey = useRef(requestKey)
+  const leaveRef = useRef(leave)
+  useLayoutEffect(() => { leaveRef.current = leave }, [leave])
+  useLayoutEffect(() => {
+    const el = card.current
+    if (!el) return
+    const show = (v: number) => {
+      const live = isPresent && v === 1
+      visible.current = v
+      el.style.opacity = String(v)
+      el.inert = !live
+      el.toggleAttribute('data-settling', !live)
+    }
+    const target = isPresent ? 1 : 0
+    if (shownKey.current !== requestKey) visible.current = 0
+    shownKey.current = requestKey
+    if (reduced || visible.current === target) {
+      show(target)
+      return
+    }
+    show(visible.current)
+    let fade: ReturnType<typeof animate> | undefined
+    // A fade that is due reports its end after the next request took the card too.
+    let over = false
+    const stop = () => {
+      over = true
+      cancelAnimationFrame(start)
+      clearTimeout(limit)
+      fade?.stop()
+    }
+    const end = () => {
+      if (over) return
+      stop()
+      show(target)
+      if (!isPresent) leaveRef.current?.()
+    }
+    // From the next frame, so the time this render takes is no part of the fade.
+    const start = requestAnimationFrame(() => {
+      fade = animate(visible.current, target, { ...APPROVAL_SETTLE, onUpdate: show, onComplete: end })
+    })
+    const limit = setTimeout(end, APPROVAL_FADE_LIMIT_MS)
+    return stop
+  }, [isPresent, requestKey, reduced])
+  // Nothing to fade out: it leaves at once, but after the presence's own layout
+  // effect, which runs after this component's and is what starts to listen.
+  useEffect(() => {
+    if (!isPresent && visible.current === 0) leaveRef.current?.()
+  }, [isPresent, requestKey, reduced])
   return (
-    // Keyed per request, so a request that takes the card in place fades in
-    // from the start and its `onAnimationComplete` ends its own hold.
-    <motion.div key={requestKey} ref={setEl} data-testid="approval-card-motion" data-settling={live ? undefined : ''} {...settleMotion(reduced)} onAnimationComplete={() => { if (isPresent) setSettled(true) }}>
-      {children}
-    </motion.div>
+    <div ref={card} data-testid="approval-card-motion" data-motion={reduced ? 'instant' : 'settle'}>
+      <PresenceContext.Provider value={readOnlyPresence}>
+        <Fragment key={requestKey}>{children}</Fragment>
+      </PresenceContext.Provider>
+    </div>
   )
 }
 
@@ -179,60 +232,36 @@ function ApprovalHeading({ title, purpose }: { title: string; purpose: string })
   )
 }
 
-/** The exact command Allow once runs, read in its own bounded box that fades at
- *  the edge that hides text (a clean cut at a newline never reads as the end of
- *  the command). `open` lifts the box's height cap; `onCut` reports, once, that
- *  the box has cut the command, so the card can offer to open it. */
+/** The exact command Allow once runs, named, in its own box (`CommandBox`). */
 function ApprovalCommand({ command, label, id, open, onCut, rowRef }: { command: string; label: string; id: string; open: boolean; onCut: () => void; rowRef: (el: HTMLDivElement | null) => void }) {
-  const [attachEdges, edges] = useScrollEdgesY<HTMLPreElement>()
-  const cut = edges.top || edges.bottom
-  useEffect(() => { if (cut) onCut() }, [cut, onCut])
   return (
-    <div ref={rowRef} className="flex gap-3 rounded-md border border-border bg-bg-elevated px-2.5 py-2 text-[12px] leading-5 font-mono">
+    <div ref={rowRef} className={`flex gap-3 px-2.5 py-2 ${COMMAND_SURFACE}`}>
       <span className={`shrink-0 max-w-[40%] select-none ${COMMAND_WRAP}`} style={{ color: 'var(--json-key)' }}>{label}</span>
-      {/* THE WHOLE COMMAND, AS SENT: this is where the string Allow once
-          runs is read (the Trust menu's exact-command row prints it
-          too). Hence
-          no shortening and no highlighter between the string and the
-          reader; `whitespace-pre-wrap` because collapsing a run of
-          spaces shows a different command than the one granted (a
-          space at a soft wrap hangs past the line's end rather than
-          starting the next line indented), and `COMMAND_WRAP` with
-          `CommandText` so it wraps at spaces and splits only a token
-          too long for the line (a sha, a base64 argument) rather than
-          widening the card. Bounded and scrollable,
-          as the override card's command is: a pathological command must
-          not push the buttons out of the pane. */}
-      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users scroll the exact command. */}
-      <pre id={id} ref={attachEdges} tabIndex={0} role="region" aria-label={label} data-testid="approval-command" {...edgeAttrs(edges)} className={`m-0 flex-1 min-w-0 ${open ? '' : 'max-h-[30vh]'} overflow-y-auto whitespace-pre-wrap ${COMMAND_WRAP} font-mono text-text ${edgeMask(edges)}`}><CommandText text={command} /></pre>
+      <CommandBox label={label} id={id} open={open} onCut={onCut} testId="approval-command"><CommandText text={command} /></CommandBox>
     </div>
   )
 }
 
-/** The site-grant row's label, per class (#39990). A site grant lasts this session only. */
-const BROWSER_SITE_KEYS = {
-  read: 'components.trustDropdown.trust_site_read_session',
-  act: 'components.trustDropdown.trust_site_act_session',
-} as const
-
-export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
+export function ToolApprovalCard({ approval, activeSlot, approvalMode, memoryWritable = true, safetyFlag = false }: {
   approval: ReturnType<typeof useToolApproval>
   activeSlot: string | null
   approvalMode?: string
+  /** False for a chat that keeps no memory (incognito, temporary): its card
+   *  offers no Remember this, since the lessons route refuses that chat. */
+  memoryWritable?: boolean
+  /** Whether the card says why the safety check flagged the call, or only that it did
+   *  (`safetyReasonAbove`). */
+  safetyFlag?: boolean
 }) {
   const {
-    approvalKey, approvalSubmitting, setApprovalPickerSignal, approvalModeAdjusted, approvalNudgeActive,
-    approvalToolInput, approvalIsReadOnly, approvalFullCommand, approvalBaseCommand, approvalIsShell, approvalTakesReason,
-    approvalTrustCommandGrantable, approvalTrustBaseGrantable, approvalTrustAllGrantable, approvalIsUnattended, approvalTrustGrantable,
-    approvalAlwaysAllowRef, approvalAlwaysAllowRefusal, approvalBrowserTrustClass,
-    approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyIrreversible, approvalDenyOnly, approvalDenySession, approvalSessionAllow,
-    approvalSoftConfirm, approvalSoftConfirmWhy, approvalSoftConfirmAlways, approvalSoftConfirmExact, approvalSoftConfirmRoot, approvalSoftConfirmRule, showApprovalError,
-    approvalTs, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, canShowInChat, showInChat, handleApprovalAction, approvalActionsRef, approvalSpawnReason, approvalModeSetAside, openApprovalCount,
+    approvalKey, setApprovalPickerSignal, approvalModeAdjusted, approvalNudgeActive,
+    approvalIsReadOnly, approvalIsShell,
+    approvalIsUnattended,
+    approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyIrreversible, approvalSessionAllow,
+    approvalSoftConfirmWhy,
+    approvalTs, approvalTitle, approvalPurposeLine, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, canShowInChat, showInChat, approvalActionsRef, approvalSpawnReason, approvalModeSetAside, openApprovalCount,
   } = approval
-  // A cloud command that cannot be undone (`security.soft_confirm`): Allow once,
-  // Always allow and Reject, and no Trust. A deny-rule override keeps its own.
-  const softConfirm = !!approvalSoftConfirm && !approvalDenyRule
-  const siteKey = approvalBrowserTrustClass ? BROWSER_SITE_KEYS[approvalBrowserTrustClass] : undefined
+  const { softConfirm, kindLabel, command, payload } = useApprovalCall(approval)
   // The request region (kind chips, command, arguments) is one scroller capped
   // so the card never rises past the pane's top or under the title overlay
   // (requestRegionCap.ts); it cues whatever the cap hides.
@@ -282,30 +311,12 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
     regionEl.scrollTop += commandRowEl.getBoundingClientRect().top - regionEl.getBoundingClientRect().top
   }, [commandOpen, regionEl, commandRowEl, regionCap?.cap])
 
-  const kindLabel = approvalIsShell
-    ? i18nT('components.chatInput.approval_kind_shell')
-    : approvalMcpServer ? i18nT('components.chatInput.approval_kind_mcp', { server: showInvisible(approvalMcpServer) }) : ''
   const KindIcon = approvalIsShell ? Terminal : Plug
   // A shell call is named by its command box; any other tool by its own name,
   // since the heading above may be the agent's description of the call. Not
   // repeated when the heading already is that name.
   const toolName = approvalIsShell || approvalToolName === approvalTitle ? '' : approvalToolName
-  // An override card states the refused command in its own warning below.
-  // A browser site grant's `full_command` is the site's host, the grant's
-  // scope, not what Allow once runs: the call itself is its input, below, and
-  // the Trust row names the host.
-  const command = approvalDenyRule || siteKey ? '' : approvalFullCommand
-  // The string the card already shows whole, in the command box or the
-  // override warning, and so leaves out of the payload.
-  const shownCommand = approvalDenyRule ? approvalDenyCommand : command
   const commandKey = i18nT(approvalIsShell ? 'components.chatInput.approval_command_key' : 'components.chatInput.approval_call_key')
-  const payload = useMemo(() => callPayload(approvalIsShell, shownCommand, approvalToolInput), [approvalIsShell, shownCommand, approvalToolInput])
-  // The call every Trust row and override row also approves, as shown above:
-  // the menus that open over this region print it themselves.
-  // A call with no command is named by its kind and tool chips, also under the menu.
-  const pendingCall = { command: shownCommand ?? '', input: payload, tool: { kind: kindLabel, name: approvalToolName } }
-  // Keyed per card row, as Trust and Reject are: a menu left open never acts for the next request.
-  const denyAllow = <DenyOverrideDropdown key={`override:${activeSlot}:${approvalKey}`} modal disabled={approvalSubmitting || cramped} className={approvalBtnClass} family={approvalDenyFamily} only={approvalDenyOnly} covers={approvalDenySession} pendingCall={pendingCall} onAction={(action) => { handleApprovalAction(action) }} />
 
   return (
     // `DOCK_CARD_ATTR`: the dock's measurement subtracts the card from the rest
@@ -330,6 +341,9 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
         <AskedBySubagent name={approvalAskedBySubagent} />
       </div>
       <ApprovalSubagentTask task={approvalSubagentTask} />
+      {safetyFlag
+        ? <SafetyFlagReason reason={approval.pendingApproval?.meta?.safety_flag_reason} flagged={approval.pendingApproval?.meta?.safety_flagged} className="px-3.5 pt-1.5 shrink-0" />
+        : <SafetyFlagLine flagged={approval.pendingApproval?.meta?.safety_flagged} className="px-3.5 pt-1.5 shrink-0" />}
       <div
         // Per request, so the next one opens at its top with its edges measured afresh.
         key={approvalKey}
@@ -391,77 +405,20 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
         </div>
       </div>
       {command && (commandCut || commandOpen) && (
-        <Btn
-          type="button"
-          data-testid="approval-command-toggle"
-          aria-expanded={commandOpen}
-          aria-controls={commandBoxId}
-          onClick={() => setCommandView({ key: approvalKey, cut: true, open: !commandOpen })}
-          className="mx-3.5 mb-1.5 self-start shrink-0 p-0 border-0 bg-transparent text-[12px] leading-4 font-body text-accent hover:underline hover:bg-transparent"
-        >
-          {i18nT(commandOpen ? 'components.chatInput.approval_title_less' : 'components.chatInput.approval_command_more')}
-        </Btn>
+        <CommandToggle
+          testId="approval-command-toggle"
+          open={commandOpen}
+          boxId={commandBoxId}
+          onToggle={() => setCommandView({ key: approvalKey, cut: true, open: !commandOpen })}
+          className="mx-3.5 mb-1.5 self-start"
+        />
       )}
       {cramped && <p id={crampedId} role="status" data-testid="approval-cramped" className="m-0 px-3.5 pb-1.5 text-[12px] text-warn-text select-none shrink-0">{i18nT('components.chatInput.approval_cramped')}</p>}
       {/* `data-approval-actions` is the probe `queryPendingApprovalAction`
           resolves, and the reject chord's event arrives on the row. A `data-`
-          hook rather than button text because every catalog translates the labels.
-          Each menu here is `modal`: it opens over the request, so on touch an
-          outside tap only closes it and never also lands on Allow once. */}
+          hook rather than button text because every catalog translates the labels. */}
       <div ref={approvalActionsRef} data-approval-actions data-testid="approval-actions-row" className="flex gap-1.5 flex-wrap items-center justify-end px-3.5 pb-2.5 select-none shrink-0">
-        {approvalDenyRule && !approvalDenyOnly && denyAllow}
-        {/* Keyed per card row: a typed reason never reaches another card. */}
-        <RejectDropdown
-          key={`${activeSlot}:${approvalKey}`}
-          modal disabled={approvalSubmitting} takesReason={approvalTakesReason}
-          className={`${approvalBtnClass} hover:!text-danger hover:!bg-[color-mix(in_srgb,var(--danger)_10%,transparent)]`}
-          onAction={(action, reason) => { handleApprovalAction(action, undefined, undefined, reason) }}
-        />
-        {/* A card with one allow keeps the other cards' order: Reject, then the allow. */}
-        {approvalDenyRule && approvalDenyOnly && denyAllow}
-        {/* A soft-confirm card's Allow once is outlined, not the filled
-            primary, and so not where the focus-approval chord lands: a command
-            that cannot be undone is never one keystroke from running. */}
-        {softConfirm && (
-          <SoftConfirmActions modal rule={approvalSoftConfirm} always={approvalSoftConfirmAlways} exact={approvalSoftConfirmExact} root={approvalSoftConfirmRoot} ruleLabel={approvalSoftConfirmRule} sessionAllow={approvalSessionAllow} disabled={approvalSubmitting || cramped} className={approvalBtnClass} onAllowOnce={() => handleApprovalAction('approved')} onAlwaysSaved={() => handleApprovalAction('approved', undefined, undefined, undefined, false)} onError={showApprovalError} />
-        )}
-        {!approvalDenyRule && !softConfirm && <>
-          {/* One dropdown carries every standing grant (trust-reads is a tier in it), and a card with none
-              keeps its place disabled: `max-two-buttons-per-row` grandfathers Reject + Trust + Allow once; no fourth. */}
-          {approvalTrustGrantable && (approvalTrustCommandGrantable || approvalTrustAllGrantable || approvalIsReadOnly || !!approvalAlwaysAllowRef || !!approvalAlwaysAllowRefusal) ? (
-            <TrustDropdown
-              // Keyed per card row, as Reject is: an armed confirmation or a
-              // chosen lifetime belongs to this request and never reaches another.
-              key={`${activeSlot}:${approvalKey}`}
-              fullCommand={approvalFullCommand}
-              baseCommand={approvalBaseCommand}
-              isShell={approvalIsShell && approvalTrustBaseGrantable}
-              hasCommand={approvalTrustCommandGrantable}
-              hasBase={approvalTrustBaseGrantable}
-              // A browser site grant: the command row names the site and what is
-              // trusted on it, and has one lifetime, so it keeps the plain menu.
-              trustCommandLabelKey={siteKey}
-              // The plain menu's all-tools row, in this card's one scope word.
-              trustAllLabelKey={siteKey ? 'components.trustDropdown.trust_all_tools_chat' : undefined}
-              confirmTrustAll
-              trustReadsLabelKey={approvalIsReadOnly ? 'components.chatInput.trust_reads' : undefined}
-              showTrustAll={approvalTrustAllGrantable || approvalTrustCommandGrantable}
-              disabled={approvalSubmitting || cramped}
-              className={approvalBtnClass}
-              timedGrants={!siteKey}
-              modal
-              pendingCall={pendingCall}
-              alwaysAllowTool={approvalAlwaysAllowRef}
-              alwaysAllowRefusal={approvalAlwaysAllowRefusal}
-              commandNoun={approvalIsShell ? 'command' : 'call'}
-              onAction={(action, pattern, ttlSeconds) => { handleApprovalAction(action, pattern, ttlSeconds) }}
-            />
-          ) : <TrustUnavailable className={approvalBtnClass} coversSession={!!approvalSessionAllow} />}
-          {/* The one filled control, last in the row and so nearest the
-              composer. `data-approval-primary` is where the focus-approval
-              chord lands; a trust grant is never one keystroke from it. */}
-          <Btn data-approval-primary disabled={approvalSubmitting || cramped} aria-describedby={cramped ? crampedId : undefined} className={approvalPrimaryBtnClass} onClick={() => handleApprovalAction('approved')}>{allowLabel(approvalSessionAllow)}</Btn>
-        </>}
+        <ApprovalChoices approval={approval} activeSlot={activeSlot} memoryWritable={memoryWritable} held={cramped} heldId={crampedId} />
       </div>
       {/* A held sub-agent start's reason (which guard does not run there), whole, under the controls (#53238). */}
       <ApprovalSpawnReason reason={approvalSpawnReason} />

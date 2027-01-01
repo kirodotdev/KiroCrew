@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 import pytest
 from knowledge_agent_search_helpers import gateway_post
+from local_asyncio_helpers import asyncio_with_sleep
 
 from kiro_crew import executors
 from kiro_crew.embeddings import PRIORITY_NORMAL
@@ -28,6 +29,7 @@ from kiro_crew.knowledge.audience import EVERYTHING
 from kiro_crew.knowledge.embedder import embedder_signature, floats_to_bytes
 from kiro_crew.knowledge.retrieval import HybridRetriever, vector_leg
 from kiro_crew.knowledge.store import KnowledgeStore
+from kiro_crew.testing.wait import await_until
 
 _DIM = 16
 _WORDS = (
@@ -79,21 +81,28 @@ def _fill(store: KnowledgeStore, emb: _Embedder, chunks: int, seed: int = 7) -> 
     }
     sig = embedder_signature(emb)
     keys = list(ids)
-    for n in range(chunks):
-        words = " ".join(rng.choice(_WORDS) for _ in range(12))
-        sid = ids[keys[n % 3]]
-        title = f"doc {n} {words.split()[0]}"
-        item = store.add_item(
-            title,
-            f"{words} chunk {n}",
-            "chunk",
-            sid,
-            chunk_index=n,
-            embedding=floats_to_bytes(_vector(f"{title} {words}")),
-            namespace="ns-even" if n % 2 == 0 else "ns-odd",
-        )
-        store.db.execute("UPDATE items SET embedding_sig = ? WHERE id = ?", (sig, item))
-    store.db.commit()
+    # The rows are background, not the subject: each add_item is its own commit, and
+    # a WAL fsync per commit made 2000 rows outrun the 180 s timeout on a Windows shard.
+    durability = store.db.execute("PRAGMA synchronous").fetchone()[0]
+    store.db.execute("PRAGMA synchronous=OFF")
+    try:
+        for n in range(chunks):
+            words = " ".join(rng.choice(_WORDS) for _ in range(12))
+            sid = ids[keys[n % 3]]
+            title = f"doc {n} {words.split()[0]}"
+            item = store.add_item(
+                title,
+                f"{words} chunk {n}",
+                "chunk",
+                sid,
+                chunk_index=n,
+                embedding=floats_to_bytes(_vector(f"{title} {words}")),
+                namespace="ns-even" if n % 2 == 0 else "ns-odd",
+            )
+            store.db.execute("UPDATE items SET embedding_sig = ? WHERE id = ?", (sig, item))
+        store.db.commit()
+    finally:
+        store.db.execute(f"PRAGMA synchronous={int(durability)}")
     return ids
 
 
@@ -392,3 +401,125 @@ def test_availability_without_load_never_probes_the_model(monkeypatch):
     emb = knowledge_embedder.InProcessEmbedder()
     assert emb.availability_without_load() is False
     assert _Backend.embeds == 0
+
+
+class _Busy(_Embedder):
+    """The model's queue is full for the first *busy* embeds, then takes the query."""
+
+    def __init__(self, busy: int, *, refused: bool = True) -> None:
+        super().__init__()
+        self.busy = busy
+        self.refused = refused
+
+    def embed(self, text, *, priority=PRIORITY_NORMAL):
+        from kiro_crew import embeddings
+
+        if len(self.calls) < self.busy:
+            self.calls.append(text)
+            # Read by name, so the tests also run (and fail) on code without the wait.
+            flag = getattr(embeddings, "embed_queue_refused", None)
+            if self.refused and flag is not None:
+                flag.set(True)
+            return None
+        return super().embed(text, priority=priority)
+
+
+@pytest.fixture
+def quick_retry(monkeypatch):
+    monkeypatch.setattr(
+        agent_search,
+        "QUEUE_RETRY_SECS",
+        0.005,  # flake-ok: a retry gap; tests count tries
+        raising=False,
+    )
+
+
+def test_a_full_queue_waits_for_a_place_and_then_embeds(store, quick_retry):
+    emb = _Busy(busy=3)
+    _fill(store, emb, 30)
+    emb.calls.clear()
+    answer = _answer(store, emb, "quorum lease")
+    assert emb.calls == ["quorum lease"] * 4
+    assert answer["available"] is True
+    assert answer["results"] == _main_rows(store, _Embedder(), "quorum lease", 3)
+
+
+def test_a_queue_still_full_at_the_bound_answers_keyword_only(store, quick_retry, monkeypatch):
+    monkeypatch.setattr(
+        agent_search,
+        "QUEUE_WAIT_SECS",
+        0.05,  # flake-ok: the queue never frees; any bound ends it
+        raising=False,
+    )
+    emb = _Busy(busy=10**6)
+    _fill(store, emb, 30)
+    emb.calls.clear()
+    answer = _answer(store, emb, "quorum lease")
+    assert answer["available"] is False
+    assert answer["results"] == _main_rows(store, None, "quorum lease", 3)
+
+
+def test_a_model_that_cannot_embed_answers_at_once(store, quick_retry):
+    """None without a queue refusal (no model, a failed or switched one): no wait."""
+    emb = _Busy(busy=10**6, refused=False)
+    _fill(store, emb, 30)
+    emb.calls.clear()
+    answer = _answer(store, emb, "quorum lease")
+    assert emb.calls == ["quorum lease"]
+    assert answer["available"] is False
+
+
+def test_a_waiting_search_holds_no_embed_pool_slot(store, quick_retry, monkeypatch):
+    """Between tries the search sleeps on the loop, outside the pool."""
+    emb = _Busy(busy=3)
+    _fill(store, emb, 30)
+    inside = 0
+    seen_while_sleeping: list[int] = []
+    real_pool = agent_search.run_in_embed_pool
+    real_sleep = asyncio.sleep
+
+    async def pool(func, *args, **kwargs):
+        nonlocal inside
+        inside += 1
+        try:
+            return await real_pool(func, *args, **kwargs)
+        finally:
+            inside -= 1
+
+    async def sleep(delay, *args, **kwargs):
+        seen_while_sleeping.append(inside)
+        return await real_sleep(delay, *args, **kwargs)
+
+    monkeypatch.setattr(agent_search, "run_in_embed_pool", pool)
+    monkeypatch.setattr(agent_search, "asyncio", asyncio_with_sleep(sleep))
+    assert _answer(store, emb, "quorum lease")["available"] is True
+    assert seen_while_sleeping == [0, 0, 0]
+
+
+def test_a_cancelled_search_stops_waiting(store, quick_retry, monkeypatch):
+    """Cancelled while it waits for a place, the search tries no more."""
+    emb = _Busy(busy=10**6)
+    _fill(store, emb, 30)
+
+    async def run() -> int:
+        loop = asyncio.get_running_loop()
+        waiting = loop.create_future()
+
+        async def sleep(delay, *args, **kwargs):
+            # Waits until cancelled, so the search cannot try again on a slow host.
+            waiting.set_result(None)
+            await loop.create_future()
+
+        monkeypatch.setattr(agent_search, "asyncio", asyncio_with_sleep(sleep))
+        task = asyncio.create_task(
+            agent_search.answer(
+                store, emb, "quorum lease", 3, source_id=None, namespace=None, scope=EVERYTHING
+            )
+        )
+        await await_until(waiting, what="the search waits for a place")
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return len(emb.calls)
+
+    assert asyncio.run(run()) == 1

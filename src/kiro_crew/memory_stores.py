@@ -1262,7 +1262,7 @@ def _is_stripped_member_declaration(config, name: str, record: object) -> bool:
         validate_memory_store_name(name)
         database = _named_store_dir(name) / MEMORY_DB_FILE
         _require_private_member_database(database)
-        _member_id, store = read_member_database_identity(database)
+        _member_id, store = read_member_database_identity(database, full=True)
     except Exception:
         return False
     return store == name
@@ -1473,7 +1473,7 @@ def complete_legacy_member_directory(directory: Path, *, member_id: str, store: 
 
     database = directory / MEMORY_DB_FILE
     _complete_legacy_member_database(database, member_id=member_id, store=store)
-    if read_member_database_identity(database) != (member_id, store):
+    if read_member_database_identity(database, full=True) != (member_id, store):
         raise UnknownMemoryStore("the completed database does not read back its identity")
     manual = directory / "memory"
     platform_compat.make_owner_only_dir(manual)

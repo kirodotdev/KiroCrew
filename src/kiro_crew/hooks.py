@@ -1409,6 +1409,10 @@ _HOOK_BASE_ENV_KEYS: frozenset[str] = frozenset(
         "PATHEXT",
         "COMSPEC",
         "SYSTEMROOT",
+        # The user's own NoDefaultCurrentDirectoryInExePath, which stops cmd.exe
+        # running a same-named file from the hook's working folder in place of a
+        # bare program name. Upper case: on Windows ``os.environ`` names are.
+        "NODEFAULTCURRENTDIRECTORYINEXEPATH",
         # Home / user profile — a hook command that reads or writes under ``~``.
         "HOME",
         "HOMEDRIVE",
@@ -1680,6 +1684,23 @@ for _gate_entry in ("judge", "on_tool_call"):
 del _gate_entry, _gate_body
 
 
+def _tier_app_browser_read_only(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
+    """A read-only app's session calling the ``browser`` tool with an op that is not a read.
+
+    Refused, never sent to a card (``permissions.browserReadOnly``): the conditions live in
+    :func:`kiro_crew.apps.browser_sites.gate_refusal`, imported when a call reaches this
+    row. The op route refuses the same ops for every caller; this row spares the card.
+    """
+    from kiro_crew.apps import browser_sites  # noqa: PLC0415 - off the listing path
+
+    if not browser_sites.gate_refusal(facts):
+        return None
+    # Policy state, not a defect in the attempt: the app's manifest says read-only.
+    return ToolHookResult.deny_policy(
+        f"Blocked: {browser_sites.READ_ONLY_CODE}: {browser_sites.READ_ONLY_TEXT}"
+    )
+
+
 def _tier_app_browser_sites(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
     """An app's OWN dashboard slot calling the ``browser`` tool on its owner-approved sites.
 
@@ -1765,6 +1786,7 @@ GATE_TIERS: tuple[GateTier, ...] = (
     GateTier("spec-denies", "deny_policy", _tier_spec_denies),
     GateTier("spec-unjudged-denies", "deny_policy", _tier_spec_unjudged_denies),
     GateTier("spec-parent-limits", "deny_policy", _tier_spec_parent_limits),
+    GateTier("app-browser-read-only", "deny_policy", _tier_app_browser_read_only),
     GateTier("app-own-server", "grant", _tier_app_own_server),
     GateTier("app-own-tools", "grant", _tier_app_own_tools),
     GateTier("app-browser-sites", "grant", _tier_app_browser_sites),

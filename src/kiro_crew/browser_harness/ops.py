@@ -240,6 +240,9 @@ class OpContext:
     #: The app's approved ``browserSites`` when the session is an app's own, so an
     #: app browser recipe judges them again inside its click call; empty otherwise.
     sites: tuple[str, ...] = ()
+    #: The session is a read-only app's own (``permissions.browserReadOnly``): the route
+    #: binds it to a bare context of its own (``session_contexts.prepare_bare``).
+    read_only_app: bool = False
     screenshot_dir: Path = field(default_factory=lambda: Path(os.getcwd()))
     sleep: _SleepFn = _no_sleep
     now: Callable[[], float] = time.monotonic
@@ -276,6 +279,12 @@ class OpContext:
     #: on. An ``upload`` re-reads the tab's host against it right before the files go; a
     #: ``js`` on the current tab checks it in the page, in one step with the script.
     approved_host: str = ""
+    #: The site on this call's own card, once a person said yes to it: no other approval
+    #: of the call, such as one that an identical earlier call left, goes before it.
+    carded_host: str = ""
+    #: Where an ``upload`` goes when its ref is in a cross-origin frame (``upload.frame_of``):
+    #: the card, the grant and ``approved_host`` are then about that frame's site.
+    upload_frame: str | None = None
     #: Whether this ``upload`` runs with no card for any reason (an act site grant,
     #: or a chat that trusts all tools or that YOLO reaches): it then sends nothing
     #: under the strict sandbox's hidden folders and answers ``needs_card`` instead.
@@ -401,12 +410,17 @@ async def _frame_url_allowed(ctx: OpContext, url: str) -> bool:
     return bool(url) and (_frame_document_url(url) or await url_passes(ctx, url))
 
 
-async def url_passes(ctx: OpContext, url: str) -> bool:
-    """The navigate gate on *url*, then its second pass: the name must not resolve inward."""
-    if not ctx.url_allowed(url):
+async def url_passes(ctx: OpContext, url: str, *, found: bool = False) -> bool:
+    """The navigate gate on *url*, then its second pass: the name must not resolve inward.
+
+    With *found*, a name this computer cannot look up fails too: for a caller with no record
+    of where the document came from (``OpContext.landing_inward`` has one of the tab's only).
+    """
+    # Off the loop: the gate reads the operator's settings from disk.
+    if not await asyncio.to_thread(ctx.url_allowed, url):
         return False
     check = await ctx.check_host(url)
-    return check is None or not check.inward
+    return check is None or not (check.inward or (found and not check.addresses))
 
 
 async def _refuse_current_url(ctx: OpContext) -> dict[str, Any] | None:
@@ -1755,6 +1769,16 @@ async def _upload(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
     """``browser_harness.upload``, resolved at call time: it imports this module."""
     module = importlib.import_module("kiro_crew.browser_harness.upload")
     return await module.run(ctx, args)  # type: ignore[no-any-return]
+
+
+async def aim_upload(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any] | None:
+    """Set :attr:`OpContext.upload_frame` for an ``upload``, or the refusal of its frame."""
+    module = importlib.import_module("kiro_crew.browser_harness.upload")
+    aimed = await module.frame_of(ctx, args)
+    if isinstance(aimed, dict):
+        return aimed
+    ctx.upload_frame = aimed
+    return None
 
 
 def _raw_op(name: str) -> Callable[[OpContext, dict[str, Any]], Awaitable[dict[str, Any]]]:

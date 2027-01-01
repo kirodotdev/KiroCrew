@@ -1,5 +1,6 @@
 # A background job runs for at most 2 hours and the number of running jobs is not limited; memory is the backstop
 
+Summary: A Kiro Agent background job, a server included, runs for at most 2 hours and is then stopped by Kiro Crew; the number of running jobs is not limited, and memory is the backstop.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-26
 

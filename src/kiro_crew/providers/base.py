@@ -515,8 +515,10 @@ class LLMProvider(ABC):
         """Wait for compaction completed/failed. Returns ``{'type': 'timeout'}`` by default."""
         return {"type": "timeout"}
 
-    async def cancel(self, *, wait_ack_timeout: float = 0.0) -> CancelOutcome:
-        """Cancel in-flight operation. Returns CancelOutcome."""
+    async def cancel(
+        self, *, wait_ack_timeout: float = 0.0, recovery: bool = False
+    ) -> CancelOutcome:
+        """Cancel the turn. Automatic recovery leaves background Agents running."""
         return "no_turn"
 
     def is_alive(self) -> bool:
@@ -1017,6 +1019,11 @@ class LLMProvider(ABC):
         their live process was spawned with.
         """
         return None
+
+    @property
+    def sandbox_level(self) -> str:
+        """The live process's recorded applied tier, or empty when unmeasured (H14)."""
+        return ""
 
     @property
     def sandbox_mode(self) -> str | None:

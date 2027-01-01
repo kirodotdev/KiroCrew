@@ -187,7 +187,7 @@ _REPLY_FORMAT_RULES_RE = re.compile(
     re.IGNORECASE,
 )
 
-_STRUCTURAL_MARKER_RES: tuple[re.Pattern[str], ...] = (
+_TYPED_MARKER_RES: tuple[re.Pattern[str], ...] = (
     re.compile(r"\[\s*AGENT\s*SYSTEM\s*PROMPT\s*\]", re.IGNORECASE),
     re.compile(r"\[\s*END\s*AGENT\s*SYSTEM\s*PROMPT\s*\]", re.IGNORECASE),
     re.compile(r"\[\s*END\s*CRITICAL\s*RULES\s*\]", re.IGNORECASE),
@@ -281,6 +281,29 @@ _STRUCTURAL_MARKER_RES: tuple[re.Pattern[str], ...] = (
     # ``[session ledger — …]``) are deliberately NOT here: their genuine copies
     # arrive as turn text, which ``user_turn`` scans with this same set.
     re.compile(r"\[[^0-9A-Z\[\]]{0,8}LIVE[^0-9A-Z\[\]]{0,8}STEERING", re.IGNORECASE),
+)
+
+
+def _separator_tolerant(pattern: re.Pattern[str]) -> re.Pattern[str]:
+    """*pattern* also matching ``_`` and ``-`` joins, and a period before ``]``.
+
+    Words are joined by ``[\\s_-]*``; a fixed marker's ``]`` may follow any of those and
+    periods; a head's required hyphen may follow ``_``. No two of these classes become
+    adjacent, so matching stays linear.
+    """
+    source = re.sub(
+        r"(?<=[A-Z])(?:\\s\*|\[\\s_\]\*)(?=[A-Z])", lambda _: r"[\s_-]*", pattern.pattern
+    )
+    source = re.sub(r"(?<=[A-Z])\\s\*\\\]", lambda _: r"[\s_.-]*\]", source)
+    source = re.sub(r"(?<=[A-Z])\\s\*\[-\]", lambda _: r"[\s_]*[-]", source)
+    return re.compile(source, pattern.flags)
+
+
+# What text other people and tools wrote is scrubbed with. The words a turn sends as its
+# request keep ``_TYPED_MARKER_RES``: there brackets also hold code, such as
+# ``cfg[approval_mode]`` or a ``[tool_names]`` INI section, which must arrive as typed.
+_STRUCTURAL_MARKER_RES: tuple[re.Pattern[str], ...] = tuple(
+    _separator_tolerant(pattern) for pattern in _TYPED_MARKER_RES
 )
 _STRUCTURAL_MARKER_NEUTRALIZED = "[marker-removed]"
 
@@ -1022,14 +1045,15 @@ def _marker_spans(
     return _merge_overlapping_spans(raw + kept)
 
 
-def _structural_marker_spans(text: str) -> list[tuple[int, int]]:
+def _structural_marker_spans(text: str, *, typed: bool = False) -> list[tuple[int, int]]:
     """Merged spans of all forgeable primary boundaries in original coords.
 
     Split out from :func:`_neutralize_structural_markers` so the same match set
     drives both rewriting and user-offset mapping. Controls are left out of the
     view, as for the fences, so one inside a boundary marker cannot hide it.
     """
-    return _marker_spans(text, _STRUCTURAL_MARKER_RES, drop_controls=True)
+    patterns = _TYPED_MARKER_RES if typed else _STRUCTURAL_MARKER_RES
+    return _marker_spans(text, patterns, drop_controls=True)
 
 
 def _apply_marker_spans(

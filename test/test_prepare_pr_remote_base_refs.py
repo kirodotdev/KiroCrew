@@ -316,10 +316,10 @@ def test_local_gate_runs_the_change_against_origins_main(
         def __init__(self, surface, paths, _tree_scans):
             self.surface, self.paths = surface, paths
 
-        def seconds(self):
+        def seconds(self, workers):
             return 1.0
 
-        def fit(self, _minutes):
+        def fit(self, _minutes, workers):
             pass
 
     def add(plan, chosen, surface_changed):
@@ -329,6 +329,8 @@ def test_local_gate_runs_the_change_against_origins_main(
 
     monkeypatch.setattr(gate, "Selection", OnePassingGate)
     monkeypatch.setattr(gate, "_add_selection", add)
+    # The real count reads this host's free memory and puts the patched REPO_ROOT on sys.path.
+    monkeypatch.setattr(gate, "gate_workers", lambda: 1)
 
     code = gate.main(["--no-reuse", *(["--base", spelling] if spelling else [])])
 

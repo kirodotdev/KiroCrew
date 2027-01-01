@@ -49,6 +49,7 @@ from kiro_crew.acp.kas_subagent_targets import (
     _withhold_session_hooks,
     audit_subagent_policy,
     deny_every_subagent,
+    spawn_instead_line,
 )
 from kiro_crew.acp.kas_tool_limits import with_switched_off_tools
 
@@ -889,6 +890,7 @@ __all__ = [
     "kas_subagents_preview_on",
     "parent_refuses_helper",
     "unmirrored_restriction",
+    "spawn_instead_line",
     "sub_agents_sentence",
     "with_engine_sentence",
     "with_engine_subagents",

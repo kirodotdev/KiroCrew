@@ -14,6 +14,7 @@ import { fmtDateTimeNumeric, fmtDuration as fmtDurationParts, fmtNumber, fmtUnit
 interface HistoryEntry {
   job_id: string
   job_name: string
+  job_exists?: boolean
   run_id: string
   started_at: number
   duration_ms: number
@@ -126,7 +127,9 @@ function ExecutionsList({ selectedJobId }: { selectedJobId?: string }) {
           <tbody>
             {entries.map(e => {
               const isExpanded = expanded === e.run_id
-              const isDeleted = jobIds.size > 0 && !jobIds.has(e.job_id)
+              // The page's own list decides first, and an empty one marks nothing: a failed
+              // read of the jobs looks the same, and then `job_exists` proves nothing either.
+              const isDeleted = jobIds.size > 0 && !jobIds.has(e.job_id) && !e.job_exists
               return (<Fragment key={e.run_id}>
                 <tr className={`hover:bg-bg-hover transition-colors cursor-pointer ${isDeleted ? 'opacity-50' : ''}`} onClick={() => toggleExpand(e)}>
                   <td className="px-2.5 py-2 border-b border-border text-sm">

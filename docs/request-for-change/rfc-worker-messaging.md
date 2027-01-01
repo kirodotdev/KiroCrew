@@ -1,5 +1,6 @@
 ---
 title: Worker messaging — routing, receipts and asks on the existing work report
+summary: "Nothing built; it changes no code. Verified at `f358d9a217`: `work_report` in `mcp_work.py` has no `to`, `reply_to` or `message_id` field, and worker-to-worker traffic exists only as the skill-text protocol in `goal-conductor/references/worker-debate.md`, relayed by a Conductor `session_send` (prompt-free only under chat trust). Owner decision D1 = Z (zero code, 2026-10-31): records trust, receipt and no-tamper assumptions, and specifies but does not build G-min (`to`, `reply_to`, a server `message_id` on `work_report`) until a measured routing miss; code-checked rounds are parked the same way. It would replace the unbuilt Phase 5 of `rfc-conductor-work-ledger.md`."
 status: draft
 author: kirocrew agent session, directed by zejiangg
 created: 2026-10-31

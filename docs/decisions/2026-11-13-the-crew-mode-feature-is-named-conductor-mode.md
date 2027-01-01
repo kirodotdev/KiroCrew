@@ -1,5 +1,6 @@
 # The Crew Mode feature is named conductor mode
 
+Summary: The Crew Mode feature is named conductor mode in every user-facing place and in the code names that carried the old name; the earlier entries that say Ultra Mode stay as written and apply to conductor mode, and the `ultra_mode_only` refusal code, the `telemetry.traces_ultra_mode` config key and the `ultra` telemetry values keep their spelling (supersedes, in part, the Ultra Mode name of the 2026-10-29 Feature Preview entry and the 2026-10-30 bolt entry's "no Ultra Mode text says conductor" for the feature's own name).
 Decided by: @bolichen97 (maintainer)
 Date: 2026-11-13
 Supersedes: 2026-10-29-crew-mode-ships-behind-a-default-off-feature-preview.md (in part: the switch and its surfaces "are named **Ultra Mode** in user-facing text")

@@ -1,5 +1,6 @@
 ---
 title: Conductors and Bots keep one line of work on one worker by default and re-split each round
+summary: "Decided 2026-11-22 by the repository owner in the conductor chat. Shipped in [#40682](https://github.com/kirodotdev/KiroCrew/pull/40682) (merged 2026-11-22), prompt and skill text only: the `split_items` rule in `agent_parts/spec_prompts.py` and the goal-conductor skill. Re-audited 2026-11-23 against `d597493a9b5`."
 status: implemented
 author: kirocrew agent session, directed by the repository owner
 created: 2026-11-22

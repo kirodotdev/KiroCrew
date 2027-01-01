@@ -1,5 +1,6 @@
 ---
 title: User-driven regression gate -- one feature catalog, agentic bug bashes at every level of the delivery loop, findings that can block a release
+summary: "Nothing built; it changes no code. Verified at `d32862446c`: `test/gui_user/features.json` is a snapshot generated at `2f71d47e6c` with no `current`/`expected` fields, `.github/workflows/gui-user-test.yml` has no `pull_request` trigger, and `docs/build/release.md` names no bug-bash step. Acceptance requested from a maintainer."
 status: draft
 author: unattributed
 created: 2026-10-29

@@ -591,14 +591,14 @@ class TestEveryMutationCarriesOneEffectLine:
         assert _effect_rows(out) == [last], "exactly one Effect line"
 
     @pytest.mark.parametrize("name", sorted(set(_MUTATIONS) - {"set-value"}))
-    def test_a_verb_that_reads_nothing_back_says_so(
+    def test_a_verb_that_reads_nothing_back_says_what_the_window_shows(
         self, keystone: Path, fake_backend: FakeComputerUseBackend, name: str
     ):
         _enable(keystone)
         _get_state()
         tool, args = _MUTATIONS[name]
         out = _dispatch(tool, app=FAKE_FILES_APP.name, **args())
-        assert _effect_rows(out) == [effect.line(None)]
+        assert _effect_rows(out) == [effect.seen(effect.line(None), False, "", whole=True)]
 
     def test_the_fake_set_value_reads_its_own_element_back(
         self, keystone: Path, fake_backend: FakeComputerUseBackend
@@ -657,7 +657,7 @@ class TestEveryMutationCarriesOneEffectLine:
         """The header is redacted as one piece, Effect line included, and loses nothing."""
         out = TestTheActionHeaderIsRedacted()._dispatch_click(keystone, fake_backend)
         assert FAKE_CREDENTIAL_FIXTURE not in out
-        assert _effect_rows(out) == [effect.line(None)]
+        assert _effect_rows(out) == [effect.seen(effect.line(None), False, "", whole=True)]
 
 
 class TestTheActionHeaderIsRedacted:

@@ -1,5 +1,6 @@
 # The KAS backend keeps remote MCP sign-ins across sessions by default, in the gateway's own vault
 
+Summary: `agent.kas_persist_mcp_sign_in` is on by default and a stored old-default `false` moves to `true` once; the grant vault is the gateway's, with no governance gate, as the `kiro` backend's sign-in cache is; a later `false`, a non-`true` value or an unreadable config keeps sign-ins in memory.
 Decided by: Ray (project owner, @buluoray)
 Date: 2026-11-02
 

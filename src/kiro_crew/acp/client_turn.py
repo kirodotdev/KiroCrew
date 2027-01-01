@@ -909,7 +909,7 @@ async def send_message_stream(
                     # guess about bare prose, so dropping it here would let
                     # one wrong guess erase a real answer with nothing left
                     # to recover it from.
-                    self._harness_compaction_event(chunk)
+                    self._harness_text_notice(chunk, msg)
                     self.last_prompt_stats.text_chunks += 1
                     yield chunk
                     if _is_tool_interrupted_marker(chunk):
@@ -1410,7 +1410,7 @@ async def _dispatch_events(
                 if _mode_notice is not None:
                     yield _mode_notice
                 chunk, is_thinking, _notice = harness_notices.text_chunk(self, msg)
-                _notice_chunk = False
+                _text_notice = None
                 if chunk and not is_thinking:
                     # The claude backend reports compaction as plain assistant
                     # text. Emit the compaction status event every consumer
@@ -1419,10 +1419,9 @@ async def _dispatch_events(
                     # The chunk carries ``control_notice`` so a consumer can show
                     # it without counting it as the turn's answer — the ACP layer
                     # owns the classification, and nothing downstream re-parses.
-                    _compaction_event = self._harness_compaction_event(chunk)
-                    if _compaction_event is not None:
-                        yield _compaction_event
-                        _notice_chunk = True
+                    _text_notice = self._harness_text_notice(chunk, msg)
+                    if _text_notice is not None and _text_notice.event is not None:
+                        yield _text_notice.event
                 if chunk:
                     # Before yielding text, check for tool results from JSONL
                     for tr_event in await self._read_new_tool_results():
@@ -1437,7 +1436,8 @@ async def _dispatch_events(
                     yield AcpEvent(
                         kind=kind,
                         text=chunk,
-                        control_notice=_notice_chunk,
+                        control_notice=_text_notice is not None and _text_notice.control,
+                        notice_proven=_text_notice is not None and _text_notice.proven,
                         message_id=parse_message_id((msg.params or {}).get("update")),
                         harness_notice=_notice,
                     )
@@ -1932,7 +1932,7 @@ async def _read_prompt_response(self: AcpClient, req_id: int, timeout: float) ->
                     # that string subtracts it with
                     # strip_claude_compaction_notices; dropping it here would
                     # silently truncate a real answer on a misclassification.
-                    self._harness_compaction_event(chunk)
+                    self._harness_text_notice(chunk, msg)
                     output.append(chunk)
                     self.last_prompt_stats.text_chunks += 1
                     if _is_tool_interrupted_marker(chunk):

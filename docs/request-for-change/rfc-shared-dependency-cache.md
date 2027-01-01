@@ -1,5 +1,6 @@
 ---
 title: Shared Dependency Cache for Worktrees
+summary: "No maintainer acceptance recorded, so the status stays `draft`. Phase 1, the opt-in, is on main as [#10259](https://github.com/kirodotdev/KiroCrew/pull/10259); verified at `9348a25a34`: `kiro_crew/env.py` has `resolve_uv`, `pod/provision.py` honours `KIROCREW_PROVISION_USE_UV`, and `setup.cfg` declares `uv>=0.6.7,<1`. Phases 2–4 are proposals; Phase 2 changes what `pod provision` builds by default, so it waits on a maintainer recording acceptance here"
 status: draft
 kind: change
 author: Pearce Kieser (Pearcekieser)

@@ -1,5 +1,6 @@
 # A bot's owner may add an agent without the write fallback it cannot keep
 
+Summary: When a bot cannot keep an agent's write `fallbackAction`, the refusal offers **Add without it**: on the owner's choice the add leaves that value out of the bot's file, so writes outside `allowedPaths` go to the bot's approval mode; the agent's file is not changed. Supersedes, for this case only, parts of the 2026-11-02, 2026-11-13 and 2026-11-24 worker entries.
 Decided by: Ray Xu (maintainer, @buluoray)
 Date: 2026-11-25
 Supersedes: 2026-11-24-a-bots-worker-carries-the-write-tools-fallback-deny.md (in part: "Every other value ... still refused by name", for the write tool's `fallbackAction` only, when the owner chooses to add without it); 2026-11-02-a-crewmates-worker-carries-its-template-policy.md (in part: "a field that cannot be carried exactly onto the worker ... are refused with an error naming the field", for the write tool's `fallbackAction` only, when the owner chooses to add without it); 2026-11-13-a-bots-worker-carries-the-agents-tool-grants.md (in part: the option not chosen "drop the keys silently", for the write tool's `fallbackAction` only, and only as the owner's explicit choice, never silently)

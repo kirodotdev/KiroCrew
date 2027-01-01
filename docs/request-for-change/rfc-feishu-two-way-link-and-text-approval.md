@@ -1,5 +1,6 @@
 ---
 title: Feishu two-way dashboard link, numbered-text tool approval and owner-only group resume -- steer a dashboard session or a Bot from Feishu
+summary: "Nothing on main; it changes no code. A prototype of all four phases runs on the author's own gateway, not proposed for merge (section 5.5). Requested by a maintainer on [#31448](https://github.com/kirodotdev/KiroCrew/issues/31448) as its own docs-only pull request. Verified at `684945d42b`: `FEISHU_CAPABILITIES` in `feishu/transport.py` does not declare `supports_session_resume`, so **Connect to Feishu DM** is one-way; `feishu/gateway.py` installs no approval decider; and `REPLY_TRANSPORTS` in `notifications/bridge_transport.py` does not include `feishu`"
 status: draft
 author: jhua-labs
 created: 2026-11-06

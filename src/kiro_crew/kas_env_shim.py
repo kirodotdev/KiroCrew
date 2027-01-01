@@ -34,6 +34,7 @@ import errno
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -66,6 +67,13 @@ SNAPSHOT_FORMAT = 1
 _HOME_ENV = "KIROCREW_HOME"
 #: ``EX_CONFIG``: the launch's configuration is unusable.
 _EXIT_REFUSED = 78
+#: The causes a refused start names in its answer to ``initialize`` as
+#: ``[START_TAG:<id>]``; ``acp.mcp_start_reason`` turns each into its row.
+START_TAG = "kirocrew-start"
+NOT_ON_PATH, NO_SUCH_FILE = "command-not-on-path", "file-missing"
+CANNOT_RUN, LAUNCH_UNREADABLE = "file-not-executable", "launch-file-unreadable"
+#: How long, and for how many requests and bytes, a refused start waits for ``initialize``.
+_ANSWER_SECS, _ANSWER_REQUESTS, _ANSWER_BYTES = 10.0, 8, 1 << 20
 _MAX_SNAPSHOT_BYTES = 1 << 20
 #: The writer's own Windows budget (``atomic_write``'s replace retry), copied so
 #: this launcher stays standard library only.
@@ -113,13 +121,72 @@ def snapshot_name(session_key: str, agent: str, server: str, version: str) -> st
     )
 
 
-def _refuse(server: str, reason: str) -> NoReturn:
-    print(
+def _answer_initialize(case: str, sentence: str) -> None:
+    """Say why the start failed as the error answer to the engine's ``initialize``.
+
+    The engine keeps only the byte count of a server's stderr, but it keeps this
+    answer's message. A request before ``initialize`` (a version probe) gets "method
+    not found". Read from the raw fd, never ``sys.stdin``, so the reader thread holds
+    no lock at exit. No ``initialize`` in time or a closed pipe: the exit as before."""
+    if os.isatty(0):  # a person at a terminal, not an engine
+        return
+    message = f"[{START_TAG}:{case}] {sentence}" if case else sentence
+    lines: list[bytes] = []
+    got = threading.Condition()
+
+    def _read() -> None:
+        buf, total = b"", 0
+        while total < _ANSWER_BYTES:
+            try:
+                chunk = os.read(0, 65536)
+            except OSError:
+                chunk = b""
+            total += len(chunk)
+            *done, buf = (buf + chunk).split(b"\n")
+            with got:
+                lines.extend(done if chunk else [*done, b""])
+                got.notify()
+            if not chunk:
+                return
+
+    threading.Thread(target=_read, name="kirocrew-start-answer", daemon=True).start()
+    deadline, requests = time.monotonic() + _ANSWER_SECS, 0
+    while requests < _ANSWER_REQUESTS:
+        with got:
+            if not got.wait_for(lambda: lines, max(0.0, deadline - time.monotonic())):
+                return
+            line = lines.pop(0)
+        if not line:
+            return
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(msg, dict) or "id" not in msg or not isinstance(msg.get("method"), str):
+            continue
+        requests += 1
+        init = msg["method"] == "initialize"
+        error = {
+            "code": -32000 if init else -32601,
+            "message": message if init else "Method not found",
+        }
+        try:
+            os.write(
+                1, (json.dumps({"jsonrpc": "2.0", "id": msg["id"], "error": error}) + "\n").encode()
+            )
+        except OSError:
+            return
+        if init:
+            return
+
+
+def _refuse(server: str, reason: str, case: str = "") -> NoReturn:
+    sentence = (
         f"kirocrew: MCP server {server!r} was not started: {reason}. Start a new session "
-        "or resume this one so Kiro Crew writes its launch again.",
-        file=sys.stderr,
-        flush=True,
+        "or resume this one so Kiro Crew writes its launch again."
     )
+    print(sentence, file=sys.stderr, flush=True)
+    _answer_initialize(case, sentence)
     raise SystemExit(_EXIT_REFUSED)
 
 
@@ -143,24 +210,29 @@ def _read_snapshot(path: str, server: str) -> dict[str, Any]:
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
         if stat.S_ISLNK(os.lstat(os.path.dirname(path)).st_mode):
-            _refuse(server, "its launch directory is a link")
+            _refuse(server, "its launch directory is a link", LAUNCH_UNREADABLE)
         fd = _open_snapshot(path, flags)
     except FileNotFoundError:
         _refuse(
             server,
             "its launch snapshot is missing (the session ended, or Kiro Crew restarted)",
+            LAUNCH_UNREADABLE,
         )
     except OSError as exc:
-        _refuse(server, f"its launch snapshot cannot be opened ({exc.strerror or exc})")
+        _refuse(
+            server,
+            f"its launch snapshot cannot be opened ({exc.strerror or exc})",
+            LAUNCH_UNREADABLE,
+        )
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
-            _refuse(server, "its launch snapshot is not a regular file")
+            _refuse(server, "its launch snapshot is not a regular file", LAUNCH_UNREADABLE)
         if os.name == "posix":
             if info.st_uid != os.getuid() or info.st_mode & 0o077:
-                _refuse(server, "its launch snapshot is not owner-only")
+                _refuse(server, "its launch snapshot is not owner-only", LAUNCH_UNREADABLE)
         if info.st_size > _MAX_SNAPSHOT_BYTES:
-            _refuse(server, "its launch snapshot is too large")
+            _refuse(server, "its launch snapshot is too large", LAUNCH_UNREADABLE)
         with os.fdopen(fd, "rb") as fh:
             fd = -1
             raw = bounded_read(fh, _MAX_SNAPSHOT_BYTES + 1)
@@ -170,9 +242,9 @@ def _read_snapshot(path: str, server: str) -> dict[str, Any]:
     try:
         doc = json.loads(raw)
     except ValueError:
-        _refuse(server, "its launch snapshot is not valid JSON")
+        _refuse(server, "its launch snapshot is not valid JSON", LAUNCH_UNREADABLE)
     if not isinstance(doc, dict):
-        _refuse(server, "its launch snapshot has the wrong shape")
+        _refuse(server, "its launch snapshot has the wrong shape", LAUNCH_UNREADABLE)
     return doc
 
 
@@ -258,13 +330,60 @@ def _stdio_launch(
     return [command, *args], {**environ, **env}
 
 
-def _unstartable(command: str, exc: OSError) -> NoReturn:
-    """End the launch with the one line both platforms print when the command won't start."""
-    reason = exc.strerror or exc
+#: The one shape of command this launcher names outside itself: an optional drive
+#: letter with its colon and a slash, then letters, digits and ``. _ - + ~ / \\`` only.
+#: A pasted line may hold a token: a URL, ``KEY=value``, ``user@host``, a query or a
+#: space never fits. shortcut: a bare token typed as the whole command still fits.
+_NAMEABLE = re.compile(r"(?:[A-Za-z]:(?=[/\\]))?[A-Za-z0-9._+~/\\-]+")
+
+
+def _nameable(command: str) -> bool:
+    """Whether the whole of *command* has the :data:`_NAMEABLE` shape, starts with no
+    ``-`` and holds no ``//``: only then do the answer, stderr and Windows line name it."""
+    return (
+        bool(_NAMEABLE.fullmatch(command)) and not command.startswith("-") and "//" not in command
+    )
+
+
+def _start_case(command: str, exc: OSError, env: Mapping[str, str], own_path: bool = False) -> str:
+    """The cause of *exc* this launcher is sure of, or ``""``. A missing script
+    interpreter is ENOENT too, so a found command is never "not found". A server that
+    sets its own PATH is not "not on PATH": Crew's PATH setting would not reach it."""
+    if exc.errno == errno.ENOENT:
+        if os.path.dirname(command):
+            # A link to nothing, or a Windows name PATHEXT completes, is there.
+            there = os.path.lexists(command) or shutil.which(command, path="")
+            return "" if there else NO_SUCH_FILE
+        if own_path:
+            return ""
+        dirs = os.pathsep.join(os.get_exec_path(dict(env)))
+        return "" if shutil.which(command, path=dirs) else NOT_ON_PATH
+    if exc.errno == errno.EACCES and os.name != "nt" and os.path.dirname(command):
+        try:
+            info = os.stat(command)
+        except OSError:
+            return ""
+        if stat.S_ISREG(info.st_mode) and not info.st_mode & 0o111:
+            return CANNOT_RUN
+    return ""
+
+
+def _unstartable(
+    command: str, exc: OSError, env: Mapping[str, str], own_path: bool = False
+) -> NoReturn:
+    """End the launch with the one line both platforms print when the command won't start.
+
+    Only a :func:`_nameable` command is named, here and in the answer."""
+    reason, named = exc.strerror or exc, _nameable(command)
+    shown = f" {command!r}" if named else ""
     print(
-        f"kirocrew: MCP server command {command!r} could not be started: {reason}",
+        f"kirocrew: MCP server command{shown} could not be started: {reason}",
         file=sys.stderr,
         flush=True,
+    )
+    sentence = f"MCP server command{f' {json.dumps(command)}' if named else ''}"
+    _answer_initialize(
+        _start_case(command, exc, env, own_path), f"{sentence} could not be started: {reason}"
     )
     raise SystemExit(127) from None
 
@@ -443,7 +562,7 @@ def _child_exit_status(rc: object) -> int:
     return rc if -0x80000000 <= rc <= 0x7FFFFFFF else 1
 
 
-def _spawn_child(argv: list[str], env: dict[str, str]) -> NoReturn:
+def _spawn_child(argv: list[str], env: dict[str, str], own_path: bool = False) -> NoReturn:
     """Windows has no in-place exec: run the server as a child on this process's stdio.
 
     The engine waits on this process's pid and talks over its pipes, so the
@@ -454,14 +573,20 @@ def _spawn_child(argv: list[str], env: dict[str, str]) -> NoReturn:
     """
     resolved, via = windows_child_resolution(argv[0], env)
     # The file that runs, on the stderr the refusal below uses: a wrong copy that
-    # starts would otherwise leave no sign of which one it was.
+    # starts would otherwise leave no sign of which one it was. Each only when nameable:
+    # the found file may sit in a folder of the server's own env PATH.
+    command = argv[0] if _nameable(argv[0]) else "(not shown)"
+    found = resolved if resolved is None or _nameable(resolved) else "(not shown)"
+    record = resolution_record(command, found, via)
     print(
-        f"kirocrew: MCP server {resolution_record(argv[0], resolved, via)}",
+        f"kirocrew: MCP server {record}",
         file=sys.stderr,
         flush=True,
     )
     if resolved is None:
-        _unstartable(argv[0], FileNotFoundError(errno.ENOENT, "not found on its PATH"))
+        _unstartable(
+            argv[0], FileNotFoundError(errno.ENOENT, "not found on its PATH"), env, own_path
+        )
     windows_bind_children_to_self()
     # Imported here: only this Windows hand-off needs it. A ``wsl.exe -- <server>``
     # starts with ``-e``, so its args reach Linux as given, as the gateway starts it.
@@ -472,7 +597,7 @@ def _spawn_child(argv: list[str], env: dict[str, str]) -> NoReturn:
             wsl_exec_argv([resolved, *argv[1:]]), env=env, stdin=0, stdout=1, stderr=2
         )
     except OSError as exc:
-        _unstartable(argv[0], exc)
+        _unstartable(argv[0], exc, env, own_path)
     try:
         rc = proc.wait()
     except BaseException:
@@ -532,8 +657,9 @@ def main(argv: list[str] | None = None) -> NoReturn:
         windows_bind_children_to_self()
         raise SystemExit(run_bridge(url, headers, server=server, headers_helper=helper))
     launch, env = _stdio_launch(server, doc, environ)
+    own_path = any((key.upper() if os.name == "nt" else key) == "PATH" for key in doc["env"])
     if os.name == "nt":
-        _spawn_child(launch, env)
+        _spawn_child(launch, env, own_path)
     inherited_signal_ignores.default_interpreter_ignores()
     try:
         # The recorded command is the operator's own server from their agent file,
@@ -541,7 +667,7 @@ def main(argv: list[str] | None = None) -> NoReturn:
         # nosemgrep: python.lang.security.audit.dangerous-os-exec-tainted-env-args.dangerous-os-exec-tainted-env-args
         os.execvpe(launch[0], launch, env)
     except OSError as exc:
-        _unstartable(launch[0], exc)
+        _unstartable(launch[0], exc, env, own_path)
     raise SystemExit(1)
 
 

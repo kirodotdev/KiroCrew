@@ -1,5 +1,6 @@
 # YOLO and "Trust all tools" answer a deny-rule override card and a confirm-only MCP ask
 
+Summary: On a person's dashboard chat, on a turn they sent, a live YOLO or "Trust all tools" shows no deny-rule override card and allows each refused call once, every time (except a disk or home wipe, a protected-branch push and a reverse shell), and accepts an MCP server's confirm-only ask with no card; a form asking for values and a URL ask still wait for a person (supersedes the 2026-11-15 entry's clause that only the owner's click answers an override card).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-08
 Supersedes: 2026-11-15-the-approval-timeout-note-advises-yolo-only-when-yolo-would-answer.md (its clause that a deny-rules override card is answered only by the owner's own click)
