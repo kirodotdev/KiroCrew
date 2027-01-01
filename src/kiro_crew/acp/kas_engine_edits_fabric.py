@@ -86,6 +86,36 @@ EDITS = (
             "search(e,n=5){return this.engine.search(e,n).map(",
         ),
     ),
+    # Each change of one MCP server sends the state and the tools of all the chat's servers
+    # and makes three lists from all their tools. What the next request reads (events, skills,
+    # subscriptions) is still brought up to date at every change.
+    EngineEdit(
+        "server-changes-sent-together",
+        find="onSessionMcpChanged(e){this.deps.sessionState(e)&&(this.recordMcpPoolInventory(),"
+        "this.sessionScopedMcpStatus()?this.emitMcpStatus(this.deps.broadcastOutboundFor(e)):"
+        "this.publishCombinedMcpStatus(),"
+        "this.publishEventsStatus(this.deps.broadcastOutboundFor(e)),"
+        "this.deps.contextUsage.refreshBreakdown(e),"
+        "this.deps.availableToolsManager.refresh(e),this.deps.slashCommandManager.refresh(e),"
+        "this.deps.progressiveContextManager.onMcpSkillsChanged(e),"
+        "this.deps.syncEventSubscriptions(e))}",
+        put="onSessionMcpChanged(e){let n=this.deps.sessionState(e);n&&("
+        "__kiroCrew.serversChanged(n,()=>this.deps.sessionState(e)===n,"
+        "()=>this.sessionMcpStatus(n).servers,"
+        "()=>{this.sessionScopedMcpStatus()?"
+        "this.emitMcpStatus(this.deps.broadcastOutboundFor(e)):this.publishCombinedMcpStatus()},"
+        "()=>{this.recordMcpPoolInventory(),this.deps.contextUsage.refreshBreakdown(e),"
+        "this.deps.availableToolsManager.refresh(e),this.deps.slashCommandManager.refresh(e)}),"
+        "this.publishEventsStatus(this.deps.broadcastOutboundFor(e)),"
+        "this.deps.progressiveContextManager.onMcpSkillsChanged(e),"
+        "this.deps.syncEventSubscriptions(e))}",
+        needs=(
+            "sessionMcpStatus(e){return ",
+            "(e.mcp.snapshot(),e.subagentMcpScopes)}",
+            "return{servers:e,resolution:this.resolution}}",
+            'case"connecting":return{name:e,authType:r,status:"connecting",',
+        ),
+    ),
 )
 
 _PRELOAD = """'use strict';
@@ -114,7 +144,50 @@ Object.defineProperty(globalThis, '__kiroCrew', { value: {
       set(value) { Object.defineProperty(owner, name, { ...held, writable: true, value }); },
     });
   },
+
+  // A server of the session `state` changed. sendStatus() tells the client the state and the
+  // tools of every server, makeLists() makes what is listed from all of them. A change sends the
+  // status at once, or 50 ms after the last one, and has the lists made within 150 ms; the
+  // changes in between go along. Two changes do not wait: a server that starts to connect, or a
+  // client could take its failure for an older one, and the last server to settle, or a chat
+  // that waits for it would wait longer.
+  serversChanged(state, isOpen, servers, sendStatus, makeLists) {
+    const held = changes.get(state) ?? { toldAt: -Infinity };
+    changes.set(state, held);
+    const connecting = () =>
+      new Set(servers().filter((one) => one.status === 'connecting').map((one) => one.name));
+    const now = connecting();
+    const starts = [...now].some((name) => !held.told?.has(name));
+    const settled = now.size === 0 && held.told?.size !== 0;
+    const wait = starts || settled ? 0 : held.toldAt + 50 - performance.now();
+    within(wait, held, 'status', isOpen, () => {
+      held.told = connecting();
+      sendStatus();
+      held.toldAt = performance.now();
+    });
+    within(settled ? 0 : 150, held, 'lists', isOpen, makeLists);
+  },
 } });
+
+// Of each open session: the servers its last status showed as connecting, when that went out,
+// and the timers of what is due.
+const changes = new WeakMap();
+
+// run() now when `ms` is 0 or less, and otherwise once `ms` from now, or earlier when a timer
+// for it already runs.
+function within(ms, held, timer, isOpen, run) {
+  const go = () => {
+    clearTimeout(held[timer]);
+    held[timer] = undefined;
+    try {
+      if (isOpen()) run();
+    } catch (error) {
+      say('WARN', { serversChanged: String(error) });  // from a timer it would end the engine
+    }
+  };
+  if (ms <= 0) go();
+  else held[timer] ??= setTimeout(go, ms).unref();
+}
 
 function say(level, facts) {
   process.stderr.write(`[${level}] kirocrew.engine.edits ${JSON.stringify(facts)}\\n`);

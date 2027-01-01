@@ -8943,6 +8943,7 @@ install record are not concerned. Each row of `EDITS` is one change:
 |---|---|---|
 | `history-in-one-pass` | every model request adds the chat's messages to an empty context one by one and copies all of them again at each step | the engine's own `withMessages` takes the whole list in one step |
 | `tool-index-on-first-use` | every model request indexes the description of every tool for a text search, while the engine finds its tools by id | the index is built when something first reads it |
+| `server-changes-sent-together` | every change of one of a chat's MCP servers sends the state and the tools of all its servers, and makes the tool list, the context breakdown and the slash commands from all of them | changes that come close together are sent once |
 
 A row holds the exact text it replaces and the other texts that make the change mean the
 same. It is in force only when the file has each of them exactly once. Otherwise that row
@@ -8952,6 +8953,18 @@ slower and cannot break on this. Looking for a text takes about 3 ms of every en
 because the whole file is read for it. The changed module's URL is the file's plus
 `?kirocrew`: Node's compile cache keeps both texts side by side, and the prewarm, which is
 given the same argv, compiles the changed one. The engine's worker threads run as shipped.
+
+`server-changes-sent-together` sends the status (`_kiro/mcp/status`) at once, or 50 ms after
+the last one of that chat, and has the lists made within 150 ms. Each is made from the state
+of that moment, so the last ones show the final state. Two changes do not wait. A server that
+starts to connect is told at once: the host tells a new failure from an earlier one by the
+`connecting` before it (`session_handle_mcp._note_mcp_sign_in_status`). The last server to
+settle is told at once, with the lists, so a chat that waits for it (`KasMcpReadiness`) waits
+no longer than on the engine as shipped. What the next model request reads (the tools, events,
+skills and event subscriptions) is up to date at every change, so a request that goes out
+between two sends is the same as on the engine as shipped. A chat that was closed in between
+gets nothing. An error in a late send is logged under `kirocrew.engine.edits`, because an
+uncaught one would end the engine for every chat on it.
 
 The preload writes one line to the engine's stderr, which the gateway logs:
 `kirocrew.engine.edits` with the rows in force and the rows it did not find. The `edits:` row

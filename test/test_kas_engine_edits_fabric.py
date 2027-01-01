@@ -1,8 +1,8 @@
 """Runtime Fabric's changes to Crew's own engine, put in place while Node loads it.
 
-``_engine_source`` stands in for the engine: working classes around the very texts of the
-table, so the preload finds in it what it finds in the real file. Each case runs it under a
-real Node, as shipped and with the preload, and compares what the two print.
+``_ENGINE`` stands in for the engine: working classes around the very texts of the table, so
+the preload finds in it what it finds in the real file. Each case runs it under a real Node,
+as shipped and with the preload, and compares what the two print.
 """
 
 from __future__ import annotations
@@ -11,9 +11,11 @@ import itertools
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 from pathlib import Path
+from string import Template
 from types import SimpleNamespace
 
 import pytest
@@ -32,62 +34,133 @@ _MODULE = "kiro_crew.acp.kas_engine_edits_fabric"
 _NAMES = [edit.name for edit in EDITS]
 
 
-def _row(name: str) -> EngineEdit:
-    return next(edit for edit in EDITS if edit.name == name)
-
-
 def _texts(edit: EngineEdit) -> tuple[str, ...]:
     return (edit.find, *edit.needs)
 
 
-def _engine_source() -> str:
-    """A module that prints, for each history in the file it is given, the messages its
-    context holds and how many message copies that took, and the same for a context that held
-    two messages before, then what two searches of a tool index answer and how often it was
-    built before and after them."""
-    history, index = _row("history-in-one-pass"), _row("tool-index-on-first-use")
-    context, with_messages, dedupe, copied, message = history.needs
-    filled, searched = index.needs
-    return f"""
-import {{ readFileSync }} from 'node:fs';
+#: The stand-in. It plays what the file it is given holds and prints what came of it: the messages
+#: a history's context holds and how many copies that took, and the same for a context that held
+#: two messages before; what two searches of a tool index answer and how often it was built before
+#: and after each; what each chat sent while its servers changed.
+_ENGINE = Template("""
+import { readFileSync } from 'node:fs';
 const a = () => undefined;
-const out = {{ contexts: [], copies: [], built: [] }};
+const input = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+const out = { contexts: [], copies: [], built: [], sent: [] };
+
 let copies = 0, built = 0;
-const Message = class t {{ static {{ a{message}'made';
+const Message = class t { static { a$message'made';
   this.forcedRole = o.forcedRole ?? false; this.userAuthored = o.userAuthored ?? false;
-  copies += 1; }} }};
-const Context = class t {{ static {{ a{context}{with_messages}{dedupe}Message{copied} }};
-const assemble = (e, start) => {history.find}start);
-const textOf = (e, n, r) => n + ' ' + r;
-const Search = class {{
-  constructor() {{ built += 1; }}
-  buildFromDocuments(e) {{ this.texts = e; }}
-  search(e, n) {{ return this.texts.filter(({{ text }}) => text.includes(e)).slice(0, n); }}
-}};
-const Tools = class {{
-  engine;
-  constructor(entries, texts) {{ this.entries = entries; this.buildIndex(texts); }}
-  {index.find}(r) => textOf{filled}Search({searched}(i) => this.entries[i.payload].toolName); }}
-}};
-for (const history of JSON.parse(readFileSync(process.argv[2], 'utf8'))) {{
-  const messages = history.map(({{ role, entries, ...rest }}) => new Message(role, entries, rest));
+  copies += 1; } };
+const Context = class t { static { a$context$with_messages${dedupe}Message$copied };
+const assemble = (e, start) => ${history}start);
+for (const history of input.histories) {
+  const messages = history.map(({ role, entries, ...rest }) => new Message(role, entries, rest));
   copies = 0;
   out.contexts.push(assemble(messages, Context.empty()).messages);
   out.copies.push(copies);
   out.contexts.push(assemble(messages, new Context(messages.slice(-2))).messages);
-}}
-for (const texts of [undefined, ['a handed text']]) {{
+}
+
+const textOf = (e, n, r) => n + ' ' + r;
+const Search = class {
+  constructor() { built += 1; }
+  buildFromDocuments(e) { this.texts = e; }
+  search(e, n) { return this.texts.filter(({ text }) => text.includes(e)).slice(0, n); }
+};
+const Tools = class {
+  engine;
+  constructor(entries, texts) { this.entries = entries; this.buildIndex(texts); }
+  $index(r) => textOf${filled}Search($searched(i) => this.entries[i.payload].toolName); }
+};
+for (const texts of [undefined, ['a handed text']]) {
   const tools = new Tools([
-    {{ serverName: 'disk', toolName: 'read', description: 'a file' }},
-    {{ serverName: 'shell', toolName: 'run', description: 'a command' }},
+    { serverName: 'disk', toolName: 'read', description: 'a file' },
+    { serverName: 'shell', toolName: 'run', description: 'a command' },
   ], texts);
   out.built.push(built);
   out.contexts.push(tools.search('a'), tools.search('file'), Object.keys(tools));
   out.built.push(built);
-}}
+}
+
+// A clock of this script's own: it stands still until a timer or a change is due.
+let clock = 0;
+const timers = new Set();
+performance.now = () => clock;
+globalThis.clearTimeout = (timer) => timers.delete(timer);
+globalThis.setTimeout = (run, ms) => {
+  const timer = { run, at: clock + ms, unref: () => timer };
+  timers.add(timer);
+  return timer;
+};
+const goTo = (time) => {
+  for (;;) {
+    const [next] = [...timers].filter(({ at }) => at <= time).sort((x, y) => x.at - y.at);
+    if (next === undefined) break;
+    timers.delete(next);
+    clock = next.at;
+    next.run();
+  }
+  clock = time;
+};
+const Servers = class {
+  servers = new Map();
+  boundStatus(e, n) {
+    let r;
+    switch (n) { $connecting }; default: return { name: e, status: n }; }
+  }
+  snapshot() { let e = []; for (let [n, r] of this.servers) e.push(this.boundStatus(n, r)); $listed
+};
+const withScopes = (own) => own;
+const Publishing = class {
+  constructor(deps) { this.deps = deps; }
+  $servers
+  ${status_of}withScopes$merged
+  sessionScopedMcpStatus() { return true; }
+  emitMcpStatus(send) { send('status'); }
+  publishEventsStatus(send) { send('events'); }
+  recordMcpPoolInventory() {}
+};
+for (const { changes, closes = Infinity, breaks = Infinity } of input.chats) {
+  const sent = [], chat = { mcp: new Servers() };
+  let made = 0;
+  clock = 0;
+  const send = (kind) => {
+    if (kind === 'status' && clock >= breaks) throw new Error('cannot send');
+    const states = Object.fromEntries(chat.mcp.servers);
+    sent.push({ kind, at: clock, made, states });
+  };
+  const publishing = new Publishing({
+    sessionState: () => (clock < closes ? chat : undefined),
+    broadcastOutboundFor: () => send,
+    contextUsage: { refreshBreakdown: () => send('usage') },
+    availableToolsManager: { refresh: () => send('tools') },
+    slashCommandManager: { refresh: () => send('commands') },
+    progressiveContextManager: { onMcpSkillsChanged: () => send('skills') },
+    syncEventSubscriptions: () => send('subscriptions'),
+  });
+  for (const [at, states] of changes) {
+    goTo(at);
+    for (const name of Object.keys(states)) chat.mcp.servers.set(name, states[name]);
+    made += 1;
+    publishing.onSessionMcpChanged('a chat');
+  }
+  goTo(clock + 1000);
+  out.sent.push(sent);
+}
 out.url = import.meta.url;
 process.stdout.write(JSON.stringify(out) + '\\n');
-"""
+""")
+
+
+def _engine_source() -> str:
+    history, index, servers = EDITS
+    texts = {"history": history.find, "servers": servers.find}
+    texts |= dict(zip(("index", "filled", "searched"), _texts(index), strict=True))
+    names = ("context", "with_messages", "dedupe", "copied", "message")
+    texts |= dict(zip(names, history.needs, strict=True))
+    texts |= dict(zip(("status_of", "merged", "listed", "connecting"), servers.needs, strict=True))
+    return _ENGINE.substitute(texts)
 
 
 def _histories() -> list[list[dict]]:
@@ -113,6 +186,28 @@ def _histories() -> list[list[dict]]:
     return [[message(number) for number in range(size)] for size in (0, 1, 2, 7, 40)]
 
 
+#: When a change is due: at once, or together with the ones after it.
+_DUE = {"status": 50, "usage": 150, "tools": 150, "commands": 150}
+
+
+def _chats() -> list[dict]:
+    """Chats whose servers start, connect, fail and start again, close together and far apart."""
+    rng = random.Random(11)
+    gaps = [0, 1, 3, 9, 40, 49, 50, 51, 149, 150, 400]
+
+    def chat(size: int) -> dict:
+        states = dict.fromkeys("abcdef"[: rng.randrange(1, 7)], "connecting")
+        at, changes = 0, [(0, dict(states))]
+        for _ in range(size):
+            at += rng.choice(gaps)
+            name = rng.choice(list(states))
+            states[name] = rng.choice(["connecting", "connected", "failed"])
+            changes.append((at, {name: states[name]}))
+        return {"changes": changes}
+
+    return [chat(size) for size in (0, 1, 2, 5, 10, 20, 40, 80)]
+
+
 @pytest.fixture(scope="module")
 def node() -> str:
     """The Node on ``PATH``. The engine's own always has ``module.registerHooks``; where the
@@ -129,11 +224,14 @@ def run(node, tmp_path):
     """Run an engine file as shipped, or *changed*: what each module printed, the engine's own
     first, and the preload's lines."""
     preload = kas_key_preload.write_preload(tmp_path / "pre" / PRELOAD_NAME, PRELOAD)
-    histories = tmp_path / "histories.json"
-    histories.write_text(json.dumps(_histories()), encoding="utf-8")
+    played = tmp_path / "input.json"
 
-    def start(engine: Path, *, changed: bool = True, **env: str) -> SimpleNamespace:
-        argv = [node, str(engine), str(histories)]
+    def start(
+        engine: Path, *, changed: bool = True, chats: list[dict] | None = None, **env: str
+    ) -> SimpleNamespace:
+        given = {"histories": _histories(), "chats": _chats() if chats is None else chats}
+        played.write_text(json.dumps(given), encoding="utf-8")
+        argv = [node, str(engine), str(played)]
         done = subprocess.run(
             kas_key_preload.with_preload(argv, preload) if changed else argv,
             env={**_windows_startup_env(os.environ), **env},
@@ -184,7 +282,7 @@ def test_a_text_that_is_not_there_exactly_once_leaves_its_row_as_shipped(run, tm
     for row in hit:
         text = _texts(row)[at]
         if edit == "reworded":
-            source = source.replace(text, text.replace("(", "(/**/", 1))
+            source = source.replace(text, re.sub(r"[({]", r"\g<0>/**/", text, count=1))
         else:
             source += f"\n/* {text} */\n"
     engine = _write(tmp_path / "acp-server.mjs", source)
@@ -193,10 +291,84 @@ def test_a_text_that_is_not_there_exactly_once_leaves_its_row_as_shipped(run, tm
     assert changed.out["contexts"] == shipped.out["contexts"]
     left_out = [row.name for row in hit]
     assert changed.said == [_line([name for name in _NAMES if name not in left_out], left_out)]
-    for name, work in (("history-in-one-pass", "copies"), ("tool-index-on-first-use", "built")):
+    for name, work in zip(_NAMES, ("copies", "built", "sent")):
         assert (changed.out[work] == shipped.out[work]) is (name in left_out)
     line = kas_engine_edits_fabric.doctor_line(engine)
     assert line.startswith("⚠️") and line.endswith(", ".join(left_out))
+
+
+def test_no_change_of_a_server_is_lost_or_later_than_its_bound(run, tmp_path):
+    """Each thing the engine sent at a change, the changed engine sends no later than the bound
+    with that change in it, and it ends on the same last state."""
+    engine = _write(tmp_path / "acp-server.mjs", _engine_source())
+    shipped, changed = run(engine, changed=False), run(engine)
+    for was, now in zip(shipped.out["sent"], changed.out["sent"]):
+        for kind, due in _DUE.items():
+            before, after = ([one for one in sent if one["kind"] == kind] for sent in (was, now))
+            assert after[-1]["states"] == before[-1]["states"]
+            for one in before:
+                told = [each["at"] for each in after if each["made"] >= one["made"]]
+                assert one["at"] <= min(told) <= one["at"] + due
+        at_every_change = [[one for one in sent if one["kind"] not in _DUE] for sent in (was, now)]
+        assert at_every_change[0] == at_every_change[1]
+
+
+_UP, _DOWN, _START = "connected", "failed", "connecting"
+
+
+@pytest.mark.parametrize(
+    ("changes", "statuses", "lists"),
+    [
+        pytest.param(
+            [(0, {"a": _START, "b": _START, "c": _START}), (10, {"a": _UP}), (20, {"b": _UP})],
+            [0, 50],
+            [150],
+            id="servers that connect together are told together",
+        ),
+        pytest.param(
+            [(0, {"a": _START, "b": _START}), (60, {"a": _UP}), (64, {"b": _UP})],
+            [0, 60, 64],
+            [64],
+            id="the last server to settle is told at once",
+        ),
+        pytest.param(
+            [
+                (0, {"a": _START, "b": _START}),
+                (400, {"a": _DOWN}),
+                (401, {"a": _START}),
+                (402, {"a": _DOWN}),
+            ],
+            [0, 400, 401, 451],
+            [150, 550],
+            id="a server that starts again is told before its next failure",
+        ),
+        pytest.param(
+            [(0, {"a": _UP}), (10, {"a": _UP}), (20, {"a": _UP})],
+            [0, 50],
+            [0, 160],
+            id="a server that changes its tools often",
+        ),
+    ],
+)
+def test_when_a_change_of_a_server_is_sent(run, tmp_path, changes, statuses, lists):
+    engine = _write(tmp_path / "acp-server.mjs", _engine_source())
+    (sent,) = run(engine, chats=[{"changes": changes}]).out["sent"]
+    times = {kind: [one["at"] for one in sent if one["kind"] == kind] for kind in _DUE}
+    assert times == {"status": statuses, "usage": lists, "tools": lists, "commands": lists}
+
+
+def test_a_closed_chat_and_a_send_that_throws_end_nothing_else(run, tmp_path):
+    engine = _write(tmp_path / "acp-server.mjs", _engine_source())
+    changes = [(0, {"a": _START, "b": _START}), (10, {"a": _UP}), (200, {"b": _UP})]
+    ran = run(
+        engine, chats=[{"changes": changes, "closes": 30}, {"changes": changes, "breaks": 40}]
+    )
+    closed, broken = (
+        [one["at"] for one in sent if one["kind"] in _DUE] for sent in ran.out["sent"]
+    )
+    assert closed == [0]
+    assert broken == [0, *[150] * 3, *[200] * 3]
+    assert [line.split("] ")[0] for line in ran.said] == ["[INFO", "[WARN", "[WARN"]
 
 
 def test_any_path_to_the_engine_is_found_and_only_its_own_file_is_changed(run, tmp_path):
