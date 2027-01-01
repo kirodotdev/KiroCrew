@@ -15,6 +15,7 @@ from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
 from kiro_crew.dashboard import session_managers
 from kiro_crew.dashboard.chat_utils import effective_session_key, slot_history_key
 from kiro_crew.dashboard.state import SlotOrigin
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.execution_context import member_config_for_id
 from kiro_crew.history import transcript_stem
 from kiro_crew.sel import sel
@@ -1133,6 +1134,11 @@ def _sel_off_loop(write: "Callable[[], None]", what: str) -> None:
         if exc is not None:
             logger.warning("%s failed off-loop: %r", what, exc)
 
+    if runtime_fabric_on():
+        from kiro_crew.cpu_lane import run_unheld  # noqa: PLC0415 -- on only
+
+        run_unheld(write).add_done_callback(_report)
+        return
     loop.run_in_executor(None, write).add_done_callback(_report)
 
 

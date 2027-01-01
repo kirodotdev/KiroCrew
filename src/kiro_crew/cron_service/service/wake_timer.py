@@ -29,6 +29,7 @@ from kiro_crew.cron_service.schedule import _TIMER_POLL_SECS, next_wake_secs, ro
 from kiro_crew.cron_service.service.stall_breaker import _cut_unsettled
 from kiro_crew.cron_service.store import CronStoreBusy
 from kiro_crew.cron_service.store_location import CronStoreMigrationError
+from kiro_crew.edition_locks import runtime_fabric_on
 
 if TYPE_CHECKING:
     from kiro_crew.cron import CronService
@@ -125,6 +126,12 @@ def _arm_timer(self: CronService) -> None:
                 if self._running:
                     self._arm_timer()
 
+    if runtime_fabric_on():
+        from kiro_crew.cpu_lane import outliving_task  # noqa: PLC0415 -- on only
+
+        # A run arms it from its own task: its work is background, the next tick is not.
+        self._timer_task = outliving_task(_tick())
+        return
     self._timer_task = asyncio.create_task(_tick())
 
 

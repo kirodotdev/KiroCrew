@@ -163,6 +163,14 @@ def end_unheld(token: contextvars.Token[bool] | None) -> None:
         pass
 
 
+def run_unheld(write: Callable[[], None]) -> "asyncio.Future[None]":
+    """Run *write* on the loop's default pool, held at no gate here, whoever's work asks:
+    an audit row names the time it is written at."""
+    context = contextvars.copy_context()
+    context.run(_UNHELD.set, True)
+    return context.run(asyncio.get_running_loop().run_in_executor, None, write)
+
+
 def set_priority(priority: StartPriority) -> None:
     """Mark the running task's work as *priority* for the rest of the task."""
     PRIORITY.set(priority)
