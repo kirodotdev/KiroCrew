@@ -28,6 +28,7 @@ from kiro_crew.dashboard.chat_utils import _redact_tool_field, folder_round_row_
 from kiro_crew.dashboard.mate_thread_wakes import reporting_creator
 from kiro_crew.dashboard.state import (
     POSTTOKEN_RECOVERY_PREFIX,
+    STALE_RECOVERY_PREFIX,
     TURN_OPENING_INJECT_KINDS,
     parse_cls_meta,
 )
@@ -46,6 +47,9 @@ CUT_TEXT = (
 )
 #: Also what holds after a gateway restart, and off Linux, where no command is recorded.
 UNSURE_TEXT = f" A command without a result above {END_UNKNOWN}"
+
+#: How a turn begins that goes on with a cut one and names another cause than its engine's end.
+_GOES_ON = (POSTTOKEN_RECOVERY_PREFIX, STALE_RECOVERY_PREFIX)
 
 #: Chat -> id of a call an engine's death cut -> the processes of the commands it cut then.
 #: A call leaves at the chat's next death once it has a result; a chat takes its own along.
@@ -69,14 +73,15 @@ async def with_cut_turn(
     turn: _ChatTurn, prompt: str, rows: list[dict[str, Any]], *, goes_on: bool
 ) -> str:
     """*turn*'s *prompt*, with what it adds on the cut turn it *goes_on* with, which is in
-    *rows*. An automatic resume goes on with one as well, and whatever it names as the cause,
-    an engine's death before that can have cut a command of the turn.
+    *rows*. An automatic resume and the one of a stalled turn go on with one as well, and
+    whatever they name as the cause, an engine's death before that can have cut a command of
+    the turn.
 
     Read as each prompt is built, so the last of several deaths still tells of a command the
     first one cut, and in the prompt alone: the turn's message stays the runner's own words,
     which a retry sends again and the model steps know it by.
     """
-    if not goes_on and POSTTOKEN_RECOVERY_PREFIX not in turn.message:
+    if not goes_on and not any(prefix in turn.message for prefix in _GOES_ON):
         return prompt
     rows = _turn_rows(turn.slot, rows, turn._current_replay_message)
     told = ""
@@ -92,11 +97,12 @@ async def with_cut_turn(
 
 def _read_elsewhere(turn: _ChatTurn) -> bool:
     """Whether *turn*'s reply goes where the cut part did not: to the chat's linked thread, to
-    a scheduled job as the result of the run that the turn finishes, or to the Bot whose
-    worker the chat is."""
+    a scheduled job as the result of the run that the turn finishes, into the history of a
+    desktop routine, whose chat the job made, or to the Bot whose worker the chat is."""
     key, state = turn.session_key, turn.state
     return bool(
         cron_job_id_from_session_key(key)
+        or cron_job_id_from_session_key(getattr(turn.slot, "_created_by", ""))
         or state.sessions.get_mirror_link(key) is not None
         or reporting_creator(state, turn.slot) is not None
     )

@@ -1464,8 +1464,8 @@ before this wait, and a Stop pressed during it cancels the retry
 ### What a turn is told of its commands
 
 With Runtime Fabric on, the prompt that goes on with a cut turn (the chat's own retry, a
-Continue, an automatic resume of a chat or a worker) ends with what Kiro Crew knows of the
-shell commands that turn left without a result
+Continue, an automatic resume of a chat or a worker, the recovery of a stalled turn) ends with
+what Kiro Crew knows of the shell commands that turn left without a result
 (`dashboard.cut_commands_fabric.with_cut_turn`); the turn's own message and row do not
 change, and a turn with no command open is told nothing.
 

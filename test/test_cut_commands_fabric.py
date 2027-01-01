@@ -59,6 +59,7 @@ from kiro_crew.dashboard import cut_commands_fabric, transient_resume, worker_re
 from kiro_crew.dashboard.chat import _run_chat
 from kiro_crew.dashboard.chat_turn.regenerate_swap import RegenerateTarget
 from kiro_crew.dashboard.chat_utils import _CONN_RECOVER_MSG, _MANUAL_RESUME_MSG
+from kiro_crew.dashboard.state import STALE_RECOVERY_PREFIX, build_stale_recovery_prompt
 from kiro_crew.hooks import ToolHookResult
 from kiro_crew.prompt_segments import SOURCE_USER, segments_of
 from kiro_crew.task_models import RESUME_HINT, Project, Task
@@ -399,11 +400,15 @@ async def test_the_last_of_several_deaths_still_tells_of_the_first_ones_command(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "text",
-    [worker_recovery.resume_body("start_failed", 1), transient_resume.resume_body(1)],
-    ids=["a-worker", "a-chat"],
+    [
+        worker_recovery.resume_body("start_failed", 1),
+        transient_resume.resume_body(1),
+        f"{STALE_RECOVERY_PREFIX}\n{build_stale_recovery_prompt()}",
+    ],
+    ids=["a-worker", "a-chat", "a-stalled-turn"],
 )
 async def test_a_later_failure_of_another_kind_hides_no_cut_command(chat, run_command, text):
-    """The engine died under the command, and the retry's own start failed."""
+    """The engine died under the command, and the retry's own start failed, or it went silent."""
     sessions = chat.state.sessions
     claimed = sessions.get_or_create.return_value
     sessions.get_or_create.side_effect = itertools.chain(

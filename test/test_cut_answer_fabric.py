@@ -13,6 +13,7 @@ import itertools
 import json
 import re
 import sys
+from types import SimpleNamespace
 from typing import AsyncIterator
 
 import pytest
@@ -24,7 +25,7 @@ from kiro_crew.acp.types import EVENT_TEXT_CHUNK, AcpEvent
 from kiro_crew.context import build_cancelled_turn_preamble, build_interrupted_turn_preamble
 from kiro_crew.context_assembly.replay import _partial_turn_output
 from kiro_crew.cut_answer_fabric import ALREADY_SHOWN, already_shown, keep_end
-from kiro_crew.dashboard import mate_thread_wakes
+from kiro_crew.dashboard import desktop_routine, mate_thread_wakes
 from kiro_crew.dashboard.chat_utils import _CONN_RECOVER_MSG, effective_session_key
 from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS
 from kiro_crew.history import ConversationLog
@@ -108,18 +109,22 @@ async def test_a_chat_whose_engine_dies_goes_on_from_the_end_of_its_answer(chat)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reader", ["a-linked-thread", "a-scheduled-job", "a-bot"])
+@pytest.mark.parametrize(
+    "reader", ["a-linked-thread", "a-scheduled-job", "a-desktop-routine", "a-bot"]
+)
 async def test_a_reader_away_from_the_screen_is_not_said_to_have_the_answer(
     chat, reader  # noqa: F811
 ):
-    """Only what the next turn writes reaches the thread, is kept as the job's result, or is
-    what a Bot reads of its worker."""
+    """Only what the next turn writes reaches the thread, is kept as the job's result or in a
+    routine's history, or is what a Bot reads of its worker."""
     slot = chat.state.get_or_create_slot("cut")
     if reader == "a-linked-thread":
         room = ChannelLink("slack", channel_id="C1", thread_id="1.0")
         chat.state.sessions.set_mirror_link(effective_session_key(slot), room)
     elif reader == "a-scheduled-job":
         slot.linked_session_key = "cron:job1"
+    elif reader == "a-desktop-routine":
+        slot._created_by = desktop_routine._creator(SimpleNamespace(id="job1"))
     else:
         bot = chat.state.get_or_create_slot("bot")
         bot.mode, bot.agent = DM_SLOT_MODE, "scout"

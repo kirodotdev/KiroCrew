@@ -4820,8 +4820,10 @@ has all of it on the screen and that none of it is to be written again, and, if 
 complete, to say only that: the model can see it in the end it is given, while an engine says
 nothing between an answer's last words and the end of its turn. That is left out where the
 reply is read without the cut part: in a chat with a linked thread, in a scheduled job's tab,
-whose job can record the reply as its result, and in a Bot's worker, whose Bot reads the
-newest reply alone. Where the owner has redaction on, the text is masked before it is cut, so
+whose job can record the reply as its result, in a chat a desktop routine made, whose history
+keeps the newest reply, and in a Bot's worker, whose Bot reads the newest reply alone. A task
+given by live voice is read that way too and still gets it: the voice then says that the work
+is complete, and what came of it stands in the task's chat. Where the owner has redaction on, the text is masked before it is cut, so
 no edge of the cut splits a secret. A stopped turn's restore and the crash text of a Task
 Runner step are cut by the same rule. Pinned by `test_cut_answer_fabric.py`.
 A system notice the gateway wrote into the turn (an `assistant` row that

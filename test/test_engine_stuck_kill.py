@@ -251,7 +251,7 @@ async def test_every_chat_can_be_told_which_command_was_cut(
     rt = await engine(prelude=_starter("own session", "sleep 300; echo end"))
     rt.recording_allowed = recorded
     await async_wait_until(lambda: _sleeping(rt.pid) == 1)
-    await tool_commands._capture(rt)
+    await tool_commands._capture(rt, False)
     [command] = rt._tool_commands
     calls = InFlightToolTracker()
     now = platform_compat.boottime_now()
