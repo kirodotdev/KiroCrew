@@ -324,8 +324,9 @@ async def _get_or_create_held(
                 # idle end), and after a failed boot start on any other: through the
                 # same path the boot uses, so it keeps its start stamping.
                 await manager._ensure_background(start_priority=start_priority)
-        # A turn that claims after this look joins the early start: the allocation has its
-        # announcement (``speculative_starts``) before that turn looks for one.
+        # A turn that claims after this look finds the early start announced
+        # (``speculative_starts``) and joins it. Not a person's turn on a fresh BACKGROUND
+        # start: that turn opens its own session, as with the fabric off.
         if speculative and _is_early_start(asyncio.current_task()) and _turn_claims(key):
             raise SpeculativeResumeRefused(key)
         provider, is_new, resumed = await manager._allocation_boundary().get_or_create(
@@ -382,9 +383,9 @@ async def get_or_create(
     holds no session; ``release`` ends it. A conductor's own start is raised to
     FOREGROUND by its claim, and ``focus_resume`` takes a person's engine.
 
-    A chat opens one session and stands in the line once, so its early start leaves the
-    session to the chat's turn (``SpeculativeResumeRefused``) where that turn already
-    claims, and where the start would wait in the line with no person about to wait on it."""
+    A chat's early start leaves the session to the chat's turn (``SpeculativeResumeRefused``)
+    where that turn already claims, and where the start would wait in the line with no person
+    about to wait on it: let through together, each could open one."""
     start_priority = kwargs.pop("start_priority")
     waits = (
         start_priority is StartPriority.FOREGROUND

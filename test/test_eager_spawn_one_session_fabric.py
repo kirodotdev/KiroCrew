@@ -3,8 +3,9 @@
 Both claim the chat's place in the agent budget (``claims_fabric``). A worker's early start
 takes a free place and never waits for one: with every place taken, the session is the first
 turn's to open. One that has its place and finds the chat's turn claiming the session leaves
-it too. What a person is about to wait on, a new chat's early start and the focused chat's,
-waits in the line for its place.
+it too, and a turn that claims later joins it. What a person is about to wait on, a new chat's
+early start and the focused chat's, waits in the line for its place. A person's turn does not
+join a worker's early start, with the fabric on or off (``test_session_get_or_create``).
 """
 
 from __future__ import annotations
