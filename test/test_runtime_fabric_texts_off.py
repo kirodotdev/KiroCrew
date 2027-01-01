@@ -37,8 +37,8 @@ from kiro_crew import (
 #: rendering at that first parent instead (``mains_at_parent``).
 HASHES = {
     "conductor_spec": (
-        "5fcaa3f6ca3cca48bcc44f936589e0a07e5c4fec1376a4f4f8f6660c2bfcecac",
-        "473bc1e471d86bc2aeff41bd987411016418a7a0f23d0d6be1be712594cbd537",
+        "ff7cd862f13e034ffbc717917c9e7fc91c931bc719923c10a29c243926ba2c9f",
+        "aca693dde5139946b1eb09f66678f738b1eca13ac6a4d98a596495e7c39cabdd",
     ),
     "team_lead_spec": (
         "65b511ed79232c572a37a737c14c02c7a71783ef46c2c5589784038ea2d3c388",
