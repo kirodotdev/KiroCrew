@@ -16,6 +16,7 @@ from typing import Any
 import anyio
 import pytest
 
+from kiro_crew.slack import no_stream_reply
 from kirocrew_channel_slack import markdown as slack_md
 from kirocrew_channel_slack.server import create_server
 
@@ -108,6 +109,22 @@ def test_slack_tokens_reach_the_block_unchanged(slack) -> None:
     _call(mcp, "send_message", conversation="C1", text=text)
     assert _posted(fake)[0]["blocks"][0]["text"] == text
     assert _posted(fake)[0]["text"] == text
+
+
+@pytest.mark.parametrize("fmt", slack_md.FORMATS)
+def test_a_channel_or_group_ping_is_broken_in_a_post_and_in_an_edit(slack, fmt: str) -> None:
+    fake, mcp = slack
+    pings = "<!channel> <!here|here> <!Everyone> <!subteam^S012AB> `<!here>`"
+    kept = " <@U1> (?<!channel) <!DOCTYPE html>"
+    _call(mcp, "send_message", conversation="C1", text=pings + kept, format=fmt)
+    mid = _call(mcp, "send_message", conversation="C1", text="draft")["message_id"]
+    _call(mcp, "update_message", conversation="C1", message_id=mid, text=pings + kept, format=fmt)
+    for m in _posted(fake):
+        sent = [m["text"], *(b["text"] for b in m["blocks"] or [])]
+        assert len(sent) == (2 if fmt == "markdown" else 1)
+        assert set(sent) == {pings.replace("<!", "<\u200b!") + kept}
+    # The built-in reply path breaks the same tokens.
+    assert slack_md._BROADCAST_TOKEN == no_stream_reply._BROADCAST_TOKEN
 
 
 def test_an_edit_keeps_the_markdown_block_and_mrkdwn_drops_it(slack) -> None:
