@@ -921,6 +921,12 @@ export default [
               // dot-extensions (`'.har'`) would be exempt anywhere — it is not a
               // shape UI copy takes.
               '^,?\\.[a-z0-9]+(?:,\\.[a-z0-9]+)*$',
+              // Canonical skill manifest filename passed to `/api/skills/<name>/file`
+              // and matched against skill-tree file entries in
+              // `SkillDirectoryBrowser.tsx`. Translating `SKILL.md` would break
+              // lookups for the skill manifest file. Enumerated rather than an
+              // arbitrary `*.md` pattern so prose ending in `.md` stays checked.
+              '^SKILL\\.md$',
               // A GATEWAY WIRE MARKER, e.g. `[Tool refusal — automatic recovery]` or
               // `[Continue — requested by the user]`. These are matched with
               // `startsWith` against gateway-authored transcript rows and must stay
