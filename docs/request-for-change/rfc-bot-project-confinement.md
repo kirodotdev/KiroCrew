@@ -1,6 +1,6 @@
 ---
 title: Contain a Bot's OS sandbox to its project folder
-summary: "A macOS and Linux proof of concept is built on a branch, not on main. Proposes a per-Bot `agents.<name>.sandbox` object (`confine: \"project\"`, a tighten-only `tier` floor, `readonly_dirs`) that denies the whole filesystem by default and leaves the project as the only writable folder, enforced by Seatbelt denies on macOS and a tmpfs cover on Linux; acceptance requested from a maintainer."
+summary: "A macOS and Linux proof of concept is built on a branch, not on main. Proposes a per-Bot `agents.<name>.sandbox` object (`confine: \"project\"`, a tighten-only `tier` floor, `readonly_dirs`) that denies the whole filesystem by default and limits writable directories to the project, existing writable Kiro state, and a linked worktree's shared Git directory, enforced by Seatbelt denies on macOS and a tmpfs cover on Linux; acceptance requested from a maintainer."
 status: draft
 author: rostcheck
 created: 2026-12-26
