@@ -569,16 +569,21 @@ In the flag:
   that long can fail the spawn, so the adapter's own choice stands, which on 0.114.0 is
   stdin and has no such limit. Behind such a launcher that session is still refused.
   Below 0.114.0 Crew never names stdin. With the key left out, the adapter picks the
-  flag when a per-session launch names its CLI in `CLAUDE_CODE_EXECUTABLE`
-  (`cliDelivery`). In that case an envelope whose settings exceed
+  flag when the launch, a session's own or the shared runtime's, names its CLI in
+  `CLAUDE_CODE_EXECUTABLE` (`cliDelivery`). In that case an envelope whose settings exceed
   `_CLAUDE_SETTINGS_ARG_LIMIT` is refused before the spawn fails (`E2BIG` on Linux), with a
   message that says to upgrade claude-agent-acp or shorten the project's settings
-  (`client_claude_file_asks._refuse_settings_past_arg_limit`). That refusal and the
+  (`client_claude_file_asks._refuse_settings_past_arg_limit`). Both this message and the
+  credential-ask refusal name the files the exclusion left out, with their rule counts.
+  When the folder's settings hold carries rules, both say to shorten the project's
+  `.claude` settings files without naming individual files (`_shorten_project_settings`). On the shared
+  runtime the version judged is the running process's own, not the package on disk, and the
+  message adds a gateway restart to the upgrade. That refusal and the
   credential-ask one above are `AcpToolGateUnroutable` (not transient, user-worded),
   so `ensure_ready` starts no second adapter and a channel shows the message as it is. With no
   `CLAUDE_CODE_EXECUTABLE` the adapter picks stdin for its own bundled CLI (checked
-  in 0.110.0 and 0.113.0). That session, an adapter whose version is not plain x.y.z,
-  and the shared runtime keep the delivery described above.
+  in 0.110.0 and 0.113.0). That session and an adapter whose version is not plain x.y.z
+  keep the delivery described above.
   The exclusion's envelope grows past the budget when a project file's own
   `permissions.deny`/`permissions.ask` rules are long. Those rules cannot be dropped,
   so such a session sends them over stdin, which a plain `claude` takes: the exclusion

@@ -3269,15 +3269,16 @@ through `tailscale serve` (preferred) or the tailnet address directly (only when
 `dashboard.tailscale.trust_identity` on and `dashboard.tailscale.allowed_logins`
 listing each person (section 2). Without that opt-in every remote caller is Unknown.
 Per-person containment needs Linux with cgroup v2, a `systemd --user` session and the
-cpu, memory and pids controllers delegated to the user slice; anything else runs with
-admission counts only and reports it.
+memory and pids controllers delegated to the user manager; anything else runs with
+admission counts only and reports it. Without the cpu controller the CPU limits alone are
+not enforced, and the report says so.
 
 Supported profiles.
 
 | Profile | Admission | Containment | `hard_limits` |
 |---|---|---|---|
 | macOS, Windows, Linux without delegation | counts and queues | `unavailable` | refuses all work, by design |
-| Linux, cgroup v2, delegated user slice | counts and queues | `best_effort` (CPU, memory, pids) | allowed |
+| Linux, cgroup v2, delegated user manager | counts and queues | `best_effort` (CPU, memory, pids) | allowed |
 | Unrestricted host root | counts and queues | `best_effort` | not adversarial containment |
 
 Start, stop and configure. Start with `kirocrew gateway` (or the installed service)

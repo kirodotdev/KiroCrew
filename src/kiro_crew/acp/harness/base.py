@@ -1035,6 +1035,7 @@ class HarnessAdapter(LaunchAdapter):
 
         *options* are the caller's per-session choices this host reads (a permission
         mode, for one), or None when the caller made none. The runtime adds
+        ``agent_version``, what the process reported at its handshake, and
         ``restored`` for a ``session/load``.
 
         Returns the session's state, handed back to every seam below, or None.
