@@ -7,6 +7,8 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from kiro_crew.config.loader import KiroCrewConfig
 
 logger = logging.getLogger(__name__)
@@ -55,7 +57,7 @@ async def _runs_without_the_bot(job: Any) -> bool:
 
 
 async def pause_member_schedules(
-    crons: Any, name: str, cfg: KiroCrewConfig
+    crons: Any, name: str, cfg: KiroCrewConfig, *, only: Collection[str] | None = None
 ) -> tuple[list[str], bool]:
     """Turn off the schedules that wake a deleted crewmate. Never raises.
 
@@ -69,6 +71,11 @@ async def pause_member_schedules(
     (:func:`_runs_without_the_bot`). A reminder, a script and a command run no agent, so
     they still work and stay on; so does an app's schedule, which never runs as a Bot and
     can name a template alike.
+
+    *only*, when given, is a set of job ids, and no job outside it is turned off. The
+    Dashboard's delete passes the ids the cron store listed right after the Bot's record
+    went: a job made later is left as it is, since it may be the schedule of a Bot made
+    since under the same slug or name.
 
     Returns ``(paused, done)``: the name of each schedule turned off, and False when
     the store could not be read or a schedule could not be turned off.
@@ -96,6 +103,7 @@ async def pause_member_schedules(
             not runs_an_agent(job)
             or (job.created_by or "").startswith("app:")
             or not runs_as_bot_alone(job, name, slug)
+            or (only is not None and job.id not in only)
         ):
             continue
         try:

@@ -246,12 +246,21 @@ wakes are untouched: they are `WAKE` verdicts and never reach the floor branch.
 Event service, #59689) works out the same wakes and records them beside the old
 patrol's, waking nobody. It is off unless the gateway runs with
 `KIROCREW_PATROL_SHADOW=1`; off, `dashboard/patrol_shadow.start` returns before it makes
-a file, a task, a thread or an observer. On, it ticks every `PATROL_INTERVAL_SECS` on one
+a file, a task, a thread or an observer. On, it looks every `PUSH_POLL_SECS` (10 s) on one
 thread of its own over every board that has a work-ledger loop, keeps a board it holds
-when that loop stops or goes, and starts a board over when a new loop replaces it. Every
-`PUSH_POLL_SECS` (10 s) it also ticks at once a board whose store change mark moved and
-which shows a new `done` / `blocked` / `question` report or deliverable, as the old
-patrol's push does, so it reads the item before the conductor can close it. Each tick
+when that loop stops or goes, and starts a board over when a new loop replaces it. Each
+board keeps its own clock, the one the Event patrol will run (`CLOCK_TURN_END`): after a
+wake its next tick is `PATROL_INTERVAL_SECS` after the conductor's turn ends (the first
+`updated` frame with a deadline after the old loop's `fired`, which is that turn's
+`notify_turn_complete` re-arm), or one interval after the wake when no turn end follows
+it; a quiet tick arms the next one an interval out; and a tick that comes due while the
+conductor's chat has a turn running or admitted (the service's `_slot_running_resolver`, what
+the old fire path declines a busy slot on) waits and runs at
+the first look after the turn ends. So ten quiet ticks reach the floor 3000 s after the
+turn end, where the old patrol's floor lands. Each look also ticks at once a board whose
+store change mark moved and which shows a new `done` / `blocked` / `question` report or
+deliverable, as the old patrol's push does, busy or not, so it reads the item before the
+conductor can close it; such a tick never delays one already due sooner. Each tick
 runs the person-wait hold (`person_wait_fingerprint`), then `irq.poll` over
 `WorkLedgerProbe` with a budget of its own (`budget=`, a `WakeBudget`: the `ledger_wake`
 file format, and a kernel identity, under a `patrol-shadow:` key, so it never spends or
@@ -266,14 +275,27 @@ leaves one row. The old side is read, never written: a `ledger_wake.observe_char
 callback takes each charge its probe lands, and an AutoNudge observer each `fired` loop,
 named by the charges it carried and by the counters that moved (`wakes`, `floor_ticks`,
 `gate_fallbacks`); the loop table gives its state, and a change (`stopped:<reason>`,
-`held:approval`, `held:memory`, `none`) is a `state:` row. Rows hold the time, the board,
-the side, the item, a reason word (`report:<status>`, `stale`, `deliverable`,
+`held:approval`, `held:memory`, `none`) is a `state:` row. Each old tick that gave no turn
+is a `tick:` row: `tick:quiet` when an `updated` frame shows the loop's quiet streak moved
+with no fire between, `tick:refused` when the service's per-loop count of undelivered
+fires (`_rearm_fail_count`: a slot found mid-turn, or a failed callback) rose since the
+last look. After an old `stale` or `recheck` wake the shadow did not give, its next look
+writes a `fixed:<reason>` row when the item was already answered: gone or closed, its
+worker running, or a report event other than its newest at the old wake (an item missing
+from a board that did not read whole proves nothing). Rows hold the time, the
+board, the side, the item, a reason word (`report:<status>`, `stale`, `deliverable`,
 `undelivered`, `recheck`, `posture`, `growth`, `all-closed`, `floor`, `backstop`,
-`fallback`, `other`) and the charge token, never message text: at most 20,000 rows and 30
-days, except each board's newest old-state row. `python -m kiro_crew.events.ledger_report`
-pairs the two sides read-only (same board, item and reason, the floor and the backstop as
-one, in time order, at most one tick apart) and lists what only one side has, counting a
-shadow wake while the old patrol was not active as `old side stopped`.
+`fallback`, `other`), the charge token and the clock they were made under, never message
+text: at most 20,000 rows and 30 days, except each board's newest old-state row. Records
+of the first clock (`CLOCK_GRID`: one fixed grid for every board, the quiet count started
+at the wake) and of the turn-end clock are not comparable: a file of the first clock gains
+the `clock` columns on its first open, its rows read as `grid`, and each of its boards
+starts over on the new clock. `python -m kiro_crew.events.ledger_report` pairs the two
+sides read-only (same clock, board, item and reason, the floor and the backstop as one, in
+time order, at most one tick apart), prints each clock's part apart, and lists what only
+one side has, counting a shadow wake while the old patrol was not active as `old side
+stopped` and an old stale or recheck wake with a `fixed:` row after it (before that item's
+next old wake) as `fixed before the shadow looked`; it counts the old quiet ticks and lists the refused ones.
 
 Every full patrol turn of a `work-ledger` watch on a dashboard thread, wake or floor, carries the
 `[needs you]` list, under the cycle header (`ledger_attention.block_for`,

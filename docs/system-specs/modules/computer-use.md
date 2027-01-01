@@ -2102,8 +2102,44 @@ What the flag does not do:
   [The ctypes layer](#the-ctypes-layer-four-findings-from-running-real-code) applies:
   a chord that is one of a native app's menu shortcuts goes into the window the call names,
   and macOS may ignore any other, which the result says.
+- **An app that is open stays where it is.** The answer to its launch names its window and says
+  how to bring it forward (`macos_driver_texts.LAUNCH_STAYED`), unless it is in front.
 - **An app that waits to be activated before it opens its first window** reports no
   window, through the no-window success
+
+### A macOS window comes to the front when the agent asks for it
+
+A person who says "open the calculator" while it is open, or "go back to the calculator", wants
+to see it
+([decision](../../decisions/2026-12-31-an-app-that-is-already-open-comes-to-the-front-when-the-person-asks-to-open-it.md)).
+`computer_perform_action` with `AXRaise` on a window is that request
+(`front_macos.raise_window`): the agent names it, and nothing else in this module brings an app
+forward. `AXRaise` alone orders a window among those of its own app. Calculator lists it and answers -25205, with the app left behind. So:
+
+1. the element at the index has to be the window that was shown, as for every action;
+2. a hidden app or a minimized window is shown, and nothing puts it back
+   (`window_state_macos.show_to_stay`);
+3. `AXMain` is written and `AXRaise` performed on the window, whatever they answer;
+4. the app's own `AXFrontmost` is written (`bring_forward`), which is what a click on its Dock
+   icon comes to, and macOS shows the desktop the window is on;
+5. the app has to read as in front within `_FRONT_WAIT_SECS` (2 s), or the action is refused with
+   `ERR_NOT_IN_FRONT`, and with `ERR_FRONT_UNKNOWN` when the app does not say. The last reading is
+   taken when that time is over;
+6. this window has to be on the desktop the user sees and have the keys itself, no sheet on it
+   (`other_space_macos.is_key`), and the app still has to be in front. That readback is the action's
+   Effect. Else the result says that something else may be on top
+   (`OTHER_WINDOW_TOP`) and confirms nothing.
+
+The refreshed tree says where the window is by then. That is read by itself
+(`ComputerUseBackend.as_shown_now`): a window can be up while another one has the keys.
+
+Each write asks first whether the call may go on, so a Stop pressed meanwhile takes no focus.
+
+It takes the keyboard turn, so no window that another call borrowed the keys of is moved. The
+result says that the user's keys go to the app now, and the audit log has the take, as for an app
+that comes forward by itself. A move from one window of the app in front to another is a take too. Windows and Linux have no such action yet.
+`test_computer_use_to_the_front_macos.py` pins this.
+
 ### A Windows launch asks for its window without activation
 
 `launch_windows.spawn_detached` passes `Popen` a `STARTUPINFO` with
@@ -4942,7 +4978,7 @@ card on screen (`turnLiveCards.interrupted.test.tsx`). The grouping itself does 
 and its watch across the steer, and the next call below the message has the next card, as
 the one above ends. A crewmate's chat keeps one card for the whole work
 (`filterCrewmateChatWithLiveCards` reads `opensRunTurn` and the same turn end,
-`endsRunTurn`; its browser card ends at a reply with a footer, `isTurnEnd`). It has
+`endsRunTurn`; its browser card ends there too, and no `recovery` gives it back). It has
 three faces. Live shows the badge, the app and Expand. The header names the picture's
 `app` alone (`appLabel`), or "Agent's window"
 (`components.computerUseLiveView.agents_window`) when the picture names none: one
@@ -13954,6 +13990,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/ax_trust_probe.py` | The send gate's fresh Accessibility read: the CHILD (`python -P -m …ax_trust_probe`, one token from `AXIsProcessTrusted()`) and the gateway side that spawns it when this process reads no grant (`fresh_reading`: a `granted` kept for the process life, any other answer for 2 s, one child at a time, 3 s timeout, a child that cannot answer counts as the grant held) |
 | `computer_use/macos_driver.py` | `MacOSBackend` glue, and the order in which `click` and `drag` ask a coordinate gesture's refusals: `point_refusals_macos`, and `pointer_toolkit_macos` for a toolkit that cannot take a point posted in the background. The import path of the reply texts in `macos_driver_texts`, a plain re-export that `test_computer_use_macos_driver_facade.py` keeps safe |
 | `computer_use/macos_driver_texts.py` | The macOS driver's reply texts: what a press, a sent accessibility action and a coordinate click say, the caveat on a Cmd shortcut sent to a background app, and the refusals for a failed focus and a failed accessibility action |
+| `computer_use/front_macos.py` | Bringing a macOS app and its window to the front: `raise_window`, which `AXRaise` on a window comes to, and `bring_forward`, the app's own part of it |
 | `computer_use/point_refusals_macos.py` | The refusals a macOS coordinate gesture gets with nothing sent: an `app_post` or `sky_click` point outside the target window (`outside_target_window`), a point on an app-modal dialog (`modal_dialog`, also the driver's `window_bounds_refusal`), a window rect that changed across the driver's reads (`window_moved`), an `app_post` point another window of the app covers (`under_own_window`), a `global` gesture the real-pointer guard refuses (`not_ours`, worded from its verdict by `point_not_owned`), and a later press of a `global` click that another app's window would take (`under_another_app`) |
 | `computer_use/pointer_toolkit_macos.py` | Which toolkit that cannot take a background point click (Tk, LibreOffice's VCL, Quartz GDK) a pid has mapped (`pointer_toolkit`), read from `proc_pidinfo(PROC_PIDREGIONPATHINFO)` through `platform_compat`'s shared `libproc` handle, bounded and never raising, and the refusal the driver returns for one (`refusal`) |
 | `computer_use/served_call.py` | What a driver may ask of the call it serves: whether it may still act (`check`), to wait for a lock (`turn`), and to record a borrowed window; `tools._run` opens it, the macOS keyboard verbs and `sky_click` read it |

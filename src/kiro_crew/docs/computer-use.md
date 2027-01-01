@@ -243,7 +243,9 @@ says your focus may have moved.
 
 When the agent opens an app, macOS starts it behind the app you are using, so
 your typing keeps going where it was. Some apps still bring themselves to the
-front as they finish starting.
+front as they finish starting. When you ask to open an app that is open already, or to see it or go back to it, the
+agent can bring its window to the front, also from the Dock, out of hiding or from another
+desktop. Your next keystrokes go to that app then, and the result says so.
 
 The agent sees whether a switch, a check box or a radio button is on, in apps and on web
 pages. After each action it is told what is different in the window, or that nothing is. What
