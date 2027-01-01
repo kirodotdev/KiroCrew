@@ -735,25 +735,16 @@ def unsent_resend(
     error_row, text, meta = record
     # Rows that open, answer or end a turn. Any other row (a preparation chip, a
     # skill load, a wire-only marker, a sub-agent card) is passed over on the way back.
-    # So is a typed ``/agent`` switch line: it answers no turn, and the message
-    # before it still never reached an agent.
+    # So is a system notice, such as a compaction line or a typed ``/agent`` switch
+    # line: it answers no turn, and the message before it still never reached an agent.
     anchor_roles = ("user", "inject", "nudge", "subagent", "assistant", "tool", "error")
-
-    def _typed_switch(m: dict) -> bool:
-        meta = m.get("meta")
-        return (
-            isinstance(meta, dict)
-            and meta.get("announced") is True
-            and is_system_notice(m.get("role"), meta)
-        )
-
     anchor = next(
         (
             m
             for m in reversed(messages)
             if m.get("role") in anchor_roles
             and not is_gateway_subagent_card(m)
-            and not _typed_switch(m)
+            and not is_system_notice(m.get("role"), m.get("meta"))
         ),
         None,
     )

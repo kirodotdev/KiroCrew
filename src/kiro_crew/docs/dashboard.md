@@ -204,8 +204,9 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
   are not summarized.
 - **Compaction Time Limit (seconds)**: Longest a compaction may run: 0 for the default (300 s),
   or 60 to 3,600 s. Past it, a compaction you started stops, and one that started on its own
-  restarts the session, except on harnesses that compact by themselves, such as Kiro Agent. Kiro
-  Agent gets a few minutes at the least.
+  restarts the session, except on harnesses that compact by themselves, such as Kiro Agent and
+  Claude Code. Kiro Agent gets a few minutes at the least. On Claude Code, 0 sets no
+  limit for one that started on its own: it runs until Claude Code ends it.
 - **Completion Event Truncation**: Which part of a subagent's stream to keep when injecting its
   completion event into the parent session. Head preserves the start (default). Tail keeps the
   end, where the final summary is. Both keeps a slice from each end with a marker between them.

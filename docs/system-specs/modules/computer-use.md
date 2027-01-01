@@ -10827,7 +10827,7 @@ run, as in any chat and with no other routine held back by it: the scheduler's p
 ends it. **The history then says what came of it** (`_goes_on_later`, which files on the same run with
 `CronService.file_later_end`). Once every card is allowed the line is "A step needed an OK and got it later. Its
 chat says how it went.", and at a further card that outlives its turn it is the first one again. At the run's end the row
-has how it ended: done with the agent's last words, stopped, or the error. Of a host that starts no chat it has the text
+has how it ended: done with the agent's last words, stopped, or the error, read past a system notice such as an auto-compaction line. Of a host that starts no chat it has the text
 that a teammate gets of that row (`host_sandbox_refusal.NON_OWNER_TEXT`), since the history is theirs to read, too, and
 why stays in the chat for the owner. A card that got a No, also by
 the chat page's Stop, which answers it so, or that something closed, the open one or a further one, leaves the run failed with "A step was not

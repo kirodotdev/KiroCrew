@@ -29,6 +29,7 @@ from kiro_crew.dashboard.state import (
     _is_turn_inject,
     is_model_unavailable_row,
     is_stop_event_row,
+    is_system_notice,
     is_turn_interrupted,
     newest_first_past_file_changes_row,
 )
@@ -296,6 +297,8 @@ def _latest_turn_was_deliberately_stopped(messages: list[dict]) -> bool:
     for message in reversed(messages):
         if is_stop_event_row(message):
             return True
+        if is_system_notice(message.get("role"), message.get("meta")):
+            continue
         if message.get("role") in ("user", "assistant") and message.get("content"):
             return False
     return False
@@ -312,6 +315,8 @@ def _latest_turn_shows_an_error(messages: list[dict]) -> bool:
     for message in newest_first_past_file_changes_row(messages):
         if message.get("role") == "error":
             return True
+        if is_system_notice(message.get("role"), message.get("meta")):
+            continue
         if message.get("role") in ("user", "assistant", "nudge", "subagent", "inject", "tool"):
             return False
     return False
@@ -343,6 +348,8 @@ def _latest_turn_settled_by_refused_model(messages: list[dict]) -> bool:
     for message in reversed(messages):
         if is_model_unavailable_row(message):
             return True
+        if is_system_notice(message.get("role"), message.get("meta")):
+            continue
         # Any row a later turn writes ends the walk: a newer opener (a user row,
         # a monitor nudge, a drained sub-agent completion, an inject) or its work (assistant text, a tool row)
         # belongs to a turn the card did not settle.

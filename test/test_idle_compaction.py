@@ -1902,6 +1902,6 @@ class TestIdleNotice:
             callback = mgr._compaction.state.on_compacted
             await callback(KEY, 80.0, success=False, outcome=COMPACT_OUTCOME_COMPACTED)
         assert _notices(slot) == [
-            "⚠ Auto-compact failed at 80% — will retry after cooldown. "
+            "⚠ Auto-compact failed at 80% — will retry after cooldown or your next message. "
             "You can run `/compact` manually."
         ]

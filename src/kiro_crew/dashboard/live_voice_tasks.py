@@ -54,6 +54,7 @@ from kiro_crew.dashboard.steer_retract import (
     pending_steer_row,
 )
 from kiro_crew.dashboard.stop_retry import ONCE_KEY
+from kiro_crew.dashboard.system_notices import is_system_notice
 from kiro_crew.messaging.steer_ack import strip_steering_acks
 from kiro_crew.platform.context import redact_via_context
 from kiro_crew.platform.interfaces_conversation import ConversationTool
@@ -1440,6 +1441,8 @@ def _last_words(slot: Any) -> "tuple[str, str]":
     """Who wrote the newest row that says how the chat's work went, and its text without the note
     an agent writes on a message sent into its turn, as the ones of the voice are."""
     for row in reversed(slot.sidebar_messages()):  # also of a chat not opened since a restart
+        if is_system_notice(row.get("role"), row.get("meta")):
+            continue  # an auto-compaction line under an error leaves the work failed
         if row.get("role") in ("assistant", "error"):
             # A request of the panel that did not get done says so beside its words.
             undone = (row.get("meta") or {}).get("ending") in ("not-done", "needs-you")

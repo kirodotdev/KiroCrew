@@ -200,6 +200,19 @@ describe('desktopAgentFeed', () => {
   })
 })
 
+describe('a system notice under the last row', () => {
+  const compacted: ChatMessage = { ...assistant('Auto-compacted at 70%.'), meta: { kind: 'compaction' } }
+
+  it('is not the reply of a turn that failed', () => {
+    const failed: ChatMessage = { role: 'error', content: 'Cut off.', cls: 'msg msg-e' }
+    expect(desktopAgentFeed([user('hi'), failed, compacted])).toMatchObject({ reply: '', replyLast: false })
+  })
+
+  it('leaves the reply above it in place', () => {
+    expect(desktopAgentFeed([user('hi'), assistant('Done.'), compacted])).toMatchObject({ reply: 'Done.', replyLast: true })
+  })
+})
+
 describe('a step of another tool', () => {
   const SECRET = 'budget-2026'
   const labels = (...rows: ChatMessage[]) => desktopAgentFeed([user('go'), ...rows]).steps.map(stepLabel)

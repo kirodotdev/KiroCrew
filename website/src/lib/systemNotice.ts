@@ -20,6 +20,11 @@ const SYSTEM_NOTICE_KINDS: ReadonlySet<string> = new Set([
   'taskrunner_notice',
 ])
 
+/** The notices that say the chat's agent session was replaced. An error from the
+ *  session before one is answered, and so is a remedy tied to that session.
+ *  Twin of `SESSION_BOUNDARY_KINDS` in `system_notice_kinds.py`. */
+const SESSION_BOUNDARY_KINDS: ReadonlySet<string> = new Set(['session_reload', 'session_switch'])
+
 export function isSystemNoticeKind(kind: string | undefined): boolean {
   return !!kind && SYSTEM_NOTICE_KINDS.has(kind)
 }
@@ -35,4 +40,9 @@ export function noticeKindOf(m: Pick<ChatMessage, 'kind' | 'meta'>): string | un
  *  those scans skip can never fall through to the reply bubble. */
 export function isSystemNoticeRow(m: Pick<ChatMessage, 'role' | 'kind' | 'meta'>): boolean {
   return m.role === 'assistant' && isSystemNoticeKind(noticeKindOf(m))
+}
+
+/** True for a system notice that says the chat's agent session was replaced. */
+export function isSessionBoundaryRow(m: Pick<ChatMessage, 'role' | 'kind' | 'meta'>): boolean {
+  return isSystemNoticeRow(m) && SESSION_BOUNDARY_KINDS.has(noticeKindOf(m) ?? '')
 }

@@ -832,6 +832,7 @@ class TestSessionReload:
         from pathlib import Path
 
         from kiro_crew.dashboard.system_notices import SYSTEM_NOTICE_KINDS
+        from kiro_crew.system_notice_kinds import SESSION_BOUNDARY_KINDS
 
         ts_path = Path(__file__).resolve().parents[1] / "website/src/lib/systemNotice.ts"
         ts_src = ts_path.read_text(encoding="utf-8")
@@ -839,6 +840,9 @@ class TestSessionReload:
         assert m, "SYSTEM_NOTICE_KINDS Set literal not found in systemNotice.ts"
         frontend = set(re.findall(r"'([^']+)'", m.group(1)))
         assert frontend == set(SYSTEM_NOTICE_KINDS)
+        m = re.search(r"SESSION_BOUNDARY_KINDS[^=]*= new Set\(\[([^\]]*)\]\)", ts_src)
+        assert m, "SESSION_BOUNDARY_KINDS Set literal not found in systemNotice.ts"
+        assert set(re.findall(r"'([^']+)'", m.group(1))) == set(SESSION_BOUNDARY_KINDS)
 
     @pytest.mark.asyncio
     async def test_reload_without_live_session_is_ok(self, tmp_path, monkeypatch):

@@ -247,6 +247,8 @@ class _ChatTurn:
     _declined_grant_notices: "dict[str, str]"
     _deferred_cut_text: "str"
     died_notice: "_TurnDiedNote | None"
+    #: The turn handed its context reading to the compaction threshold.
+    _context_checked: "bool"
     _gave_up: "bool"
     # A job's turn whose engine died: ``failed_job_turns`` starts the turn that goes on.
     _job_turn_cut: "bool"

@@ -191,6 +191,15 @@
       "expected": true
     },
     {
+      "name": "an auto-compaction line after the error",
+      "rows": [
+        { "role": "user", "content": "hello" },
+        { "role": "error", "content": "Not signed in to Kiro.", "meta": { "kind": "auth_required" } },
+        { "role": "assistant", "content": "Auto-compacted at 70%.", "meta": { "kind": "compaction" } }
+      ],
+      "expected": true
+    },
+    {
       "name": "a sub-agent card the gateway wrote below the sign-in error",
       "rows": [
         { "role": "user", "content": "hello" },
@@ -198,6 +207,24 @@
         { "role": "assistant", "content": "[Subagent completion event]\nAgent `7c2e91ab` failed: lost to gateway restart" }
       ],
       "expected": true
+    },
+    {
+      "name": "an agent switch after the error",
+      "rows": [
+        { "role": "user", "content": "hello" },
+        { "role": "error", "content": "Not signed in to Kiro.", "meta": { "kind": "auth_required" } },
+        { "role": "assistant", "content": "Switched to agent reviewer.", "meta": { "kind": "session_switch" } }
+      ],
+      "expected": false
+    },
+    {
+      "name": "a session reload after the error",
+      "rows": [
+        { "role": "user", "content": "hello" },
+        { "role": "error", "content": "Not signed in to Kiro.", "meta": { "kind": "auth_required" } },
+        { "role": "assistant", "content": "The reloaded agent is ready.", "meta": { "kind": "session_reload" } }
+      ],
+      "expected": false
     },
     {
       "name": "a file-changes row below a sub-agent card below the sign-in error",

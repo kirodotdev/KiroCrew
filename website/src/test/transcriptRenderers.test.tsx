@@ -721,6 +721,13 @@ describe('a context overflow swaps Resume for a fresh session', () => {
     expect(contextOverflowIsNewest([...base, msg('assistant', { content: 'ok' })])).toBe(false)
     expect(contextOverflowIsNewest([msg('user', { content: 'hi' }), msg('error', { content: TOO_LONG })])).toBe(false)
   })
+
+  it('contextOverflowIsNewest: a compaction line leaves the overflow standing, a replaced session does not', () => {
+    const after = (kind: string) => [msg('user', { content: 'hi' }), overflow(), msg('assistant', { content: 'notice', meta: { kind } })]
+    expect(contextOverflowIsNewest(after('compaction'))).toBe(true)
+    expect(contextOverflowIsNewest(after('session_switch'))).toBe(false)
+    expect(contextOverflowIsNewest(after('session_reload'))).toBe(false)
+  })
 })
 
 describe('a refused app-owned agent turn offers no Resume', () => {

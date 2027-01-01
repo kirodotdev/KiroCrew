@@ -815,6 +815,11 @@ _RETRY_NOTICE_ROW = {
     "content": "⟳ Session busy — retrying…",
     "meta": {"kind": "transient_retry"},
 }
+_COMPACTION_ROW = {
+    "role": "assistant",
+    "content": "Auto-compacted at 70%.",
+    "meta": {"kind": "compaction"},
+}
 
 
 async def _complete(rows: list[dict], *, stream: bool):
@@ -950,6 +955,25 @@ class TestTurnErrorRow:
             assert _sse_frames(text)[-1]["error"]["code"] == "turn_failed"
         else:
             assert resp.status == 502
+
+    async def test_a_compaction_line_after_the_error_is_not_streamed(self):
+        _, text = await _complete([_RUNTIME_ERROR_ROW, _COMPACTION_ROW], stream=True)
+
+        assert "Auto-compacted" not in text
+        assert [f for f in _sse_frames(text) if "choices" in f] == []
+        assert _sse_frames(text)[-1]["error"]["code"] == "turn_failed"
+
+    @pytest.mark.parametrize("stream", [False, True])
+    async def test_a_compaction_line_before_the_reply_is_not_part_of_it(self, stream):
+        rows = [_COMPACTION_ROW, {"role": "assistant", "content": "the reply"}]
+        resp, text = await _complete(rows, stream=stream)
+
+        if stream:
+            frames = _sse_frames(text)
+            said = "".join(f["choices"][0]["delta"].get("content", "") for f in frames)
+        else:
+            said = json.loads(resp.body)["choices"][0]["message"]["content"]
+        assert said == "the reply"
 
 
 # Coverage: remaining edge cases

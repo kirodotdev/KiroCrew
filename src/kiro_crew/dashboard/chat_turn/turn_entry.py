@@ -660,6 +660,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     #: at a single choke point and a future terminal arm is covered by setting
     #: this flag rather than by remembering a scattered call.
     turn.died_notice = None
+    turn._context_checked = False
     #: An error arm ended the turn and queued no retry. Unlike ``died_notice`` it is set
     #: where no bell rings too: a coded refusal, and a give-up inside a nested turn.
     turn._gave_up = False

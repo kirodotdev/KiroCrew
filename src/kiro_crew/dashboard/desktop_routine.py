@@ -602,6 +602,7 @@ def _outcome(agent: Any, slot: Any, run: Any, began: Any) -> "tuple[str, str] | 
     do not say."""
     from kiro_crew.computer_use.desktop_agent import hold as hold_mod
     from kiro_crew.dashboard import host_sandbox_refusal as host_refusal
+    from kiro_crew.dashboard.system_notices import is_system_notice
 
     now = agent.hold.snapshot()
     if now.run_id == run.run_id and now.state == hold_mod.RUN_STOPPED:
@@ -622,6 +623,8 @@ def _outcome(agent: Any, slot: Any, run: Any, began: Any) -> "tuple[str, str] | 
             continue
         if '"stop_event"' in str(row.get("cls") or ""):
             return STOPPED, _STOPPED  # on the chat page, after what it said before
+        if is_system_notice(row.get("role"), row.get("meta")):
+            continue  # an auto-compaction line under the run's last words does not say how it went
         if row.get("role") in ("assistant", "error"):
             # Teammates read the history too: of a host that starts no chat it has what they see
             # of the row, and the chat keeps why, for the owner.

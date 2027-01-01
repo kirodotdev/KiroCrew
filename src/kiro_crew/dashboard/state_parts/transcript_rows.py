@@ -19,6 +19,7 @@ from kiro_crew.dashboard.gateway_notice import (
 from kiro_crew.dashboard.system_notices import (
     is_gateway_subagent_card,
     is_harness_advisory_row,
+    is_session_boundary_notice,
     is_system_notice,
     newest_first_past_file_changes_row,
 )
@@ -655,7 +656,9 @@ def newest_error_is_sign_in(messages: list[dict]) -> bool:
             meta = {}
         if role == "error":
             return m.get("kind") in _SIGN_IN_KINDS or meta.get("kind") in _SIGN_IN_KINDS
-        if is_gateway_subagent_card(m):
+        if is_session_boundary_notice(role, meta):
+            return False
+        if is_system_notice(role, meta) or is_gateway_subagent_card(m):
             continue
         if role in ("assistant", "nudge", "subagent") or (role == "user" and not meta.get("steer")):
             return False

@@ -16,6 +16,7 @@
  * acknowledgments) is no part of them.
  */
 import type { ChatMessage, ToolActivity } from '../../types'
+import { isSystemNoticeRow } from '../../lib/systemNotice'
 import { isToolCallRow, isToolRefusedRow, stripToolCallLead } from '../../lib/toolRowContract'
 import { isRejectedDecision } from '../../utils/approvalDecision'
 import { isToolErrorOutput } from '../../utils/computerCallFailed'
@@ -365,7 +366,8 @@ export function desktopAgentFeed(messages: readonly ChatMessage[], log: readonly
       replyLast = false
       continue
     }
-    if (row.role === 'assistant' || row.role === 'streaming') {
+    // A system notice, such as an auto-compaction line, is not the agent's reply.
+    if ((row.role === 'assistant' && !isSystemNoticeRow(row)) || row.role === 'streaming') {
       const text = replyWords(row.content ?? '', row.role === 'streaming')
       if (text) { reply = text; replyLast = true; streaming = row.role === 'streaming'; ending = ENDINGS.find(e => e === row.meta?.ending) }
     }

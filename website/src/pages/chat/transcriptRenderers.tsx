@@ -39,7 +39,7 @@ import NudgeCard, { nudgeMatchesLoop } from './NudgeCard'
 import ConversationCard, { CARD_ROLE, changeCardShownAgainBelow } from '../../cards/ConversationCard'
 import RecoveryCard, { opensTurn, resolveNoteCard } from './RecoveryCard'
 import { SystemNoticeRow } from './CompactionCard'
-import { isSystemNoticeRow } from '../../lib/systemNotice'
+import { isSessionBoundaryRow, isSystemNoticeRow } from '../../lib/systemNotice'
 import SkillLoadCard, { isSkillLoadRow } from './SkillLoadCard'
 import { ErrorCard } from './lazyErrorCard'
 import { SESSION_START_REPEAT_REFUSAL_AT, capabilityRefusal, isAppAgentRefused, isAuthRequired, isKiroCliSignIn, kiroCliRowOffersCrewSignIn, isContextOverflow, isImageRepair, isKiroCliMissing, isModelUnentitled, isSessionStartFailed, isTurnTimeout, isUsageLimit, sessionStartFailureStreak, type CapabilityFix, type FreshSessionState, type RepairImagesState } from './errorCardKinds'
@@ -550,12 +550,16 @@ function isFileChangesRow(row: ChatMessage): boolean {
  *  this. The row a turn's file changes ride on right after the error row (only
  *  notice or status rows between) is that turn's and is read past; after a tool row
  *  it is a later turn's quiet ending, since an agent-started turn writes no opener.
+ *  A notice that the session was replaced counts as following the error up too.
  *  The gateway's twin is `newest_first_past_file_changes_row`. */
 function followsUpError(messages: readonly ChatMessage[], idx: number, j: number): boolean {
   const row = messages[j]
   if (isFileChangesRow(row)) {
     return messages.slice(idx + 1, j).some((m) => TURN_ROW_ROLES.has(m.role) && !isSystemNoticeRow(m) && !isGatewaySubagentCard(m))
   }
+  // An auto-compaction runs after a failed turn too; its line leaves the error standing.
+  // A switch or reload replaced the session that failed, so its remedy is spent.
+  if (isSystemNoticeRow(row)) return isSessionBoundaryRow(row)
   if (isGatewaySubagentCard(row)) return false
   return row.role === 'assistant' || opensTurn(row)
 }
