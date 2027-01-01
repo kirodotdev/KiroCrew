@@ -107,6 +107,10 @@ RESTORED_QUEUE_KEY = "_restored_from_disk"
 #: :data:`DURABLE_SOURCE_CHANNELS_KEY`) and a restored entry is still judged by
 #: the channel its words came from. A hand edit that adds one only narrows.
 SOURCE_CHANNELS_KEY = "_directive_source_channels"
+#: Entry key: the drain took the entry off the queue because its chat changed (a new
+#: link, mirror or session), not because of a Stop or newer input. For the turn that
+#: queued it as its own recovery and still holds it (``_notify_turn_tail``).
+ADMISSION_DROPPED_KEY = "_admission_dropped"
 #: Entry key: the sender line a recovery's first attempt stamped (``_queue_recovery``).
 RECOVERY_SENDER_KEY = "_recovery_sender"
 #: Entry key: the agent a queued sub-agent completion, or a verbatim requeue of its

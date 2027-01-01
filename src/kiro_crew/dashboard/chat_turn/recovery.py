@@ -778,14 +778,19 @@ def _hand_back_charge(slot: _ChatSlot, queue_id: str) -> None:
         setattr(slot, charged, max(0, getattr(slot, charged) - 1))
 
 
-def _drop_queued_replay(state: DashboardState, slot: _ChatSlot, queue_id: str) -> None:
+def _drop_queued_replay(
+    state: DashboardState, slot: _ChatSlot, queue_id: str, *, rebound: bool = False
+) -> None:
     """Remove a revoked recovery replay's queue entry and its placeholder row, and hand
-    back the attempt it was charged."""
+    back the attempt it was charged. *rebound*: the chat moved to another session, so
+    nobody chose the drop and the turn that queued it may ring (``_notify_turn_tail``)."""
     from kiro_crew.dashboard import decision_cards_busy
+    from kiro_crew.dashboard.slot_queue_repository import ADMISSION_DROPPED_KEY
 
     entry = next((q for q in slot._queue if q.get("id") == queue_id), None)
     if slot.queue_remove_by_id(queue_id) is not None and entry is not None:
         decision_cards_busy.reopen_discarded(state, [entry.get("meta")])
+        entry[ADMISSION_DROPPED_KEY] = rebound
     _hand_back_charge(slot, queue_id)
     if _remove_queued_by_id(slot.messages, queue_id):
         state.broadcast_ws("queue_pop", {"slot": slot.key, "content": "", "queue_id": queue_id})
@@ -840,7 +845,7 @@ async def _drop_revoked_replays(state: DashboardState, slot: _ChatSlot) -> bool:
             revocation = replays.revalidate(family, _replay_live(state, slot), entry_id)
             if not revocation.revoked:
                 continue
-            _drop_queued_replay(state, slot, entry_id)
+            _drop_queued_replay(state, slot, entry_id, rebound=revocation.only_rebound)
             replays.disarm(family, entry_id)
             _rearm_allowances(
                 slot, policy.drain_refunds, discard_one_shot=policy.refunds_discard_one_shot
@@ -1034,7 +1039,7 @@ async def _purge_superseded_continuations(state: DashboardState, slot: _ChatSlot
                 # later unrelated turn must not inherit the spent allowance.
                 slot._posttoken_retry_used = False
             for q in superseded:
-                _drop_queued_replay(state, slot, q["id"])
+                _drop_queued_replay(state, slot, q["id"], rebound=revocation.only_rebound)
             # The one-shot budget was spent at enqueue but never dispatched — the
             # episode was aborted; reset it so the user's own next turn keeps its
             # first legitimate recovery. Re-arm the record at the live counters and
