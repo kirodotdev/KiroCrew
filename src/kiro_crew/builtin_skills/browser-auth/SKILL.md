@@ -119,8 +119,10 @@ Some sites keep the sign-in in the tab's own storage (`sessionStorage`), not in
 a cookie. Such a site copies it into a new tab only while a signed-in tab of the
 same site is still open. When the last one closes, the sign-in is gone: the
 next page says the user was logged out, even though Kiro's browser profile and
-its cookies are intact. A chat's tabs close when the chat is closed or
-archived, and every tab closes when the browser or the gateway restarts.
+its cookies are intact. A chat's tabs stay open for as long as the chat. They
+close when it is closed or archived, when another chat needs the place or memory is
+short and nobody needs this window, after `browser.windows.idle_minutes` where the
+user set it, and when the browser or the gateway restarts.
 
 - Keep the work in the tab the user signed in on. Open other pages of that site
   from it, or in a new tab while it stays open; do not close it mid-task.

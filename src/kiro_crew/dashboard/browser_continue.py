@@ -35,6 +35,8 @@ _KIND = "browser_continue"
 #: How long the words of a hand-back may take to come into the chat as a message. That message
 #: calls the turn off; where it never comes, a send that failed, the turn says so.
 _WORDS_SECONDS = 60.0
+#: How long the window waits for the first browser step of the turn that goes on in it.
+_FIRST_STEP_SECONDS = 15 * 60.0
 
 HANDED_BACK = (
     "[Browser handed back] The user no longer holds the browser. The step that waited for "
@@ -125,6 +127,7 @@ def _start(state: Any, key: str, owed: _Owed) -> None:
 
     def start() -> None:
         now, sess.owed = sess.owed, None
+        hub.keep(key, _FIRST_STEP_SECONDS)
         # It goes on with their words, so a revoke reaches it, and what it starts, at each call.
         people = now.source.people or ()
         dispatch_hidden_turn(state, slot, now.prompt, human_seen=True, rests_on=people)

@@ -41,6 +41,7 @@ from kiro_crew import memory_record_metadata
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.config.loader import config_dir
 from kiro_crew.default_ignorable import DEFAULT_IGNORABLE_RUN_RE
+from kiro_crew.egress_files import scrub_file
 from kiro_crew.memory import INDEX_DB_FILE
 from kiro_crew.memory_graph_files import is_graph_layout_file
 from kiro_crew.memory_index import changelog as memory_index_changelog
@@ -626,7 +627,10 @@ def _redact_text_file(path: Path, report: RedactionReport, rel: str) -> bool:
             to_scan, omitted = snapshot_config_for_app(original)
         except (ValueError, RecursionError):
             return False
-    cleaned, hits = _scrub(to_scan)
+    # The rule for this kind of file reads the text as it is, before the others rewrite it.
+    by_kind, found = scrub_file(path.name, to_scan)
+    cleaned, hits = _scrub(by_kind)
+    hits += found
     if hits or omitted:
         if "\x00" in original:
             # Kept as well as the pre-scan above: that one answers "can this file hide a

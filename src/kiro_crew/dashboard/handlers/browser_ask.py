@@ -457,17 +457,20 @@ async def _act(
             if ask.outcome or asyncio.get_running_loop().time() >= ask.deadline:
                 return _fail(409, "stale")
             hub.page_used(key)
-            if action == "fill" and ask.spec.sign_in_takeover:
-                assert values is not None
-                await qa.sign_in(probe, ask, values, getattr(stream, "frames", None))
-                outcome = qa.SUBMITTED
-            elif action == "fill":
-                assert values is not None
-                await qa.fill(probe, ask, values)
-                outcome = qa.FILLED
-            else:  # confirm: exactly one click, then the ask is spent
-                await qa.click_once(probe, ask)
-                outcome = qa.CONFIRMED
+            try:
+                if action == "fill" and ask.spec.sign_in_takeover:
+                    assert values is not None
+                    await qa.sign_in(probe, ask, values, getattr(stream, "frames", None))
+                    outcome = qa.SUBMITTED
+                elif action == "fill":
+                    assert values is not None
+                    await qa.fill(probe, ask, values)
+                    outcome = qa.FILLED
+                else:  # confirm: exactly one click, then the ask is spent
+                    await qa.click_once(probe, ask)
+                    outcome = qa.CONFIRMED
+            finally:
+                hub.note_input(key, person=True)
         if vault_item:
             _vault_audit(vault_fill.OP_FILL, outcome, vault_item, ask)
         if save is not None and values is not None and not ask.outcome:
