@@ -12,9 +12,14 @@ reaches this module (:mod:`kiro_crew._facade_mirror`).
 from __future__ import annotations
 
 import ast
+import builtins
 import io
 import re
 from contextvars import ContextVar
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .shell_commands import ShellCommand
 
 #: The call names a ``python -`` body may invoke as a top-level statement and still
 #: be inert: ``print`` writes to stdout; a ``Path(...)`` / ``open(...)`` write stores
@@ -267,6 +272,144 @@ def _python_text_is_inert(body: str) -> bool:
     return True
 
 
+#: Builtins that run code or reach a module without an import statement.
+_PYTHON_REACHING_BUILTINS = frozenset(
+    {"exec", "eval", "compile", "getattr", "globals", "locals", "vars", "breakpoint", "help"}
+)
+
+
+#: Frame, code and traceback attributes that lead to a frame's builtins or globals.
+#: It holds the frame, code and traceback names of ``FORBIDDEN_ATTRS`` in
+#: ``workflows/validate.py`` and is kept here so the security package imports no
+#: workflow module; a name added there belongs here too. Any word holding ``__`` is
+#: refused on its own, so the dunder names of that list need no entry.
+_PYTHON_FRAME_ATTRS = frozenset(
+    {"f_builtins", "f_globals", "f_locals", "f_back", "f_code", "f_trace"}
+    | {"tb_frame", "tb_next", "func_globals", "func_code", "func_builtins"}
+    | {"gi_frame", "cr_frame", "ag_frame", "gi_code", "cr_code", "ag_code"}
+    | {"gi_yieldfrom", "cr_await", "ag_await"}
+)
+
+
+def _python_escape_word(word: str) -> bool:
+    """True if *word* names or spells a route to a module without an import."""
+    return (
+        "__" in word
+        or word in _PYTHON_REACHING_BUILTINS
+        or any(attr in word for attr in _PYTHON_FRAME_ATTRS)
+    )
+
+
+#: Builtins a body may name and call and still only compute or print data: none runs
+#: code, opens a file, or calls a callable it is handed.
+_PYTHON_DATA_BUILTINS = frozenset(
+    {"print", "len", "str", "int", "float", "bool", "list", "dict", "set", "tuple"}
+    | {"range", "enumerate", "zip", "sorted", "reversed", "min", "max", "sum", "abs"}
+    | {"round", "repr", "any", "all", "chr", "ord"}
+)
+
+#: Method names a body may call: str, list and dict methods that only compute data.
+#: ``format`` and ``format_map`` are not here: a field may look up an attribute
+#: whose name is built at run time.
+_PYTHON_DATA_METHODS = frozenset(
+    {"index", "rindex", "find", "rfind", "count", "split", "rsplit", "splitlines"}
+    | {"join", "replace", "strip", "lstrip", "rstrip", "startswith", "endswith"}
+    | {"lower", "upper", "partition", "rpartition", "append", "extend", "insert"}
+    | {"pop", "remove", "get", "keys", "values", "items", "sort"}
+)
+
+
+def _python_calls_resolve(tree: "ast.AST", *, unbound_names_raise: bool = False) -> bool:
+    """True if every call in *tree* has a target known to handle data only.
+
+    A call target resolves when it is a builtin of :data:`_PYTHON_DATA_BUILTINS` the
+    body never binds, a method of :data:`_PYTHON_DATA_METHODS`, a function or class the
+    body defines (whose own calls are checked here too), or, only with
+    *unbound_names_raise*, a name the body never binds and no builtin of this Python 3
+    carries (Python 3 raises ``NameError`` and calls nothing; Python 2 has builtins
+    this one lacks, so the caller sets it only for a ``python3`` program). Any other
+    target -- a name bound by an assignment or parameter, a subscript, a call result,
+    a decorator, a ``metaclass=`` -- is unresolved, and so is a load of any builtin
+    outside the data set, so no other builtin is reached through an alias.
+    """
+    builtin_names = frozenset(dir(builtins))
+    defined: "set[str]" = set()
+    bound: "set[str]" = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if node.decorator_list or getattr(node, "keywords", None):
+                return False
+            defined.add(node.name)
+        elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            bound.add(node.id)
+        elif isinstance(node, ast.arg):
+            bound.add(node.arg)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            bound.add(node.name)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            bound.update(node.names)
+    for node in ast.walk(tree):
+        # A store or delete of a builtin's name reads nothing; a later load of it does.
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            if node.id in builtin_names and (
+                node.id not in _PYTHON_DATA_BUILTINS or node.id in bound | defined
+            ):
+                return False
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Attribute):
+            if func.attr not in _PYTHON_DATA_METHODS:
+                return False
+        elif isinstance(func, ast.Name):
+            if func.id in bound:
+                return False
+            if func.id not in defined | builtin_names and not unbound_names_raise:
+                return False
+        else:
+            return False
+    return True
+
+
+def _python_body_reaches_no_process(body: str, *, unbound_names_raise: bool = False) -> bool:
+    """True if *body* passes a name and string filter for Python that reaches no module.
+
+    It is a heuristic, not a proof that no process can start. The body is ASCII with
+    no source-encoding line, parses, imports nothing, and has no ``match`` statement (a
+    class pattern binds attributes by keyword: ``case E(__traceback__=t)``). No name,
+    attribute, keyword, string or bytes anywhere in it holds a dunder
+    (``().__class__``, ``f_builtins['__import__']``), a frame attribute of
+    :data:`_PYTHON_FRAME_ATTRS` or a builtin of :data:`_PYTHON_REACHING_BUILTINS`. The
+    filter rests on the premise that a program without those reaches no module that
+    runs a command. Every string field of every node is read, so a node kind not named
+    here still fails closed. Every call must also have a target known to handle
+    data only (:func:`_python_calls_resolve`, which passes *unbound_names_raise* on);
+    an unresolved target keeps the refusal.
+    """
+    # Python decodes a program it reads by its source encoding, which ``ast.parse`` of
+    # a string ignores: so a coding line, or any byte a decoding could read otherwise,
+    # leaves the parsed text unproven.
+    if not body.isascii():
+        return False
+    if _python_declared_coding(re.split(r"\r\n|\r|\n", body)) is not None:
+        return False
+    try:
+        tree = ast.parse(body)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom, ast.Match)):
+            return False
+        for _field, value in ast.iter_fields(node):
+            words = value if isinstance(value, list) else [value]
+            for word in words:
+                if isinstance(word, bytes):
+                    word = word.decode("latin-1")
+                if isinstance(word, str) and _python_escape_word(word):
+                    return False
+    return _python_calls_resolve(tree, unbound_names_raise=unbound_names_raise)
+
+
 #: An ``ast.walk`` node count above which a ``python -`` body is not classified but
 #: kept under the old read: a deep tree is unusual for a data script and bounds the
 #: recursive inert walk well under the recursion limit.
@@ -319,3 +462,40 @@ def _assign_target_rebinds(stmt: "ast.AST") -> bool:
         return True  # Attribute, Subscript, or anything unexpected: not provably safe
 
     return any(_bad(t) for t in targets)
+
+
+#: ``python3`` or ``python3.N``: an interpreter word that names Python 3.
+_PYTHON3_WORD_RE = re.compile(r"python3(?:\.[0-9]+)?\Z")
+
+
+#: Programs besides Python 3 that a line read here may run: the plain ``cd`` and the
+#: ``cat`` store the data view accepts. Neither runs another command.
+_PYTHON3_LINE_PROGRAMS = frozenset({"cd", "cat"})
+#: A program word of plain characters only: no quote, expansion, glob or assignment.
+_PLAIN_PROGRAM_WORD_RE = re.compile(r"[A-Za-z0-9_./+-]+\Z")
+
+
+def _runs_python3_only(commands: "list[ShellCommand]", duration: "re.Pattern[str]") -> bool:
+    """True if every command of *commands* runs ``python3``, ``python3.N``, ``cd`` or ``cat``.
+
+    Only the program word of each command is read, after an optional ``timeout
+    DURATION`` (*duration* matches the duration); operands such as a ``src/python`` path are not. A bare ``python`` may
+    be Python 2 on some hosts, and a word this cannot place (a quote, an expansion, an
+    assignment, a wrapper such as ``env`` or ``xargs``) is not known to be Python 3,
+    so either gives False. At least one Python 3 command must be present.
+    """
+    seen = False
+    for cmd in commands:
+        words = [word.raw for word in cmd.argv]
+        if not words and not cmd.heredocs:
+            continue  # the empty command after a final separator runs nothing
+        if len(words) >= 3 and words[0] == "timeout" and duration.match(words[1]):
+            words = words[2:]
+        if not words or not _PLAIN_PROGRAM_WORD_RE.match(words[0]):
+            return False
+        name = words[0].rsplit("/", 1)[-1]
+        if _PYTHON3_WORD_RE.match(name):
+            seen = True
+        elif words[0] not in _PYTHON3_LINE_PROGRAMS:
+            return False
+    return seen
