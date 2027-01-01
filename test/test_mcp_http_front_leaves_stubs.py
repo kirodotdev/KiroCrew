@@ -1,15 +1,13 @@
-"""A chat that met a backend, or the daemon, still down does not run stubs for its life.
+"""A chat that started on stubs the front could serve does not run them for its life.
 
-The first session that finds a person's backend down keeps its stub, which starts it; a
-grant that comes meanwhile waits for that start, at most ``START_WAIT_SECS``. A session
-left on stubs moves to the front once, before a later turn, when gatewayd says it would
-serve them, the chat holds no live work, and no server that may hold state was called.
+It met the daemon down, or a server whose stub does what the front cannot for it. It moves
+to the front once, before a later turn, when gatewayd says it would serve them, the chat
+holds no live work, and no server that may hold state was called.
 """
 
 from __future__ import annotations
 
 import asyncio
-import math
 import os
 from types import SimpleNamespace
 from typing import Any
@@ -24,12 +22,10 @@ from kiro_crew.acp import front_upgrade_fabric as upgrade
 from kiro_crew.acp import kas_mcp_session_scope
 from kiro_crew.acp.client import AcpError
 from kiro_crew.fabric_session_verdict import Tri
-from kiro_crew.mcp_gateway import http_front, http_front_probes, http_session
-from kiro_crew.mcp_gateway.pool import PoolKey
-from kiro_crew.testing.wait import async_wait_until, finished
+from kiro_crew.mcp_gateway import http_front, http_session
+from kiro_crew.testing.wait import finished
 
 TOKEN = "54" * 32
-_NO_WAIT = 0.0
 
 
 def _argv(server: str) -> list[str]:
@@ -51,9 +47,6 @@ async def up(monkeypatch):
     monkeypatch.setattr(
         http_front, "_register_for", lambda name, *_a: {"server_name": name, "poolable": True}
     )
-    monkeypatch.setattr(
-        PoolKey, "from_register", lambda r: SimpleNamespace(stable_hash=lambda: r["server_name"])
-    )
     monkeypatch.setattr(http_front, "_open_ahead", lambda _grant: None)
     running: set[str] = set()
     await start_front(None, backend_up=lambda r: r["server_name"] in running)
@@ -69,54 +62,6 @@ async def _served(frame: dict[str, Any]) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_rf_row_54_a_grant_waits_for_a_backend_another_chat_is_starting(up, monkeypatch):
-    looked: list[float] = []
-    look_again = asyncio.Event()
-
-    async def between_looks(secs: float) -> None:
-        looked.append(secs)
-        await look_again.wait()
-
-    waits = SimpleNamespace(**{**vars(asyncio), "sleep": between_looks})
-    monkeypatch.setattr(http_front_probes, "asyncio", waits)
-    # The first chat's stub starts it: nothing to wait for.
-    assert await finished(_served(_frame("third")), "the first grant") == []
-    second = asyncio.ensure_future(_served(_frame("third", token="5" * 64)))
-    third = asyncio.ensure_future(_served(_frame("third", token="4" * 64)))
-    # Each has found the backend down and waits to look again.
-    await async_wait_until(lambda: len(looked) == 2 or second.done() or third.done())
-    assert not second.done() and not third.done()
-    up.add("third")
-    look_again.set()
-    assert await finished(second, "the second grant") == ["third"]
-    assert await finished(third, "the third grant") == ["third"]
-
-
-@pytest.mark.asyncio
-async def test_rf_row_54_a_backend_that_stays_down_is_waited_for_once(up, monkeypatch):
-    monkeypatch.setattr(
-        http_front_probes, "START_WAIT_SECS", _NO_WAIT
-    )  # flake-ok: none or unbounded
-    assert await _served(_frame("third")) == []
-    assert await finished(_served(_frame("third", token="5" * 64)), "a bounded wait") == []
-    monkeypatch.setattr(
-        http_front_probes, "START_WAIT_SECS", math.inf
-    )  # flake-ok: none or unbounded
-    # Given up on: the next chats do not wait for it again.
-    assert await finished(_served(_frame("third", token="4" * 64)), "no wait") == []
-
-
-@pytest.mark.asyncio
-async def test_rf_row_54_a_regrant_and_a_crew_server_wait_for_nothing(up, monkeypatch):
-    monkeypatch.setattr(
-        http_front_probes, "START_WAIT_SECS", math.inf
-    )  # flake-ok: none or unbounded
-    assert await _served(_frame("third")) == []
-    assert await finished(_served(_frame("kirocrew-core", token="5" * 64)), "a crew grant")
-    assert await finished(_served(_frame("third", regrant=True)), "a re-grant") == ["third"]
-
-
-@pytest.mark.asyncio
 async def test_rf_row_54_asking_what_is_ready_grants_nothing(up):
     up.add("third")
     frame = _frame("third", "slow", "kirocrew-core", ready=True)
@@ -124,7 +69,7 @@ async def test_rf_row_54_asking_what_is_ready_grants_nothing(up):
     prepared = await http_front.prepare_per_chat(frame, os.getpid(), os.getpid())
     answer = http_front.apply_grant(frame, os.getpid(), os.getpid(), prepared)
     assert answer == {"type": "http-ready", "ready": ["third", "kirocrew-core"]}
-    assert http_front._GRANTS == {} and http_front_probes._STARTS == {}
+    assert http_front._GRANTS == {}
 
 
 @pytest.mark.asyncio

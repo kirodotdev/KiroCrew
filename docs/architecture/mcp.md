@@ -3552,18 +3552,29 @@ grant a server under one of Kiro Crew's own names is asked the check a spawn mak
 (`control_plane._spawns_own_control_plane`, or the answer the running backend already
 carries; `http_front_probes._own_servers`). One that fails it is another server and keeps
 its stub, which the engine starts or refuses as on main
-(`test_mcp_http_front_attested.py`). It serves a person's server only when the
+(`test_mcp_http_front_attested.py`). It serves a person's server when the
 shared backend that server's register would attach to is up (`pool.shared_backend_up`; a connection asking for its own backend, or one a
 hazard retreat sends to one, is never up). A server kept one copy per chat is served
 that copy where the grant carries its engine's launch, and one whose hazard retreat
-cannot be told counts as kept per chat. The first session that finds the backend down
-keeps that stub, so a first open that fails gets the stub's own
-answer (an exec per chat for `compat`/`isolation`, a typed error for `capacity`).
-That stub starts the backend. A first grant that comes meanwhile waits for that start,
-at most 5 s (`http_front_probes._await_starting`), so chats opened together run one stub
-and not one each; a backend that did not come up within one such wait is not waited for
-again for 60 s. A session left on a stub the front could serve, because it was that first
-one or because gatewayd itself was down, moves once: at the start of a later turn the
+cannot be told counts as kept per chat.
+A backend that is down does not keep a stub by itself. Nothing starts a person's server
+before a chat asks for it, so the first chat after a start finds every one of them down. Its
+grant serves them all the same and starts none (`http_front_probes._startable`): the
+engine's own `initialize` starts the backend, once the session's verdict (below) is named.
+When that start is refused, the front does what the stub would
+(`http_front_probes._fall_back`). For `compat`/`isolation` the chat gets its own copy, from
+the engine's launch in the grant, for as long as the grant lives. For `capacity` the
+`initialize` gets the stub's typed error and nothing is started. So "this server cannot be
+shared" and "the host is full" stay apart. Any other failure is a `503`.
+A server whose backend is down keeps its stub where the front could not do that: gatewayd
+has no target to start it from, the grant carries no launch a copy can be made from, or its
+declared env rules a copy out (it opts out of a start at the first call, or cannot be read).
+One with a vault secret is served: its stub has no process of the chat's own to run either.
+It keeps its stub too while the last verdict named here handed the servers back
+(`http_rule.hands_back`), since each such chat has its set sent again before its first turn.
+`test_mcp_http_front_first_chat_fabric.py` pins all of this.
+A session left on a stub the front could serve, because of one of these or because gatewayd
+itself was down, moves once: at the start of a later turn the
 gateway asks gatewayd what a grant would serve now (an `http_grant` frame with `ready`,
 which grants nothing), and if anything, main's MCP re-injection closes the session and
 loads the same id with those servers on the front (`acp.front_upgrade_fabric`). That load
@@ -3664,8 +3675,9 @@ One grant keeps at most the larger of 32 and twice its servers open MCP sessions
 closing the oldest past that.
 The front is seven modules. `http_front.py` is the import path and owns the grants, the
 state, the virtual session and the request handlers. `http_front_handshakes.py` holds which sessions a grant keeps. `http_front_probes.py` holds what a
-grant asks and opens before any request (is a server's backend up, is it kept one copy
-per chat, the sessions opened ahead). `http_front_budget.py` holds the descriptors its
+grant asks (is a server's backend up or can it be started, is it kept one copy per chat) and
+how a shared server's session opens, ahead of any request or at the engine's `initialize`,
+with what a refused start gets. `http_front_budget.py` holds the descriptors its
 connections and sessions share. `http_front_stop.py` holds what ends things (a
 revoke, the sweep, room in a full table, a closed session's socket drain, the front's
 two-step stop). `http_front_stream.py` holds the event streams (the GET, and what a held call's POST opens with) and
@@ -3819,11 +3831,12 @@ the inheritable flag of the socket it was handed, so none of its children holds 
 Each `Mcp-Session-Id` is one virtual connection on `_handle_connection`
 (`virtual=`): no peer check, the grant's caller as its identity, indexed under the
 runtime so a claim still reaches it; pooling, admission, caller injection and
-respawn are the stub path's. A new grant opens one such connection per granted
-server at once (`http_front_probes._open_ahead`: register and `ensure_backend`, which starts
+respawn are the stub path's. A new grant opens one such connection at once for each
+granted server that is Kiro Crew's own or whose backend is up
+(`http_front_probes._open_ahead`: register and `ensure_backend`, which starts
 the backend), and KAS's first `initialize` of that server takes it: the grant goes
-out before `session/new` and KAS asks for its servers only after that answers, so
-a backend that was not running starts during `session/new` instead of after it.
+out before `session/new` and KAS asks for its servers only after that answers, so one of
+Kiro Crew's own that was not running starts during `session/new` instead of after it.
 A grant therefore names only what its session declares: `kirocrew-mate` leaves the list
 before it is sent where no tool of it answers the session, and so does each server a
 worker's `mcp_servers` selection does not keep (`placed_pooled_servers`).

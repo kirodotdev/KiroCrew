@@ -115,7 +115,7 @@ async def test_rf_row_29_the_daemon_asks_its_spawn_check(
     probes: list[Any] = []
 
     async def fake_start(*args: Any) -> int:
-        probes.append(args[-1])
+        probes.append(args[4])
         return 1
 
     monkeypatch.setattr(http_front, "start", fake_start)

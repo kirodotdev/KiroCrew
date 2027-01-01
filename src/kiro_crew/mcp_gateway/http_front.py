@@ -13,13 +13,12 @@ Which servers
 -------------
 The gateway sends a session's stub entries, and only those, so a grant names a
 person's server only for a session whose own spec declares it. Kiro Crew's own
-are always served. A person's server is served only when the backend it would
-attach to is up at the grant (``backend_up``). The first session that finds it down
-keeps that server's stub, whose own fallback (an exec per chat, a typed capacity error)
-is what a first open that fails needs. That stub starts the backend, and a grant that
-comes meanwhile waits for it, at most ``http_front_probes.START_WAIT_SECS``. A session
-left on a stub moves to the front once, before a later turn (``http_session.kept_stubs``,
-``acp.front_upgrade_fabric``).
+are always served. A person's server is served when the backend it would attach to is up
+at the grant (``backend_up``), and when it is down but this front can do all its stub
+would: start it at the engine's own ``initialize`` and, if that start is refused, run the
+chat's own copy or answer a typed capacity error (``http_front_probes._startable``,
+``_fall_back``). Any other keeps its stub, and its session moves to the front once,
+before a later turn (``http_session.kept_stubs``, ``acp.front_upgrade_fabric``).
 Nothing here opens a person's server only to start it: an open that never sends an
 ``initialize`` holds a spawn permit for the gate's whole window (30 s), ahead of
 Kiro Crew's own servers a session start waits for.
@@ -124,17 +123,19 @@ from kiro_crew.mcp_gateway.http_front_events import (
     sized,
 )
 from kiro_crew.mcp_gateway.http_front_probes import (  # noqa: F401
+    NoBackend,
     _ask_edition,
-    _await_starts,
     _backend_up,
     _kept_per_chat,
     _open_ahead,
     _open_one_ahead,
+    _open_virtual,
     _own_servers,
     _past_handshake,
     _per_chat_keys,
     _ready,
     _retreated,
+    _startable,
     _take_ahead,
 )
 from kiro_crew.mcp_gateway.http_front_stop import (  # noqa: F401
@@ -279,6 +280,7 @@ class _Grant:
         #: grant serves (``http_per_chat``); every other server is served shared.
         self.per_chat: dict[str, tuple[str, str, Any]] = {}
         self.launch: Any = None  #: The engine's launch (:mod:`http_sent_file`).
+        self.copies: Any = None  #: The same, when a copy of the chat's own can start from it.
         self.sessions: dict[str, Any] = {}
         #: Its sessions not kept yet, from the start of :meth:`_VirtualSession.open` until
         #: their handshake is answered (:mod:`http_front_handshakes`) or their close,
@@ -400,7 +402,8 @@ async def prepare_per_chat(
     are Kiro Crew's own (:func:`_own_servers`), ``engine`` the launch the owning gateway
     sent. No ``launch`` (no server is served per chat) unless this daemon can reproduce it
     (``per_chat_copy.reproducible``). ``secret`` names the servers whose declared env keeps
-    them on their stub (``keeps_its_stub``).
+    them on their stub (``keeps_its_stub``), ``startable`` those a first grant serves with
+    no backend up (:func:`_startable`).
     """
     from kiro_crew.mcp_gateway import per_chat_copy
 
@@ -409,11 +412,7 @@ async def prepare_per_chat(
     out: dict[str, Any] = {"arrived": next(http_rule.ARRIVALS)}  # before the first await
     out["registers"] = await _ask_edition(await asyncio.to_thread(_build_registers, frame), frame)
     out["own"] = await _own_servers(out["registers"])
-    if frame.get("ready") is True:
-        return out
-    if frame.get("regrant") is not True:
-        await _await_starts(out["registers"])
-    if "launch" not in frame:
+    if frame.get("ready") is True or "launch" not in frame:
         return out
     launch = out["engine"] = per_chat_copy.parse_launch(frame.get("launch"))
     if launch is None or not await asyncio.to_thread(per_chat_copy.reproducible, launch):
@@ -423,7 +422,7 @@ async def prepare_per_chat(
         # so every server keeps its stub.
         return out
     servers = frame.get("servers")
-    secret: set[str] = set()
+    kept: dict[str, str] = {}
     # A re-grant serves per chat only the names it carries (``apply_grant``), so only
     # those are asked: the answer decides nothing for any other server.
     named = set(frame.get("per_chat_names") or ()) if frame.get("regrant") is True else None
@@ -431,11 +430,13 @@ async def prepare_per_chat(
         for name, argv in servers.items():
             if named is not None and name not in named:
                 continue
-            if isinstance(argv, list) and await asyncio.to_thread(
-                per_chat_copy.keeps_its_stub, str(name), [str(a) for a in argv]
-            ):
-                secret.add(str(name))
-    out.update(launch=launch, secret=secret)
+            if isinstance(argv, list):
+                kept[str(name)] = await asyncio.to_thread(
+                    per_chat_copy.keeps_its_stub, str(name), [str(a) for a in argv]
+                )
+    out.update(launch=launch, secret={name for name, why in kept.items() if why})
+    if named is None:
+        out["startable"] = await _startable(out["registers"], kept)
     return out
 
 
@@ -499,6 +500,7 @@ def apply_grant(
     stubbed: list[str] = []
     launch = (prepared or {}).get("launch")
     secret = (prepared or {}).get("secret") or set()
+    startable = (prepared or {}).get("startable") or ()
     per_chat: dict[str, tuple[str, str, Any]] = {}
     # The per-chat servers this session already holds, on a re-grant: they are
     # served per chat again, never shared.
@@ -531,12 +533,11 @@ def apply_grant(
         if keys is not None:
             registers[name] = register
             per_chat[name] = keys
-        elif rejoin or name in control_plane or _backend_up(register):
+        elif rejoin or name in control_plane or _backend_up(register) or name in startable:
             registers[name] = register
         else:
-            # Not served: this session keeps its stub, which starts the backend
-            # and does what it does today when the first open fails (an exec
-            # per chat, a typed error).
+            # Not served: this session keeps its stub, which starts the backend and does
+            # what this front cannot for it when that fails (:func:`_startable`).
             stubbed.append(name)
     caller = CallerContext(
         session_key=session_key,
@@ -575,6 +576,7 @@ def apply_grant(
         logger.warning("http grant refused: descriptors run short; the session keeps its stubs")
         return {"type": "http-refused", "reason": "full"}
     grant.per_chat, grant.launch = per_chat, (prepared or {}).get("engine")
+    grant.copies = launch
     grant.own = own
     grant.rejoined = rejoin
     grant.key = digest
@@ -761,7 +763,7 @@ class _VirtualSession:
                 return
             if frame.get("type") in ("queued", "keepalive", "pong"):
                 continue
-            raise ConnectionError(f"no backend for {self.server}: {frame.get('reason')}")
+            raise NoBackend(self.server, frame)
 
     async def _read_control(self, reader: asyncio.StreamReader) -> dict[str, Any]:
         line = await reader.readline()
@@ -1273,6 +1275,8 @@ async def _handle_message(
             session = await _open_virtual(grant, server)
             if session is None:  # a grant that ended meanwhile is told so, not retried
                 return _refuse(request, 503 if grant in _GRANTS.values() else 401)
+            if isinstance(session, dict):  # the host is full, as the stub says it
+                return web.json_response(dict(session, id=msg.get("id")))
         if not http_front_handshakes.begin(grant, session, request):
             return _refuse(request, 401)
     elif session.server != server:
@@ -1293,23 +1297,6 @@ async def _handle_message(
         return await _answer_call(request, grant, session, msg)
     finally:
         _STATE["calls"] = calls_in_flight() - 1
-
-
-async def _open_virtual(
-    grant: _Grant, server: str, session_id: str = ""
-) -> Optional[_VirtualSession]:
-    """A new shared-server session of *grant*, or ``None`` when it did not open. Rebuilt
-    under *session_id*, it has that from the start, so a DELETE meanwhile finds it."""
-    if stopping():  # one opened ahead was cut by the stop: the next daemon opens it
-        return None
-    session = _VirtualSession(grant, server)
-    session.session_id = session_id or session.session_id
-    try:
-        await session.open(_STATE["serve"])
-    except (ConnectionError, OSError, ValueError) as exc:
-        logger.warning("http MCP session for %s did not open: %s", server, exc)
-        return None
-    return session
 
 
 def _keep(grant: _Grant, session: Any) -> bool:
@@ -1368,7 +1355,7 @@ def _rejoin_init(
     version = request.headers.get("MCP-Protocol-Version", "")
     if not (grant.rejoined and version and server in grant.registers):
         return None
-    params = http_front_carry.init_of(grant, session_id)
+    params = http_front_carry.init_of(grant, server, session_id)
     if params is None or (server in grant.per_chat and "protocolVersion" in params):
         # A chat's copy starts on the engine's own handshake, as a first start does, so the
         # record it fills answers the engine's next ``initialize`` (http_per_chat).
@@ -1509,12 +1496,14 @@ async def start(
     backend_up: Optional[Callable[[dict[str, Any]], bool]] = None,
     retreated: Optional[Callable[[dict[str, Any]], bool]] = None,
     attested: Optional[Callable[[dict[str, Any]], Awaitable[bool]]] = None,
+    startable: Optional[Callable[[dict[str, dict[str, Any]]], Awaitable[frozenset[str]]]] = None,
 ) -> int:
     """Serve granted sessions on *sock*, the listener the gateway handed. Returns the port.
 
     *backend_up* answers, without waiting, whether the backend a Register frame
-    would attach to is already up (:func:`_backend_up`); *attested* whether one under one
-    of Kiro Crew's own names is that server (:func:`_own_servers`).
+    would attach to is already up (:func:`_backend_up`), *startable* for which of a grant's
+    frames the daemon has a target to start (:func:`_startable`); *attested* whether one
+    under one of Kiro Crew's own names is that server (:func:`_own_servers`).
     """
     from aiohttp import web
 
@@ -1539,7 +1528,7 @@ async def start(
     await http_front_accept.site(runner, sock).start()
     port = int(sock.getsockname()[1])
     _STATE.update(port=port, runner=runner, serve=serve, backend_up=backend_up, retreated=retreated)
-    _STATE["attested"] = attested
+    _STATE.update(attested=attested, startable=startable)
     from kiro_crew.mcp_gateway import http_session
 
     # The re-grant window, bounded by the gateway's own wait for a grant frame.

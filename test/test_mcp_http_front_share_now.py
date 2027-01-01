@@ -1,8 +1,8 @@
 """With the fabric on, the grant asks the edition where a user's server runs, not the attach.
 
 ``McpToolingProvider.mcp_share_now`` answers ``"share"`` or ``"per_chat"``. A stub the
-daemon refuses runs the server in its chat; a front session has no such way out, so its
-grant asks first and serves the server from the chat's own copy, or leaves it its stub.
+daemon refuses runs the server in its chat; a front session's attach is not asked, so its
+grant is, and serves the server from the chat's own copy, or leaves it its stub.
 """
 
 from __future__ import annotations

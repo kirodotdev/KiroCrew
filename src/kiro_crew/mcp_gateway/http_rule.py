@@ -437,11 +437,25 @@ ARRIVALS = itertools.count(1)
 
 
 def _put(grant: Any, rule: str, arrived: int = 0) -> None:
+    from kiro_crew.mcp_gateway import http_front
+
     grant.rule, grant.rule_arrived = rule, arrived or next(ARRIVALS)
     if rule == PENDING:
         grant.rule_known.clear()
     else:
+        http_front._STATE["last_rule"] = rule
         grant.rule_known.set()
+
+
+def hands_back() -> bool:
+    """Whether the last verdict a session got here was HAND_BACK, as the next one's may be.
+
+    The engine then gets each server that is not Kiro Crew's back before the first turn, so
+    a new session is served none only to have it started (``http_front_probes._startable``).
+    """
+    from kiro_crew.mcp_gateway import http_front
+
+    return http_front._STATE.get("last_rule") == HAND_BACK
 
 
 def take_from_frame(grant: Any, frame: Mapping[str, Any], arrived: int = 0) -> None:

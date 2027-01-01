@@ -266,11 +266,17 @@ async def end_rebuilds(grant: Any, session_id: str) -> bool:
     return await asyncio.shield(_FILE.add(named, key, over=True))
 
 
-def init_of(grant: Any, session_id: str) -> Optional[dict[str, Any]]:
-    """The params *session_id* was opened with, or ``None`` when no daemon may rebuild it."""
+def init_of(grant: Any, server: str, session_id: str) -> Optional[dict[str, Any]]:
+    """The params *session_id* was opened with, or ``None`` when no daemon may rebuild it.
+
+    None may one that had state on a *server* that is shared here: its chat's own copy held that
+    (``http_front_probes._fall_back``) and ended with the daemon.
+    """
     row = _row(grant, session_id)
+    if row is None or (row.had_state and server not in grant.per_chat):
+        return None
     try:
-        return None if row is None else json.loads(row.init)
+        return json.loads(row.init)
     except ValueError:
         return None  # a row the disk damaged
 

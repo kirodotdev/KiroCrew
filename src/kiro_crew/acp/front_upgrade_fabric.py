@@ -1,7 +1,8 @@
 """Move a chat that runs MCP stubs to the loopback front, once, before one of its turns.
 
-Fabric-only. A chat that started while gatewayd, or a shared backend, was down runs one
-stub process per server for its whole life (``mcp_gateway.http_session.kept_stubs``). At
+Fabric-only. A chat that started while gatewayd was down, or with a server its grant left
+on a stub (``mcp_gateway.http_front_probes._startable``), runs one stub process per such
+server for its whole life (``mcp_gateway.http_session.kept_stubs``). At
 the start of a later turn gatewayd is asked whether it would serve those servers now. If
 so the provider is marked and main's re-injection, which the caller runs next, closes the
 session and loads the same id with the servers on the front, replaying its history. That

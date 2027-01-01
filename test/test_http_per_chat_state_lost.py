@@ -383,7 +383,7 @@ async def test_state_got_while_a_sessions_end_is_written_does_not_bring_it_back(
     assert await finished(ending, "the write of its end")
     await http_front_carry.on_file(session)
     await http_front_carry.open_sessions(path)
-    assert http_front_carry.init_of(grant, session.session_id) is None
+    assert http_front_carry.init_of(grant, session.server, session.session_id) is None
 
 
 @pytest.mark.asyncio
@@ -417,4 +417,4 @@ async def test_state_that_cannot_be_written_down_is_never_hidden(
         assert http_per_chat.STATE_GONE in _said(await _ask(rebuilt, "click"))
     else:
         await http_front_carry.open_sessions(path)
-        assert http_front_carry.init_of(grant, session.session_id) is None
+        assert http_front_carry.init_of(grant, session.server, session.session_id) is None

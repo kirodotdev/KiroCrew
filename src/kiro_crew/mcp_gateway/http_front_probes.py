@@ -1,7 +1,8 @@
-"""What the loopback MCP front asks and opens at a grant, before any request reaches it.
+"""What the loopback MCP front asks at a grant, and how it opens a shared server's session.
 
-Whether a server's backend is already up, whether gatewayd keeps it one copy per
-chat, and the sessions opened ahead for KAS's first ``initialize``, with taking them.
+Whether a server's backend is already up or can be started, whether gatewayd keeps it one
+copy per chat, the sessions opened ahead for KAS's first ``initialize``, with taking them,
+and the one that ``initialize`` opens itself, with what it gets when that is refused.
 
 Split out of :mod:`kiro_crew.mcp_gateway.http_front`, which stays the import path
 (``http_front._open_ahead``) and owns the grants, the state and the session class
@@ -13,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -32,7 +32,9 @@ def _open_ahead(grant: _Grant) -> None:
     Crew server to connect. Opened here, the register and ``ensure_backend`` (which
     starts the backend) overlap ``session/new``, and the first ``initialize`` is
     answered by a backend already starting. A person's server waits here for the
-    session's verdict under the organization's rule, as its first request does.
+    session's verdict under the organization's rule, as its first request does. One
+    whose backend is down is left to that request: it would hold a spawn permit here for
+    a handshake the engine, which connects its servers few at a time, may send much later.
 
     Every server a grant names is opened, so the sender leaves out one its session will
     not declare (``acp.fabric_runtime_session_create.placed_pooled_servers``).
@@ -52,6 +54,8 @@ def _open_ahead(grant: _Grant) -> None:
         if server in grant.per_chat:
             # A per-chat server starts nothing until the chat's first call.
             continue
+        if server not in grant.own and not front._backend_up(grant.registers[server]):
+            continue
         grant.ahead[server] = asyncio.ensure_future(front._open_one_ahead(grant, server, serve))
 
 
@@ -68,6 +72,73 @@ async def _open_one_ahead(
         logger.debug("http MCP session for %s not opened ahead: %s", server, exc)
         return None
     return session
+
+
+class NoBackend(ConnectionError):
+    """gatewayd did not give a session its server's backend; *frame* is what it said."""
+
+    def __init__(self, server: str, frame: dict[str, Any]) -> None:
+        super().__init__(f"no backend for {server}: {frame.get('reason')}")
+        self.frame = frame
+
+
+async def _open_virtual(grant: _Grant, server: str, session_id: str = "") -> Any:
+    """A new shared-server session of *grant*, or ``None`` when it did not open. Rebuilt
+    under *session_id*, it has that from the start, so a DELETE meanwhile finds it; any
+    other that gatewayd refused gets :func:`_fall_back`'s answer."""
+    from kiro_crew.mcp_gateway import http_front as front
+
+    if front.stopping():  # one opened ahead was cut by the stop: the next daemon opens it
+        return None
+    session = front._VirtualSession(grant, server)
+    session.session_id = session_id or session.session_id
+    try:
+        await session.open(front._STATE["serve"])
+    except (ConnectionError, OSError, ValueError) as exc:
+        logger.warning("http MCP session for %s did not open: %s", server, exc)
+        return None if session_id else _fall_back(grant, server, exc)
+    return session
+
+
+def _fall_back(grant: _Grant, server: str, exc: Exception) -> Any:
+    """What a stub does when gatewayd refuses it the shared *server*, for a front session.
+
+    On a full host: the stub's typed error (``stub_link._serve_capacity_refusal``), with no
+    ``id`` yet, and no process. For a target gatewayd cannot run: the chat's own copy, which
+    the grant serves from here on. ``None`` for any other failure, under one of Kiro Crew's
+    names, and where no copy can be made.
+    """
+    from kiro_crew.mcp_gateway import http_front as front
+    from kiro_crew.mcp_gateway import http_per_chat, http_rule
+    from kiro_crew.mcp_gateway import stub as stub_mod
+    from kiro_crew.mcp_gateway.hashing import format_pool_label
+
+    if not isinstance(exc, NoBackend) or server in http_rule.CREW_NAMES:
+        return None
+    if front._GRANTS.get(grant.key) is not grant:  # it ended meanwhile: nothing holds a copy
+        return None
+    frame, register = exc.frame, grant.registers[server]
+    if frame.get("class") == stub_mod._REJECT_CLASS_CAPACITY:
+        retry = frame.get("retry_after_secs")
+        label, reason = format_pool_label(register), frame.get("reason")
+        error = {
+            "code": stub_mod._CAPACITY_ERROR_CODE,
+            "message": f"MCP gateway at capacity for {label}: {reason}",
+            "data": {
+                "class": stub_mod._REJECT_CLASS_CAPACITY,
+                "retry_after_secs": retry if isinstance(retry, int) else None,
+            },
+        }
+        return {"jsonrpc": "2.0", "error": error}
+    if frame.get("fallback") is not True or grant.copies is None:
+        return None
+    keys = front._per_chat_keys(server, register, grant.copies)
+    if keys is None:
+        return None
+    grant.per_chat[server] = keys
+    http_per_chat.hold(keys[0], grant.key)
+    logger.info("http MCP server %s runs as this chat's own copy", server)
+    return front._per_chat_session(grant, server)
 
 
 async def _take_ahead(grant: _Grant, server: str) -> Optional[_VirtualSession]:
@@ -169,9 +240,9 @@ async def _ask_edition(
     """*built*, with each server the edition runs per chat now (``mcp_share_now``) not poolable.
 
     The daemon asks the edition at a stub's first attach, and a refused stub runs the
-    server in its chat. A front session has nothing to fall back to, so its grant asks and
-    the session never does: such a server gets the chat's own copy, or its stub where no
-    copy can be made (:func:`_kept_per_chat`). A re-grant is not asked, since its chat is
+    server in its chat. A front session is never asked about, so its grant asks: such a
+    server gets the chat's own copy, or its stub where no copy can be made
+    (:func:`_kept_per_chat`). A re-grant is not asked, since its chat is
     attached already, and Kiro Crew's own servers are always shared here. A server that may
     declare ``secret://`` stays shared, as at the attach.
     """
@@ -226,69 +297,38 @@ def _per_chat_keys(
     )
 
 
-#: The longest a grant waits for a person's backend another session is starting. Under
-#: the gateway's own wait for the grant's answer (``http_session._GRANT_TIMEOUT_SECS``).
-START_WAIT_SECS = 5.0
-#: How long the next grants expect the start a session's kept stub makes.
-_EXPECT_SECS = 10.0
-#: How long no grant waits again for a backend that did not come up within one's wait.
-_GIVE_UP_SECS = 60.0
-_POLL_SECS = 0.05
+async def _startable(
+    built: Mapping[str, Optional[dict[str, Any]]], kept: Mapping[str, str]
+) -> frozenset[str]:
+    """A person's servers in *built* that a first grant serves though their backend is down.
 
-
-class _Start:
-    """A backend a session's stub is starting; no grant waits for it once *late*."""
-
-    def __init__(self, until: float) -> None:
-        self.until = until
-        self.late = False
-
-
-#: launch digest -> its expected start.
-_STARTS: dict[str, _Start] = {}
-
-
-async def _await_starting(register: dict[str, Any]) -> None:
-    """Wait, at most :data:`START_WAIT_SECS`, for the backend another session is starting.
-
-    The first session that finds a person's backend down keeps its stub, and that stub
-    starts it. The sessions behind it wait here for that start, so each is served on the
-    front instead of running a stub for its whole life. Nothing is started from here: a
-    start belongs to a session the organization's rule was asked for.
+    Nothing is started here: the engine's own ``initialize`` does it, once the session's
+    rule is named. gatewayd must have a target to start, and :func:`_fall_back` must do
+    what the server's stub would if that start is refused: *kept*, each server's
+    ``keeps_its_stub`` answer, rules out none but one with a vault secret, whose stub has
+    no process of the chat's own either. None where the last verdict handed them back.
     """
     from kiro_crew.mcp_gateway import http_front as front
-    from kiro_crew.mcp_gateway.pool import PoolKey
+    from kiro_crew.mcp_gateway import http_rule, per_chat_copy
 
-    if front._backend_up(register) or front._kept_per_chat(register):
-        return
+    probe = front._STATE.get("startable")
+    if probe is None or http_rule.hands_back():
+        return frozenset()
+    down = {
+        name: register
+        for name, register in built.items()
+        if register is not None
+        and name not in http_rule.CREW_NAMES
+        and kept.get(name) in ("", per_chat_copy.VAULT)
+        and not (front._backend_up(register) or front._kept_per_chat(register))
+    }
+    if not down:
+        return frozenset()
     try:
-        digest = PoolKey.from_register(register).stable_hash()
-    except (ValueError, KeyError, TypeError):
-        return
-    now = time.monotonic()
-    start = _STARTS.get(digest)
-    if start is None or now >= start.until:
-        for old in [d for d, s in _STARTS.items() if now >= s.until]:
-            del _STARTS[old]
-        _STARTS[digest] = _Start(now + _EXPECT_SECS)
-        return
-    deadline = now + START_WAIT_SECS
-    while not start.late:
-        if front._backend_up(register):
-            return
-        if time.monotonic() >= deadline:
-            start.late, start.until = True, time.monotonic() + _GIVE_UP_SECS
-            return
-        await asyncio.sleep(_POLL_SECS)
-
-
-async def _await_starts(built: Mapping[str, Optional[dict[str, Any]]]) -> None:
-    """:func:`_await_starting` for every server in *built* that is not under a Crew name."""
-    from kiro_crew.mcp_gateway import http_rule
-
-    await asyncio.gather(
-        *(_await_starting(r) for n, r in built.items() if r and n not in http_rule.CREW_NAMES)
-    )
+        return frozenset(await probe(down))
+    except Exception:  # noqa: BLE001 - an unknown answer keeps the stubs
+        logger.warning("http MCP start probe failed: %s on stubs", sorted(down), exc_info=True)
+        return frozenset()
 
 
 def _ready(own: frozenset[str], built: Mapping[str, Optional[dict[str, Any]]]) -> dict[str, Any]:

@@ -639,12 +639,17 @@ def names_the_copys_call(backend: Any, msg: dict[str, Any]) -> dict[str, Any]:
     return msg if pending is None else named_by_copy(backend, msg, pending.original_id)
 
 
-def keeps_its_stub(server_name: str, stub_argv: list[str]) -> bool:
-    """Whether the server's declared env rules out a per-chat copy (or cannot be read).
+#: :func:`keeps_its_stub`'s answer for an env that names a vault secret.
+VAULT = "vault secret"
 
-    It names a vault secret, which only gatewayd resolves, or opts out of a start at the
-    first call (``KIROCREW_MCP_LAZY=off``): a server that pushes while nobody calls it.
-    Blocking (reads the declared-env sidecar): call off the loop.
+
+def keeps_its_stub(server_name: str, stub_argv: list[str]) -> str:
+    """Why the server's declared env rules out a per-chat copy; ``""`` when it does not.
+
+    :data:`VAULT`: only gatewayd resolves its secret, so its stub has no process of the
+    chat's own to run either. Any other server here has one: it opts out of a start at the
+    first call (``KIROCREW_MCP_LAZY=off``: it pushes while nobody calls it), or its env
+    cannot be read. Blocking (reads the declared-env sidecar): call off the loop.
     """
     try:
         from kiro_crew.agent_sdk.kas_mcp_sessions import opted_out
@@ -656,8 +661,10 @@ def keeps_its_stub(server_name: str, stub_argv: list[str]) -> bool:
         name = facade.env_sidecar_name(str(args.agent or ""), server_name)
         pairs = facade._load_env_sidecar(facade._env_sidecar_dir_for_config() / name) or {}
     except (SystemExit, OSError, ValueError, AttributeError):
-        return True
-    return opted_out(pairs) or any(str(v).startswith(SECRET_URI_PREFIX) for v in pairs.values())
+        return "unreadable env"
+    if any(str(v).startswith(SECRET_URI_PREFIX) for v in pairs.values()):
+        return VAULT
+    return "opted out" if opted_out(pairs) else ""
 
 
 def secret_reference_names(env: Mapping[str, str]) -> list[str]:

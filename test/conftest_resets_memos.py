@@ -71,7 +71,6 @@ _CONTAINERS = (
     ("kiro_crew.mcp_gateway.http_front", "_REVOKED_STUBS"),
     ("kiro_crew.mcp_gateway.http_per_chat", "_COPIES"),
     ("kiro_crew.mcp_gateway.http_per_chat", "_HOLDERS"),
-    ("kiro_crew.mcp_gateway.http_front_probes", "_STARTS"),
     ("kiro_crew.mcp_gateway.http_session", "_GRANTED"),
     ("kiro_crew.acp.kas_deferral_share_fabric", "_GROUPS"),
     ("kiro_crew.acp.kas_deferral_share_fabric", "_LAST"),

@@ -12,9 +12,10 @@ import base64
 import contextlib
 import logging
 import socket
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
+from contextvars import ContextVar
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write
@@ -23,9 +24,11 @@ from kiro_crew.mcp_gateway import (
     http_front,
     http_front_carry,
     http_listener,
+    launch_approval,
     per_chat_copy,
     tab_tenancy_fabric,
 )
+from kiro_crew.mcp_gateway.hashing import hash_effective_env
 from kiro_crew.mcp_gateway.http_front_stop import leaves_to_next_daemon  # noqa: F401
 from kiro_crew.mcp_gateway.pool import PoolKey
 from kiro_crew.sandbox import (
@@ -38,6 +41,11 @@ logger = logging.getLogger(__name__)
 
 #: What starts the front once a listener comes, while this daemon has none (one or none).
 _AWAITS_LISTENER: list[Callable[[socket.socket], Awaitable[None]]] = []
+
+#: Every agent's env file by the hash of its env, while one grant asks about its servers.
+SIDECARS_READ: ContextVar[Optional[dict[str, list[dict[str, str]]]]] = ContextVar(
+    "mcp_gateway_sidecars_read", default=None
+)
 
 
 def calls_in_flight() -> int:
@@ -106,9 +114,12 @@ async def start_front(
             work_dir=work_dir,
         )
 
+    async def _startable(registers: Mapping[str, dict[str, Any]]) -> frozenset[str]:
+        return await asyncio.to_thread(_with_a_target, resolver, registers)
+
     async def _serve(sock: socket.socket) -> None:
         await http_front_carry.open_sessions(http_front_carry.sessions_path(socket_path))
-        await http_front.start(handle, sock, _shared_backend_up, _retreated, _attested)
+        await http_front.start(handle, sock, _shared_backend_up, _retreated, _attested, _startable)
 
     _AWAITS_LISTENER.clear()
     http_front._STATE.update(stopping=False, backend_ready=_shared_backend_ready)
@@ -124,6 +135,34 @@ async def start_front(
     except Exception:
         log.warning("http MCP endpoint did not start; sessions keep their stubs", exc_info=True)
     _AWAITS_LISTENER.append(_serve)
+
+
+def _with_a_target(resolver: Any, registers: Mapping[str, dict[str, Any]]) -> frozenset[str]:
+    """Those of *registers* whose shared backend a start would find a target for. BLOCKING.
+
+    The resolver's own answer for each, approval included. Asked about one server, it reads
+    every agent's env file (``launch._coherent_env_sidecars``), so these and the approvals are
+    read once here, for all of them. The start itself reads them again.
+    """
+    from kiro_crew.mcp_gateway import gatewayd as facade  # noqa: PLC0415 -- it imports this
+
+    kept = facade.pool_identity_env_keys()
+    read: dict[str, list[dict[str, str]]] = {}
+    for path in sorted(facade._env_sidecar_dir_for_config().glob("*.json")):
+        if (env := facade._load_env_sidecar(path)) is not None:
+            read.setdefault(hash_effective_env(env, identity_keys=kept), []).append(env)
+    approvals = launch_approval.load_approvals()
+    found = set()
+    token = SIDECARS_READ.set(read)
+    try:
+        for name, register in registers.items():
+            with contextlib.suppress(Exception):  # no answer is no target
+                key = PoolKey.from_register(register)
+                if facade._call_with_approval_snapshot(resolver, key, approvals) is not None:
+                    found.add(name)
+    finally:
+        SIDECARS_READ.reset(token)
+    return frozenset(found)
 
 
 def front_missing() -> bool:

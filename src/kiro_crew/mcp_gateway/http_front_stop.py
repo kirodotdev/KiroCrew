@@ -324,6 +324,7 @@ async def stop() -> None:
         backend_ready=None,
         retreated=None,
         attested=None,
+        startable=None,
     )
     if runner is not None:
         with contextlib.suppress(Exception):

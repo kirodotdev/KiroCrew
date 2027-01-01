@@ -98,7 +98,7 @@ async def test_rf_row_22_the_front_and_the_daemon_agree_on_who_is_shared(
 
     probes: dict[str, Any] = {}
 
-    async def start(handle, handed, backend_up, retreated, attested):
+    async def start(handle, handed, backend_up, retreated, attested, startable):
         probes.update(backend_up=backend_up, retreated=retreated)
 
     async def no_carry(path):

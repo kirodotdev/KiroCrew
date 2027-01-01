@@ -4,10 +4,10 @@ A server main's sharing rule stubs (the person shared it) cost one broker stub
 process per chat per server, about 19 MB, that only relays frames to the one shared
 backend gatewayd runs. The front gatewayd already runs for Kiro Crew's own servers
 now serves those too, to the session the gateway granted, and only those a session's
-own stub entries name. A person's server is served only when its shared backend is
-already up at the grant, asked without waiting; otherwise that session keeps the stub,
-whose own fallback (an exec per chat, a typed capacity error) is what a first open
-that fails needs, and the backend is warmed for the next session.
+own stub entries name. A person's server is served when its shared backend is already up
+at the grant, asked without waiting. One that is down is served only when the front can do
+what its stub would if the start is refused (``test_mcp_http_front_first_chat_fabric``);
+otherwise that session keeps the stub.
 """
 
 from __future__ import annotations

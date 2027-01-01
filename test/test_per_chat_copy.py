@@ -817,7 +817,7 @@ def test_a_scoped_chat_on_a_host_with_no_scope_keeps_its_stub(
     assert per_chat_copy.reproducible(launch) is False
 
 
-def test_a_declared_env_that_cannot_be_read_counts_as_naming_a_secret() -> None:
+def test_what_a_declared_env_says_of_a_copy_names_a_vault_secret_apart() -> None:
     import json
 
     from kiro_crew.mcp_gateway.rewriter_overlay import (
@@ -831,14 +831,16 @@ def test_a_declared_env_that_cannot_be_read_counts_as_naming_a_secret() -> None:
     sidecars.mkdir(parents=True, exist_ok=True)
     sidecar = sidecars / env_sidecar_name("a", "browser")
     sidecar.write_text(json.dumps({"A": "1"}), encoding="utf-8")
-    assert per_chat_copy.keeps_its_stub("browser", argv) is False
-    sidecar.write_text(json.dumps({"A": "secret://vault/a"}), encoding="utf-8")
-    assert per_chat_copy.keeps_its_stub("browser", argv) is True
+    assert per_chat_copy.keeps_its_stub("browser", argv) == ""
     # A server that pushes while nobody calls it starts with its session.
     sidecar.write_text(json.dumps({"KIROCREW_MCP_LAZY": "off"}), encoding="utf-8")
-    assert per_chat_copy.keeps_its_stub("browser", argv) is True
-    # A stub entry this daemon cannot read is answered as naming one.
-    assert per_chat_copy.keeps_its_stub("browser", argv[:-2]) is True
+    assert per_chat_copy.keeps_its_stub("browser", argv) not in ("", per_chat_copy.VAULT)
+    # With a secret too, no process of the chat's own could run it, lazy or not.
+    declared = {"A": "secret://vault/a", "KIROCREW_MCP_LAZY": "off"}
+    sidecar.write_text(json.dumps(declared), encoding="utf-8")
+    assert per_chat_copy.keeps_its_stub("browser", argv) == per_chat_copy.VAULT
+    # A stub entry this daemon cannot read keeps its stub: nothing says what it declares.
+    assert per_chat_copy.keeps_its_stub("browser", argv[:-2]) not in ("", per_chat_copy.VAULT)
 
 
 @pytest.mark.asyncio
