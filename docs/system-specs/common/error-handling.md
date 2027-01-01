@@ -227,34 +227,28 @@ this way.
 
 ## A session another program holds
 
-KAS lets one process at a time write a session. It loads a session that another process
-holds, then refuses its prompts with `data.errorType` `SessionHeldElsewhereError`, before
-it stores the message or asks a model. So the same message can be sent again and runs
-once. With the runtime fabric on, `acp/held_elsewhere_fabric.py` is the one place that
-reads this answer, and it raises `SessionHeldElsewhere`. Off, the engine's sentence ends
-the turn.
+KAS lets one process at a time write a session: it refuses a prompt for a session that
+another process holds before it stores the message or asks a model, so the same message can
+be sent again and runs once. With the runtime fabric on, `acp/held_elsewhere_fabric.py` is
+the one place that reads this answer (`data.errorType` `SessionHeldElsewhereError`); off,
+the engine's sentence ends the turn.
 
-When the named process is another engine of this gateway and no turn runs there, that
-engine is asked to close the session, and the first send after the close is taken. The
-close runs beside the turn (`abandoned_load_fabric.close_beside`), so a Stop never waits
-for it. A process that still holds the session after that close is treated as any other
-program: one that the engine started, or an engine that did not answer.
+When the holder is another engine of this gateway and no turn runs there, that engine is
+asked to close the session beside the turn (`abandoned_load_fabric.close_beside`), so a Stop
+never waits for the close. A dashboard chat waits for any holder as it waits for a lost
+connection (`CONNECTION_RECOVERY_WINDOW_SECS`, 5 minutes): it sends the message again on the
+same live session, which reads the newer transcript by itself. A hold ends when its process
+closes the session or ends, or 135 s after that process last renewed it. From the first
+refusal on, one `session_held_elsewhere` notice row names the program, unless an engine of
+this gateway is closing the session; after the window the error card names it, and Resume
+sends a typed message again.
 
-A dashboard chat waits for any holder as it waits for a lost connection
-(`CONNECTION_RECOVERY_WINDOW_SECS`, 5 minutes): it sends the message again on the same live
-session, which reads the newer transcript by itself, so nothing is loaded again. A hold
-ends when its process closes the session or ends, or 135 s after that process last renewed
-it, which is inside the window. One `session_held_elsewhere` notice row per wait names the
-program, from its first refusal on, whatever other errors the turn met before it. There is
-none while an engine of this gateway closes the session. When the window is over, the error
-card names the program, and Resume sends a typed message again.
-
-No surface changes the model or starts a new conversation for this error, because the
-other program would still hold the session. A run nobody watches (`stream_and_collect`), a
-channel turn ([messaging](../modules/messaging.md)) and a sub-agent with no task row (a
-temporary or incognito one) send the message again only within their own short budgets,
-then fail with the text that names the program. A sub-agent with a task row waits on the
-dependency scope `session:<id>` ([subagent](../modules/subagent.md)).
+No surface changes the model or starts a new conversation for this error, because the other
+program would still hold the session. A run nobody watches (`stream_and_collect`), a channel
+turn ([messaging](../modules/messaging.md)) and a sub-agent with no task row (temporary or
+incognito) send the message again only within their own short budgets, then fail with the
+text that names the program; a sub-agent with a task row waits on the dependency scope
+`session:<id>` ([subagent](../modules/subagent.md)).
 
 ## Backend Error Classification
 
