@@ -23,7 +23,7 @@ _LABELLING_S = 4.0
 
 @pytest.fixture
 def masked_argv(monkeypatch, tmp_path):
-    return mask_launcher_stand_in.install(monkeypatch, tmp_path)
+    return mask_launcher_stand_in.install_double(monkeypatch, tmp_path)[0]
 
 
 def _client(tmp_path) -> AcpClient:

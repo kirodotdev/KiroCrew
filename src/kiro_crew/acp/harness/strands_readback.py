@@ -23,6 +23,7 @@ from typing import IO, Any
 
 from kiro_crew import agent_sdk, platform_compat
 from kiro_crew.acp.stderr_tail import safe_stderr_tail
+from kiro_crew.sandbox_windows_launcher import STARTED_LINE
 from kiro_crew.terminal_safe import escape_hidden_characters
 
 #: The most of either stream a capture keeps: the head of stdout, where the answer
@@ -230,7 +231,11 @@ def _spelled_out(text: str) -> str:
 def stderr_tail(stderr: bytes, redact: Callable[[str], str] | None = None) -> str:
     """The last :data:`READBACK_STDERR_LINES` stderr lines, judged whole, with hidden
     characters spelled out, or ``""``."""
-    lines = [line for line in stderr.decode("utf-8", errors="replace").splitlines() if line.strip()]
+    lines = [
+        line
+        for line in stderr.decode("utf-8", errors="replace").splitlines()
+        if line.strip() and line.strip() != STARTED_LINE
+    ]
     tail = agent_sdk.published_stderr_tail(lines, " | ", READBACK_STDERR_LINES, redact=redact)
     return _spelled_out(tail)
 

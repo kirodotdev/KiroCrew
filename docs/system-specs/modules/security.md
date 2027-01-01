@@ -4489,7 +4489,9 @@ stdlib-only and does four things:
    keeper notices the child's exit only between ticks, and a tick can walk the
    trees again), and bounds the labelling itself by
    `WINDOWS_MASK_PREPARE_TIMEOUT_SECS`, so a walk longer than the child's limit does
-   not refuse the session. Every process the
+   not refuse the session. The session's stderr readers and the Strands read-back's
+   stderr tail drop the line, so it is never logged or quoted as the harness's own.
+   Every process the
    harness starts joins that Job and none can leave it: the Job allows no
    breakaway. The Job ends, and every process in it, when its one handle
    closes, which is when the launcher returns and when it is killed. So no

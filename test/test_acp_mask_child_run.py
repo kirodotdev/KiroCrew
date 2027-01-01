@@ -6,7 +6,9 @@ launcher on every platform.
 
 from __future__ import annotations
 
+import logging
 import subprocess
+from types import SimpleNamespace
 
 import mask_launcher_stand_in
 import pytest
@@ -14,14 +16,25 @@ import pytest
 from kiro_crew import platform_compat, sandbox_windows
 from kiro_crew import sandbox_windows_launcher as launcher
 from kiro_crew.acp import mask_child_run
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _CHILD_LIMIT_S = 2.0
 _LABELLING_S = 4.0
 
 
 @pytest.fixture
-def masked_argv(monkeypatch, tmp_path):
-    return mask_launcher_stand_in.install(monkeypatch, tmp_path)
+def launcher_double(monkeypatch, tmp_path):
+    return mask_launcher_stand_in.install_double(monkeypatch, tmp_path)
+
+
+@pytest.fixture
+def masked_argv(launcher_double):
+    return launcher_double[0]
+
+
+@pytest.fixture
+def killed(launcher_double):
+    return launcher_double[1]
 
 
 def _run(argv: list[str]) -> subprocess.CompletedProcess[str]:
@@ -40,12 +53,11 @@ def test_the_stand_in_writes_the_launchers_own_started_line() -> None:
     assert mask_launcher_stand_in.STARTED_LINE == launcher.STARTED_LINE
 
 
-def test_a_child_that_hangs_after_it_starts_is_still_stopped(monkeypatch, masked_argv) -> None:
-    killed: list[int] = []
-    kill = platform_compat.kill_popen_tree
-    monkeypatch.setattr(
-        platform_compat, "kill_popen_tree", lambda proc: (killed.append(proc.pid), kill(proc))
-    )
+def test_every_case_bounds_the_labelling_below_the_test_timeout(masked_argv) -> None:
+    assert mask_child_run.WINDOWS_MASK_PREPARE_TIMEOUT_SECS <= FALLBACK_TIMEOUT_SECS
+
+
+def test_a_child_that_hangs_after_it_starts_is_still_stopped(masked_argv, killed) -> None:
     with pytest.raises(subprocess.TimeoutExpired) as excinfo:
         _run(masked_argv("hang", labelling=_LABELLING_S))
     assert len(killed) == 1
@@ -54,11 +66,11 @@ def test_a_child_that_hangs_after_it_starts_is_still_stopped(monkeypatch, masked
     assert excinfo.value.timeout == round(excinfo.value.timeout, 1)
 
 
-def test_an_interrupted_wait_stops_the_tree_and_reraises(monkeypatch, masked_argv) -> None:
+def test_an_interrupted_wait_stops_the_tree_and_reraises(monkeypatch, masked_argv, killed) -> None:
     class Interrupted(BaseException):
         pass
 
-    class InterruptedLauncher(subprocess.Popen):
+    class InterruptedLauncher(mask_launcher_stand_in.FakeLauncher):
         polled = False
 
         def poll(self):
@@ -67,18 +79,13 @@ def test_an_interrupted_wait_stops_the_tree_and_reraises(monkeypatch, masked_arg
                 raise Interrupted
             return super().poll()
 
-    killed: list[int] = []
-    kill = platform_compat.kill_popen_tree
     monkeypatch.setattr(mask_child_run.subprocess, "Popen", InterruptedLauncher)
-    monkeypatch.setattr(
-        platform_compat, "kill_popen_tree", lambda proc: (killed.append(proc.pid), kill(proc))
-    )
     with pytest.raises(Interrupted):
         _run(masked_argv("never-starts", labelling=0.0))
     assert len(killed) == 1
 
 
-def test_a_reader_that_cannot_start_stops_the_tree(monkeypatch, masked_argv) -> None:
+def test_a_reader_that_cannot_start_stops_the_tree(monkeypatch, masked_argv, killed) -> None:
     class NoThread(RuntimeError):
         pass
 
@@ -89,12 +96,7 @@ def test_a_reader_that_cannot_start_stops_the_tree(monkeypatch, masked_argv) -> 
             raise NoThread
         start(self)
 
-    killed: list[int] = []
-    kill = platform_compat.kill_popen_tree
     monkeypatch.setattr(mask_child_run.threading.Thread, "start", stderr_reader_fails)
-    monkeypatch.setattr(
-        platform_compat, "kill_popen_tree", lambda proc: (killed.append(proc.pid), kill(proc))
-    )
     with pytest.raises(NoThread):
         _run(masked_argv("never-starts", labelling=0.0))
     assert len(killed) == 1
@@ -113,15 +115,12 @@ def test_a_keeper_walk_after_the_child_exits_is_allowed_for(masked_argv) -> None
     assert (completed.returncode, completed.stdout) == (0, "1.19.6")
 
 
-def test_a_launcher_that_never_starts_the_child_is_bounded(monkeypatch, masked_argv) -> None:
+def test_a_launcher_that_never_starts_the_child_is_bounded(
+    monkeypatch, masked_argv, killed
+) -> None:
     monkeypatch.setattr(
         mask_child_run, "WINDOWS_MASK_PREPARE_TIMEOUT_SECS", _LABELLING_S
     )  # flake-ok: the labelling bound under test
-    killed: list[int] = []
-    kill = platform_compat.kill_popen_tree
-    monkeypatch.setattr(
-        platform_compat, "kill_popen_tree", lambda proc: (killed.append(proc.pid), kill(proc))
-    )
     with pytest.raises(subprocess.TimeoutExpired) as excinfo:
         _run(masked_argv("never-starts", labelling=0.0))
     assert excinfo.value.timeout == _LABELLING_S
@@ -139,6 +138,36 @@ def test_the_started_line_is_not_part_of_the_childs_stderr(masked_argv) -> None:
     assert completed.returncode == 0
     assert completed.stdout == "1.19.6"
     assert completed.stderr == "child warning\n"
+
+
+@pytest.mark.xdist_group(name="subprocess_spawn")
+def test_a_real_launcher_child_is_timed_from_its_started_line(monkeypatch, tmp_path) -> None:
+    argv = mask_launcher_stand_in.install(monkeypatch, tmp_path)
+    completed = _run(argv("walks-again", output="1.19.6", labelling=_LABELLING_S))
+    assert (completed.returncode, completed.stdout) == (0, "1.19.6")
+    assert completed.stderr == "child warning\n"
+
+
+def test_stdout_past_its_bound_refuses_the_run(monkeypatch, masked_argv) -> None:
+    monkeypatch.setattr(mask_child_run, "_STDOUT_MAX_CHARS", 64)
+    monkeypatch.setattr(mask_child_run, "_STDERR_TAIL_CHARS", 64)
+    monkeypatch.setattr(mask_child_run, "_READ_CHARS", 16)
+    with pytest.raises(subprocess.SubprocessError, match="more than 64 characters"):
+        _run(masked_argv("noisy", output="100", labelling=0.0))
+
+
+def test_output_still_open_past_the_drain_wait_refuses_the_run(monkeypatch, masked_argv) -> None:
+    monkeypatch.setattr(mask_child_run, "_DRAIN_SECS", 0)
+    with pytest.raises(subprocess.SubprocessError, match="did not close"):
+        _run(masked_argv("holds-output", output="2", labelling=0.0))
+
+
+def test_only_the_tail_of_stderr_is_kept(monkeypatch, masked_argv) -> None:
+    monkeypatch.setattr(mask_child_run, "_STDERR_TAIL_CHARS", 64)
+    completed = _run(masked_argv("noisy", output="100", labelling=0.0))
+    assert completed.returncode == 0
+    assert len(completed.stdout) == 100
+    assert completed.stderr == "noise\n" * 10
 
 
 def test_an_unmasked_child_runs_as_before(monkeypatch) -> None:
@@ -161,3 +190,52 @@ def test_an_unmasked_child_runs_as_before(monkeypatch) -> None:
         "timeout": 15.0,
         "text": True,
     }
+
+
+class _Lines:
+    def __init__(self, lines):
+        self._lines = [f"{line}\n".encode() for line in lines]
+
+    async def readline(self):
+        return self._lines.pop(0) if self._lines else b""
+
+
+@pytest.mark.asyncio
+async def test_a_session_client_keeps_and_warns_nothing_for_the_started_line(caplog) -> None:
+    from kiro_crew.acp.client import AcpClient
+
+    client = AcpClient()
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.acp"):
+        await client._drain_stderr(_Lines([launcher.STARTED_LINE, "real error"]))
+    assert list(client._stderr_lines) == ["real error"]
+    logged = [r.getMessage() for r in caplog.records]
+    assert any("real error" in line for line in logged), logged
+    assert all(launcher.STARTED_LINE not in line for line in logged), logged
+
+
+@pytest.mark.asyncio
+async def test_a_session_runtime_keeps_nothing_for_the_started_line(caplog) -> None:
+    from kiro_crew.acp.runtime import AcpRuntime
+
+    runtime = AcpRuntime.__new__(AcpRuntime)
+    runtime.recording_allowed = True
+    runtime._stderr_lines = []
+    runtime._saw_auth_failure = False
+    runtime._saw_sandbox_init_failure = False
+    runtime._saw_delegate_launch_failure = False
+    runtime._initialized = False
+    runtime._first_session_ready = False
+    runtime._process = SimpleNamespace(stderr=_Lines([launcher.STARTED_LINE, "real error"]))
+    with caplog.at_level(logging.DEBUG, logger="kiro_crew.acp"):
+        await runtime._drain_stderr()
+    assert runtime._stderr_lines == ["real error"]
+    logged = [r.getMessage() for r in caplog.records]
+    assert any("real error" in line for line in logged), logged
+    assert all(launcher.STARTED_LINE not in line for line in logged), logged
+
+
+def test_the_strands_refusal_tail_leaves_out_the_started_line() -> None:
+    from kiro_crew.acp.harness import strands_readback
+
+    stderr = f"{launcher.STARTED_LINE}\nreal error\n".encode()
+    assert strands_readback.stderr_tail(stderr) == "real error"
