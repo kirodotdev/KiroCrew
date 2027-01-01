@@ -3186,8 +3186,9 @@ third-party app needs a trust grant first. The preview
 `app_agent_tool` row per tool the row's `manifest.agentTools` discloses (name and
 description) and one `app_grant` row per other permission family; the dashboard
 draws those two lists (`website/src/cards/AppToolsBody.tsx`), naming each grant with
-the title the app's page gives that family (`website/src/components/appstore/permissionTitles.ts`,
-which `AddedPermissions.tsx` reads too) and plain lines saying what the family lets
+that family's one title, which says what it lets the app do in everyday words
+(`website/src/components/appstore/permissionTitles.ts`, which the app's page, the trust
+prompt and `AddedPermissions.tsx` read too) and plain lines saying what the family lets
 the app do (`permissionDescriptions.permissionLines`: the trust prompt's, update
 prompt's or app page's own sentence where one exists, else its own), and no manifest
 key and no tip; only a family with neither shows its key, so no approved grant goes unlisted.
@@ -3354,8 +3355,13 @@ install or an import that has it, the consent box the press waits on names the a
 and what the press lets it do ("Let <app> run code on the computer that runs Kiro
 Crew", `risk_widen_ack_run_code`, the kind's `widenAck`: the Crew's computer, not always
 the one the card is read on) and stands alone in the warning
-box, which would only repeat it; an update keeps the warning that names the app
-(`risk_widen_trust_app`) and the shared box. A finished card's Undo is named for
+box, which would only repeat it. A card that trusts an app already there has a box that
+names what its code then reaches, in the trust prompt's words ("Let <app>'s code reach my
+files, saved credentials and the internet", `risk_trust_app_ack`), under a warning of its
+own (the kind's `widenNote`): a `trust.app` card, with or without a repository, says that
+the press lets the app run its own code and neither installs it nor turns it on
+(`risk_trust_app`; the app may be installed or only listed in a registry), and an update that moves a local folder's
+trust says that it then trusts the repository's code (`risk_trust_app_update`). A finished card's Undo is named for
 what it does (`change_card_catalog.undo_label`, the kind modules' `UNDO_LABELS`): an
 install's and an import's "Uninstall app", an uninstall's "Install again", an
 enable's "Turn off app", a disable's "Turn on app" and a skill install's "Remove
@@ -3363,7 +3369,9 @@ skill", each but the second the words of the card that does that change. An upda
 and a skill removal have no Undo. The name follows the kind alone, so `rebuild_record`
 takes this build's name for a stored card, as it takes its risk. The title and a finished card's line are the kind's own
 words (`title_app_install` …, `result_app_installed` …), never "Applied: …".
-An undone card of any kind reads "Undone: <title>" (`result_undone`, and
+In the dashboard an undone install or import reads "App uninstalled: <app>"
+(`result_app_uninstalled`), which is what its Undo did. Every other undone card reads
+"Undone: <title>" (`result_undone`, and for every kind
 `change_card_catalog.result_summary` for a chat app and the agent): every title a
 card that can be undone carries names the change, so "Restored: Uninstall app …"
 read as the change made again. A skill

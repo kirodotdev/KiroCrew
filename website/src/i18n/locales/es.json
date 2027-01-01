@@ -2428,6 +2428,15 @@
         "connection_calls": "Puede llamar a las herramientas de conexión que indica con tu sesión en esa conexión.",
         "browser": "Puede ver, leer o usar las pestañas del navegador de sus propios chats, según indica.",
         "host_data": "Puede leer o cambiar registros que {{productName}} guarda para ti, como tus perfiles de AWS, según indica."
+      },
+      "permissionTitles": {
+        "api": "Usar partes de {{productName}}",
+        "events": "Recibir y enviar actualizaciones en vivo",
+        "mcp_tools": "Permitir que sus agentes usen herramientas de {{productName}}",
+        "memory_own": "Guardar recuerdos propios",
+        "memory_shared": "Usar la memoria que comparten tus chats",
+        "memory_yes": "Usar la memoria",
+        "memory_value": "Usar la memoria: {{value}}"
       }
     },
     "artifactBody": {
@@ -7861,7 +7870,7 @@
       "field_workflow_command": "Comando",
       "field_workflow_source": "Script",
       "field_workflow_diff": "Cambios en el script",
-      "risk_workflow": "El script se ejecuta en este equipo cada vez que tú o un agente inician este flujo de trabajo.",
+      "risk_workflow": "El script se ejecuta en el equipo que ejecuta {{productName}} cada vez que tú o un agente inician este flujo de trabajo.",
       "press_workflow_save": "Los flujos de trabajo guardados no se pueden quitar de la biblioteca.",
       "press_workflow_update": "Las revisiones anteriores siguen guardadas en la biblioteca. Esta tarjeta no puede restaurarlas.",
       "diff_gap": "Líneas sin cambios ocultas · se muestran las líneas {{start}}–{{end}}",
@@ -7881,7 +7890,9 @@
       "file_added": "nuevo",
       "file_added_runs_code": "nuevo, ejecuta código",
       "skill_more_files": "Más archivos: {{formatted}}",
-      "risk_widen_trust_app": "{{name}} podrá ejecutar código en el equipo que ejecuta {{productName}}.",
+      "risk_trust_app": "Esto permite que {{name}} ejecute su propio código en el equipo que ejecuta {{productName}}. No instala {{name}} ni la activa.",
+      "risk_trust_app_update": "Solo confías en {{name}} desde una carpeta local. Esta actualización pasa a confiar en el código de su repositorio.",
+      "risk_trust_app_ack": "Permitir que el código de {{name}} acceda a mis archivos, mis credenciales guardadas e Internet",
       "undo_unavailable_skill_files": "No se puede deshacer: los archivos de una habilidad eliminada no se conservan.",
       "undo_unavailable_no_earlier_version": "No se puede deshacer: no se guarda ninguna versión anterior.",
       "undo_unavailable_other_version": "No se puede deshacer: el registro ofrece ahora otra versión.",
@@ -9140,7 +9151,6 @@
     },
     "appDetailPage": {
       "after_installation_run": "Después de la instalación, ejecuta:",
-      "api_access": "Acceso a la API",
       "app_not_found": "App no encontrada",
       "apps": "Apps",
       "author": "Autor:",
@@ -9191,11 +9201,6 @@
       "loading": "Cargando…",
       "loading_app_details": "Cargando los detalles de la app…",
       "mcp_servers": "Servidores MCP",
-      "mcp_tools": "Herramientas MCP",
-      "memory_app_scoped": "Memoria: solo de la app",
-      "memory_shared": "Memoria: compartida",
-      "memory_value": "Memoria: {{value}}",
-      "memory_yes": "Memoria: sí",
       "min_product_version": "{{productName}} mín.: v{{version}}",
       "network_yes": "Usar la red",
       "hidden_sessions_desc": "Los chats que crea como chats privados propios quedan fuera de tu barra lateral y tu lista de sesiones; ábrelos desde la página de la app. Sus otros chats siguen listados bajo la app. Las aprobaciones y preguntas de los chats ocultos te siguen llegando.",
@@ -9241,7 +9246,6 @@
       "updating": "Actualizando…",
       "v": "v",
       "v_2": "· v",
-      "websocket_events": "Eventos de WebSocket",
       "webhook_source_desc": "Acepta solicitudes de servicios externos, y una solicitud puede iniciar trabajo.",
       "webhook_source_id": "Nombre en la política",
       "all_contributors": "Todos los contribuyentes",

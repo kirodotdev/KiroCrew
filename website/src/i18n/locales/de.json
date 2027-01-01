@@ -2383,6 +2383,15 @@
         "connection_calls": "Die App kann die Verbindungs-Tools, die sie nennt, mit deiner Anmeldung für diese Verbindung aufrufen.",
         "browser": "Die App kann die Browser-Tabs ihrer eigenen Chats ansehen, lesen oder nutzen, wie sie angibt.",
         "host_data": "Die App kann Daten lesen oder ändern, die {{productName}} für dich aufbewahrt, etwa deine AWS-Profile, wie sie angibt."
+      },
+      "permissionTitles": {
+        "api": "Teile von {{productName}} nutzen",
+        "events": "Live-Updates erhalten und senden",
+        "mcp_tools": "Die eigenen Agenten {{productName}}-Tools nutzen lassen",
+        "memory_own": "Eigene Erinnerungen speichern",
+        "memory_shared": "Das gemeinsame Gedächtnis deiner Chats nutzen",
+        "memory_yes": "Das Gedächtnis nutzen",
+        "memory_value": "Das Gedächtnis nutzen: {{value}}"
       }
     },
     "artifactBody": {
@@ -7714,7 +7723,7 @@
       "field_workflow_command": "Befehl",
       "field_workflow_source": "Skript",
       "field_workflow_diff": "Änderungen am Skript",
-      "risk_workflow": "Das Skript läuft auf diesem Rechner bei jedem Start dieses Workflows, ob durch dich oder einen Agenten.",
+      "risk_workflow": "Das Skript läuft auf dem Computer, auf dem {{productName}} läuft, bei jedem Start dieses Workflows, ob durch dich oder einen Agenten.",
       "press_workflow_save": "Gespeicherte Workflows lassen sich nicht aus der Bibliothek entfernen.",
       "press_workflow_update": "Frühere Revisionen bleiben in der Bibliothek gespeichert. Diese Karte kann sie nicht wiederherstellen.",
       "diff_gap": "Unveränderte Zeilen ausgeblendet · angezeigt werden die Zeilen {{start}}–{{end}}",
@@ -7734,7 +7743,9 @@
       "file_added": "neu",
       "file_added_runs_code": "neu, führt Code aus",
       "skill_more_files": "Weitere Dateien: {{formatted}}",
-      "risk_widen_trust_app": "{{name}} darf dann auf dem Computer, auf dem {{productName}} läuft, Code ausführen.",
+      "risk_trust_app": "Damit darf {{name}} auf dem Computer, auf dem {{productName}} läuft, eigenen Code ausführen. {{name}} wird dadurch weder installiert noch eingeschaltet.",
+      "risk_trust_app_update": "Du vertraust {{name}} nur aus einem lokalen Ordner. Mit diesem Update gilt das Vertrauen stattdessen dem Code aus dem Repository der App.",
+      "risk_trust_app_ack": "Dem Code von {{name}} Zugriff auf meine Dateien, gespeicherten Zugangsdaten und das Internet erlauben",
       "undo_unavailable_skill_files": "Nicht rückgängig zu machen: Die Dateien eines entfernten Skills werden nicht aufbewahrt.",
       "undo_unavailable_no_earlier_version": "Nicht rückgängig zu machen: Es wird keine frühere Version aufbewahrt.",
       "undo_unavailable_other_version": "Nicht rückgängig zu machen: Die Registry bietet jetzt eine andere Version an.",
@@ -8967,7 +8978,6 @@
     },
     "appDetailPage": {
       "after_installation_run": "Führe nach der Installation aus:",
-      "api_access": "API-Zugriff",
       "app_not_found": "App nicht gefunden",
       "apps": "Apps",
       "author": "Autor:",
@@ -9018,11 +9028,6 @@
       "loading": "Wird geladen…",
       "loading_app_details": "App-Details werden geladen…",
       "mcp_servers": "MCP-Server",
-      "mcp_tools": "MCP-Werkzeuge",
-      "memory_app_scoped": "Gedächtnis: nur für diese App",
-      "memory_shared": "Gedächtnis: geteilt",
-      "memory_value": "Gedächtnis: {{value}}",
-      "memory_yes": "Gedächtnis: ja",
       "min_product_version": "Min. {{productName}}: v{{version}}",
       "network_yes": "Das Netzwerk nutzen",
       "hidden_sessions_desc": "Chats, die die App als eigene private Chats erstellt, bleiben aus deiner Seitenleiste und Sitzungsliste heraus; öffne sie auf der Seite der App. Die anderen Chats der App bleiben unter ihr aufgeführt. Freigaben und Fragen aus ausgeblendeten Chats erreichen dich weiterhin.",
@@ -9068,7 +9073,6 @@
       "updating": "Wird aktualisiert…",
       "v": "v",
       "v_2": "· v",
-      "websocket_events": "WebSocket-Ereignisse",
       "webhook_source_desc": "Nimmt Anfragen von externen Diensten an, und eine Anfrage kann Arbeit starten.",
       "webhook_source_id": "Name in der Richtlinie",
       "all_contributors": "Alle Mitwirkenden",

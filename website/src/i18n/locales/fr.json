@@ -2428,6 +2428,15 @@
         "connection_calls": "Elle peut appeler les outils de connexion qu'elle indique avec ta connexion à cette Connexion.",
         "browser": "Elle peut voir, lire ou utiliser les onglets de navigateur de ses propres chats, selon ce qu'elle indique.",
         "host_data": "Elle peut lire ou modifier des données que {{productName}} garde pour toi, comme tes profils AWS, selon ce qu'elle indique."
+      },
+      "permissionTitles": {
+        "api": "Utiliser des parties de {{productName}}",
+        "events": "Recevoir et envoyer des mises à jour en direct",
+        "mcp_tools": "Laisser ses agents utiliser les outils de {{productName}}",
+        "memory_own": "Garder ses propres souvenirs",
+        "memory_shared": "Utiliser la mémoire que partagent tes chats",
+        "memory_yes": "Utiliser la mémoire",
+        "memory_value": "Utiliser la mémoire : {{value}}"
       }
     },
     "artifactBody": {
@@ -7861,7 +7870,7 @@
       "field_workflow_command": "Commande",
       "field_workflow_source": "Script",
       "field_workflow_diff": "Modifications du script",
-      "risk_workflow": "Le script s’exécute sur cette machine à chaque lancement de ce workflow, par toi ou par un agent.",
+      "risk_workflow": "Le script s’exécute sur l’ordinateur qui exécute {{productName}} à chaque lancement de ce workflow, par toi ou par un agent.",
       "press_workflow_save": "Les workflows enregistrés ne peuvent pas être retirés de la bibliothèque.",
       "press_workflow_update": "Les révisions précédentes restent enregistrées dans la bibliothèque. Cette carte ne peut pas les restaurer.",
       "diff_gap": "Lignes inchangées masquées · lignes {{start}} à {{end}} affichées",
@@ -7881,7 +7890,9 @@
       "file_added": "ajouté",
       "file_added_runs_code": "ajouté, exécute du code",
       "skill_more_files": "Autres fichiers : {{formatted}}",
-      "risk_widen_trust_app": "{{name}} sera autorisé à exécuter du code sur l'ordinateur qui exécute {{productName}}.",
+      "risk_trust_app": "Ceci permet à {{name}} d’exécuter son propre code sur l’ordinateur qui exécute {{productName}}. Cela n’installe pas {{name}} et ne l’active pas.",
+      "risk_trust_app_update": "Tu fais confiance à {{name}} seulement depuis un dossier local. Cette mise à jour fait confiance au code de son dépôt à la place.",
+      "risk_trust_app_ack": "Autoriser le code de {{name}} à accéder à mes fichiers, à mes identifiants enregistrés et à Internet",
       "undo_unavailable_skill_files": "Impossible d'annuler : les fichiers d'une compétence supprimée ne sont pas conservés.",
       "undo_unavailable_no_earlier_version": "Impossible d'annuler : aucune version antérieure n'est conservée.",
       "undo_unavailable_other_version": "Impossible d'annuler : le registre propose maintenant une autre version.",
@@ -9140,7 +9151,6 @@
     },
     "appDetailPage": {
       "after_installation_run": "Après l'installation, exécutez :",
-      "api_access": "Accès API",
       "app_not_found": "Application introuvable",
       "apps": "Applications",
       "author": "Auteur :",
@@ -9191,11 +9201,6 @@
       "loading": "Chargement…",
       "loading_app_details": "Chargement des détails de l'application…",
       "mcp_servers": "Serveurs MCP",
-      "mcp_tools": "Outils MCP",
-      "memory_app_scoped": "Mémoire : propre à l’app",
-      "memory_shared": "Mémoire : partagée",
-      "memory_value": "Mémoire : {{value}}",
-      "memory_yes": "Mémoire : oui",
       "min_product_version": "{{productName}} min : v{{version}}",
       "network_yes": "Utiliser le réseau",
       "hidden_sessions_desc": "Les discussions qu'elle crée comme ses propres discussions privées restent hors de ta barre latérale et de ta liste de sessions ; ouvre-les depuis la page de l'application. Ses autres discussions restent listées sous l'application. Les approbations et questions des discussions masquées te parviennent toujours.",
@@ -9241,7 +9246,6 @@
       "updating": "Mise à jour…",
       "v": "v",
       "v_2": "· v",
-      "websocket_events": "Événements WebSocket",
       "webhook_source_desc": "Accepte des requêtes de services extérieurs, et une requête peut lancer du travail.",
       "webhook_source_id": "Nom dans la politique",
       "all_contributors": "Tous les contributeurs",
