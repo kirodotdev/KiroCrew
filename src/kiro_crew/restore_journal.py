@@ -18,7 +18,6 @@ each other's journal.
 
 from __future__ import annotations
 
-import errno
 import hashlib
 import json
 import logging
@@ -32,9 +31,12 @@ from kiro_crew.atomic_write import (
     atomic_write,
     fsync_dir,
     fsync_open_dir,
-    pinned_parent_replace_supported,
 )
-from kiro_crew.owner_only_files import OWNER_ONLY_DIR_MODE, OWNER_ONLY_FILE_MODE, mkdirs_owner_only
+from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE, mkdirs_owner_only
+from kiro_crew.pinned_fs import (
+    PinnedPathRefusal,
+    open_pinned_descendant_dir,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -221,8 +223,8 @@ def preflight_manifest(names: Iterable[str], *, windows: bool | None = None) -> 
     Runs over the WHOLE manifest before the first file is applied, because a partial
     restore would leave the bundle incomplete. On Windows a name Windows cannot write as
     given, or two files whose paths differ only in case as NTFS compares them, refuses
-    the whole bundle and names each one (the 2026-12-14 decision). Linux and macOS keep
-    these names unchanged. *windows* defaults to the running platform.
+    the whole bundle and names each one. Linux and macOS keep these names unchanged.
+    *windows* defaults to the running platform.
     """
     rels = list(names)
     split = [_split_rel(rel) for rel in rels]
@@ -253,70 +255,15 @@ def preflight_manifest(names: Iterable[str], *, windows: bool | None = None) -> 
         raise ValueError(f"the bundle holds names Windows cannot write as given: {shown}")
 
 
-def _pinned_walk_supported() -> bool:
-    return (
-        platform_compat.IS_POSIX
-        and hasattr(os, "O_DIRECTORY")
-        and hasattr(os, "O_NOFOLLOW")
-        and pinned_parent_replace_supported()
-    )
-
-
-def _pin_parent(home: Path, parts: tuple[str, ...]) -> int:
-    """A descriptor for ``home/<parts>``, walked one ``O_NOFOLLOW`` open at a time.
-
-    *home* is followed as given (a relocated data home is the operator's layout); every
-    component below it must be a real directory, and a missing one is created owner-only
-    (0700) and its name synced into its parent. The descriptor stays valid whatever is
-    swapped at those names afterwards.
-    """
-    cloexec = getattr(os, "O_CLOEXEC", 0)
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | cloexec
-    fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | cloexec)
-    try:
-        for name in parts:
-            try:
-                child = os.open(name, flags, dir_fd=fd)
-            except FileNotFoundError:
-                try:
-                    os.mkdir(name, OWNER_ONLY_DIR_MODE, dir_fd=fd)
-                except FileExistsError:
-                    pass  # made by a racing writer; the open below decides if it is usable
-                else:
-                    fsync_open_dir(fd, home)
-                child = _open_child(fd, name, flags)
-            except OSError as exc:
-                raise _link_refusal(name, exc) from exc
-            os.close(fd)
-            fd = child
-    except BaseException:
-        os.close(fd)
-        raise
-    return fd
-
-
-def _open_child(parent_fd: int, name: str, flags: int) -> int:
-    try:
-        return os.open(name, flags, dir_fd=parent_fd)
-    except OSError as exc:
-        raise _link_refusal(name, exc) from exc
-
-
-def _link_refusal(name: str, exc: OSError) -> OSError | ValueError:
-    if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-        return ValueError(
-            f"restored path is not inside the data home: {name!r} is a link or not a directory"
-        )
-    return exc
-
-
 def _write_by_name(target: Path, home: Path, out: bytes, mode: int, on_staged: Any) -> None:
-    """The floor where a directory cannot be pinned (Windows): refuse links, then write."""
+    """Fallback for platforms that cannot pin (Windows): refuse links, then write by name."""
     current = home
     for name in target.relative_to(home).parts[:-1]:
         current = current / name
         if platform_compat.is_link_or_junction(current):
-            raise ValueError(f"restored path is not inside the data home: {name!r} is a link")
+            raise PinnedPathRefusal(
+                f"restored path is not inside the data home: {name!r} is a link"
+            )
         if not current.exists():
             mkdirs_owner_only(current)
     atomic_write(target, out, fsync=True, mode=mode, on_staged=on_staged)
@@ -355,14 +302,15 @@ def apply_file(
     out = rewrite(data) if rewrite is not None else data
     mode = EXECUTABLE_FILE_MODE if executable else OWNER_ONLY_FILE_MODE
     target = home.joinpath(*parts)
-    if _pinned_walk_supported():
-        pin = _pin_parent(home, parts[:-1])
-        try:
+    with open_pinned_descendant_dir(
+        home, parts[:-1], what="restore target", create=True
+    ) as pin:
+        if pin is not None:
+            # Pinned path (POSIX): write through the descriptor
             atomic_write(target, out, fsync=True, mode=mode, parent_dir_fd=pin, on_staged=on_staged)
             fsync_open_dir(pin, target.parent)
-        finally:
-            os.close(pin)
-    else:
-        _write_by_name(target, home, out, mode, on_staged)
+        else:
+            # Fallback (Windows): write by name after link check
+            _write_by_name(target, home, out, mode, on_staged)
     journal.mark_applied(rel, staged_sha, _sha256(out) if out != data else None)
     return True
