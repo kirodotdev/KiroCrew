@@ -1,5 +1,6 @@
 ---
 title: A copied chat gets the files it needs from its hub
+summary: "Nothing built; it changes no code. Acceptance requested from maintainer iamwhatever, and the new card kind and wake turn from maintainer bolichen97; answers part of [#7577](https://github.com/kirodotdev/KiroCrew/issues/7577). A copied chat gets no project file or attachment today (`api_instances_send_session`); this proposes one yes per chat and crew on a card in the source chat, then sends the files over the tunnel with a list of what was sent."
 status: draft
 author: CrysisDeu
 created: 2026-12-31
