@@ -419,7 +419,11 @@ def is_inside_entry(path, root, strict=False, *, match_absent=True):
             return True
         head = os.path.dirname(head)
     try:
-        return os.path.samefile(head, base)
+        same = os.path.samefile(head, base)
+        if same and strict and not os.stat(head).st_ino:
+            # Python answers 0 for an entry Windows does not let it open.
+            raise OSError(0, "no file ID")
+        return same
     except OSError:
         if strict and head != base:
             return match_absent and not (os.path.lexists(head) or os.path.lexists(base))
@@ -427,10 +431,39 @@ def is_inside_entry(path, root, strict=False, *, match_absent=True):
 
 
 def is_entry(path, named):
-    """Whether *path* is the entry *named* itself, and not its case sibling."""
-    return os.path.normcase(path) == os.path.normcase(named) and is_inside_entry(
-        path, named, strict=True
-    )
+    """Whether *path* is the entry *named* itself, and not its case sibling.
+
+    Each part the two spell differently must be one entry, a link not followed: a link
+    to its case sibling is not that sibling. Two parts that both do not exist match, and
+    a part whose file ID cannot be read does not.
+    """
+    if os.path.normcase(path) != os.path.normcase(named):
+        return False
+
+    def entry_stat(name):
+        try:
+            return os.lstat(name)
+        except FileNotFoundError:
+            return None
+
+    path, named = os.path.normpath(path), os.path.normpath(named)
+    while path != named:
+        parent, leaf = os.path.split(path)
+        other_parent, other_leaf = os.path.split(named)
+        if leaf != other_leaf or path == parent:
+            try:
+                one, other = entry_stat(path), entry_stat(named)
+            except OSError:
+                return False
+            if one is None or other is None:
+                if one is not other:
+                    return False
+            elif not one.st_ino or not os.path.samestat(one, other):
+                return False
+        if path == parent:
+            break
+        path, named = parent, other_parent
+    return True
 
 
 def program_folders(plan):
@@ -978,6 +1011,12 @@ class Mask:
             "kiro_home": [os.path.normpath(p) for p in self._plan.get("kiro_home", [])],
         }
 
+    def _holds_policy_file(self, folder):
+        """Whether an existing policy file is *folder* or in it."""
+        return any(
+            os.path.lexists(path) and is_inside_entry(path, folder) for path in self._ceiling_paths
+        )
+
     def apply(self, user):
         """Label everything once, before the harness starts. Raises :class:`Refusal`."""
         rules = self._kiro_rules()
@@ -995,7 +1034,6 @@ class Mask:
                 f"{reason}, and a masked harness needs a project folder it can be given "
                 f"write access to; start the session in {where}"
             )
-        ceiling = [path for path in self._ceiling_paths if os.path.lexists(path)]
         for folder in self.write_folders():
             reason = project_refusal(
                 folder,
@@ -1006,7 +1044,7 @@ class Mask:
             )
             if not reason and any(is_under(folder, hidden) for hidden in self._hide):
                 reason = "a folder the harness writes is on the credential mask"
-            if not reason and any(is_inside_entry(path, folder) for path in ceiling):
+            if not reason and self._holds_policy_file(folder):
                 reason = "a folder the harness writes holds a governance policy file"
             if reason:
                 # No path: a state folder's location can come from the environment.
@@ -1093,7 +1131,7 @@ class Mask:
         would break its running session, so the folder is left as it is.
         """
         for folder in self._other_state:
-            if not is_inside_entry(path, folder):
+            if not is_inside_entry(path, folder, strict=True):
                 continue
             try:
                 current = self._label_of(folder)
@@ -1401,7 +1439,7 @@ class Mask:
         harness cannot write it, which is the safe side. A folder that is a hidden
         path, or sits in one, is refused: labelling it would open, until the hide
         pass, what another running session must not read. So is a held folder
-        :func:`project_refusal` refuses.
+        that holds a policy file or that :func:`project_refusal` refuses.
         shortcut: a file moved in while the session runs stays read-only for the
         harness until the next spawn; the keeper could walk these folders too.
         """
@@ -1427,6 +1465,8 @@ class Mask:
             )
             if reason:
                 raise OSError(0, reason)
+            if self._holds_policy_file(real):
+                raise OSError(0, "the folder holds a governance policy file")
             if not self._walk(folder, self._write_label, lambda _entry, _error: None):
                 raise OSError(_ERROR_PATH_NOT_FOUND, "the folder is a link")
         finally:

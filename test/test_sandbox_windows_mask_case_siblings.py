@@ -432,9 +432,68 @@ def test_a_name_is_the_entry_only_as_spelled_while_windows_cannot_tell(monkeypat
     Of two spellings that both do not exist, either may be meant, and nothing is there."""
     assert launcher.is_entry(str(repo / "absent.json"), str(repo / "ABSENT.json"))
 
-    def samefile(_one, _other):
+    def unreadable(_name):
         raise PermissionError(13, "access denied")
 
-    monkeypatch.setattr(os.path, "samefile", samefile)
+    monkeypatch.setattr(os, "lstat", unreadable)
     assert launcher.is_entry(str(repo / "Hooks"), str(repo / "Hooks"))
     assert not launcher.is_entry(str(repo / "Hooks"), str(repo / "hooks"))
+
+
+def test_an_entry_with_no_file_id_is_matched_by_its_spelling(monkeypatch, repo) -> None:
+    """Windows gives Python file ID 0 for an entry it may not open, and two entries with
+    ID 0 are not shown to be one."""
+    unknown = os.stat_result((0o100644, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+    upper, lower = str(repo / "Hooks"), str(repo / "hooks")
+    for name in ("stat", "lstat"):
+        real = getattr(os, name)
+
+        def answer(path, *args, _real=real, **kwargs):
+            return unknown if str(path) in (upper, lower) else _real(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, name, answer)
+    assert launcher.is_entry(upper, upper)
+    assert not launcher.is_entry(upper, lower)
+    assert not launcher.is_inside_entry(upper, lower, strict=True)
+
+
+def test_a_file_link_is_not_the_named_entry(repo) -> None:
+    link, target = repo / "Alias", repo / "alias"
+    target.touch()
+    try:
+        link.symlink_to(target)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        _missing_capability("this account cannot create a file link")
+    assert not launcher.is_entry(str(target), str(link))
+
+
+def test_a_folder_link_is_not_the_named_parent(repo) -> None:
+    link, target = repo / "Alias", repo / "alias"
+    target.mkdir()
+    (target / "item").touch()
+    make_dir_link(link, target)
+    assert not launcher.is_entry(str(target / "item"), str(link / "item"))
+
+
+def test_other_state_requires_strict_entry_comparison(monkeypatch, tmp_path, repo) -> None:
+    other = [{"env": "KC_OTHER_STATE", "home": ["repo", "hooks"], "leaf": ""}]
+    mask, _, _ = _keeper(monkeypatch, tmp_path, refuse=set(), other_state=other)
+    monkeypatch.setattr(mask, "_label_of", lambda _folder: (*launcher.WRITABLE, 0))
+
+    def unreadable(_one, _other):
+        raise PermissionError(13, "access denied")
+
+    monkeypatch.setattr(os.path, "samefile", unreadable)
+    assert not mask._in_other_low_state(str(repo / "Hooks" / "guard.json"))
+
+
+def test_the_held_folder_is_checked_before_writing_labels(monkeypatch, tmp_path, repo) -> None:
+    mask, written, _ = _keeper(
+        monkeypatch, tmp_path, refuse=set(), ceiling=[str(repo / "Hooks" / "guard.json")]
+    )
+    monkeypatch.setattr(launcher, "final_path", lambda _kernel, _handle: str(repo / "Hooks"))
+    with pytest.raises(OSError, match="holds a governance policy file"):
+        mask.label_writable(str(repo / "hooks"))
+    assert written == []
