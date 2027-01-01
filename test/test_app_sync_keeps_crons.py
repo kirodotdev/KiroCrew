@@ -439,7 +439,7 @@ def test_a_reconciler_reload_whose_enable_fails_rolls_back_retries_and_tears_dow
     assert after_failure == {}, "no app job runs while its hooks are down"
     assert armed, "the load is retried on the next tick"
     assert set(after_retry) == {KEPT}, "the retry registers the manifest crons again"
-    assert after_retry[KEPT][0] != before[KEPT][0], "recreated, not the kept job"
+    assert after_retry[KEPT] == before[KEPT], "rebuilt with its id and the person's pause"
     assert after_disable == {}, "a disable after the retry removes them"
 
 

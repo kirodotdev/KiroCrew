@@ -248,6 +248,53 @@ class TestCronRegistration:
         assert load_app_cron_defs("test-app") == before
 
     @pytest.mark.asyncio
+    async def test_disable_enable_keeps_job_id_and_pause(self, tmp_path, app_env):
+        # A disable removes the app's jobs and an enable rebuilds them from the
+        # manifest. The rebuilt job must come back with the id it had and, when the
+        # person paused it, still paused: the manifest's `enabled` is only the state
+        # of a job that never existed.
+        from kiro_crew.apps.bridges import deregister_app_crons_from_service
+        from kiro_crew.cron import CronService
+
+        src = _make_app_source(tmp_path)
+        install_app(src)
+        manifest = AppManifest.from_json_file(
+            app_env["home"] / "apps" / "test-app" / APP_MANIFEST_FILENAME
+        )
+        _register_crons("test-app", manifest)
+        svc = CronService(base_dir=app_env["home"] / "crons")
+        await svc.start()
+        try:
+            await register_app_crons_with_service("test-app", svc)
+            (job,) = [
+                j for j in svc.list_jobs(include_disabled=True) if j.name == "test-app/refresh"
+            ]
+            assert await svc.enable_job_async(job.id, False)
+
+            assert await deregister_app_crons_from_service("test-app", svc) == 1
+            assert not [
+                j for j in svc.list_jobs(include_disabled=True) if j.name == "test-app/refresh"
+            ]
+            assert await register_app_crons_with_service("test-app", svc) == ["test-app/refresh"]
+
+            (back,) = [
+                j for j in svc.list_jobs(include_disabled=True) if j.name == "test-app/refresh"
+            ]
+            assert back.id == job.id
+            assert back.enabled is False and back.user_paused is True
+
+            # Resumed, then restarted again: it comes back on, with the same id.
+            assert await svc.enable_job_async(back.id, True)
+            await deregister_app_crons_from_service("test-app", svc)
+            await register_app_crons_with_service("test-app", svc)
+            (again,) = [
+                j for j in svc.list_jobs(include_disabled=True) if j.name == "test-app/refresh"
+            ]
+            assert again.id == job.id and again.enabled is True
+        finally:
+            await svc.stop()
+
+    @pytest.mark.asyncio
     async def test_register_with_running_service_arms_timer_on_loop(self, tmp_path, app_env):
         # register_app_crons_with_service is async: it awaits the async CronSDK
         # mutation API (add_job -> CronService.add_job_async), which offloads the

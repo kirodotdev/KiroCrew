@@ -807,6 +807,15 @@ async def register_app_crons_with_service(
     from kiro_crew.apps import protected_app_state
 
     deleted = await asyncio.to_thread(protected_app_state.deleted_app_crons, app_name)
+    # The id and the owner's pause of each job the last disable removed, so the
+    # job it rebuilds below is the same job, still paused if the owner paused it.
+    from kiro_crew.apps import kept_app_crons
+
+    kept = await asyncio.to_thread(kept_app_crons.read, app_name)
+    # shortcut: the id check reads the service's in-memory jobs, not the store under
+    # its lock; another job taking the id between the two is not caught. Move the
+    # check into the locked add if that is ever seen.
+    taken_ids = {j.id for j in cron_service.list_jobs(include_disabled=True)} if kept else set()
 
     # circular import: mcp_cron → security → ... → hooks_integration → bridges
     from kiro_crew.mcp_cron import (
@@ -974,9 +983,17 @@ async def register_app_crons_with_service(
             # existing_jobs snapshot above remains only a cheap fast path to
             # skip vetting for jobs already up to date; this call is the
             # authority.
+            job_id = ""
+            if not replacing and name in kept:
+                # The owner's pause, or resume, outranks the manifest's initial state.
+                enabled = not kept[name]["paused"]
+                if kept[name]["id"] not in taken_ids:
+                    job_id = kept[name]["id"]
+            kept_id: dict[str, Any] = {"job_id": job_id} if job_id else {}
             job = await sdk.add_job_if_absent_async(
                 name=name,
                 enabled=enabled,
+                **kept_id,
                 **fields,
             )
             if job is None:
@@ -1057,7 +1074,32 @@ async def deregister_app_crons_reporting_failures(app_name: str, cron_service: A
         return 0
     sdk = CronSDK(app_name, cron_service)
     try:
+        from kiro_crew.apps import kept_app_crons
+
+        # Read before the removal: the next enable rebuilds these manifest jobs (a
+        # stamped job) under the same id and with the owner's pause. A job the app
+        # made at runtime carries no stamp and is its own to make again.
+        # shortcut: the service's in-memory jobs, which can lag a pause another
+        # process made by up to one timer poll; read the store under the removal's
+        # lock if that is ever seen.
+        jobs = list(sdk.list_jobs())
         removed = await sdk.remove_all_async()
+        keep = {
+            j.name: {"id": j.id, "paused": bool(j.user_paused)}
+            for j in jobs
+            if j.app_manifest_digest
+        }
+        if keep:
+            try:
+                await asyncio.to_thread(kept_app_crons.remember, app_name, keep)
+            except (OSError, ValueError):
+                # The jobs are gone either way; without the record they come back as
+                # the manifest declares them, as they did before it existed.
+                logger.warning(
+                    "App %s: could not record its cron jobs' ids and pauses",
+                    app_name,
+                    exc_info=True,
+                )
         # Any completed full removal settles a rollback the hook reconciler still
         # owes this app. Without this, a dashboard disable that removed the jobs,
         # then a re-enable that registered fresh ones, would leave the marker set

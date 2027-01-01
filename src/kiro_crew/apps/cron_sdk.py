@@ -648,8 +648,13 @@ class CronSDK:
         auto_pause_after_failures: int | None = None,
         alert_after_failures: int | None = None,
         hook: str = "",
+        job_id: str = "",
     ) -> Any:
         """Atomic add-if-absent by job name; returns None when already present.
+
+        ``job_id`` is the id a disable removed the job under, which the bridge
+        passes so an enable rebuilds the job with the id it had; empty (and any
+        value ``build_job`` refuses) means a new id.
 
         Routes through ``CronService.add_job_if_absent``, whose existence check
         and append happen under ONE store file lock after a fresh ``_sync()`` —
@@ -677,12 +682,14 @@ class CronSDK:
         # and memoises it -- so the walk happens once per instance rather than
         # once per job, and never on the loop.
         script = await asyncio.to_thread(self._vet_command_script, name, command, script)
+        kept_id = {"job_id": job_id} if job_id else {}
         job = await self._cron.add_job_if_absent_async(
             # Owner-scoped, as list_jobs is: names are not unique in the store, so a
             # user's or another app's job of the same name must not count as present.
             lambda existing, n=name, o=self._owner_prefix: (
                 existing.name == n and getattr(existing, "created_by", "") == o
             ),
+            **kept_id,
             **self._add_job_kwargs(
                 name, message,
                 every_secs=every_secs, cron_expr=cron_expr, agent=agent,

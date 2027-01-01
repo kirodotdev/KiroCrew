@@ -475,9 +475,11 @@ each replaced field with its old and new value (a WARNING line ending in
 
 > **Caveat:** disabling an app deletes its registered cron jobs when a cron
 > service is reachable, and re-enabling the app re-registers them from the
-> manifest. A cron shipped with `"enabled": false` that a user later resumed
-> will therefore be reset back to the paused state after an app disable →
-> re-enable cycle and must be resumed again. A job the disable could not remove
+> manifest. Each job comes back under the id it had, and a pause or resume the
+> user made survives the cycle: a cron shipped with `"enabled": false` that the
+> user resumed stays on, and one the user paused stays paused. The manifest's
+> `enabled` applies only to a job registered for the first time, and an
+> uninstall forgets the kept ids and pauses. A job the disable could not remove
 > stays in the store but does not run while the app is disabled: each fire is
 > skipped and the run is marked as an error. It runs again once the app is
 > re-enabled.
