@@ -33,7 +33,7 @@ from kiro_crew.mcp_file_save import read_settled
 from kiro_crew.member_memory_backup import hold_stores_for_read
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
 from kiro_crew.notifications.bus import without_restricted_notes
-from kiro_crew.owner_only_files import mkdirs_owner_only, owner_only_opener
+from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.sandbox_leaves import _CREW_HIDDEN_LEAVES
 from kiro_crew.snapshot_archive import (
     MANIFEST_VERSION,
@@ -606,136 +606,127 @@ def _build_snapshot(
         # spent and no unrestorable file lands where `--keep` and restore look.
         _refuse_oversized_tree(stage, max_bytes=max_archive_bytes)
 
-        # Tarball — write to temp file and rename atomically to avoid corrupt partials.
-        # The bundle carries credentials, so a folder made here is owner-only and the
-        # temp is created 0600 before its first byte: a chmod after the write would not
-        # revoke a descriptor another account opened during it. The temp is opened
-        # exclusively outside the try, so a clash never unlinks a temp this run did not make.
-        mkdirs_owner_only(out)
+        # Output path for the tarball
         outfile = out / f"{name}.tar.gz"
 
-        # Always write the local tarball first, then optionally upload to remote target.
-        # F2 fix: This ensures outfile exists before snapshot_main calls stat() on it.
-        tmp_tar = outfile.with_suffix(".tar.gz.tmp")
-        raw = open(tmp_tar, "xb", opener=owner_only_opener)
-        try:
-            with raw, tarfile.open(fileobj=raw, mode="w:gz") as tar:
-                tar.add(str(stage), arcname=arcname, filter=_data_filter)
-            # Lock the archive down BEFORE it is published: it can hold sel_hmac.key.
-            # This sets the Windows owner-only ACE and re-asserts the POSIX mode.
-            # restrict_to_owner fails loud (chmod_safe would swallow OSError), so a
-            # failure publishes nothing. A same-directory rename keeps the Windows
-            # owner-only ACE. It retries the Windows sharing violation a scanner holding
-            # the fresh temp causes, as the restore does.
-            platform_compat.restrict_to_owner(str(tmp_tar))
-            replace_with_retry(tmp_tar, outfile)
-        except BaseException:
-            tmp_tar.unlink(missing_ok=True)
-            raise
+        # Generate tarball data into memory
+        tar_buffer = io.BytesIO()
+        with tarfile.open(fileobj=tar_buffer, mode="w:gz") as tar:
+            tar.add(str(stage), arcname=arcname, filter=_data_filter)
+        tarball_data = tar_buffer.getvalue()
+        tarball_sha = hashlib.sha256(tarball_data).hexdigest()
 
-        if backup_target is not None:
-            # Check if this is a LocalDirectoryBackupTarget (pass-through for local writes).
-            # Local targets don't need the upload branch — the file was already written above.
-            from kiro_crew.backup_target_local import LocalDirectoryBackupTarget
+        # backup_target is ALWAYS provided by snapshot_main (LocalDirectoryBackupTarget
+        # for local writes, or a remote target). The file write happens through the target.
+        if backup_target is None:
+            raise ValueError(
+                "backup_target is required; snapshot_main should provide "
+                "LocalDirectoryBackupTarget for local writes"
+            )
 
-            if isinstance(backup_target, LocalDirectoryBackupTarget):
-                # Local target: the file was already written by the code above.
-                # No need for install_id, no redaction re-read, no upload.
-                return outfile
+        # For remote targets, check redaction before upload
+        from kiro_crew.backup_target_local import LocalDirectoryBackupTarget
 
-            # Upload to BackupTarget after writing local file (F2 fix).
+        is_local = isinstance(backup_target, LocalDirectoryBackupTarget)
+
+        if not is_local:
+            # Remote target: require install_id and check redaction
             if install_id is None:
-                raise ValueError("install_id is required when backup_target is given")
+                raise ValueError("install_id is required for remote backup targets")
 
             # F1 fix: Check redaction and prepare redacted copy if needed.
-            # Import here to avoid circular dependency.
             from kiro_crew.snapshot import RedactionFailed, prepare_redacted_copy
 
-            upload_path = outfile
-            redact_workdir = scratch_tree(out, "redact")
+            # Write temp tarball for redaction check
+            mkdirs_owner_only(out)
+            tmp_for_redact = outfile.with_suffix(".tar.gz.redact-check")
             try:
-                # prepare_redacted_copy returns None if redaction is off, or the
-                # redacted archive path if redaction is on. It raises RedactionFailed
-                # if redaction is on but fails.
-                redacted = prepare_redacted_copy(outfile, redact_workdir, list(selected))
-                if redacted is not None:
-                    upload_path = redacted
-            except RedactionFailed:
-                # Redaction failed — refuse to upload unredacted data.
-                raise
+                with open(tmp_for_redact, "wb") as f:
+                    f.write(tarball_data)
+                redact_workdir = scratch_tree(out, "redact")
+                try:
+                    redacted = prepare_redacted_copy(tmp_for_redact, redact_workdir, list(selected))
+                    if redacted is not None:
+                        # Use redacted data for upload
+                        tarball_data = redacted.read_bytes()
+                        tarball_sha = hashlib.sha256(tarball_data).hexdigest()
+                except RedactionFailed:
+                    raise
+            finally:
+                tmp_for_redact.unlink(missing_ok=True)
 
-            # Read the (possibly redacted) tarball for upload.
-            data = upload_path.read_bytes()
-            sha = hashlib.sha256(data).hexdigest()
+        # Use a synthetic install_id for local targets (they don't need a real one)
+        effective_install_id = install_id or "local"
 
-            # F7 fix: Use full install_id in label to avoid collisions.
-            # The label must be unique per account, and truncating to 8 chars
-            # causes collisions for installs like "test-install-001" and "test-install-002".
-            set_result = backup_target.create_set(install_id, f"kirocrew-{install_id}")
-            set_id = set_result["setId"]
+        # F7 fix: Use full install_id in label to avoid collisions.
+        set_result = backup_target.create_set(
+            effective_install_id, f"kirocrew-{effective_install_id}"
+        )
+        set_id = set_result["setId"]
 
-            # F3 fix: Read the set's current head to pass as if_head for compare-and-set.
-            # list_sets returns each set's headRunId, which we need for the commit.
-            sets_info = backup_target.list_sets()
-            current_head: str | None = None
-            for s in sets_info.get("sets", []):
-                if s.get("setId") == set_id:
-                    current_head = s.get("headRunId")
-                    break
+        # F3 fix: Read the set's current head to pass as if_head for compare-and-set.
+        sets_info = backup_target.list_sets()
+        current_head: str | None = None
+        for s in sets_info.get("sets", []):
+            if s.get("setId") == set_id:
+                current_head = s.get("headRunId")
+                break
 
-            # Begin a run.
-            run_result = backup_target.begin_run(
-                set_id, install_id=install_id, base_run_id=current_head
+        # Begin a run.
+        run_result = backup_target.begin_run(
+            set_id, install_id=effective_install_id, base_run_id=current_head
+        )
+        run_id = run_result["runId"]
+
+        # F4 fix: Split large archives into bounded packs.
+        MAX_PACK_BYTES = 48 * 1024 * 1024
+        pack_shas: list[str] = []
+
+        if len(tarball_data) <= MAX_PACK_BYTES:
+            # Small archive: upload as single pack
+            upload_result = backup_target.create_pack_upload(
+                set_id, run_id, tarball_sha, len(tarball_data)
             )
-            run_id = run_result["runId"]
-
-            # F4 fix: Split large archives into bounded packs.
-            # The target rejects packs over 48 MiB, so we need to chunk.
-            MAX_PACK_BYTES = 48 * 1024 * 1024
-            pack_shas: list[str] = []
-
-            if len(data) <= MAX_PACK_BYTES:
-                # Small archive: upload as single pack
-                upload_result = backup_target.create_pack_upload(set_id, run_id, sha, len(data))
+            if not upload_result.get("exists"):
+                _upload_with_retry(backup_target, upload_result["uploadId"], tarball_data)
+            pack_shas.append(tarball_sha)
+        else:
+            # F4 fix: Large archive: split into chunks
+            offset = 0
+            while offset < len(tarball_data):
+                chunk = tarball_data[offset : offset + MAX_PACK_BYTES]
+                chunk_sha = hashlib.sha256(chunk).hexdigest()
+                upload_result = backup_target.create_pack_upload(
+                    set_id, run_id, chunk_sha, len(chunk)
+                )
                 if not upload_result.get("exists"):
-                    _upload_with_retry(backup_target, upload_result["uploadId"], data)
-                pack_shas.append(sha)
-            else:
-                # F4 fix: Large archive: split into chunks
-                offset = 0
-                while offset < len(data):
-                    chunk = data[offset : offset + MAX_PACK_BYTES]
-                    chunk_sha = hashlib.sha256(chunk).hexdigest()
-                    upload_result = backup_target.create_pack_upload(
-                        set_id, run_id, chunk_sha, len(chunk)
-                    )
-                    if not upload_result.get("exists"):
-                        _upload_with_retry(backup_target, upload_result["uploadId"], chunk)
-                    pack_shas.append(chunk_sha)
-                    offset += MAX_PACK_BYTES
+                    _upload_with_retry(backup_target, upload_result["uploadId"], chunk)
+                pack_shas.append(chunk_sha)
+                offset += MAX_PACK_BYTES
 
-            # Create and commit manifest with pack list.
-            manifest_data = json.dumps(
-                {
-                    "tarball_sha256": sha,
-                    "manifest": manifest,
-                    "packs": pack_shas,  # F4: List of pack shas for reassembly
-                }
-            ).encode()
-            manifest_sha = hashlib.sha256(manifest_data).hexdigest()
-            manifest_upload = backup_target.create_manifest_upload(
-                set_id, run_id, manifest_sha, len(manifest_data)
-            )
-            backup_target.put_upload(manifest_upload["uploadId"], manifest_data)
+        # Create and commit manifest with pack list.
+        manifest_upload_data = json.dumps(
+            {
+                "tarball_sha256": tarball_sha,
+                "manifest": manifest,
+                "packs": pack_shas,  # F4: List of pack shas for reassembly
+            }
+        ).encode()
+        manifest_sha = hashlib.sha256(manifest_upload_data).hexdigest()
+        manifest_upload = backup_target.create_manifest_upload(
+            set_id, run_id, manifest_sha, len(manifest_upload_data)
+        )
+        backup_target.put_upload(manifest_upload["uploadId"], manifest_upload_data)
 
-            # F3 fix: Commit with the current head for compare-and-set.
-            backup_target.commit_run(
-                set_id,
-                run_id,
-                manifest_sha256=manifest_sha,
-                manifest_upload_id=manifest_upload["uploadId"],
-                if_head=current_head,
-            )
+        # F3 fix: Commit with the current head for compare-and-set.
+        # For LocalDirectoryBackupTarget, this is where the actual file write happens.
+        backup_target.commit_run(
+            set_id,
+            run_id,
+            manifest_sha256=manifest_sha,
+            manifest_upload_id=manifest_upload["uploadId"],
+            if_head=current_head,
+        )
 
     return outfile
 
