@@ -751,7 +751,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   const {
     decideRow, switchAgent, pickModel, setProject, projectSwitching,
   } = useSessionChoices({
-    dispatch, queryClient, activeSlot, codexPairModels, setModelDropdown, modelPickerReturnsFocusRef, setPendingAgent, setPendingModel, setPendingProject,
+    dispatch, queryClient, activeSlot, codexPairModels, advertisedModels: availableModels, setModelDropdown, modelPickerReturnsFocusRef, setPendingAgent, setPendingModel, setPendingProject,
   })
 
   const currentSlot = slots.find(s => s.key === activeSlot)
