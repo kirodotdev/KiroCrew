@@ -76,6 +76,7 @@ BEHIND_READY = (
     "kiro_crew.channel_host.wake_receiver",
     "kiro_crew.scheduling.default_store",
     "kiro_crew.dashboard.webhook_inbox",
+    "kiro_crew.dashboard.webhook_wake_inbox_boot",
     "kiro_crew.computer_use.driver_removal_migration",
     # A step before ready has loaded these in most starts; they cost nothing then.
     "kiro_crew.dashboard.crew_work",
@@ -97,18 +98,21 @@ BEHIND_READY = (
 #: look the config watch takes at its files.
 END_OF_START = (
     "kiro_crew.config.config_history_writes",
+    "kiro_crew.config.live_last_good",
     "kiro_crew.config.unstatable",
     "kiro_crew.mcp_gateway.evaluate",
     "kiro_crew.slack.owner_claim",
     "kiro_crew.slack.reconnect",
 )
 #: Every new agent process: its environment, in a gateway under a central policy, its
-#: sign-in, and the OAuth client of a connected MCP server.
+#: sign-in, the OAuth client of a connected MCP server, and the lookup of a server's
+#: command in the desktop app's current runtime.
 EACH_AGENT = (
     "kiro_crew.auth.bridge",
     "kiro_crew.auth.provider",
     "kiro_crew.connections.crew_oauth",
     "kiro_crew.connections.oauth_clients",
+    "kiro_crew.moved_bundle_command",
     "kiro_crew.platform.enterprise_policy_fetch",
 )
 #: The rest of a turn that runs while the files go: whether its next tool call may run, the
@@ -117,17 +121,26 @@ REST_OF_A_TURN = (
     "kiro_crew.agent_sdk.kas_child_finished",
     "kiro_crew.apps.agent_turn_limits",
     "kiro_crew.apps.crew_api_grant",
+    "kiro_crew.computer_use.card_control",
     "kiro_crew.computer_use.desktop_agent",
+    "kiro_crew.dashboard.approval_card_wait",
+    "kiro_crew.dashboard.completion_steer",
+    "kiro_crew.dashboard.computer_card",
     "kiro_crew.dashboard.crewmate_worker_reload",
+    "kiro_crew.dashboard.decision_cards_busy",
     "kiro_crew.dashboard.desktop_run_end",
     "kiro_crew.dashboard.engine_subagent_record",
     "kiro_crew.dashboard.handlers.work_ledger",
     "kiro_crew.dashboard.kas_workflow_triggers",
+    "kiro_crew.dashboard.live_voice_cards",
+    "kiro_crew.dashboard.mcp_watch_turns",
     "kiro_crew.dashboard.relay_spans",
     "kiro_crew.dashboard.resource_wake_held",
+    "kiro_crew.dashboard.mcp_wake_held",
     "kiro_crew.dashboard.session_send_receipts",
     "kiro_crew.dashboard.steer_retract",
     "kiro_crew.dashboard.workflow_step_mode",
+    "kiro_crew.hook_approval_events",
     "kiro_crew.hook_scope",
     "kiro_crew.notifications.bridge_approval_note",
     "kiro_crew.person_ask",
@@ -152,6 +165,7 @@ HELD_JOBS = (
     "kiro_crew.history_vectors_fill",
     "kiro_crew.memory_self_repair",
     "kiro_crew.memory_startup_prebuild",
+    "kiro_crew.notifications.agent_overrides_note",
     "kiro_crew.notifications.config_history_note",
     "kiro_crew.notifications.config_loss_notes",
     "kiro_crew.recall_pool",
@@ -159,6 +173,7 @@ HELD_JOBS = (
 #: A stop, a restart, an update installed at a start and the overnight one, and the
 #: sign-in check of the request that asks for one.
 THE_END = (
+    "kiro_crew._durable_vouch",
     "kiro_crew.adaptive.controller",
     "kiro_crew.apps.pane_ports",
     "kiro_crew.apps.sandboxed_child_host",
@@ -172,10 +187,13 @@ THE_END = (
     "kiro_crew.connected_computers.disable",
     "kiro_crew.connections.warm",
     "kiro_crew.dashboard.goal_reminder",
+    "kiro_crew.dashboard.mcp_subscription_switches",
+    "kiro_crew.dashboard.pending_restart",
     "kiro_crew.dashboard.stale_wake",
     "kiro_crew.dashboard.stop_report_hold",
     "kiro_crew.diag.recorder",
     "kiro_crew.eventlog_hooks",
+    "kiro_crew.kas_workflows.launch_setting",
     "kiro_crew.kas_workflows.router",
     "kiro_crew.kas_workflows.wire",
     "kiro_crew.mcp_gateway.overlay_refresh",

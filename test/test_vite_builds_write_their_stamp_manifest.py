@@ -9,7 +9,7 @@ shipped one carries. ``npm run build`` runs the generator as its first step.
 
 This test finds every place a build starts from a command line (the
 ``website/package.json`` scripts, every workflow step and the prepare-pr
-profile) and holds each direct ``vite build`` to a manifest writer earlier in
+floor) and holds each direct ``vite build`` to a manifest writer earlier in
 the same command chain or job, so a new build path without one fails here. Builds
 a script starts from JavaScript are outside this scan: the i18n render gate
 (``website/scripts/check-i18n-render.mjs``) and the Overview suppression
@@ -24,20 +24,14 @@ import re
 from pathlib import Path
 
 import pytest
-import yaml
+from skill_script_helpers import prepare_pr_floor
+from yaml_helpers import load_yaml_text
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_JSON = REPO_ROOT / "website" / "package.json"
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
-PROFILE = (
-    REPO_ROOT
-    / "src"
-    / "kiro_crew"
-    / "builtin_skills"
-    / "kirocrew-dev"
-    / "kirocrew-prepare-pr"
-    / "profiles"
-    / "kirocrew.json"
+SKILL_DIR = (
+    REPO_ROOT / "src" / "kiro_crew" / "builtin_skills" / "kirocrew-dev" / "kirocrew-prepare-pr"
 )
 
 # A direct build: `vite build`, `npx vite build`, `node .../vite/bin/vite.js build`.
@@ -84,7 +78,7 @@ def _entry_points() -> list[tuple[str, bool]]:
         # This runs at import, on every worker: parse only a workflow that can hold a build.
         if not _VITE_BUILD.search(text):
             continue
-        jobs = (yaml.safe_load(text) or {}).get("jobs") or {}
+        jobs = (load_yaml_text(text) or {}).get("jobs") or {}
         for job_id, job in jobs.items():
             written = False
             for index, step in enumerate((job or {}).get("steps") or []):
@@ -93,10 +87,8 @@ def _entry_points() -> list[tuple[str, bool]]:
                     label = step.get("name") or f"steps[{index}]"
                     where = f".github/workflows/{path.name} jobs.{job_id}: {label}"
                     written = chain(where, _commands(run), written)
-    profile = json.loads(PROFILE.read_text(encoding="utf-8"))
-    for key in ("setup", "gates"):
-        for index, command in enumerate(profile.get(key) or []):
-            chain(f"profiles/kirocrew.json {key}[{index}]", _commands(command))
+    for index, command in enumerate(prepare_pr_floor(SKILL_DIR)):
+        chain(f"kirocrew-prepare-pr floor[{index}]", _commands(command))
     return found
 
 
@@ -112,7 +104,7 @@ def test_the_scan_sees_every_kind_of_build_entry_point() -> None:
         "website/package.json scripts.bench:render:build",
         ".github/workflows/ci.yml jobs.bundle-size: Build in analyze mode",
         ".github/workflows/main-ratchet-audit.yml jobs.",
-        "profiles/kirocrew.json gates[",
+        "kirocrew-prepare-pr floor[",
     ):
         assert any(w.startswith(expected) for w in where), (expected, where)
 

@@ -864,7 +864,12 @@ class TestFailedMcpBrokerStartIsRetried:
                 "the dashboard was wired at boot with no broker and never saw the "
                 "one the retry brought up"
             )
-            set_refresher.assert_called_once_with(orch._refresh_mcp_overlays)
+            set_refresher.assert_called_once()
+            refresh, apply, targets = set_refresher.call_args.args
+            assert (refresh, apply) == (orch._refresh_mcp_overlays, orch._apply_mcp_stub)
+            # The third hook reads the launches the running broker serves.
+            orch._mcp_target_env = {"X": "y"}
+            assert targets() == {"X": "y"}
             messages = [r.getMessage() for r in caplog.records]
             assert sum("retrying on the L4 schedule" in m for m in messages) == 1
             assert any("broker ready" in m for m in messages)

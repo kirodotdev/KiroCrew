@@ -1252,6 +1252,29 @@ def test_a_route_reached_through_a_dot_token_is_refused_as_that_route_is(
 @pytest.mark.parametrize(
     "path",
     [
+        "/api/skills/../steering",
+        "/api/cloud/launch/..%2F..%2Fsteering",
+        "/api/cloud/launch/..%2F..%2Fsteering/task",
+    ],
+)
+def test_a_path_that_climbs_from_one_listed_read_into_another_is_refused(
+    granted, rows, events, checkout, minted, path: str
+) -> None:
+    """A token that holds ``..`` matches the listed route it sits in and, once resolved,
+    another listed route. The call is refused as a credential route with nothing minted
+    and nothing sent. Which of the two entries' words it carries is not pinned here."""
+    for read in pods.READ_METHODS:
+        with pytest.raises(pods.AppPodRefused) as caught:
+            _run(_api(checkout, read, path))
+        assert caught.value.code == pods.CREDENTIAL_ROUTE, (read, path)
+    assert events == []
+    assert {row["outcome"] for row in rows} == {"denied"}
+    assert all(row["error"].startswith(pods.CREDENTIAL_ROUTE) for row in rows)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
         "/health",
         "/kas-login",
         "/kas-bundle",

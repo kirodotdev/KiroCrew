@@ -108,12 +108,12 @@ def click(
         if method == CLICK_METHOD_ACCESSIBILITY:
             return self._press(app, rec, req, moves)
         if method == CLICK_METHOD_APP_POST:
-            return self._posted_click(app, req)
+            return self._posted_click(app, req, moves)
         if method == CLICK_METHOD_SKY_CLICK:
             return _fail(_REFUSE_SKY_CLICK)
         return _fail(ERR_UNKNOWN_CLICK_METHOD.format(method=req.method))
 
-    return moves.report(_guarded("click", _named("click", run)))
+    return moves.report(_guarded("click", _named("click", run)), clicks=req.count)
 
 
 def _press(
@@ -211,7 +211,9 @@ def _button(self: LinuxBackend, name: str) -> int:
     return button
 
 
-def _posted_click(self: LinuxBackend, app: AppRef, req: ClickRequest) -> DriverResult:
+def _posted_click(
+    self: LinuxBackend, app: AppRef, req: ClickRequest, moves: _Moves
+) -> DriverResult:
     from kiro_crew.computer_use import x11_input
 
     if req.point is None:
@@ -223,7 +225,9 @@ def _posted_click(self: LinuxBackend, app: AppRef, req: ClickRequest) -> DriverR
         refusal = floors.check_point_in_window(app, _bounds(win), [req.point])
         if refusal:
             return _fail(refusal)
-        x11_input.post_click(sess.conn, win, x, y, button=button, count=req.count)
+        x11_input.post_click(
+            sess.conn, win, x, y, button=button, count=req.count, went_out=moves.went_out
+        )
     text = _RESULT_POSTED_CLICK.format(
         button=req.button, x=x, y=y, app=_label(app), count=req.count
     )
@@ -234,18 +238,31 @@ def _global_click(
     self: LinuxBackend, app: AppRef, req: ClickRequest, moves: _Moves
 ) -> DriverResult:
     from kiro_crew.computer_use import x11_input, x11_windows
+    from kiro_crew.computer_use.x11_wire import X11RequestError
 
     if req.point is None:
         return _fail(ERR_POINT_REQUIRED.format(method=req.method))
     button = self._button(req.button)
     x, y = _check_point(req.point)
+    not_owned = ERR_POINT_NOT_OWNED.format(x=x, y=y, app=app.label, winner="")
     with self._input_session(self._deadline()) as sess:
         opcode = x11_input.require_xtest(sess.conn, what=_WHAT_GLOBAL_CLICK)
         win = self._window(sess, app)
-        if not x11_windows.owns_point(sess.conn, win, x, y):
-            return _fail(ERR_POINT_NOT_OWNED.format(x=x, y=y, app=app.label, winner=""))
-        # A pointer grab sends every XTest button to the grabbing client.
-        x11_input.require_pointer_free(sess.conn, app_label=_label(app))
+
+        def elsewhere() -> str | None:
+            try:
+                if not x11_windows.owns_point(sess.conn, win, x, y):
+                    return not_owned
+                # A pointer grab sends every XTest button to the grabbing client.
+                x11_input.require_pointer_free(sess.conn, app_label=_label(app))
+            except X11RequestError:  # the window is gone
+                return not_owned
+            except x11_input.InputRefused as grabbed:
+                return str(grabbed)
+            return None
+
+        if refused := elsewhere():
+            return _fail(refused)
         x11_input.xtest_click(
             sess.conn,
             opcode,
@@ -256,6 +273,8 @@ def _global_click(
             clock=self._clock,
             sleep=self._sleep,
             moved=moves.aimed,
+            went_out=moves.went_out,
+            elsewhere=elsewhere,
         )
     text = _RESULT_GLOBAL_CLICK.format(
         button=req.button, x=x, y=y, app=_label(app), count=req.count
@@ -308,6 +327,7 @@ def _drag(
                 clock=self._clock,
                 sleep=self._sleep,
                 moved=moves.aimed,
+                went_out=moves.went_out,
             )
             text = _RESULT_GLOBAL_DRAG.format(x0=x0, y0=y0, x1=x1, y1=y1, shape=shape)
             return DriverResult(ok=True, text=text)
@@ -315,6 +335,6 @@ def _drag(
         refusal = floors.check_point_in_window(app, _bounds(win), points)
         if refusal:
             return _fail(refusal)
-        x11_input.post_drag(sess.conn, win, ints, button=button)
+        x11_input.post_drag(sess.conn, win, ints, button=button, went_out=moves.went_out)
     text = _RESULT_POSTED_DRAG.format(x0=x0, y0=y0, x1=x1, y1=y1, shape=shape)
     return DriverResult(ok=True, text=text + POSTED_NOTE)

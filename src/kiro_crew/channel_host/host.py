@@ -33,9 +33,10 @@ from typing import Any, BinaryIO
 
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.channel_host.mcp_http import ChannelServerError, McpHttpClient
+from kiro_crew.channel_host.proof_channel import PROOF_FD_ENV, ProofChannel, open_channel
 from kiro_crew.channel_host.routing import Delivery, Routes
 from kiro_crew.channel_host.settings import BotSpec, ServerSpec
-from kiro_crew.channel_host.shim import DROPPED, SECRET_BYTES, CursorStore, EventsShim
+from kiro_crew.channel_host.shim import DROPPED, SECRET_BYTES, CursorStore, EventsShim, Joined
 from kiro_crew.http_proxy import _PROXY_ENV_VARS
 from kiro_crew.owner_only_files import ensure_directory
 
@@ -147,15 +148,6 @@ def _free_loopback_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return int(s.getsockname()[1])
-
-
-#: The server's environment name for the descriptor it hands its secret over.
-PROOF_FD_ENV = "CHANNEL_PROOF_FD"
-#: Whether a server here can keep a secret from another process of its own user:
-#: Linux, where it can close its memory and descriptors to them (non-dumpable).
-#: shortcut: Linux only; elsewhere no server is asked for a secret, so no message
-#: is the owner's. Add a platform once a server there can prove the same.
-_HANDS_SECRET = sys.platform == "linux"
 
 
 async def _wait_listening(port: int, proc: asyncio.subprocess.Process, budget: float) -> bool:
@@ -495,13 +487,11 @@ class ServerProcess:
             raise OSError("the server's settings changed before it was spawned")
         self._retire()
         start = self.start
-        # One socket pair per start, never a path, a pipe or the environment: a
-        # sandboxed chat shares the process table and the data home, and can open
-        # another process's pipes and files through ``/proc`` but not its sockets.
-        # The server writes its secret to its end; only this process holds the other.
-        mine, theirs = socket.socketpair() if _HANDS_SECRET else (None, None)
-        if theirs is not None:
-            env[PROOF_FD_ENV] = str(theirs.fileno())
+        # One private channel per start: the server writes its secret to its end, and
+        # only this process holds the other.
+        channel = open_channel()
+        if channel is not None:
+            env[PROOF_FD_ENV] = channel.name
         try:
             proc = await asyncio.create_subprocess_exec(
                 *self.spec.command,
@@ -510,19 +500,19 @@ class ServerProcess:
                 stdout=log,
                 stderr=log,
                 start_new_session=IS_POSIX,
-                pass_fds=() if theirs is None else (theirs.fileno(),),
+                **({} if channel is None else channel.spawn_args),
             )
         except BaseException:
-            if mine is not None:
-                mine.close()
+            if channel is not None:
+                channel.close()
             await asyncio.shield(asyncio.to_thread(log.close))
             raise
         finally:
-            if theirs is not None:
-                theirs.close()  # the server holds its own copy
+            if channel is not None:
+                channel.close_theirs()  # the server holds its own copy
             env.clear()  # the resolved credential stays in the child only
-        if mine is not None:
-            self._secret_task = asyncio.create_task(self._take_secret(mine, proc, start))
+        if channel is not None:
+            self._secret_task = asyncio.create_task(self._take_secret(channel, proc, start))
         try:
             # Inside the reap guard: a stop during this close still reaps the child.
             await asyncio.to_thread(log.close)
@@ -584,30 +574,23 @@ class ServerProcess:
             self._secret_task = None
 
     async def _take_secret(
-        self, sock: socket.socket, proc: asyncio.subprocess.Process, start: int
+        self, channel: ProofChannel, proc: asyncio.subprocess.Process, start: int
     ) -> None:
-        """Read the secret the server of start *start* made, from this start's socket pair.
+        """Read the secret the server of start *start* made, from this start's channel.
 
-        The server writes it only once it has closed its memory and descriptors to
-        other processes of its user, then closes its end. Exactly
-        ``SECRET_BYTES`` bytes and then the end of the stream count: a short read,
+        The server writes it once, on Linux only after it closed its memory and
+        descriptors to other processes of its user, then closes its end. Exactly
+        ``SECRET_BYTES`` bytes, as ``ProofChannel.read_secret`` ends, count: a short read,
         a longer one, or none within the start wait leaves this start without a
         secret, as does a start that another has replaced by then.
         """
-        loop = asyncio.get_running_loop()
-        got = b""
         try:
-            sock.setblocking(False)
             async with asyncio.timeout(START_WAIT_SECS):
-                while len(got) <= SECRET_BYTES:
-                    chunk = await loop.sock_recv(sock, SECRET_BYTES + 1 - len(got))
-                    if not chunk:
-                        break
-                    got += chunk
+                got = await channel.read_secret()
         except (OSError, TimeoutError):
             return
         finally:
-            sock.close()
+            channel.close()
         if len(got) == SECRET_BYTES and self.start == start and proc.returncode is None:
             self.secret = got
 
@@ -772,6 +755,10 @@ class ChannelHost:
         builtin: bool = False,
         bot_id_outside: Callable[[str], str] | None = None,
         may_stop: Callable[[str, str, str], Awaitable[bool]] | None = None,
+        deliver_group: (
+            Callable[[str, str, str, list[dict[str, Any]]], Awaitable[Joined]] | None
+        ) = None,
+        join: Callable[[str], int] | None = None,
     ):
         """*routed* names the servers whose events are routed per session, each with its routes.
 
@@ -793,6 +780,11 @@ class ChannelHost:
 
         *may_stop(server, bot, conversation)* answers whether *stop* would act on a Stop
         from there, for the one that takes a waiting message off the queue instead.
+
+        *deliver_group(server, bot, session, events)* starts one turn with the front of
+        the messages that waited (``boot.deliver_group``), and *join(server)* is how
+        many one turn may take now (1 or less: one per turn). A routed server's
+        events are never joined.
         """
         self.state_root = state_root
         self.deliver = deliver
@@ -801,6 +793,8 @@ class ChannelHost:
         #: Cancels the turn running in a session, for a chat app's Stop press.
         self.stop = stop
         self.may_stop = may_stop
+        self.deliver_group = deliver_group
+        self.join = join
         self._server = lambda spec: ServerProcess(
             spec,
             state_root,
@@ -932,6 +926,16 @@ class ChannelHost:
             conversation = str(event["data"].get("conversation_id") or "")
             return self.may_stop is None or await self.may_stop(server.spec.name, bot, conversation)
 
+        async def take_group(events: list[dict[str, Any]]) -> Joined:
+            if not server.ready.is_set() or self.deliver_group is None:
+                return Joined(0, (), True)
+            try:
+                return await self.deliver_group(server.spec.name, bot, session_key, events)
+            except Exception:  # noqa: BLE001 - the messages stay unacked and are tried again
+                logger.exception("channel host: delivery to %r failed", session_key)
+                return Joined(0, (), True)
+
+        join = self.join if routes is None and self.deliver_group is not None else None
         return EventsShim(
             server.spec.name,
             bot,
@@ -943,6 +947,8 @@ class ChannelHost:
             turn=lambda: self.turn(session_key) if self.turn is not None else None,
             stops=server.spec.stops,
             may_stop=may_stop,
+            join=(lambda: join(server.spec.name)) if join is not None else None,
+            deliver_group=take_group if join is not None else None,
         )
 
     def _cursor_store(self, server: str) -> CursorStore:

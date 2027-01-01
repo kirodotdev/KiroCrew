@@ -114,6 +114,29 @@ def test_the_hosts_risk_line_is_a_field_of_its_own_beside_a_bound_detail(fields,
     )
 
 
+@pytest.mark.parametrize("bound", [{}, {"action_token": "t", "approval_detail": "ls \u202e"}])
+def test_the_hosts_notice_is_a_line_of_the_body_which_no_sink_hides(bound):
+    from kiro_crew.notifications.bridge_transport import render_reply_text, render_transport_text
+    from kiro_crew.person_ask import FLAG_NOTICE
+
+    note = note_mod.publish_pending_approval(
+        _State(),
+        _cfg(True),
+        slot_key="chat-1",
+        session_key="dashboard:chat-1",
+        request_id="7",
+        tool_title="execute_bash",
+        notice=FLAG_NOTICE,
+        **bound,
+    )
+    assert note["body"].split("\n")[-1] == FLAG_NOTICE
+    text = render_transport_text(note)
+    assert f"\n{FLAG_NOTICE}" in text
+    # An input that is hidden takes nothing else with it.
+    shown = render_reply_text(text, bound.get("approval_detail", "ls"), "telegram", "Reply")
+    assert FLAG_NOTICE in shown and "\u202e" not in shown
+
+
 def test_a_config_pending_review_note_is_not_a_tool_approval():
     assert not note_mod.is_pending_approval_note({"channel": "system.approval"})
 

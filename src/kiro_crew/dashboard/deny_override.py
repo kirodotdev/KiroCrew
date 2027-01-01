@@ -454,6 +454,7 @@ def note_turn_opener(
     creator_sent: bool = False,
     teammate_sent: bool = False,
     outside_text: bool = False,
+    own_cron: bool = False,
 ) -> None:
     """Record at a turn's start whether it follows the chat's mode (``_turn_mode_opener``).
 
@@ -470,6 +471,8 @@ def note_turn_opener(
     ``_wake_foreign_wrote`` that only a job's wake reads
     (``background_tasks.wake_withholds_grants``), unless *creator_sent*: the turn runs a
     send from the chat's verified creator (``background_tasks.creator_vouches``).
+    *own_cron*: the turn runs a send from the script cron that minted the chat
+    (``_cron_opener``). It spares that wake mark only; everything else is as for any cron.
 
     *teammate_sent*: a Shared Crew teammate opened the turn in a session
     (``_turn_teammate_sent``). It follows the chat's mode as the owner's does
@@ -487,9 +490,26 @@ def note_turn_opener(
             mark_wake_foreign(slot)
         return
     if not slot._turn_mode_opener:
-        slot._others_wrote = True
-    if not creator_sent:
+        mark_others_wrote(slot)
+    if not (creator_sent or own_cron):
         mark_wake_foreign(slot)
+
+
+def mark_others_wrote(slot: Any) -> None:
+    """Mark *slot* as one someone else wrote in (``_others_wrote``, :func:`others_may_steer`).
+
+    The first mark tells YOLO: a chat marked so neither takes nor lends its creator's
+    (``yolo_lineage.note_narrowed``). Never raises.
+    """
+    if getattr(slot, "_others_wrote", False) is True:
+        return
+    slot._others_wrote = True
+    try:
+        from kiro_crew.dashboard import yolo_lineage
+
+        yolo_lineage.note_narrowed(slot)
+    except Exception:
+        logger.warning("Could not tell YOLO that someone else wrote in a chat", exc_info=True)
 
 
 def mark_wake_foreign(slot: Any) -> None:
@@ -503,9 +523,16 @@ def mark_wake_foreign(slot: Any) -> None:
     # Counted even when the chat is marked already, so a clear that began before
     # this write never erases it (:func:`clear_wake_foreign`'s *since*).
     slot._wake_foreign_writes = wake_foreign_writes(slot) + 1
-    if getattr(slot, "_wake_foreign_wrote", False) is True:
-        return
+    marked = getattr(slot, "_wake_foreign_wrote", False) is True
     slot._wake_foreign_wrote = True
+    try:
+        from kiro_crew.dashboard.background_tasks import note_jobs_outside
+
+        note_jobs_outside(slot)
+    except Exception:  # noqa: BLE001 -- the tab's own mark still holds
+        logger.debug("Could not keep a wake mark with the session's jobs", exc_info=True)
+    if marked:
+        return
     try:
         from kiro_crew.dashboard import chat_trust_restart
 
@@ -654,7 +681,8 @@ def note_steer(
     if keeps_turn_rights:
         return
     if outside_text or not (creator_sent or _crew_is_owners_alone()):
-        slot._turn_foreign_steered = slot._others_wrote = True
+        slot._turn_foreign_steered = True
+        mark_others_wrote(slot)
         if state is not None:
             _resync_narrowed_chat_yolo(state, slot)
 
@@ -725,6 +753,22 @@ def turn_follows_chat_mode(slot: Any) -> bool:
         # only when ``turn_is_owners`` above found a sender that is not admitted now.
         return False
     return getattr(slot, "_turn_mode_opener", False) is True
+
+
+def turn_is_listed_senders(slot: Any) -> bool:
+    """Whether *slot*'s running turn is a listed channel sender's proven live message, or a
+    wake-up such a turn set (``_run_chat``'s ``_listed_sender``), and no one else's text
+    entered it. Its ordinary tool calls take the chat's grants (``grant_answers.turn_grant``);
+    it never follows the chat's mode. Read for the wake-ups it sets
+    (``channel_host.wake_rights.setter_follows``)."""
+    turn = getattr(slot, "_running_turn", None)
+    if getattr(turn, "_listed_sender", False) is not True:
+        return False
+    # What came into the turn after it opened: other text, or a channel run's result.
+    entered = ("_turn_foreign_steered", "_turn_channel_narrowed", "_turn_run_from_channel")
+    if getattr(turn, "_card_origin", False) or any(getattr(slot, name, False) for name in entered):
+        return False
+    return contributors_admitted(slot)
 
 
 def call_is_agents_own(event: Any) -> bool:
@@ -910,6 +954,17 @@ SPAWN_FOLLOWS_CHAT_MODE: contextvars.ContextVar[bool] = contextvars.ContextVar(
 SPAWN_SENDERS: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
     "spawn_senders", default=()
 )
+#: Whether the chat's approve-for-me answers the turn starting that run, set and kept the
+#: same way (``SubagentInfo._approve_for_me``). ``None`` only for a follow-up a person writes
+#: to a live run (``continuation.QueuedFollowUp``).
+SPAWN_APPROVE_FOR_ME: contextvars.ContextVar[bool | None] = contextvars.ContextVar(
+    "spawn_approve_for_me", default=False
+)
+#: The agents of the run that asks for it and of the runs above that one, set and kept the
+#: same way (``SubagentInfo._approve_for_me_askers``); ``None`` when they are not known.
+SPAWN_ASKERS: contextvars.ContextVar[tuple[str, ...] | None] = contextvars.ContextVar(
+    "spawn_askers", default=None
+)
 #: The dashboard state that spawn ran under, set and copied the same way, so the
 #: run's deny pass reads the chat it started from on a gateway with no Slack
 #: transport (``slack.handler.get_dashboard_state`` is installed only with one).
@@ -936,15 +991,23 @@ def _reset_after(*tokens: contextvars.Token[Any]) -> Iterator[None]:
 
 
 def spawn_mode(
-    state: Any, follows: bool, senders: object = ()
+    state: Any,
+    follows: bool,
+    senders: object = (),
+    *,
+    approve_for_me: bool | None = False,
+    askers: tuple[str, ...] | None = None,
 ) -> contextlib.AbstractContextManager[None]:
-    """Within it, a run that is started follows its chat's mode when *follows*, while the
-    teammates in *senders* are admitted, and reads that chat from *state*. The senders
-    ride either way: a later continuation of the run runs their words too."""
+    """Within it, a run that is started follows its chat's mode when *follows*, and its
+    approve-for-me too when *approve_for_me* and no profile binds one of *askers*, while the
+    teammates in *senders* are admitted, and reads that chat from *state*. The senders ride either way: a later continuation of
+    the run runs their words too."""
     from kiro_crew.shared_crew.turn_sender import merge
 
     return _reset_after(
         SPAWN_FOLLOWS_CHAT_MODE.set(follows),
+        SPAWN_APPROVE_FOR_ME.set(follows and approve_for_me),
+        SPAWN_ASKERS.set(askers),
         SPAWN_SENDERS.set(merge(senders)),
         SPAWN_DASHBOARD_STATE.set(state),
     )

@@ -1,5 +1,6 @@
 # A cron job can set the caption its result posts start with
 
+Summary: `kirocrew cron add` and `cron update` take `--header "<text>"`, posted as typed in place of `⏰ *Cron: <name>*` at the start of a job's result posts in Slack and in the chat channel it posts to, and `--no-header` for none; `cron update --header=` goes back to the default; the dashboard notification title, failure and interrupt messages and reminders keep their own titles.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-29
 

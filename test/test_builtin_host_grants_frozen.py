@@ -211,6 +211,15 @@ def test_a_record_not_adopted_under_pin_trust_keeps_only_the_refusal(monkeypatch
     assert asked and set(asked) == {NAME}
 
 
+def test_strict_paths_outlive_a_lost_grant(monkeypatch, tmp_path: Path):
+    """The strict set is read once at boot, before a heal puts a lost grant back."""
+    _pin(monkeypatch, tmp_path, FROZEN)
+    _adopted(monkeypatch, False)
+    monkeypatch.setattr(builtin_adoption_gate, "adopted_record", lambda name: name == NAME)
+    assert f"/api/apps/{NAME}/pod/up" in seam.strict_internal_paths()
+    assert NAME not in seam.build_rlimit_apps()
+
+
 def test_the_adoption_is_read_on_every_call(monkeypatch, tmp_path: Path):
     _pin(monkeypatch, tmp_path, FROZEN)
     _adopted(monkeypatch, False)

@@ -35,20 +35,48 @@ Everything else counts. Comparing each part whole, not a list of the fields
 that matter, means a field this module does not know about makes the
 digests differ and the session reloads: a needless restart is the cost of a
 miss, never a change that does not reach the session.
+
+The digest also keeps its parts, each value hashed, so :func:`only_adds_servers` can
+tell a change that only adds MCP servers from any other. A re-inject may wait for a
+background job only on the first kind: any other change may take access away.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping
 from typing import Any
 
+from kiro_crew.acp.kas_engine_subagent_target import _ENGINE_TAGS
+from kiro_crew.acp.kas_start_agent import is_start_agent
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.start_priority import START_PRIORITY_ENV
 
 #: Stands in for the session's stub token in the digested text.
 _TOKEN_PLACEHOLDER = "<" + STUB_SESSION_TOKEN_ENV + ">"
+
+#: Maps and arrays keyed by, or listing elements named by, an MCP server.
+_SERVER_MAPS = frozenset({"mcpServers", "fileServers", "preregClients"})
+#: Lists whose ``@server`` and ``@server/tool`` entries name an MCP server.
+_REF_LISTS = frozenset({"tools", "allowedTools", "excludedTools"})
+#: The stamp's list of bare server names (``kas_settings_mcp.stamp_settings_mcp``).
+_NAME_LIST = "declared"
+#: Where an empty value and none at all mean the same.
+_EMPTY_IS_ABSENT = _SERVER_MAPS | {"allowedTools", "excludedTools", _NAME_LIST}
+#: A server name whose references read one way only: no glob, no ``/``.
+_PLAIN_NAME = re.compile(r"[A-Za-z0-9_.-]+")
+
+
+class McpProjectionDigest(str):
+    """A projection digest that keeps its parts, for :func:`only_adds_servers`.
+
+    ``parts`` is the digested structure with every value hashed, since an entry's env
+    may hold a secret; only server names, agent ids and tool references stay readable.
+    """
+
+    parts: Any = None
 
 
 class McpProjectionUnchanged(Exception):
@@ -103,7 +131,7 @@ def projection_fingerprint(
     vault_identity: str = "",
     member_mounted: bool = False,
     helper_parent: str = "",
-) -> str:
+) -> McpProjectionDigest:
     """The digest of what a ``session/new`` or ``session/load`` applies.
 
     *params* is the composed request. The keywords are the Crew-side state the
@@ -131,4 +159,92 @@ def projection_fingerprint(
     text = json.dumps(carried, sort_keys=True, separators=(",", ":"), default=str)
     if stub_token:
         text = text.replace(stub_token, _TOKEN_PLACEHOLDER)
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    digest = McpProjectionDigest(hashlib.sha256(text.encode("utf-8")).hexdigest())
+    digest.parts = _parts(json.loads(text))
+    return digest
+
+
+def _parts(value: Any, key: str = "") -> Any:
+    """*value* with each scalar hashed, but for names and references to a server."""
+    if isinstance(value, dict):
+        # An array's element (no *key*) is told apart by its name or id. Any other
+        # map may be an env or headers map, whose values are never kept.
+        readable_keys = {"name", "id"} if not key else set()
+        if value.get("capability") == "mcp":
+            readable_keys.add("match")
+        return {k: v if k in readable_keys else _parts(v, k) for k, v in value.items()}
+    if isinstance(value, list):
+        # The agent a load starts in while its servers mount; a new session has none.
+        kept = [v for v in value if not is_start_agent(v)]
+        readable = key in _REF_LISTS or key == _NAME_LIST
+        return [v if readable and isinstance(v, str) else _parts(v) for v in kept]
+    return "sha256:" + hashlib.sha256(json.dumps(value).encode("utf-8")).hexdigest()
+
+
+def _server_names(parts: Any, key: str = "") -> set[str]:
+    """Every MCP server *parts* carries or lists as declared."""
+    names: set[str] = set()
+    if isinstance(parts, dict):
+        if key in _SERVER_MAPS:
+            names.update(parts)
+        for k, v in parts.items():
+            names |= _server_names(v, k)
+    elif isinstance(parts, list):
+        for v in parts:
+            if key == _NAME_LIST and isinstance(v, str):
+                names.add(v)
+            elif key in _SERVER_MAPS and isinstance(v, dict):
+                names.add(str(v.get("name")))
+            names |= _server_names(v)
+    return names
+
+
+def _without_servers(parts: Any, gone: set[str], key: str = "") -> Any:
+    """*parts* with the servers *gone*, and every reference to one, left out."""
+    if isinstance(parts, dict):
+        left = {
+            k: _without_servers(v, gone, k)
+            for k, v in parts.items()
+            if not (key in _SERVER_MAPS and k in gone)
+        }
+        return {k: v for k, v in left.items() if v or k not in _EMPTY_IS_ABSENT}
+    if not isinstance(parts, list):
+        return parts
+
+    def names_one(v: Any) -> bool:
+        if isinstance(v, dict):
+            if key == "rules" and v.get("match"):
+                # A rule that granted only the servers left out goes with them.
+                return not _without_servers(v["match"], gone, "match")
+            return key in _SERVER_MAPS and v.get("name") in gone
+        if not isinstance(v, str):
+            return False
+        if key == _NAME_LIST:
+            return v in gone
+        if key == "match":
+            # Readable only in a rule on MCP tools: ``server/tool``, no ``@``.
+            return "/" in v and v.split("/", 1)[0] in gone
+        return key in _REF_LISTS and v[:1] == "@" and v[1:].split("/", 1)[0] in gone
+
+    return [_without_servers(v, gone) for v in parts if not names_one(v)]
+
+
+def only_adds_servers(before: str, after: str) -> bool:
+    """Whether *after* is *before* plus MCP servers it did not have, and nothing else.
+
+    With the added servers and every reference to them left out, the two must be
+    equal. So a server removed, switched off or edited, a tool switched off, an
+    approval changed or another credential answers False, and so does anything this
+    module does not know or a digest without parts.
+    """
+    old, new = getattr(before, "parts", None), getattr(after, "parts", None)
+    if old is None or new is None:
+        return False
+    had = _server_names(old)
+    added = _server_names(new) - had
+    for name in added:
+        if not _PLAIN_NAME.fullmatch(name) or name in _ENGINE_TAGS:
+            return False
+        if any(other.startswith(name + "/") for other in had):
+            return False
+    return bool(_without_servers(new, added) == _without_servers(old, set()))

@@ -30,6 +30,7 @@ import { promptHistoryQueryKey } from '../components/useSentPromptHistory'
 import { handleGuideObserveFrame } from '../guide/liveObservation'
 import { applyCardUpdate } from '../api/cards'
 import { coordinatorDenyOverrideMeta } from '../api/client/approvals'
+import { applyDecisionCardsFrame, decisionCardsSocket, DECISION_CARDS_WS_EVENT } from '../api/decisionCards'
 import type { Notification, TodoList, McpSessionReport, SubagentToolCallRecord } from '../types'
 import { i18nT } from '../i18n/t'
 import { BOTS_MISSING_QUERY_KEY } from '../pages/settings/botsMissingQuery'
@@ -88,6 +89,13 @@ import {
   refreshMayChangeCatalog,
 } from './websocket/serverState'
 import { DASHBOARD_FIELDS_FRAME, handleDashboardFields } from './websocket/dashboardFields'
+import {
+  KAS_STEP_TRANSCRIPT_FRAME,
+  KAS_WORKFLOW_REVISION_FRAME,
+  refreshKasStepTranscript,
+  refreshKasWorkflowReads,
+  refreshKasWorkflowState,
+} from './websocket/kasWorkflows'
 import { useChatStream } from './websocket/chatStream'
 import { useTurnCompletion } from './websocket/turnCompletion'
 import { attachFocusRelay, focusedSlotForCurrentSurface, recordShown } from './websocket/attention'
@@ -233,7 +241,7 @@ export function useWebSocket() {
             slot, role: 'permission',
             content: `[${a.source || 'agent'}] ${a.tool || 'Unknown'}`,
             ts: String(a.ts || Date.now() / 1000),
-            meta: { tool_input: a.tool_input || '', approval_id: a.id, source: a.source, registry: 'coordinator', approval_target: target, ...(a.tool_call_id ? { tool_call_id: a.tool_call_id } : {}), ...(a.aws_first_use ? { aws_first_use: '1' } : {}), ...(a.soft_confirm ? { soft_confirm: a.soft_confirm, soft_confirm_why: a.soft_confirm_why || '' } : {}), ...(a.session_allow ? { session_allow: a.session_allow } : {}), ...coordinatorDenyOverrideMeta(a) },
+            meta: { tool_input: a.tool_input || '', approval_id: a.id, source: a.source, registry: 'coordinator', approval_target: target, ...(a.tool_call_id ? { tool_call_id: a.tool_call_id } : {}), ...(a.aws_first_use ? { aws_first_use: '1' } : {}), ...(a.safety_flagged ? { safety_flagged: '1' } : {}), ...(a.soft_confirm ? { soft_confirm: a.soft_confirm, soft_confirm_why: a.soft_confirm_why || '' } : {}), ...(a.session_allow ? { session_allow: a.session_allow } : {}), ...coordinatorDenyOverrideMeta(a) },
           }))
         }
       })
@@ -243,11 +251,14 @@ export function useWebSocket() {
   const connect = useCallback(() => {
     const ws = socket.open()
     if (!ws) return
+    // This socket's decision cards read, started by its first frame (see `decisionCardsSocket`).
+    let decisionCardsFrame = (): void => {}
 
     ws.onopen = () => {
       // Not a backoff reset: a socket that drops before it proves healthy keeps
       // the backoff growing (see `RECONNECT_HEALTHY_MS`).
       socket.noteOpen()
+      decisionCardsFrame = decisionCardsSocket(queryClient)
       silenceRef.current?.markOpen()
       slotList.resetForConnection()
       // A new socket starts unwatched; the gateway's hello re-sends the set.
@@ -276,6 +287,9 @@ export function useWebSocket() {
       void queryClient.invalidateQueries({ queryKey: MCP_GATEWAY_STATUS_QUERY_KEY }, { cancelRefetch: false })
       // Background-task updates missed while the socket was down are not replayed.
       refetchAllBackgroundTasks(queryClient)
+      // The Kiro Workflows frames are one-shot too: a run or a step transcript
+      // that moved while the socket was down is only seen by re-reading them.
+      refreshKasWorkflowReads(queryClient)
       // The Context tab's usage revisions belong to the previous process too.
       resetContextTraceRefresh()
       // Cache auto-speak preference
@@ -322,6 +336,7 @@ export function useWebSocket() {
       if (socket.wsRef.current === ws) {
         silenceRef.current?.markFrame()
         if (socket.noteFrame()) markGatewayConnected(dispatch)
+        decisionCardsFrame()
       }
       // The look-preview frame (utils/lookPreview.ts) is a still picture of the
       // product drawn from fixtures: no live frame may repaint it with the
@@ -381,6 +396,12 @@ export function useWebSocket() {
             // read this one query (pages/settings/configPendingQuery.ts).
             void queryClient.invalidateQueries({ queryKey: CONFIG_PENDING_QUERY_KEY })
             break
+          case KAS_WORKFLOW_REVISION_FRAME:
+            refreshKasWorkflowState(queryClient)
+            break
+          case KAS_STEP_TRANSCRIPT_FRAME:
+            refreshKasStepTranscript(queryClient, data)
+            break
           case 'bots_missing_changed':
             // Owner-only frame: Bots went missing from the settings, or the owner answered.
             void queryClient.invalidateQueries({ queryKey: BOTS_MISSING_QUERY_KEY })
@@ -413,6 +434,13 @@ export function useWebSocket() {
             // Owner-only frame naming ONE tab; that tab answers with ids and
             // enum states only, every other tab ignores it.
             handleGuideObserveFrame(data)
+            break
+          }
+          case DECISION_CARDS_WS_EVENT: {
+            // Owner-only frame carrying the whole open list; the dock also reads it
+            // again on each socket's first frame (frames are one-shot). Sent only with
+            // the preview on.
+            applyDecisionCardsFrame(queryClient, data)
             break
           }
           case 'card_update': {
@@ -609,7 +637,7 @@ export function useWebSocket() {
                 role: 'permission',
                 content: `[${data.source || 'agent'}] ${data.tool || 'Unknown'}`,
                 ts: String(data.ts || Date.now() / 1000),
-                meta: { tool_input: data.tool_input || '', approval_id: data.id, source: data.source, registry: 'coordinator', approval_target: target, ...(data.tool_call_id ? { tool_call_id: data.tool_call_id } : {}), ...(data.aws_first_use ? { aws_first_use: '1' } : {}), ...(data.soft_confirm ? { soft_confirm: data.soft_confirm, soft_confirm_why: data.soft_confirm_why || '' } : {}), ...(data.session_allow ? { session_allow: data.session_allow } : {}), ...coordinatorDenyOverrideMeta(data) },
+                meta: { tool_input: data.tool_input || '', approval_id: data.id, source: data.source, registry: 'coordinator', approval_target: target, ...(data.tool_call_id ? { tool_call_id: data.tool_call_id } : {}), ...(data.aws_first_use ? { aws_first_use: '1' } : {}), ...(data.safety_flagged ? { safety_flagged: '1' } : {}), ...(data.soft_confirm ? { soft_confirm: data.soft_confirm, soft_confirm_why: data.soft_confirm_why || '' } : {}), ...(data.session_allow ? { session_allow: data.session_allow } : {}), ...coordinatorDenyOverrideMeta(data) },
               }))
               // For spawn approvals, create a pending subagent entry instead of a toolLog approval.
               // Require an explicit slot from the event: falling back to activeSlot would
@@ -902,6 +930,17 @@ export function useWebSocket() {
               window.dispatchEvent(new CustomEvent(APP_STATE_EVENT, { detail: { app: d.app, enabled: d.enabled, seq: d.seq, boot: d.boot } }))
             }
             window.dispatchEvent(new Event('mc:apps-changed'))
+            // The app's skills come and go with it, and an open chat keeps its `$` list for minutes.
+            // A read in flight may bring the list from before this frame, so the lists turn stale again
+            // when it lands. It is not cancelled: that would fail a palette search waiting for it.
+            // Only the page's copy is handled here. The gateway lets simultaneous reads share one scan,
+            // so an answer may still come from a scan begun before the switch: that is left as it is,
+            // because the gateway's own list is not part of this.
+            const staleSkills = () => queryClient.invalidateQueries({ queryKey: ['skills'] }, { cancelRefetch: false })
+            for (const read of queryClient.getQueryCache().findAll({ queryKey: ['skills'], fetchStatus: 'fetching' })) {
+              void read.promise?.then(staleSkills, staleSkills)
+            }
+            void staleSkills()
             break
           }
           case 'subagent_computer_use':

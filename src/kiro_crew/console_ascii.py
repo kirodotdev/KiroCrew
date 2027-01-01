@@ -41,13 +41,19 @@ _ASCII_SPELLINGS = {
     "•": "*",  # bullet
     "≥": ">=",
 }
-# Emoji that only decorate a line: dropped, with the space after them. One that touches
-# the text before it (a folder ``C:\📁 Crew``) is a name, not a decoration, and stays.
+# Emoji the CLI decorates a line with. Dropped, with the space after them, only where it
+# puts one; anywhere else it is part of a name (a folder ``C:\My 📁 Crew``) and stays.
 _DECORATIONS = "👻🛡🔄🔒🔓🔐🔑🔧🔨🔍🔗📋📦📄📂📁📡🌐💾💡🧹🗑"
-# A symbol's own emoji variation selector goes with it; another emoji keeps its own.
-_SYMBOL = re.compile(
-    "([" + "".join(_ASCII_SPELLINGS) + "])\\ufe0f?|(?<!\\S)[" + _DECORATIONS + "]\\ufe0f? ?"
+_DECORATION = re.compile(
+    r"(^[ \t]*"  # the start of a line
+    r"|^ *(?:config dir|janitor|ledgers): +"  # after a label the CLI decorates
+    r"|: (?=🔒 auto-approve withheld by )"
+    r"|^(?:Kiro Crew [\w.+-]+|Bye!) )"  # after a title (``Kiro Crew Doctor 👻``)
+    "[" + _DECORATIONS + "]\\ufe0f? ?",
+    re.MULTILINE,
 )
+# A symbol's own emoji variation selector goes with it; another emoji keeps its own.
+_SYMBOL = re.compile("([" + "".join(_ASCII_SPELLINGS) + "])\\ufe0f?")
 # Commands whose stdout carries the CLI's own status report. Any other command can
 # print stored content there (``artifact show``, ``memory show``, a chat reply).
 _STATUS_COMMANDS = frozenset(
@@ -73,7 +79,8 @@ _STATUS_COMMANDS = frozenset(
 
 def to_ascii_symbols(text: str) -> str:
     """``text`` with each CLI symbol spelled in plain ASCII; other characters kept."""
-    return _SYMBOL.sub(lambda match: _ASCII_SPELLINGS.get(match.group(1), ""), text)
+    text = _DECORATION.sub(r"\1", text)
+    return _SYMBOL.sub(lambda match: _ASCII_SPELLINGS[match.group(1)], text)
 
 
 def _wants_machine_output(args: argparse.Namespace, argv: Sequence[str]) -> bool:

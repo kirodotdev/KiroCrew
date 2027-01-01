@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 from session_handle_helpers import bare_session_handle
 
-from kiro_crew.acp import runtime_session_setup
+from kiro_crew.acp import runtime_session_setup, session_handle_mcp
 from kiro_crew.acp.session_handle_mcp import _missing_cwd_hint
 from kiro_crew.session_work_dir import RUN_DIR_MARKER
 
@@ -166,3 +166,23 @@ def test_a_spawn_ebadf_failure_gets_a_way_forward_and_others_do_not() -> None:
     assert _spawn_ebadf_hint("kirocrew-core: failed (spawn EBADF)", [])
     assert _spawn_ebadf_hint(SPAWN_FAILURE, []) == ""
     assert _spawn_ebadf_hint("kirocrew-core: failed (read EBADF)", []) == ""
+
+
+CLOSED = "kirocrew-tools: failed (MCP error -32000: Connection closed)"
+
+
+def test_a_refused_policy_file_is_named_when_crews_own_servers_do_not_start(monkeypatch) -> None:
+    from kiro_crew.config.paths import config_dir
+    from kiro_crew.platform import governance
+
+    monkeypatch.setattr(governance, "last_composed_ceiling", lambda: None)
+    assert session_handle_mcp._policy_refusal_hint(CLOSED) == ""  # no policy file
+    policy = config_dir() / "security_policy.json"
+    policy.write_text("{ broken", encoding="utf-8")
+
+    hint = session_handle_mcp._policy_refusal_hint(CLOSED)
+
+    assert hint.startswith(". Kiro Crew's own tool servers do not start: ")
+    assert "security_policy.json" in hint
+    # Another server's failure is not the policy's doing.
+    assert session_handle_mcp._policy_refusal_hint("github: failed (Connection closed)") == ""

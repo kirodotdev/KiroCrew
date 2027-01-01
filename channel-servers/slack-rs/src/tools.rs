@@ -126,8 +126,10 @@ pub fn catalog(reply_only: bool, file_max: u64, real: bool, has_assistant: bool)
                 "Upload a file into a Slack conversation, or into a thread when thread_id \
                  is given. path is relative to your work dir, or absolute under the outbox or the \
                  workspace. Kiro Crew's file_send check runs first; at most {file_max} bytes. \
+                 comment is the post's text, standard Markdown up to 12,000 characters. \
                  message_id is the post's id, for update_message; null means the file was posted but \
-                 Slack did not give the id in time, so do not upload it again."
+                 Slack did not give the id in time, so its comment shows as plain text; do not upload \
+                 it again."
             ),
             vec![
                 conv(),

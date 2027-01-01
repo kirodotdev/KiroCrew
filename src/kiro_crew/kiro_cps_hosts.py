@@ -34,11 +34,24 @@ GOVCLOUD_CPS_ENDPOINTS = {
 CPS_ENDPOINTS = {**COMMERCIAL_CPS_ENDPOINTS, **GOVCLOUD_CPS_ENDPOINTS}
 
 # Each partition's table and the Region a Region of it with no host falls back to.
-# shortcut: any Region that is not GovCloud counts as commercial, as before (the
-# China and ISO partitions have no Kiro control plane); split them out when Kiro
-# runs there.
+# Any Region that is not GovCloud counts as commercial here: sign-in refuses the
+# partitions Kiro does not run in first (:func:`is_served`).
 _COMMERCIAL = (COMMERCIAL_CPS_ENDPOINTS, "us-east-1")
 _GOVCLOUD = (GOVCLOUD_CPS_ENDPOINTS, "us-gov-west-1")
+
+
+# How the Regions of the partitions Kiro does not run in start: China, the ISO
+# partitions and the European Sovereign Cloud. Drop one when Kiro runs there.
+_UNSERVED_REGION_PREFIXES = ("cn-", "us-iso", "eu-iso", "eusc-")
+
+
+def is_served(region: str) -> bool:
+    """Whether Kiro runs in *region*'s AWS partition.
+
+    Not whether *region* has a control plane: an Identity Center in a commercial Region
+    without one is served from another.
+    """
+    return not region.startswith(_UNSERVED_REGION_PREFIXES)
 
 
 def is_govcloud(region: str) -> bool:
@@ -49,6 +62,16 @@ def is_govcloud(region: str) -> bool:
 def is_govcloud_arn(arn: str) -> bool:
     """Whether *arn* names the AWS GovCloud (US) partition."""
     return arn.startswith("arn:aws-us-gov:")
+
+
+def arn_matches_region(arn: str, region: str) -> bool:
+    """Whether *arn*'s partition and its own Region are both in *region*'s partition.
+
+    Both are checked because a host is picked from the ARN's Region.
+    """
+    parts = arn.split(":")
+    arn_region = parts[3] if len(parts) > 3 else ""
+    return is_govcloud_arn(arn) == is_govcloud(arn_region) == is_govcloud(region)
 
 
 def cps_url_matches_region(url: str, region: str) -> bool:

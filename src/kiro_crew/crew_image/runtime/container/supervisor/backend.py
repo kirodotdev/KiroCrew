@@ -621,13 +621,20 @@ def seed_model_identity(settings: Settings, source: Mapping[str, str] | None = N
     # only a human sign-in to recover, which is strictly worse than refusing with the
     # vault intact.
     if not token.is_usable():
+        why = (
+            "its client registration has expired too, so it cannot renew; sign in again "
+            "for a new one"
+            if token.refresh_token and token.registration_lapsed()
+            else "carries no refresh token"
+        )
         raise common.ConfigError(
             f"the delivered {ENV_KIRO_IDENTITY} cannot produce an access token: it has "
-            "expired and carries no refresh token. Refusing to start, without touching "
+            f"expired and {why}. Refusing to start, without touching "
             "the vault -- a task that starts on this would fail every turn, and writing "
             "it first would overwrite whatever the vault still holds."
         )
-    # `is_usable` accepts an expired token on the strength of a refresh token ALONE, which
+    # `is_usable` accepts an expired token on the strength of a refresh token (and, for
+    # SSO-OIDC, a client registration not yet lapsed), which
     # is the looser question three host-side readers want and not the one that matters
     # here: a refresh also needs the inputs its identity kind requires -- client
     # credentials for builder_id and identity_center, a token endpoint for external_idp --

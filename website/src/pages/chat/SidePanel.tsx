@@ -272,6 +272,8 @@ interface SidePanelProps {
    *  history in, which only ChatPage's transcript state can drive. */
   pins?: ChatPin[]
   pinsLoading?: boolean
+  /** The pins list read failed (`useChatPins().listFailed`). */
+  pinsLoadFailed?: boolean
   onJumpToPin?: (messageTs: string, mid?: string) => void
   onPutPinInComposer?: (messageTs: string, mid?: string) => boolean | void
   onUnpin?: (id: string) => void
@@ -382,7 +384,7 @@ export default function SidePanel({
   projectDir, navLinks, navResolving, sources, selectedSourceUrl, onSelectSource, onReconcileSource, onDismissSource,
   issues, selectedIssueUrl, onSelectIssue, onReconcileIssue,
   onAddSourceToChat, onSubmitComments, connected = true, onFileSave, onClose, panelHidden,
-  pins, pinsLoading, onJumpToPin, onPutPinInComposer, onUnpin,
+  pins, pinsLoading, pinsLoadFailed, onJumpToPin, onPutPinInComposer, onUnpin,
   slotTitle, chatMode,
   expanded, fillWidth, canDockBottom = true,
   leadingTabs, segments, extraReserveW = 0, defaultWidth, hiddenViews: hostHiddenViews, onActiveTabChange, pinSummary = false,
@@ -1422,7 +1424,7 @@ export default function SidePanel({
                   onFileOpen={onFileOpen}
                   onFolderOpen={openSideChatFolder}
                   onArtifactOpen={onArtifactOpen}
-                  pins={pins} pinsLoading={pinsLoading} onJumpToPin={onJumpToPin} onPutPinInComposer={onPutPinInComposer} onUnpin={onUnpin}
+                  pins={pins} pinsLoading={pinsLoading} pinsLoadFailed={pinsLoadFailed} onJumpToPin={onJumpToPin} onPutPinInComposer={onPutPinInComposer} onUnpin={onUnpin}
                   slotTitle={slotTitle} chatMode={chatMode}
                   remoteEnvironmentName={remoteEnvironment?.name}
                   navLinks={navLinks} navResolving={navResolving}

@@ -14,7 +14,7 @@ import { appendSessionRefLinks, formatSessionRefLink, mergeSessionRefs, sanitize
 import { sanitizePasteBlocks } from '../../../utils/chatPasteDrafts'
 import type { PickedFileTokens } from './composerFileMentions'
 import { queuedSendStash } from '../../../hooks/useQueuedMessageActions'
-import { syncSlotRunningFromServer, capturePendingAskId, createSlot, appendMessage, selectComposerBusy, selectSlotTurnRunning, startLocalTurn, endLocalTurn, appendSlotMessage, setSlotRunning, selectPendingTurn, selectSendConfirmed, selectSlotRunEpoch, selectSlotStreamState, markSendUnconfirmed, confirmOptimisticSend, resolveOptimisticSteer, recordSendAttempt, ageFolderSuggestion } from '../../../store/chatSlice'
+import { syncSlotRunningFromServer, capturePendingAskId, createSlot, appendMessage, selectComposerBusy, selectSlotTurnRunning, startLocalTurn, endLocalTurn, appendSlotMessage, setSlotRunning, selectPendingTurn, selectSendConfirmed, selectSlotRunEpoch, selectSlotStreamState, markSendUnconfirmed, confirmOptimisticSend, resolveOptimisticSteer, recordSendAttempt, ageFolderSuggestion, selectNewChatOpening } from '../../../store/chatSlice'
 import { confirmedDelivered } from '../../../utils/sendDelivery'
 import { warnDeliveryUnconfirmed } from '../../../utils/deliveryWarning'
 import { forgetSendRecovery, markSendRecoveryResent } from '../../../utils/sendRecoveryStore'
@@ -337,6 +337,8 @@ export function useComposerSend({
   // (`indeterminate`: the turn may be running, so a retry could run it twice).
   // A refusal also carries the server's framed reason (a Shared Crew limit, or
   // the receipt's reason), since the suppressed page notice was where it showed.
+  // A send that a Stop cancels while it still waits for the session's revision
+  // is neither, so it is not told of one: that send only returns false.
   // `reportConfirmed` is the stricter verdict: it is called with true only when
   // the server provably holds the message (a `dispatched` or `queued` receipt,
   // or a correlated echo), never for a `response-late` or `unknown` receipt the
@@ -379,12 +381,20 @@ export function useComposerSend({
       composerRef.current?.voice()?.disarmForSend()
       return false
     }
+    // The person asked for a new chat and it is still being made. What they typed since moves there
+    // when it opens (create-carry in composerDrafts.ts); a send now would go to the chat they are leaving.
+    if (!isolated && !optionText && activeSendSlot && selectNewChatOpening(store.getState())) {
+      composerRef.current?.voice()?.disarmForSend()
+      return false
+    }
     // Text an external link put in the composer goes out only through the review dialog.
     // The held send is never isolated, so it carries no `launchOrigin` (read only on an isolated send).
     if (!isolated && !optionText && !passExternalPrefillReview([activeSendSlot, composerSendSlot], () => send(optionText, targetSlot, steerNow, false, sendNow, onUndelivered, reportConfirmed, ownFiles), inputRef.current)) {
       composerRef.current?.voice()?.disarmForSend()
       return false
     }
+    const typed = isolated || optionText ? undefined : composerRef.current?.ownText(inputRef.current)
+    const typedDraft = isolated || optionText ? undefined : composerRef.current?.typedText(inputRef.current)
     const raw = (isolated ? optionText ?? '' : optionText || inputRef.current).trim()
     // App launches own only their explicit text, not the composer's staged data.
     const widgetOrigin = !isolated && !!widgetPrefillRef.current && raw.includes(widgetPrefillRef.current)
@@ -566,6 +576,7 @@ export function useComposerSend({
           ? { ...buildOutgoingTurn({ text: raw, files: [...ownFiles], keepFolderTokens: true, project: currentProjectRef.current || '' }, 'send'), typedOnly: false }
           : { wire: raw, bubble: raw, inlined: raw, meta: {}, pastes: [], storedPaste: undefined, typedOnly: true })
       : buildOutgoingTurn({ text: raw, files: sentFiles, pastes: activePastes, sessionRefs: sentSessionRefs, knowledge: knowledgeBlock, quote: sentQuote, project: currentProjectRef.current || '', dictationNote }, 'send')
+    const typedOnly = typedDraft?.trim() === turn.wire
     if (!isolated) knowledgeFetchRef.current.clearPending()
     const sendId = mintSendId()
     if (wasDictated) noteDictatedSend(sendId)
@@ -873,6 +884,7 @@ export function useComposerSend({
     const meta: Record<string, unknown> = { ...turn.meta }
     if (widgetOrigin) meta.origin = 'widget'
     if (challengeOrigin) meta.origin = CHANNEL_CHALLENGE_ORIGIN
+    if (typedOnly) meta.typedOnly = true
     // A client-generated correlation ID so the server echo can be matched
     // to this exact optimistic bubble without relying on content equality.
     // The server preserves meta fields on the user row it appends, so the
@@ -943,13 +955,14 @@ export function useComposerSend({
     if (slot && stopHold?.signal.aborted) {
       // Stop landed during the wait above, so nothing left the browser. Known
       // unsent, unlike a cancelled POST: the bubble goes, the draft returns,
-      // and the caller hears the send was not delivered. An app payload has
-      // no draft to return to, so it stays copyable in the page notice.
+      // and the caller hears the send was not delivered from the false below.
+      // `onUndelivered` is not called: nothing was refused and no answer was
+      // lost, so a caller that shows a refusal has none to show. An app payload
+      // has no draft to return to, so it stays copyable in the page notice.
       if (bubbleMinted) dispatch(resolveOptimisticSteer({ slot, sendId, outcome: 'queued' }))
       endOwnLocalTurn()
       restoreComposerAfterFailedSend()
       if (isolated && !ownsFailureReport) setActionError({ message: i18nT('appChatLaunch.unsent', { error: i18nT('pages.chat.stopEventCard.stopped'), message: raw }), preserveOnSwitch: true })
-      onUndelivered?.('refused')
       return false
     }
     // The POST, its 10 s deadline, the resolves-not-rejects trap and the body
@@ -965,6 +978,7 @@ export function useComposerSend({
       race: { baseRevision, sendNow, idempotencyKey: sendIdempotencyKey(sendId) },
       stopHold,
       ...(isolated && launchOrigin ? { launchOrigin } : {}),
+      ...(typed ? { typed } : {}),
     })
     const { body } = receipt
     // - `transport-error`: the fetch rejected. Restore and report only when

@@ -651,6 +651,8 @@ _SESSION_ANSWERS: dict[str, Any] = {
     "is_busy": False,
     "is_mirror_paused": False,
     "is_slack_paused": False,
+    # A chat still open: a Stop on it stays recordable through a teardown.
+    "keep_stops_recordable": None,
     "mapped_sid": "",
     "mark_agent_spawn_context_owed": None,
     "mark_first_turn_history_owed": False,

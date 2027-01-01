@@ -26,6 +26,7 @@ import json
 import math
 
 import pytest
+from metric_shard_helpers import shard_lines, shard_paths
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import (
     MetricExportResult,
@@ -156,8 +157,8 @@ class _Harness:
         names: "set[str]" = set()
         points: "list[dict]" = []
         resources: "list[dict]" = []
-        for shard in sorted(self.local_dir.glob("metrics-*.jsonl")):
-            for line in shard.read_text(encoding="utf-8").splitlines():
+        for shard in shard_paths(self.local_dir):
+            for line in shard_lines(shard):
                 if not line.strip():
                     continue
                 for rm in json.loads(line).get("resource_metrics") or []:

@@ -8,11 +8,15 @@ enabled app, in reverse name order, at the gateway's stop.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import importlib
+import inspect
 import logging
+from concurrent.futures import Future
 from functools import partial
 from typing import Any, Callable, Collection
 
+from kiro_crew import platform_compat
 from kiro_crew.apps import hook_load_backoff
 from kiro_crew.apps.context import AppContext, build_app_context, manifest_declares_routes
 from kiro_crew.apps.execution import shipped_builtin_app_root
@@ -67,6 +71,23 @@ _DETACHED_HOOK_TASKS: dict[str, set[asyncio.Task[Any]]] = {}
 # Destructive lifecycle operations therefore fail closed instead of withdrawing
 # trust or replacing files while that worker may still hold AppContext powers.
 _DETACHED_HOOK_RESIDUALS: set[str] = set()
+
+#: The last event started under each ``(app, run_key)`` (a hook job's id), with the
+#: completion of its sync callable, independent of its cancellable asyncio waiter.
+_EVENT_RUNS: dict[tuple[str, str], tuple[asyncio.Task[Any], Future[None] | None]] = {}
+
+
+def event_run_busy(app_name: str, run_key: str) -> bool:
+    """Whether the hook last started for ``(app_name, run_key)`` may still be running:
+    its task, or the worker thread a sync hook runs in, which a cancel does not stop."""
+    last = _EVENT_RUNS.get((app_name, run_key))
+    if last is None:
+        return False
+    task, ended = last
+    if task.done() and (ended is None or ended.done()):
+        del _EVENT_RUNS[(app_name, run_key)]
+        return False
+    return True
 
 
 def app_has_retained_startup(app_name: str) -> bool:
@@ -383,7 +404,13 @@ class LifecycleDispatcher:
         return True
 
     async def start_event(
-        self, app_info: dict[str, Any], hook_name: str, event: dict[str, Any]
+        self,
+        app_info: dict[str, Any],
+        hook_name: str,
+        event: dict[str, Any],
+        *,
+        offload_sync: bool = False,
+        run_key: str = "",
     ) -> asyncio.Task[Any] | None:
         """Start the app's ``backend.hooks.<hook_name>`` with ``(ctx, event)``; its task.
 
@@ -394,6 +421,10 @@ class LifecycleDispatcher:
         callable comes from the module the app already loaded, so it sees the state
         its routes and startup built; a module nothing imported yet is loaded off the
         loop. ``None`` when no hook is declared or it could not be started.
+
+        *offload_sync* runs a synchronous hook in a worker thread instead of on the
+        loop, so a caller's timeout can end its wait (``finish_event``): a scheduled
+        hook job's run passes it, with its job id as *run_key* (``event_run_busy``).
         """
         name = app_info.get("name", "")
         hook_path = self._get_hook(app_info, hook_name)
@@ -417,26 +448,84 @@ class LifecycleDispatcher:
             self._audit_event(name, hook_name, hook_path, "failed")
             return None
 
+        ended: Future[None] | None = (
+            Future() if offload_sync and not inspect.iscoroutinefunction(func) else None
+        )
+
         async def _run() -> None:
-            result = func(ctx, dict(event))
+            if ended is not None:
+                run = partial(contextvars.copy_context().run, func, ctx, dict(event))
+
+                def call() -> Any:
+                    # Claim the callable before entering app code. Cancellation can
+                    # settle a queued call, but cannot settle one already running.
+                    if not ended.set_running_or_notify_cancel():
+                        return None
+                    try:
+                        return run()
+                    finally:
+                        ended.set_result(None)
+
+                result = await asyncio.get_running_loop().run_in_executor(None, call)
+            else:
+                result = func(ctx, dict(event))
             if asyncio.iscoroutine(result):
                 await result
 
         task = asyncio.ensure_future(_run())
+        if ended is not None:
+            task.add_done_callback(lambda _: ended.cancel())
+        if run_key:
+            _EVENT_RUNS[(name, run_key)] = (task, ended)
+
+            def prune(_: asyncio.Future[Any]) -> None:
+                event_run_busy(name, run_key)  # drops only a settled entry
+
+            task.add_done_callback(prune)
+            if ended is not None:
+                asyncio.wrap_future(ended).add_done_callback(prune)
         _DETACHED_HOOK_TASKS.setdefault(name, set()).add(task)
         task.add_done_callback(partial(_observe_detached_hook_task, name, {"timed_out": False}))
         return task
 
     async def finish_event(
-        self, app_name: str, hook_name: str, hook_path: str, task: asyncio.Task[Any]
+        self,
+        app_name: str,
+        hook_name: str,
+        hook_path: str,
+        task: asyncio.Task[Any],
+        *,
+        timeout: float | None = None,
     ) -> bool:
-        """Wait up to ``_HOOK_TIMEOUT_SEC`` for an event *task*; ``True`` when it succeeded.
+        """Wait for an event *task*; ``True`` when it succeeded.
 
-        A task still running then is left to finish, still owned, so teardown keeps
-        waiting for it.
+        With no *timeout* it waits ``_HOOK_TIMEOUT_SEC`` and a task still running then
+        is left to finish, still owned, so teardown keeps waiting for it. With a
+        *timeout* (a scheduled hook job's ``timeout_secs``) the task is cancelled when
+        it passes, and when this wait is itself cancelled, so no hook runs on past the
+        run that waits for it. The cancelled task is a residual of its app for the rest
+        of the process (``_observe_detached_hook_task``), as every cancelled hook is.
         """
-        done, _pending = await asyncio.wait({task}, timeout=_HOOK_TIMEOUT_SEC)
+        try:
+            if timeout is None:
+                done, _ = await asyncio.wait({task}, timeout=_HOOK_TIMEOUT_SEC)
+            else:
+                # A loop timer can expire during host sleep on Windows. Re-arm
+                # for the remaining awake time without cancelling the hook.
+                end = platform_compat.awake_now() + timeout
+                remaining = timeout
+                while True:
+                    done, _ = await asyncio.wait({task}, timeout=remaining)
+                    remaining = end - platform_compat.awake_now()
+                    if done or remaining <= 0:
+                        break
+        except asyncio.CancelledError:
+            if timeout is not None and task.cancel():
+                _mark_cancelled_startup_residual(app_name)
+            raise
         if task not in done:
+            if timeout is not None and task.cancel():
+                _mark_cancelled_startup_residual(app_name)
             outcome = "timeout"
         elif task.cancelled() or task.exception() is not None:
             if not task.cancelled():

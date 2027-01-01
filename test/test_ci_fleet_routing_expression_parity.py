@@ -483,6 +483,8 @@ _CANONICAL_DESKTOP_X64_EXPR = (
 )
 _EXPECTED_RESOLVER_CONSUMER_JOBS = {
     ("ci.yml", "lint-gate"): _CANONICAL_CONSUMER_EXPR,
+    # Large: a budget of test CPU time, so the wall time is that over its cores.
+    ("ci.yml", "held-head-tests"): _CANONICAL_CONSUMER_EXPR_LARGE,
     # Default Linux, not large: black is the only backend gate that needs the
     # large fleet for its process pool, and it runs in backend-lint.
     ("ci.yml", "backend-ratchets"): _CANONICAL_CONSUMER_EXPR,
@@ -514,6 +516,8 @@ _EXPECTED_RESOLVER_CONSUMER_JOBS = {
     ("ci.yml", "real-adapter-contract"): _CANONICAL_CONSUMER_EXPR,
     # Default Linux: `pip download` only, so neither tier binds.
     ("ci.yml", "wheel-closure"): _CANONICAL_CONSUMER_EXPR,
+    # Default Linux, as in crew-sdk.yml: one cargo install, then short generators.
+    ("ci.yml", "crew-sdk-drift"): _CANONICAL_CONSUMER_EXPR,
     ("ci.yml", "new-test-stability"): _CANONICAL_NEW_TEST_STABILITY_EXPR,
     ("ci.yml", "wheel-engine-real-venv"): _CANONICAL_HOSTED_ONLY_CONSUMER_EXPR,
 }

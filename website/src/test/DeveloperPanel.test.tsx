@@ -46,6 +46,18 @@ describe('DeveloperPanel', () => {
     // panel's own sections, and a real config read cannot succeed under vitest.
     // `decisionsCard.test.tsx` owns that card's states.
     vi.spyOn(api, 'kirocrewConfig').mockResolvedValue({} as never)
+    // The Chats that act on their own section reads the gateway's start values.
+    vi.spyOn(api, 'status').mockResolvedValue({} as never)
+  })
+
+  // The Feature Previews page lazy-loads its last sections: a test that ends
+  // before they resolve leaves their load outside act(), so wait for the last one.
+  afterEach(async () => {
+    if (!document.querySelector('[data-setting-key="feature-previews-section"]')) return
+    // Explicit timeouts: a lazy chunk on a loaded shard can take past the 1 s default.
+    await screen.findByRole('switch', { name: 'Let tools on this computer message a chat on their own' }, { timeout: 5000 })
+    await screen.findByRole('switch', { name: 'Let agents control your other sessions' }, { timeout: 5000 })
+    await waitFor(() => expect(api.status).toHaveBeenCalled(), { timeout: 5000 })
   })
 
   it('has no Developer Mode toggle and no Updates section', () => {
@@ -162,7 +174,7 @@ describe('DeveloperPanel', () => {
       installBridge({ get: () => Promise.resolve(true), set: vi.fn(() => Promise.resolve(false)) })
       renderPanel()
       await screen.findByRole('switch', { name: 'Run a local gateway' })
-      // The visible line names the prerequisite and the cost of skipping it. A
+      // The line names the prerequisite. A
       // Remote Crew connection is "a crew on another machine" too, so a line
       // that only says that reads as permission to turn this off.
       expect(
@@ -171,13 +183,6 @@ describe('DeveloperPanel', () => {
         ),
       ).toBeInTheDocument()
       expect(screen.queryByText(/connects to a crew on another machine/)).not.toBeInTheDocument()
-      expect(screen.getByTitle(/^Starts a gateway on this machine when the app opens\./)).toBeInTheDocument()
-      // A hand-run tunnel alone is refused as a foreign holder (#3810 review),
-      // so the copy must say the crew is saved for the port AND name where
-      // the app-held tunnel is switched on.
-      expect(screen.getByTitle(/“Set Remote Host…” in the Connection menu/)).toBeInTheDocument()
-      expect(screen.getByTitle(/Keep an SSH tunnel to this crew open/)).toBeInTheDocument()
-      expect(screen.getByTitle(/Settings → Remote Crew connections stop when this is off/)).toBeInTheDocument()
       const link = screen.getByRole('link', { name: /How to set up an SSH tunnel/ })
       expect(link).toHaveAttribute(
         'href',

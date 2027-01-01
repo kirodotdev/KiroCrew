@@ -47,8 +47,30 @@ def test_the_repeated_names_are_their_owners() -> None:
     assert mcp_relay_first.PICKUP_ENV == agent_ipc_wire.PICKUP_ENV
     assert mcp_relay_first.TREE_MARKER == tree_liveness.TREE_MARKER
     assert mcp_relay_first.LIVENESS_LOCK == tree_liveness.LIVENESS_LOCK
-    assert mcp_relay_first._V4_BINDS == run_marker._LOOPBACK_FAMILY_BINDS["v4"]
-    assert run_marker._dial_families(mcp_relay_first.DIAL_HOST) == ("v4",)
+    families = run_marker._LOOPBACK_FAMILY_BINDS
+    assert mcp_relay_first._FAMILY_BINDS == {"127.0.0.1": families["v4"], "::1": families["v6"]}
+    assert run_marker._dial_families("127.0.0.1") == ("v4",)
+    assert run_marker._dial_families("::1") == ("v6",)
+
+
+@pytest.mark.parametrize(
+    ("bound_host", "bound_port", "port"),
+    [
+        ("::1", "4321", 4321),
+        ("::1", "4322", 4321),
+        ("0.0.0.0", "4321", 4321),
+        ("", "", 4321),
+        ("::1", "", 4321),
+    ],
+)
+def test_it_dials_the_host_loopback_dial_host_names(
+    bound_host: str, bound_port: str, port: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.loopback_http import loopback_dial_host
+
+    monkeypatch.setenv("KIROCREW_BOUND_HOST", bound_host)
+    monkeypatch.setenv("KIROCREW_BOUND_PORT", bound_port)
+    assert mcp_relay_first.dial_host(port) == loopback_dial_host(port)
 
 
 #: name -> the files a data home holds: (path under the home, contents).
@@ -66,6 +88,7 @@ _HOMES: dict[str, list[tuple[str, str]]] = {
         ("run/gateway-{port}-0.0.0.0.secret", "a"),
     ],
     "only another family": [(".local_secret", "shared"), ("run/gateway-{port}-__1.secret", "v6")],
+    "v6 wildcard listener": [(".local_secret", "shared"), ("run/gateway-{port}-__.secret", "any6")],
     "another port's listener": [
         (".local_secret", "shared"),
         ("run/gateway-1-127.0.0.1.secret", "x"),
@@ -74,9 +97,10 @@ _HOMES: dict[str, list[tuple[str, str]]] = {
 }
 
 
+@pytest.mark.parametrize("host", ["127.0.0.1", "::1"])
 @pytest.mark.parametrize("case", sorted(_HOMES))
 def test_it_reads_the_credential_read_local_secret_reads(
-    case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    case: str, host: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home = tmp_path / "home"
     home.mkdir()
@@ -86,8 +110,8 @@ def test_it_reads_the_credential_read_local_secret_reads(
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
     monkeypatch.setenv("KIROCREW_HOME", str(home))
-    expected = read_local_secret(port, dial_host=mcp_relay_first.DIAL_HOST)
-    assert mcp_relay_first.local_secret(port, str(home)) == expected
+    expected = read_local_secret(port, dial_host=host)
+    assert mcp_relay_first.local_secret(port, str(home), host) == expected
 
 
 _INIT = {

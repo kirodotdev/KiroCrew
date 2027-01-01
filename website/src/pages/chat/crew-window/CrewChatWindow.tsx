@@ -29,7 +29,7 @@ import { GUIDE_KEEP_CLEAR } from '../../../guide/trustRoot'
 import RemoteBehindBadge from '../../../components/RemoteBehindBadge'
 import Glass from '../../../components/Glass'
 import ChatInput from '../../../components/ChatInput'
-import KeyboardChatViewport from '../../../components/chat-input/KeyboardChatViewport'
+import KeyboardChatViewport, { KeyboardGround, KeyboardSlide } from '../../../components/chat-input/KeyboardChatViewport'
 import { Composer, type ComposerHandle, type ComposerVoiceOptions } from '../../../chat-core/composer/Composer'
 import { busySteerFlag } from '../../../components/chat-input/busySend'
 import ChatMessageList from '../../../app-sdk/ChatMessageList'
@@ -49,6 +49,7 @@ import { ReadOnlyCodeCtx } from '../../../components/markdown/contexts'
 import { SlotProvider } from '../../../providers/SlotContext'
 import { i18nT } from '../../../i18n/t'
 import { errMessage } from '../../../utils/thunkError'
+import { visibleHeight } from '../../../utils/keyboardCover'
 import type { ChatMessage, ChatSlot } from '../../../types'
 import { capsRetryInterval, closeCrewWindow, crewVersionMismatchText, markCrewWindowShown, readCrewDraft, subscribeCrewDraft, writeCrewDraft, type CrewWindowTarget } from './crewWindowStore'
 import { coverSiblings } from '../../../utils/coverSiblings'
@@ -76,6 +77,7 @@ import { clearDictated, isDictated, markDictated, noteComposerEdit, takeDictated
 import { announcementTail, pendingApprovalsOf, useTranscriptAnnouncement, type AnnouncementTail } from '../../../hooks/useTranscriptAnnouncement'
 import { useUserRowSpeaker } from '../shared-crew/MessageByline'
 import { TranscriptLiveRegion } from '../TranscriptLiveRegion'
+import { answersDecisionCard } from '../../../utils/decisionCardAnswer'
 
 interface PeerApproval { origin?: string; request_id?: string; request_mid?: string; request_instance?: string; tool?: string; tool_purpose?: string; more?: PeerApproval[] }
 interface PeerSlot extends PeerModelFields, PeerAgentModeFields {
@@ -624,7 +626,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
       if (!sc || !row) return
       const rowRect = row.getBoundingClientRect()
       // Centred above the dock, where the scroll padding makes the scroll land.
-      const centred = sc.scrollTop + rowRect.top - sc.getBoundingClientRect().top - (sc.clientHeight - dockInset - rowRect.height) / 2
+      const centred = sc.scrollTop + rowRect.top - sc.getBoundingClientRect().top - (visibleHeight(sc) - dockInset - rowRect.height) / 2
       const bottom = sc.scrollHeight - sc.clientHeight
       if (bottom - Math.min(Math.max(centred, 0), bottom) > FOLLOW_BOTTOM_SLACK_PX) followBottom.current = false
       row.scrollIntoView({ block: 'center', behavior: 'smooth' })
@@ -683,7 +685,8 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
     // hub redacted (its text is not the peer's, so resending it would rewrite
     // the session with the redaction).
     // The editor also restores the row's pastes, which the proxy redacts too.
-    canRewind: m => connected && !running && !actionPending && !!m.ts && !hasRedaction(m.content) && !hasRedaction(JSON.stringify(m.meta?.pastes ?? null)),
+    // A decision card's answer is the gateway's words (a peer too old to mark one shows Edit as before).
+    canRewind: m => connected && !running && !actionPending && !!m.ts && !answersDecisionCard(m.meta) && !hasRedaction(m.content) && !hasRedaction(JSON.stringify(m.meta?.pastes ?? null)),
     // Edit & Resend posts the rewind at once; a refusal lands the edit in the
     // composer's rewind mode (see `onError`), so Send retries it. An earlier
     // refused rewind is cleared first, as `send()` does, so a second refusal
@@ -772,12 +775,12 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
           </Link>
         </div>
       )}
-      <div className="relative flex-1 min-h-0">
+      <KeyboardSlide>
       {/* The transcript's only live region, outside the scroller: a live
           scroller re-reads a reply on every flush that re-renders it, and the
           offscreen speaker headings with it. */}
       <TranscriptLiveRegion announcement={announcement} />
-      <div ref={scrollerRef} onScroll={noteScroll} className="absolute inset-0 overflow-y-auto pt-3" style={{ paddingBottom: dockInset, scrollPaddingBottom: dockInset }}>
+      <div ref={scrollerRef} data-keyboard-messages="" onScroll={noteScroll} className="absolute inset-0 overflow-y-auto pt-3" style={{ paddingBottom: dockInset, scrollPaddingBottom: dockInset }}>
       <div ref={contentRef} className="flex flex-col gap-1">
         <div className="px-4 flex flex-col gap-3">
           {/* No hand-off: the composer below may hold an unsent draft. */}
@@ -838,7 +841,8 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
           `right: dockGutter` keeps the scroller's scrollbar column clear, so the
           composer's shelf fade, which spans this box, never paints over the
           thumb. */}
-      <div ref={dockRef} className="absolute left-0 bottom-0 pointer-events-none" style={{ right: dockGutter }} data-testid="crew-window-dock">
+      <div ref={dockRef} className="absolute left-0 bottom-0 pointer-events-none" style={{ right: dockGutter }} data-testid="crew-window-dock" data-keyboard-dock="">
+        <KeyboardGround />
         {/* The composer's own column, so a notice about a pick sits over the box
             and chip it is about. `empty:hidden` because the column is usually
             empty: left in flow it would still open its margin as a blank strip
@@ -1000,7 +1004,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
       </div>
       {picker.portal}
       {agentMode.portal}
-      </div>
+      </KeyboardSlide>
     </KeyboardChatViewport>
   )
 }

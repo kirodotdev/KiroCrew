@@ -221,6 +221,8 @@ def test_only_the_hooks_directory_consumers_read_the_config_key() -> None:
     root = Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
     allowed = {
         "agent_materialization/kiro_hooks.py": "the shared reader validates the setting",
+        "kiro_hooks_dir_report.py": "names a rejected setting to a person",
+        "config/resolution.py": "lists the key as one config set does not change",
         "sandbox_seals.py": "the launch seal snapshots the accepted folder",
         "sandbox_roots_answer.py": "the spawn probe asks the folder as written, before any walk",
         "security/paths.py": "the file-tool fence snapshots the accepted folder",

@@ -41,11 +41,13 @@ import RecoveryCard, { opensTurn, resolveNoteCard } from './RecoveryCard'
 import { SystemNoticeRow } from './CompactionCard'
 import { isSystemNoticeRow } from '../../lib/systemNotice'
 import SkillLoadCard, { isSkillLoadRow } from './SkillLoadCard'
-import { ErrorCard, SESSION_START_REPEAT_REFUSAL_AT, capabilityRefusal, isAppAgentRefused, isAuthRequired, isKiroCliSignIn, kiroCliRowOffersCrewSignIn, isContextOverflow, isImageRepair, isKiroCliMissing, isModelUnentitled, isSessionStartFailed, isTurnTimeout, isUsageLimit, sessionStartFailureStreak, type CapabilityFix, type FreshSessionState, type RepairImagesState } from './ErrorCard'
+import { ErrorCard } from './lazyErrorCard'
+import { SESSION_START_REPEAT_REFUSAL_AT, capabilityRefusal, isAppAgentRefused, isAuthRequired, isKiroCliSignIn, kiroCliRowOffersCrewSignIn, isContextOverflow, isImageRepair, isKiroCliMissing, isModelUnentitled, isSessionStartFailed, isTurnTimeout, isUsageLimit, sessionStartFailureStreak, type CapabilityFix, type FreshSessionState, type RepairImagesState } from './errorCardKinds'
 import { isFeatureRequestRow } from '../../prompts/featureRequest'
 import { feedbackTracker } from '../../feedbackTracker'
 import NoticeCard from './NoticeCard'
-import { installRemovedCanRestart, isKasSignedOut, resolveGatewayNotice, toolLimitsOpensHarnessSetting } from './gatewayNotice'
+import { installRemovedCanRestart, isKasSignedOut, isKiroProfileGone, resolveGatewayNotice, toolLimitsOpensHarnessSetting } from './gatewayNotice'
+import KiroProfileGoneChooser from './KiroProfileGoneChooser'
 import { selectErrorRuns } from './errorRuns'
 import CrewDispatchNoticeCard from './CrewDispatchNoticeCard'
 import CrewPausedNoticeCard from './CrewPausedNoticeCard'
@@ -56,14 +58,15 @@ import SubagentRunCard, { extractSpawnRunLaunch, isSpawnRunTool } from './Subage
 import WorkflowCompletionCard from './WorkflowCompletionCard'
 import { isWorkflowCompletionMessage } from '../../lib/workflowCompletion'
 import SubagentCompletionCard from './SubagentCompletionCard'
-import { isGatewaySubagentCard, isSubagentCompletionMessage, type ParsedSubagentCompletion } from '../../lib/subagentCompletion'
+import { isGatewaySubagentCard, isSubagentCompletionMessage, isUntaggedSubagentCard, type ParsedSubagentCompletion } from '../../lib/subagentCompletion'
 import { CrewReplyStatus } from '../../components/crew/CrewReplyStatus'
-import { REASONING_ROLES, hasReasoningContent, opensRunTurn } from './groupDisplayItems'
+import { REASONING_ROLES, hasReasoningContent, opensRunTurn, resourceWakeLayoutId } from './groupDisplayItems'
 import { FileCard } from '../../components/FileCard'
 import { joinProjectRelative } from '../../components/markdown/pathReferences'
 import { parseFileRecord } from '../../lib/fileRecord'
 import { isModelUnavailable } from '../../lib/modelUnavailable'
 import UserMessage from './UserMessage'
+import { QueuedSendLabel } from './shared-crew/QueuedSendLabel'
 import { continuesAuthorRun } from '../../api/sharedCrewUi'
 import SessionMessageCard from './SessionMessageCard'
 import { isSessionSendTool, parseSessionSend } from './sessionRelay'
@@ -73,7 +76,9 @@ import { crewmateBubbleClass, crewmateCornerClass, crewmateRunPosition } from '.
 import { withTimeBreak } from '../../components/chat/CrewmateTimeDivider'
 import { CardCornersContext } from '../../cards/cardCorners'
 import { CardAuthorContext } from '../../cards/cardAuthor'
-import { formatTs, quoteMessageFor, renderAssistantBubble, replyInThreadFor, threadFooterFor, type MessageRenderer, type MessageRenderContext } from '../../app-sdk/messageRenderers'
+import { formatTs, quoteMessageFor, renderAssistantBubble, replyInThreadFor, threadFooterFor, threadMidOf, type MessageRenderer, type MessageRenderContext } from '../../app-sdk/messageRenderers'
+import { isMarkedReply } from './replyUnreadMark'
+import type { UnreadFrom } from '../../store/dashboard/unread'
 import { renderUserContent } from './ChatPageMessageContent'
 import { fmtMessageTimeFull } from './messageTime'
 import type { ChatMessage } from '../../types'
@@ -185,6 +190,11 @@ export interface TranscriptRendererOptions {
    *  the very mechanics the surface hides. Off (default) the SDK's `user`
    *  entry is used unchanged. */
   hideSteerBadge?: boolean
+  /** The user row (by `ts`) that carries the Shared Crew queued line and its
+   *  Start now, chosen by `queuedLabelRow` over these same rows. Drawn by the
+   *  user entry below, so only where that entry is used (a crewmate's chat, a
+   *  steer-only surface). Omitted: no row carries it. */
+  queuedSend?: { ts: string; admissionQueued: boolean; workId?: string }
   /** Set where the surface offers Kiro Crew's own sign-in on an `auth_required`
    *  row: the row then draws the Sign in strip, which opens the sign-in dialog
    *  in place. Omitted (embed, popout, a crew window's peer rows): plain text. */
@@ -250,6 +260,42 @@ export interface TranscriptRendererOptions {
    *  host draws, as the Sessions chat hands its own. Absent: both off. */
   copyOnSelect?: boolean
   linkPreviews?: boolean
+  /** A Bot's chat: Copy link and Pin on its messages and Mark unread on its
+   *  replies, as the Sessions chat offers them (`transcriptRendering`). Read
+   *  only with `crewmate`. Absent: none of the three. */
+  rowActions?: CrewmateRowActions
+}
+
+/** What a Bot's chat hands its rows for Copy link, Pin and Mark unread. */
+export interface CrewmateRowActions {
+  /** The thread's slot, which Copy link names. */
+  slot: string
+  isPinned: (mid: string) => boolean
+  onTogglePin: (mid: string, ts: string, role: 'user' | 'assistant', content: string) => void
+  /** Open the Pins tab, from a pinned message's mark. */
+  onShowPins?: () => void
+  markedReply?: UnreadFrom
+  onToggleUnread: (ts: string, mid?: string) => void
+}
+
+/** The Copy link and Pin props of one row in a Bot's chat. A row with no
+ *  stored `ts` or `mid` cannot be found again, so it offers neither Pin nor
+ *  Mark unread; a streaming reply offers neither. */
+function crewmateRowProps(m: ChatMessage, ra: CrewmateRowActions | undefined, role: 'user' | 'assistant') {
+  const ts = m.ts
+  if (!ra || !ts) return {}
+  const mid = threadMidOf(m)
+  const finished = m.role !== 'streaming'
+  return {
+    slotKey: ra.slot,
+    pinned: mid ? ra.isPinned(mid) : false,
+    onTogglePin: mid && finished ? () => ra.onTogglePin(mid, ts, role, m.content) : undefined,
+    onShowPins: ra.onShowPins,
+    ...(role === 'assistant' ? {
+      markedUnread: isMarkedReply(ra.markedReply, ts, mid),
+      onToggleUnread: finished ? () => ra.onToggleUnread(ts, mid) : undefined,
+    } : {}),
+  }
 }
 
 /** True when the error row at `index` is the seeded feature-request turn's own
@@ -517,6 +563,12 @@ function followsUpError(messages: readonly ChatMessage[], idx: number, j: number
 export function createTranscriptRenderers(
   o: TranscriptRendererOptions,
 ): readonly MessageRenderer[] {
+  // The chat a completion card's file peek reads for: the one its click opens
+  // the file for. A host that opens this gateway's files from these rows (the
+  // chat page, a pane) passes that chat as `slot`; the crew window opens none,
+  // and its `slot` names no local chat. Peek only: `slotKey` would also key the
+  // card's folds, widgets and Blocked link Allow.
+  const peekSlot = o.onFileOpen ? o.slot : undefined
   const toolLine = (m: ChatMessage, ctx: MessageRenderContext) => {
     const dKey = toolDisclosureKey(m, ctx.key)
     return ctx.row(
@@ -552,13 +604,21 @@ export function createTranscriptRenderers(
       render: (m, ctx) => {
         const parsed = resolveNoteCard(m)
         if (!parsed || selectErrorRuns(ctx.messages).folded.has(m)) return null
-        return ctx.row(<RecoveryCard parsed={parsed} disclosureKey={ctx.key} />)
+        // A steered resource wake's steer row turns into this card, as one element.
+        return ctx.row(<RecoveryCard parsed={parsed} disclosureKey={ctx.key} layoutId={resourceWakeLayoutId(m, ctx.messages, ctx.index)} />)
       },
     },
     {
       id: 'warm_task_brief_claim',
       roles: ['notice'],
       match: m => m.meta?.kind === 'warm_task_brief_claim',
+      render: () => null,
+    },
+    {
+      // Where a reset_conversation landed: the gateway's replay boundary, not a message.
+      id: 'conversation_reset',
+      roles: ['notice'],
+      match: m => m.meta?.kind === 'conversation_reset',
       render: () => null,
     },
     {
@@ -635,6 +695,7 @@ export function createTranscriptRenderers(
           sessions={o.sessions}
           activeSession={o.activeSession}
           messageTs={m.ts}
+          peekSlot={peekSlot}
           disclosureKey={ctx.key}
           onOpenPanel={o.onOpenSubagentPanel}
         />,
@@ -758,7 +819,7 @@ export function createTranscriptRenderers(
       render: (m, ctx) => {
         const file = parseFileRecord(m.content)
         if (!file) return o.renderUnparsedFile ? o.renderUnparsedFile(m, ctx) : null
-        return ctx.row(<FileCard file={file} />)
+        return ctx.row(<FileCard file={file} onFileOpen={o.onFileOpen} />)
       },
     },
     {
@@ -835,6 +896,7 @@ export function createTranscriptRenderers(
           sessions={o.sessions}
           activeSession={o.activeSession}
           messageTs={m.ts}
+          peekSlot={peekSlot}
           disclosureKey={ctx.key}
         />,
         true,
@@ -894,6 +956,7 @@ export function createTranscriptRenderers(
               // the action row sits to the right of the bubble.
               hideTimestamp: true,
               actionsBeside: true,
+              ...crewmateRowProps(m, o.rowActions, 'assistant'),
             })
             if (bubble === null) return null
             return withTimeBreak(m, ctx, ctx.row(
@@ -1023,7 +1086,7 @@ export function createTranscriptRenderers(
         // unresolved project-changed row offers it; an older one is settled.
         const projectSwitch =
           refusal?.code === 'project_identity_changed' && newest && capabilityRefusalIsNewest(ctx.messages)
-        return ctx.row(
+        const card = (
           <ErrorCard
             content={transient ? transient.text : m.content}
             resumeContent={
@@ -1053,8 +1116,9 @@ export function createTranscriptRenderers(
             // The newest row only, where the gateway's wait lives (it ends once the
             // chat no longer ends on that row). The card offers a new wait only
             // where Resume itself could run, so never on a relay archive
-            // (`continuable` is false there), and keeps Cancel while one is held.
-            limitContinueSlot={isUsageLimit(m) && newest ? o.slot : undefined}
+            // (`continuable` is false there), and keeps Cancel while one is held. An answer
+            // only worded like a sub-agent card ends the wait, so nothing is offered past it.
+            limitContinueSlot={isUsageLimit(m) && newest && !ctx.messages.slice(lastError + 1).some(isUntaggedSubagentCard) ? o.slot : undefined}
             kiroCliMissing={featureRequestFormUrl ? isKiroCliMissing(m) : undefined}
             onOpenCapabilities={openCapabilities}
             onOpenFile={openShadowFile}
@@ -1074,8 +1138,16 @@ export function createTranscriptRenderers(
             repairImages={o.repairImages}
             attempts={attempts}
             disclosureKey={ctx.key}
-          />,
+          />
         )
+        // Only where the surface acts on this gateway's own sign-in, as the sign-in button is.
+        if (!newest || !o.onOpenSignIn || !isKiroProfileGone(m)) return ctx.row(card)
+        // A later turn is past this refusal: its profile may be the one just chosen.
+        if (ctx.messages.some((_, j) => j > lastError && followsUpError(ctx.messages, lastError, j))) return ctx.row(card)
+        // Keyed by the newest attempt: the next refusal folds into this card and opens a new chooser.
+        const refused = attempts?.at(-1) ?? m
+        const id = typeof refused.meta?.mid === 'string' ? refused.meta.mid : refused.ts
+        return ctx.row(<>{card}<KiroProfileGoneChooser key={id} id={id} ts={refused.ts} /></>)
       },
     },
     // Replaces the SDK's `user` entry (same id) ONLY when the host asks for it:
@@ -1131,7 +1203,19 @@ export function createTranscriptRenderers(
                 onQuoteMessage={quoteMessageFor(m, ctx, 'user')}
                 onJumpToQuote={ctx.onJumpToQuote}
                 onJumpToQuotedText={ctx.onJumpToQuotedText}
+                {...(crewmate ? crewmateRowProps(m, o.rowActions, 'user') : {})}
               />
+              {o.slot && o.queuedSend && m.ts && m.ts === o.queuedSend.ts && (
+                <QueuedSendLabel
+                  slotKey={o.slot}
+                  meta={m.meta}
+                  admissionQueued={o.queuedSend.admissionQueued}
+                  admissionWorkId={o.queuedSend.workId}
+                  // No hand-off: only a Bot's pane sets `queuedSend`, and leaving it drops a staged quote.
+                  handOff={false}
+                  ownsCapabilityRead
+                />
+              )}
               {threadFooterFor(m, ctx, 'end')}
             </>,
             true,

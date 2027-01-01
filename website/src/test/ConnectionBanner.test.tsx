@@ -9,6 +9,7 @@ import ConnectionBanner from '../components/ConnectionBanner'
 import ErrorNotice, { HiddenWhileWaiting } from '../components/ErrorNotice'
 import { friendlyErrText } from '../api/apiError'
 import { getTransportOutage, noteTransportRejection, noteTransportResponse } from '../api/transportHealth'
+import { noteGatewayRestart } from '../lib/gatewayRestart'
 
 const RELAY_429 = '{"reason":"rate_limited","message":"Too many requests. Slow down."}'
 const PANELS = ['Could not load folders', 'Could not load board columns', 'Folder order could not be read', 'Could not load the milestones']
@@ -51,6 +52,13 @@ describe('ConnectionBanner', () => {
     expect(screen.queryByTestId('connection-banner')).toBeNull()
     expect(screen.getAllByRole('alert')).toHaveLength(PANELS.length + 2)
     expect(screen.getAllByRole('button', { name: ASK })).toHaveLength(PANELS.length + 1)
+  })
+
+  it.each([[true, 'Restarting…'], [false, 'The network connection to your Crew dropped.']])('names a restart this tab asked for (%s)', async (asked, said) => {
+    if (asked) noteGatewayRestart(NOW)
+    render(<ConnectionBanner covered={false} />)
+    await act(async () => { noteTransportRejection('/api/sessions', new TypeError('Failed to fetch'), NOW) })
+    expect(screen.getByTestId('connection-banner')).toHaveTextContent(said)
   })
 
   it('N failing panels yield one banner naming the relay, a wait line each, and no hand-off', async () => {

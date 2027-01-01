@@ -58,6 +58,10 @@ AUTO_REGISTRATION_RETIRED_PROP = "auto_registration_retired"
 PENDING_REASON_PROP = "pending_reason"
 PENDING_REASON_IMPORT_BUDGET = "import_budget"
 
+# Whether a folder source's folder was a mount point when it was last scanned.
+# Only this store's scan writes it: a new row, added or imported, never brings it.
+MOUNT_POINT_PROP = "mount_point"
+
 
 def is_auto_registered(props: dict) -> bool:
     """True when *props* belong to a source Kiro Crew registered itself, unadopted.
@@ -128,7 +132,7 @@ _PROJECT_DOCS_PROPS: dict = {
 
 # Property keys that only machine code writes onto a folder row, never a person's
 # route: the ingest finalize's ``content_hash`` plus the reader metadata it merges
-# (ingestion.py, readers.py), the sweep's ``sweep_attempted_at`` (watcher.py) and
+# (ingestion.py, readers.py), the sweep's ``sweep_attempted_at`` and ``mount_point``, and
 # the extraction backfill's two stamps (folder_extraction_backfill.py). They are
 # left out of the comparison; any other key the expected shape lacks keeps the row.
 _MACHINE_ONLY_PROPS = frozenset(
@@ -146,6 +150,7 @@ _MACHINE_ONLY_PROPS = frozenset(
         "content_type",
         "paragraph_count",
         "sweep_attempted_at",
+        MOUNT_POINT_PROP,
         "extraction_backfill",
         "extraction_backfill_since",
     }
@@ -586,6 +591,8 @@ def add_source(self: KnowledgeStore, name, source_type, uri, **kwargs) -> str:
     now = datetime.now().isoformat()
     properties = kwargs.get("properties", {})
     stored = _without_sync_status(properties)
+    if isinstance(stored, dict):
+        stored = {k: v for k, v in stored.items() if k != MOUNT_POINT_PROP}
     self.db.execute(
         "INSERT INTO sources (id, name, source_type, uri, properties, sync_status, "
         "audience, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",

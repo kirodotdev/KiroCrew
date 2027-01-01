@@ -207,7 +207,9 @@ async def _identity(request: web.Request, handler):
     request["is_dashboard_user"] = True
     if request.headers.get("X-Test-Grant"):
         request["app"] = "local-grant:g1"
-        request[CREDENTIAL_KEY] = SimpleNamespace(grant_id="g1")
+        request[CREDENTIAL_KEY] = SimpleNamespace(
+            grant_id="g1", scopes=frozenset(), entitlements=frozenset()
+        )
     return await handler(request)
 
 
@@ -682,10 +684,15 @@ async def test_a_message_saved_after_the_503_is_accepted_on_a_retry(
             assert unsure["error"]["code"] == "idempotency_result_gone"
         else:
             # The turn itself saves the chat: this route's own save, still held, adds nothing.
-            path = crew.state.conversation_log._path(slot_history_key(slot))
-            await async_wait_until(
-                lambda: path.exists() and _ids(slot)[0] in path.read_text("utf-8")
-            )
+            log, key, sent = crew.state.conversation_log, slot_history_key(slot), _ids(slot)[0]
+
+            def _saved() -> bool:
+                # Under the chat's lock, as its writers rename over the file under it.
+                with log._locked(key):
+                    path = log._path(key)
+                    return path.exists() and sent in path.read_text("utf-8")
+
+            await async_wait_until(_saved, off_loop=True)
             assert (await crew.post(chat, headers=KEY))["status"] == "accepted"
     finally:
         saves.go.set()
@@ -1598,7 +1605,8 @@ async def test_a_team_crews_caller_is_403_through_the_relay(crew, seen, user) ->
 
 def test_the_route_is_one_row_in_every_table() -> None:
     key = ("POST", MESSAGES_PATH)
-    assert key not in crew_api_auth.APP_SERVED_ROUTES
+    # Served to an app on its own chats only (``crew_api_app_chats``).
+    assert key in crew_api_auth.APP_SERVED_ROUTES
     assert crew_api_auth.OWNER_ONLY_PUBLIC_ROUTES[MESSAGES_PATH] == send.OPERATION
     assert route_access.ROUTES[key].action == send.OPERATION
     public = yaml.safe_load((_SPEC / "crew-public.yaml").read_text(encoding="utf-8"))

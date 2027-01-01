@@ -90,9 +90,9 @@ const OTHER_NOTES: Notification[] = [
   { ...LOCAL_ROW, title: 'Tool approval: deploy', body: 'make deploy', ts: String(secondsAgo(50)), approval_id: 'a8', approval_instance: 'i8' },
 ]
 
-/** The kinds neither has: a choice with an option only its chat can take, a Crew Mode
- *  worker's request, an approval that covers the session, and a question whose answer
- *  goes back to its chat (`Returned`). */
+/** The kinds neither has: a choice with an option only its chat can take, a conductor's
+ *  two waiting workers and a third that asks in its own chat, an approval that covers
+ *  the session, and a question whose answer goes back to its chat (`Returned`). */
 const MORE_SLOTS: ChatSlot[] = [
   { key: 's6', title: 'Release notes 4.2', messages: 11, running: false, has_options: true,
     last_message: 'The notes are ready. Review them first, or publish now?', options: ['/review the notes', 'Publish now', 'Wait for Friday'], options_ts: OPTIONS_TS },
@@ -102,11 +102,22 @@ const MORE_SLOTS: ChatSlot[] = [
   { key: 'cw1', title: 'Write the search tests', messages: 5, running: false, crew_root: 'crew1', created_by: 'crew1', pending_approval: true,
     last_activity_ts: new Date(minutesAgo(9)).toISOString(),
     pending_approval_info: { origin: 'native', request_id: 'r9', request_mid: 'm9', tool: 'shell', tool_kind: 'execute', tool_input: 'npm run test', tool_purpose: 'Run the new tests.' } },
+  { key: 'cw2', title: 'Build the search page', messages: 6, running: false, crew_root: 'crew1', created_by: 'crew1', pending_approval: true,
+    last_activity_ts: new Date(minutesAgo(7)).toISOString(),
+    pending_approval_info: { origin: 'native', request_id: 'r10', request_mid: 'm10', tool: 'shell', tool_kind: 'execute', tool_input: 'npm run build', tool_purpose: 'Build the page.' } },
+  // Its question is a card only its own chat draws, so it is no approval of its conductor's.
+  { key: 'cw3', title: 'Pick the search index', messages: 4, running: false, crew_root: 'crew1', created_by: 'crew1', pending_approval: true, needs_full_chat: true,
+    last_activity_ts: new Date(minutesAgo(6)).toISOString() },
 ]
 const MORE_APPROVALS = [{ id: 'a2', instance: 'i2', slot: 's7', source: 'chat', tool: 'shell', ts: secondsAgo(3), session_allow: 'aws ec2',
   tool_input: 'aws ec2 create-tags --resources i-0123456789abcdef0 --tags Key=cleanup,Value=tonight', tool_purpose: 'The load test is over. This tag lets the nightly cleanup remove its host.' }]
 const MORE_QUESTIONS = [{ slot: 's8', ask_id: 'q8', ts: secondsAgo(5), questions: [{ question: 'Which tone should the page use?', header: 'Tone',
   options: [{ label: 'Plain', description: 'Short sentences' }, { label: 'Playful', description: 'A few jokes' }] }] }]
+/** What another connected crew lists: a conductor whose two workers wait on a tool decision. */
+const CREW = { id: 'box', name: 'Build box', was_connected: true, status: { state: 'connected' } }
+const CREW_ITEMS = [{ id: 'crew-approval:lead', dismiss_id: 'crew-approval:lead', dismiss_ids: ['native:w1:r1:m1', 'native:w2:r2:m2'], crew_count: 2, safety_flagged: '1',
+  kind: 'approval', slot: 'lead', open: 'lead', ts: secondsAgo(7), title: 'Ship the search page', chat_title: 'Ship the search page', summary: '', brief: {}, payload: {}, answer: null,
+  context: { request: tx('Ship the search page this week.'), last_reply: tx('Two workers are on it: one writes the tests, one builds the page.') } }]
 /** Dispatched on the window to end the question elsewhere, after a pick in its card. */
 const RETIRE_EVENT = 'story:retire-questions'
 
@@ -122,6 +133,7 @@ function stubInboxRead(read: InboxRead | undefined, ackFails: boolean, original:
   const json = (body: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }))
   window.fetch = (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    if (url.includes(`/api/instances/${CREW.id}/`)) return json({ enabled: true, items: CREW_ITEMS })
     if (url.includes('/api/notifications/inbox')) return read === 'fail' ? json({}, 503) : json({ enabled: true, items: read ? READS[read] : [] })
     if (url.includes('/api/notifications/ack')) return ackFails ? json({}, 500) : json({ ok: true })
     return original.call(window, input, init)
@@ -146,7 +158,7 @@ function storyEnvironment({ parameters }: { parameters: { inboxRead?: InboxRead;
   }
 }
 
-function makeEnv(seeded: boolean, one = false, others = false, more = false, muted = false) {
+function makeEnv(seeded: boolean, one = false, others = false, more = false, muted = false, crew = false) {
   const store = configureStore({ reducer: { dashboard: dashboardReducer, chat: chatReducer, notifications: notificationsReducer, instances: instancesReducer } })
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
   markGatewayConnected(store.dispatch)
@@ -180,6 +192,7 @@ function makeEnv(seeded: boolean, one = false, others = false, more = false, mut
   // set by `storyEnvironment`).
   qc.setQueryData(['kirocrewConfig'], { dashboard: { smart_notification: true } })
   qc.setQueryData([...MEMBERS_ROSTER_QUERY_KEY], [{ name: 'Scout', slug: 'scout', slot_key: 'member-scout', running: false }])
+  if (crew) qc.setQueryData(['instances'], { instances: [CREW] })
   if (seeded || one) {
     store.dispatch(addNotification({
       kind: 'agent', channel: 'system.turn', title: 'A chat stopped', inbox: 'waiting', slot: 's4',
@@ -221,8 +234,8 @@ function BusyPage() {
   </div>
 }
 
-function DashboardFrame({ seeded = false, one = false, others = false, more = false, busy = false, muted = false }: { seeded?: boolean; one?: boolean; others?: boolean; more?: boolean; busy?: boolean; muted?: boolean }) {
-  const [env] = useState(() => makeEnv(seeded, one, others, more, muted))
+function DashboardFrame({ seeded = false, one = false, others = false, more = false, busy = false, muted = false, crew = false }: { seeded?: boolean; one?: boolean; others?: boolean; more?: boolean; busy?: boolean; muted?: boolean; crew?: boolean }) {
+  const [env] = useState(() => makeEnv(seeded, one, others, more, muted, crew))
   useEffect(() => {
     const open = () => document.querySelector<HTMLButtonElement>('[data-testid="notifications-bell-host"] button')?.click()
     const t = window.setTimeout(open, 300)
@@ -273,9 +286,13 @@ export const LongReply: Story = { parameters: { inboxRead: 'long' }, render: () 
  *  several actions, a tab's own approval row, and the notice of one decided elsewhere. */
 export const Others: Story = { parameters: { inboxRead: 'others' }, render: () => <DashboardFrame others /> }
 
-/** A choice only partly answerable here, a Crew Mode worker's request, an approval that
- *  covers the session, and a question that `story:retire-questions` ends elsewhere. */
+/** A choice only partly answerable here, a conductor's waiting workers as one item and a
+ *  worker's question as another, an approval that covers the session, and a question that
+ *  `story:retire-questions` ends elsewhere. */
 export const More: Story = { render: () => <DashboardFrame more /> }
+
+/** Another crew's conductor, whose waiting workers are one item that counts them. */
+export const AnotherCrew: Story = { render: () => <DashboardFrame crew /> }
 
 /** The gateway does not answer the inbox read: each card says so and its answer still works. */
 export const ReadFailed: Story = { parameters: { inboxRead: 'fail' }, render: () => <DashboardFrame seeded /> }

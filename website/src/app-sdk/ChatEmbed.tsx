@@ -1907,7 +1907,7 @@ function ChatEmbed({
               box, as in the main composer (`ChatInput`): `block` and the
               reserved scrollbar gutter on the textarea keep the two boxes the
               same size, so a chip background stays on its token text. */}
-          <div className="relative flex-1 min-w-0 rounded-md bg-bg-elevated">
+          <div data-composer-draft={attachments.files.length ? '' : undefined} className="relative flex-1 min-w-0 rounded-md bg-bg-elevated">
             <PasteHighlightLayer ref={pasteEditor.mirrorRef} value={draft} blocks={pastes.blocks} typo={`${EMBED_EDITOR_TYPO} border-transparent rounded-md`} />
             <ComposerEditor
               ref={setEditorRef}

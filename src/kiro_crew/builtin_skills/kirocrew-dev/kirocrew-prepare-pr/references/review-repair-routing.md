@@ -25,8 +25,8 @@ Phase 2's read-only local review:
    Require owning-spec/code reads, a minimal fix, regression tests for testable
    changes (otherwise explain verification), test results and diff self-review. No unrelated changes, weakened checks,
    commits, pushes, merges or recursive delegation. Serialize overlapping writers;
-   independent worktrees may run in parallel. After `spawn_run`, end the turn and
-   await completion; the parent must not edit alongside the delegate.
+   independent worktrees may run in parallel. After `spawn_run`, do other ready
+   work, then end the turn; the parent must not edit alongside the delegate.
 4. Use a finite candidate list, each candidate once. Only explicit model
    unavailability before work starts permits moving to the next candidate in
    preference order. Disclose fallback family and reason. Tool/policy errors or

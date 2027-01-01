@@ -70,6 +70,7 @@ export type {
   McpApplyChange,
   McpGlobalScope,
   McpUnreadableFile,
+  McpUnreadableFiles,
 } from './index.capabilities'
 export type {
   TodoTask,

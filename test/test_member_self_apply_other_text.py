@@ -185,9 +185,10 @@ async def test_a_host_notice_steered_into_a_check_in_ends_it(helper: str, steers
 
 def test_only_the_notices_that_name_the_call_end_a_check_in() -> None:
     # A refusal names the call, so every caller of the refusal helper names the
-    # turn's slot. Of the host-notice helper's callers, the repeat-loop warning names
-    # the call and a PreToolUse hook note is hook-authored text, so both pass it;
-    # lessons and pinned memory are content the prompt carried.
+    # turn's slot. Of the host-notice helper's callers, the repeat-loop warning and
+    # the shell parse hint name the call and a PreToolUse hook note is hook-authored
+    # text, so all three pass it; lessons and pinned memory are content the prompt
+    # carried.
     import ast
 
     policy_calls = 0

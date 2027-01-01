@@ -30,6 +30,7 @@ __all__ = [
     "OWNER_RULES",
     "OwnerRule",
     "Reason",
+    "ROUTINES_START",
     "STEER_KEEPS_CHAT_MODE",
     "WRITES",
     "is_owner_only",
@@ -109,6 +110,9 @@ class OwnerRule:
 
 #: A steered sub-agent run keeps following its chat's mode (:func:`is_owner_only`).
 STEER_KEEPS_CHAT_MODE: Final = "subagent.steer_keeps_chat_mode"
+#: Start, resume or trust a routine. Its paths are every job's, so only the job's handler,
+#: which has read the job, can say whether the row holds.
+ROUTINES_START: Final = "routines.start"
 
 _CHANNELS = (
     "slack",
@@ -230,11 +234,21 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
             "browser.credentials",
             "browser.live.mask_passwords",
             "browser.local_network_access",
+            # What the owner's own Mac panel runs without asking.
+            "computer_use.desktop_agent.start_mode",
             "dashboard.browser_local_origins",
             "dashboard.feature_previews.pod_host_sign_in",
             "dashboard.sso_login_flags",
             "dashboard.terminal.shell",
             "skills.approval_required",
+            # Which engine new loops arm on, and so which rights their wakes run with.
+            "channel_servers.loops_on_schedule",
+            # When a schedule's wake is judged against policy.
+            "channel_servers.wake_policy_at_claim",
+            # Whether other programs' messages wait on disk and run unattended later.
+            "channel_servers.webhook_wake_inbox",
+            # Whether a schedule missed just before a start still wakes its chat, late.
+            "channel_servers.missed_minute_at_start",
         ),
     ),
     OwnerRule(
@@ -289,6 +303,13 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         ("/api/members/{slug}/dashboard/summaries/on",),
         held_in="kiro_crew.dashboard.handlers.member_dashboard_refresh",
     ),
+    # Applies a change card that widens what an agent may do. The press rides the
+    # settings routes every card uses, so no path decides it; any other card stays open.
+    OwnerRule(
+        "change_card.widen_press",
+        Reason.SECURITY,
+        held_in="kiro_crew.dashboard.handlers.change_cards_press_rules",
+    ),
     OwnerRule(
         "yolo.acknowledge",
         Reason.SECURITY,
@@ -301,6 +322,15 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         Reason.SECURITY,
         ("/api/crons/{job_id}/deny-rules",),
         held_in="kiro_crew.dashboard.handlers.job_deny_rules",
+    ),
+    # A routine works in the owner's own apps, and on Trust with nobody asked. Any other job is
+    # a teammate's to change and start, so the handler asks once it has read the job.
+    OwnerRule(
+        ROUTINES_START,
+        Reason.SECURITY,
+        ("/api/crons/{job_id}", "/api/crons/{job_id}/run", "/api/crons/{job_id}/enable"),
+        methods=frozenset({"PATCH", "POST"}),
+        held_in="kiro_crew.dashboard.handlers.cron_shared",
     ),
     OwnerRule(
         "soft_confirm.allow",
@@ -341,6 +371,10 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         ("/api/portability/export", "/api/portability/import"),
         methods=ANY,
     ),
+    # A note the gateway pushes is posted to the rows in the Web Push store, and a row
+    # names no subscriber, so a revoke has nothing to find a teammate's row by. Reading
+    # the public key and taking a subscription out stay open.
+    OwnerRule("web_push.subscribe", Reason.SECURITY, ("/api/notifications/push/subscribe",)),
     OwnerRule(
         "api_access.manage",
         Reason.SECURITY,
@@ -354,6 +388,14 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         ("/v1/crew/owner/questions/**",),
         methods=ANY,
         held_in="kiro_crew.dashboard.crew_api_questions",
+    ),
+    # The settings say which code and account the host runs with.
+    OwnerRule(
+        "gateway_settings.access",
+        Reason.SECURITY,
+        ("/v1/crew/owner/settings",),
+        methods=ANY,
+        held_in="kiro_crew.dashboard.crew_api_owner_settings",
     ),
     # -- the owner's machine and accounts ----------------------------------------
     OwnerRule(

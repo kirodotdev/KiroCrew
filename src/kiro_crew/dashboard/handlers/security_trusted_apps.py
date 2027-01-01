@@ -663,6 +663,7 @@ async def api_trusted_app_grant(request: web.Request) -> web.Response:
             ]
             agent_raw["apps_trusted_repositories"] = repositories
 
+        next_step = "Install the app again to trust it."
         try:
             await _mutate_agent_config(_undo)
         except (ConfigCorruptError, TrustSettingOverlayOwned):
@@ -670,14 +671,14 @@ async def api_trusted_app_grant(request: web.Request) -> web.Response:
             # that is both live and orphaned — this needs an operator, and the
             # snapshot in the response shows the entry that is still there.
             logger.warning("could not roll back the orphaned grant for %r", name)
+            next_step = (
+                "It may still be trusted. Press Remove trust next to it under "
+                "Third-party apps in Settings › Security."
+            )
         _audit(request, operation=op, outcome="denied", resources=f"{name}=uninstalled_mid_grant")
         return web.json_response(
             {
-                "error": (
-                    f"{name!r} was uninstalled while the grant was being saved, so the "
-                    "grant was withdrawn — a grant over a name no app occupies would "
-                    "let a different app installed under it run code without asking"
-                ),
+                "error": f"{name} was uninstalled while its grant was being saved. {next_step}",
                 "code": "app_uninstalled_mid_grant",
             },
             status=409,
@@ -739,6 +740,19 @@ async def api_trusted_app_revoke(request: web.Request) -> web.Response:
     # revoke then does not stop gets its start again.
     start = contextlib.nullcontext() if is_builtin else boot_start.given_up(name)
     async with start, app_lifecycle_lock(name):
+        from kiro_crew.dashboard.handlers import undo_identity_guard as undo_guard
+
+        # A card's Undo revokes the grant only while it is bound as its apply bound
+        # it: one bound since to other code (another repository, or local) is
+        # refused untouched, while one revoked and made again with the same binding
+        # reads the same and is revoked. Read under the lock the grant route writes
+        # under, so a grant from the Security page cannot land in between.
+        expected = undo_guard.expected_fingerprint(request)
+        if expected is not None and expected != await _run_off_loop(
+            lambda: undo_guard.trusted_grant_fingerprint(name)
+        ):
+            _audit(request, operation=op, outcome="denied", resources=f"{name}=changed_since_apply")
+            return undo_guard.changed_since_apply()
         # Config mutability is checked BEFORE anything is stopped, for the same
         # reason the blanket falling edge checks it: teardown disables the app,
         # and a mutation destined to fail (corrupt `config.json`, an
@@ -874,8 +888,10 @@ async def api_trusted_app_revoke(request: web.Request) -> web.Response:
                         return web.json_response(
                             {
                                 "error": (
-                                    f"trust for {name!r} was NOT revoked: its code could not be "
-                                    "fully stopped, so the grant is left in place — retry"
+                                    (
+                                        f"Trust for {name} was not revoked because its code could not be fully "
+                                        "stopped. Try again."
+                                    )
                                 ),
                                 "code": "teardown_incomplete",
                                 "failures": result.failures,

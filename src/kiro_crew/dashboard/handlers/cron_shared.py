@@ -16,7 +16,10 @@ import logging
 from aiohttp import web
 
 from kiro_crew.cron import CronStoreBusy, CronStoreUnreadable
-from kiro_crew.dashboard.handlers._shared import _owner_denial_response
+from kiro_crew.dashboard.handlers._shared import (
+    _owner_denial_response,
+    require_owner_dashboard_request,
+)
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.validation import MAX_SHORT_STRING
@@ -261,3 +264,45 @@ async def _refuse_foreign_app_job(
     if refused is not None:
         return _owner_denial_response(request)
     return None
+
+
+#: What a teammate, or an agent on a teammate's words, is told. Also the tools' answer.
+ROUTINE_OWNER_ONLY = "only the owner can start this routine, resume it or set it on Trust"
+
+
+async def _refuse_teammate_routine(request: web.Request, job_id: str) -> web.Response | None:
+    """The refusal of a start of *job_id*, now or at its times, or of Trust on it, when the job
+    works in the owner's apps and a Shared Crew teammate asks: in their own request, or with
+    words the calling agent's turn runs. ``None`` to go on; any other job is open to them."""
+    from kiro_crew.dashboard import deny_override
+    from kiro_crew.shared_crew.teammate_access import is_shared_crew_teammate
+    from kiro_crew.shared_crew.teammate_rules import ROUTINES_START
+
+    state: DashboardState = request.app["state"]
+    teammate = is_shared_crew_teammate(request)
+    if not teammate and not deny_override.asking_senders(request, state):
+        return None
+    try:
+        job = await state.crons.get_job_async(job_id, strict=True)
+    except CronStoreBusy:
+        return web.json_response(
+            {"error": _CRON_BUSY_BODY["error"], "retryable": True, "code": "cron_store_busy"},
+            status=409,
+        )
+    except CronStoreUnreadable as exc:
+        return _cron_unreadable_response(exc)
+    if getattr(job, "works_in_apps", False) is not True:
+        return None
+    if teammate:
+        denied = await require_owner_dashboard_request(request, ROUTINES_START, host_only=True)
+        if denied is not None:
+            return denied
+    _sel().log_api_access(
+        caller=str(request.get("user") or "agent"),
+        operation=ROUTINES_START,
+        outcome="denied",
+        source="dashboard",
+        resources=f"job_id={job_id}",
+        error="owner_only",
+    )
+    return web.json_response({"error": ROUTINE_OWNER_ONLY, "code": "owner_only"}, status=403)

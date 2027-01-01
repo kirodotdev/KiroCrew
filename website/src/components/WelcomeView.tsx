@@ -1,14 +1,17 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import {
-  Activity, CalendarDays, Clock, Code2, Compass, Eye, FileText, ListChecks, Search, Sparkles, type LucideIcon,
+  Activity, CalendarDays, Clock, Code2, Compass, Eye, FileText, ListChecks, Search, Settings, Sparkles, type LucideIcon,
 } from 'lucide-react'
+import { useLocation } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { CrewMemberMark } from './CrewMemberMark'
 import ErrorNotice from './ErrorNotice'
 import { CONFIRM_DEAD_TIME_MS } from './useOverLimitSendConfirm'
+import { SettingsLink } from './SettingsLink'
 import { Btn } from './ui'
 import { KiroGhost } from './KiroGhost'
 import { useTheme } from '../hooks/useTheme'
+import { isFramedOrEmbeddedPath } from '../lib/framedWindow'
 import { useWindowAway } from '../hooks/useWindowAway'
 import { cn } from '../lib/utils'
 import { getThemeBranding } from '../themeBranding'
@@ -72,10 +75,10 @@ const forOtherLanguage = (answer: { language?: string } | undefined, language: s
 
 /** The three first-run cards, each with its own icon and tint, and the three
  *  "Show more ideas" adds under them. Built at render, like the fallback set. */
-function firstRunCards(): { top: Card[]; more: Card[] } {
+function firstRunCards(githubSignedIn: boolean): { top: Card[]; more: Card[] } {
   return {
     top: [
-      { text: i18nT('components.welcomeView.first_run_code'), kind: 'code' },
+      { text: githubSignedIn ? i18nT('components.welcomeView.first_run_code_signed_in') : i18nT('components.welcomeView.first_run_code'), kind: 'code' },
       { text: i18nT('components.welcomeView.first_run_schedule'), kind: 'schedule', look: { Icon: CalendarDays, tile: 'bg-warn-subtle text-warn-text' } },
       { text: i18nT('components.welcomeView.first_run_bot'), kind: 'general', look: { Icon: CrewMemberMark, tile: 'bg-info-subtle text-info-text' } },
     ],
@@ -209,7 +212,7 @@ function SuggestedCards({ setInput, onSend, tryTodayCount = 0, chatKey = '', mor
   // Preview on: Crew's first three suggestions with the rest behind the button.
   // The first-run cards fill what Crew did not serve (all three when it served
   // none), and their three more ideas sit behind the button then.
-  const firstRun = firstRunCards()
+  const firstRun = firstRunCards(answer?.github_signed_in === true)
   const top: Card[] = threeCards ? [...served, ...firstRun.top].slice(0, FIRST_RUN_VISIBLE) : served.length ? served : fallbackSuggestions
   const fresh = {
     key: cardsKey,
@@ -220,6 +223,7 @@ function SuggestedCards({ setInput, onSend, tryTodayCount = 0, chatKey = '', mor
       : top,
     // The card that gave way comes first behind the button.
     more: [...(tryTodayCount > 0 ? top.slice(-1) : []), ...(served.length > FIRST_RUN_VISIBLE ? served.slice(FIRST_RUN_VISIBLE) : firstRun.more)],
+    isNew: served.length === 0,
   }
   // A click sends at once, so the cards a chat drew stay while its start screen
   // is on screen: a later answer, the 10-minute reread or a Try today entry that
@@ -243,6 +247,8 @@ function SuggestedCards({ setInput, onSend, tryTodayCount = 0, chatKey = '', mor
   const sends = (cards: Card[]) => threeCards && onSend && !waiting ? JSON.stringify([chatKey, ...cards.map(c => c.text)]) : ''
   const topSends = sends(shown)
   const addedSends = moreOpen ? sends(more) : ''
+  // A pop-out or embedded chat has its own routes only and sends such a press back.
+  const opensSettings = !isFramedOrEmbeddedPath(useLocation().pathname)
   const readyAt = useRef([0, 0]) // top grid, added grid
   useLayoutEffect(() => { readyAt.current[0] = Date.now() }, [topSends])
   useLayoutEffect(() => { readyAt.current[1] = Date.now() }, [addedSends])
@@ -349,6 +355,17 @@ function SuggestedCards({ setInput, onSend, tryTodayCount = 0, chatKey = '', mor
         </div>
       )}
       </Fragment>)}
+      {/* With the preview on, first run skips both screens, so a new person finds both here
+          until Crew has suggestions of its own. Out of sight the row keeps its box, so no
+          card moves; the cards "Show more ideas" adds lie over it. SettingsLink asks the
+          page's leave guard first, so an unsaved edit beside a companion chat is not lost. */}
+      {threeCards && drawn.isNew && opensSettings && (
+        <div data-testid="setup-links" className={`mt-1 flex items-center justify-center gap-x-4 text-[12px] text-muted${waiting || moreOpen ? ' invisible' : ''}`}>
+          <Settings className="lucide-inline" aria-hidden="true" />
+          <SettingsLink tab="display" sub="appearance" className="py-1 text-muted hover:text-text hover:underline focus-ring">{i18nT('components.onboardingFlow.pick_your_look')}</SettingsLink>
+          <SettingsLink tab="chat" sub="aboutyou" className="py-1 text-muted hover:text-text hover:underline focus-ring">{i18nT('components.onboardingFlow.tell_kiro_about_you')}</SettingsLink>
+        </div>
+      )}
     </div>
   )
 }

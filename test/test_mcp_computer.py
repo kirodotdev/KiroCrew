@@ -236,12 +236,13 @@ def test_every_REQUIRED_validated_field_is_advertised_as_required(keystone: Path
 
 
 def test_the_typed_text_says_what_a_newline_is_and_how_to_press_enter(keystone: Path):
-    """A newline is typed as U+000A, which an app may treat as a line break, ignore,
-    or take as a send, so the advertised field points Enter at the key verb."""
+    """One at an end is left out where it could count as Enter, and one inside can run a line in a
+    terminal, so the advertised field says both and points Enter at the key verb."""
     _enable(keystone)
     (typed,) = [t for t in mcp_computer._list_tools() if t["name"] == TOOL_TYPE_TEXT]
     text = typed["inputSchema"]["properties"]["text"]["description"]
-    assert "U+000A" in text
+    assert "left out where it could count as Enter" in text
+    assert "In a terminal one inside the text can run the line before it" in text
     assert f"{TOOL_PRESS_KEY} with key 'return'" in text
 
 
@@ -1085,8 +1086,9 @@ def test_action_result_includes_the_refreshed_tree(
     assert not result.startswith(ERROR_PREFIX)
     assert "Refreshed state:" in result
     assert f"App={FAKE_FILES_APP.label}" in result
-    # The click read nothing back, and says so on the line right before the tree.
-    assert f"{effect.line(None)}\n\nRefreshed state:\n" in result
+    # The fake's window stays as it is, and the line right before the tree says so.
+    same = effect.seen(effect.line(None), False, "", whole=True)
+    assert f"{same}\n\nRefreshed state:\n" in result
 
 
 def test_mutator_result_carries_no_screenshot(keystone: Path, fake_backend: FakeComputerUseBackend):

@@ -12,7 +12,6 @@ import json
 from typing import Any
 
 import pytest
-import yaml
 from test_crew_api_approvals import _background
 from test_crew_api_approvals import _cancel as _end_tasks
 from test_crew_api_approvals import _native
@@ -28,6 +27,7 @@ from test_crew_api_responses import (
     _valid,
 )
 from test_crew_api_responses import client as _responses_client
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.acp.types import STOP_REASON_END_TURN
 from kiro_crew.dashboard import crew_api_approval_records as approval_records
@@ -42,9 +42,7 @@ from kiro_crew.dashboard.crew_api_response_records import STORE_KEY
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 client = _responses_client  # the route fixture of the POST tests
-OPERATION = yaml.safe_load((SPEC_DIR / "crew-public.yaml").read_text(encoding="utf-8"))["paths"][
-    cancel.CANCEL_PATH
-]["post"]
+OPERATION = load_yaml_file(SPEC_DIR / "crew-public.yaml")["paths"][cancel.CANCEL_PATH]["post"]
 DOCUMENTED = {int(status) for status in OPERATION["responses"]}
 UNKNOWN = "resp_" + "0" * 32
 APPROVALS = "/v1/crew/owner/approvals"

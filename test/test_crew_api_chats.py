@@ -16,7 +16,6 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import test_crew_api_app_credential as kit
-import yaml
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
@@ -24,6 +23,7 @@ from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
 )
 from jsonschema import Draft202012Validator
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.dashboard import crew_api_auth
 from kiro_crew.dashboard import crew_api_chat_names as names
@@ -40,8 +40,8 @@ OWNER = "U_HOST_OWNER"
 PATH = names.PATH
 INSTANCE = "crew-instance-1"
 _SPEC = Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api"
-_COMPONENTS = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))["components"]
-_PUBLIC = yaml.safe_load((_SPEC / "crew-public.yaml").read_text(encoding="utf-8"))
+_COMPONENTS = load_yaml_file(_SPEC / "components.yaml")["components"]
+_PUBLIC = load_yaml_file(_SPEC / "crew-public.yaml")
 
 
 def _slot(**fields: Any) -> SimpleNamespace:
@@ -164,7 +164,8 @@ def _valid(body: Any) -> None:
 
 def test_the_route_is_one_row_in_every_table() -> None:
     assert chats.ROUTE_KEY in crew_api_auth.APP_SERVED_ROUTES
-    assert ROUTES[chats.ROUTE_KEY].scopes == frozenset({names.SCOPE})
+    # ``chats:write`` lists the chats its grant made (``crew_api_app_chats``).
+    assert ROUTES[chats.ROUTE_KEY].scopes == frozenset({names.SCOPE, "chats:write"})
     assert crew_api_auth.OWNER_ONLY_PUBLIC_ROUTES[PATH] == "crew_api.chats.list"
     assert route_access.ROUTES[chats.ROUTE_KEY].action == "crew_api.chats.list"
     assert names.SCOPE in la.SCOPES

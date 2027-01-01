@@ -40,7 +40,8 @@ vi.mock('../components/MarkdownPanel', async () => {
   return { default: Stub }
 })
 // Every file is still on disk, so the batch's last-copy preflight asks nothing.
-vi.mock('../utils/fileReadQuery', () => ({
+vi.mock('../utils/fileReadQuery', async importOriginal => ({
+  ...(await importOriginal<typeof import('../utils/fileReadQuery')>()),
   fetchFileRead: vi.fn(async () => ({ ok: true, status: 200 })),
 }))
 vi.mock('../pages/chat/ActivityViewer', () => ({ default: () => null }))

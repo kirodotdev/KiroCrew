@@ -141,9 +141,9 @@ class TestTheRanking:
         asked: list[int] = []
         original = SessionCatalogProjection._index_shortlist
 
-        def _spy(self, window, needles):
+        def _spy(self, window, needles, *folded):
             asked.append(len(window))
-            return original(self, window, needles)
+            return original(self, window, needles, *folded)
 
         monkeypatch.setattr(SessionCatalogProjection, "_index_shortlist", _spy)
         log = ConversationLog(base_dir=tmp_path)

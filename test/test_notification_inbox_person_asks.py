@@ -202,16 +202,17 @@ def test_an_answered_question_leaves_the_row(monkeypatch):
     assert crew_work.asks_for("chat-bot") == []
 
 
-def test_bots_never_crowd_a_conductor_out_and_a_refused_one_leaves_nothing(monkeypatch):
-    monkeypatch.setattr(crew_work, "CREW_WORK_FOLLOW_LIMIT", 2)
-    bots = [{"key": f"bot-{n}", "mode": "member"} for n in range(3)]
-    _frame(monkeypatch, bots)
-    assert set(crew_work._followed) == {"bot-0", "bot-1"} == crew_work._asks_only
-    _frame(monkeypatch, [*bots, {"key": "chat-root", "crew_mode_root": True}])
-    assert "chat-root" in crew_work._followed and len(crew_work._followed) == 2
-    assert crew_work._asks_only == set(crew_work._followed) - {"chat-root"}
+def test_every_open_board_is_followed_however_many_bots_are_open(monkeypatch):
+    """A board left out would hide its question from the bell, before and after a restart."""
+    rows = [{"key": f"bot-{n}", "mode": "member"} for n in range(100)]
+    rows.append({"key": "chat-root", "crew_mode_root": True})
+    _frame(monkeypatch, rows)
+    assert set(crew_work._followed) == {row["key"] for row in rows}
+    assert "chat-root" not in crew_work._asks_only
+    crew_work.remember("bot-99", {"items": [_item("last")]})
+    assert _frame(monkeypatch, rows)[99]["person_asks"][0]["item_id"] == "last"
     crew_work.retain(())
-    assert not crew_work._asks_only and not crew_work._slot_of_board
+    assert not crew_work._followed and not crew_work._asks_only and not crew_work._slot_of_board
 
 
 def test_an_apps_rows_never_carry_a_question(monkeypatch):

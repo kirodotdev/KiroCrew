@@ -299,15 +299,26 @@ def _recheck_refusal(pin: AdoptionPin, tree: Path, manifest: Any) -> str | None:
 
 
 async def staging_pass(
-    *, now: Callable[[], datetime], staged: Callable[[str], Awaitable[Any]] | None = None
+    *,
+    now: Callable[[], datetime],
+    staged: Callable[[str], Awaitable[Any]] | None = None,
+    healed: Callable[[str], Awaitable[Any]] | None = None,
+    heal: bool = True,
 ) -> dict[str, str]:
     """One STAGE pass over every pin in name order: ``{name: outcome}``. *staged* is awaited
-    with each name it staged, before the next is fetched."""
+    with each name it staged, before the next is fetched. An app whose adoption the config
+    lost is adopted again (``builtin_adoption_heal``), and *healed* awaited with its name;
+    *heal* False leaves those alone."""
+    from kiro_crew.apps.builtin_adoption_heal import heal_lost_adoption
+
     pins = load_adoption_pins()
     outcomes: dict[str, str] = {}
     for name in sorted(pins):
         try:
             outcomes[name] = await _stage_one(pins[name], now())
+            if heal and outcomes[name] == "skipped":
+                restored = await heal_lost_adoption(pins[name])
+                outcomes[name] = restored
         except asyncio.CancelledError:
             raise
         except SandboxUnavailableError as exc:
@@ -321,6 +332,9 @@ async def staging_pass(
             outcomes[name] = "error"
         if staged is not None and outcomes[name] == "staged":
             await staged(name)
+        # A failed heal too: a start it turned away while it claimed the app is made now.
+        if healed is not None and outcomes[name] in ("healed", "heal_failed"):
+            await healed(name)
     return outcomes
 
 
@@ -353,8 +367,18 @@ async def staging_loop(
     pause = sleep or asyncio.sleep
     if not load_adoption_pins():
         return
+    # A lost adoption is healed on the start's own pass only: what could not run then
+    # is not running. A later retry could meet an app started since, on a setting
+    # switched off again.
+    heal = True
     while True:
-        outcomes = await staging_pass(now=clock, staged=partial(_bring_back, state=state))
+        outcomes = await staging_pass(
+            now=clock,
+            staged=partial(_bring_back, state=state),
+            healed=partial(_start_healed, state=state),
+            heal=heal,
+        )
+        heal = False
         wait = await asyncio.to_thread(_seconds_until_next, clock())
         errored = "error" in outcomes.values()
         if wait is None:
@@ -728,6 +752,29 @@ def _republish_manifest_facts() -> None:
     refresh_frame_sources()
 
 
+async def _waits_for_boot(name: str) -> bool:
+    """Whether a swapped-in *name* is started by the next boot, not by this gateway."""
+    if await asyncio.to_thread(wheel_copy_ships, name):
+        return True  # the shipped copy's routes, modules and stores are in use
+    # Read by the gateway once, at its start (``strict_internal_paths``).
+    return bool(frozen_limit_input(load_adoption_pins().get(name), HOST_GRANTS_KEY))
+
+
+async def _start_healed(name: str, *, state: Any) -> None:
+    """Start *name* after its heal, if it may run, unless this build ships a copy of it.
+
+    Its strict internal paths were on from the boot's snapshot, so host grants do not
+    make it wait.
+    """
+    try:
+        if await asyncio.to_thread(wheel_copy_ships, name):
+            return
+    except Exception:  # noqa: BLE001 - the next boot starts it; the other pins go on
+        logger.exception("Could not tell whether %s starts now; it waits for a restart", name)
+        return
+    await _start_swapped(name, state=state)
+
+
 async def _bring_back(name: str, state: Any) -> None:
     """Swap in the staged *name* now, when this build ships no copy of it, and start it.
 
@@ -741,6 +788,23 @@ async def _bring_back(name: str, state: Any) -> None:
     reconciler. One whose copy froze host grants waits for the next boot.
     *state* is the gateway's: its scheduler, its open dashboards and its Bot chats.
     """
+    from kiro_crew.platform import PlatformCompositionError
+
+    try:
+        if await _waits_for_boot(name):
+            return
+        if (await apply_all(only=name)).get(name) != "applied":
+            return
+    except PlatformCompositionError:
+        raise
+    except Exception:  # noqa: BLE001 - the next boot swaps it in and starts it
+        logger.exception("Adoption of %s could not finish without a restart", name)
+        return
+    await _start_swapped(name, state=state)
+
+
+async def _start_swapped(name: str, *, state: Any) -> None:
+    """The steps an update ends with, for *name* just swapped in while the gateway serves."""
     from kiro_crew import bot_chat_app_tools
     from kiro_crew.apps import seams
     from kiro_crew.apps.adopted_seams import _activation_refusal
@@ -756,12 +820,6 @@ async def _bring_back(name: str, state: Any) -> None:
     from kiro_crew.platform import PlatformCompositionError
 
     try:
-        if await asyncio.to_thread(wheel_copy_ships, name):
-            return
-        if frozen_limit_input(load_adoption_pins().get(name), HOST_GRANTS_KEY):
-            return  # the gateway read them once, at its start (``strict_internal_paths``)
-        if (await apply_all(only=name)).get(name) != "applied":
-            return
         await asyncio.to_thread(_republish_manifest_facts)
         async with app_lifecycle_lock(name):
             await asyncio.to_thread(seams.load_adopted_app, name)

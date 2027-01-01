@@ -9,6 +9,7 @@ import { coversIrreversible } from '../chat-input/sessionAllow'
 import ErrorNotice from '../ErrorNotice'
 import { HighRiskLine } from '../HighRiskLine'
 import QuestionCard from '../QuestionCard'
+import { SafetyFlagLine } from '../SafetyFlagLine'
 import StatusNotice from '../StatusNotice'
 import { Btn } from '../ui'
 import { ApprovalConsequences } from './InboxBrief'
@@ -124,15 +125,19 @@ export default function RemoteInboxAnswer({ item, onAnswer, onAnswerFailed, onOp
       </Btn>}
     </div>
   </div>
-  const command = approval && <pre
-    // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users must be able to scroll the exact command.
-    tabIndex={0}
-    role="region"
-    aria-label={t('commandCenter.approval_needed')}
-    className="max-w-full max-h-[40vh] overflow-auto whitespace-pre break-normal bg-bg-hover rounded-md px-3 py-2 text-[13px] font-mono"
-  ><ApprovalInputText text={approval.tool_input} /></pre>
+  const command = approval && <>
+    <pre
+      // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users must be able to scroll the exact command.
+      tabIndex={0}
+      role="region"
+      aria-label={t('commandCenter.approval_needed')}
+      className="max-w-full max-h-[40vh] overflow-auto whitespace-pre break-normal bg-bg-hover rounded-md px-3 py-2 text-[13px] font-mono"
+    ><ApprovalInputText text={approval.tool_input} /></pre>
+    <SafetyFlagLine flagged={approval.safety_flagged} />
+  </>
   if (!answer || (!approval && !questions.some(q => q.options.length) && remote.what === 'choice')) return <div className="space-y-3">
     {command}
+    <SafetyFlagLine flagged={remote.safetyFlagged} />
     <p className="text-[12.5px] text-muted">{t('components.notifications.notificationInbox.chat_only')}</p>
     <div className="flex" data-answer-actions>{open}</div>
   </div>

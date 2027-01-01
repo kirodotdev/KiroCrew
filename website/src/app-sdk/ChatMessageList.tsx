@@ -26,7 +26,7 @@ import { useStableMessageKey } from '../chat-core/transcript/useStableMessageKey
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import CollapsibleToolGroup from '../pages/chat/CollapsibleToolGroup'
 import TurnBlock from '../pages/chat/TurnBlock'
-import { createDisplayItemReconciler, CREWMATE_MCP_APP_ROLE, hasToolStep, isSynthesisInjection, opensDisplayTurn, REASONING_ROLES } from '../pages/chat/groupDisplayItems'
+import { createDisplayItemReconciler, CREWMATE_MCP_APP_ROLE, hasToolStep, isSynthesisInjection, opensDisplayTurn, REASONING_ROLES, sentMidTurn } from '../pages/chat/groupDisplayItems'
 import { isSubagentCompletionMessage } from '../lib/subagentCompletion'
 import { isHiddenSupersededSteer } from '../pages/chat/groupDisplayItems'
 import { isJumpTarget, useJumpReveal } from '../hooks/JumpRevealContext'
@@ -41,13 +41,13 @@ import {
   resolveRenderer,
 } from './messageRenderers'
 import type { ChatMessage } from '../types'
-import type { TurnItem, DisplayItem } from '../pages/chat/types'
+import type { TurnItem, DisplayItem, SentMidTurn } from '../pages/chat/types'
 import { durableMessageId, type UnreadRun } from '../chat-core/transcript/caughtUpMarker'
 import NewMessagesDivider from './NewMessagesDivider'
 import { withLiveThinking } from './liveThinking'
 import type { DrivingRun } from '../types/drivingRun'
 import { useTurnLive, type TurnLive } from '../pages/chat/turnLiveCards'
-import { RowLiveCards } from '../pages/chat/ComputerUseLiveCard'
+import { RowLiveCards } from '../pages/chat/lazyLiveCards'
 import { useChatSetting } from '../hooks/useChatSetting'
 import { isSectionMarkerRow } from '../pages/chat/SectionMarkerRow'
 import { isToolRefusedRow } from '../lib/toolRowContract'
@@ -340,6 +340,8 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
     // Phase 2: Group into turns (user message = boundary)
     const turns: DisplayItem[] = []
     let turnItems: TurnItem[] = []
+    // How the row that opened `turnItems` was sent, for TurnBlock's fold.
+    let turnSentMidTurn: SentMidTurn | undefined
 
     const hasWorkingSteps = (items: TurnItem[]) =>
       items.some(t =>
@@ -348,10 +350,12 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
       )
 
     const flushTurn = (complete: boolean) => {
+      const midTurn = turnSentMidTurn
+      turnSentMidTurn = undefined
       if (!turnItems.length) return
       // A tool call wraps at any length, so a one-tool turn folds (#23017).
       if (hasToolStep(turnItems) || (hasWorkingSteps(turnItems) && turnItems.length > 2)) {
-        turns.push({ kind: 'turn', items: turnItems, complete })
+        turns.push(midTurn ? { kind: 'turn', items: turnItems, complete, sentMidTurn: midTurn } : { kind: 'turn', items: turnItems, complete })
       } else {
         turns.push(...turnItems)
       }
@@ -371,8 +375,10 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
         flushTurn(true)
         turnItems.push(item)
       } else if (item.kind === 'single' && (opensDisplayTurn(item.msg) || item.msg.role === CREWMATE_MCP_APP_ROLE)) {
+        const before = turnItems.at(-1)
         flushTurn(true)
         turns.push(item)
+        turnSentMidTurn = sentMidTurn(item.msg, before)
       } else {
         turnItems.push(item)
       }

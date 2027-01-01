@@ -136,6 +136,16 @@ class TestRunningVersionRow:
         assert "http://127.0.0.1:5476/api/health" in probed
         assert issues == []
 
+    def test_the_desktop_and_wheel_spellings_read_same_as_on_disk(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _select(monkeypatch, "0.18.0rc3")
+        _gateway_answers(monkeypatch, b'{"ok": true, "version": "0.18.0-rc.3"}')
+        issues: list[str] = []
+        services._doctor_gateway_reachability(_binding(), issues)
+        assert "running:     ✅ 0.18.0-rc.3 (same as on disk)" in capsys.readouterr().out
+        assert issues == []
+
     def test_mismatch_flags_restart_needed(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -328,6 +338,7 @@ def test_running_version_ignores_a_configured_proxy(monkeypatch: pytest.MonkeyPa
     ("health", "selected", "line"),
     [
         (b'{"ok": true, "version": "1.2.3"}', "1.2.3", "aligned (1.2.3)"),
+        (b'{"ok": true, "version": "1.2.3-rc.4"}', "1.2.3rc4", "aligned (1.2.3-rc.4)"),
         (
             b'{"ok": true, "version": "1.2.3"}',
             "1.2.4",
@@ -345,7 +356,7 @@ def test_running_version_ignores_a_configured_proxy(monkeypatch: pytest.MonkeyPa
             "unknown (could not read the selected package's version; check the install)",
         ),
     ],
-    ids=["aligned", "skew", "no-gateway", "selected-unreadable"],
+    ids=["aligned", "aligned-desktop-spelling", "skew", "no-gateway", "selected-unreadable"],
 )
 def test_bundle_version_alignment(
     monkeypatch: pytest.MonkeyPatch, health: object, selected: str | None, line: str

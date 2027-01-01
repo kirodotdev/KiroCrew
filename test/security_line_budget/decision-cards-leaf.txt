@@ -1,0 +1,4 @@
++2
+The decision-cards directory (a Bot's open decision cards, written only by the gateway)
+joins the crew secret-leaf list beside kept-grants, so the file tools refuse it as the
+sandbox masks it, at the operator's request.

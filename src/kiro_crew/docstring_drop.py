@@ -26,6 +26,8 @@ import sys
 import types
 from typing import Any
 
+from kiro_crew import packed_modules
+
 #: Modules that pass their own docstring to ``argparse`` as the help text.
 KEEP = frozenset(
     {
@@ -112,10 +114,18 @@ def strip(co: types.CodeType) -> types.CodeType:
 
 class _Loader(importlib.machinery.SourceFileLoader):
     def get_code(self, fullname: str) -> types.CodeType | None:
-        code = super().get_code(fullname)
-        if code is None or fullname in KEEP:
-            return code
-        return strip(code)
+        return _without_docstrings(fullname, super().get_code(fullname))
+
+
+class _PackedLoader(packed_modules.PackedLoader):
+    """The same for a module that lies in a desktop build's archive."""
+
+    def get_code(self, fullname: str) -> types.CodeType | None:
+        return _without_docstrings(fullname, super().get_code(fullname))
+
+
+def _without_docstrings(fullname: str, code: types.CodeType | None) -> types.CodeType | None:
+    return code if code is None or fullname in KEEP else strip(code)
 
 
 class _Finder:
@@ -126,8 +136,13 @@ class _Finder:
         if not name.startswith("kiro_crew."):
             return None
         spec = importlib.machinery.PathFinder.find_spec(name, path, target)
-        if spec is not None and type(spec.loader) is importlib.machinery.SourceFileLoader:
-            spec.loader = _Loader(spec.loader.name, spec.loader.path)
+        if spec is None:
+            return None
+        loader = spec.loader
+        if type(loader) is importlib.machinery.SourceFileLoader:
+            spec.loader = _Loader(loader.name, loader.path)
+        elif type(loader) is packed_modules.PackedLoader:
+            spec.loader = _PackedLoader(loader.name, loader.path, loader.archive, loader.row)
         return spec
 
     @classmethod

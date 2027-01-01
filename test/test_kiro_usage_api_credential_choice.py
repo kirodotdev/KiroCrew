@@ -106,11 +106,13 @@ class TestCandidateOrdering:
 
         def fake_json(read_id, _now):
             return (
-                ("other-account", later, None) if read_id == api._JSON_TOKEN_READ_IDS[0] else None
+                ("other-account", later, None, "", "us-east-1")
+                if read_id == api._JSON_TOKEN_READ_IDS[0]
+                else None
             )
 
         def fake_sqlite(db, _now):
-            return ("signed-in", soon, None) if db == own_db else None
+            return ("signed-in", soon, None, "", "us-east-1") if db == own_db else None
 
         shared_arn = "arn:aws:codewhisperer:us-east-1:1:profile/SHARED"
         usage = {
@@ -212,12 +214,12 @@ class TestUserIdOwnershipCheck:
         def fake_json(read_id, _now):
             # SSO cache carries the other account's userId — same shared ARN
             if read_id == api._JSON_TOKEN_READ_IDS[0]:
-                return ("other-account", other_expiry, "d-org.44488448")
+                return ("other-account", other_expiry, "d-org.44488448", "", "us-east-1")
             return None
 
         def fake_sqlite(db, _now):
             if db == api._CLI_SQLITE_DBS[0]:
-                return ("signed-in", signed_in_expiry, "d-org.24a884d8")
+                return ("signed-in", signed_in_expiry, "d-org.24a884d8", "", "us-east-1")
             return None
 
         def fake_post(token, target, payload, **_kwargs):
@@ -250,13 +252,13 @@ class TestUserIdOwnershipCheck:
 
         def fake_json(read_id, _now):
             if read_id == api._JSON_TOKEN_READ_IDS[0]:
-                return ("sso-same-user", expiry, "d-org.24a884d8")
+                return ("sso-same-user", expiry, "d-org.24a884d8", "", "us-east-1")
             return None
 
         def fake_sqlite(db, _now):
             if db == api._CLI_SQLITE_DBS[0]:
                 # kiro-cli store also carries the same userId
-                return ("cli-same-user", expiry, "d-org.24a884d8")
+                return ("cli-same-user", expiry, "d-org.24a884d8", "", "us-east-1")
             return None
 
         usage = {
@@ -288,12 +290,12 @@ class TestUserIdOwnershipCheck:
 
         def fake_json(read_id, _now):
             if read_id == api._JSON_TOKEN_READ_IDS[0]:
-                return ("sso-no-uid", sso_expiry, None)  # no userId
+                return ("sso-no-uid", sso_expiry, None, "", "us-east-1")  # no userId
             return None
 
         def fake_sqlite(db, _now):
             if db == api._CLI_SQLITE_DBS[0]:
-                return ("cli-no-uid", cli_expiry, None)  # no userId
+                return ("cli-no-uid", cli_expiry, None, "", "us-east-1")  # no userId
             return None
 
         usage = {
@@ -689,7 +691,7 @@ class TestExternalIdpTokenType:
             )
 
         soon = datetime.now(timezone.utc) + timedelta(hours=1)
-        hit = api._StoreToken("idp-tok", soon, None, token_type)
+        hit = api._StoreToken("idp-tok", soon, None, token_type, "us-east-1")
         with (
             patch.object(api, "_token_from_json", return_value=None),
             patch.object(

@@ -9,6 +9,7 @@ environment, tools, queue and state files, in a few MB instead of about 70. Othe
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 from collections.abc import Mapping
@@ -43,6 +44,17 @@ def bundled_binary(env: Mapping[str, str] | None = None) -> Path | None:
 def main() -> None:
     binary = bundled_binary()
     if binary is not None:
+        # shortcut: the Rust build writes no status.json, so its row reads Connected
+        # whatever Slack does; give slack-rs the file before it leaves opt-in. Until then
+        # the file a Python run left is deleted here, since no file is no word for Slack
+        # (POSIX only, where a delete works while the Bots page reads the file).
+        if os.environ.get("CHANNEL_STATE_DIR"):
+            from kirocrew_channel_slack.status import STATUS_FILE
+
+            state_dir = Path(os.environ["CHANNEL_STATE_DIR"])
+            # Only while no server holds the folder: a running one keeps its own word.
+            with hold_state_dir(state_dir), contextlib.suppress(FileNotFoundError):
+                (state_dir / STATUS_FILE).unlink()
         # shortcut: the Rust build hands the host no secret, so no message it
         # brings is the owner's; give it the hand-over to change that.
         close_proof_fd()

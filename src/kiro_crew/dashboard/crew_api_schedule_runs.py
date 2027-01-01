@@ -308,6 +308,15 @@ async def _judge(job: Any) -> GrantTurn | None:
         raise _Denied("the app's access could not be read") from None
 
 
+async def may_run(job: Any) -> bool:
+    """Whether a run of *job* would pass the judgement each run starts with."""
+    try:
+        await _judge(job)
+    except (_Skip, _Denied):
+        return False
+    return True
+
+
 async def _audit(
     job: Any, response_id: str, slot_key: str, grant: GrantTurn | None, error: str = ""
 ) -> None:
@@ -493,7 +502,7 @@ async def _turn(
             raise Refusal(429, "concurrency_limit", "too many sessions are live")
         suffix = response_id.removeprefix("resp_")
         if grant is None:
-            slot = state.get_or_create_slot(ClearedName("resp-" + suffix))
+            slot = state.get_or_create_slot(ClearedName("resp-" + suffix), workspace=None)
         else:
             slot = state.get_or_create_slot(
                 ClearedName(GRANT_SLOT_PREFIX + suffix),

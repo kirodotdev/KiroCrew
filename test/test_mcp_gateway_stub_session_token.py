@@ -1213,7 +1213,7 @@ class TestSpawnsOwnControlPlane:
         import inspect
         import re
 
-        source = inspect.getsource(gw)
+        source = inspect.getsource(gw._acquire_backend)
         bare_calls = [
             m.start()
             for m in re.finditer(r"(?<!def )_spawns_own_control_plane\(", source)
@@ -1222,7 +1222,7 @@ class TestSpawnsOwnControlPlane:
             .endswith("await asyncio.to_thread(")
         ]
         assert not bare_calls, "the control-plane verdict is computed on the event loop"
-        assert "await asyncio.to_thread(\n            _spawns_own_control_plane," in source
+        assert "await asyncio.to_thread(\n            facade._spawns_own_control_plane," in source
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("verdict", [True, False], ids=["ours", "denied"])

@@ -9,8 +9,15 @@ from typing import Any
 import aiohttp
 from aiohttp import web
 
-from kiro_crew.auth.login.builder_id import BuilderIdAuthError, StartUrlRejectedError
+from kiro_crew.auth.login.builder_id import (
+    BuilderIdAuthError,
+    OrganizationBlockedError,
+    StartUrlRejectedError,
+)
 from kiro_crew.auth.login.device import DeviceAuthError
+from kiro_crew.auth.login.external_idp import ExternalIdpAuthError
+from kiro_crew.auth.login.external_idp_device import CodeSignInError
+from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED_CODE
 from kiro_crew.auth.service import (
     InvalidExternalIdpInputError,
     InvalidRegionError,
@@ -19,6 +26,7 @@ from kiro_crew.auth.service import (
     LoopbackUnavailableError,
     MissingStartUrlError,
     ProfileChoiceUnavailable,
+    RegionNotServedError,
     SignedOutDuringLoginError,
     UnknownIdentityError,
     UnknownLoginError,
@@ -31,6 +39,7 @@ from kiro_crew.dashboard.handlers.source_providers import (
     is_host_owner_dashboard_request,
     is_owner_dashboard_request,
 )
+from kiro_crew.http_proxy import ProxyUnavailable
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -55,6 +64,29 @@ def _service(request: web.Request) -> KasLoginService | None:
         return None
     request.app["kas_login_service"] = service
     return service
+
+
+def _transport_failure(err: Exception) -> web.Response:
+    """The coded 502 for a sign-in request that got no answer, naming an unusable proxy."""
+    if isinstance(err, ProxyUnavailable):
+        # ``proxy`` lets the card say it in the user's language: scheme, host and port only.
+        return web.json_response(
+            {"error": str(err), "code": "proxy_unsupported", "proxy": err.proxy}, status=502
+        )
+    return web.json_response(
+        {"error": "Kiro auth service is unreachable.", "code": "auth_service_unreachable"},
+        status=502,
+    )
+
+
+def _invalid_external_idp() -> web.Response:
+    return web.json_response(
+        {
+            "error": "Enter a work e-mail domain or a Kiro start URL (https://...).",
+            "code": "invalid_external_idp",
+        },
+        status=400,
+    )
 
 
 def _unavailable() -> web.Response:
@@ -240,8 +272,10 @@ async def api_kas_login_status(request: web.Request) -> web.Response:
 async def api_kas_login_begin_device(request: web.Request) -> web.Response:
     """POST /api/kas-login/device {provider, start_url?, region?} — start a device login.
 
-    ``start_url`` and ``region`` apply to the ``idc`` provider only (the company's
-    IAM Identity Center portal); other providers ignore them.
+    ``start_url`` and ``region`` apply to the ``idc`` provider (the company's IAM
+    Identity Center portal). ``external_idp`` (a Work account) takes
+    ``external_idp_domain`` or ``external_idp_start_url``, one of them required, and
+    the optional ``region``. Other providers ignore them.
     """
     denied = await _require_machine_owner(request, "kas_login_begin_device")
     if denied is not None:
@@ -263,10 +297,27 @@ async def api_kas_login_begin_device(request: web.Request) -> web.Response:
     refused = _refuse_ineligible_provider(provider)
     if refused is not None:
         return refused
+    work_account = (
+        {
+            key: str((body or {}).get(key) or "")
+            for key in ("external_idp_domain", "external_idp_start_url")
+        }
+        if provider == "external_idp"
+        else {}
+    )
     try:
         result = await service.begin_device(
-            provider, start_url=start_url, region=region, replaces=replaces
+            provider,
+            start_url=start_url,
+            region=region,
+            replaces=replaces,
+            **work_account,
         )
+    except InvalidExternalIdpInputError:
+        return _invalid_external_idp()
+    except CodeSignInError as err:
+        await _audit(request, "kas_login_begin_device", "failed", error=str(err))
+        return web.json_response({"error": str(err), "code": err.code}, status=400)
     except UnknownIdentityError:
         return web.json_response(
             {"error": f"Unknown identity: {replaces}", "code": "invalid_identity"},
@@ -292,6 +343,8 @@ async def api_kas_login_begin_device(request: web.Request) -> web.Response:
             {"error": "Company SSO requires a start URL.", "code": "missing_start_url"},
             status=400,
         )
+    except RegionNotServedError as err:
+        return web.json_response({"error": str(err), "code": "region_not_served"}, status=400)
     except InvalidRegionError:
         return web.json_response(
             {"error": "Not a valid AWS region name.", "code": "invalid_region"},
@@ -302,6 +355,9 @@ async def api_kas_login_begin_device(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": str(err), "code": "invalid_start_url", "reason": err.reason}, status=400
         )
+    except OrganizationBlockedError as err:
+        await _audit(request, "kas_login_begin_device", "failed", error=str(err))
+        return web.json_response({"error": str(err), "code": ORGANIZATION_BLOCKED_CODE}, status=400)
     except StartUrlRejectedError as err:
         # AWS refused what the user typed (the URL or the region): a 400 the form
         # can fix, not an auth-service failure. A bare answer names neither field.
@@ -314,7 +370,7 @@ async def api_kas_login_begin_device(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": str(err), "code": "start_url_or_region_rejected"}, status=400
         )
-    except (DeviceAuthError, BuilderIdAuthError) as err:
+    except (DeviceAuthError, BuilderIdAuthError, ExternalIdpAuthError) as err:
         await _audit(request, "kas_login_begin_device", "failed", error=str(err))
         return web.json_response(
             {"error": str(err), "code": "device_authorization_failed"}, status=502
@@ -322,10 +378,7 @@ async def api_kas_login_begin_device(request: web.Request) -> web.Response:
     except (aiohttp.ClientError, asyncio.TimeoutError) as err:
         # Auth service offline / slow: return a coded 502, not an uncoded 500.
         await _audit(request, "kas_login_begin_device", "failed", error=str(err))
-        return web.json_response(
-            {"error": "Kiro auth service is unreachable.", "code": "auth_service_unreachable"},
-            status=502,
-        )
+        return _transport_failure(err)
     await _audit(request, "kas_login_begin_device", "success")
     return web.json_response(result)
 
@@ -365,10 +418,7 @@ async def api_kas_login_begin_profile_choice(request: web.Request) -> web.Respon
         )
     except (aiohttp.ClientError, asyncio.TimeoutError) as err:
         await _audit(request, "kas_login_begin_profile_choice", "failed", error=str(err))
-        return web.json_response(
-            {"error": "Kiro auth service is unreachable.", "code": "auth_service_unreachable"},
-            status=502,
-        )
+        return _transport_failure(err)
     await _audit(request, "kas_login_begin_profile_choice", "success")
     return web.json_response(result)
 
@@ -412,10 +462,7 @@ async def api_kas_login_poll(request: web.Request) -> web.Response:
     except (aiohttp.ClientError, asyncio.TimeoutError) as err:
         # Auth service offline / slow during a poll: coded 502, not an uncoded 500.
         await _audit(request, "kas_login_poll", "failed", error=str(err))
-        return web.json_response(
-            {"error": "Kiro auth service is unreachable.", "code": "auth_service_unreachable"},
-            status=502,
-        )
+        return _transport_failure(err)
     if result.get("code") == "signed_out_during_login":
         # A sign-out landed (in this gateway or from `kirocrew kas logout` in a
         # shell) while this login was pending, so its credential was not
@@ -431,11 +478,11 @@ async def api_kas_login_poll(request: web.Request) -> web.Response:
             status=409,
         )
     if result.get("code") == "signed_in_during_login":
-        # A profile pick came after another sign-in finished: that one is kept,
-        # and the card ends this sign-in the same way.
+        # A profile pick, or the save of a browser sign-in, came after another sign-in
+        # finished: that one is kept, and the card ends this sign-in the same way.
         return web.json_response(
             {
-                "error": "Another sign-in finished while this one waited for a profile.",
+                "error": "Another sign-in finished while this one was waiting.",
                 "code": "signed_in_during_login",
             },
             status=409,
@@ -551,11 +598,13 @@ async def api_kas_login_begin_loopback(request: web.Request) -> web.Response:
 
     Returns the portal URL for the dashboard to open plus the polling handle. A
     coded 409 ``loopback_unavailable`` means "start the device flow instead": the
-    install shape does not support loopback or every allowlisted port is busy. For
-    ``provider: external_idp`` (the organization sign-in, which has no device flow)
+    install shape does not support loopback, every allowlisted port is busy, or AWS did
+    not take what ``provider: idc`` sent (``start_url`` and an optional ``region``); its
+    ``reason`` is ``code_only`` when that sign-in always takes a code. For
+    ``provider: external_idp`` (the organization sign-in)
     the optional ``external_idp_domain``, ``external_idp_start_url`` and ``region``
-    are the portal's lookup hints, and the same 409 means the sign-in cannot run on
-    this install at all.
+    are the portal's lookup hints; the device flow needs one of the first two. The page asks the new listener for ``reach_check`` before it
+    opens the URL, and takes the device flow when it gets no such answer.
     """
     denied = await _require_machine_owner(request, "kas_login_begin_loopback")
     if denied is not None:
@@ -580,18 +629,16 @@ async def api_kas_login_begin_loopback(request: web.Request) -> web.Response:
         result = await service.begin_loopback(
             provider,
             replaces=replaces,
+            start_url=str((body or {}).get("start_url") or ""),
             external_idp_domain=domain,
             external_idp_start_url=start_url,
             region=region,
+            page_origin=request.headers.get("Origin", ""),
         )
     except InvalidExternalIdpInputError:
-        return web.json_response(
-            {
-                "error": "Enter a work e-mail domain or a Kiro start URL (https://...).",
-                "code": "invalid_external_idp",
-            },
-            status=400,
-        )
+        return _invalid_external_idp()
+    except RegionNotServedError as err:
+        return web.json_response({"error": str(err), "code": "region_not_served"}, status=400)
     except InvalidRegionError:
         return web.json_response(
             {"error": "Not a valid AWS region name.", "code": "invalid_region"},
@@ -617,10 +664,17 @@ async def api_kas_login_begin_loopback(request: web.Request) -> web.Response:
             {"error": f"Unknown provider: {provider}", "code": "invalid_provider"},
             status=400,
         )
+    except OrganizationBlockedError as err:
+        await _audit(request, "kas_login_begin_loopback", "failed", error=str(err))
+        return web.json_response({"error": str(err), "code": ORGANIZATION_BLOCKED_CODE}, status=400)
     except LoopbackUnavailableError as err:
         await _audit(request, "kas_login_begin_loopback", "failed", error=str(err))
         return web.json_response(
-            {"error": "Loopback sign-in is not available here.", "code": "loopback_unavailable"},
+            {
+                "error": "Loopback sign-in is not available here.",
+                "code": "loopback_unavailable",
+                "reason": err.reason,
+            },
             status=409,
         )
     await _audit(request, "kas_login_begin_loopback", "success")

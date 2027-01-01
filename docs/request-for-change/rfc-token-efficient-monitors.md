@@ -1,5 +1,6 @@
 ---
 title: Token-efficient monitors — probe first, wake on change
+summary: "Shipped by the eight-PR stack ([#5180](https://github.com/kirodotdev/KiroCrew/pull/5180) through [#5305](https://github.com/kirodotdev/KiroCrew/pull/5305)). Verified at `80bd0a81f`: `monitoring/controller.py` carries `MonitorController` — typed probes that request a turn only for an accepted wake claim — with its injectable per-provider mapping, and `mcp_tools/control_parts/monitor.py` carries the session-bound `monitor_watch` / `monitor_inspect` / `monitor_stop` tools. The review-readiness adapters cover GitHub, GitLab, Azure DevOps and Bitbucket"
 status: implemented
 author: kseam
 created: 2026-08-22
@@ -404,8 +405,9 @@ Representative rules:
 - Pending checks with no other material change: `RECORD_ONLY`.
 - Rate limit, transient transport failure, or provider outage:
   `RETRY_PROVIDER` with bounded exponential backoff and no model turn.
-- Authentication, authorization, missing repository, or repeated provider
-  failures: `STOP_BLOCKED` with a durable reason and no model turn.
+- Authentication, authorization, missing repository, or setup failure:
+  `STOP_BLOCKED` with a durable reason and no model turn. A repeated retryable
+  failure never stops a watch; the runtime budget does (issue #60399).
 - Runtime, turn, or token budget reached: `STOP_BUDGET`.
 
 The decision function has no network or persistence access. Table-driven tests
@@ -425,7 +427,8 @@ The controller enforces these product invariants:
 - default wall-clock budget: 14,400 seconds;
 - default agent-turn budget: 8;
 - default aggregate token budget: 250,000 input plus output tokens;
-- default consecutive provider-error limit: 3.
+- default `max_provider_errors`: 3, which retires an unreadable extra pull
+  request and stops no watch (issue #60399).
 
 First-class monitors do not accept an unlimited value for these budgets in the
 initial release. Legacy loop values retain their existing `0` semantics while the
@@ -937,9 +940,9 @@ The amended contract:
   plausible number.
 
 **A watch is still cost-bounded.** `max_runtime_secs` is unchanged and still
-defaults to 14400 seconds, and `max_tokens` and `max_provider_errors` are
-unchanged. Those three, not a count of wakes, are what stop a watch from
-spending without limit; all three continue to reject 0. A ceiling on wakes
+defaults to 14400 seconds, and `max_tokens` is unchanged. Those two, not a count
+of wakes, are what stop a watch from spending without limit; both continue to
+reject 0. A ceiling on wakes
 bounds how many times the subject may need its owner, which is a property of the
 subject rather than of what the watch costs — a pull request under review can
 legitimately need its owner more than eight times, and retiring the watch on the

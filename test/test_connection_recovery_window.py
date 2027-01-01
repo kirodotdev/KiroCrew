@@ -47,6 +47,21 @@ def test_network_path_drops_are_tagged(data):
     assert acp_error_is_connection_failure(exc)
 
 
+def test_network_unreachable_with_retry_hint_is_a_connection_failure():
+    # A retry hint alone reads as a 5xx, so ENETUNREACH must claim the
+    # connection card before the hint can suggest switching models.
+    # (ENOTFOUND stays terminal by design: a name that does not resolve
+    # is not a momentary drop.)
+    data = "connect ENETUNREACH 203.0.113.1:443, please try again"
+    exc = _raised(data)
+    assert exc.transient is True
+    assert exc.connection_failure is True
+    assert acp_error_is_connection_failure(exc)
+    assert classify_provider_error(data).kind == PROVIDER_ERROR_CONNECTION
+    assert "Could not reach the model backend" in str(exc)
+    assert "switch to a different model" not in str(exc)
+
+
 @pytest.mark.parametrize(
     "data",
     [
@@ -99,6 +114,10 @@ def _kas_data(error_type: str) -> dict:
             "NetworkUnreachableError",
             "Kiro cannot reach the network. Check your connection and try again.",
         ),
+        (
+            "ServerConnectionResetError",
+            "Your connection was interrupted. Please try again in a moment.",
+        ),
     ],
 )
 def test_kas_network_error_types_are_network_drops(error_type, message):
@@ -112,15 +131,7 @@ def test_kas_network_error_types_are_network_drops(error_type, message):
     assert classify_provider_error(haystack).kind == PROVIDER_ERROR_CONNECTION
 
 
-def test_other_kas_transient_types_keep_their_verdict():
-    # ServerConnectionResetError (KAS's ECONNRESET or EPIPE) stays a 5xx: its sentence
-    # carries a retry hint, and its card and fallback row name a server error.
-    reset = _raised(
-        _kas_data("ServerConnectionResetError"),
-        "Your connection was interrupted. Please try again in a moment.",
-        code=-32000,
-    )
-    assert (reset.transient, reset.server_error, reset.connection_failure) == (True, True, False)
+def test_other_kas_transient_types_open_no_window():
     # retryErrorType TRANSIENT names no kind of failure, so it opens no window by itself.
     other = _raised(_kas_data("OtherError"), "Something went wrong.", code=-32000)
     assert (other.transient, other.connection_failure) == (False, False)

@@ -14,6 +14,22 @@ from conftest_guards import per_test_guard
 
 
 @per_test_guard
+def _reset_app_event_runs():
+    """A test must not inherit hook tasks or worker futures from another loop."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.apps.lifecycle")
+        if module is not None:
+            module._EVENT_RUNS.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _forget_app_auto_update_state():
     """Give every test an app update loop with no stop, hold, applying app or outcome.
 
@@ -52,6 +68,45 @@ def _forget_hook_load_backoff():
     backoff = sys.modules.get("kiro_crew.apps.hook_load_backoff")
     if backoff is not None:
         backoff.forget_all()
+
+
+@per_test_guard
+def _forget_connection_call_state():
+    """Give every test a Connection call path with no cached tool list or call in flight.
+
+    ``apps.connection_calls`` keeps each Connection's tool list in ``_tools_cache``
+    and each app's running calls in ``_in_flight``. A test that leaves either set
+    would hand a later test on the same worker another server's tools, or refuse
+    its calls as too many. Cleared before and after, so a test that never imported
+    the module pays one dict lookup.
+    """
+    calls = sys.modules.get("kiro_crew.apps.connection_calls")
+    if calls is not None:
+        calls._tools_cache.clear()
+        calls._in_flight.clear()
+    yield
+    calls = sys.modules.get("kiro_crew.apps.connection_calls")
+    if calls is not None:
+        calls._tools_cache.clear()
+        calls._in_flight.clear()
+
+
+@per_test_guard
+def _reopen_sign_in_renewals():
+    """Give every test a gateway that admits sign-in renewals.
+
+    ``connections.renewal_tasks`` stops admitting them when a restart or an exit drains,
+    and a test that drives either ends no process: left closed, every later renewal and
+    Disconnect on the worker would be refused. Cleared before and after, so a test that
+    never imported the module pays one dict lookup.
+    """
+    renewals = sys.modules.get("kiro_crew.connections.renewal_tasks")
+    if renewals is not None:
+        renewals._closed_by.clear()
+    yield
+    renewals = sys.modules.get("kiro_crew.connections.renewal_tasks")
+    if renewals is not None:
+        renewals._closed_by.clear()
 
 
 @per_test_guard

@@ -331,13 +331,8 @@ class SwapWatch:
                 [job.started for job in owned],
                 [started for _pgids, started, _mb in groups],
                 asked=[job.asked for job in owned],
-                leftovers=False,
             )
-            held: dict[int, tuple[int, list[int]]] = {}
-            for g, i in owner.items():
-                mb, pgids = held.get(i, (0, []))
-                held[i] = (mb + groups[g][2], pgids + list(groups[g][0]))
-            sized += [(mb, owned[i], pgids) for i, (mb, pgids) in held.items()]
+            sized += [(groups[g][2], owned[i], list(groups[g][0])) for g, i in owner.items()]
         return sized
 
 

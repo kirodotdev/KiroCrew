@@ -1,5 +1,6 @@
 # A chat's YOLO also reaches the chats its agent creates or forks
 
+Summary: A chat's own YOLO also reaches the chats its agent creates or forks, and theirs, waiting cards included, until it is turned off, expires, or the creating chat is closed. Supersedes the 2026-12-15 YOLO entry in part.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-27
 Supersedes: 2026-12-15-yolo-lives-in-settings-and-applies-to-the-whole-gateway-or-per-chat.md (in part: "turns on YOLO for that chat only" and "answers only that chat's waiting cards" now take in the chats that chat's agent created or forked; everything else in that entry is unchanged)

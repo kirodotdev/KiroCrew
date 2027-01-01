@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Literal
 
 from kiro_crew import probes
 from kiro_crew.autonudge_service.model import NudgeLoop
+from kiro_crew.monitoring.gated_rules import _PATROL_BACKSTOP_SECS  # noqa: F401 -- re-exported
 from kiro_crew.monitoring.models import MonitorState
 
 if TYPE_CHECKING:
@@ -24,13 +25,6 @@ if TYPE_CHECKING:
 # The service's own logger: callers and tests filter on it by name.
 logger = logging.getLogger("kiro_crew.autonudge")
 
-
-#: Longest a work-ledger watch goes without a delivered turn while its quiet-floor
-#: code check keeps answering quiet. Checked on every quiet tick, outside the check,
-#: so a defect in the check delays a dead worker's report by at most this plus one
-#: interval. Two hours halves a four-hour blind spot for a few more turns a week;
-#: the decision record in ``docs/decisions`` on the patrol floor check has the numbers.
-_PATROL_BACKSTOP_SECS = 2 * 60 * 60
 
 #: How far in the future a delivery stamp may sit before it is read as unreadable.
 _STAMP_SKEW_SECS = 60.0

@@ -256,6 +256,8 @@ async def test_tool_list_adds_lists_and_removes_one_grant(state, tmp_path, no_re
             "server": "notes",
             "refusal": "",
             "agentAllows": [],
+            "askLocked": [],
+            "askLockedBy": [],
             "askRefusal": "",
         }
         assert _stored(tmp_path) == [REF] and _legacy(tmp_path) == []

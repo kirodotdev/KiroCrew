@@ -18,6 +18,7 @@
 
 import type { ChatMessage } from '../types'
 import type { PasteBlock } from '../utils/pasteTokens'
+import { answersDecisionCard } from '../utils/decisionCardAnswer'
 import { rowSendIds } from '../utils/rowSendIds'
 
 /** One sent prompt; `id` is absent when the message carried no usable id.
@@ -270,7 +271,7 @@ function metaId(message: ChatMessage): string | undefined {
 export function promptHistoryFromMessages(messages: readonly ChatMessage[]): PromptHistoryItem[] {
   const out: PromptHistoryItem[] = []
   for (const m of messages) {
-    if (m.role !== 'user') continue
+    if (m.role !== 'user' || answersDecisionCard(m.meta)) continue
     const text = m.rawText ?? m.content
     if (!text || text === out[out.length - 1]?.text) continue
     const id = metaId(m)

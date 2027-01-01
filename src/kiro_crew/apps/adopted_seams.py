@@ -114,6 +114,9 @@ def _load_hook(name: str, tree: Path, hook: str) -> Callable[..., Any]:
     spec = importlib.util.spec_from_file_location(key, str(path))
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot load {dotted} from the adopted tree")
+    from kiro_crew.apps.module_loader import _log_through_kiro_crew
+
+    _log_through_kiro_crew(root)
     module = importlib.util.module_from_spec(spec)
     sys.modules[key] = module
     try:

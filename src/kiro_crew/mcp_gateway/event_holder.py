@@ -13,6 +13,12 @@ and the server's cursor; the holder is handed the cursor when a row is added and
 each page to its listener, which stores the events before it answers. Only then does the
 holder poll from the page's cursor, so a crash replays the page and nothing is lost.
 
+A server whose env was edited has another launch than the one the session's stub
+registered with. So each start takes the launch from the overlay the gateway wrote last
+(:mod:`~kiro_crew.mcp_gateway.holder_launch`), and the subscription goes on with the
+edited server. One whose command, args or folder changed is another server, so it is not
+followed, and one whose launch is not approved stays refused.
+
 What a connection needs to register again after a gateway restart (the Register and the
 ``initialize``) is kept in :class:`HolderSpecStore`, an owner-only file, because the
 session's own stub may not come back before its events do.
@@ -32,7 +38,7 @@ import threading
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional, Protocol
+from typing import Any, Collection, Optional, Protocol
 
 from kiro_crew.channel_host.auto_detect import advertises_events
 from kiro_crew.channel_host.mcp_stdio import EVENTS_EXTENSION
@@ -147,9 +153,13 @@ class EventListener(Protocol):
         """The holder cannot read for *row_ids* now; it keeps trying."""
         ...
 
-    async def on_error(self, row_id: str, reason: str, kind: str) -> bool:
+    async def on_error(
+        self, row_id: str, reason: str, kind: str, provider: str = "", provider_reason: str = ""
+    ) -> bool:
         """A poll for *row_id* got an error of *kind*; True when the row ended (stored),
-        so its poll stops, else it is tried again."""
+        so its poll stops, else it is tried again. *provider* and *provider_reason* are
+        the error's own ``data.kind`` and ``data.reason`` when it names them
+        (``kirocrew-watch``'s provider errors)."""
         ...
 
     async def may_poll(self, row_id: str, *, fresh: bool = False) -> bool:
@@ -185,6 +195,8 @@ class _Poll:
     #: Whether a stream of this subscription may have run before: a later one with no
     #: cursor stores a gap with its first frame.
     opened: bool = False
+    #: Temporary errors in a row, which double the wait before the next poll.
+    failures: int = 0
 
 
 class EventHolder:
@@ -228,6 +240,9 @@ class EventHolder:
         self._went_live = False
         #: Set when a row or a call arrives, to try a start before the backoff ends.
         self._kick = asyncio.Event()
+        #: The spec with the launch the server has now (:meth:`EventHolders._current`);
+        #: None: the one it was made with.
+        self.current: Optional[Callable[[HolderSpec], Awaitable[HolderSpec]]] = None
         #: Asks the calls that hold this holder whether one may still use the server
         #: (:meth:`EventHolders.ensure`); None: no call holds it.
         self.call_check: Optional[Callable[[], Awaitable[bool]]] = None
@@ -313,6 +328,8 @@ class EventHolder:
             push=push,
             opened=opened,
         )
+        if old is not None and not old.first.is_set():
+            poll.first = old.first  # Who waits for the row's first page hears this poll's.
         self._polls[row_id] = poll
         conn = self._conn
         if conn is not None and self._live.is_set():
@@ -452,6 +469,9 @@ class EventHolder:
     async def _session(self, path: Path) -> None:
         if not await self.may_start():
             raise ConnectionError("no subscription or call on this server may use it now")
+        if self.current is not None:
+            # Read at each start: the server may have been edited since the last one.
+            self.spec = await self.current(self.spec)
         reader, writer = await _connect(path)
         conn = _Connection(reader, writer)
         tasks: list[asyncio.Task[None]] = []
@@ -622,75 +642,16 @@ class EventHolder:
         if not await self._listener.may_poll(row_id):
             # No yes from the policy or the row: nothing is sent, and it is asked again.
             return None if self._polls.get(row_id) is not poll else self._poll_min
-        params: dict[str, Any] = {
-            "name": poll.name,
-            "arguments": poll.arguments,
-            "cursor": poll.cursor,
-            "maxAgeMs": MAX_AGE_MS,
-            "_meta": CLIENT_META,
-        }
+        from kiro_crew.mcp_gateway.event_poll import poll_page, poll_params
+
+        params = poll_params(poll.name, poll.arguments, poll.cursor)
         reply = await self._request(conn, "events/poll", params)
-        error = reply.get("error")
-        if isinstance(error, dict):
-            reason = bound_reason(f"{self.spec.server!r} answered: {_error_text(reply)}")
-            # SEP-3415: an invalid subscription is refused on its first poll, with any
-            # code (``InvalidParams``, a server's own such as ``already_ended``). That
-            # refusal is the subscribe's answer, so the row ends and the subscribe that
-            # waits for it tells the agent why. Only a failure that says it is temporary
-            # (a rate limit, a provider fault) is tried again.
-            # The listener decides by meaning, from what the row owns: whether a subscribe
-            # waits for this answer and whether the row ever stored a page.
-            temporary = temporary_error(error)
-            kind = (
-                ENDING
-                if error.get("code") in _ENDING_CODES
-                else TEMPORARY if temporary else REFUSED
-            )
-            ended = await self._listener.on_error(row_id, reason, kind)
-            # The subscribe that waits hears it now, either way.
-            poll.first.set()
-            if ended:
-                # Only once the end is stored: a failed write leaves the poll to try again.
-                if self._polls.get(row_id) is poll:
-                    del self._polls[row_id]
-                return None
-            # A server's own retry delay is kept even past the quiet-poll ceiling.
-            if temporary:
-                return min(max(temporary, self._poll_min), RETRY_MAX_SECS)
-            return min(self._poll_min, POLL_MAX_SECS)
-        result = reply.get("result")
-        listed = result.get("events") if isinstance(result, dict) else None
-        result_type = result.get("resultType", "complete") if isinstance(result, dict) else None
-        if not isinstance(listed, list) or result_type != "complete":
-            # Every SEP-3415 result is ``complete``; any other is not a page of events.
-            await self._report([row_id], "events/poll answered without a complete events list")
-            return self._poll_min
-        events = [
-            {**e, "eventId": event_key(e["eventId"])}
-            for e in listed
-            if isinstance(e, dict) and isinstance(e.get("eventId"), str) and e["eventId"]
-        ]
-        assert isinstance(result, dict)
-        # Absent, null, or one this client cannot keep (RFC §4.4): no replay, so the next
-        # poll sends null. ``truncated`` means nothing without a position (SEP-3415).
-        nxt = result.get("cursor")
-        cursor = nxt if valid_cursor(nxt) else None
-        truncated = cursor is not None and result.get("truncated") is True
-        answer = await self._listener.on_page(row_id, events, cursor, truncated)
-        if answer == STOP:
-            if self._polls.get(row_id) is poll:
-                del self._polls[row_id]
-            return None
-        if answer != STORED:
-            # Not stored: the same page again later, from the same cursor.
-            return self._poll_min
-        poll.first.set()
-        moved = cursor is not None and cursor != poll.cursor
-        poll.cursor = cursor
-        if result.get("hasMore") is True and moved and pages + 1 < PAGES_IN_A_ROW:
-            return 0.0
-        wait = ms_secs(result.get("nextPollMs"))
-        return min(max(wait, self._poll_min), POLL_MAX_SECS)
+        wait = await poll_page(
+            reply, self._listener, row_id, poll, pages, self._poll_min, server=self.spec.server
+        )
+        if wait is None and self._polls.get(row_id) is poll:
+            del self._polls[row_id]
+        return wait
 
 
 #: ``data.kind`` values a server gives a failure that is about the moment, not the
@@ -862,6 +823,7 @@ class EventHolders:
         holder_factory: Callable[..., EventHolder] = EventHolder,
         servers: Optional[Callable[[], frozenset[str]]] = None,
         shared: Callable[[], bool] = lambda: True,
+        current: Callable[[HolderSpec], HolderSpec] = lambda spec: spec,
     ) -> None:
         self._socket_path = socket_path
         self._specs = specs
@@ -871,6 +833,8 @@ class EventHolders:
         #: The servers this gateway fronts now (None: any), and whether it shares backends.
         self._servers = servers
         self._shared = shared
+        #: A spec with the launch its server has now, after an edit of it. Blocking.
+        self._current_launch = current
         self._holders: dict[tuple[str, str], EventHolder] = {}
         #: Calls that hold a holder up while they use it, before or without a row.
         self._users: dict[tuple[str, str], int] = {}
@@ -884,6 +848,15 @@ class EventHolders:
 
     def _conditions(self) -> dict[str, Any]:
         return {"shared": bool(self._shared())}
+
+    async def _current(self, spec: HolderSpec) -> HolderSpec:
+        return await asyncio.to_thread(self._current_launch, spec)
+
+    def kick(self, servers: Collection[str]) -> None:
+        """Try the waiting holders of *servers* again now: the gateway fronts them again."""
+        for (_session_key, server), holder in list(self._holders.items()):
+            if server in servers:
+                holder.kick()
 
     def holder(self, session_key: str, server: str) -> Optional[EventHolder]:
         return self._holders.get((session_key, server))
@@ -992,11 +965,14 @@ class EventHolders:
                     # A refused or unread description is said: never the old backend.
                     raise
                 spec = held.spec  # The session's stub is gone; its holder is not.
+            # A chat that has not run since an edit still has the stub of the old launch.
+            spec = await self._current(spec)
             await self._save_if_needed(spec, held)
         if held is not None and held.spec == spec:
             return held
         holder = self._factory(spec, self._socket_path, self._listener)
         holder.call_check = self._calls_allow(key)
+        holder.current = self._current
         if held is not None:
             # The session's stub registered anew: carry its rows onto the new one.
             for row_id, poll in list(held._polls.items()):

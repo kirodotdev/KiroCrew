@@ -1040,7 +1040,7 @@ async def _answer_with_broker(body: dict) -> tuple[int, dict, list[bool]]:
 
     calls: list[bool] = []
 
-    async def apply(*, launch_approved: bool = False) -> dict:
+    async def apply(*, launch_approved: bool = False, servers=()) -> dict:
         calls.append(launch_approved)
         return {"applied": False, "restart_required": True, "stub_servers": ["srv"]}
 

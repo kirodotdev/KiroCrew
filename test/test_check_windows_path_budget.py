@@ -23,9 +23,9 @@ try:
 finally:
     sys.dont_write_bytecode = _PREVIOUS_DONT_WRITE_BYTECODE
 
-BUILD_WORKFLOW = ROOT / ".github" / "workflows" / "build.yml"
 INSTALLER_SCRIPT = ROOT / ".github" / "scripts" / "test-windows-installer.ps1"
 BUILD_DESKTOP = ROOT / "packaging" / "build-desktop.sh"
+TREE_STEPS = ROOT / "packaging" / "desktop-bytecode.sh"
 INSTALLER_SWITCH = ROOT / "website" / "electron" / "build" / "installer-switch.nsh"
 PREFIX = "resources\\backend-dist\\kirocrew-backend"
 
@@ -202,10 +202,15 @@ def test_is_bytecode_cache(relative: str, expected: bool) -> None:
     assert MODULE.is_bytecode_cache(relative) is expected
 
 
-def test_the_release_build_prunes_and_checks_after_precompiling() -> None:
-    release = BUILD_DESKTOP.read_text(encoding="utf-8")
-    start = release.index("build_backend_windows() {")
+def test_a_windows_tree_is_pruned_and_checked_after_precompiling() -> None:
+    """Without the prune pip's bytecode for every installed test tree ships, and those are
+    the deepest files. The release and build.yml's payload run this same function
+    (``test_pack_python_modules.py`` pins that)."""
+    release = TREE_STEPS.read_text(encoding="utf-8")
+    start = release.index("finish_windows_backend() {")
     release = release[start : release.index("\n}\n", start)]
+    for pruned in ("-name __pycache__ -prune", "\\( -name tests -o -name test \\)"):
+        assert release.index(pruned) < release.index("precompile_windows.py")
     check = release.index(
         'check_windows_path_budget.py" \\\n'
         "    --root \"$out\" --prefix 'resources\\backend-dist\\kirocrew-backend' --prune-caches"
@@ -230,40 +235,6 @@ def test_the_windows_kas_stage_is_trimmed_and_checked() -> None:
     assert stage.index("kas_notices.py") < windows < check
 
 
-def test_the_windows_jobs_run_the_gate() -> None:
-    workflow = BUILD_WORKFLOW.read_text(encoding="utf-8")
-    assert re.search(
-        r"packaging/check_windows_path_budget\.py --root \$out --prefix \"resources\\backend-dist\\kirocrew-backend\"",
-        workflow,
-    ), "the CI payload is not measured against the path budget"
+def test_the_installed_tree_is_measured_too() -> None:
     script = INSTALLER_SCRIPT.read_text(encoding="utf-8")
-    assert (
-        "check_windows_path_budget.py" in script
-    ), "the installed tree is not measured against the path budget"
-
-
-def test_the_ci_payload_is_pruned_like_the_release_payload() -> None:
-    """build.yml's assembly mirrors build_backend_windows's prune before precompiling.
-
-    Without it pip's bytecode for every installed test tree ships in the CI
-    payload, and those are its deepest files.
-    """
-
-    release = BUILD_DESKTOP.read_text(encoding="utf-8")
-    start = release.index("build_backend_windows() {")
-    release = release[start : release.index("\n}\n", start)]
-    assert "-name __pycache__ -prune" in release
-    assert "\\( -name tests -o -name test \\)" in release
-    removed = re.search(r"rm -rf (Lib/test .*?)\s*\\\n\s*2>/dev/null", release, re.S)
-    assert removed is not None
-    release_dirs = {p.replace("/", "\\") for p in re.split(r"[\s\\]+", removed.group(1)) if p}
-
-    workflow = BUILD_WORKFLOW.read_text(encoding="utf-8")
-    assert '-Filter "__pycache__"' in workflow
-    assert '$_.Name -eq "tests" -or $_.Name -eq "test"' in workflow
-    ci_dirs = set(re.findall(r'"((?:Lib|include|libs|tcl)[^"]*)"', workflow))
-    assert release_dirs <= ci_dirs, f"the CI prune misses {sorted(release_dirs - ci_dirs)}"
-    # Pruned before the precompile pass, or it would delete the shipped closure.
-    assert workflow.index('-Filter "__pycache__"') < workflow.index(
-        "precompile_windows.py --root $out"
-    )
+    assert "check_windows_path_budget.py" in script

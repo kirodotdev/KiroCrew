@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
 import types
 
 import pytest
@@ -19,7 +20,7 @@ from kiro_crew.connections import crew_oauth
 from kiro_crew.connections.crew_oauth import CrewOAuthError, Tokens, TokenStore
 from kiro_crew.dashboard import connect_card_raise as raise_mod
 from kiro_crew.secrets import SecretVault
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 
 def _slot(**over):
@@ -352,6 +353,202 @@ def test_no_stored_grant_is_never_marked(monkeypatch, tmp_path):
     assert not raise_mod.grant_needs_auth("slack")
 
 
+def test_a_refused_grant_still_reads_refused_after_a_gateway_restart(monkeypatch, tmp_path):
+    store = _vault_store(monkeypatch, tmp_path)
+    monkeypatch.setattr(raise_mod, "_dead", {})
+    store.replace("slack", Tokens("a", "r", 1.0, "chat:read"))
+    store.replace("gmail", Tokens("a", "r", 1.0, "mail"))
+    changes: list[str] = []
+    for slug in ("slack", "gmail"):
+        revision = store.revision(slug)
+        assert raise_mod.note_dead_grant(slug, revision, lambda: changes.append("mark"))
+    monkeypatch.setattr(raise_mod, "_dead", {})  # a new gateway process
+    assert raise_mod.grant_needs_auth("slack") and raise_mod.grant_needs_auth("gmail")
+    # A repeated refusal after the restart changes nothing on the row.
+    assert raise_mod.note_dead_grant("gmail", store.revision("gmail"), changes.clear)
+    assert changes == ["mark", "mark"]
+    # A fresh sign-in ends it, and its settled mark leaves the file.
+    store.replace("slack", Tokens("b", "r2", 2.0, "chat:read"))
+    assert not raise_mod.grant_needs_auth("slack")
+    raise_mod._forget_dead_grant("slack", lambda: changes.append("settle"))
+    assert changes[-1] == "settle"
+    assert raise_mod._saved_marks("slack") == set()
+    assert raise_mod._saved_marks("gmail") == {store.revision("gmail")}
+
+
+def test_a_home_that_takes_no_write_keeps_the_mark_for_the_process(monkeypatch, tmp_path):
+    store = _vault_store(monkeypatch, tmp_path)
+    monkeypatch.setattr(raise_mod, "_dead", {})
+    blocked = tmp_path / "file"
+    blocked.write_text("", encoding="utf-8")
+    monkeypatch.setattr(raise_mod, "_marks_dir", lambda: blocked / "marks")
+    store.replace("slack", Tokens("a", "r", 1.0, "chat:read"))
+    revision, changes = store.revision("slack"), []
+    assert raise_mod.note_dead_grant("slack", revision, lambda: changes.append(1))
+    assert raise_mod.grant_needs_auth("slack") and not raise_mod._saved_marks("slack")
+    # Once the disk takes a write again, the next refusal saves it, with no new refresh.
+    blocked.unlink()
+    assert raise_mod.note_dead_grant("slack", revision, lambda: changes.append(1))
+    assert raise_mod._saved_marks("slack") == {revision} and changes == [1]
+
+
+def test_cleanup_keeps_a_newer_mark_another_gateway_saves_meanwhile(monkeypatch, tmp_path):
+    store = _vault_store(monkeypatch, tmp_path)
+    monkeypatch.setattr(raise_mod, "_dead", {"slack": "rev-old"})
+    raise_mod._save_mark("slack", "rev-old")
+    store.replace("slack", Tokens("b", "r2", 2.0, "chat:read"))
+    new = store.revision("slack")
+
+    def _revision(_slug):
+        # Between this gateway's read of the old mark and its removal.
+        raise_mod._save_mark("slack", new)
+        return new
+
+    with monkeypatch.context() as patch:
+        patch.setattr(raise_mod, "grant_revision", _revision)
+        raise_mod._forget_dead_grant("slack", lambda: None)
+    assert raise_mod._saved_marks("slack") == {new} and raise_mod.grant_needs_auth("slack")
+
+
+def test_a_mark_another_gateway_saved_is_read_beside_this_ones_own(monkeypatch, tmp_path):
+    store = _vault_store(monkeypatch, tmp_path)
+    store.replace("slack", Tokens("b", "r2", 2.0, "chat:read"))
+    monkeypatch.setattr(raise_mod, "_dead", {"slack": "rev-this-gateway-marked-earlier"})
+    assert not raise_mod.grant_needs_auth("slack")
+    raise_mod._save_mark("slack", store.revision("slack"))
+    assert raise_mod.grant_needs_auth("slack")
+
+
+@pytest.fixture
+def pushed(monkeypatch):
+    """The refresh kinds the gateway pushed to open dashboards."""
+    from kiro_crew import crewmate_harness_notice
+
+    kinds: list[str] = []
+    state = types.SimpleNamespace(push_refresh=kinds.append)
+    monkeypatch.setattr(crewmate_harness_notice, "_STATE", state)
+    monkeypatch.setattr(raise_mod, "_dead", {})
+    return kinds
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_refreshes_the_row_once_per_grant(monkeypatch, tmp_path, pushed):
+    store = _vault_store(monkeypatch, tmp_path)
+    assert not await raise_mod.mark_dead_grant("slack", None)
+    assert pushed == []
+    store.replace("slack", Tokens("a", "r", 1.0, "chat:read"))
+    revision = store.revision("slack")
+    assert await raise_mod.mark_dead_grant("slack", revision)
+    assert await raise_mod.mark_dead_grant("slack", revision)
+    assert pushed == ["mcp_servers"]
+    # The renewal dropped the pair it could not renew: the row lost its grant.
+    store.delete("slack")
+    assert not await raise_mod.mark_dead_grant("slack", revision)
+    assert pushed == ["mcp_servers"] * 2
+
+
+@pytest.mark.asyncio
+async def test_the_mark_lock_is_never_taken_on_the_event_loop(monkeypatch, tmp_path, pushed):
+    takers: list[int] = []
+
+    class _Lock:
+        def __enter__(self):
+            takers.append(threading.get_ident())
+
+        def __exit__(self, *_exc):
+            return None
+
+    store = _vault_store(monkeypatch, tmp_path)
+    store.replace("slack", Tokens("a", "r", 1.0, "chat:read"))
+    monkeypatch.setattr(raise_mod, "_dead_lock", _Lock())
+    assert await raise_mod.mark_dead_grant("slack", store.revision("slack"))
+    store.delete("slack")
+    await raise_mod.settle_dead_grant("slack")
+    assert pushed == ["mcp_servers"] * 2
+    assert takers and threading.get_ident() not in takers
+
+
+@pytest.mark.asyncio
+async def test_simultaneous_refusals_of_one_grant_refresh_once(monkeypatch, tmp_path, pushed):
+    store = _vault_store(monkeypatch, tmp_path)
+    store.replace("slack", Tokens("a", "r", 1.0, "chat:read"))
+    revision = store.revision("slack")
+    assert all(
+        await asyncio.gather(*(raise_mod.mark_dead_grant("slack", revision) for _ in range(8)))
+    )
+    assert pushed == ["mcp_servers"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["mark", "settle"])
+async def test_a_cancelled_caller_still_refreshes_the_row(monkeypatch, pushed, change):
+    loop = asyncio.get_running_loop()
+    reading, release = asyncio.Event(), threading.Event()
+
+    def revision(_slug):
+        loop.call_soon_threadsafe(reading.set)
+        assert release.wait(10)
+        return "rev-1" if change == "mark" else "rev-2"
+
+    monkeypatch.setattr(raise_mod, "grant_revision", revision)
+    if change == "mark":
+        task = asyncio.create_task(raise_mod.mark_dead_grant("slack", "rev-1"))
+    else:
+        raise_mod._dead["slack"] = "rev-1"
+        task = asyncio.create_task(raise_mod.settle_dead_grant("slack"))
+    try:
+        await await_until(reading)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert pushed == []
+    finally:
+        release.set()
+    await async_wait_until(lambda: pushed == ["mcp_servers"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end", ["renewal", "disconnect", "shared-disconnect", "sign-in"])
+async def test_ending_a_refusal_refreshes_the_row(monkeypatch, tmp_path, pushed, end):
+    store = _vault_store(monkeypatch, tmp_path)
+    store.replace("github", Tokens("a", "r", None, ""))
+    revision = crew_oauth.ensure_grant_id("github", store)[1]
+
+    async def _post(_slug, _data):
+        return {"access_token": "a2", "refresh_token": "r2", "expires_in": 3600}
+
+    async def _revoke(_slug, _tokens):
+        return True
+
+    client = types.SimpleNamespace(client_id="id", client_secret="sec")
+    monkeypatch.setattr(crew_oauth, "_post_token", _post)
+    monkeypatch.setattr(crew_oauth, "_client", lambda _slug: client)
+    monkeypatch.setattr(crew_oauth, "_revoke", _revoke)
+    monkeypatch.setattr(crew_oauth, "_shares_upstream_grant", lambda *_a: end[0] == "s")
+
+    async def _end(refused):
+        if end == "renewal":
+            await crew_oauth.usable_grant("github", refused=refused, store=store)
+        elif end == "sign-in":
+            sign_in = crew_oauth.SignIn("github")
+            sign_in._client = client
+            sign_in._redirect = "http://127.0.0.1:1/callback"
+            sign_in._done.set_result("code")
+            await sign_in.finish(store)
+        else:
+            await crew_oauth.disconnect("github", store)
+
+    assert await raise_mod.mark_dead_grant("github", revision)
+    pushed.clear()
+    await _end(revision)
+    assert not raise_mod.grant_needs_auth("github")
+    assert pushed == ["mcp_servers"]
+    # Nothing was refused this time, so nothing on the row changes.
+    store.replace("github", Tokens("b", "r", None, ""))
+    await _end(crew_oauth.ensure_grant_id("github", store)[1])
+    assert pushed == ["mcp_servers"]
+
+
 @pytest.mark.asyncio
 async def test_the_card_reads_a_refused_grant_as_needing_a_sign_in(monkeypatch, tmp_path):
     import kiro_crew.connections.status as status
@@ -473,9 +670,9 @@ async def _proxy_refusal(
     marked = []
     real_mark = raise_mod.note_dead_grant
 
-    def _mark(slug, revision):
+    def _mark(slug, revision, changed):
         marked.append((slug, revision))
-        return True if stored is None else real_mark(slug, revision)
+        return True if stored is None else real_mark(slug, revision, changed)
 
     monkeypatch.setattr(raise_mod, "note_dead_grant", _mark)
     if stored is not None:
@@ -613,6 +810,69 @@ def test_an_owner_server_refusal_names_the_rows_sign_in_again():
     assert crew_oauth_proxy._renew_step(key, True) == "sign in again on the MCP Servers page"
     assert crew_oauth_proxy._renew_step(key, False) == "sign in on the MCP Servers page"
     assert crew_oauth_proxy._renew_step("slack", True) == "reconnect it on the Connections page"
+
+
+PICK = "in Settings > Agent Harness pick whichever of these it lets you use: "
+
+
+def _offered(monkeypatch, *names):
+    from kiro_crew.agent_sdk import backends
+
+    monkeypatch.setattr(backends, "selectable_backends", lambda: frozenset(names))
+
+
+@pytest.mark.parametrize("cards", [True, False])
+def test_where_ordinary_chats_use_another_harness_the_text_picks_one_that_has_the_button(
+    monkeypatch, cards
+):
+    """Both pages read custody for the ordinary chat harness, so Kiro CLI shows no button."""
+    from kiro_crew.config import KiroCrewConfig
+    from kiro_crew.connections import crew_oauth_proxy
+
+    cfg = types.SimpleNamespace(
+        connections_ui=cards, agent=types.SimpleNamespace(acp_backend="kiro")
+    )
+    monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
+    _offered(monkeypatch, "kiro", "kas")
+    first = PICK + "Kiro Agent, then "
+    key = crew_oauth.custom_key("srv", "https://mcp.acme.example/mcp")
+    again = first + "sign in again on the MCP Servers page"
+    assert crew_oauth_proxy._renew_step(key, True) == again
+    card = first + "reconnect it on the Connections page" if cards else again
+    assert crew_oauth_proxy._renew_step("slack", True) == card
+    cfg.agent.acp_backend = "kas"
+    assert not crew_oauth_proxy._renew_step(key, True).startswith(first)
+
+
+@pytest.mark.parametrize(
+    ("offered", "step"),
+    [
+        (("kiro", "kas", "claude"), PICK + "Kiro Agent, Claude Code"),
+        (("kiro", "opencode", "codex"), PICK + "OpenAI Codex"),
+        (("kiro",), "ask an administrator to allow a harness that Kiro Crew's sign-in serves"),
+    ],
+)
+def test_the_text_names_only_harnesses_this_deployment_offers(monkeypatch, offered, step):
+    from kiro_crew.connections import crew_oauth_proxy
+
+    _offered(monkeypatch, *offered)
+    assert crew_oauth_proxy._harness_step() == step
+
+
+def test_with_the_cards_off_a_card_refusal_names_its_row(monkeypatch):
+    from kiro_crew.config import KiroCrewConfig
+    from kiro_crew.connections import crew_oauth_proxy
+
+    cfg = types.SimpleNamespace(
+        connections_ui=False, agent=types.SimpleNamespace(acp_backend="kas")
+    )
+    monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
+    assert crew_oauth_proxy._renew_step("slack", True) == "sign in again on the MCP Servers page"
+    # With no grant to renew neither page has a button until the cards are on.
+    for key, page in (("slack", "Connections"), (crew_oauth.custom_key("srv", "u"), "MCP Servers")):
+        step = crew_oauth_proxy._renew_step(key, False)
+        assert step.startswith("turn connections_ui on in Kiro Crew's config, then ")
+        assert step.endswith(f"on the {page} page")
 
 
 @pytest.mark.asyncio

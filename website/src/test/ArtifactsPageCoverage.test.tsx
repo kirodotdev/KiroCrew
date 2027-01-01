@@ -984,7 +984,11 @@ describe('ArtifactsPage — folder tree table', () => {
     renderWithProviders(<ArtifactsPage />)
     await waitFor(() => expect(screen.getByText('Ops')).toBeInTheDocument())
 
-    await user.type(screen.getByPlaceholderText(/Filter by name/i), 'queue')
+    // A space alone filters nothing, so the folders stay.
+    const box = screen.getByPlaceholderText(/Filter by name/i)
+    await user.type(box, ' ')
+    expect(screen.getByText('Ops')).toBeInTheDocument()
+    await user.type(box, 'queue')
 
     // Folder rows and the Unfiled lane are gone; matches show flat.
     await waitFor(() => expect(screen.queryByText('Ops')).not.toBeInTheDocument())
@@ -1217,7 +1221,7 @@ describe('ArtifactsPage — session document filters', () => {
     renderWithProviders(<ArtifactsPage />)
     await waitFor(() => expect(screen.getByText('NOTES.md')).toBeInTheDocument())
 
-    await user.type(screen.getByPlaceholderText(/Filter by name/i), 'alpha')
+    await user.type(screen.getByPlaceholderText(/Filter by name/i), 'alpha ')
 
     await waitFor(() => expect(screen.queryByText('INDEX.md')).not.toBeInTheDocument())
     expect(screen.getByText('NOTES.md')).toBeInTheDocument()
@@ -1416,7 +1420,7 @@ describe('ArtifactsPage — importing a file', () => {
 
     pick(new File([new Uint8Array([0x68, 0x00, 0x69])], 'binary.txt', { type: 'text/plain' }))
 
-    await waitFor(() => expect(screen.getByText(/isn't UTF-8 text/i)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/is not UTF-8 text/i)).toBeInTheDocument())
   })
 
   it('reports a file that could not be read at all', async () => {

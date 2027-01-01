@@ -1,5 +1,6 @@
 # One yes for an AWS account and role covers every chat until Kiro Crew restarts
 
+Summary: A person's yes for an AWS account and role covers every chat, worker chat, sub-agent and workflow step until Kiro Crew restarts, in memory only; the first use of an account and role still asks a person, and another account or role asks again. Supersedes the "in that chat" part of the 2026-11-27 AWS hand-out entry.
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-11-29
 Supersedes: 2026-11-27-kiro-crew-hands-a-chat-aws-credentials-only-after-a-person-confirms-the-account-and-role.md (in part: a person's yes for an account and role is kept for every chat until Kiro Crew restarts, in place of "for that chat" and "another chat never does")

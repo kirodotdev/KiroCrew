@@ -54,6 +54,7 @@ from typing import (
 from kiro_crew import edition
 from kiro_crew.config.paths import config_dir  # noqa: F401 - re-export
 from kiro_crew.constants import ENV_TRUTHY  # noqa: F401 - re-export
+from kiro_crew.home_policy_placeholder import PLACEHOLDER, is_placeholder  # noqa: F401 - re-export
 from kiro_crew.mcp_provenance import is_marked
 from kiro_crew.platform.admission import (  # noqa: F401 - re-export
     canonical_signing_bytes,
@@ -1524,9 +1525,15 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _browser_idna,
         _browser_origin,
         _canonical_ip,
+        _class_end,
+        _deny_pattern,
+        _deny_readings,
         _expand,
         _expand_home,
         _home,
+        _is_drive,
+        _is_glob,
+        _is_wildcard,
         _item_spellings,
         _looks_like_host,
         _Marker,
@@ -1545,10 +1552,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _match_path,
         _norm_expanded,
         _norm_item,
+        _opens_with_glob,
         _origin_form,
         _path_allowed,
+        _path_entry_shape,
+        _path_segments,
         _same_command,
         _spelling_meets,
+        _split_outside_classes,
         _UnmatchableCommand,
         _upper_drive,
         _url_host,
@@ -1628,6 +1639,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         bundled_tier_loaded,
         compose_installed_ceiling,
         compose_tier_ladder,
+        home_policy_refusal,
         last_composed_ceiling,
         load_security_policy,
         record_composed_ceiling,

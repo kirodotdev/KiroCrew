@@ -18,6 +18,11 @@ export const CATEGORICAL_HUES: readonly string[] = [
   '#14b8a6', '#06b6d4', '#3b82f6', '#6366f1', '#a855f7', '#ec4899',
 ]
 
+/** A decision card's fixed colours, for one whose Bot chose its ground: what passed, what warns and
+ *  what failed, and the two inks. The theme's own are made for the theme's ground, not for that one. */
+export const CARD_STATUS_HUES = { ok: '#2c8549', warn: '#b7791f', danger: '#d0402b' } as const
+export const CARD_INKS = { dark: '#111113', light: '#ffffff' } as const
+
 export function paletteSize(name: PaletteName): number {
   return name === 'categorical' ? CATEGORICAL_HUES.length : PALETTE_SIZE
 }

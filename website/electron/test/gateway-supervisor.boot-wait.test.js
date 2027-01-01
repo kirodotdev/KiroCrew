@@ -195,14 +195,16 @@ test("main.js spawns the gateway after the update steps and before it builds the
     "await retryInstallAtStart(startupGatewayProbe)",
     "const gatewayStart = gateway.start();",
     "await Promise.race([gatewayStart, new Promise((resolve) => setTimeout(resolve, SPAWN_BEFORE_WINDOW_MS))]);",
-    "windows.createMainWindow({ show: !askLaunch })",
+    "windows.createMainWindow({ show: !askLaunch, behind: openedBehind })",
     "earlyPage?.start(mainWindow, { spawned: !askLaunch && gateway.getGatewayOwnership() === \"spawned\" })",
     "const splash = early ? Promise.resolve() : gateway.paintLoadingScreen(mainWindow);",
     "await gatewayStart;",
-    "await gateway.connect(mainWindow, BACKEND_URL, {\n    hidden: askLaunch,\n    splash,\n    early,",
+    "await gateway.connect(mainWindow, BACKEND_URL, {\n    hidden: askLaunch || openedBehind,\n    splash,\n    early,",
   ].map((text) => source.indexOf(text));
   assert.ok(order.every((at) => at >= 0), `every step is in main.js: ${order}`);
   assert.deepEqual(order, [...order].sort((a, b) => a - b));
+  const limit = Number(/const SPAWN_BEFORE_WINDOW_MS = (\d+);/.exec(source)[1]);
+  assert.ok(limit >= 160, `a computer half as fast as an M2 Mac, which needs up to 80 ms, still spawns first: ${limit}`);
   // Other platforms keep the page behind the gateway: neither its gain nor its cost is measured there.
   assert.match(source, /if \(process\.platform === "darwin"\) \{\s*earlyPage = gateway\.earlyPageFor\(\{/);
   assert.equal(source.split("earlyPageFor(").length - 1, 1);

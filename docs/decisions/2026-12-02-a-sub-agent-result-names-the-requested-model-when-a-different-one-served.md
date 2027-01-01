@@ -1,5 +1,6 @@
 # A sub-agent result names the requested model when a different one served
 
+Summary: When a sub-agent's served model is a different model from its pin, by the card's `isModelDowngrade` rule, the text the parent agent reads says `model <served> (asked for <requested>)` on its digest line or completion event, `spawn_sub_agents` record and `spawn_status`; the run itself is unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-02
 

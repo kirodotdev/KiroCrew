@@ -29,6 +29,7 @@ import datetime as _dt  # noqa: F401
 import errno  # noqa: F401
 import functools  # noqa: F401
 import hashlib  # noqa: F401
+import importlib.util  # noqa: F401 - owner: sheet
 import io  # noqa: F401
 import json
 import logging
@@ -65,6 +66,7 @@ from kiro_crew import (  # noqa: F401
 )
 from kiro_crew._facade_compose import compose as _facade_compose
 from kiro_crew.atomic_write import (  # noqa: F401
+    _write_all,
     atomic_write,
     fsync_dir,
     open_access_control_source,
@@ -166,6 +168,8 @@ from kiro_crew.dashboard.file_api.desktop import (  # noqa: F401
 )
 from kiro_crew.dashboard.file_api.editor import (  # noqa: F401
     _decoded,
+    _line_window,
+    _parse_line_window,
     _read_safe_end,
     _resolve_diff_path,
     _too_large,
@@ -198,6 +202,7 @@ from kiro_crew.dashboard.file_api.git_panel import (  # noqa: F401
 from kiro_crew.dashboard.file_api.grep import (  # noqa: F401
     _grep_doc_segments,
     _grep_docs,
+    _grep_docs_walk,
     _grep_fenced,
     _grep_hit,
     _grep_pdf_segments,
@@ -260,6 +265,7 @@ from kiro_crew.dashboard.file_api.pinned_io import (  # noqa: F401
     _is_live_memory_store_file,
     _open_checked,
     _open_checked_file,
+    _open_checked_file_once,
     _open_rb_nofollow,
     _open_refusal,
     _OpenDenied,
@@ -268,6 +274,9 @@ from kiro_crew.dashboard.file_api.pinned_io import (  # noqa: F401
     _project_relative_stall_path,
     _read_request_path,
     _resolve_project_relative,
+    _same_checked_path,
+    _space_variant_candidate,
+    _space_variant_probe,
     _TextRead,
     api_file_kinds,
 )
@@ -322,10 +331,12 @@ from kiro_crew.dashboard.file_api.search import (  # noqa: F401
 )
 from kiro_crew.dashboard.file_api.sheet import (  # noqa: F401
     _load_sheet_payload,
+    _parse_timeout,
     _parse_workbook_grid,
+    _read_sheet_cells,
     _sheet_cell_json,
-    _sheet_formula_text,
     _SheetRefusal,
+    _text_too_large,
     _vet_zip_eocd,
     api_file_sheet,
 )
@@ -348,6 +359,7 @@ from kiro_crew.dashboard.file_api.uploads import (  # noqa: F401
     _inside_upload_dir,
     _log_upload_diagnostic,
     _name_max,
+    _remove_upload,
     _resolve_raster_ext,
     _safe_upload_name,
     _sniff_media_type,
@@ -377,6 +389,10 @@ from kiro_crew.dashboard.file_diff.pair_budget import (  # noqa: F401 - owner: e
 )
 from kiro_crew.dashboard.file_index import _SKIP_DIRS as _WALK_SKIP_DIRS  # noqa: F401
 from kiro_crew.dashboard.file_index import _dot_dir_walk_plan  # noqa: F401
+from kiro_crew.dashboard.file_name_spaces import (  # noqa: F401
+    is_picture_name,
+    space_variant_sibling,
+)
 from kiro_crew.dashboard.git_repo_touches import _GIT_ROOT_WALK_LIMIT  # noqa: F401
 from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
     _MAX_BODY_BYTES,
@@ -420,12 +436,11 @@ from kiro_crew.dashboard.upload_limits import (  # noqa: F401
     knowledge_ceiling_bytes,
     upload_max_bytes,
 )
-from kiro_crew.doc_blocks import extract_blocks, join_laid  # noqa: F401
-from kiro_crew.doc_parser import extract_slides, extract_text, join_slides  # noqa: F401
+from kiro_crew.doc_blocks import join_laid  # noqa: F401
+from kiro_crew.doc_parser import join_slides  # noqa: F401
 from kiro_crew.git_config_hooks import (  # noqa: F401
     ConfigHookScanError,
     config_hook_disable_args_sandboxed,
-    run_sandboxed_git,
 )
 from kiro_crew.git_dubious_ownership import (  # noqa: F401 - owner: git_panel
     GIT_DUBIOUS_OWNERSHIP_CODE,
@@ -457,6 +472,17 @@ from kiro_crew.messaging.display_safety import redact_for_display  # noqa: F401
 from kiro_crew.messaging.outbound_files import OutboundFile  # noqa: F401
 from kiro_crew.messaging.raster import SNIFF_BYTES, sniff_raster_mime  # noqa: F401
 from kiro_crew.notifications.config_syntax_note import ring_for_refused_save  # noqa: F401
+from kiro_crew.office_extract import PARSE_SECS as _OFFICE_PARSE_SECS  # noqa: F401
+from kiro_crew.office_extract import (  # noqa: F401 - owner: sheet, office_preview, grep
+    OfficeExtractor,
+    OfficeParseFailed,
+    OfficeParseStopped,
+    extract_blocks,
+    extract_slides,
+    extract_text,
+    sheet_cells,
+    workbook_rows,
+)
 from kiro_crew.owner_only_files import (  # noqa: F401 - owner: uploads, pinned_io
     OWNER_ONLY_FILE_MODE,
     SQLITE_SIDECAR_SUFFIXES,
@@ -477,8 +503,10 @@ from kiro_crew.platform.update_governance import (  # noqa: F401 - owner: editor
     repo_exec_driver_reason,
 )
 from kiro_crew.sandbox import (  # noqa: F401
+    AliasCheckUnavailable,
     SandboxUnavailableError,
     cgroup_scope_argv,
+    credential_alias_refused,
     popen_limited,
     sandboxed_spawn_argv,
     wrap_argv,
@@ -510,7 +538,9 @@ from kiro_crew.validation import (  # noqa: F401
     ValidationError,
     validate_tool_args,
 )
+from kiro_crew.workbook_rows import _TITLE_MAX as _GREP_SHEET_TITLE_CHARS  # noqa: F401
 from kiro_crew.workbook_rows import read_workbook_rows  # noqa: F401
+from kiro_crew.workspace_copy import copy_workspace_tree, left_out_line  # noqa: F401
 from kiro_crew.zip_vet import WORKBOOK_MAX_EXPANDED_BYTES as _SHEET_MAX_EXPANDED_BYTES  # noqa: F401
 from kiro_crew.zip_vet import WORKBOOK_MAX_MEMBERS as _SHEET_MAX_MEMBERS  # noqa: F401
 from kiro_crew.zip_vet import (  # noqa: F401
@@ -984,6 +1014,20 @@ _FILE_KINDS_MAX_PATHS = 100
 #: because the decode is a text wrapper over a byte descriptor and a byte count
 #: here would mis-set ``X-Truncated`` on multi-byte content.
 _FILE_READ_CAP = 512_000
+
+#: The most a ``/api/file-read`` LINE WINDOW (``start`` / ``end``) returns: whole
+#: lines up to this many, and at most this many CHARACTERS of them, whichever
+#: bound is met first. Two bounds because the window's unit is the line and a
+#: single minified line can be as long as the whole read cap; a window of
+#: ordinary source fits both. The cap is fixed, not a parameter: the client that
+#: asks for a window is showing a few lines around a reference, and a body it
+#: could grow back to the full read would defeat the reason the window exists.
+_FILE_READ_WINDOW_MAX_LINES = 40
+_FILE_READ_WINDOW_MAX_CHARS = 4096
+
+#: A line number as the window parameters spell it: 1-based, decimal, unsigned.
+#: The length bound keeps ``int()`` off an input built to be slow to convert.
+_FILE_READ_LINE_PARAM_RE = re.compile(r"[1-9][0-9]{0,8}\Z")
 
 #: One credential-class character (the streaming redactor's ``_CRED_CLASS``).
 #: Matched against the REVERSED read, so finding the trailing run is linear.

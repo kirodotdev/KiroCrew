@@ -340,6 +340,7 @@ async def _pre_tool_hooks_refused(
             refusal_reasons=turn._refusal_reasons,
             refusal_notices=turn._refusal_notices,
             refusal_causes=turn._refusal_causes,
+            turn=turn,
         )
         return True
     await _lesson_triggers_advise(turn, event)

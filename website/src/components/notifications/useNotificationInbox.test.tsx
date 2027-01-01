@@ -153,7 +153,7 @@ describe('useNotificationInbox', () => {
       await waitFor(() => expect(screen.queryByTestId('notification-inbox-card')).toBeNull())
       expect(listed()).toHaveLength(0)
       expect(composer()).toBe('')
-      expect(screen.queryByText(/so your answers weren't sent/)).toBeNull()
+      expect(screen.queryByText(/Your answers are in (the|that session's) composer/)).toBeNull()
     })
 
     it.each([
@@ -163,7 +163,7 @@ describe('useNotificationInbox', () => {
       const { store, client } = setup(waits)
       await type('Only the parser')
       await end(store, client)
-      expect(await screen.findByText(/so your answers weren't sent/)).toBeInTheDocument()
+      expect(await screen.findByText(/Your answers are in (the|that session's) composer/)).toBeInTheDocument()
       expect(composer()).toBe('Only the parser')
       expect(listed()).toHaveLength(0)
     })
@@ -174,7 +174,7 @@ describe('useNotificationInbox', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Frontend' }))
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Send answer/ })) })
       await end(store, client)
-      expect(await screen.findByText(/so your answers weren't sent/)).toBeInTheDocument()
+      expect(await screen.findByText(/Your answers are in (the|that session's) composer/)).toBeInTheDocument()
       expect(composer()).toBe('Frontend')
     })
 
@@ -190,7 +190,7 @@ describe('useNotificationInbox', () => {
       await end(store, client)
       await act(async () => { sent({ status: 'dispatched', body: {} }) })
       expect(composer()).toBe('')
-      expect(screen.queryByText(/so your answers weren't sent/)).toBeNull()
+      expect(screen.queryByText(/Your answers are in (the|that session's) composer/)).toBeNull()
     })
 
     it('puts nothing back while the answer that ended it is still being sent', async () => {
@@ -204,7 +204,7 @@ describe('useNotificationInbox', () => {
       await end(store, client)
       await act(async () => { sent({ status: 'dispatched', body: {} }) })
       expect(composer()).toBe('')
-      expect(screen.queryByText(/so your answers weren't sent/)).toBeNull()
+      expect(screen.queryByText(/Your answers are in (the|that session's) composer/)).toBeNull()
       expect(listed()).toHaveLength(0)
     })
   })
@@ -652,7 +652,7 @@ describe('useNotificationInbox', () => {
     // Another window's answer ended the wait, so this one is refused.
     act(() => { store.dispatch(sseSlots([{ ...row, has_options: false, options: [], running: true }])) })
     await act(async () => { sent({ status: 'refused', body: { code: 'wait_over' }, reason: 'gateway text' }) })
-    expect(await screen.findByText(/so your answers weren't sent/)).toBeInTheDocument()
+    expect(await screen.findByText(/Your answers are in (the|that session's) composer/)).toBeInTheDocument()
     expect((loadDrafts() as Record<string, string | undefined>).s1).toBe('Only the parser')
   })
 

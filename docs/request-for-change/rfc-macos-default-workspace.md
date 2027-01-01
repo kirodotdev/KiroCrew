@@ -1,5 +1,6 @@
 ---
 title: One macOS default workspace, with a one-time pin for installs on the old volume
+summary: "Nothing built; it changes no code. Answers [#45254](https://github.com/kirodotdev/KiroCrew/issues/45254). Verified at `9d31010e63`: on macOS `_default_workspace_base()` (`config/paths.py`) returns `/Volumes/workplace` whenever that is a directory, so with no saved `workspace_dir` the workspace root depends on mount state, and the saved-root boot wait from #45648 does not cover it. Proposes `~/workplace` as the default on every platform, with a one-time no-clobber pin of `/Volumes/workplace/kirocrew-workspace` into `workspace_dir` for an install with no saved path where that folder exists. The pin holds only once a save succeeds. Until then the install stays unpinned and still moves to `~/workplace` on a boot where the volume is missing."
 status: draft
 author: neilieva
 created: 2026-12-06

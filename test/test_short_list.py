@@ -26,6 +26,9 @@ NAMES = ["chat-1-a", "chat-2-b", "chat-3-c"]
 # A second more than the wait. A forced save sleeps on the clock, so its reading is not
 # exact as a float, and the wait itself can come out one rounding step short.
 DUE_S = short_list.SAVE_EVERY_S + 1
+#: Long ago: the moment the aged transcripts and directories count back from. A whole even second
+#: after 1980, which a volume keeping two-second stamps from 1980 on stores as set.
+_PAST = 946_684_800
 
 
 @pytest.fixture(autouse=True)
@@ -41,7 +44,7 @@ def _home(tmp_path, monkeypatch, names=NAMES, *, closed=()):
     for age, name in enumerate(names):
         _seed_session(seed, name, closed=name in closed)
         path = seed.conversation_log._path(slot_transcript_key(name))
-        os.utime(path, (2_000_000 - age, 2_000_000 - age))
+        os.utime(path, (_PAST - 2 * age, _PAST - 2 * age))
     _write_registry(tmp_path, names)
     state = _make_state(tmp_path / "sessions")
     state.owner_id = "owner"
@@ -66,7 +69,7 @@ def _save_rows(state, rows: dict[str, dict], *, vouched: bool = False) -> None:
     path = _file(state)
     short_list_store.make_room(path)
     if vouched:
-        os.utime(log._dir, (2_000_000, 2_000_000))
+        os.utime(log._dir, (_PAST, _PAST))
     entries = {
         name: SavedRow(log.file_identity(slot_transcript_key(name)), row)
         for name, row in rows.items()
@@ -492,7 +495,7 @@ async def test_a_turn_since_the_save_shows_its_reply_after_a_kill(
     if turns_before:
         turns = log._dir / history_turn_state.TURN_STATE_DIR
         turns.mkdir()
-        os.utime(turns, (1_000_000, 1_000_000))
+        os.utime(turns, (_PAST - 1_000_000, _PAST - 1_000_000))
     _save_rows(
         state,
         {name: {"title": f"saved {name}", "last_message": "old"} for name in NAMES},
@@ -634,7 +637,7 @@ def test_a_directory_vouches_only_once_its_times_can_move_again(monkeypatch, cha
 def test_the_shutdown_save_records_the_directory_it_left(tmp_path, monkeypatch):
     state = _live_home(tmp_path, monkeypatch, "chat-1-a")
     sessions = state.conversation_log._dir
-    os.utime(sessions, (1_000_000, 1_000_000))
+    os.utime(sessions, (_PAST - 1_000_000, _PAST - 1_000_000))
     short_list.save(state, force=True)
     saved = short_list_store.read(_file(state), RULES)
     assert saved.directory == short_list_store.directory_identity(sessions)
@@ -852,7 +855,7 @@ def test_a_closed_or_no_longer_persistent_tab_leaves_with_the_next_flush(tmp_pat
 
 def _pretend_quiet(state) -> None:
     """The transcripts' directory last moved long enough ago for its times to say so."""
-    os.utime(state.conversation_log._dir, (1_000_000, 1_000_000))
+    os.utime(state.conversation_log._dir, (_PAST - 1_000_000, _PAST - 1_000_000))
 
 
 @pytest.mark.parametrize("force", [False, True], ids=["the next flush", "a clean shutdown"])

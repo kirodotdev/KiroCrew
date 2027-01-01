@@ -177,6 +177,21 @@ describe('FirstRunHarnessSetup', () => {
     expect(screen.queryByTestId('harness-setup-recheck-error')).toBeNull()
   })
 
+  it('names the release a harness must be when its own cannot be read, with no green badge, and still takes it', async () => {
+    backends(strands, probe({ id: 'opencode', policy_id: 'opencode', required_version: '1.x' }))
+    renderStep()
+    fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
+    const pick = await screen.findByRole('radio', { name: 'OpenCode' }, WAIT)
+    fireEvent.click(pick)
+    expect(await screen.findByTestId('first-run-harness-detail-other', {}, WAIT)).toHaveTextContent(
+      "OpenCode is installed, but Kiro Crew can't read its version here. Kiro Crew works only with version 1.x.",
+    )
+    const badge = (radio: HTMLElement) => within(radio.closest('label')!).getByText('Installed')
+    expect(badge(pick)).toHaveClass('text-warn-text')
+    expect(badge(screen.getByRole('radio', { name: /Strands/ }))).not.toHaveClass('text-warn-text')
+    await waitFor(() => expect(screen.getByTestId('harness-setup-continue')).toBeEnabled(), WAIT)
+  })
+
   it('saves another harness as itself and says what sign-in is left', async () => {
     const { onDone } = renderStep({ installed: true, authenticated: true })
     fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
@@ -205,6 +220,57 @@ describe('FirstRunHarnessSetup', () => {
     expect(fix).toHaveTextContent('kirocrew service install')
   })
 
+  it('names the host profile, not service install, when the harness runs in a container', async () => {
+    renderStep({
+      installed: true,
+      authenticated: true,
+      sandbox_backend_available: false,
+      sandbox_blocked_backends: ['strands'],
+      sandbox_remedy: 'container_apparmor_userns',
+    })
+    fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
+    fireEvent.click(await screen.findByRole('radio', { name: /Strands/ }, WAIT))
+    const fix = await screen.findByTestId('sandbox-blocked-container-fix', {}, WAIT)
+    // The profile, then one way to start the container for Compose and one for docker run.
+    expect(within(fix).getAllByRole('button', { name: /copy/i })).toHaveLength(3)
+    expect(within(fix).getByText(/--security-opt apparmor=kirocrew-docker/).tagName).toBe('CODE')
+    expect(screen.queryByText('kirocrew service install')).not.toBeInTheDocument()
+  })
+
+  it('names the WSL 2 switch on a harness the WSL user-namespace block refuses', async () => {
+    renderStep({
+      installed: true,
+      authenticated: true,
+      sandbox_backend_available: false,
+      sandbox_blocked_backends: ['strands'],
+      sandbox_remedy: 'wsl_no_user_ns',
+    })
+    fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
+    fireEvent.click(await screen.findByRole('radio', { name: /Strands/ }, WAIT))
+    const fix = await screen.findByTestId('sandbox-blocked-wsl-fix', {}, WAIT)
+    expect(fix).toHaveTextContent('wsl --set-version <distribution name> 2')
+    // The command sits in its own copy block, not in the sentence as backticks.
+    expect(within(fix).getByText('wsl --set-version <distribution name> 2').tagName).toBe('CODE')
+    expect(within(fix).getByRole('button', { name: /copy/i })).toBeInTheDocument()
+    expect(fix.textContent).not.toContain('`')
+  })
+
+  it('fills the WSL 2 switch in with the distribution name the gateway sends', async () => {
+    renderStep({
+      installed: true,
+      authenticated: true,
+      sandbox_backend_available: false,
+      sandbox_blocked_backends: ['strands'],
+      sandbox_remedy: 'wsl_no_user_ns',
+      wsl_distro_name: 'Debian',
+    })
+    fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
+    fireEvent.click(await screen.findByRole('radio', { name: /Strands/ }, WAIT))
+    const fix = await screen.findByTestId('sandbox-blocked-wsl-fix', {}, WAIT)
+    expect(within(fix).getByText('wsl --set-version Debian 2').tagName).toBe('CODE')
+    expect(fix.textContent).not.toContain('distribution name')
+  })
+
   it('starts Bring your harness on a harness saved before the first chat, and Continue keeps it', async () => {
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: 'claude' } } as never)
     backends(kiroInstalled, probe(), strands)
@@ -215,6 +281,17 @@ describe('FirstRunHarnessSetup', () => {
     expect(screen.queryByRole('radio', { name: /Kiro CLI/ })).not.toBeInTheDocument()
     await waitFor(() => expect(screen.getByTestId('harness-setup-continue')).toBeEnabled(), WAIT)
     fireEvent.click(screen.getByTestId('harness-setup-continue'))
+    // Claude Code may run tools unasked: Cancel saves nothing, and Accept goes on.
+    const dialog = await screen.findByRole('dialog', { name: 'Confirm Claude Code tool use' }, WAIT)
+    expect(dialog).toHaveTextContent('you make Claude Code the default harness and allow it to run those tools')
+    expect(dialog).toHaveTextContent('This applies to chats and bots that use the default harness.')
+    // Above the setup screen, whose own layer is z-[120].
+    expect(dialog.closest('.fixed.inset-0')).toHaveClass('z-[10001]')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), WAIT)
+    expect(api.patchConfig).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId('harness-setup-continue'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
     await screen.findByTestId('harness-setup-ready', {}, WAIT)
     expect(api.patchConfig).toHaveBeenCalledTimes(1)
     expect(api.patchConfig).toHaveBeenCalledWith('agent.acp_backend', 'claude')

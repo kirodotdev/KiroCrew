@@ -69,6 +69,7 @@ def _turn(**kwargs: Any) -> Any:
         "_job_wake": False,
         "_stop_reason": "error",
         "_turn_landed": False,
+        "_job_turn_cut": False,
         "died_notice": None,
         "is_slash": False,
         "client": object(),
@@ -103,6 +104,31 @@ async def test_a_failed_job_turn_is_gone_on_from_once(chat):
     # The hidden turn's own end, whatever it was, starts no other.
     await _end(chat, _turn(_agent_started=False, _job_wake=True, _stop_reason="error"))
     assert len(chat.turns) == 1
+
+
+@pytest.mark.parametrize("stop_reason", ["", "error: process exited"])
+@pytest.mark.asyncio
+async def test_a_job_turn_whose_engine_died_is_gone_on_from(chat, stop_reason):
+    from kiro_crew.dashboard import failed_job_turns
+
+    turn = _turn(_stop_reason=stop_reason)
+    assert failed_job_turns.cut_by_engine_death(turn) is True
+    await _end(chat, turn)
+    assert chat.turns == [("chat-1", background_settle.FAILED_WAKE_PROMPT)]
+    assert chat.notices == []
+
+
+@pytest.mark.parametrize(
+    "turn", [{"_kas_wake": False}, {"_agent_started": False}, {"_prompt_depth": 1}]
+)
+@pytest.mark.asyncio
+async def test_no_other_turn_is_gone_on_from_when_its_engine_dies(chat, turn):
+    from kiro_crew.dashboard import failed_job_turns
+
+    other = _turn(_stop_reason="error: process exited", **turn)
+    assert failed_job_turns.cut_by_engine_death(other) is False
+    await _end(chat, other)
+    assert chat.turns == chat.notices == []
 
 
 @pytest.mark.parametrize(

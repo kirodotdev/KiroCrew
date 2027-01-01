@@ -61,44 +61,45 @@ _ReplayGap.__module__ = "kiro_crew.session_lifecycle"
 def stop_generation(self: SessionLifecycleService, key: str) -> int:
     """How many Stop requests have been recorded for *key*.
 
-    Monotonic per folded key; 0 for a key never stopped. A turn runner
-    snapshots this at turn start and treats any later change as a user
-    Stop, whichever surface issued it. Recorded by :meth:`stop_turn` and by
+    Monotonic per canonical key, so a Slack thread has one count whether its session
+    lives under the bare thread ts, under ``slack:<ts>`` or is gone; 0 for a key never
+    stopped. A turn runner snapshots this at turn start and treats any later change as a
+    user Stop, whichever surface issued it. Recorded by :meth:`stop_turn` and by
     :meth:`note_stop`, which the channel stop paths that cancel the provider
     directly call instead.
     """
-    return self.state.stop_requests.get(self._stop_bucket(key), 0)
-
-
-def _stop_bucket(self: SessionLifecycleService, key: str) -> str:
-    """The ``stop_requests`` entry *key* reads and writes.
-
-    The folded live key when a session exists -- the same bucket the
-    sibling per-key dicts use -- else the canonical key. Folding needs a
-    live owner to resolve aliases, so during a replay gap a Slack Stop
-    issued under the bare thread ts and the turn reading under
-    ``slack:<ts>`` would otherwise land in two different buckets.
-    """
-    folded = self._owner._fold_key(key)
-    if folded in self._owner._sessions:
-        return folded
-    return canonical_key(key)
+    return self.state.stop_requests.get(canonical_key(key), 0)
 
 
 def note_stop(self: SessionLifecycleService, key: str) -> bool:
     """Record one user Stop against *key*; True when it was recorded.
 
-    Recorded when the key has a live session, or while it sits in a replay
-    gap (:meth:`open_replay_gap`). A Stop on a key that has neither is not
+    Recorded when the key has a live session, while it sits in a replay gap
+    (:meth:`open_replay_gap`), or when it already has a count (an earlier Stop,
+    or :meth:`keep_stops_recordable`). A Stop on any other key is not
     recorded, so the per-key dict grows only with conversations that exist.
     Recording happens before anything is awaited on every caller, so a
     turn's end-of-turn gates can see the Stop as soon as it was issued.
     """
-    bucket = self._stop_bucket(key)
-    if bucket not in self._owner._sessions and bucket not in self.state.replay_gaps:
+    bucket = canonical_key(key)
+    if (
+        self._owner._fold_key(key) not in self._owner._sessions
+        and bucket not in self.state.replay_gaps
+        and bucket not in self.state.stop_requests
+    ):
         return False
     self.state.stop_requests[bucket] = self.state.stop_requests.get(bucket, 0) + 1
     return True
+
+
+def keep_stops_recordable(self: SessionLifecycleService, key: str) -> None:
+    """Count Stops for *key* from now on, with or without a live session.
+
+    For a caller that queues a retry and then tears the session down: the retry
+    runs in another task, so it cannot hold a replay gap, which would make that
+    task wait. The count goes with the others when the conversation ends for good.
+    """
+    self.state.stop_requests.setdefault(canonical_key(key), 0)
 
 
 def open_replay_gap(self: SessionLifecycleService, key: str) -> None:

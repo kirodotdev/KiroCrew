@@ -23,6 +23,8 @@ function buildMenuTemplate(deps) {
     appName,
     openSettings, // navigate dashboard to /settings
     openAbout, // navigate dashboard to /settings/about (version + updates)
+    quitApp, // quit, asking first when a window holds an unsaved edit
+    isWindows = false,
     reload,
     forceReload,
     toggleDevTools,
@@ -81,6 +83,17 @@ function buildMenuTemplate(deps) {
       : { accelerator: "Alt+,", registerAccelerator: false }),
     click: openSettings,
   };
+  // Quit as Electron's quit role draws it (its label and chord per platform),
+  // but as a click: the role quits inside Electron, before anything can ask
+  // about an unsaved edit (#59548). The id is load-bearing for the
+  // LOCAL_ONLY_ITEM_IDS fence in windows-menu-model.js, which the role used to
+  // get from LOCAL_ONLY_ROLES: a remote sender must never quit the local app.
+  const quitItem = {
+    id: "quit",
+    label: isMac ? `Quit ${appName}` : isWindows ? "Exit" : "Quit",
+    accelerator: "CommandOrControl+Q",
+    click: () => quitApp(),
+  };
   const aboutItem = {
     label: `About ${appName}`,
     id: "about",
@@ -104,23 +117,21 @@ function buildMenuTemplate(deps) {
               { role: "hideOthers" },
               { role: "unhide" },
               { type: "separator" },
-              { role: "quit" },
+              quitItem,
             ],
           },
         ]
       : [
           {
             id: "file-menu",
-            // Windows/Linux home for Settings; the quit role renders as
-            // "Exit" on Windows and "Quit" on Linux. Electron's role table
-            // gives quit CommandOrControl+Q everywhere except Windows, so the
-            // chord is spelled out here: Ctrl+Q quits on both (#52165), and
-            // the role still runs the quit the menu click runs.
+            // Windows/Linux home for Settings; quit reads "Exit" on Windows
+            // and "Quit" on Linux, as Electron's quit role did, and carries
+            // Ctrl+Q on both (#52165).
             label: "File",
             submenu: [
               settingsItem,
               { type: "separator" },
-              { role: "quit", accelerator: "CommandOrControl+Q" },
+              quitItem,
             ],
           },
         ]),

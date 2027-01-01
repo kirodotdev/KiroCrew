@@ -78,6 +78,9 @@ def test_a_user_target_of_the_same_name_takes_it_back() -> None:
         "KIROCREW_MCP_TARGET_KIROCREW_WATCH__abc": "my-own-watch --stdio",
     }
     assert owned_targets.offered_names(env) == frozenset()
+    # Emptied when that server was taken off the running daemon.
+    env["KIROCREW_MCP_TARGET_KIROCREW_WATCH__abc"] = ""
+    assert owned_targets.offered_names(env) == {WATCH}
 
 
 def test_a_spec_or_mcp_json_of_the_user_takes_the_name(
@@ -400,7 +403,11 @@ def test_a_target_swap_keeps_the_offer_for_a_respawned_daemon() -> None:
     manager = _Manager()
     reply = asyncio.run(
         target_replace.replace_targets(
-            manager, ["fake"], {"KIROCREW_MCP_TARGET_FAKE": "new"}  # type: ignore[arg-type]
+            manager,  # type: ignore[arg-type]
+            target_replace.TargetSwap(
+                changed=("fake",), targets={"KIROCREW_MCP_TARGET_FAKE": "new"}
+            ),
+            {"KIROCREW_MCP_TARGET_FAKE": "new"},
         )
     )
     assert reply == {"type": "targets-replaced"}

@@ -145,7 +145,9 @@ async def _identity(request: web.Request, handler):
     request["is_dashboard_user"] = True
     if request.headers.get("X-Test-Grant"):
         request["app"] = "local-grant:g1"
-        request[CREDENTIAL_KEY] = SimpleNamespace(grant_id="g1")
+        request[CREDENTIAL_KEY] = SimpleNamespace(
+            grant_id="g1", scopes=frozenset(), entitlements=frozenset()
+        )
     return await handler(request)
 
 
@@ -942,7 +944,8 @@ async def test_a_create_held_past_the_prune_budget_says_so_and_then_works(
 
 def test_the_route_is_one_row_in_every_table() -> None:
     key = ("POST", names.PATH)
-    assert key not in crew_api_auth.APP_SERVED_ROUTES
+    # Served to an app that holds ``chats:write`` (``crew_api_app_chats``).
+    assert key in crew_api_auth.APP_SERVED_ROUTES
     assert route_access.ROUTES[key].action == create.OPERATION
     assert route_access.ROUTES[key].tier == route_access.PREVIEW
     assert "chat_create" in crew_api_instance.SERVED_FEATURES

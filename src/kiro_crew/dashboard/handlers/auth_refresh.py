@@ -20,7 +20,8 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew.dashboard.origin import check_origin, is_https_request
+from kiro_crew.dashboard import tailnet_live
+from kiro_crew.dashboard.origin import check_origin, is_https_request, is_trusted_front_request
 from kiro_crew.dashboard.refresh_tokens import (
     MAX_REFRESH_TTL_SECS,
     _get_state,
@@ -349,20 +350,17 @@ def _expire_foreign_port_cookies(
 ) -> None:
     """Expire per-port auth cookies left behind by gateways on OTHER ports.
 
-    Keeps the shared 127.0.0.1 cookie jar from growing past aiohttp's header
-    limit (see ``refresh_tokens.foreign_port_cookies``). Runs on the refresh
-    happy path, which — unlike the initial page mint — sees BOTH cookie types
-    because ``/api/auth/refresh`` matches the access (``/``) and refresh
-    (``/api/auth``) cookie paths, so one refresh cycle trims the whole jar.
-
-    Only cookies ``prunable_foreign_port_cookies`` picks (none on a small jar,
-    the longest-unissued ports first on a large one), so co-existing live
-    gateways in one browser keep their sessions.
+    The refresh endpoint receives both access and refresh cookies. Budget the
+    next request using the pair this response will install.
     """
     port = request.app.get("port", 7777)
     current = _cookie_port_from_host(request, port)
     for name, path in prunable_foreign_port_cookies(
-        request.cookies, current, refresh_cookie_path(request)
+        request.cookies,
+        current,
+        refresh_cookie_path(request),
+        header_bytes=len(request.headers.get("Cookie", "").encode("utf-8", "surrogateescape")),
+        response_cookies=resp.cookies,
     ):
         resp.set_cookie(name, "", max_age=0, path=path)
 
@@ -446,7 +444,10 @@ async def api_auth_me(request: web.Request) -> web.Response:
     # silently drops it (always yielding 0.0 here), which disabled the
     # frontend's proactive-refresh scheduler. Use the numeric extractor.
     session_exp = extract_numeric_claim(access_token, "session_exp") or 0.0
-    if not session_exp:
+    # No Crew cookie is a credential on the trusted-front port, so none is read
+    # there: both expiries stay 0 and the page schedules no token refresh.
+    fronted = is_trusted_front_request(request)
+    if not session_exp and not fronted:
         session_exp = (
             extract_numeric_claim(request.cookies.get(cookie_name, ""), "session_exp") or 0.0
         )
@@ -456,8 +457,10 @@ async def api_auth_me(request: web.Request) -> web.Response:
     # so it IS sent here (api_auth_me lives at /api/auth/me); when absent
     # we report 0 which is safe.
     refresh_exp = 0.0
-    refresh_cookie = request.cookies.get(
-        refresh_cookie_name(_cookie_port_from_host(request, port)), ""
+    refresh_cookie = (
+        ""
+        if fronted
+        else request.cookies.get(refresh_cookie_name(_cookie_port_from_host(request, port)), "")
     )
     if refresh_cookie:
         valid, _uid, _reason, _cid, _jti, exp = validate_refresh_token(refresh_cookie)
@@ -515,9 +518,12 @@ async def api_auth_me(request: web.Request) -> web.Response:
             "principal": viewer_principal(request).to_public_dict(),
             # How this request was authenticated: ``tailnet_direct`` when the
             # daemon's whois admitted it on the direct tailnet listener with no
-            # token, ``token`` otherwise.
+            # token, ``trusted_front`` when it was admitted on the trusted-front
+            # port with no token, ``token`` otherwise.
             "auth_method": (
-                "tailnet_direct" if request.get("auth_tailnet_direct") is True else "token"
+                "tailnet_direct"
+                if request.get("auth_tailnet_direct") is True
+                else "trusted_front" if fronted else "token"
             ),
         }
     )
@@ -955,7 +961,7 @@ async def _verified_peer_key(request: web.Request, claimed_peer_key: str = "") -
     this rotate" cannot answer differently — a rotation admitted here that the
     rebind then could not pin is precisely the gap this pair closes.
     """
-    trust = request.app.get("tailnet_trust")
+    trust = tailnet_live.request_trust(request)
     if not (isinstance(trust, TailnetTrust) and trust.enforces_identity):
         return ""
     try:
@@ -996,7 +1002,7 @@ async def _rebind_rotated_token_to_peer(
     address change precisely because their rotated token is unbound; that is a
     separate decision and does not belong in a change about phone sessions.
     """
-    trust = request.app.get("tailnet_trust")
+    trust = tailnet_live.request_trust(request)
     if isinstance(trust, TailnetTrust) and trust.enforces_identity:
         peer = await resolve_forwarded_peer(request, trust)
         if peer is not None:

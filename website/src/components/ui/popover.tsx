@@ -74,9 +74,11 @@ function Popover({ guideScope, guideProbe, open: openProp, defaultOpen, onOpenCh
 const PopoverTrigger = React.forwardRef<
   React.ComponentRef<typeof PopoverPrimitive.Trigger>,
   React.ComponentPropsWithoutRef<typeof PopoverPrimitive.Trigger>
->(function PopoverTrigger(props, ref) {
+>(function PopoverTrigger({ className, ...props }, ref) {
   const setRef = useTriggerRef(PopoverTriggerSink, ref)
-  return <PopoverPrimitive.Trigger ref={setRef} {...props} />
+  // A form field's trigger marked invalid gets the error border an input has.
+  const look = props['aria-invalid'] ? cn(className, 'aria-invalid:border-danger') : className
+  return <PopoverPrimitive.Trigger ref={setRef} className={look} {...props} />
 })
 PopoverTrigger.displayName = PopoverPrimitive.Trigger.displayName
 const PopoverAnchor = PopoverPrimitive.Anchor

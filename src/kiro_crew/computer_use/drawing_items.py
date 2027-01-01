@@ -20,7 +20,7 @@ from __future__ import annotations
 import math
 import unicodedata
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Final, Sequence
 
 Point = tuple[float, float]
@@ -86,9 +86,6 @@ MAX_LINE_CHARS: Final = 80
 #: The longest text an item may carry before it is cleaned and cut.
 MAX_TEXT_CHARS: Final = 1000
 
-DEFAULT_SECONDS: Final = 15
-MAX_SECONDS: Final = 300
-
 #: The keys an item may have. Anything else refuses it.
 ITEM_KEYS: Final = frozenset(
     {"kind", "text", "points", "element", "from", "in", "color", "width", "size"}
@@ -103,6 +100,8 @@ RING_PAD: Final = 8.0
 #: A path keeps a corner that turns more than this (radians), and rounds the others.
 CORNER_TURN: Final = 0.9
 ARROW_REACH: Final = 110.0
+#: How far from its element an arrow's tip is.
+TIP_GAP: Final = 6.0
 #: The ghost's height as a mark of its own; in front of a text it follows the text's size.
 GLYPH_HEIGHT: Final = 24.0
 
@@ -304,11 +303,66 @@ def covers(rect: Rect, mark: Mark) -> bool:
 
 
 def within(mark: Mark, display: Rect) -> bool:
-    """Whether every stroke of *mark*, with its width and its edge, lies wholly on *display*."""
+    """Whether every stroke of *mark*, with its width and its edge, and every line of its text
+    lie wholly on *display*."""
+    if any(_inside(display, corner) != corner for line in mark.lines for corner in _ends(line)):
+        return False
     pad = mark.width / 2 + EDGE
     x, y, wide, high = _padded(display, -pad)
     points = (point for stroke in mark.strokes for point in stroke)
     return all(x <= px <= x + wide and y <= py <= y + high for px, py in points)
+
+
+def shifted(mark: Mark, dx: float, dy: float) -> Mark:
+    """*mark* moved by (*dx*, *dy*), as the window it belongs to moved."""
+    if not dx and not dy:
+        return mark
+
+    def move(rect: Rect) -> Rect:
+        return rect[0] + dx, rect[1] + dy, rect[2], rect[3]
+
+    return replace(
+        mark,
+        strokes=tuple(tuple((x + dx, y + dy) for x, y in stroke) for stroke in mark.strokes),
+        lines=tuple(TextLine(line.text, move(line.rect)) for line in mark.lines),
+        rect=move(mark.rect),
+        near=tuple(move(rect) for rect in mark.near),
+    )
+
+
+def refit(mark: Mark, was: Rect, now: Rect) -> Mark:
+    """*mark*, which belongs to the display that *was* there and is *now* here. A shape keeps
+    its place as a fraction of the display; a text keeps its size too, and is moved into it."""
+    if was == now:
+        return mark
+    wide, high = now[2] / was[2], now[3] / was[3]
+
+    def place(x: float, y: float) -> Point:
+        return now[0] + (x - was[0]) * wide, now[1] + (y - was[1]) * high
+
+    if mark.lines:
+        x, y = place(*mark.rect[:2])
+        x = _clamp(x, now[0] + MARGIN, now[0] + now[2] - MARGIN - mark.rect[2])
+        y = _clamp(y, now[1] + MARGIN, _bottom(now) - MARGIN - mark.rect[3])
+        return shifted(mark, x - mark.rect[0], y - mark.rect[1])
+    strokes = tuple(tuple(place(*point) for point in stroke) for stroke in mark.strokes)
+    return replace(mark, strokes=strokes, rect=_around(strokes, mark.width / 2 + 2.0))
+
+
+def points_into(mark: Mark, rect: Rect) -> bool:
+    """Whether the tip of *mark* lies in *rect* or at an element it names, for an arrow; any other
+    mark points nowhere. The tip at an element at the edge of *rect* is outside *rect*."""
+    if mark.kind != KIND_ARROW:
+        return True
+    x, y = mark.strokes[1][1]  # the head goes from one side over the tip to the other
+    areas = (rect, *(_padded(element, TIP_GAP) for element in mark.near))
+    return any(overlap((x - 0.5, y - 0.5, 1.0, 1.0), area) for area in areas)
+
+
+def _ends(line: TextLine) -> tuple[Point, Point]:
+    """The top left and the bottom right corner of *line*."""
+    x, y, wide, high = line.rect
+    return (x, y), (x + wide, y + high)
 
 
 def _crosses(stroke: Stroke, rect: Rect) -> bool:
@@ -500,7 +554,7 @@ def _toward(element: Rect, start: "Point | None", display: Rect) -> tuple[Point,
             cy + (element[3] / 2 + ARROW_REACH * 0.7) * (1 if down else -1),
         )
         start = _inside(display, start)
-    box = _padded(element, 6.0)
+    box = _padded(element, TIP_GAP)
     dx, dy = start[0] - cx, start[1] - cy
     scale = max(abs(dx) / (box[2] / 2), abs(dy) / (box[3] / 2))
     if scale <= 1.0:

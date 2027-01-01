@@ -281,6 +281,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
     fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
 
     await waitFor(() => expect(api.patchConfig).toHaveBeenCalledWith('agent.acp_backend', 'claude'))
     expect(await screen.findByText('Dashboard loaded')).toBeInTheDocument()
@@ -309,6 +310,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
     fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
     const notice = await screen.findByTestId('other-agent-switch-error')
     expect(notice).toHaveTextContent(sentence)
     expect(notice).not.toHaveTextContent('Could not save the agent choice')
@@ -342,6 +344,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
       )
       fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
       fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
       const notice = await screen.findByTestId('other-agent-switch-error')
       await waitFor(() => expect(scrolled.some(el => el.contains(notice))).toBe(true))
       const wrapper = scrolled.find(el => el.contains(notice))
@@ -369,6 +372,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
     fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
     const notice = await screen.findByTestId('other-agent-switch-error')
     // The save failed; the agent did not. The row still says the agent is ready,
     // and a notice that blamed the agent would leave the reader with two
@@ -394,6 +398,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
     expect(screen.getByTestId('other-agent-switch-error')).toHaveTextContent('Could not save the agent choice.')
     vi.mocked(api.patchConfig).mockResolvedValue({})
     fireEvent.click(screen.getByRole('button', { name: /Use Claude Code/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
     await waitFor(() => expect(api.patchConfig).toHaveBeenCalledTimes(2))
     expect(api.patchConfig).toHaveBeenLastCalledWith('agent.acp_backend', 'claude')
     await waitFor(() => expect(screen.queryByTestId('other-agent-switch-error')).not.toBeInTheDocument())
@@ -431,6 +436,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
     fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
     const notice = await screen.findByTestId('other-agent-switch-error')
     expect(notice).toHaveTextContent('Agent selection was saved, but setup completion could not be recorded. Try again.')
     expect(notice).not.toHaveTextContent('Could not save the agent choice')
@@ -456,6 +462,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
     fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
 
     await waitFor(() => expect(api.patchConfig).toHaveBeenCalledWith('agent.acp_backend', 'claude'))
     expect(await screen.findByText('Dashboard loaded')).toBeInTheDocument()
@@ -475,6 +482,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
     fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
     await screen.findByTestId('other-agent-switch-error')
     expect(api.kirocrewConfig).toHaveBeenCalledTimes(1)
     expect(screen.queryByText('Dashboard loaded')).not.toBeInTheDocument()
@@ -850,7 +858,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
     // repeated as a heading: a reader who does not know what a sandbox is here
     // otherwise has a disabled button, a command, and no idea why.
     expect(within(detail).getByText(
-      'Kiro Crew runs OpenAI Codex inside a sandbox that keeps your credentials out of its reach. This host cannot provide that sandbox right now, so OpenAI Codex stays unavailable until it can.',
+      'Kiro Crew runs OpenAI Codex inside a sandbox that keeps your credentials out of its reach. This host cannot provide that sandbox right now, and OpenAI Codex stays unavailable until it can.',
     )).toBeInTheDocument()
     expect(within(detail).getByText(/Run this on the gateway host for a full prerequisite report/)).toBeInTheDocument()
     expect(within(detail).getByRole('button', { name: 'Copy command' })).toHaveTextContent('kirocrew doctor')
@@ -978,7 +986,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
     expect(screen.getByRole('button', { name: /Use goose/ })).toBeDisabled()
     const detail = screen.getByTestId('other-agent-detail')
     expect(within(detail).getByText(
-      'Kiro Crew runs goose inside a sandbox that keeps your credentials out of its reach. Kiro Crew cannot build that sandbox for goose on native Windows, so goose does not run here. Choose an agent here that runs on Windows, or run Kiro Crew under WSL, on Linux or on macOS to use goose.',
+      'Kiro Crew runs goose inside a sandbox that keeps your credentials out of its reach. Kiro Crew cannot build that sandbox for goose on native Windows, and goose does not run here. Choose an agent that runs on Windows, or run Kiro Crew under WSL, on Linux or on macOS to use goose.',
     )).toBeInTheDocument()
     expect(detail).not.toHaveTextContent('right now')
     expect(detail).not.toHaveTextContent('kirocrew doctor')

@@ -72,10 +72,11 @@ describe('DoNotDisturbRow', () => {
     expect(names).toEqual(['Off', 'For 1 hour', 'For 2 hours', expect.stringMatching(/^Until \d/), 'Until I turn it off'])
   })
 
-  it('shows what still comes through on the row itself, not only in the info tip', async () => {
+  it('shows whom it covers and what still comes through on the row itself, with no info tip', async () => {
     renderRow()
     await waitFor(() => expect(select().textContent).toBe('Off'))
-    expect(screen.getByText('Critical notifications, approvals, and a chat that asks you something or fails still come through.')).toBeTruthy()
+    expect(screen.getByText('For everyone on this install. Critical alerts, approvals, and a chat’s questions and failures still come through.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'More information' })).toBeNull()
   })
 
   it('turns it on with no end time and shows that it waits for Off', async () => {
@@ -172,7 +173,7 @@ describe('DoNotDisturbRow', () => {
   it('says the state is unknown and offers no choice when the read fails', async () => {
     vi.mocked(api.notificationDnd).mockRejectedValueOnce(new Error('500'))
     renderRow()
-    expect(await screen.findByText(/Couldn't read Do not disturb/)).toBeTruthy()
+    expect(await screen.findByText(/Couldn't read whether Do not disturb is on/)).toBeTruthy()
     expect(select().hasAttribute('data-disabled')).toBe(true)
     expect(select().textContent).toBe('Unknown')
   })
@@ -189,7 +190,7 @@ describe('DoNotDisturbRow', () => {
     vi.mocked(api.notificationDnd).mockRejectedValueOnce(new Error('500'))
     await act(async () => { await qc.invalidateQueries({ queryKey: NOTIFICATION_DND_KEY }) })
 
-    expect(await screen.findByText(/Couldn't read Do not disturb/)).toBeTruthy()
+    expect(await screen.findByText(/Couldn't read whether Do not disturb is on/)).toBeTruthy()
     expect(select().hasAttribute('data-disabled')).toBe(true)
     expect(select().textContent).toBe('Unknown')
     expect(qc.getQueryData(NOTIFICATION_DND_KEY)).toEqual({ until: null, manual: false })

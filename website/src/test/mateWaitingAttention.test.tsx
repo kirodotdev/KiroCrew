@@ -4,13 +4,12 @@
  * links to the Bot's chat on its Sessions tab. A session whose Bot thread is
  * closed is a row again and keeps its own card.
  */
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { describe, expect, it } from 'vitest'
-import { crewModeView } from '../lib/crewMode'
-import { buildCommandCenter, mateWaitingThreads } from '../pages/chat/command-center/model'
+import { buildCommandCenter, fleetSources } from '../pages/chat/command-center/model'
 import AttentionCard from '../pages/chat/command-center/AttentionCard'
 import type { ChatSlot } from '../types'
 import { createTestStore } from './helpers'
@@ -21,7 +20,7 @@ const rows = (mw: Partial<ChatSlot>): ChatSlot[] => [
   slot('mw', { created_by: 'mate', mate_root: 'mate', ...mw }),
 ]
 const fleet = (slots: ChatSlot[]) => buildCommandCenter({
-  root: null, slots: crewModeView(slots), subagents: {}, workflows: [], questions: [], approvals: [], mateWaiting: mateWaitingThreads(slots),
+  root: null, subagents: {}, workflows: [], questions: [], approvals: [], ...fleetSources(slots),
 })
 
 describe("Session Dashboards: a Bot's session waiting on the person", () => {
@@ -45,4 +44,13 @@ describe("Session Dashboards: a Bot's session waiting on the person", () => {
     expect(screen.getByRole('link', { name: /Open chat/ })).toHaveAttribute('href', '/members?member=scout')
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
   })
+
+  it.each([['the shown call', { safety_flagged: '1' }, 1], ['a later one', { more: [{ safety_flagged: '1' }] }, 1], ['none', {}, 0]])(
+    'says so when the safety check flagged %s', (_which, asked, lines) => {
+      const slots = rows({ pending_approval: true, pending_approval_info: { request_id: '1', tool: 'shell', ...asked } as never })
+      render(<Provider store={createTestStore({ dashboard: { slots } } as never)}><MemoryRouter>
+        <QueryClientProvider client={new QueryClient()}><AttentionCard item={fleet(slots).attention[0]} title="Session 1" /></QueryClientProvider>
+      </MemoryRouter></Provider>)
+      expect(within(screen.getByTestId('mate-chat-notice')).queryAllByTestId('safety-flag')).toHaveLength(lines)
+    })
 })

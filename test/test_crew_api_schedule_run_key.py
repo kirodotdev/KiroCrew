@@ -357,3 +357,28 @@ async def test_a_retry_with_no_kept_answer_asks_the_access_and_not_the_schedule(
         _error(response, body, 403, "insufficient_scope")
         assert row["last_run"]["response"] not in str(body)
     assert len(client.fired) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_token_that_runs_out_during_that_read_is_answered_the_run(
+    client, monkeypatch  # noqa: F811
+) -> None:
+    _, created = await _create(client)
+    _no_answer(monkeypatch)
+    assert await _run_unanswered(client, created["id"]) == 500
+    row = await _ended(client, created["id"])
+    conversations = runs.runs_of(client.state).conversations
+    read, verify = conversations.kept_turn, client.grants.verify
+
+    def ran_out_meanwhile(*args: Any) -> Any:
+        monkeypatch.setattr(
+            client.grants,
+            "verify",
+            lambda token, expired_ok=False: verify(token) if expired_ok else None,
+        )
+        return read(*args)
+
+    monkeypatch.setattr(conversations, "kept_turn", ran_out_meanwhile)
+    response, body = await _run(client, created["id"])
+    assert (response.status, body.get("response")) == (202, row["last_run"]["response"])
+    assert len(client.fired) == 1

@@ -4,7 +4,9 @@ Pinned: ``off`` renders today's block byte for byte and records no stage field;
 ``enforce`` puts user-taught rules first, request relevance inside a level, on
 the default and the private store alike, under the same cap and omission line;
 an unknown value, the removed ``shadow`` included, reads as ``enforce``; and the
-receipt's stage field stays inside every kind-routing cap.
+receipt's stage field stays inside every kind-routing cap. ``newest_first`` is
+``enforce`` with the five newest user-taught rules at the head of the block; no other
+value reaches that step, and a build without the value reads it as ``enforce``.
 """
 
 from __future__ import annotations
@@ -15,7 +17,14 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from member_memory_helpers import declare_v2_store
 
-from kiro_crew import injection_receipts, memory_kind_routing, memory_rule_authority, memory_stores
+from kiro_crew import (
+    injection_receipts,
+    memory_kind_routing,
+    memory_rule_authority,
+    memory_stores,
+    vector_memory,
+)
+from kiro_crew.config import memory_sections
 from kiro_crew.config.memory_sections import MemoryConfig, rule_authority_order_mode_from
 from kiro_crew.config.section_builders import _build_memory_config
 from kiro_crew.recall_pool import lessons_args
@@ -23,6 +32,7 @@ from kiro_crew.vector_memory import VectorMemoryStore, open_member_database
 
 RULE_BUDGET = 2_000
 STAGE = injection_receipts.RULE_AUTHORITY_ORDER
+NEWEST = "newest_first"
 
 
 def _rule(marker: str, size: int = 200) -> str:
@@ -142,13 +152,98 @@ class TestTheModes:
         assert memory_rule_authority.authority(row) == memory_rule_authority.LEVEL_AGENT_INFERRED
 
 
+def _teach(store, monkeypatch, tick: int, text: str, **kwargs) -> None:
+    """Write *text* with the store clock at second *tick*; a user-taught standing rule by default."""
+    stamp = f"2030-01-01T00:00:{tick:02d}.000000+00:00"
+    monkeypatch.setattr(vector_memory, "_now_iso", lambda: stamp)
+    assert store.write_lesson(text, **{"category": "preference", "applies": "always", **kwargs})
+
+
+def _rule_lines(out: str) -> list[str]:
+    """The lines of the rule block of *out*, in order."""
+    block = out.split("[End of learned corrections]")[0]
+    return [line[2:] for line in block.splitlines() if line.startswith("- ")]
+
+
+def _refuse(*_args):
+    raise AssertionError("the newest-first step ran for another value")
+
+
+class TestNewestFirst:
+    """``newest_first``: ``enforce`` plus the newest user-taught rules at the head of the block."""
+
+    def test_the_rule_taught_last_leads_whatever_the_request_ranks(self, store, monkeypatch):
+        """Every rule carries the request's one word, so relevance puts the wordiest rule last."""
+        older = [f"quokka OLD{i} " + " ".join([f"old{i}pad"] * 14) for i in range(20)]
+        last = "quokka LAST " + " ".join(f"lastword{j}" for j in range(14))
+        for tick, text in enumerate([*older, last]):
+            _teach(store, monkeypatch, tick, text)
+        enforce = _rule_lines(_block(store, "enforce", "quokka")[0])
+        assert last not in enforce and 0 < len(enforce) < len(older)
+        lines = _rule_lines(_block(store, NEWEST, "quokka")[0])
+        assert lines[0] == last
+        # Every other rule keeps its place: the rest is the head of the enforce order.
+        assert lines[1:] == enforce[: len(lines) - 1]
+
+    def test_five_rules_lead_and_the_rest_keep_their_place(self, store, monkeypatch):
+        """A newer rule carries more words here, so the request ranks the oldest rule first."""
+        rules = ["quokka " + " ".join(f"r{i}w{j}" for j in range(i + 5)) for i in range(8)]
+        for tick, text in enumerate(rules):
+            _teach(store, monkeypatch, tick, text, applies=None if tick == 7 else "always")
+        for unchanged in ("off", "enforce"):
+            assert _rule_lines(_block(store, unchanged, "quokka")[0]) == rules
+        lines = _rule_lines(_block(store, NEWEST, "quokka")[0])
+        assert lines == [*reversed(rules[3:]), *rules[:3]]
+
+    def test_an_inferred_rule_and_a_finding_are_not_moved(self, store, monkeypatch):
+        taught = [f"quokka TAUGHT{i} " + " ".join(f"t{i}w{j}" for j in range(6)) for i in range(2)]
+        inferred = "quokka INFERRED " + " ".join(f"infw{j}" for j in range(12))
+        finding = "quokka FINDING " + " ".join(f"findw{j}" for j in range(12))
+        for tick, text in enumerate(taught):
+            _teach(store, monkeypatch, tick, text)
+        _teach(store, monkeypatch, 2, inferred, category="knowledge", source="consolidation")
+        _teach(store, monkeypatch, 3, finding, applies="on_topic")
+        out = _block(store, NEWEST, "quokka")[0]
+        assert _rule_lines(out) == [taught[1], taught[0], inferred]
+        assert finding in out.split("[End of learned corrections]")[1]
+
+    def test_it_keeps_the_authority_order_and_records_its_own_mode(self, store):
+        taught, inferred = _seed(store)
+        out, receipts = _block(store, NEWEST)
+        assert all(text in out for text in taught)
+        last_taught = max(out.index(text) for text in taught)
+        assert all(out.index(text) > last_taught for text in inferred if text in out)
+        assert receipts[STAGE]["mode"] == NEWEST
+
+    @pytest.mark.parametrize("mode", [None, "off", "enforce", "sideways"])
+    def test_no_other_value_reaches_the_step(self, store, monkeypatch, mode):
+        """A session that keeps the default builds its block without the newest-first step."""
+        _seed(store)
+        monkeypatch.setattr(memory_rule_authority, "newest_taught_first", _refuse, raising=False)
+        assert _block(store, mode)[0]
+
+    def test_a_build_without_the_value_reads_it_as_enforce(self, store, monkeypatch):
+        _seed(store)
+        monkeypatch.setattr(memory_sections, "RULE_AUTHORITY_ORDER_MODES", ("off", "enforce"))
+        assert rule_authority_order_mode_from(NEWEST) == "enforce"
+        assert _build_memory_config({"rule_authority_order": NEWEST}).rule_authority_order == (
+            "enforce"
+        )
+        assert _block(store, NEWEST) == _block(store, "enforce")
+
+    def test_the_setting_lists_the_value_and_how_many_rules_lead(self):
+        meta = MemoryConfig.__dataclass_fields__["rule_authority_order"].metadata
+        assert NEWEST in meta["enum"]
+        assert f"{memory_rule_authority.NEWEST_LEAD} most recently" in meta["help"]
+
+
 class TestTheFlag:
     @pytest.mark.parametrize("raw", [None, "", "ENFORCE", "on", 1, True, ["enforce"]])
     def test_an_unknown_value_reads_as_the_default_enforce(self, raw):
         assert rule_authority_order_mode_from(raw) == "enforce"
         assert _build_memory_config({"rule_authority_order": raw}).rule_authority_order == "enforce"
 
-    @pytest.mark.parametrize("mode", ["off", "enforce"])
+    @pytest.mark.parametrize("mode", ["off", "enforce", NEWEST])
     def test_a_known_value_is_kept(self, mode):
         assert _build_memory_config({"rule_authority_order": mode}).rule_authority_order == mode
 
@@ -355,7 +450,7 @@ class TestBothRenderersPassTheMode:
         return store.get_lessons_context.call_args.kwargs
 
     @pytest.mark.parametrize("member", [True, False])
-    @pytest.mark.parametrize("mode", ["enforce"])
+    @pytest.mark.parametrize("mode", ["enforce", NEWEST])
     def test_a_stage_mode_reaches_the_store(self, monkeypatch, mode, member):
         assert self._render(monkeypatch, mode, member=member)["authority_order"] == mode
 

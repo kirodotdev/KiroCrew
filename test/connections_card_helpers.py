@@ -30,6 +30,9 @@ from kiro_crew.connections import (
 )
 from kiro_crew.dashboard.handlers import connections, connections_access_token, mcp_custom
 
+#: The session manager of the next :func:`card_client`, for a suite with an open chat.
+OPEN_SESSIONS: Any = None
+
 NON_OWNER = {"X-Test-User": "someone-else"}
 
 
@@ -120,7 +123,9 @@ def card_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> CardHome:
 
 async def card_client() -> TestClient:
     app = web.Application()
-    app["state"] = SimpleNamespace(owner_id="", _slots={}, _background_tasks=set())
+    app["state"] = SimpleNamespace(
+        owner_id="", _slots={}, _background_tasks=set(), sessions=OPEN_SESSIONS
+    )
     app.router.add_post("/api/mcp/custom", mcp_custom.api_mcp_custom_add)
     base = "/api/connections"
     app.router.add_post(f"{base}/mint", connections.api_connections_mint)

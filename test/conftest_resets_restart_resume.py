@@ -1,5 +1,5 @@
 """Per-test reset of the restart's per-process state: the build the restart-resume records
-name, and the restarts held as claimed or pending.
+name, the restarts held as claimed or pending, and how this start found the last exit.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module,
@@ -47,3 +47,25 @@ def _reset_restart_pending_holds(_floor_monkeypatch):
     module = sys.modules.get("kiro_crew.restart_pending")
     if module is not None:
         _floor_monkeypatch.setattr(module, "_HOLDERS", {})
+
+
+@per_test_guard
+def _forget_boot_exit_proof():
+    """Start each test with the last gateway's exit not read yet.
+
+    ``crash_marks.crashed_boot_id`` reads it once per process and keeps it, so
+    a test whose data home holds a crash would otherwise decide for the next; the
+    steps of this start's restore are kept the same way.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.crash_marks")
+        if module is not None:
+            module._boot_unclean_exit = None
+            module._restore_ended.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()

@@ -178,7 +178,8 @@ export function chatDeepLinkSlot(path: string): string {
  * `mayLeave` is the page-on-screen leave check (`useMayLeaveForNavigation`).
  * An intent that leaves the page asks it first, like every wired in-app exit,
  * and a veto drops the whole intent: no prefill is staged and no slot switches
- * for a navigation the user refused.
+ * for a navigation the user refused. A page that refuses only to ask about its
+ * unsaved work gets the intent as its `resume`, so a confirmed discard goes on.
  */
 export function applyNavIntentInMain(
   intent: NavIntent,
@@ -186,7 +187,7 @@ export function applyNavIntentInMain(
     navigate: (path: string) => void
     switchSlot: (slotKey: string) => void
     // Required, so every caller decides whether its exit asks the page first.
-    mayLeave: () => boolean
+    mayLeave: (resume?: () => void) => boolean
     /**
      * Append `text` to the chat composer this window already shows for
      * `slotKey`, returning false when no such composer is on screen. A hand-off
@@ -220,7 +221,7 @@ export function applyNavIntentInMain(
     && intent.slotKey === prefill.slotKey && deps.appendToOpenComposer?.(prefill.slotKey, prefill.append)) {
     return
   }
-  if (!deps.mayLeave()) return
+  if (!deps.mayLeave(() => applyNavIntentInMain(intent, { ...deps, mayLeave: () => true }))) return
   let destination = `${intent.path}${intent.search ?? ''}`
   if (prefill) writePrefill(prefill.slotKey, prefill.prompt)
   if (intent.pendingInput) {

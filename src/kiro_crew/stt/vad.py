@@ -194,6 +194,7 @@ class Endpointer:
         self._floor_db = _FLOOR_UNSET
         self._state = VadState.IDLE
         self._speech_seen = False
+        self._speech_start_frame = 0
         self._speech_run = 0
         self._silence_run = 0
         self._frames_seen = 0
@@ -218,6 +219,11 @@ class Endpointer:
     def speech_frames_seen(self) -> bool:
         """Whether any qualifying speech was ever detected in this utterance."""
         return self._speech_seen
+
+    @property
+    def speech_start_sample(self) -> int | None:
+        """Where in this utterance the detected speech starts, ``None`` before any."""
+        return self._speech_start_frame * FRAME_SAMPLES if self._speech_seen else None
 
     @property
     def capped(self) -> bool:
@@ -314,6 +320,7 @@ class Endpointer:
             if self._state is VadState.IDLE and self._speech_run >= MIN_SPEECH_FRAMES:
                 self._state = VadState.SPEECH
                 self._speech_seen = True
+                self._speech_start_frame = self._frames_seen - self._speech_run
         else:
             self._speech_run = 0
             if self._state is VadState.SPEECH:

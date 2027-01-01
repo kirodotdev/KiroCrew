@@ -114,6 +114,7 @@ function lane({ platform = "darwin", autoDownload = true, channel = "" } = {}) {
     getAutoDownloadPreference: () => autoDownload,
     stopGateway: () => park("stop"),
     osPlatform: platform,
+    ...(platform === "darwin" ? { preparer: null } : {}), // see auto-update-test-helpers.js
     osArch: "arm64",
     feedBase: "https://cdn.example.dev/feed",
     onUpdateState: (s) => states.push(s.state),

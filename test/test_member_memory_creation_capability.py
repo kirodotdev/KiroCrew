@@ -135,11 +135,13 @@ async def test_creation_reports_a_database_error_as_member_memory_unavailable(mo
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(sys.platform == "win32", reason="ownership by uid is POSIX only")
-async def test_creation_refuses_a_data_home_another_account_owns(monkeypatch):
+@pytest.mark.parametrize("read_only", [False, True])
+async def test_creation_refuses_a_data_home_it_cannot_use(monkeypatch, read_only):
     from kiro_crew import data_home_owner
 
     await asyncio.to_thread(_environment, monkeypatch, "linux", "kas", "auto", "namespace", False)
     monkeypatch.setattr(data_home_owner, "_usable", lambda path, uid: path.name != "config.json")
+    monkeypatch.setattr(data_home_owner, "on_read_only_disk", lambda path: read_only)
     before = await asyncio.to_thread(_snapshot)
     async with TestClient(TestServer(_app(monkeypatch))) as client:
         response = await client.post(
@@ -147,10 +149,10 @@ async def test_creation_refuses_a_data_home_another_account_owns(monkeypatch):
         )
         assert response.status == 409, await response.text()
         body = await response.json()
-    assert body["code"] == "data_home_not_owned"
+    assert body["code"] == ("data_home_read_only" if read_only else "data_home_not_owned")
     assert body["help_url"] == data_home_owner.HELP_URL
     assert "fix_command" not in body
-    assert "config.json" in body["error"]
+    assert ("is read-only" if read_only else "config.json") in body["error"]
     assert await asyncio.to_thread(_snapshot) == before
 
 

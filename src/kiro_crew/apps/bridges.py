@@ -372,6 +372,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         mcp_entry_installs_server,
         mcp_entry_is_muted,
     )
+    from kiro_crew.mcp_file_save import read_mcp_text  # noqa: F401
     from kiro_crew.mcp_provenance import (  # noqa: F401
         COPIED_KEY,
         DERIVED_KEY,

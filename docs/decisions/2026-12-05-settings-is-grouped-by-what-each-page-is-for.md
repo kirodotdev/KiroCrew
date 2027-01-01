@@ -1,5 +1,6 @@
 # Settings is grouped by what each page is for
 
+Summary: Settings opens with Kiro account, General (language first, then the app controls, desktop window and Import / Export) and Usage (usage and WakaTime, at `/settings/usage?view=wakatime`); Overview is gone (status to About, phone card to Remote Crew); Display opens on Appearance, Show Discover sits in Display > Sidebar and Overlays in Display > Appearance; how each switch behaves is unchanged (supersedes the placements of the 2026-11-24 and 2026-11-07 entries and the panel address of the 2026-11-14 entry).
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-12-05
 Supersedes: 2026-11-24-the-discover-sidebar-row-can-be-turned-off-in-each-browser.md (where the switch is drawn only), 2026-11-07-a-registered-themes-overlays-can-be-turned-off.md (where the switch is drawn only), 2026-11-14-desktop-wakatime-connect-opens-the-browser.md (the panel's address only)

@@ -768,7 +768,7 @@ def test_the_allowlist_prime_refreshes_off_the_event_loop(monkeypatch):
     def _fake(name):
         seen.append(threading.get_ident())
         with token_auth._app_perms_lock:
-            token_auth._app_perms_cache[name] = (token_auth.time.time(), ("/api/x",))
+            token_auth._app_perms_cache[name] = (token_auth.time.monotonic(), ("/api/x",))
         return ("/api/x",)
 
     monkeypatch.setattr(token_auth, "_app_api_allowlist", _fake)
@@ -788,7 +788,7 @@ def test_the_allowlist_prime_refreshes_an_entry_near_expiry(monkeypatch):
     """An entry inside the margin is dropped so the same request finds it fresh."""
     import asyncio
 
-    stale = token_auth.time.time() - (token_auth._APP_PERMS_TTL - 1.0)
+    stale = token_auth.time.monotonic() - (token_auth._APP_PERMS_TTL - 1.0)
     monkeypatch.setattr(token_auth, "_app_perms_cache", {APP: (stale, ())})
     monkeypatch.setattr("kiro_crew.apps.host_exec_grants.host_exec_granted", lambda _n: True)
     calls: list[str] = []
@@ -797,6 +797,33 @@ def test_the_allowlist_prime_refreshes_an_entry_near_expiry(monkeypatch):
     asyncio.run(token_auth._prime_app_api_allowlist(APP))
     assert calls == [APP]
     assert APP not in token_auth._app_perms_cache  # the fake stores nothing back
+
+
+def test_a_backward_wall_clock_step_does_not_keep_an_expired_allowlist(monkeypatch):
+    """The TTL runs on the monotonic clock: an hour's step back keeps no removed grant."""
+    import time as real_time
+    import types
+
+    clock = {"wall": 1_000_000.0, "mono": 5_000.0}
+    fake = types.ModuleType("fake_time")
+    fake.__dict__.update(real_time.__dict__)
+    fake.time = lambda: clock["wall"]  # type: ignore[attr-defined]
+    fake.monotonic = lambda: clock["mono"]  # type: ignore[attr-defined]
+    # Through the facade: ``time`` is bound by several token_auth owners.
+    monkeypatch.setattr("kiro_crew.dashboard.token_auth.time", fake)
+    monkeypatch.setattr(token_auth, "_app_perms_cache", {})
+    monkeypatch.setattr(token_auth, "_app_grant_facts", {})
+    monkeypatch.setattr(token_auth, "_app_perms_denied", set())
+    grants = ["/api/memory"]
+    monkeypatch.setattr("kiro_crew.apps.manager.staged_app_grants", lambda *a: list(grants))
+
+    assert token_auth._app_api_allowlist(APP) == ("/api/memory",)
+    # An update removes the grant; the TTL passes while the wall clock steps back an hour.
+    grants.clear()
+    clock["mono"] += token_auth._APP_PERMS_TTL + 1.0
+    clock["wall"] -= 3600.0
+
+    assert token_auth._app_api_allowlist(APP) == ()
 
 
 def test_the_allowlist_prime_skips_dashboard_tokens(monkeypatch):

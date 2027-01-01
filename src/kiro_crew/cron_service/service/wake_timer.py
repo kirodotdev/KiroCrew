@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import cron_inflight, host_timezone, shutdown_event
 from kiro_crew.cron_service.model import CronJob
-from kiro_crew.cron_service.schedule import _TIMER_POLL_SECS, next_wake_secs
+from kiro_crew.cron_service.schedule import _TIMER_POLL_SECS, next_wake_secs, routine_time
 from kiro_crew.cron_service.service.stall_breaker import _cut_unsettled
 from kiro_crew.cron_service.store import CronStoreBusy
 from kiro_crew.cron_service.store_location import CronStoreMigrationError
@@ -327,6 +327,7 @@ async def _on_timer(self: CronService) -> None:
         # by it: see _run_job_isolated.
         for j in due:
             claim = self._claim_run(j.id, "scheduled")
+            claim.due_at = routine_time(j, now, since)
             claim.task = asyncio.create_task(self._run_job_isolated(j, claim))
     finally:
         self._on_timer_running = False

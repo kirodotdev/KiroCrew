@@ -1,5 +1,6 @@
 # The chat picker has four modes, each with an All chats pill, and a chat's own pick wins
 
+Summary: The chat picker offers Normal, Reads, Approve for me and Trust, each with an All chats pill that sets `dashboard.default_approval_mode` for new plain chats and applies it to open plain chats with no own pick; a chat's own pick wins, Approve for me is Normal where a chat cannot hold it, and the composer shows only the mode name (supersedes the 2026-12-12 start-in-Trust entry).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-15
 Supersedes: 2026-12-12-the-owner-may-start-every-new-chat-in-trust.md

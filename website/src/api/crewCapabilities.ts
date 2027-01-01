@@ -65,6 +65,9 @@ export interface CapabilityPreview extends CapabilityView {
    * profile governs the server, the member has no enabled connection to it,
    * or Kiro Crew rebuilds that connection without approvals. */
   withheld_approvals?: (CapabilityRef & { reason: 'governed' | 'not_connected' | 'managed' | 'unexplained' })[]
+  /** The part this save restarts, when the running broker cannot take a new server in
+   *  place: the `restarts_part`, `restart_interrupts` and `restart_scope` rows. */
+  restarts?: PartRestartRow[]
 }
 /** Deadline for the two reads the Bot editor's Abilities pane waits on, which
  *  shows its spinner until they settle. Longer than the gateway's own 20s bound
@@ -109,8 +112,17 @@ export interface WorkerKitChange {
    *  written once under this key with the stricter of their settings. */
   merged_from?: string[]
 }
+/** One row of a preview naming the part a save restarts (`config.component_restart.part_rows`). */
+export interface PartRestartRow {
+  field: 'restarts_part' | 'restart_interrupts' | 'restart_scope'
+  part: string
+  label: string
+  after: string
+}
 export interface WorkerKitPreview {
   member: string
+  /** As on {@link CapabilityPreview}: the part this add restarts, if any. */
+  restarts?: PartRestartRow[]
   template: string
   revision: string
   runs_unasked: boolean

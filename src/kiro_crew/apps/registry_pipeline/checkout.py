@@ -254,6 +254,9 @@ async def _mkdtemp_settled(prefix: str) -> str:
     """
     import tempfile
 
+    from kiro_crew.live_temp_dir import live_temp_dir
+
+    await asyncio.to_thread(live_temp_dir)
     worker = asyncio.ensure_future(asyncio.to_thread(tempfile.mkdtemp, prefix=prefix))
     try:
         return await asyncio.shield(worker)
@@ -1395,6 +1398,11 @@ async def _git_clone_or_pull(
         credentialed_transport or bool(gh_path) or _proxy_env_has_credentials(git_url)
     )
 
+    # Off the loop and before the env copy, so the clone, its isolated git home and
+    # the child all get a live temp dir.
+    from kiro_crew.live_temp_dir import live_temp_dir
+
+    await asyncio.to_thread(live_temp_dir)
     clone_env = anonymous_git_env() if index_originated else minimal_env()
     sandbox_mode = (
         "strict"
@@ -1513,9 +1521,10 @@ async def _git_clone_or_pull(
                     "name": dest.name,
                     "code": "existing_checkout_not_moved_aside",
                     "error": (
-                        "The existing app checkout could not be moved aside, so a "
-                        "credentialed update cannot be performed safely. Remove or "
-                        "move it manually and retry the install."
+                        (
+                            "The existing app checkout could not be moved aside. Move or remove it,"
+                            " then try again."
+                        )
                     ),
                 }
             moved_aside_is_restorable = True
@@ -1626,9 +1635,10 @@ async def _git_clone_or_pull(
                     # install banner renders `result.error`, never `.message`.
                     "code": "existing_checkout_not_moved_aside",
                     "error": (
-                        "The existing app checkout could not be moved aside, so a "
-                        "pinned install cannot be performed safely. Remove or move it "
-                        "manually and retry the install."
+                        (
+                            "The existing app checkout could not be moved aside. Move or remove it,"
+                            " then try again."
+                        )
                     ),
                 }
             # Fall through: `dest` is gone, so the pinned fetch below
@@ -1652,9 +1662,10 @@ async def _git_clone_or_pull(
                     "name": dest.name,
                     "code": "existing_checkout_not_moved_aside",
                     "error": (
-                        "The existing app checkout could not be moved aside, so an "
-                        "update cannot be performed safely. Remove or move it "
-                        "manually and retry the install."
+                        (
+                            "The existing app checkout could not be moved aside. Move or remove it,"
+                            " then try again."
+                        )
                     ),
                 }
             moved_aside_is_restorable = True

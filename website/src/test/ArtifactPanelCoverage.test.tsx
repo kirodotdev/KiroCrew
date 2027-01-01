@@ -191,8 +191,8 @@ vi.mock('../components/ArtifactBody', () => ({
       <button type="button" onClick={() => onChange('edited')}>attempt body edit</button>
     </div>
   ),
-  ArtifactBodyIframe: ({ artifact, slug }: { artifact: Artifact; slug: string }) => (
-    <div data-testid="body-iframe" data-kind={artifact.kind} data-slug={slug} />
+  ArtifactBodyIframe: ({ artifact, slug, shown }: { artifact: Artifact; slug: string; shown?: boolean }) => (
+    <div data-testid="body-iframe" data-kind={artifact.kind} data-slug={slug} data-shown={String(shown)} />
   ),
   ArtifactBodyImage: ({ artifact, slug }: { artifact: Artifact; slug: string }) => (
     <div data-testid="body-image" data-kind={artifact.kind} data-slug={slug} />
@@ -744,6 +744,22 @@ describe('ArtifactPanel', () => {
       expect(document.body.style.overflow).toBe('')
     })
 
+    it('lets only the frame on top act', async () => {
+      vi.mocked(api.artifact).mockResolvedValue(mkArtifact({ kind: 'widget' }))
+      renderPanel({ kind: 'widget' })
+      const embedded = await screen.findByTestId('body-iframe')
+      expect(embedded).toHaveAttribute('data-shown', 'true')
+      const dialog = await enterFullscreen()
+      expect(embedded).toHaveAttribute('data-shown', 'false')
+      expect(within(dialog).getByTestId('body-iframe')).toHaveAttribute('data-shown', 'true')
+    })
+
+    it('marks the frame of a hidden tab as not shown', async () => {
+      vi.mocked(api.artifact).mockResolvedValue(mkArtifact({ kind: 'widget' }))
+      renderPanel({ kind: 'widget', active: false })
+      expect(await screen.findByTestId('body-iframe')).toHaveAttribute('data-shown', 'false')
+    })
+
     // #24784: the native caption buttons of a frameless desktop window cover
     // the overlay's top-right corner, so the header drops below that band.
     it('drops the header below the caption band under a Windows host (#24784)', async () => {
@@ -975,7 +991,8 @@ describe('ArtifactPanel', () => {
       act(() => { ref.current!.requestClose() })
       fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Discard comment' }))
       await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
-      expect(screen.queryByLabelText('Overall instruction')).toBeNull()
+      // The close is asked for before the panel has drawn its cleared draft.
+      await waitFor(() => expect(screen.queryByLabelText('Overall instruction')).toBeNull())
       expect(ref.current!.hasUnsavedComments()).toBe(false)
     })
 

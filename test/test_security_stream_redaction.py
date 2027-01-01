@@ -197,6 +197,19 @@ class TestScanHistory:
         assert [f["snippet"] for f in findings] == ["chmod 777 /srv/app"]
         assert findings[0]["file"] == "dashboard_chat-1-1.jsonl"
 
+    def test_detects_a_command_saved_on_a_later_row(self, tmp_path) -> None:
+        """A call's arguments can come after its row, and are then saved on the next one."""
+        command = _shell_row("chmod 777 /srv/app")["meta"]
+        late = {"late": [{"mid": "m-t", "meta": command}]}
+        rows = [
+            {"role": "tool", "content": "Run", "meta": {"mid": "m-t"}},
+            {"role": "user", "content": "next", "meta": {"mid": "m-u", "crew_tool": late}},
+        ]
+        _write_rows(tmp_path / "s.jsonl", rows)
+        findings, scanned = scan_history(tmp_path)
+        assert scanned == 2
+        assert [f["snippet"] for f in findings] == ["chmod 777 /srv/app"]
+
     def test_detects_a_command_inside_a_use_aws_tool_row(self, tmp_path) -> None:
         """A structured ``use_aws`` payload is audited the way the gate reads it."""
         params = {

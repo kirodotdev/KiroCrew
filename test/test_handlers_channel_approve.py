@@ -74,6 +74,62 @@ async def _call(body: dict, agent):
     return resp, ch
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"approval_id": "open", "action": "approved"},
+        {"approval_id": "open", "action": "rejected", "reason": "Not this command"},
+        {"approval_id": "open", "action": "trust"},
+    ],
+    ids=("approved", "rejected", "trust"),
+)
+async def test_a_teammate_whose_invite_is_revoked_while_the_body_is_read_answers_nothing(body):
+    agent = _make_agent()
+    agent._rejection_reason = ""
+    ch = _make_channel(agent)
+    request = _make_request({})
+    invite_live = True
+
+    async def read_body_after_invite_is_revoked(_request):
+        nonlocal invite_live
+        invite_live = False
+        return body
+
+    with (
+        patch(
+            "kiro_crew.dashboard.handlers_channel._mgr",
+            return_value=MagicMock(get=MagicMock(return_value=ch)),
+        ),
+        patch(
+            "kiro_crew.dashboard.handlers_channel._json_object",
+            side_effect=read_body_after_invite_is_revoked,
+        ),
+        patch(
+            "kiro_crew.shared_crew.teammate_access.is_shared_crew_teammate",
+            return_value=True,
+        ),
+        patch(
+            "kiro_crew.shared_crew.turn_sender.sender_of",
+            return_value=("ssm:inv1",),
+        ),
+        patch(
+            "kiro_crew.shared_crew.ssm_invites.is_live",
+            side_effect=lambda _invite_id: invite_live,
+        ),
+        patch("kiro_crew.dashboard.handlers_channel.sel", return_value=MagicMock()),
+    ):
+        resp = await api_channel_approve_agent(request)
+
+    assert resp.status == 403
+    assert json.loads(resp.body)["code"] == "teammate_access_ended"
+    assert not agent._approval_future.done()
+    assert agent._rejection_reason == ""
+    assert agent._trusted_commands == set()
+    assert agent._trusted_bases == set()
+    assert ch.trusted is False
+
+
 class TestChannelApproveTrustTiers:
     @pytest.mark.asyncio
     async def test_blanket_trust_survives_an_unstashed_command(self):

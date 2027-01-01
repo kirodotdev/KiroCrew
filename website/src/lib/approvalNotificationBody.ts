@@ -27,8 +27,9 @@ export const APPROVAL_COMMAND_TAG = 'approval-command'
  * fence there is nothing to guess: `stripMd` keeps the contents verbatim. The
  * command and purpose draw hidden characters as their code (`showInvisible`),
  * for the same reason: a bidi control would reorder the command on screen.
+ * A *flagged* call says so (`SafetyFlagLine`) above both.
  */
-export function approvalNotificationBody(source?: string, rawToolInput?: string, rawPurpose?: string): string {
+export function approvalNotificationBody(source?: string, rawToolInput?: string, rawPurpose?: string, flagged?: unknown): string {
   const toolInput = rawToolInput && showInvisible(rawToolInput)
   const purpose = rawPurpose && showInvisible(rawPurpose)
   let command = ''
@@ -48,5 +49,6 @@ export function approvalNotificationBody(source?: string, rawToolInput?: string,
   // the two labels never read as one field.
   const label = i18nT('components.notifications.notificationDetailPanel.source')
   const head = BOLD + label + BOLD + ' ' + (source || DEFAULT_SOURCE)
-  return [head, command, purpose || ''].join(BLANK_LINE).trim()
+  const warning = flagged ? [i18nT('components.safetyFlag.flagged')] : []
+  return [head, ...warning, command, purpose || ''].join(BLANK_LINE).trim()
 }

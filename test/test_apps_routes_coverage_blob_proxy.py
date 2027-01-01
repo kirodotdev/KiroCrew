@@ -312,7 +312,7 @@ class TestBlobProxy:
             )
             assert resp.status == 200
             assert resp.headers["Content-Type"] == "image/png"
-            assert resp.headers["Cache-Control"] == "public, max-age=86400"
+            assert resp.headers["Cache-Control"] == "private, max-age=86400"
             assert await resp.read() == b"\x89PNG\r\n"
 
     @pytest.mark.asyncio

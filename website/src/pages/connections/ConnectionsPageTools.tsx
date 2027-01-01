@@ -12,7 +12,7 @@ import { fmtNumber } from '../../i18n/format'
 import { reportForError } from '../../utils/errorReport'
 import type { ConnectionServerRow } from './connectionsPageApi'
 import { McpToolOffInFile } from '../overview/McpDisabledWhere'
-import { revokeToolGrant, toolGrantErrorText, toolGrantRef, toolGrantState, toolGrantsKey, toolGrantsNote, useToolGrants } from '../overview/McpToolAlwaysAllow'
+import { ToolAskLocked, revokeToolGrant, toolGrantErrorText, toolGrantRef, toolGrantState, toolGrantsKey, toolGrantsNote, useToolGrants } from '../overview/McpToolAlwaysAllow'
 
 type ToolChoice = 'always' | 'ask' | 'off'
 
@@ -77,14 +77,10 @@ function ToolRow({ server, tool }: { server: ConnectionServerRow; tool: string }
     mutationFn: async (next: ToolChoice) => {
       // The permission goes first when it is taken away and last when it is given,
       // so a half-done change never leaves a tool freer than the user asked.
-      // Before a tool that is off comes back with Ask, the permissions are read again:
-      // one given in another tab would let it run without asking.
-      if (next === 'ask' && off) {
-        const left = await revokeToolGrant(server.name, tool)
-        // Another setting still allows it: switched on, it would run without asking.
-        if (toolGrantState(left, server.name, tool).granted) throw new Error(toolGrantsNote(left))
-      }
-      else if (canAsk && (next === 'ask' ? granted : next === 'off' && onlyListed)) await api.mcpToolGrantSet(ref, false)
+      // Ask reads the permissions again and stops where one is left: one given in another
+      // tab, or by another setting, would let the tool run without asking.
+      if (next === 'ask') await revokeToolGrant(server.name, tool)
+      else if (next === 'off' && canAsk && onlyListed) await api.mcpToolGrantSet(ref, false)
       const followed = (next === 'off') === off || await applyTool(server.name, tool, next !== 'off')
       if (!granted && next === 'always') await api.mcpToolGrantSet(ref, true)
       return followed
@@ -98,6 +94,7 @@ function ToolRow({ server, tool }: { server: ConnectionServerRow; tool: string }
     <div className="border-t border-border px-3 py-1.5 first:border-t-0">
       <div className="flex items-center justify-between gap-3">
         <code className="min-w-0 truncate font-mono text-[12px] text-text" title={tool}>{tool}</code>
+        {granted && !canAsk && <ToolAskLocked data={data} />}
         <NativeSelect
           aria-label={t('pages.connectionsPage.approval_for', { tool })}
           value={set.isPending ? set.variables : current}
@@ -118,7 +115,7 @@ function ToolRow({ server, tool }: { server: ConnectionServerRow; tool: string }
       {offInFile && <McpToolOffInFile />}
       {/* No hand-off: an unsaved setup draft on this page would be lost. */}
       {set.isError && (
-        <ErrorNotice variant="inline" message={toolGrantErrorText(set.error, t('pages.connectionsPage.tool_change_failed', { tool }))} report={reportForError(set.error)} className="mt-1" />
+        <ErrorNotice variant="inline" message={toolGrantErrorText(set.error, server.name, t('pages.connectionsPage.tool_change_failed', { tool }))} report={reportForError(set.error)} className="mt-1" />
       )}
       {set.data === false && <AgentSpecNotRewrittenNotice askAgent={false} className="mt-1" />}
     </div>

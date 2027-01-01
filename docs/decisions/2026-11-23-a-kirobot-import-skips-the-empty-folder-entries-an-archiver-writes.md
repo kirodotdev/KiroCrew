@@ -1,5 +1,6 @@
 # A `.kirobot` import skips the empty folder entries an archiver writes for its two folders
 
+Summary: An import skips an empty `skills/`, `crons/` or `skills/<name>/` folder entry, which zip, tar.exe, 7-Zip and `shutil.make_archive` add; any other folder entry, or one that declares bytes, is still refused, and each one counts toward the 64-entry cap.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-23
 

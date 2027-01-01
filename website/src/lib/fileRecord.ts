@@ -18,10 +18,14 @@ export function parseFileRecord(content: string): FileData | null {
     return null
   }
   if (!parsed || typeof parsed !== 'object') return null
-  const { filename, content_type, description, size } = parsed as Record<string, unknown>
+  const { filename, content_type, description, size, path } = parsed as Record<string, unknown>
   if (typeof filename !== 'string' || !filename) return null
   if (content_type !== undefined && typeof content_type !== 'string') return null
   if (description !== undefined && typeof description !== 'string') return null
   if (size !== undefined && typeof size !== 'number') return null
-  return { filename, content_type, description, size }
+  // `path` only decides whether the card opens the side panel, so a malformed
+  // one is dropped rather than refusing the whole card. An empty or relative
+  // value is dropped too: the panel opens absolute paths.
+  const absPath = typeof path === 'string' && (path.startsWith('/') || path.startsWith('\\\\') || /^[A-Za-z]:[\\/]/.test(path)) ? path : undefined
+  return { filename, content_type, description, size, ...(absPath ? { path: absPath } : {}) }
 }

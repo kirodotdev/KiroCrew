@@ -49,6 +49,14 @@ def schemas() -> list[dict[str, Any]]:
                         "maxLength": 2000,
                         "description": "What to do when woken: carried by every wake.",
                     },
+                    "steer": {
+                        "type": "boolean",
+                        "description": (
+                            "Opt-in, default false. True: while this session runs a "
+                            "turn, a wake is steered into that turn instead of queued "
+                            "behind it. Omitted on a resubscribe: keeps the saved choice."
+                        ),
+                    },
                 },
                 "required": ["server", "uri", "instruction"],
             },

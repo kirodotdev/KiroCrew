@@ -24,6 +24,7 @@ import { HEIGHT_SCHEMA_VERSION, SCHEMA_VERSION_KEY } from '../hooks/virtualizer/
 import { loadScrollAnchor, saveScrollAnchor } from '../hooks/virtualizer/ScrollAnchorCache'
 import { __resetRailWidth } from '../hooks/useRailWidth'
 import { ANCHOR_SAVE_DEBOUNCE_MS } from '../hooks/virtualizer/readingPosition'
+import { ENTRY_FILL_MAX_MS } from '../hooks/virtualizer/windowRange'
 
 interface Geom { scrollTop: number; scrollHeight: number; clientHeight: number }
 
@@ -327,6 +328,217 @@ describe('useVirtualChat: entry into a collapsed (display:none pane) scroller', 
     expect(state.scrollTop).toBe(3000)
     expect(view.result.current.getFollow()).toBe(false)
     el.remove()
+  })
+
+  /** A follower's pane hidden with the engine's clamp event, then shown at its
+   *  old offset with none: follow's own records still hold the hidden box's 0. */
+  function hideAndShowQuietly(sessionId: string, options: Partial<UseVirtualChatOptions<Item>> = {}) {
+    seedHeights(sessionId, 50, 100)
+    const { el, state } = makeScroller({ scrollTop: 0, scrollHeight: 5000, clientHeight: 400 })
+    const ref: RefObject<HTMLDivElement | null> = { current: el }
+    const view = renderHook((props: UseVirtualChatOptions<Item>) => useVirtualChat<Item>(props), {
+      initialProps: { items: mkItems(50), sessionId, getKey, externalScrollerRef: ref, runActive: false, ...options },
+    })
+    expect(state.scrollTop).toBe(4600)
+    collapse(el, state)
+    const show = () => { state.clientHeight = 400; state.scrollHeight = 5000; state.scrollTop = 4600 }
+    return { el, state, view, show }
+  }
+  const wheelUpTo = (el: HTMLElement, top: number) => {
+    el.dispatchEvent(new WheelEvent('wheel', { deltaY: top - el.scrollTop }))
+    el.scrollTop = top
+    el.dispatchEvent(new Event('scroll'))
+  }
+
+  it('lets go of a reader who scrolls up after the pane came back', () => {
+    const { el, state, view, show } = hideAndShowQuietly('sess-pane-later')
+    act(() => { show(); fire?.([{ target: el }]) })
+    expect(view.result.current.getFollow()).toBe(true)
+    act(() => { wheelUpTo(el, 4300) })
+    expect(view.result.current.getFollow()).toBe(false)
+    expect(state.scrollTop).toBe(4300)
+  })
+
+  it('lets go of a reader who is already scrolling up as the pane comes back', () => {
+    const { el, state, view, show } = hideAndShowQuietly('sess-pane-already')
+    act(() => {
+      show()
+      // The wheel holds the regrow's own pin; the scroll it causes comes after.
+      el.dispatchEvent(new WheelEvent('wheel', { deltaY: -300 }))
+      fire?.([{ target: el }])
+    })
+    act(() => { wheelUpTo(el, 4300) })
+    expect(view.result.current.getFollow()).toBe(false)
+    expect(state.scrollTop).toBe(4300)
+  })
+
+  it('keeps a follower at the newest message when a row above is measured before the observer sees the shown pane', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    const { el, state, view, show } = hideAndShowQuietly('sess-pane-measured', { eagerFirstMeasure: true })
+    act(() => { vi.advanceTimersByTime(ENTRY_FILL_MAX_MS + 1) })
+    const node = document.createElement('div')
+    Object.defineProperty(node, 'offsetHeight', { configurable: true, get: () => 250 })
+    act(() => {
+      show()
+      state.scrollHeight = 5150
+      view.result.current.measureRef(40)(node)
+      vi.advanceTimersByTime(120)
+    })
+    expect(view.result.current.getFollow()).toBe(true)
+    act(() => { fire?.([{ target: el }]) })
+    expect(state.scrollTop).toBe(4750)
+  })
+
+  /** A pane whose width scope can change, which attaches the observer again. */
+  function mountScoped(sessionId: string) {
+    // The clock too: how long a wheel counts as the reader's own is a time.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    seedHeights(sessionId, 50, 100)
+    const { el, state } = makeScroller({ scrollTop: 0, scrollHeight: 5000, clientHeight: 400 })
+    const ref: RefObject<HTMLDivElement | null> = { current: el }
+    const props = (over: Partial<UseVirtualChatOptions<Item>>) => ({
+      items: mkItems(50), sessionId, getKey, externalScrollerRef: ref, runActive: false, heightScopeKey: sessionId, ...over,
+    })
+    const view = renderHook((p: UseVirtualChatOptions<Item>) => useVirtualChat<Item>(p), { initialProps: props({}) })
+    /** Render *over* in the commit that *change*s the pane; the observer that was
+     *  there is gone afterwards. */
+    const reattach = (change: () => void, over: Partial<UseVirtualChatOptions<Item>>) => {
+      const before = fire
+      act(() => { change(); view.rerender(props(over)) })
+      expect(fire).not.toBe(before)
+    }
+    return { el, state, view, props, reattach }
+  }
+
+  it('keeps a follower at the newest message when the observer is attached again before it saw the pane hide', () => {
+    const { el, state, view, props, reattach } = mountScoped('sess-pane-again')
+    expect(state.scrollTop).toBe(4600)
+    // One commit hides the pane and moves the width scope: the observer that
+    // would have reported the hide is replaced, and a box with no size gives the
+    // new one no first delivery.
+    reattach(() => {
+      state.clientHeight = 0
+      state.scrollHeight = 0
+      state.scrollTop = 0
+    }, { heightScopeKey: 'sess-pane-again:w0' })
+    // Rows arrive meanwhile, so follow writes to the hidden box.
+    act(() => { view.rerender(props({ heightScopeKey: 'sess-pane-again:w0', items: mkItems(70) })) })
+    act(() => {
+      state.clientHeight = 400
+      state.scrollHeight = 7000
+      state.scrollTop = 4600
+      fire?.([{ target: el }])
+    })
+    expect(view.result.current.getFollow()).toBe(true)
+    expect(state.scrollTop).toBe(6600)
+  })
+
+  it('returns a reader to their row when the observer is attached again in the commit that shows the pane', () => {
+    saveScrollAnchor('sess-pane-shown', { key: 'm20', top: -30 })
+    const { el, state, view, reattach } = mountScoped('sess-pane-shown')
+    seedHeights('sess-pane-shown:w1', 50, 100)
+    expect(state.scrollTop).toBe(2030)
+    collapse(el, state)
+    // Laid out again from estimates, the document no longer holds their offset.
+    reattach(() => {
+      state.clientHeight = 400
+      state.scrollHeight = 5000
+      state.scrollTop = 1200
+    }, { heightScopeKey: 'sess-pane-shown:w1' })
+    act(() => { fire?.([{ target: el }]) })
+    act(() => { vi.advanceTimersByTime(1000) })
+    expect(state.scrollTop).toBe(2030)
+    expect(view.result.current.getFollow()).toBe(false)
+  })
+
+  it('lets go of a reader whose wheel moved the pane before a row was appended to it', () => {
+    const { el, state, view, props } = mountScoped('sess-pane-wheel')
+    const hide = () => { state.clientHeight = 0; state.scrollHeight = 0; state.scrollTop = 0; fire?.([{ target: el }]) }
+    act(hide)
+    act(() => {
+      state.clientHeight = 400
+      state.scrollHeight = 5000
+      state.scrollTop = 4600
+      // The wheel has moved the box; its scroll event comes with the next frame.
+      el.dispatchEvent(new WheelEvent('wheel', { deltaY: -300 }))
+      state.scrollTop = 4300
+      state.scrollHeight = 5100
+      view.rerender(props({ items: mkItems(51) }))
+    })
+    act(() => {
+      el.dispatchEvent(new Event('scroll'))
+      fire?.([{ target: el }])
+    })
+    expect(view.result.current.getFollow()).toBe(false)
+    expect(state.scrollTop).toBe(4300)
+  })
+
+  it('lets go of a reader who goes to the end and up again after their pane was hidden and shown', () => {
+    saveScrollAnchor('sess-pane-later', { key: 'm20', top: -30 })
+    const { el, state, view, props } = mountScoped('sess-pane-later')
+    expect(state.scrollTop).toBe(2030)
+    collapse(el, state)
+    revealClamped(el, state, 5000)
+    act(() => { vi.advanceTimersByTime(1000) })
+    expect(state.scrollTop).toBe(2030)
+    const scrollTo = (top: number) => act(() => {
+      el.dispatchEvent(new WheelEvent('wheel', { deltaY: top - state.scrollTop }))
+      state.scrollTop = top
+      el.dispatchEvent(new Event('scroll'))
+      vi.advanceTimersByTime(1000)
+    })
+    scrollTo(4600)
+    expect(view.result.current.getFollow()).toBe(true)
+    // One scroll event for the whole way up, as a busy page merges them.
+    act(() => {
+      el.dispatchEvent(new WheelEvent('wheel', { deltaY: -300 }))
+      state.scrollTop = 4300
+      el.dispatchEvent(new Event('scroll'))
+    })
+    expect(view.result.current.getFollow()).toBe(false)
+    act(() => {
+      state.scrollHeight = 5100
+      view.rerender(props({ items: mkItems(51) }))
+      fire?.([{ target: el }])
+      vi.advanceTimersByTime(1000)
+    })
+    expect(state.scrollTop).toBe(4300)
+  })
+
+  it('lets go of a reader in the chat that was opened while the pane was hidden', () => {
+    const { el, state, view, props } = mountScoped('sess-pane-old')
+    collapse(el, state)
+    seedHeights('sess-pane-new', 50, 100)
+    act(() => { view.rerender(props({ sessionId: 'sess-pane-new', heightScopeKey: 'sess-pane-new' })) })
+    act(() => {
+      state.clientHeight = 400
+      state.scrollHeight = 5000
+      fire?.([{ target: el }])
+      vi.advanceTimersByTime(1000)
+    })
+    expect(state.scrollTop).toBe(4600)
+    act(() => {
+      el.dispatchEvent(new WheelEvent('wheel', { deltaY: -300 }))
+      state.scrollTop = 4300
+      el.dispatchEvent(new Event('scroll'))
+    })
+    expect(view.result.current.getFollow()).toBe(false)
+  })
+
+  it('lets go of a reader whose scroll event comes before the observer sees the shown pane', () => {
+    const { el, state, view, props } = mountScoped('sess-pane-first')
+    act(() => { state.clientHeight = 0; state.scrollHeight = 0; state.scrollTop = 0; fire?.([{ target: el }]) })
+    // Rows arrived meanwhile, so follow's last write went to the hidden box.
+    act(() => { view.rerender(props({ items: mkItems(70) })) })
+    act(() => {
+      state.clientHeight = 400
+      state.scrollHeight = 7000
+      state.scrollTop = 4600
+      wheelUpTo(el, 4300)
+      fire?.([{ target: el }])
+    })
+    expect(view.result.current.getFollow()).toBe(false)
+    expect(state.scrollTop).toBe(4300)
   })
 
   it('keeps the skeleton up when the pane is hidden and shown while an entry restore waits for its row', () => {

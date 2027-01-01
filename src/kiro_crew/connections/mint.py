@@ -131,6 +131,9 @@ class MintState(TypedDict, total=False):
     # The loopback port a Crew sign-in could not bind; only beside
     # reason == "crew_oauth_callback_port_busy".
     port: int
+    # The config file to repair, as the page names it; only beside
+    # reason == "crew_oauth_config_unreadable".
+    config_file: str
     # A ``granted`` row whose sign-in the KAS engine keeps in memory only, set when
     # it made a consent URL (``mint_kas``): the card says the sign-in was not saved.
     not_saved: bool
@@ -1548,6 +1551,8 @@ def pending_mint_for(slug: str) -> MintState | None:
         view["rejected_endpoint"] = entry["rejected_endpoint"]
     if entry.get("port"):
         view["port"] = entry["port"]
+    if entry.get("config_file"):
+        view["config_file"] = entry["config_file"]
     if entry.get("not_saved"):
         view["not_saved"] = True
     return view

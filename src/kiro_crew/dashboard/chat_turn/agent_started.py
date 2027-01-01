@@ -20,6 +20,8 @@ import asyncio
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk import watch_agent_turns
+from kiro_crew.dashboard.chat_utils import STEER_POSSIBLY_DELIVERED_META
+from kiro_crew.dashboard.recovery_replays import ReplayFamily, replays_of
 
 if TYPE_CHECKING:
     from kiro_crew.config.loader import KiroCrewConfig
@@ -29,10 +31,17 @@ if TYPE_CHECKING:
         DashboardState,
         _ChatSlot,
         _run_chat,
+        _stop_pressed,
         effective_session_key,
         logger,
         spawn_guarded_turn,
     )
+    from kiro_crew.dashboard.chat_turn.queue_drain import (
+        _REPLAYS_COMPLETION_KEY,
+        _is_own_recovery,
+    )
+    from kiro_crew.dashboard.chat_turn.recovery import _session_stop_generation_for
+    from kiro_crew.dashboard.chat_turn.turn_end_row import _mark_turn_end
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
 
 #: The crew-log actor of a turn the agent started (``crew_log.emit_turn.ACTORS``).
@@ -103,6 +112,42 @@ async def _close_event_stream(turn: _ChatTurn) -> asyncio.CancelledError | None:
     except Exception:
         logger.debug("closing the turn's event stream failed", exc_info=True)
     return None
+
+
+def _note_kas_wake(state: Any, slot: Any, turn: Any, client: Any) -> None:
+    """Mark an agent-started turn KAS began for a background job, and hold it to the cap.
+
+    Only on a KAS session that started with background jobs on: its reply row names why (``slot._turn_kas_wake_sid``), its approvals follow
+    the background-turn mode rule (``turn._kas_wake``), and past the wake cap the
+    turn is stopped at its first event as a Stop pressed during its preparation
+    is (``turn._agent_cancel_owed``), and the model is told that no person did it.
+    """
+    from kiro_crew.agent_sdk import background_tasks as _bg
+    from kiro_crew.dashboard import background_tasks as _bg_dash
+
+    try:
+        session_id, backend = _bg.provider_session(client)
+        # The session's own start decided it, not the config now.
+        if backend != _bg.BACKEND_KAS or not session_id or not _bg.provider_jobs_on(client):
+            return
+        turn._kas_wake = True
+        slot._turn_kas_wake_sid = session_id
+        # This turn reads the oldest wake queued on the session; its rows name that one.
+        if _bg.STORE.take_wake(session_id):
+            _bg_dash.wake_origin_lost(state, slot.key)
+        if not _bg_dash.wake_allowed(state, slot.key):
+            turn._agent_cancel_owed = True
+            _bg_dash.stop_notices.wake_turn_cut(
+                state,
+                slot.key,
+                client,
+                session_id,
+                lambda: turn._stop_reason == "cancelled" and not _stop_pressed(turn),
+            )
+        else:
+            _bg_dash.wake_turn_started(state, slot.key, session_id)
+    except Exception:  # noqa: BLE001 -- the turn still reads as an agent-started one
+        logger.debug("KAS wake turn not marked", exc_info=True)
 
 
 async def _send_owed_agent_cancel(turn: _ChatTurn, client: Any, event: Any) -> None:
@@ -193,29 +238,155 @@ def _on_agent_turn(state: DashboardState, slot: _ChatSlot, provider: Any) -> Non
         if slot.running:
             # Admitted but not yet started: that turn reads the frames as its own.
             return
-        # Imported here, as the queue drain does.
-        from kiro_crew.shared_crew.turn_gate import independent_turn
-
-        # Called from the client's idle reader, whose context is the finished
-        # turn's: without ``independent_turn`` this turn would run as that
-        # turn's already-settled admitted work instead of being admitted itself.
-        # Protected, so a message sent meanwhile queues behind it rather than
-        # cancelling it (the client refuses a steer into this turn).
-        with independent_turn():
-            task = spawn_guarded_turn(
-                state,
-                slot,
-                _run_chat(
-                    state,
-                    slot,
-                    "",
-                    _agent_started=True,
-                    _turn_actor=AGENT_STARTED_ACTOR,
-                    _synthetic_payload=True,
-                    _responsive_protected=True,
-                ),
-            )
-        slot.task = task
-        state.push_slots_update()
+        _spawn_agent_turn(state, slot)
     except Exception:
         logger.warning("Could not start the agent-started turn on slot %s", slot.key, exc_info=True)
+
+
+def _spawn_agent_turn(state: DashboardState, slot: _ChatSlot) -> None:
+    """Give *slot* to a turn that reads the one its agent began. Synchronous."""
+    # Imported here, as the queue drain does.
+    from kiro_crew.shared_crew.turn_gate import independent_turn
+
+    # Called in the context of the turn that finished (the client's idle reader, the
+    # queue hand-off): without ``independent_turn`` this turn would run as that
+    # turn's already-settled admitted work instead of being admitted itself.
+    # Protected, so a message sent meanwhile queues behind it rather than
+    # cancelling it (the client refuses a steer into this turn).
+    with independent_turn():
+        task = spawn_guarded_turn(
+            state,
+            slot,
+            _run_chat(
+                state,
+                slot,
+                "",
+                _agent_started=True,
+                _turn_actor=AGENT_STARTED_ACTOR,
+                _synthetic_payload=True,
+                _responsive_protected=True,
+            ),
+        )
+    slot.task = task
+    state.push_slots_update()
+
+
+def _waiting_job_wake(state: DashboardState, slot: _ChatSlot) -> object | None:
+    """The turn a background job began on *slot*'s live KAS session, while it waits unread.
+
+    Its first frame, which is one object for as long as it waits. None with none, and when
+    it cannot be told: the queue then goes on. Never raises.
+    """
+    from kiro_crew.agent_sdk import background_tasks as _bg
+    from kiro_crew.dashboard import background_tasks as _bg_dash
+
+    try:
+        if not _bg_dash.is_kas_wake_slot(state, slot):
+            return None
+        provider = state.sessions.get_provider(effective_session_key(slot))
+        return _bg.provider_waiting_turn(provider) if _agent_turn_still_pending(provider) else None
+    except Exception:  # noqa: BLE001
+        logger.debug("a waiting job's turn could not be read", exc_info=True)
+        return None
+
+
+#: Process-local key on the retry of a turn that a job's turn ran before: that turn's
+#: actor and id, its re-send counts and its first-token clock, which the job's turn
+#: replaces with its own. Never persisted: a kinded entry is not durable.
+_AFTER_JOB_TURN_KEY = "_after_job_turn"
+
+
+def _goes_on_after_job_turn(slot: _ChatSlot, ended: tuple[str, str]) -> tuple[str, str]:
+    """Which turn's end drains *slot*'s queue: *ended*, or the one it only ran in between.
+
+    After a job's turn, with the retry it ran before still at the head, that is the turn
+    the retry goes on with (:func:`_start_waiting_job_wake`), whose counts and clock are
+    put back on *slot*.
+    """
+    kept = slot._queue[0].get(_AFTER_JOB_TURN_KEY) if slot._queue else None
+    if not kept or ended[0] != AGENT_STARTED_ACTOR:
+        return ended
+    failed, slot._turn_retries, slot._carried_ttft_clock = kept
+    return failed
+
+
+def _let_a_stop_end(state: DashboardState, slot: _ChatSlot, retry: dict[str, Any]) -> None:
+    """Have a Stop pressed from now on cancel *retry*, which waits at the head of the queue.
+
+    A first Stop keeps the queue, so the replay ledger's counts are what tells it; a Run now
+    moves them too, and is no Stop of it (``RecoveryReplays.let_run_now_pass``). What the
+    retry was charged stays on its record. A sub-agent's result the model has not read is
+    never cancelled: a Stop sets it aside (``stop_report_hold``).
+    """
+    if retry.get(_REPLAYS_COMPLETION_KEY):
+        return
+    replays = replays_of(slot)
+    entry_id = str(retry.get("id") or "")
+    session_key = effective_session_key(slot)
+    replays.arm(
+        ReplayFamily.ENGINE_RETRY,
+        entry_id=entry_id,
+        session_key=session_key,
+        stop_gen=slot._stop_generation,
+        session_stop_gen=_session_stop_generation_for(state.sessions, session_key),
+        charged=replays.take_charge(entry_id),
+    )
+
+
+def _keep_retry_past_pause(state: DashboardState, slot: _ChatSlot) -> None:
+    """Have Resume all still send the message that waits behind a job's turn a pause stopped.
+
+    Resume all does not continue a Bot's job turn, so nothing stands in for the message a
+    person typed before it, and the pause is no Stop of that message.
+    """
+    retry = slot._queue[0] if slot._queue else None
+    if retry is not None and retry.get(_AFTER_JOB_TURN_KEY):
+        _let_a_stop_end(state, slot, retry)
+
+
+def _start_waiting_job_wake(state: DashboardState, slot: _ChatSlot, ended: tuple[str, str]) -> bool:
+    """Read the turn KAS began for a background job before *slot*'s queue starts a prompt.
+
+    True when that turn was started; its own end drains the queue. KAS runs the turn
+    already, with nobody reading it while another turn still held the slot (a retry
+    waiting out its delay): the next prompt would cancel it, and the step the agent
+    takes once the job ended would never happen. Once per wake: one whose turn ended
+    with its frames unread (its admission was refused) does not hold the queue again.
+
+    *ended* is the actor and the id of the turn whose end drains the queue, empty with
+    none. That end is marked here, unless the head is that turn's own retry: it still goes
+    on (:func:`_goes_on_after_job_turn`), and a Stop that names it reaches the job's turn
+    and the retry alike: the replay ledger holds the retry with the Stop counts of now,
+    before the job's turn exists, so the drain and the start of the retry's turn both drop
+    it after a Stop (:func:`_let_a_stop_end`). The engine can still hold the prompt, and the
+    agent answers it in the job's turn, so the retry goes out with
+    ``STEER_POSSIBLY_DELIVERED_NOTE`` before its text.
+
+    False with that retry at the head and a caller still reading the slot's output for its
+    answer (an app's stream, the OpenAI and Responses APIs, a Bot's wake): the job's reply
+    is not that caller's to read.
+    """
+    if not slot._queue:
+        return False
+    wake = _waiting_job_wake(state, slot)
+    if wake is None or wake is slot._job_wake_read:
+        return False
+    own_retry = _is_own_recovery(slot._queue[:1], *ended)
+    if own_retry and slot.pending_has_consumer:
+        return False
+    slot._job_wake_read = wake
+    # Closes the reply on open pages: this turn's text would go on in the same bubble.
+    state.broadcast_ws("chat_segment", {"slot": slot.key})
+    if not own_retry:
+        if ended[0]:
+            _mark_turn_end(slot)
+        _spawn_agent_turn(state, slot)
+        return True
+    retry = slot._queue[0]
+    retry[_AFTER_JOB_TURN_KEY] = (ended, slot._turn_retries, slot._carried_ttft_clock)
+    retry["meta"] = {**retry["meta"], STEER_POSSIBLY_DELIVERED_META: True}
+    _let_a_stop_end(state, slot, retry)
+    lineage = slot._turn_lineage_generation()
+    _spawn_agent_turn(state, slot)
+    slot._turn_lineage = (slot._turn_generation, lineage)
+    return True

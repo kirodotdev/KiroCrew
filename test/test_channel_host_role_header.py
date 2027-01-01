@@ -36,6 +36,8 @@ HEAD = "[slack-momo:C1 #general] [msg 171.1] "
 TAIL = " (slack name): list the folder"
 #: The header of a message the host proved, and of one it did not.
 PROVEN, UNPROVEN = "[Channel message, allowed sender] ", "[Channel message, untrusted] "
+#: The role of a sender whose message the host did not prove, and of one nobody named.
+UNCHECKED, GUEST = "[role not checked]", "[role guest]"
 
 
 #: A real-Slack entry on its own app: a Socket Mode host starts none without both tokens.
@@ -221,13 +223,13 @@ _KEEP = object()
 #: host's answer for the turn's grants, which the role does not change.
 _NOBODY: dict[str, dict[str, Any]] = {
     # The host did not prove the message.
-    "restored after a restart": {"data": {"live": "false"}},
-    "a server that sends no live mark": {"data": {"live": None}},
-    "a reaction": {"data": {"kind": "reaction"}},
+    "restored after a restart": {"data": {"live": "false"}, "role": UNCHECKED},
+    "a server that sends no live mark": {"data": {"live": None}, "role": UNCHECKED},
+    "a reaction": {"data": {"kind": "reaction"}, "role": UNCHECKED},
     "a test entry": {"real": False},
     "an entry bound to a session key by hand": {"by_session_key": True},
-    "a server that no longer vouches": {"vouched": lambda: False},
-    "a page no server vouched for": {"vouched": None},
+    "a server that no longer vouches": {"vouched": lambda: False, "role": UNCHECKED},
+    "a page no server vouched for": {"vouched": None, "role": UNCHECKED},
     "heard only through *": {"allow": ("*",)},
     # Proven for the turn by the listed id, and no person's own post.
     "an app's post": {"data": {"sender_is_bot": "true"}, "trusted": True},
@@ -242,7 +244,7 @@ _NOBODY: dict[str, dict[str, Any]] = {
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", _NOBODY.values(), ids=_NOBODY.keys())
-async def test_an_unproven_sender_reads_guest_without_a_record_lookup(
+async def test_an_unproven_sender_gets_no_role_of_theirs_and_no_record_lookup(
     case: dict[str, Any],
     shared: Any,
     lookups: list[tuple[str, int]],
@@ -269,21 +271,23 @@ async def test_an_unproven_sender_reads_guest_without_a_record_lookup(
     async with hosted as (send, sent):
         assert await send(event) is True
     trusted = case.get("trusted", False)
-    assert sent == [(f"{PROVEN if trusted else UNPROVEN}{HEAD}[role guest] {ANA}{TAIL}", trusted)]
+    header, role = PROVEN if trusted else UNPROVEN, case.get("role", GUEST)
+    assert sent == [(f"{header}{HEAD}{role} {ANA}{TAIL}", trusted)]
     assert lookups == []
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "data, header",
+    "data, header, role",
     [
-        ({"kind": "reaction"}, UNPROVEN),
-        ({"kind": "button"}, UNPROVEN),
+        ({"kind": "reaction"}, UNPROVEN, UNCHECKED),
+        ({"kind": "button"}, UNPROVEN, UNCHECKED),
         # The listed id proves the turn; the post is no person's, so not the owner's.
-        ({"sender_is_bot": "true"}, PROVEN),
-        ({"kind": ""}, UNPROVEN),
-        ({"live": "false"}, UNPROVEN),
-        ({"workspace": "T0ELSEWHERE"}, PROVEN),
+        ({"sender_is_bot": "true"}, PROVEN, GUEST),
+        ({"kind": ""}, UNPROVEN, UNCHECKED),
+        # The owner's own waiting message: no role is claimed, and it stays untrusted.
+        ({"live": "false"}, UNPROVEN, UNCHECKED),
+        ({"workspace": "T0ELSEWHERE"}, PROVEN, GUEST),
     ],
     ids=[
         "reaction",
@@ -297,6 +301,7 @@ async def test_an_unproven_sender_reads_guest_without_a_record_lookup(
 async def test_only_the_owner_s_own_message_reads_owner(
     data: dict[str, str],
     header: str,
+    role: str,
     shared: Any,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -308,8 +313,8 @@ async def test_only_the_owner_s_own_message_reads_owner(
         assert people.set_role(_key(OWNER), people.ROLE_MEMBER) == people.OK
         assert await send(_message(OWNER, **data)) is True
     assert [text.partition(" W0OWNER11")[0] for text, _ in sent] == [
-        f"{header}{HEAD}[role guest]",
-        f"{header}{HEAD}[role guest]",
+        f"{header}{HEAD}{role}",
+        f"{header}{HEAD}{role}",
     ]
 
 

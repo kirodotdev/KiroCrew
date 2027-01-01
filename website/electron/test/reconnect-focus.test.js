@@ -554,7 +554,7 @@ describe("gateway supervisor wiring (source pins)", () => {
   it("cold launch still raises (boot call carries no reconnect flag)", () => {
     assert.match(
       MAIN_JS,
-      /await gateway\.connect\(mainWindow, BACKEND_URL, \{\n    hidden: askLaunch,\n    splash,\n    early,\n    beforeNavigate: async \(\) => \{\n      const cleared = await clearCacheOnUpgrade\(\{[\s\S]*?\n    \},\n  \}\);/,
+      /await gateway\.connect\(mainWindow, BACKEND_URL, \{\n    hidden: askLaunch \|\| openedBehind,\n    splash,\n    early,\n    beforeNavigate: async \(\) => \{\n      const cleared = await clearCacheOnUpgrade\(\{[\s\S]*?\n    \},\n  \}\);/,
       "the boot call's only options are the Ask launch's hidden window, its splash, its early page and the upgrade cache hook",
     );
     assert.match(

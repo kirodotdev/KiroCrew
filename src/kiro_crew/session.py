@@ -600,6 +600,7 @@ class SessionManager:
     _has_allocation_reservation = _claims._has_allocation_reservation
     restoring_start_in_flight = _claims.restoring_start_in_flight
     _spawn_in_flight = _claims._spawn_in_flight
+    past_spawn_door = _claims.past_spawn_door
     try_acquire = _claims.try_acquire
     is_retiring = _claims.is_retiring
     run_identity_check = _claims.run_identity_check
@@ -719,6 +720,7 @@ class SessionManager:
     drain_warm_pool = _runtimes.drain_warm_pool
     warm_providers = _runtimes.warm_providers
     mark_mcp_config_changed = _runtimes.mark_mcp_config_changed
+    prestart_stamp = _runtimes.prestart_stamp
     # -- Context budget, compaction and owed history (session_parts.turn_context).
     compact_wait_budget_secs = _turn_context.compact_wait_budget_secs
     check_context_usage = _turn_context.check_context_usage
@@ -851,6 +853,7 @@ class SessionManager:
     start_in_flight = _teardown.start_in_flight
     stop_generation = _teardown.stop_generation
     note_stop = _teardown.note_stop
+    keep_stops_recordable = _teardown.keep_stops_recordable
     open_replay_gap = _teardown.open_replay_gap
     has_open_replay_gap = _teardown.has_open_replay_gap
     close_replay_gap = _teardown.close_replay_gap
@@ -957,12 +960,12 @@ class SessionManager:
         # Installed by the dashboard (set_idle_compaction_probe); None means no
         # chat can be shown idle, so no idle compaction runs.
         self._idle_compaction_probe: "Callable[[str, float | None], str | None] | None" = None
-        # Both cold-start widths are restart settings. Built on the gateway boot
-        # path and the event loop, so "auto" is sized from the cached host
-        # reading only (the floors until it exists); widen_cold_start_queues
-        # grows both once the gateway's post-bind sizing has read the host.
-        # Kept so a later widening sizes from the settings this manager was built
-        # with: a config change replaces ``_cfg`` before a restart applies them.
+        # Built on the gateway boot path and the event loop, so "auto" is sized
+        # from the cached host reading only (the floors until it exists);
+        # widen_cold_start_queues grows both once the gateway's post-bind sizing
+        # has read the host. The settings the queues are sized from: a change to
+        # one of the three start widths replaces it and resizes both queues
+        # (``session_parts.config_apply._on_config_change``).
         self._cold_start_agent = getattr(cfg, "agent", None)
         configure_runtime_spawn_width(self._cold_start_agent)
         self._allocation_state = SessionRegistryState(
@@ -1028,6 +1031,11 @@ class SessionManager:
         # The chat a sub-agent's session key was started from, "" when unknown, wired by the
         # dashboard: the one told about a tree on an engine only the sub-agent holds.
         self.memory_guard_chat: Callable[[str], str] | None = None
+        # Fired by a guard pass after it stopped a tree that one session's own runtime
+        # ran, wired by the dashboard: tells that session's model that no person stopped
+        # it (``background_stop_notices.tell_model_guard_stop``). Args: (key, ACP session
+        # id, the chat's notice).
+        self.memory_guard_tell_model: Callable[[str, str, str], None] | None = None
         # Awaited by a guard pass at critical memory on a host where it can read no tool
         # tree, wired by the dashboard: stops one background job and answers whether one is
         # stopping (``dashboard.background_job_relief``). Args: (the memory reading in words).
@@ -1035,6 +1043,10 @@ class SessionManager:
         from kiro_crew.session_memory_guard import MemoryGuardState
 
         self._memory_guard = MemoryGuardState()
+        from kiro_crew.session_pressure_recycle import PressureRecycleState
+
+        # The idle session pressure recycle's episode (``session_pressure_recycle``).
+        self._pressure_recycle = PressureRecycleState()
         # Fired once when the RSS recycle stops recycling a session whose fresh
         # processes keep climbing straight back over the ceiling
         # (``session_rss_rebound``), so the chat can say which setting to raise.

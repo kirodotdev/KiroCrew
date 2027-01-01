@@ -524,7 +524,7 @@ def get_all_semantic(
     offset: int = 0,
     *,
     q: str = "",
-    after_key: str | None = None,
+    after_key: str | bytes | None = None,
     exclude_lessons: bool = False,
     consolidation_columns: bool = False,
 ) -> list[dict]:
@@ -540,7 +540,8 @@ def get_all_semantic(
     before pagination. Omitting it keeps the existing unfiltered read path.
 
     ``after_key`` returns only rows whose key sorts after it, so a caller can
-    walk the table in key order one bounded page at a time (keyset paging).
+    walk the table in key order one bounded page at a time (keyset paging); a key
+    stored as a BLOB is passed as ``bytes``, so it compares as one.
     ``exclude_lessons`` leaves out ``lesson.*`` rows, for a reader that draws
     lessons from :func:`get_lessons` and would otherwise spend its window on
     them. Either one asks for a read in KEY-INDEX order: the liveness and kind

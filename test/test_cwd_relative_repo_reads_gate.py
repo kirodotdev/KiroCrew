@@ -16,6 +16,7 @@ purpose would be worse than no gate at all.
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -250,6 +251,38 @@ class TestTheGateFailsClosed:
         top_level = gate.repo_top_level(_REPO)
         assert {"src", "scripts", "test", "setup.cfg"} <= top_level
         assert "_vendor" not in top_level
+
+    def test_a_new_folder_counts_once_an_index_holds_it(self, tmp_path, monkeypatch) -> None:
+        """The pre-push gate's copy of the index has the new files; a scratch folder does not."""
+        (tmp_path / "scratch").mkdir()
+        (tmp_path / "scratch" / "x.txt").write_text("x", encoding="utf-8")
+        git = ["git", "-C", str(tmp_path)]
+        subprocess.run([*git, "init", "-q"], check=True)
+        assert gate.repo_top_level(tmp_path) == set()
+        monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / ".git" / "copy"))
+        subprocess.run([*git, "add", "-A"], check=True)
+        assert gate.repo_top_level(tmp_path) == {"scratch"}
+        # An index entry, since not every file system takes a name that is not UTF-8.
+        entry = b"100644 " + b"1" * 40 + b"\ttest/odd-\xff.txt\n"
+        subprocess.run([*git, "update-index", "--index-info"], input=entry, check=True)
+        assert gate.repo_top_level(tmp_path) == {"scratch", "test"}
+
+    @pytest.mark.parametrize(
+        ("source", "expected"),
+        [
+            ("Path('src/x.py').read_text()", True),
+            ('Path("setup.cfg").read_text()', True),
+            ("open('docs\\\\a.md')", True),
+            ("pathlib.Path \\\n ('test').exists()", True),
+            ("(ROOT / 'src' / 'x.py').read_text()", False),
+            ("Path('srcs/x.py').read_text()", False),
+            ("Path(tmp_path).read_text()", False),
+        ],
+    )
+    def test_a_file_is_parsed_only_when_it_could_hold_a_violation(
+        self, source: str, expected: bool
+    ) -> None:
+        assert gate.may_reach_the_repository(source, _TOP_LEVEL) is expected
 
     def test_unparseable_source_is_skipped_rather_than_crashing_the_gate(self) -> None:
         assert _flagged("def (:\n") == []

@@ -145,6 +145,31 @@ class TestModelRanking:
         by = {r["name"]: r for r in d["by_model"]}
         assert by["a"]["share_pct"] == 75.0
 
+    def test_a_share_is_measured_before_the_amounts_are_rounded(self, store):
+        """10.06 and 0.06 credits arrive as 10.1 of 10.1; only the shares tell the part."""
+        store([
+            _row(slot="chat-1-1", model="big", credits=10.06, age_days=0.5),
+            _row(slot="chat-1-1", model="small", credits=0.06, age_days=0.5),
+        ])
+        d = usage_mod.cost_breakdown(7)
+        by = {r["name"]: r for r in d["by_model"]}
+        assert (d["credits"], by["big"]["credits"], by["small"]["credits"]) == (10.1, 10.1, 0.1)
+        assert (by["big"]["share_pct"], by["small"]["share_pct"]) == (99.4, 0.6)
+        assert by["big"].get("share_ratio") == pytest.approx(10.06 / 10.12)
+        assert by["small"].get("share_ratio") == pytest.approx(0.06 / 10.12)
+
+    def test_a_part_is_never_sent_as_the_whole_window(self, store):
+        """``share_pct`` rounds 99.996% up to 100.0; the unrounded ratio stays a part."""
+        store([
+            _row(slot="chat-1-1", model="big", credits=999.96, age_days=0.5),
+            _row(slot="chat-1-1", model="small", credits=0.04, age_days=0.5),
+        ])
+        by = {r["name"]: r for r in usage_mod.cost_breakdown(7)["by_model"]}
+        assert by["big"].get("share_ratio") == pytest.approx(0.99996)
+        assert by["small"].get("share_ratio") == pytest.approx(0.00004)
+        store([_row(slot="chat-1-1", model="only", credits=999.96, age_days=0.5)])
+        assert usage_mod.cost_breakdown(7)["by_model"][0].get("share_ratio") == 1.0
+
 
 class TestContextBands:
     def test_bands_group_by_absolute_tokens_and_average_within(self, store):

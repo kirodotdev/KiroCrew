@@ -701,6 +701,10 @@ class SubagentInfo:
     _gate_wait_started: float | None = None
     # ``_gate_wait_started`` on the monotonic clock, marked and cleared beside it.
     _gate_wait_started_mono: float | None = None
+    # True while one of this run's Kiro prompts waits at the request limit gate.
+    # The idle-stall check skips the run then: the gate holds the prompt on
+    # purpose, and the admission restarts the activity clock.
+    _request_limit_waiting: bool = False
     # Learned-cost high-water marks (dynamic-subagent-sizing.md §4.1), sampled
     # periodically by the reaper loop and folded into the cost store at exit.
     peak_rss_gb: float = 0.0
@@ -780,6 +784,9 @@ class SubagentInfo:
     # Renders as a neutral "stopped" terminal state (not an error) and
     # preserves whatever partial output was streamed.
     user_stopped: bool = False
+    # The stop above is a person's no on this run's start card, so it never ran
+    # (``subagent_ending.mark_start_rejected``).
+    start_rejected: bool = False
     # One-shot budget for auto-continue after an UNEXPECTED (non-user, non-
     # shutdown) asyncio cancellation — mirrors the main path's cancel recovery.
     _cancel_retry_used: bool = False
@@ -847,6 +854,19 @@ class SubagentInfo:
     # (``deny_override.stop_following_chat_mode``). Never persisted, so a run a restart
     # resumes reads False. None on a record no admission made.
     _deny_follows_chat_mode: bool | None = None
+    # Whether a scheduled job's own work started this run (``turn_session.is_jobs_own``), read
+    # once when it is admitted and kept whoever steers it: an ``"auto"`` it holds is the job's
+    # Trust and ends with it. Never persisted either.
+    _jobs_own: bool = False
+    # Whether it follows that chat's approve-for-me too (``approve_for_me._run_allows``):
+    # the mode answered the turn, or the run, that asked for it. Read with the flag above,
+    # ended by a steer from a turn the mode does not answer, and never persisted either.
+    _approve_for_me: bool = False
+    # The agents of the runs between this one and its chat, as they were when it was asked for
+    # (``approve_for_me.asking_agents``), and of each run that sent it more work since
+    # (``with_askers``): a profile bound to one of them ends the mode here too. ``None`` when
+    # one is not known.
+    _approve_for_me_askers: tuple[str, ...] | None = None
     # The Shared Crew teammates whose words the turn that started this run ran
     # (``turn_sender.Senders``), read with the flag above: the run follows the chat's mode
     # only while each is still admitted (``answering_mode.run_senders_admitted``).

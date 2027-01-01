@@ -114,6 +114,8 @@ def _own(scope: str) -> RouteScope:
 
 
 _PUBLIC_ANY: Final = RouteScope(PUBLIC, ANY)
+#: ``crew_api_app_chats.SCOPE``, spelled here: that module imports this one.
+_CHATS_WRITE: Final = "chats:write"
 _SCHEDULES: Final = _pub("schedules:manage", needs=("schedules.manage",))
 _WORKFLOWS: Final = _pub("workflows:run", needs=("workflows.run",))
 
@@ -150,22 +152,22 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", "/v1/crew/bots/{bot_id}/goals"): _pub("bots:read"),
     ("GET", "/v1/crew/bots/{bot_id}/reports"): _pub("bots:read"),
     ("POST", "/v1/crew/bots/{bot_id}/wake"): _pub("bots:wake"),
-    ("GET", crew_api_chat_names.PATH): _pub(crew_api_chat_names.SCOPE),
-    # No scope yet: the machine owner alone creates a chat.
-    ("POST", crew_api_chat_names.PATH): _pub(),
-    # No scope yet: no app reads a chat's items.
-    ("GET", crew_api_chat_names.ITEMS_PATH): _pub(),
+    ("GET", crew_api_chat_names.PATH): _pub(crew_api_chat_names.SCOPE, _CHATS_WRITE),
+    # The machine owner, and an app on its own chats (``crew_api_app_chats``). No consent
+    # gives the write scope yet, so in practice the machine owner alone.
+    ("POST", crew_api_chat_names.PATH): _pub(_CHATS_WRITE),
+    ("GET", crew_api_chat_names.ITEMS_PATH): _pub(_CHATS_WRITE),
     # No scope: the machine owner alone changes a chat.
     ("PATCH", crew_api_chat_names.CHAT_PATH): _pub(),
-    # No scope yet: the machine owner alone follows a chat's running turn.
-    ("GET", crew_api_chat_names.PATH + "/{chat_id}/stream"): _pub(),
-    # No scope yet: the machine owner alone sends a message to a chat.
-    ("POST", crew_api_chat_names.MESSAGES_PATH): _pub(),
-    # No scope yet: the machine owner alone closes a chat and opens a closed one again.
-    ("POST", crew_api_chat_names.CLOSE_PATH): _pub(),
+    ("GET", crew_api_chat_names.PATH + "/{chat_id}/stream"): _pub(_CHATS_WRITE),
+    ("POST", crew_api_chat_names.MESSAGES_PATH): _pub(_CHATS_WRITE),
+    ("POST", crew_api_chat_names.CLOSE_PATH): _pub(_CHATS_WRITE),
+    # No scope: the machine owner alone opens a closed chat again.
     ("POST", crew_api_chat_names.REOPEN_PATH): _pub(),
-    # No scope yet: the machine owner alone stops a chat's turn.
-    ("POST", crew_api_chat_names.CANCEL_PATH): _pub(),
+    ("POST", crew_api_chat_names.CANCEL_PATH): _pub(_CHATS_WRITE),
+    ("GET", crew_api_chat_names.QUEUE_PATH): _pub(_CHATS_WRITE),
+    ("DELETE", crew_api_chat_names.QUEUED_PATH): _pub(_CHATS_WRITE),
+    ("POST", crew_api_chat_names.RUN_QUEUED_PATH): _pub(_CHATS_WRITE),
     # Bot messaging (crew_api_bot_messaging): owner only today, so no app reaches these.
     ("GET", "/v1/crew/bot-messaging/users"): _pub("bots:chat"),
     ("GET", "/v1/crew/bot-messaging/conversations"): _pub("bots:chat"),
@@ -280,6 +282,12 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("POST", "/v1/crew/owner/bots/{slug}/avatar"): _own("bots:manage"),
     ("POST", "/v1/crew/owner/bots/{slug}/wake"): _own("bots:manage"),
     ("GET", "/v1/crew/owner/bots/{slug}/health"): _own("bots:manage"),
+    ("POST", "/v1/crew/owner/bots/{slug}/restart"): _own("bots:manage"),
+    ("GET", "/v1/crew/owner/bots/{slug}/mcp-servers"): _own("bots:manage"),
+    ("GET", "/v1/crew/owner/bots/{slug}/mcp-servers/{server}"): _own("bots:manage"),
+    ("POST", "/v1/crew/owner/bots/{slug}/mcp-servers"): _own("bots:manage"),
+    ("PATCH", "/v1/crew/owner/bots/{slug}/mcp-servers/{server}"): _own("bots:manage"),
+    ("DELETE", "/v1/crew/owner/bots/{slug}/mcp-servers/{server}"): _own("bots:manage"),
     ("GET", "/v1/crew/owner/bots/{slug}/goals"): _own("bots:manage"),
     ("PUT", "/v1/crew/owner/bots/{slug}/goals/long-term"): _own("bots:manage"),
     ("DELETE", "/v1/crew/owner/bots/{slug}/goals/items/{goal_id}"): _own("bots:manage"),
@@ -289,12 +297,20 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("POST", "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore"): _own("bots:manage"),
     ("GET", "/v1/crew/owner/cards"): _own("cards:answer"),
     ("POST", "/v1/crew/owner/cards/{card_id}/decision"): _own("cards:answer"),
+    ("GET", "/v1/crew/owner/settings"): _own("instance:manage"),
+    ("PATCH", "/v1/crew/owner/settings"): _own("instance:manage"),
     ("GET", "/v1/crew/owner/approvals"): _own("approvals:answer"),
     ("GET", "/v1/crew/owner/approvals/{approval_id}"): _own("approvals:answer"),
     ("POST", "/v1/crew/owner/approvals/{approval_id}/decision"): _own("approvals:answer"),
     ("GET", "/v1/crew/owner/questions"): _own("questions:answer"),
     ("GET", "/v1/crew/owner/questions/{question_id}"): _own("questions:answer"),
     ("POST", "/v1/crew/owner/questions/{question_id}/answer"): _own("questions:answer"),
+    ("GET", "/v1/crew/owner/decision-cards"): _own("decision-cards:answer"),
+    ("GET", "/v1/crew/owner/decision-cards/{card_id}"): _own("decision-cards:answer"),
+    ("GET", "/v1/crew/owner/decision-cards/{card_id}/pictures/{name}"): _own(
+        "decision-cards:answer"
+    ),
+    ("POST", "/v1/crew/owner/decision-cards/{card_id}/answer"): _own("decision-cards:answer"),
     ("GET", "/v1/crew/owner/connectors"): _own("grants:manage"),
     ("GET", "/v1/crew/owner/connectors/{client_id}"): _own("grants:manage"),
     ("GET", "/v1/crew/owner/bundles"): _own("grants:manage"),
@@ -367,6 +383,9 @@ def refusal_for(
         return Refusal("owner_only", APP_REFUSED, "no-scope")
     if row.scopes == ANY or not row.scopes.isdisjoint(held):
         return None
+    if row.scopes == {_CHATS_WRITE}:
+        # An app's own chats: any other app is refused by tier, as the spec says.
+        return Refusal("owner_only", APP_REFUSED, "no-scope")
     wanted = " or ".join(sorted(row.scopes))
     return Refusal("insufficient_scope", f"needs {wanted}", "insufficient_scope")
 

@@ -12,7 +12,8 @@ approved without a card (``dashboard.chat_turn.tool_approval``). Crew owns:
 * **The engine switch.** ``KIRO_TRUST_CLASSIFIER_MODE`` decides whether the engine
   offers the feature at all, read once at start. Every child Crew spawns gets
   ``off`` (:func:`force_off`), whatever the gateway inherited. Only a session a
-  person opted in starts with ``enforce``: its own ``extra_env`` carries it
+  person opted in, or a sub-agent that follows it, starts with ``enforce``: its own
+  ``extra_env`` carries it
   (:func:`session_env`), which keys it onto a process of its own, and the runtime
   spawn keeps it only from there (:func:`apply_runtime_env`).
 * **The engine gate.** Only an engine known to send its verdict to the client
@@ -23,11 +24,18 @@ approved without a card (``dashboard.chat_turn.tool_approval``). Crew owns:
 * **The session value.** Crew holds ``approveForMe`` at ``on`` or ``off``, never
   another value: :func:`settle` writes ``off`` unless the owner allows ``on``
   (:func:`register_owner_check`), when a session opens and before each turn.
+* **What the engine's check reads as the request.** The first
+  :data:`CHECK_READS_CHARS` of a user message, and a chat's first prompt opens with far
+  more context than that. :func:`show_own_words` hands it the person's words.
+* **Whose words a prompt holds.** The engine's check reads a prompt as the person's
+  request. A sub-agent's prompt is another agent's text, so :func:`hide_agents_words`
+  shows the check one fixed sentence in its place.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import Callable, MutableMapping
 from typing import Any
@@ -52,8 +60,31 @@ AUTO_APPROVAL_META_KEY = "autoApproval"
 #: What ``autoApproval.by`` may name.
 AUTO_APPROVAL_SOURCES = frozenset({"classifier", "preset"})
 
+#: What an opted-in process asks of the engine for a call it finds unsafe: with both
+#: limits at 0 it sends the call to the person instead of refusing it itself.
+ASK_WHEN_UNSAFE_SETTINGS = {"breakerConsecutiveSteps": 0, "breakerTotalBlocks": 0}
+
+#: The ``_meta.kiro`` key of the engine's own note on a call it left to a person.
+CLASSIFIER_NOTE_META_KEY = "trustClassifier"
+#: How that note starts when the engine reached no verdict; any other one flags the call.
+_NO_VERDICT_PREFIX = "Kiro couldn't approve"
+#: The most of the note that is kept, and what stands in for one with no text.
+_FLAG_MAX_CHARS = 600
+_FLAG_NO_REASON = "Kiro's safety check flagged this."
+
 #: SEL ``source`` of the rows this module writes.
 SEL_SOURCE = "kas_approve_for_me"
+
+#: The ``_meta.kiro`` key on a prompt whose text the engine's check, its replay and its
+#: own session title use in place of the prompt's. The model still gets the prompt.
+DISPLAY_TEXT_META_KEY = "displayText"
+#: How much of one user message the engine's check reads, from the start, as JSON.
+CHECK_READS_CHARS = 20_000
+#: What the check reads for every prompt of a sub-agent's session.
+SUBAGENT_DISPLAY_TEXT = (
+    "Another agent wrote this sub-agent's task. The person typed nothing in this session "
+    "and asked for no action in it."
+)
 
 #: Tool-call ids kept per session; the oldest half is dropped past this.
 _KEPT_MAX = 4096
@@ -154,6 +185,52 @@ def settle_target(current: str | None, *, allowed: bool) -> str | None:
     return None if current == target else target
 
 
+def _json_chars(text: str) -> int:
+    """The size of *text* as the engine counts it: a JSON ``user`` line in UTF-16 units."""
+    line = json.dumps({"user": text}, ensure_ascii=False, separators=(",", ":"))
+    return len(line.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def check_reads_whole(text: str) -> bool:
+    """Whether the engine's check reads a user message of *text* to its end."""
+    return _json_chars(text) <= CHECK_READS_CHARS
+
+
+def show_own_words(handle: Any, params: dict[str, Any], words: str) -> None:
+    """Let the engine's check read what the person asked, in *params* of a finished request.
+
+    Only on a KAS prompt (the one with a ``kiro`` meta) while approve-for-me is on, only
+    the *words* the dashboard vouches for (``SegmentedPrompt.own_words``), and only where
+    the check would cut the prompt's own text. A prompt that holds anything but text is
+    left as it is. So are words the check could not read to their end: the part it would
+    miss may take the request back.
+    """
+    kiro = (params.get("_meta") or {}).get("kiro")
+    blocks = params.get("prompt")
+    if not words or not isinstance(kiro, dict) or not isinstance(blocks, list):
+        return
+    if DISPLAY_TEXT_META_KEY in kiro:
+        return  # a sub-agent's prompt (:func:`hide_agents_words`)
+    if option_value(getattr(handle, "config_options", None)) != _ON:
+        return
+    if any(block.get("type") != "text" for block in blocks):
+        return
+    sent = "\n".join(block["text"] for block in blocks)
+    if check_reads_whole(words) and not check_reads_whole(sent):
+        kiro[DISPLAY_TEXT_META_KEY] = words
+
+
+def hide_agents_words(handle: Any, kiro_meta: dict[str, Any]) -> None:
+    """On a sub-agent's prompt, keep the engine's check from reading it as the person's.
+
+    An agent writes what a sub-agent is told: its task, a follow-up, a retry. Read as the
+    person's request, a claim of approval in there would let a dangerous call pass. Written
+    whatever the mode is now, since the check also reads the prompts sent before it was on.
+    """
+    if _key_of(handle).startswith("subagent:"):
+        kiro_meta[DISPLAY_TEXT_META_KEY] = SUBAGENT_DISPLAY_TEXT
+
+
 class ApproveForMeNotOff(RuntimeError):
     """The session reads ``on``, may not, and the engine refused to turn it off."""
 
@@ -248,6 +325,8 @@ def with_checks_auto_approvals(
 
     Only a process :func:`apply_runtime_env` starts with ``enforce`` can make an
     auto-approval call, so every other handshake is left as the harness's constant.
+    The same process is told to ask the person about a call the engine finds unsafe
+    (:data:`ASK_WHEN_UNSAFE_SETTINGS`, read as :func:`flagged_reason`).
     Returns a copy; the constant is never changed.
     """
     from kiro_crew.acp.types import ACP_BACKENDS_APPROVE_FOR_ME
@@ -255,8 +334,13 @@ def with_checks_auto_approvals(
     if backend not in ACP_BACKENDS_APPROVE_FOR_ME or not wants_on(own_env):
         return capabilities
     meta = dict(capabilities.get("_meta") or {})
-    meta["kiro"] = {**(meta.get("kiro") or {}), CHECKS_AUTO_APPROVALS_CAPABILITY: True}
-    return {**capabilities, "_meta": meta}
+    kiro = dict(meta.get("kiro") or {})
+    kiro[CHECKS_AUTO_APPROVALS_CAPABILITY] = True
+    kiro["settings"] = {
+        **(kiro.get("settings") or {}),
+        APPROVE_FOR_ME_CONFIG_ID: dict(ASK_WHEN_UNSAFE_SETTINGS),
+    }
+    return {**capabilities, "_meta": {**meta, "kiro": kiro}}
 
 
 def auto_approval_by(params: object) -> str:
@@ -273,6 +357,34 @@ def auto_approval_by(params: object) -> str:
         return ""
     by = verdict.get("by")
     return by if isinstance(by, str) and by in AUTO_APPROVAL_SOURCES else ""
+
+
+def flagged_reason(params: object) -> str:
+    """The engine's own line on a permission request for a call it found unsafe, or ``""``.
+
+    ``_meta.kiro.trustClassifier`` is ``{"decision": "prompt", "reason": line}`` on a
+    call the engine judged and left to a person. A line saying it reached no verdict is
+    an ordinary ask. Every other one, worded in a way Crew does not know included,
+    counts as unsafe, so no rule of Crew's approves the call (``person_ask``). It can quote
+    the call, so credentials go out of the whole of it before it is cut.
+    """
+    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    kiro = meta.get("kiro") if isinstance(meta, dict) else None
+    note = kiro.get(CLASSIFIER_NOTE_META_KEY) if isinstance(kiro, dict) else None
+    if not isinstance(note, dict) or note.get("decision") != "prompt":
+        return ""
+    reason = note.get("reason")
+    line = reason.strip() if isinstance(reason, str) else ""
+    if line.startswith(_NO_VERDICT_PREFIX):
+        return ""
+    line = " ".join(redact_credentials(redact_exfiltration_urls(line)[0])[0].split())
+    if len(line) > _FLAG_MAX_CHARS:
+        kept = line[: _FLAG_MAX_CHARS - 1]
+        ends = max(kept.rfind(end) for end in (". ", "! ", "? ", "。"))
+        line = kept[: ends + 1] if ends > 0 else ""
+    return line or _FLAG_NO_REASON
 
 
 def classifier_approved(update: object) -> bool:

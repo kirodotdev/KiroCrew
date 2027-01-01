@@ -127,8 +127,8 @@ export function CardTitle({ children, className, ...rest }: Omit<React.Component
  * dimming mirrors the `disabled:*` opacity, and a busy button's click is
  * swallowed here so every caller refuses the press without repeating the guard.
  */
-export const Btn = React.forwardRef<HTMLButtonElement, React.ButtonHTMLAttributes<HTMLButtonElement> & { danger?: boolean; primary?: boolean; busy?: boolean }>(
-  ({ children, danger, primary, busy, className, onClick, ...rest }, ref) => (
+export const Btn = React.forwardRef<HTMLButtonElement, React.ButtonHTMLAttributes<HTMLButtonElement> & { danger?: boolean; primary?: boolean; busy?: boolean; /** A compact button for a list row's one action. */ small?: boolean }>(
+  ({ children, danger, primary, busy, small, className, onClick, ...rest }, ref) => (
     <button
       ref={autoSiteRef((rest as Record<string, unknown>)['data-ui-auto'], ref)}
       aria-disabled={busy || undefined}
@@ -148,7 +148,7 @@ export const Btn = React.forwardRef<HTMLButtonElement, React.ButtonHTMLAttribute
           : danger
             ? 'busy-cue-danger border-border bg-transparent text-danger hover:text-danger-text hover:border-danger hover:bg-danger-subtle disabled:opacity-30'
             : 'border-border bg-transparent text-text hover:border-border-strong hover:bg-bg-hover disabled:opacity-30'
-      }`, className)}
+      }${small ? ' px-2 py-0.5 text-[11px]' : ''}`, className)}
       {...rest}
     >
       {children}

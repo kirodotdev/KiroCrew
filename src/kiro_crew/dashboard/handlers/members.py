@@ -139,11 +139,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         api_member_soul_put,
     )
     from kiro_crew.dashboard.handlers.members_thread import (  # noqa: F401
+        _FIRST_OPEN_LOCKS,
         _bind_member_workspace,
         _bind_thread,
+        _first_open_lock,
         _guard_and_pin_private_store,
         _member_thread_slot,
         _member_workspace_project,
+        _open_thread,
         _seed_member_approval,
         _thread_busy,
         _thread_open,

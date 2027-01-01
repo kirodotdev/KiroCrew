@@ -31,7 +31,7 @@ import threading
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.channel_host.mcp_http import ChannelServerError, McpHttpClient
@@ -80,6 +80,32 @@ _CURSOR = re.compile(r"^[0-9]{1,20}$")
 DROPPED = "dropped"
 #: True when delivered, False to retry later, or :data:`DROPPED`.
 Deliver = Callable[[dict[str, Any]], Awaitable[bool | str]]
+
+#: A message of more than this many characters (its text after the 8,000 cut
+#: ``deliver._TEXT_MAX`` makes) never shares a turn: it runs alone.
+JOIN_LARGE_CHARS = 2_000
+#: The most message text one joined turn holds, framing not counted: what one
+#: message may hold today (``deliver._TEXT_MAX``).
+JOIN_TEXT_MAX = 8_000
+#: The most frames one gathering holds: one server read (``kirocrew_channel_kit``'s
+#: ``PAGE``). A server that sends more first delivers what was gathered.
+JOIN_FRAMES_MAX = 50
+
+
+class Joined(NamedTuple):
+    """What a ``DeliverGroup`` did with the messages it was handed, front first."""
+
+    #: How many of them are taken off the queue: dropped, or in the turn that started.
+    consumed: int
+    #: The messages the turn that started holds; empty when none started.
+    started: tuple[dict[str, Any], ...]
+    #: The message after the consumed ones cannot be taken now: the shim holds it.
+    held: bool
+
+
+#: Starts one turn with the front of *events* (one sender's messages of one thread),
+#: see ``boot.deliver_group``.
+DeliverGroup = Callable[[list[dict[str, Any]]], Awaitable[Joined]]
 
 #: How long the secret is that a server makes and hands the host, once per start.
 SECRET_BYTES = 32
@@ -237,6 +263,8 @@ class EventsShim:
         push: bool = True,
         stops: bool = True,
         may_stop: Callable[[dict[str, Any]], Awaitable[bool]] | None = None,
+        join: Callable[[], int] | None = None,
+        deliver_group: DeliverGroup | None = None,
     ):
         self.server, self.bot, self.url, self.key = server, bot, url, events_key
         self.cursors, self.deliver = cursors, deliver
@@ -257,9 +285,18 @@ class EventsShim:
         #: Whether a message on the current page started its turn (``_take``). A
         #: poll's page is its answer; a stream's is one of the server's reads.
         self._page_delivered = False
-        #: The thread of the last event that started a turn here: None before one did,
-        #: and for a reaction or a button press, whose event does not name it.
-        self._last_thread: tuple[str, str] | None = None
+        #: How many waiting messages one turn may join, read per stream open (1 or
+        #: less: one per turn), and what starts such a turn: see :meth:`_stream`.
+        self.join = join
+        self.deliver_group = deliver_group
+        #: Whether the next stream may open on messages that waited: at the start,
+        #: and after a hold. Only then is the backlog asked for (:meth:`_waiting`).
+        self._backlog = True
+        #: The threads of the messages the last turn started here held: empty before
+        #: one did, and for a reaction or a button press, whose event does not name
+        #: it. A joined turn of top-level messages names each message's own thread,
+        #: the one the Bot's reply to it opens.
+        self._last_threads: frozenset[tuple[str, str]] = frozenset()
         #: The messages a Stop took off the queue that the held cursor has not passed.
         self._withdrawn: set[str] = set()
         # Read from the store when ``run`` starts, off the event loop.
@@ -335,7 +372,7 @@ class EventsShim:
         With no such thread known the press stops what runs, so it is never without effect.
         """
         thread = _thread_of(stop)
-        if self.turn() is not None and self._last_thread in (thread, None):
+        if self.turn() is not None and (not self._last_threads or thread in self._last_threads):
             return None
         if self.may_stop is not None and not await self.may_stop(stop):
             return None
@@ -375,31 +412,7 @@ class EventsShim:
         """
         if not keep_page:
             self._page_delivered = False
-        events = out.get("events") or []
-        vouched = out.get("vouched") if callable(out.get("vouched")) else None
-        # Which events the server took off its own connection in this process: a
-        # list beside the events, in their order, that the server answers from its
-        # memory. The mark is written from it over whatever an event's own data
-        # holds, which a server may have read back from a file; no list, or one of
-        # another length, marks none.
-        live = out.get("live")
-        marks = live if vouched and isinstance(live, list) and len(live) == len(events) else []
-        # The workspace (or organization) the server signed in to, written the same way.
-        workspace = out.get("workspace")
-        workspace = workspace if vouched and isinstance(workspace, str) else ""
-        for n, event in enumerate(events):
-            if not valid_event(event):
-                logger.warning(
-                    "channel host: %s/%s dropped a malformed event", self.server, self.bot
-                )
-                continue
-            is_live = bool(marks) and marks[n] is True
-            event["data"]["live"] = "true" if is_live else "false"
-            event["data"]["workspace"] = workspace
-            # Asked when the message is taken (``boot.proven_listed``).
-            event["vouched"] = vouched if is_live else None
-            # The page's own origin proof, live or read back alike (``boot.heard``).
-            event["page_vouched"] = vouched or None
+        for event in self._marked(out):
             if event["eventId"] in self._seen:
                 # Taken before (a Stop answered while a message was held, say): saved,
                 # so a later open does not bring it again to a shim that forgot it.
@@ -422,7 +435,7 @@ class EventsShim:
             if not is_stop and taken is not DROPPED:
                 self._page_delivered = True
                 named = event["data"].get("kind") == "message"
-                self._last_thread = _thread_of(event) if named else None
+                self._last_threads = frozenset({_thread_of(event)} if named else ())
             self._remember(event["eventId"])
             self.cursor = event["cursor"]
             await self._save_cursor()
@@ -432,6 +445,103 @@ class EventsShim:
             self.cursor = cursor
             await self._save_cursor()
         return True
+
+    async def _take_joined(self, outs: list[dict[str, Any]]) -> bool:
+        """Deliver the gathered frames of one server read as few turns as they make
+        (``deliver_group``); True when every message in them was taken.
+
+        A turn takes the front of what is left, so order holds; the cursor moves past
+        each turn's messages once it started, and a held message keeps it before.
+        """
+        assert self.deliver_group is not None
+        events = [e for out in outs for e in self._marked(out)]
+        rest = [e for e in events if e["eventId"] not in self._seen]
+        while rest:
+            joined = await self.deliver_group(rest)
+            if joined.started:
+                # Before the save, so a failed save leaves the running turn named.
+                self._page_delivered = True
+                self._last_threads = frozenset(_thread_of(e) for e in joined.started)
+            for event in rest[: joined.consumed]:
+                self._remember(event["eventId"])
+                self.cursor = event["cursor"]
+            if joined.consumed:
+                await self._save_cursor()
+            if joined.held or not joined.consumed:
+                return False
+            rest = rest[joined.consumed :]
+        if events and int(events[-1]["cursor"]) > int(self.cursor):
+            # Past events taken before (``_seen``) behind the last turn's messages.
+            self.cursor = events[-1]["cursor"]
+            await self._save_cursor()
+        return True
+
+    async def _waiting(self, client: Any, most: int) -> set[str]:
+        """The ``eventId``s of up to *most* messages that wait now from the saved
+        cursor, when two or more do: what the first server read of a stream opened now
+        sends (§12 Q1 of the RFC on Slack v2 busy chats).
+
+        It only names which frames :meth:`_stream` gathers before it delivers any of
+        them; nothing in it is believed, and a frame it names that never comes is
+        waited for until the stream's next frame of another kind. Empty when the poll
+        fails; a Stop, a reaction or a press in the queue ends the list there.
+        """
+        try:
+            out = await client.request(
+                "events/poll",
+                {
+                    "name": self.event_name,
+                    "arguments": {},
+                    "cursor": self.cursor,
+                },
+                30,
+            )
+        except (ChannelServerError, OSError, TimeoutError):
+            return set()
+        found = out.get("events") if isinstance(out, dict) else None
+        ids: list[str] = []
+        for event in found if isinstance(found, list) else []:
+            if not valid_event(event, cursor=False) or event["eventId"] in self._seen:
+                continue
+            if event["data"].get("kind") != "message":
+                # A Stop, a reaction or a press never joins a turn, and what waits
+                # behind it is asked for again when the stream after it opens.
+                break
+            ids.append(event["eventId"])
+        # All of them, not *most*: one the host drops takes no place of a turn, and
+        # ``deliver_group`` applies the count to the messages a turn takes.
+        return set(ids) if len(ids) > 1 else set()
+
+    def _marked(self, out: dict[str, Any]) -> list[dict[str, Any]]:
+        """The well-formed events of *out*, each marked with what the page proves of it."""
+        events = out.get("events") or []
+        vouched = out.get("vouched") if callable(out.get("vouched")) else None
+        # Which events the server took off its own connection in this process: a
+        # list beside the events, in their order, that the server answers from its
+        # memory. The mark is written from it over whatever an event's own data
+        # holds, which a server may have read back from a file; no list, or one of
+        # another length, marks none.
+        live = out.get("live")
+        marks = live if vouched and isinstance(live, list) and len(live) == len(events) else []
+        # The workspace (or organization) the server signed in to, written the same way.
+        workspace = out.get("workspace")
+        workspace = workspace if vouched and isinstance(workspace, str) else ""
+        kept: list[dict[str, Any]] = []
+        for n, event in enumerate(events):
+            if not valid_event(event):
+                logger.warning(
+                    "channel host: %s/%s dropped a malformed event", self.server, self.bot
+                )
+                continue
+            is_live = bool(marks) and marks[n] is True
+            event["data"]["live"] = "true" if is_live else "false"
+            event["data"]["workspace"] = workspace
+            # Asked when the message is taken (``boot.proven_listed``).
+            event["vouched"] = vouched if is_live else None
+            # The page's own origin proof, live or read back alike (``boot.heard``).
+            event["page_vouched"] = vouched or None
+            kept.append(event)
+        return kept
 
     async def _wait_held(self, client: Any, held_for: float) -> None:
         """Wait *held_for* seconds before the held message is tried again, answering
@@ -499,6 +609,24 @@ class EventsShim:
         count = 0
         read: object = None
         self._page_delivered = False
+        # The messages that waited, gathered from the first read's frames into as
+        # few turns as they make (``deliver_group``) before any of them is delivered.
+        most = self.join() if self.join is not None and self.deliver_group is not None else 0
+        expected = await self._waiting(client, most) if most > 1 and self._backlog else set()
+        self._backlog = False
+        gathered: list[dict[str, Any]] = []
+
+        async def flush() -> bool:
+            if not gathered:
+                return True
+            async with self.taking:
+                taken = await self._take_joined(gathered)
+            gathered.clear()
+            if not taken:
+                # Closed here, so no later frame is read past the held event.
+                position.not_stored()
+            return taken
+
         async with client.stream("events/stream", params, lambda: beat[0]) as frames:
             async for message in frames:
                 method = message.get("method")
@@ -508,7 +636,7 @@ class EventsShim:
                     if frame.error is not None:
                         error = frame.error
                         raise ChannelServerError(str(error.get("message", "stream error"))[:200])
-                    return True
+                    return await flush()
                 if not isinstance(method, str):
                     continue
                 count += 1
@@ -522,6 +650,11 @@ class EventsShim:
                 if frame.kind == EVENT:
                     event = frame.event
                     if meta.get(READ_META) != read:
+                        if read is not None:
+                            # What the last read gathered goes before this one starts.
+                            expected.clear()
+                            if not await flush():
+                                return False
                         # Another read of the server's queue: a new page.
                         read = meta.get(READ_META)
                         self._page_delivered = False
@@ -533,6 +666,25 @@ class EventsShim:
                         "workspace": workspace if isinstance(workspace, str) else "",
                         "vouched": vouched,
                     }
+                    found_id = event.get("eventId") if isinstance(event, dict) else None
+                    data = event.get("data") if isinstance(event, dict) else None
+                    # By the frame's own kind, never the poll's: a Stop is never gathered,
+                    # but one taken before (a press answered while a message was held)
+                    # is passed over with the rest.
+                    message = isinstance(data, dict) and data.get("kind") == "message"
+                    if isinstance(found_id, str) and (
+                        (message and found_id in expected) or (expected and found_id in self._seen)
+                    ):
+                        # One of the messages that waited: delivered with the rest,
+                        # once the last of them came.
+                        expected.discard(found_id)
+                        gathered.append(out)
+                        framed = True
+                        if len(gathered) >= JOIN_FRAMES_MAX:
+                            expected.clear()
+                        if not expected and not await flush():
+                            return False
+                        continue
                 elif frame.kind in (ACTIVE, HEARTBEAT):
                     if frame.heartbeat_ms is not None:
                         beat[0] = idle_bound_secs(frame.heartbeat_ms)
@@ -547,11 +699,19 @@ class EventsShim:
                 else:
                     continue  # ``events/error`` and the like: the stream goes on
                 framed = True
+                # Anything else but the stream's opening frame ends what was gathered:
+                # it goes first, in order.
+                if frame.kind != ACTIVE:
+                    expected.clear()
+                if not await flush():
+                    return False
                 async with self.taking:
                     if not await self._take(out, keep_page=True):
                         # Closed here, so no later frame is read past the held event.
                         position.not_stored()
                         return False
+        if not await flush():
+            return False
         return True if framed else None
 
     async def run(self) -> None:
@@ -577,6 +737,9 @@ class EventsShim:
                             async with self.taking:
                                 taken = await self._take(out)
                         if not taken:
+                            # What waits behind the held message is joined when it
+                            # is tried again (``_stream``).
+                            self._backlog = True
                             # A held message is tried again on a growing wait, so a
                             # long hold (a closed session, a live YOLO grant) costs
                             # little; a Stop press past it is answered
@@ -602,6 +765,7 @@ class EventsShim:
                 logger.info(
                     "channel host: %s/%s poll failed (%s); retrying", self.server, self.bot, exc
                 )
+                self._backlog = True
             except Exception:  # noqa: BLE001 - one bot's failure must not stop the host
                 logger.exception("channel host: %s/%s poll failed; retrying", self.server, self.bot)
             await asyncio.sleep(delay)

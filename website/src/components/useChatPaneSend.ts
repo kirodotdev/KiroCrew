@@ -76,7 +76,7 @@ export interface PaneSentRestore {
   dictated?: boolean
 }
 
-/** A recovered hand-back keeps its quote in the text, which a park stores; the stage is never saved. */
+/** A recovered hand-back keeps its quote in the text, which every park stores; a stage is not saved where a page holds the draft (Split View). */
 export const paneRestoreText = (sent: PaneSentRestore, recoverInto: (t: string, q: MessageQuote | null, live?: boolean) => string, live: boolean, recovered?: RecoveredSends) => recoverInto(sent.text, sent.quote, live && !recovered?.ids.length)
 
 /** Two pane sends' payloads as one, so a single restore puts both back. The stage holds one
@@ -94,7 +94,7 @@ export function mergePaneSends(earlier: PaneSentRestore, later: PaneSentRestore)
 }
 
 /** A persisted pane payload, or `null` when `isEmptyTurn` would refuse it. The quote comes back
- *  inside the text, because the stage is not parked with the pane's draft. */
+ *  inside the text, because a stage is not saved where a page holds the draft (Split View). */
 export function parsePaneSent(v: unknown): PaneSentRestore | null {
   if (!v || typeof v !== 'object') return null
   const r = v as Record<string, unknown>
@@ -123,15 +123,15 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
   /** Speaks the sent message through the transcript's live region (`useTranscriptAnnouncement`). */
   announceSent?: (markdown: string) => void
 }) {
-  const { input, setInput, pendingFiles, setPendingFiles, pasteBlocks, setPasteBlocks, readPastes, slotKeyRef, inputRef, mountedRef, restoreIntoComposer, takeRecovered, dropParked } = draft
+  const { input, setInput, pendingFiles, setPendingFiles, pasteBlocks, setPasteBlocks, readPastes, slotKeyRef, inputRef, mountedRef, restoreIntoComposer, takeRecovered, dropParked, quoteRef } = draft
   const project = paneSlot?.project
   // In-pane report of a client-only slash command that did not run, keyed by
   // the slot it was typed in so a rebind does not carry it to another thread.
   const [slashError, setSlashError] = useState<{ slot: string; message: string; elsewhere?: boolean } | null>(null)
-  // A whole message staged as the quote of the next send (one at a time, dropped
-  // on a slot switch). Both send paths consume it; a failed send restages it.
+  // A whole message staged as the quote of the next send (one at a time, parked
+  // with the slot's draft). Both send paths consume it; a failed send restages it.
   const paneOnline = usePaneOnline()
-  const messageQuote = useMessageQuote({ slot: slotKey, revealComposer, assistantName: crewmate ? (crewmate.label || crewmate.name) : undefined })
+  const messageQuote = useMessageQuote({ slot: slotKey, revealComposer, assistantName: crewmate ? (crewmate.label || crewmate.name) : undefined, parked: quoteRef })
   const { consume: consumeQuote, recoverInto: recoverQuoteInto } = messageQuote
   /** Say, in the transcript that owns the message, that it never went out.
    *
@@ -266,6 +266,8 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
     // An embedded pane offline sends nothing, whichever gesture asked (Enter,
     // Send, a follow-up chip's double-click): the draft stays in the composer.
     if (!paneOnline) { onOutcome?.('refused'); return }
+    const typed = optionText ? undefined : composerRef.current?.ownText(input)
+    const typedDraft = optionText ? undefined : composerRef.current?.typedText(input)
     const text = (optionText || input).trim()
     // A staged quote alone is a sendable message. An option pill's send is its
     // own text and leaves the stage untouched, as it leaves files and pastes.
@@ -339,7 +341,8 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
     // queued receipt keeps it, and the queue entry takes its place in the
     // thread. Ordinary Sessions keep their busy-send bubble policy and
     // correlated server echo.
-    const meta = { ...turn.meta, sendId }
+    const typedOnly = typedDraft?.trim() === llm
+    const meta = { ...turn.meta, sendId, ...(typedOnly ? { typedOnly } : {}) }
     const bubbleMinted = (!!crewmate || !busy) && (text || files.length || sentQuote)
     if (bubbleMinted) {
       if (crewmate) {
@@ -389,7 +392,7 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
     // entry go. This pane's recovery lives in component state, so a refusal
     // or an unconfirmed send must leave that entry stored for a reload to find.
     if (recovered?.ids.length) markSendRecoveryResent(slotKey, recovered.ids, sendId)
-    return sendTurn({ message: llm, slot: slotKey, meta, ...(crewmate && !queueOnly ? { responsive: true } : steerNow ? { steer: steerNow } : {}), stopHold: !running && !paneSlot?.running ? holdForStop(slotKey) : undefined }).then((receipt) => {
+    return sendTurn({ message: llm, slot: slotKey, meta, ...(typed ? { typed } : {}), ...(crewmate && !queueOnly ? { responsive: true } : steerNow ? { steer: steerNow } : {}), stopHold: !running && !paneSlot?.running ? holdForStop(slotKey) : undefined }).then((receipt) => {
       // Read before the rulings below settle the bubble: an echo that already
       // proved this send landed outranks a lost or refused answer.
       onOutcome?.(paneSendOutcome(receipt.status, selectSendConfirmed(store.getState(), slotKey, sendId) || (!!crewmate && selectSendAccepted(store.getState(), slotKey, sendId))))

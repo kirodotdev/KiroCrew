@@ -10,11 +10,13 @@ const {
   FAILED_KEY,
   MAX_START_RETRIES,
   noteInstall,
+  missed,
   planAtStart,
   retryAtStart,
   failedTarget: failedTargetOn,
   forgetSettled,
   waitsForQuit,
+  leaveForNextQuit,
 } = require("../runtime/update/install-retry");
 
 const failedTarget = (store, version) => failedTargetOn(store, version, "darwin");
@@ -45,6 +47,16 @@ test("a start on any other version clears the record and does nothing", () => {
   assert.deepStrictEqual(planAtStart({ store, currentVersion: "0.16.2", fileExists: exists, log: quiet }), { action: "none" });
   assert.strictEqual(store.data[RECORD_KEY], null);
   assert.strictEqual(failedTarget(store, "0.16.2"), "");
+});
+
+test("the first start of an update that came in is not held up by the questions of a retry", () => {
+  const store = memoryStore();
+  assert.strictEqual(missed(store, "0.16.2"), false);
+  noteInstall(store, { from: "0.16.1", to: "0.16.2", file: "/cache/update.zip" });
+  assert.strictEqual(missed(store, "0.16.1"), true, "still the version it left");
+  assert.ok(store.data[RECORD_KEY], "planAtStart() reads it after this");
+  assert.strictEqual(missed(store, "0.16.2"), false);
+  assert.strictEqual(store.data[RECORD_KEY], null);
 });
 
 test("no record, or a record with the wrong shape, does nothing", () => {
@@ -146,6 +158,36 @@ test("the update a person chose waits however late they open the app after a pla
   start(["KiroCrew.exe"], LATE + 1);
   assert.strictEqual(waitsForQuit(store, "0.16.1", "0.16.2"), false);
   assert.strictEqual(failedTargetOn(store, "0.16.1", "win32"), "0.16.2");
+});
+
+test("a Mac update that a quit leaves out waits for the next one, and is no failure", () => {
+  for (const asked of [true, false]) {
+    const store = memoryStore();
+    leaveForNextQuit(store, quiet);
+    assert.deepStrictEqual(store.data, {}, "nothing to leave");
+    noteInstall(store, { from: "0.16.1", to: "0.16.2", file: "/cache/update.zip", asked });
+    assert.strictEqual(missed(store, "0.16.1"), true, "its installer had it");
+    leaveForNextQuit(store, quiet);
+    forgetSettled(store, "0.16.1", { osPlatform: "darwin", argv: ["app"] });
+    assert.strictEqual(waitsForQuit(store, "0.16.1", "0.16.2"), asked, "a click is asked for only where nobody has clicked");
+    assert.strictEqual(failedTarget(store, "0.16.1"), "");
+    assert.strictEqual(missed(store, "0.16.1"), false, "no start opens the install window for it");
+    assert.deepStrictEqual(planAtStart({ store, currentVersion: "0.16.1", fileExists: exists, log: quiet }), { action: "none" });
+    // The next quit hands it to an installer, which is ended half way.
+    noteInstall(store, { from: "0.16.1", to: "0.16.2", file: "/cache/update.zip" });
+    assert.strictEqual(waitsForQuit(store, "0.16.1", "0.16.2"), false);
+    assert.deepStrictEqual(planAtStart({ store, currentVersion: "0.16.1", fileExists: exists, log: quiet }), { action: "retry", to: "0.16.2" });
+  }
+});
+
+test("a log-out leaves a chosen update on record as one that waits, and a start on it drops that", () => {
+  const store = memoryStore();
+  noteInstall(store, { from: "0.16.1", to: "0.16.2", asked: true, waits: true });
+  assert.strictEqual(missed(store, "0.16.1"), false);
+  assert.strictEqual(waitsForQuit(store, "0.16.1", "0.16.2"), true);
+  assert.strictEqual(waitsForQuit(store, "0.16.1", "0.16.3"), false);
+  assert.strictEqual(missed(store, "0.16.2"), false);
+  assert.strictEqual(store.data[RECORD_KEY], null);
 });
 
 test("the updater's start forgets it", () => {
@@ -345,9 +387,10 @@ test("main.js tries the install again before the main window, after the start-ti
   assert.match(fn, /governance = readPolicyGovernance\(\)/);
   assert.match(fn, /governance,\n\s+gatewayRunning,/);
   assert.ok(fn.indexOf("readPolicyGovernance()") < fn.indexOf("installRetry.planAtStart("), "policy is read before a try is spent");
-  // A start with no record probes no gateway and reads no policy.
-  const noRecord = fn.indexOf("if (!store.get(installRetry.RECORD_KEY, null)) return \"none\";");
-  assert.ok(noRecord !== -1 && noRecord < fn.indexOf("readPolicyGovernance()") && noRecord < fn.indexOf("await probeGateway()"));
+  // A start with no record, or after an install that came in, probes no gateway and reads
+  // no policy: the probe alone takes most of a second when nothing answers on the port.
+  const nothingMissed = fn.indexOf("if (!installRetry.missed(store, app.getVersion())) return \"none\";");
+  assert.ok(nothingMissed !== -1 && nothingMissed < fn.indexOf("readPolicyGovernance()") && nothingMissed < fn.indexOf("await probeGateway()"));
   assert.match(main, /installSplash,\n\}\);/, "the registrar gets the install window");
 });
 

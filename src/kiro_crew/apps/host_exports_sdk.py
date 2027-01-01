@@ -171,6 +171,7 @@ def _redacted_text(raw: bytes, *, raster_exempt: bool = False) -> bytes | None:
 
 def _add_file(tar: tarfile.TarFile, fd: int, arcname: str, counts: _Counts) -> None:
     from kiro_crew.bounded_read import bounded_read_fd  # noqa: PLC0415
+    from kiro_crew.history_late_results import file_copy  # noqa: PLC0415
 
     info = os.fstat(fd)
     if info.st_nlink != 1 or info.st_size > MAX_FILE_BYTES or not _redacted_name(arcname):
@@ -181,7 +182,7 @@ def _add_file(tar: tarfile.TarFile, fd: int, arcname: str, counts: _Counts) -> N
         # It grew past the bound after it was inspected: a cut-off copy is no copy.
         counts.left_out += 1
         return
-    body = _redacted_text(raw)
+    body = _redacted_text(file_copy(raw))
     if body is None:
         counts.left_out += 1
         return

@@ -146,7 +146,7 @@ describe('Custom sounds settings', () => {
     const s = loadSoundSettings()
     expect(s.customTones).toBeUndefined()
     expect(s.perCategory).toEqual({ all: 'chime', hook: 'ding' })
-    expect(screen.getByText('No sounds yet. Add one below from an audio file or from tones.')).toBeTruthy()
+    expect(screen.getByText('No sounds yet.')).toBeTruthy()
 
     // Undo brings back the sound and every category that used it.
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
@@ -287,15 +287,11 @@ describe('Custom sounds settings', () => {
     await waitForMenuFocusRestore()
   })
 
-  it('labels the starter tones as an example until they are changed', () => {
+  it('heads each tone with its name and its remove button on one line', () => {
     render('custom')
-    expect(screen.getByText(/^Starting example\./)).toBeTruthy()
     const row = screen.getByRole('group', { name: 'Tone 1' })
-    // The tone's visible heading and its remove button share one line.
     expect(within(row).getByText('Tone 1')).toBeTruthy()
     expect(within(row).getByRole('button', { name: 'Remove tone 1' })).toBeTruthy()
-    fireEvent.change(within(row).getByLabelText('Pitch (Hz)'), { target: { value: '600' } })
-    expect(screen.queryByText(/^Starting example\./)).toBeNull()
   })
 
   it('says so when a delete or an undo cannot be saved', () => {

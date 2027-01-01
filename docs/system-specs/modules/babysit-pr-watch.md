@@ -140,7 +140,7 @@ means no criterion about the subject can have become true while the subject did 
 change. Two facts GitHub computes in the background, `mergeable` and `mergeStateStatus`,
 read `UNKNOWN` for a while after the head or the base moves. The comparison takes each
 as the value it last settled on, which the baseline keeps under `settled` beside its
-digest (`autonudge_service/subject.py` `_pr_facts_as_last_settled`), while the published
+digest (`monitoring/gated_rules.py` `_pr_facts_as_last_settled`), while the published
 reading still says `UNKNOWN`. A recompute that settles where it was is no change, one
 that settles elsewhere is a change on the tick that reads it, and with nothing settled
 yet the placeholder is compared as read. Beside the remark ids the baseline keeps one
@@ -170,7 +170,7 @@ brief read before the dispatch), so a refused fire, a process that stops before 
 lands, or a re-aim while the turn is in flight holds nothing. A later tick whose partial
 reading has that
 same digest, taken the same way so a still-computing fact reads as its last settled
-value, is held (`gate.py` `_holds_short_reading`): no judge call, no baseline commit,
+value, is held (`monitoring/gated_rules.py` `_holds_short_reading`): no judge call, no baseline commit,
 no quiet counter, and one notice row on the owning session naming why the reading is
 short and when the next turn is due. `short_reading_held` counts the repeats and is
 written durably before the held tick returns (a refused write delivers instead), and the
@@ -196,7 +196,7 @@ recomputing mergeability (both `mergeability` and `merge_state` read `UNKNOWN`,
 `_conflict_still_computing`) keeps the `delivered_conflicting` already recorded, as the
 reading digest keeps the last settled value, so the settled reading after a base move does
 not re-announce a conflict the owner was already shown. On a tick that would otherwise go quiet --
-the judge answered QUIET, or no judge ran -- `gate.py` `_newly_blocked` subtracts that
+the judge answered QUIET, or no judge ran -- `monitoring/gated_rules.py` `_newly_blocked` subtracts that
 basis from the live reading's blockers (`_reading_blockers`, read from the same typed facts
 the classifier and the reading digest read; a conflict normalised as `CONFLICTING`
 mergeability or a `DIRTY` merge state): a failing check whose identity is not in the basis,
@@ -348,6 +348,9 @@ sign-in command to run before restarting (`gh auth login` for `github_pull_reque
 terminal section (`SessionAutomationPopover.tsx`, catalog key `provider_setup_hint`), in
 the same words. Any other kind keeps the generic setup sentence: an Azure DevOps setup
 stop can also mean a missing `azure-devops` extension, which that sentence cannot name.
+A watch stopped on `provider_setup` or `provider_authentication` can also leave the
+notice's words as one line in its chat
+([monitor-architecture](monitor-architecture.md) has the conditions).
 
 `autonudge.runtime_budget_exceeded` (a module function in `autonudge_service/model.py`)
 measures a configured budget of awake
@@ -453,6 +456,35 @@ The reading itself:
   defaults to `filter=latest` (one row per name), which would drop the stale attempt
   server-side before `_collapse` ever sees it, and a verdict that flipped on re-run
   would then be read as whichever row the server happened to keep.
+* Rows that fold apart can still publish one name: a credential replaced, a character
+  folded, or a check run and a commit status sharing a name. The delivered-failure basis
+  therefore reads `failed_identities` (each failing name plus its mark) in place of the
+  names when a row is marked (`_mark_of`). A mark starts with `|`, which no published name
+  holds. A commit status is marked `|status`, and a row
+  whose job name holds ` / ` (or is also its workflow or app) is marked with where the name
+  starts. A name
+  that is not spelled as the forge spells it (folded or clipped) is marked with a plain
+  digest of the row's key, so a still-red check keeps its mark across a gateway restart.
+  When the name as the forge spells it holds a credential, the digest is taken under a
+  random per-process key that is written nowhere, so a guessed credential cannot be
+  checked against it; the key's workflow lane is digested the same way when the workflow
+  holds one (`_lane_of`). A mark depends on the row alone, never on the rest of the board.
+  Published names carry no mark. A gateway restart changes the keyed marks, so a
+  still-red check among them wakes the watch once more.
+* A failing Actions job is marked `|w` plus a digest of its name and one of its workflow
+  (`_lane_mark`), because two workflows can define one job name and run on different
+  commits, where no board shows both. Its workflow is asked for once per run, after every
+  other read of the tick, and the answer goes into the mark alone: the published name and
+  the fold do not change. `_was_delivered` (`monitoring/gated_rules.py`) compares the
+  digests, so a namesake that appears or leaves does not announce the job again. A run whose
+  workflow could not be read is marked without one and leaves the reading whole; then the
+  job's name decides, so a failed lookup wakes nobody. The mark ends on the plain mark the row
+  would have without the digests, so a job delivered before jobs carried them is not announced
+  again. Such a run is asked about again after 15 minutes (`_workflows_for_marks`). A
+  commit status keeps its own mark when it links to an Actions run. If the delivered reading was the one with the failed lookup, another
+  workflow's job of that name stays quiet until the next delivery. The reading digest leaves
+  `failed_identities` out, so a repeated short reading is held only while it shows no new
+  blocker.
 * The identity a row folds under is its WORKFLOW, not the app that posted it. Every
   GitHub Actions row carries one app slug, so the slug cannot separate two workflow
   files that each define a job of the same name, and folding those lets one

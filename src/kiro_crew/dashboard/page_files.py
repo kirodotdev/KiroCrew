@@ -22,6 +22,7 @@ from kiro_crew import served_dist
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard.dist_file_response import DistFileResponse
 from kiro_crew.dashboard.urls import DASHBOARD_HTML_NOT_FOUND_MARKER
+from kiro_crew.edition_locks import preview_on
 from kiro_crew.executors import discovery_executor
 
 _STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -181,6 +182,8 @@ def _theme_payload(cfg: KiroCrewConfig) -> dict[str, object]:
         "onboarded": cfg.dashboard.onboarded,
         "import_onboarded": cfg.dashboard.import_onboarded,
         "crewmates_onboarded": cfg.dashboard.crewmates_onboarded,
+        # On, the dashboard ends first run without its screens.
+        "first_run_cards": preview_on("first_run_cards", cfg),
     }
 
 

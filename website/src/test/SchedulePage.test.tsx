@@ -504,6 +504,7 @@ describe('SchedulePage write-capable preset indicator', () => {
     // Dismiss the create dialog, then re-open the gallery and pick the SAME
     // preset again.
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard schedule' }))
     await waitFor(() => expect(screen.getByLabelText('Browse schedule templates')).toBeInTheDocument())
     await openGallery()
     await screen.findByRole('dialog')
@@ -885,7 +886,7 @@ describe('SchedulePage failed-job error surface', () => {
     fireEvent.click(await screen.findByText('Nightly report'))
 
     const notice = await screen.findByTestId('schedule-job-full-text-error')
-    expect(notice).toHaveTextContent("Couldn't load the full text of the last run, so the text below may be cut short.")
+    expect(notice).toHaveTextContent('The full text of the last run did not load, and the text below may be cut short.')
     expect(notice).not.toHaveTextContent('job not found')
     expect(screen.getByTestId('schedule-job-last-output')).toHaveTextContent('first lines')
 

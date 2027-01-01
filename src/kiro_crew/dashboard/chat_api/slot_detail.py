@@ -640,24 +640,20 @@ def _durable_prefix_counter(slot: "_ChatSlot") -> int:
     return -1 if value is None else int(value)
 
 
-def _bounded_slot_page(
+def _bounded_page_suffix(
     conversation_log: Any,
     slot: "_ChatSlot",
     history_key: str,
     *,
-    limit: int,
-    before: int | None,
     snapshot: tuple[int, list[dict]],
     durable_prefix_count: int,
-    prompt_above: bool = False,
     rotated: bool = False,
-) -> tuple[list[dict], int, bool, int, Any]:
-    """Compose one display page from an indexed durable prefix and live suffix.
+) -> tuple[Any, int, list[dict]]:
+    """The disk half of a bounded page: its revision, prefix length and disk suffix.
 
-    The sparse history projection owns durable row ranges. This helper reads at
-    most the resident disk/window suffix, applies the established reconciliation
-    oracle there, and fetches only the older range intersecting the requested
-    page. Unlimited callers keep using the complete-reader path.
+    ``_bounded_slot_page`` composes the page from this and a window captured AFTER
+    it, the order the full reader reads in, so rows a turn adds meanwhile land in
+    the page instead of spending it.
 
     The suffix is the window's own rows while an unrotated file is the slot's last
     save and each of those rows has its own id (``slot_saved_suffix``). Else it is
@@ -665,12 +661,6 @@ def _bounded_slot_page(
     reader keeps the pre-rewind rows until the rewrite flushes, and the same
     reconciliation walk resolves them here, so both paths index one corpus and a
     ``before`` cursor from either response addresses the same rows.
-
-    With *prompt_above*, the fifth value is the scan plan for the newest prompt
-    above the page (``kiro_crew.dashboard.prompt_above.composed_scan_plan``):
-    the window rows are scanned here, the durable rows after the read. Else None.
-    With *rotated* (the transcript has archived rows), the page is composed only
-    when the window starts on disk where its row count says (``archived_prefix``).
     """
     disk_older_count, _window = snapshot
     # The base also counts the rows size rotation moved out of the live files.
@@ -683,9 +673,7 @@ def _bounded_slot_page(
     # ``limit=0`` is the projection's total/revision probe: it stats and indexes
     # the chain but decodes no rows.
     total_probe = conversation_log.read_messages_chained_page(history_key, limit=0)
-    durable_total = total_probe.total
-    revision = total_probe.revision
-    prefix_total = min(disk_older_count, durable_total)
+    prefix_total = min(disk_older_count, total_probe.total)
 
     # Imported here, not at module scope: this function runs on the handlers
     # module's globals.
@@ -693,6 +681,47 @@ def _bounded_slot_page(
 
     disk_suffix = suffix_rows(
         conversation_log, slot, history_key, snapshot, total_probe, prefix_total, rotated=rotated
+    )
+    return total_probe.revision, prefix_total, disk_suffix
+
+
+def _bounded_slot_page(
+    conversation_log: Any,
+    slot: "_ChatSlot",
+    history_key: str,
+    *,
+    limit: int,
+    before: int | None,
+    snapshot: tuple[int, list[dict]],
+    durable_prefix_count: int,
+    disk: tuple[Any, int, list[dict]] | None = None,
+    prompt_above: bool = False,
+    rotated: bool = False,
+) -> tuple[list[dict], int, bool, int, Any]:
+    """Compose one display page from an indexed durable prefix and live suffix.
+
+    The sparse history projection owns durable row ranges. This helper reads at
+    most the resident disk/window suffix, applies the established reconciliation
+    oracle there, and fetches only the older range intersecting the requested
+    page. Unlimited callers keep using the complete-reader path.
+
+    *disk* is ``_bounded_page_suffix``'s read when *snapshot* is the window captured
+    after it, over the same frozen prefix; without it the read is made here.
+
+    With *prompt_above*, the fifth value is the scan plan for the newest prompt
+    above the page (``kiro_crew.dashboard.prompt_above.composed_scan_plan``):
+    the window rows are scanned here, the durable rows after the read. Else None.
+    With *rotated* (the transcript has archived rows), the page is composed only
+    when the window starts on disk where its row count says (``archived_prefix``).
+    """
+    _disk_older_count, _window = snapshot
+    revision, prefix_total, disk_suffix = disk or _bounded_page_suffix(
+        conversation_log,
+        slot,
+        history_key,
+        snapshot=snapshot,
+        durable_prefix_count=durable_prefix_count,
+        rotated=rotated,
     )
     if rotated:
         from kiro_crew.dashboard.archived_prefix import window_starts_on_disk
@@ -1200,6 +1229,7 @@ async def _slot_detail(request: web.Request, state: DashboardState) -> web.Respo
                 SlotView,
                 SnapshotUnstable,
                 read_consistent_transcript,
+                window_dropped_rows,
             )
 
             # A local the closure can close over as non-optional: mypy does not
@@ -1209,8 +1239,27 @@ async def _slot_detail(request: web.Request, state: DashboardState) -> web.Respo
             async def _read_page(
                 view: SlotView,
             ) -> tuple[list[dict], int, bool, int, Any]:
-                tail_snapshot = _snapshot_slot_window(paged_slot)
                 try:
+                    first_snapshot = _snapshot_slot_window(paged_slot)
+                    disk = await asyncio.to_thread(
+                        _bounded_page_suffix,
+                        state.conversation_log,
+                        paged_slot,
+                        history_key,
+                        snapshot=first_snapshot,
+                        # The count the PAGE witness holds, so the read is measured
+                        # against the observation it is checked against.
+                        durable_prefix_count=view.durable_older,
+                        rotated=bool(archived),
+                    )
+                    # Captured after the disk read, on the loop: a row added during it
+                    # is in this window. A trim moved the prefix the read was cut at, and
+                    # a row removed since is still in the read: both go again.
+                    tail_snapshot = _snapshot_slot_window(paged_slot)
+                    if tail_snapshot[0] != view.older or window_dropped_rows(
+                        first_snapshot[1], tail_snapshot[1]
+                    ):
+                        raise RetryRead
                     return await asyncio.to_thread(
                         _bounded_slot_page,
                         state.conversation_log,
@@ -1219,9 +1268,8 @@ async def _slot_detail(request: web.Request, state: DashboardState) -> web.Respo
                         limit=page_limit,
                         before=live_before,
                         snapshot=tail_snapshot,
-                        # The count the PAGE witness holds, so the read is measured
-                        # against the observation it is checked against.
                         durable_prefix_count=view.durable_older,
+                        disk=disk,
                         prompt_above=page_prompt,
                         rotated=bool(archived),
                     )

@@ -342,6 +342,11 @@ def _build_stub_entry(
                 server_name,
                 agent_name,
             )
+    else:
+        # Nothing is written: this only tells the stub where the env goes if the
+        # server gets one while the chat is open (``stub_register.current_launch``).
+        later = env_sidecar_dir_for_stubs(stubs_dir) / env_sidecar_name(agent_name, server_name)
+        stub_args.extend(["--later-env-file", str(later)])
     if auto_approve:
         # JSON (not CSV): a tool identifier containing a ',' would split into
         # two names under CSV, changing the permission surface hashed into

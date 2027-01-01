@@ -60,10 +60,11 @@ from kiro_crew.dashboard.handlers.knowledge_sync import (
     _url_refusal_response,
 )
 from kiro_crew.dashboard.origin import is_direct_local_request
+from kiro_crew.knowledge.folder_watcher import max_files_prop  # noqa: F401 -- the facade serves it
 from kiro_crew.knowledge.folder_watcher import (
     estimate_scan_cost,
     folder_chunk_budget,
-    max_files_prop,
+    scan_max_files,
     walk_filters,
 )
 from kiro_crew.knowledge.ingestion import _redact
@@ -817,8 +818,10 @@ async def _insert_bedrock_source(  # type: ignore[no-untyped-def]
         return web.json_response(
             {
                 "error": (
-                    "could not check the existing Bedrock Knowledge Base "
-                    "source, so nothing was added; try again"
+                    (
+                        "The existing Bedrock Knowledge Base source could not be checked. Try "
+                        "again."
+                    )
                 ),
                 "code": "bedrock_kb_conflict_check_failed",
             },
@@ -831,8 +834,10 @@ async def _insert_bedrock_source(  # type: ignore[no-untyped-def]
         return web.json_response(
             {
                 "error": (
-                    "the source could not be registered with the account "
-                    "confirmation, so nothing was added; try again"
+                    (
+                        "The source could not be registered with the account confirmation. Try "
+                        "again."
+                    )
                 ),
                 "code": "bedrock_kb_attestation_failed",
             },
@@ -1146,8 +1151,9 @@ async def add_source(request: web.Request) -> web.Response:
                 **walk_filters(properties, source_type),
             )
             file_count = len(discovered)
+            # The cap the scan applies, so max_files 0 previews every file capped.
             cost = await asyncio.to_thread(
-                estimate_scan_cost, discovered, max_files=max_files_prop(properties)
+                estimate_scan_cost, discovered, max_files=scan_max_files(properties)
             )
 
         # Store with pending_confirmation status

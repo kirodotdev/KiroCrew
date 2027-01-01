@@ -1697,6 +1697,7 @@ def test_a_pull_request_merge_commit_is_measured_against_its_first_parent(
     _run_git(git_repo, "checkout", "-q", "main")
     _run_git(git_repo, "merge", "-q", "--no-ff", "-m", "merge", "change")
     monkeypatch.setenv("GITHUB_BASE_REF", "main")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     base, how = merge_base(git_repo)
     assert base == before and "first parent" in how
     assert change_risen(git_repo, base) == {("K6-raw-environ-write", "test/test_b.py"): (1, 0)}
@@ -1724,6 +1725,7 @@ def test_a_ci_checkout_needs_depth_two_to_compare(git_repo, monkeypatch, depth) 
     _run_git(git_repo, "merge", "-q", "--no-ff", "-m", "merge", "change")
     checkout = _ci_shaped_checkout(git_repo, git_repo.parent / f"ci-{depth}", depth)
     monkeypatch.setenv("GITHUB_BASE_REF", "main")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     base, how = merge_base(checkout)
     if depth == 1:
         assert base is None, how

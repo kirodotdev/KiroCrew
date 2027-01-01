@@ -1,5 +1,6 @@
 # A Mac that cannot grow its swap stops its heaviest background jobs
 
+Summary: On macOS, while the kernel reports memory pressure CRITICAL and swap cannot grow (under 4 GiB of room in the swap files and on their volume), a thread that does not wait for the event loop stops the heaviest background jobs, several in one pass, until there is enough room, each with a notice in its chat; while swap can grow this rule stops nothing (supersedes the 2026-12-20 Mac memory-reading entry in part).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-27
 Supersedes: 2026-12-20-with-the-runtime-fabric-on-a-mac-holds-no-work-back-for-a-memory-reading.md (in part: "holds back or refuses no work for a memory reading", only while the macOS kernel reports memory pressure CRITICAL and swap cannot grow)

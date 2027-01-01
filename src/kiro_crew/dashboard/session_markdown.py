@@ -66,6 +66,15 @@ fails the export, through the ordinary audited failure: a document with a guess 
 it would be a reading copy that hides turns without saying so, which is worse than
 no document.
 
+**A message too long to parse is shown as plain text without one.** A parse
+builds more than ten times the message's size in line tables and tokens, so one
+pasted log would make the whole export slow and memory-heavy. A message longer
+than :data:`_MAX_PARSE_CHARS` skips it and is written inside the same kind of
+fence (:func:`_plain_text_chunks`), and that fence needs no parse to be trusted.
+The role heading before it is a top-level heading, so the fence opens at the top
+level, where a backtick fence ends only on a line of at least its own length of
+backticks, and the message holds no run that long.
+
 **Where the guard stops.** Its boundary is CommonMark's: what the parser itself
 reports as swallowing the next heading. What a given HTML renderer does with raw
 HTML that CommonMark treats as ended is that renderer's contract — an element
@@ -254,6 +263,11 @@ def _boundary(content: str) -> str:
 #: disagrees with its own terminator, never a count an ordinary message nears.
 _MAX_CLOSERS = 8
 
+#: The longest message, in characters, that is parsed. A longer one is written as
+#: plain text without a parse (see the module docstring). A message that long is
+#: almost always a pasted log, file or tool output, which reads as well as source.
+_MAX_PARSE_CHARS = 256 * 1024
+
 #: CommonMark §4.6 conditions 1-5: the HTML blocks that run until their own
 #: terminator, past any number of blank lines. Each entry is the opener (matched
 #: against the block's first line) and the closer that ends it. Conditions 6
@@ -373,24 +387,37 @@ def _unterminated_blocks(content: str) -> str:
         closers.append(closer)
 
 
-def _fenced(content: str) -> str:
+def _plain_text_chunks(content: str) -> Iterator[str]:
     """*content* as plain text: inside one backtick fence longer than any run it holds.
 
-    The fallback for a message :func:`_unterminated_blocks` could not settle. A
-    backtick fence ends only on a line of at least its own length of backticks, so
-    one longer than the longest run in the message — counted anywhere in it, not
-    only at the start of a line — cannot be ended from inside, and the message
-    cannot reach the headings after it however it is built. The fence is at least
-    three long, the shortest that opens one.
+    A backtick fence ends only on a line of at least its own length of backticks,
+    so one longer than the longest run in the message — counted anywhere in it,
+    not only at the start of a line — cannot be ended from inside, and the message
+    cannot reach the headings after it however it is built. Three is the shortest
+    fence that opens one, so only runs of three or more can lengthen it. Those are
+    measured one at a time rather than collected, so a long message of short runs
+    costs one scan and no list.
 
+    Yielded as the fence, the message and the closing fence, so the message is
+    written without being copied.
+    """
+    runs = re.finditer(r"`{3,}", content)
+    longest = max((run.end() - run.start() for run in runs), default=0)
+    fence = "`" * max(3, longest + 1)
+    yield f"{fence}\n"
+    yield content
+    yield f"{fence}\n" if content.endswith("\n") else f"\n{fence}\n"
+
+
+def _fenced(content: str) -> str:
+    """*content* as plain text (:func:`_plain_text_chunks`), verified by a parse.
+
+    The fallback for a message :func:`_unterminated_blocks` could not settle.
     Verified by the same parse as a closer rather than trusted: the result is
     parsed exactly as the file will carry it, and :class:`ValueError` is raised if
     the stand-in heading does not survive, so an unproven wrapper is never written.
     """
-    longest = max(map(len, re.findall(r"`+", content)), default=0)
-    fence = "`" * max(3, longest + 1)
-    body = content if content.endswith("\n") else content + "\n"
-    fenced = f"{fence}\n{body}{fence}\n"
+    fenced = "".join(_plain_text_chunks(content))
     boundary = _boundary(content)
     if not _markdown_need(_probe(fenced, [], boundary), boundary)[0]:
         raise ValueError("session_markdown: a message could not be shown as plain text")
@@ -469,9 +496,14 @@ def iter_session_markdown(bundle: dict[str, Any]) -> Iterator[str]:
         yield _SEPARATOR
         yield _message_heading(message)
         content = str(message.get("content", "") or "")
-        if not content.strip():
+        # isspace() rather than strip(), which copies the message to test it.
+        if not content or content.isspace():
             continue
         yield "\n"
+        if len(content) > _MAX_PARSE_CHARS:
+            # Too long to parse, and plain text needs no parse (module docstring).
+            yield from _plain_text_chunks(content)
+            continue
         try:
             closing = _unterminated_blocks(content)
         except ValueError:

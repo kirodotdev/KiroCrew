@@ -231,6 +231,10 @@ class TestApplierTerminalSignal:
         assert out.ends_turn is False
         assert out.text == sda.QUIET_END_REFUSED_USER_TURN
         assert out.text.startswith("Error:")
+        # The refusal is read in the same turn, so it asks for the text reply
+        # there, before the turn ends with none and a recovery turn is injected.
+        assert "in text now, in this same turn" in out.text
+        assert "Do not call nothing_to_do again" in out.text
 
     def test_a_channel_turn_is_refused_until_it_carries_wake_provenance(self):
         """The channel driver cannot yet tell a human's message from a loop's
@@ -556,11 +560,20 @@ def _stub_state(tmp_path):
     return state
 
 
-async def _drive_turn(state, slot, events, monkeypatch, *, self_wake: bool = True):
+async def _drive_turn(
+    state,
+    slot,
+    events,
+    monkeypatch,
+    *,
+    self_wake: bool = True,
+    clients: list | None = None,
+    monitor_completion=None,
+):
     """Stream *events* through the REAL ``_run_chat`` with the REAL applier, and
     record every recovery turn the runner queued. ``self_wake`` drives the turn
     as a monitor wake (the designed caller); False drives it as a person's
-    message."""
+    message. *clients*, when given, receives the client the turn ran on."""
     from kiro_crew.dashboard import chat_runner
 
     async def _stream(_msg):
@@ -572,7 +585,10 @@ async def _drive_turn(state, slot, events, monkeypatch, *, self_wake: bool = Tru
     client.stream_command = _stream
     client.context_usage_pct = MagicMock(return_value=1.0)
     client.client = None
+    client.cancel = AsyncMock()
     state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
+    if clients is not None:
+        clients.append(client)
 
     queue_calls: list = []
     queue_insert = type(slot).queue_insert
@@ -596,6 +612,7 @@ async def _drive_turn(state, slot, events, monkeypatch, *, self_wake: bool = Tru
             "patrol",
             _directive_user_origin=not self_wake,
             _directive_self_wake=self_wake,
+            monitor_completion=monitor_completion,
         )
     finally:
         tasks = list(state._background_tasks)

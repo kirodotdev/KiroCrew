@@ -1011,7 +1011,7 @@ describe('CrewEditorNextDialog — Capabilities view (read-only two bands)', () 
     const dialog = await openNew()
     fireEvent.click(within(dialog).getByTestId('next-rail-builtFrom'))
     const added = await within(dialog).findByTestId('next-band-added')
-    expect(within(added).getByTestId('next-band-added-empty')).toHaveTextContent('oncall is a built-in agent, so nothing can be added to it here.')
+    expect(within(added).getByTestId('next-band-added-empty')).toHaveTextContent('oncall is a built-in agent. Nothing can be added to it here.')
     expect(added).not.toHaveTextContent('Add abilities')
     expect(within(dialog).queryByTestId('next-pane-advanced')).toBeNull()
   })
@@ -1341,7 +1341,7 @@ describe('CrewEditorNextDialog — Behavior / Approvals', () => {
     await within(approvals).findByRole('button', { name: 'Save approvals' })
     fireEvent.click(within(approvals).getByTestId('next-approvals-save'))
     const refusal = await within(approvals).findByTestId('next-approvals-op-error')
-    expect(refusal).toHaveTextContent("oncall's agent file crew-3f9a1c2e7b4d.json was edited outside this page in a setting this page cannot show, so Save cannot write the fix.")
+    expect(refusal).toHaveTextContent("oncall's agent file crew-3f9a1c2e7b4d.json was edited outside this page in a setting this page cannot show.")
     expect(refusal).toHaveTextContent('Undo that outside edit in crew-3f9a1c2e7b4d.json, then reload this page.')
     // The agents folder depends on KIRO_HOME, a pod, or the file's scope, and the 409 names only the file.
     expect(refusal).not.toHaveTextContent('~/.kiro')
@@ -1464,6 +1464,25 @@ describe('CrewEditorNextDialog — Behavior / Approvals', () => {
     expect(await within(dialog).findByTestId('next-approvals-expanded')).toBeInTheDocument()
   })
 
+  it('says before Save when the save restarts the shared MCP servers for every chat', async () => {
+    mockCaps.preview.mockResolvedValue({
+      ...CAPS_VIEW, preview_token: 'tok-1', impact: [],
+      restarts: [
+        { field: 'restarts_part', part: 'mcp_broker', label: 'Restarts', after: 'the shared MCP servers' },
+        { field: 'restart_interrupts', part: 'mcp_broker', label: 'Interrupts', after: '...' },
+        { field: 'restart_scope', part: 'mcp_broker', label: 'Affects', after: 'Every chat on this gateway, not only this Bot' },
+      ],
+    } as CapabilityPreview)
+    const dialog = await openNew()
+    fireEvent.click(within(dialog).getByTestId('next-rail-approvals'))
+    const approvals = await within(dialog).findByTestId('next-approvals')
+    fireEvent.click(within(approvals).getByTestId('next-approval-toggle-fs_read'))
+    fireEvent.click(await within(approvals).findByTestId('next-approvals-save'))
+    const note = await within(dialog).findByTestId('next-approvals-restart')
+    expect(note.textContent).toContain('Changing this restarts the shared MCP servers')
+    expect(within(dialog).getByTestId('next-approvals-restart-scope')).toBeInTheDocument()
+  })
+
   it('threads hideKindBadge and the slug member_id to the Schedules pane', async () => {
     wakeProps.last = null
     const dialog = await openNew()
@@ -1496,7 +1515,7 @@ describe('CrewEditorNextDialog — Behavior / Approvals', () => {
     expect(within(dialog).queryByTestId('next-model-pin-unserved')).toBeNull()
     // It says why the pick is not the model in use: which harness lacks it.
     expect(readout).toHaveTextContent(
-      `${acpBackendName({ id: 'codex' })} doesn't offer claude-fable-5, so this bot runs on openai.gpt-5.6-terra.`,
+      `${acpBackendName({ id: 'codex' })} does not offer claude-fable-5. This bot runs on openai.gpt-5.6-terra.`,
     )
     expect(within(dialog).queryByTestId('next-model-uses-line')).toBeNull()
   })
@@ -1516,7 +1535,7 @@ describe('CrewEditorNextDialog — Behavior / Approvals', () => {
     })
     const dialog = await openNew()
     const line = await within(dialog).findByTestId('next-model-auto-instead')
-    expect(line).toHaveTextContent("Codex doesn't offer claude-fable-5, so a model is picked automatically.")
+    expect(line).toHaveTextContent("Codex does not offer claude-fable-5. A model is picked automatically.")
     expect(within(dialog).queryByTestId('next-model-uses-line')).toBeNull()
     expect(within(dialog).queryByTestId('next-model-runs-instead')).toBeNull()
   })

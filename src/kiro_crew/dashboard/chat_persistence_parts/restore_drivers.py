@@ -132,8 +132,10 @@ _TAIL_CLS_BOUND = 1024
 #: ``optionAction`` (``is_option_note_row``), without which the ask the chip
 #: answered reads as waiting on the person, and the mark of a row the person wrote
 #: (``human``), by which the notification inbox names what they asked, and of one that
-#: joined a running turn (``steer``), by which it finds where the turn began. Each is kept
-#: only as a short scalar; a posted note's ``noteSession`` stamp
+#: joined a running turn (``steer``), by which it finds where the turn began, and the ids of
+#: the deliveries a row took (``inboxDeliveryId``), by which ``cut_turn`` tells a wake-up, with the marks of an
+#: automatic retry (``recoveryTurnId``, ``cutTurn``).
+#: Each is kept only as a short scalar, or a short list of them for the ids; a posted note's ``noteSession`` stamp
 #: (``is_posted_note_row``) is kept as ``True``, since the summary reads it as a flag
 #: and a session key can run past the bound. Every other key (tool payloads,
 #: variants, records) is left out of the tail.
@@ -148,8 +150,12 @@ _TAIL_META_KEYS = (
     "optionAction",
     "human",
     "steer",
+    "inboxDeliveryId",
+    "recoveryTurnId",
+    "cutTurn",
 )
 _TAIL_SCALAR_BOUND = 128
+_TAIL_LIST_BOUND = 32
 
 
 def _bounded_text(text: str) -> str:
@@ -165,6 +171,14 @@ def _short_scalar(value: object) -> object | None:
     if isinstance(value, str) and len(value) <= _TAIL_SCALAR_BOUND:
         return value
     return None
+
+
+def _tail_meta_value(value: object) -> object | None:
+    """*value* when a tail row keeps it: a short scalar, or a short list of them."""
+    if isinstance(value, list):
+        short = 0 < len(value) <= _TAIL_LIST_BOUND
+        return value if short and all(_short_scalar(one) is not None for one in value) else None
+    return _short_scalar(value)
 
 
 def _display_tail(rows: list[dict], *, raw: bool = False) -> list[dict]:
@@ -199,7 +213,7 @@ def _display_tail(rows: list[dict], *, raw: bool = False) -> list[dict]:
             kept = {
                 key: value
                 for key in _TAIL_META_KEYS
-                if (value := _short_scalar(meta.get(key))) is not None
+                if (value := _tail_meta_value(meta.get(key))) is not None
             }
             if meta.get("noteSession"):
                 kept["noteSession"] = True

@@ -20,6 +20,7 @@ import threading
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime, timezone
+from pathlib import Path
 
 from kiro_crew.config import config_history, owner_marks
 from kiro_crew.config.bot_loss import Holdings, holdings
@@ -348,6 +349,24 @@ def owner_replaces() -> Iterator[None]:
                 _known, _seen = ({}, ""), None
                 _close()
         _load_again()
+
+
+def owner_restored(installed: Path) -> None:
+    """A **Replace** by the owner, in any process, put a copy of *installed* in place.
+
+    It went past the config writer, so it is kept as a version here: the next start then
+    compares with it, not with the settings the owner replaced. A loss told before it ends.
+    Read from the backup's own file: the live one may have changed since.
+    """
+    from kiro_crew.config.config_history_writes import keep_version
+
+    try:
+        content = installed.read_bytes()
+    except OSError:
+        logger.debug("bots missing: the restored settings could not be read", exc_info=True)
+        return
+    if keep_version(content, landed=True):
+        owner_marks.drop(owner_marks.BOTS_MISSING)
 
 
 def loss() -> Loss | None:

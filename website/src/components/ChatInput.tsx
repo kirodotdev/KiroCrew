@@ -12,7 +12,7 @@ import { OverlayPortal } from './overlayRoot'
 import { useQueryClient } from '@tanstack/react-query'
 import { useBranding } from '../hooks/useBranding'
 import { useAppStore, useAppDispatch } from '../store'
-import { switchSlot } from '../store/chatSlice'
+import { selectPendingTurn, switchSlot } from '../store/chatSlice'
 import { useSlotId } from '../providers/SlotContext'
 import { emitComposeIntent, makesText } from '../lib/composeIntent'
 import { offlineProps } from '../utils/offline'
@@ -46,7 +46,7 @@ import PasteHoverLayer from './PasteHoverLayer'
 import FollowUpBar from './FollowUpBar'
 import { platformShortcut } from '../utils/platform'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
-import { useComposerDraftText, useComposerMentionSlice, useComposerPasteSlice, useComposerVoiceSlice } from '../chat-core/composer/Composer'
+import { useComposerDraftText, useComposerMentionSlice, useComposerOwnDraft, useComposerPasteSlice, useComposerVoiceSlice } from '../chat-core/composer/Composer'
 import { useComposerTreeDrop } from './composerTreeDrop'
 import { hasListLine } from './composerListIndent'
 import { useStopEscapeHatch } from '../hooks/useStopEscapeHatch'
@@ -95,6 +95,7 @@ import { useHeldPromptRecall } from './chat-input/heldPromptRecall'
 import { useUndoHistory } from '../chat-core/composer/undoHistory'
 import { useOptimizeBeforeSend, usePromptOptimizer, usePromptOptimizerEnabled } from './chat-input/optimizer'
 import { usePasteTokens } from '../chat-core/composer/pasteEditor'
+import { useOwnDraft } from '../chat-core/composer/ownDraft'
 import { FilePreviewStrip } from './chat-input/FilePreviewStrip'
 import { UploadingStrip } from './chat-input/UploadingStrip'
 import { useComposerUploadsRunning } from '../utils/composerSendHolds'
@@ -103,6 +104,7 @@ import { useTypingLockKeys } from './chat-input/typingLockKeys'
 import { COMPOSER_ONE_ROW_RADIUS, COMPOSER_RIM_FROM_PX, ONE_ROW_CLUSTER_PAD_PX, ONE_ROW_TEXT_PAD } from './chat-input/oneRowLayout'
 import { ComposerAttach } from '../chat-core/composer/Attach'
 import { afterSlide, forgetAfterSlide, slideHeld } from '../utils/panelSlide'
+import { isHiddenBox } from '../utils/hiddenBox'
 
 /* The chat composer. This module is its only import path: the default export
    is the memoized component every host renders, and the named exports below
@@ -156,7 +158,7 @@ function ChatInput({
   onScreenshot,
   onUploadFiles,
   uploading = false,
-  holdSend = false,
+  holdSend = false, holdSendReason = i18nT('components.chatInput.send_waits_for_upload'),
   uploadSlot,
   pendingFiles = [],
   pendingDirs = [],
@@ -204,6 +206,7 @@ function ChatInput({
   projectLocked = false,
   projectSwitching = false,
   compacting = false,
+  onCompact,
   stopDeclined = false,
   onStop,
   stopShortcut = false,
@@ -246,6 +249,7 @@ function ChatInput({
   onAutomationChange,
   automationCreationReady,
   automationSnapshotFailed,
+  automationAbsenceUnproven,
   sessionMode,
   sendOnEnter: sendOnEnterProp,
   followUpOptions,
@@ -272,6 +276,7 @@ function ChatInput({
   slotApprovalChrome = true,
   promptOptimizer: promptOptimizerProp = true,
   inlineToolbarWhileFits = false,
+  safetyReasonAbove = false,
   promptStash: promptStashEnabled = true,
   collapsible = false,
   connected = true,
@@ -290,7 +295,6 @@ function ChatInput({
   const pasteSlice = useComposerPasteSlice()
   const pasteBlocks = pasteSlice ? pasteSlice.blocks : pasteBlocksProp
   const onPasteBlocksChange = pasteSlice ? pasteSlice.set : onPasteBlocksChangeProp
-  const holdSendReason = i18nT('components.chatInput.send_waits_for_upload')
   // Dictation state comes from the Composer root's Voice atom (mounted by the
   // root beside this input), not from host-wired props: one hook, the same
   // values the atom computes for every surface, and a host cannot forget to
@@ -609,6 +613,28 @@ function ChatInput({
     : 'components.chatInput.continue_thread')
   // A peer session's threshold is the peer's; this machine has none to show.
   const autoCompactThreshold = useAutoCompactThreshold({ activeSlot: sessionOnPeer ? null : activeSlot, ctxPopoverOpen, queryClient, dispatch })
+  // The popover's manual compaction. A peer session compacts on its own gateway,
+  // and a composer with no chat yet has nothing to fold.
+  // A press is held by the mark a send leaves on its chat until the server
+  // confirms the turn (`selectPendingTurn`): the popover reads it, and a press
+  // reads it here first, so no second `/compact` goes out behind the first.
+  const runCompact = useCallback(() => {
+    if (!onCompact || !activeSlot || selectPendingTurn(chatStore.getState(), activeSlot)) return
+    onCompact()
+  }, [onCompact, activeSlot, chatStore])
+  // Why the composer takes no send, in the composer's own words: the popover
+  // shows it under the control it holds. A host that says its reason elsewhere
+  // locks the composer with an empty one, and the control is held all the same.
+  const compactUnavailable = !connected
+    ? offlinePlaceholder
+    : typingLock
+      ? i18nT(typingLock.tookOver ? 'sharedCrew.composer_taken_over' : 'sharedCrew.composer_locked', { name: typingLock.holderName })
+      : disabled
+        ? (lockedPlaceholder ?? i18nT('components.chatInput.stopping'))
+        : null
+  const compactControl = useMemo(() => (onCompact && activeSlot && !sessionOnPeer
+    ? { slot: activeSlot, run: runCompact, stopping: !!stopState && stopState !== 'idle', unavailable: compactUnavailable }
+    : null), [onCompact, runCompact, activeSlot, sessionOnPeer, stopState, compactUnavailable])
   const { composerCollapsed, collapsedBarRef, collapseComposer, expandComposer, collapsedDraftLine } = useComposerCollapse({ collapsible, composerControl, value })
   // The message box's guide scope (`composer.box`): a step through the
   // collapsed bar completes the moment the box reads open again.
@@ -618,6 +644,12 @@ function ChatInput({
   // so it doesn't re-create on every keystroke.
   const valueRef = useRef(value)
   valueRef.current = value
+  // `onEdit` is a change of the field, the person's own when `own`. Everything the page puts in by
+  // itself goes through `onChange`.
+  const ownDraft = useComposerOwnDraft()
+  useOwnDraft(ownDraft, slotId, value)
+  const onEdit = useCallback((v: string, own: boolean, typing?: boolean) => { if (own) ownDraft.edit(valueRef.current, v, typing); onChange(v) }, [ownDraft, onChange])
+  const onOwnEdit = useCallback((v: string, typing?: boolean) => onEdit(v, true, typing), [onEdit])
   // Mirror the paste blocks so the undo-recording effect (keyed on
   // [value, autoFocusKey], not pasteBlocks) always snapshots the freshest set.
   const pasteBlocksRef = useRef(pasteBlocks)
@@ -670,7 +702,7 @@ function ChatInput({
     attachListContinuation(textarea)
   }, [setTextareaRef, attachListContinuation])
   const { optimizeError, setOptimizeError, optimizePending, optimizing, optimizePrompt, cancelOptimize, optimizeBusy, sayBusy } = usePromptOptimizer({
-    slotId, chatStore, valueRef, pasteBlocks, onChange, onOptimizeResult, lexicalComposer, lexicalLoadFailed, composerControl, placeCaret, inputRef,
+    slotId, chatStore, valueRef, ownDraft, pasteBlocks, onChange, onOptimizeResult, lexicalComposer, lexicalLoadFailed, composerControl, placeCaret, inputRef,
     valueFromUserRef, optimizingRef, appendUndoBoundary: appendBoundary, terminalCommands, optimizerMentionGuard,
     composerDisabled: disabled || typingLocked,
   })
@@ -719,7 +751,7 @@ function ChatInput({
   const {
     mirrorRef, hoverRef, pastePreviewPanelId, setPastePreviewPanelId, rawPasteRef, noteKeyDown,
     handleTokenKey, handlePaste, handleTextareaClick, handleSelectSnap, handleCopy, handleCut,
-  } = usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChange, showFullPastes, fencePastedCode, onUploadFiles: pastedFilesTo, inputRef, valueRef, valueFromUserRef, recordCaret, ime, mentionEditRange })
+  } = usePasteTokens({ value, onChange: onOwnEdit, onClipboardText: ownDraft.pasted, pasteBlocks, onPasteBlocksChange, showFullPastes, fencePastedCode, onUploadFiles: pastedFilesTo, inputRef, valueRef, valueFromUserRef, recordCaret, ime, mentionEditRange })
   // The textarea's Cmd/Ctrl+Shift+Enter optimize chord, for the Lexical
   // composer. Unset when the host opted out of the optimizer, so the chord
   // falls through to the send rules there too.
@@ -768,10 +800,10 @@ function ChatInput({
     sendOnEnter, connected, fireComposer: sendOrOptimize, wrapperRef, ownsFocusRef, optimizingRef, escapeKey: composerEscape, ime,
   })
   const handleKeyDown = useComposerKeyDown({
-    rawPasteRef, handleUndoKey, endUndoBurst, handleTokenKey, onMentionKey, promptOptimizer: promptOptimizer && !terminal.active, connected, optimizePrompt: optimizeUnlessLocked, sendOnEnter, onChange, onPasteBlocksChange, valueFromUserRef, optimizingRef,
+    rawPasteRef, handleUndoKey, endUndoBurst, handleTokenKey, onMentionKey, promptOptimizer: promptOptimizer && !terminal.active, connected, optimizePrompt: optimizeUnlessLocked, sendOnEnter, onChange, onOwnEdit, onPasteBlocksChange, valueFromUserRef, optimizingRef,
     fireComposer: sendOrOptimize, ime, sentMessages, onEditLastRequest, anyPickerOpenRef, promptHistory, valueRef, inputRef, pasteBlocksRef, escapeKey: composerEscape,
   })
-  const { handleTextareaChange, handleLexicalChange, beforeInputRef } = useEditorInput({ onChange, valueFromUserRef, openPickersForText, recordCaret, lexicalControlRef, voiceCaretRef, mentionEditRange, inputRef })
+  const { handleTextareaChange, handleLexicalChange, beforeInputRef } = useEditorInput({ onChange: onEdit, valueFromUserRef, openPickersForText, recordCaret, lexicalControlRef, voiceCaretRef, mentionEditRange, inputRef })
   // Compose the textarea ref: the existing wiring (autosize + list continuation)
   // and the value-change seam's native `beforeinput` listener. Stable identity
   // so the textarea's listeners are not detached/re-attached every render.
@@ -866,10 +898,12 @@ function ChatInput({
     // The column changes with the window and the panes beside it.
     if (typeof ResizeObserver === 'undefined') return
     // A side panel sliding resizes the column on every frame: measure once when
-    // it rests (utils/panelSlide), not on every frame.
-    const ro = new ResizeObserver(() => { if (slideHeld()) afterSlide(measure); else measure() })
+    // it rests (utils/panelSlide), not on every frame. Not while the page is
+    // hidden: no text fits a column of no width.
+    const resized = () => { if (!isHiddenBox(wrap)) measure() }
+    const ro = new ResizeObserver(() => { if (slideHeld()) afterSlide(resized); else resized() })
     ro.observe(wrap)
-    return () => { ro.disconnect(); forgetAfterSlide(measure) }
+    return () => { ro.disconnect(); forgetAfterSlide(resized) }
   }, [inlineToolbarWhileFits, value, showGhost, composerCollapsed])
   // Every status line the box draws above or below the text is a strip too:
   // the send-held notice while an upload is in flight, the voice bar's
@@ -927,7 +961,8 @@ function ChatInput({
     }
     measure()
     if (typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(measure)
+    // A hidden page keeps the box it comes back with.
+    const ro = new ResizeObserver(() => { if (!isHiddenBox(wrap)) measure() })
     ro.observe(wrap)
     return () => ro.disconnect()
   }, [inlineToolbarWhileFits, showGhost, composerCollapsed])
@@ -989,7 +1024,7 @@ function ChatInput({
 
   return (
     // 'input-area' is a stable theming hook — see website/docs/theming-contract.md
-    <div ref={inputAreaRef} className={`input-area px-4 pb-1 ${hasApproval ? 'pt-0' : 'pt-1'} mx-auto w-full flex flex-col`}
+    <div ref={inputAreaRef} data-composer-draft={composerHasDraft || hasSessionRefs ? '' : undefined} className={`input-area px-4 pb-1 ${hasApproval ? 'pt-0' : 'pt-1'} mx-auto w-full flex flex-col`}
       style={{ maxWidth: 'var(--mc-input-width, 900px)', ...(manualHeight !== null ? { minHeight: (INPUT_DRAG_MIN_H + stripH + keyboardLift) + 'px' } : {}), ...(keyboardLift > 0 ? { paddingBottom: `calc(0.25rem + ${keyboardLift}px)`, ['--glass-shelf-lift' as string]: `${keyboardLift}px` } : {}) }}>
 
       {/* Knowledge context chip */}
@@ -1107,7 +1142,7 @@ function ChatInput({
       <AnimatePresence key={`approval-card:${activeSlot ?? ''}`}>
         {pendingApproval && approvalId && (
           <ApprovalCardMotion key="approval-card" reduced={reduceMotion} requestKey={approval.approvalKey}>
-          <OfflineInert><ToolApprovalCard approval={approval} activeSlot={activeSlot} approvalMode={approvalMode} /></OfflineInert>
+          <OfflineInert><ToolApprovalCard approval={approval} activeSlot={activeSlot} approvalMode={approvalMode} memoryWritable={memoryMode !== 'incognito' && memoryMode !== 'temporary'} safetyFlag={!safetyReasonAbove || !approval.safetyReasonInChat} /></OfflineInert>
           </ApprovalCardMotion>
         )}
       </AnimatePresence>
@@ -1322,7 +1357,7 @@ function ChatInput({
           trailing={uploadsRunning && <UploadingStrip slot={uploadSlot} focusAfterLast={() => { const trigger = plus.plusBtnRef.current; if (trigger) trigger.focus(); else composerControl()?.focus() }} />}
         />
 
-        {/* Why Send is dimmed, in words, while a draft waits on an attachment.
+        {/* Why Send is dimmed, in words, while a draft waits on an attachment (or on `holdSendReason`).
             The Send tooltip alone reaches no touch, keyboard or screen-reader
             user, and a held Enter or voice auto-submit otherwise does nothing
             visible. Shown only with a draft: an upload with nothing to send
@@ -1600,6 +1635,7 @@ function ChatInput({
                   onChange={onAutomationChange || (() => {})}
                   creationReady={automationCreationReady}
                   snapshotFailed={automationSnapshotFailed}
+                  absenceUnproven={automationAbsenceUnproven}
                   sessionMode={sessionMode}
                   // Same condition as the Resume placeholder (`resumeOffered`):
                   // whenever the composer says "press Resume", the loop chip
@@ -1870,7 +1906,7 @@ function ChatInput({
           <div className="flex items-center gap-2 min-w-0">
           {presence}
           {contextPct != null && (
-            <ContextUsageControl contextPct={contextPct} contextUnknown={contextUnknown} contextUsedTokens={contextUsedTokens} contextWindowTokens={contextWindowTokens} derivePctFromUsed={derivePctFromUsed} showContextPct={showContextPct} showContextTokens={showContextTokens} shelfCompact={shelfCompact} modelName={modelName} cacheSlot={sessionOnPeer ? null : activeSlot} ctxPopoverOpen={ctxPopoverOpen} setCtxPopoverOpen={setCtxPopoverOpen} autoCompactThreshold={autoCompactThreshold} />
+            <ContextUsageControl contextPct={contextPct} contextUnknown={contextUnknown} contextUsedTokens={contextUsedTokens} contextWindowTokens={contextWindowTokens} derivePctFromUsed={derivePctFromUsed} showContextPct={showContextPct} showContextTokens={showContextTokens} shelfCompact={shelfCompact} modelName={modelName} cacheSlot={sessionOnPeer ? null : activeSlot} ctxPopoverOpen={ctxPopoverOpen} setCtxPopoverOpen={setCtxPopoverOpen} autoCompactThreshold={autoCompactThreshold} compact={compactControl} />
           )}
           {onModelClick && modelName && (
             <ModelChip modelName={modelName} harnessBackend={harnessBackend} modelIsJevRouted={modelIsJevRouted} modelIsInheritedDefault={modelIsInheritedDefault} modelIsAutoChosen={modelIsAutoChosen} modelIsAgentSet={modelIsAgentSet} reasoningEffort={reasoningEffort} effortIsDefault={effortIsDefault} effortNotOffered={effortNotOffered} hasEffort={hasEffort} isRunning={isRunning} shelfTiny={shelfTiny} composerControl={composerControl} modelChipPressedFromComposerRef={modelChipPressedFromComposerRef} onModelClick={onModelClick} />

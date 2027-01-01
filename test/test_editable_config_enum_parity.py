@@ -31,6 +31,7 @@ _SCHEMA_DECLARES_NO_ENUM: dict[str, str] = {
     "knowledge.extraction_backend": "live set from the backend registry",
     # ``agent.role_efforts`` is one dict-typed schema entry; its per-role
     # keys are dashboard paths only. Both offer "" plus ``EFFORT_LEVELS``.
+    "agent.role_efforts.ask_panel": "per-role key of a dict entry",
     "agent.role_efforts.background": "per-role key of a dict entry",
     "agent.role_efforts.bot_background": "per-role key of a dict entry",
     "agent.role_efforts.optimizer": "per-role key of a dict entry",

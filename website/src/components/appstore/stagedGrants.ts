@@ -5,6 +5,7 @@
  * app's page: each family's entries outside the approved set are "staged". Pure,
  * and never imports the page.
  */
+import { connectionCallSelectable } from './connectionCallGrant'
 import type {
   ComposerActionGrantRow,
   LinkOpenGrantRow,
@@ -65,6 +66,16 @@ export function hasPermissionsWaiting(app: StagedGrantSource): boolean {
   return hasApprovalBanner(app) || app.crewApiGrant?.unknown === true
 }
 
+/** Whether the owner approved anything for *app*, in any grant row (`*Grant`) it carries. An app
+ *  with no stored set (`approvedGrants` absent) runs with all it declared at install. */
+export function hasAnyApproval(app: StagedGrantSource): boolean {
+  const some = (value: unknown) => value === true || (Array.isArray(value) && value.length > 0)
+  if (!app.approvedGrants || Object.values(app.approvedGrants).some(some)) return true
+  return Object.entries(app).some(([key, grant]) => key.endsWith('Grant') && !!grant && typeof grant === 'object'
+    // The link and message families name what is approved by its own field, never `approved`.
+    && ['approved', 'hosts', 'textPatterns', 'fullUrl', 'actions'].some(field => some((grant as Record<string, unknown>)[field])))
+}
+
 export function stagedGrantsOf(app: StagedGrantSource | null) {
   // Declared api/events entries outside the approved set (`approvedGrants`) are
   // held back: the app runs without them until the owner approves them here.
@@ -115,6 +126,10 @@ export function stagedGrantsOf(app: StagedGrantSource | null) {
   const stagedBrowserSites = app?.browserSitesGrant?.staged || []
   // Kiro operations an install did not show, or an update added.
   const stagedKiroOperations = app?.kiroOperationsGrant?.staged || []
+  // Connection tools (`<connection>/<tool>`): an install never approves them either. Only
+  // a tool whose Connection's sign-in Crew holds can be approved; the card links the rest
+  // to Connect.
+  const stagedConnectionCalls = (app?.connectionCallsGrant?.staged || []).filter(e => connectionCallSelectable(app?.connectionCallsGrant, e))
   // Harness guarantees the app's runs may require: an install approves none of them either.
   const stagedHarnessRequirements = app?.harnessRequirementsGrant?.staged || []
   // gh commands an install did not approve, or an update added.
@@ -133,7 +148,7 @@ export function stagedGrantsOf(app: StagedGrantSource | null) {
   const stagedAgentTools = app?.agentToolsGrant?.staged || []
   // Owner actions an install did not approve, or an update added or changed.
   const stagedOwnerActions = app?.ownerActionsGrant?.staged || []
-  const stagedCount = stagedApi.length + stagedEvents.length + stagedLinkHosts.length + stagedLinkPatterns.length + stagedMessageActions.length + stagedOpenHosts.length + stagedComposerActions.length + stagedSelection.length + stagedUserSessionReach.length + stagedDesktopCapabilities.length + stagedFrameSources.length + stagedBrowserSites.length + stagedKiroOperations.length + stagedHarnessRequirements.length + stagedGithubCli.length + stagedCrewApi.length + stagedAwsCli.length + stagedWorkflows.length + stagedHostData.length + stagedBrowserRecipes.length + stagedBrowser.length + stagedAgentTools.length + stagedOwnerActions.length
+  const stagedCount = stagedApi.length + stagedEvents.length + stagedLinkHosts.length + stagedLinkPatterns.length + stagedMessageActions.length + stagedOpenHosts.length + stagedComposerActions.length + stagedSelection.length + stagedUserSessionReach.length + stagedDesktopCapabilities.length + stagedFrameSources.length + stagedBrowserSites.length + stagedKiroOperations.length + stagedConnectionCalls.length + stagedHarnessRequirements.length + stagedGithubCli.length + stagedCrewApi.length + stagedAwsCli.length + stagedWorkflows.length + stagedHostData.length + stagedBrowserRecipes.length + stagedBrowser.length + stagedAgentTools.length + stagedOwnerActions.length
   const stagedFlag = stagedFullUrl || stagedOpenFullUrl || stagedWorkerAutoApprove || stagedMembers || stagedUnattended || stagedSlack || stagedPods || stagedPullRequests || stagedHosts || stagedWebhookConnections
   const hasStagedGrants = stagedCount > 0 || stagedFlag
   // Only Kiro operations wait, and none was ever approved: this is the first approval
@@ -148,14 +163,18 @@ export function stagedGrantsOf(app: StagedGrantSource | null) {
   // agent tools its card listed, so approved tools, and ones the owner turned off since,
   // count only while another tool waits.
   const stagedBots = stagedBotScopes(app)
-  const ownerStaged = stagedBots.length + stagedBrowserSites.length + stagedKiroOperations.length + stagedHarnessRequirements.length + stagedBrowserRecipes.length + stagedBrowser.length + stagedAgentTools.length
+  const ownerStaged = stagedBots.length + stagedBrowserSites.length + stagedKiroOperations.length + stagedConnectionCalls.length + stagedHarnessRequirements.length + stagedBrowserRecipes.length + stagedBrowser.length + stagedAgentTools.length
   // The gateway's own entries for the Bots' part are no request of the App's version either,
   // so beside those families they change the button, never who is said to ask.
   const ownBotsStaged = stagedCrewApi.filter(s => s.startsWith(OWN_BOTS_PREFIX)).length
+  // Only Connection tools wait. The owner approves some of them and leaves the rest, so a
+  // tool that waits here is not news from an update: the page asks for it in the same words
+  // as the first time, whatever was approved before.
+  const onlyConnectionCalls = stagedConnectionCalls.length > 0 && stagedConnectionCalls.length === stagedCount + stagedBots.length && !stagedFlag
   const firstFamilies = ownerStaged > 0 && ownerStaged === stagedCount - ownBotsStaged + stagedBots.length && !stagedFlag
-    && ![app?.approvedGrants?.bots, app?.browserSitesGrant?.approved, app?.kiroOperationsGrant?.approved, app?.harnessRequirementsGrant?.approved, app?.browserRecipesGrant?.approved, app?.browserGrant?.approved,
+    && ![app?.approvedGrants?.bots, app?.browserSitesGrant?.approved, app?.kiroOperationsGrant?.approved, app?.connectionCallsGrant?.approved, app?.harnessRequirementsGrant?.approved, app?.browserRecipesGrant?.approved, app?.browserGrant?.approved,
       ...(stagedAgentTools.length ? [app?.agentToolsGrant?.approved, app?.agentToolsGrant?.revoked] : [])].some(a => (a || []).length > 0)
-  const firstApproval = firstFamilies && !ownBotsStaged
+  const firstApproval = onlyConnectionCalls || firstFamilies && !ownBotsStaged
   const firstBesideOwnBots = firstFamilies && ownBotsStaged > 0
   // Only the gateway's own entries wait: the App's version need not have asked for anything.
   const onlyOwnBots = ownBotsStaged > 0 && ownBotsStaged === stagedCount && !stagedBots.length && !stagedFlag
@@ -163,6 +182,6 @@ export function stagedGrantsOf(app: StagedGrantSource | null) {
     onlyOwnBots, firstBesideOwnBots, stagedApi, stagedEvents, stagedLinkHosts, stagedLinkPatterns, stagedFullUrl,
     stagedMessageActions, declaredMessageActions, stagedOpenHosts, stagedOpenFullUrl,
     stagedComposerActions, stagedSelection, declaredSelectionActions, stagedWorkerAutoApprove, stagedMembers, stagedUnattended, stagedSlack, stagedPods, stagedPullRequests, stagedHosts, stagedWebhookConnections,
-    stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedHarnessRequirements, stagedGithubCli, stagedCrewApi, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, stagedOwnerActions, hasStagedGrants, firstKiroApproval, firstApproval,
+    stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedConnectionCalls, stagedHarnessRequirements, stagedGithubCli, stagedCrewApi, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, stagedOwnerActions, hasStagedGrants, firstKiroApproval, firstApproval, onlyConnectionCalls,
   }
 }

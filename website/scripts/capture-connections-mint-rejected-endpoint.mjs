@@ -124,15 +124,15 @@ async function main() {
     await frame(browser, base, {
       name: '1-card-rejected-endpoint-named',
       endpoint: ENDPOINT,
-      expectText: `The approval address from ${ENDPOINT} looked like it carried a credential`,
+      expectText: `The approval address from ${ENDPOINT} looked like it held a credential`,
       expectAlso: [`If ${ENDPOINT} is a trusted identity provider`, 'oauth_endpoints.json'],
-      forbidText: ['containing credential-like data'],
+      forbidText: ['held credential-like data'],
       expectLink: GUIDE_URL,
     })
     await frame(browser, base, {
       name: '2-card-rejected-endpoint-unnamed-fallback',
       endpoint: undefined,
-      expectText: 'containing credential-like data, so it was not displayed',
+      expectText: 'held credential-like data and was not shown',
       forbidText: [ENDPOINT, 'oauth_endpoints.json', 'identity provider'],
     })
   } finally {

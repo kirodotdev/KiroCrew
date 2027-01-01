@@ -263,10 +263,15 @@ def owner_turn(session_key: str) -> Opener | None:
     """The owner's message that opened *session_key*'s running turn, or ``None``.
 
     ``None`` for every session whose running turn the owner's own typed Slack message
-    did not open, and for a session marked as driven by a listed person.
+    did not open, and for a session marked as driven by a listed person. It may read
+    the shared-session record, so the event loop calls :func:`card_turn` instead.
     """
     from kiro_crew.slack.turn_requester import shared_session_marked
 
+    return _owner_turn(session_key, shared_session_marked)
+
+
+def _owner_turn(session_key: str, marked: Callable[[str], bool]) -> Opener | None:
     key = _mark_key(session_key)
     entry = _openers.get(key) if key else None
     if entry is None:
@@ -274,7 +279,37 @@ def owner_turn(session_key: str) -> Opener | None:
     if _finished(entry):
         _openers.pop(key, None)
         return None
-    if shared_session_marked(session_key) or not _runs_the_turn(entry, key):
+    if marked(session_key) or not _runs_the_turn(entry, key):
+        return None
+    return entry
+
+
+#: The turn tasks a person's message was steered into on a plain Slack door
+#: (``midturn.steer_if_busy``). Such a turn raises no change card (:func:`card_turn`);
+#: :func:`owner_turn`, which the ``permissions`` tool reads, does not look here.
+_steered: "weakref.WeakSet[Any]" = weakref.WeakSet()
+
+
+def note_steered(task: Any) -> None:
+    """Text is about to be steered into the turn *task* runs: it raises no change card."""
+    try:
+        _steered.add(task)
+    except TypeError:  # a test double that cannot be weakly referenced
+        logger.debug("could not note a steer into %r", task)
+
+
+def card_turn(session_key: str) -> Opener | None:
+    """The owner's message whose turn on *session_key* may raise a change card, or ``None``.
+
+    :func:`owner_turn`, and never once any text was steered into that turn. It reads
+    memory only, so the event loop calls it: a session counts as marked until the
+    shared-session record was read off the loop (``shared_session_marked_in_memory``).
+    """
+    from kiro_crew.slack.turn_requester import shared_session_marked_in_memory
+
+    entry = _owner_turn(session_key, shared_session_marked_in_memory)
+    task = entry.task() if entry is not None else None
+    if task is None or task in _steered:
         return None
     return entry
 
@@ -291,6 +326,7 @@ def _channel_top_level(opener: Opener) -> bool:
 def reset() -> None:
     """Forget every opening and every waiting card (tests, gateway stop)."""
     _openers.clear()
+    _steered.clear()
     _waiting.clear()
     _posted_by_turn.clear()
 

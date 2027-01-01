@@ -763,10 +763,38 @@ tokens the engine could not refresh (the report table above); one whose sign-in 
 (`authCrewHeld`) does not, unless Crew's proxy found the provider refusing that grant
 (`authGrantRefused`, [mcp](../../architecture/mcp.md)): that row reads Sign in needed and
 offers Sign in again, whose fresh pair replaces the refused one, also when the server answered
-the anonymous handshake (Online), or answered it and then refused the anonymous `tools/list`
-with HTTP 401 (Error). Only the revision the refused request carried is marked, so a
+the anonymous handshake (Online), or failed the anonymous check for any reason (Error), and
+also with `connections_ui` off. The provider's card under Settings → Connections reads the same record: a refused Crew-held
+grant is Needs attention with Reconnect, never Connected (`connectionStateFor`), whether the
+proxy or an app's Connection call found it refused. Recording a refusal
+(`connect_card_raise.mark_dead_grant`), and a renewal, sign-in or Disconnect that ends one
+(`settle_dead_grant`), pushes the `mcp_servers` refresh, so an open page shows it without a
+reload; a repeated refusal of the same grant pushes none. Only the revision the refused request carried is marked, so a
 grant the owner stored while that request was in flight never reads as refused, unless the
-provider's token endpoint rejected that newer grant's refresh token on the retry. A row with a held grant that
+provider's token endpoint rejected that newer grant's refresh token on the retry.
+
+**A renewal ends without its caller.** `crew_oauth.usable_grant` is the one renewal path, for
+chat's proxy and for app calls. A caller may leave while it waits for the lock, and then no
+renewal starts. Once one runs it is its own task (`renewal_tasks.run_to_end`): it holds the
+lock through the vault write and marks or clears the card itself, because the provider spends
+a single-use refresh token when it answers. `disconnect` runs the same way, and it too writes a
+missing grant id before it renews or revokes, so a reader that writes one meanwhile cannot move
+the revision it works from: the pair it revokes is the live one. The gateway's exit closes admission
+as its graceful stop starts (`close_renewals`) and waits for what is running beside that stop
+(`drain_renewals`), at most 9 seconds from its start; a planned
+restart waits at most as long, once, just before it replaces the process
+(`pre_exec_stops.drain_queued_writes`). Both close admission before they look at what is
+running: a renewal or a Disconnect that comes later is refused before it asks the provider
+(`gateway_restarting`: an app reads `connection_unreachable`, chat reads that Kiro Crew
+is stopping or restarting), and
+`pre_exec_stops.restart_called_off` opens admission again when the restart does not happen,
+unless an exit closed it too. `needs_auth` means the grant is absent or refused, or the client
+registration it was issued to is gone, nothing else: `grant_unreadable` is a vault or an entry
+that did not open, `renewal_failed` a failed vault write, and a token endpoint's 5xx, 407, 408
+or 429 keeps its status as the code (`token_error`), whatever error its body names. The proxy
+tells the harness to try again for each of these.
+
+A row with a held grant that
 the page cannot sign in to (added any other way, so the gateway refuses its mint) says in
 words instead of showing nothing: it is signed in, this page cannot list its tools, a tool
 call in chat is the real check, and if a tool fails a chat message naming the server signs
@@ -1035,7 +1063,10 @@ had already told the user this machine's connection was gone.
 It works from every state a card can be in: connected, waiting, a sign-in that failed,
 expired or was refused, or an entry no sign-in ever ran for. Nothing in it asks whether
 the connection ever worked. On a card connected with an access token it removes the
-token from the vault as well.
+token from the vault as well, and the open chats let go of it at their next message
+(`drop_from_open_chats`), as after the token's own `DELETE`: a chat that takes a server
+change live is told of it, and when one that cannot is open (Claude Code), the sessions
+restart as after an MCP page change, conversations kept and running turns finished first.
 
 ### Three local things, and one thing that is not ours
 
@@ -1821,7 +1852,8 @@ nothing and does not redraw it. A refused `initialize` or `tools/list` raises no
 The refusal text gains "A Connect card is shown to the user." only when a card is in
 the chat. While the stored revision is the dead one, the card reads `needs_auth` and
 offers "Reconnect <slug>" instead of refusing `no_change`; a new sign-in writes a new
-revision. The record is in gateway memory: a restart forgets it until the next refusal.
+revision. The record is saved under `connections/refused-grants/` in the data home, one empty file
+per refused revision, so a restart keeps it.
 
 A row whose sign-in Crew holds (`dashboard.feature_previews.crew_oauth` while chats run
 on a bridged harness, `ACP_BACKENDS_CREW_OAUTH_BRIDGE`) carries
@@ -2165,6 +2197,20 @@ consent (`crew_oauth_dcr.own_listener`); without one the shared 48100 port or th
 gateway route above serves it, and any other redirect is refused. The consent
 link passes the banner gate because the sign-in records exactly the
 `authorization_endpoint` its discovery found (`record_discovered_oauth_endpoint`).
+A registry card's sign-in also asks for the scopes its own `mcp.json` entry names
+(`crew_oauth_entry.entry_scopes`: same slug and endpoint, the endpoint from the next
+file when Kiro Crew's own entry names none), exactly those plus the provider's
+`extra_scopes` and a listed `offline_access`. An entry that names none, holds the card's
+`recommended_scopes`, or holds the old Atlassian list its endpoint refuses
+(`_RETIRED_CARD_SCOPES`) asks for what the card asks for. A DCR client registered for
+other scopes is not reused: a new one is staged, and the working client and pair stay
+until its sign-in succeeds. A server that refuses the new registration ends the
+attempt, unless nothing says which scopes the old client has (one registered for no
+entry list records none): that client is then asked once more. A config file that
+cannot be read and outranks the entry ends the attempt only when it may hold the entry that counts: it has an entry for
+the server or does not open (`_damaged_entry`), or it is cut short and the agent config
+chats last got asks for something else. The row then names the file
+(`config_unreadable`, `config_file`); any other damaged file changes nothing.
 After the first grant, live providers that apply an MCP change at their next turn
 are marked so they re-project with the bridge.
 
@@ -2236,8 +2282,8 @@ Then it asks the provider: one MCP `initialize` at the registry url, with no red
 followed, so the token goes to that address only. Nothing is stored before a 200. A save
 puts the token in the vault, writes the entry, cancels a sign-in still waiting for the
 card, and rebuilds the agent spec; a failed entry write puts the vault back as it was.
-`DELETE` removes the token, and the entry while it still refers to the token, and marks
-the open chats that take a change at their next message; repeating it is fine. Neither
+`DELETE` removes the token, and the entry while it still refers to the token, and the
+open chats let go of it at their next message; repeating it is fine. Neither
 goes while `mcp.json` cannot be read or the entry could not be removed from it, since the
 entry could still need the token. It does not ask the governance rule, so a card can always be taken down.
 

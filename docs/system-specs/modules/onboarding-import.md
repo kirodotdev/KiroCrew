@@ -6,6 +6,9 @@
 Kiro Crew. It runs from the first-run onboarding flow (after the Kiro CLI
 prerequisite gate, before the theme tour) and from Settings on demand.
 
+With the `first_run_cards` preview on, first run opens neither chapter, except in
+the cases that [config](config.md#foreign-agent-import-onboarding-state) names.
+
 When the scan finds nothing to import, the first-run chapter ends by itself and
 the flow moves on. A replay of the importer from Settings stays open on the
 "No supported setup found" result, so the click is answered. `/onboarding`
@@ -26,7 +29,9 @@ passes it to `AgentImportFlow` as `keepOpenWhenEmpty`. First run has two
 chapters, Import setup and then the Customize tour. While a replayed importer is
 open, the host does not derive the Customize tour from the completion flags, so
 only one first-run chapter is on screen; the importer's own exits open the next
-chapter.
+chapter. The page beside one of the tour's popovers can be used: a page the user
+opens there stays open, and so does the popover, until Next or Skip. Next asks
+that page's leave guard first, so an unsaved draft there is not lost.
 
 A reload during the Customize tour resumes it from two browser keys
 `website/src/components/OnboardingFlow.tsx` owns: `mc-onboarding-step` in
@@ -323,7 +328,9 @@ Durable tiers only:
    readers keep the plain UTF-8 read.
 2. **Narrative knowledge → episodic memory.** Prose and notes that are not
    directives: `MEMORY.md`, `USER.md`, `memories/*.md`, project-local memory
-   dirs. Chunked by `_memory_chunks` (paragraph-packed, ≤2000 chars),
+   dirs. A file's own UTF-8 byte-order mark is dropped from the stored text but
+   kept in the item's key and looked for in the store, so a memory imported with
+   its mark before is not added twice. Chunked by `_memory_chunks` (paragraph-packed, ≤2000 chars),
    `importance=0.5`, `tags=["imported", <source_id>]`, `source="import"`.
    Written with **`defer_embedding=True`** — see "Deferred embedding" below.
 3. **Key-value facts → semantic memory.** Only where a source already stores
@@ -767,7 +774,14 @@ skipped: [...], secret_count, unsupported_count, ledger}`. `item_outcomes` is
 authoritative; the aggregate counts MUST be derived from it and MUST NOT be
 reported independently. `embedding_backfill_pending` is **backend-only** — it
 tells the handler to schedule the embedding sweep and MUST NOT cross into the
-browser (the HTTP `summary` does not carry it).
+browser (the HTTP `summary` does not carry it). The HTTP answer's `came_over` is
+derived from `item_outcomes` too: the number of `accepted` `skills`, and the ids of
+the sources with an `accepted` item of `instructions`.
+
+With the `first_run_cards` preview on, the results screen counts Came over, Already known to
+Kiro Crew and Not brought over, with Keep both or Replace mine added to the run before, and
+says which skills and instructions came. Where neither was picked, or after a run that
+failed, its line is the one of the preview off.
 
 ## No session import
 

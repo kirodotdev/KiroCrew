@@ -483,6 +483,10 @@ class TaskStore:
     def window(self) -> int:
         return self._window
 
+    def set_window(self, window: int) -> None:
+        """Bound the caller's dispatch window to *window* (at least 1) from its next refill."""
+        self._window = max(1, int(window))
+
     @property
     def incarnation(self) -> str:
         return self._incarnation

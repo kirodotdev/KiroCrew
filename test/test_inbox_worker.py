@@ -487,6 +487,29 @@ async def test_workflows_turned_on_during_the_search_still_hold(crew: Crew) -> N
 
 
 @pytest.mark.asyncio
+async def test_a_listed_senders_wake_starts_a_turn_like_that_senders(crew: Crew) -> None:
+    """Under Trust it does not wait for the grant to end while Kiro Workflows can run, and its
+    turn carries the sender's marks."""
+    slot = crew.open()
+    slot._trust = True
+    crew.patch.setattr("kiro_crew.channel_host.boot.workflows_on", lambda orch: True)
+    ran: list[dict[str, Any]] = []
+
+    async def turn(_state: Any, _slot: Any, _prompt: str, **kwargs: Any) -> None:
+        ran.append(kwargs)
+
+    crew.patch.setattr(chat_runner, "_run_chat", turn)
+    message = worker.Message("sch_j_60", "crew", {"id": "sch_j_60", "type": "t", "data": {}})
+    left = await inbox_worker._receive(
+        crew.orch, "wake", KEY, {}, message, own_text="check", signed=True, listed=True
+    )
+    assert left is None
+    await slot.task
+    assert (ran[0]["_outside_text"], ran[0]["_listed_sender"]) == (True, True)
+    assert not ran[0].get("_card_origin")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("denied", [True, False])
 async def test_a_slot_replaced_before_the_start_is_judged_again(crew: Crew, denied: bool) -> None:
     """The key is used again by a chat with another agent while the policy is asked."""

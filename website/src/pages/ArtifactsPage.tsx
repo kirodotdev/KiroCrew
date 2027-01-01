@@ -13,6 +13,7 @@ import { PageHeader, Btn, SearchInput, EmptyState, Input } from '../components/u
 import ErrorNotice, { HiddenWhileWaiting } from '../components/ErrorNotice'
 import SimpleSelect from '../components/SimpleSelect'
 import { useIsMobile } from '../hooks/useIsMobile'
+import { useMenuOpensDialog } from '../hooks/useMenuOpensDialog'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '../components/ui/dropdown-menu'
 import ArtifactFolderDeleteDialog from '../components/ArtifactFolderDeleteDialog'
 import { DndActiveProbe } from '../components/dnd'
@@ -70,7 +71,9 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
   // product does not offer it until the operator opts in, because every door
   // leads to spending in a real AWS account and to content on the open internet.
   const deployPreview = usePreviewFlag(PREVIEW_ARTIFACT_DEPLOY)
-  const [filter, setFilter] = useState('')
+  const [typedFilter, setFilter] = useState('')
+  // A phone's keyboard puts a space behind each word it suggests.
+  const filter = typedFilter.trim()
   const isMobile = useIsMobile()
   const [tagFilter, setTagFilter] = useState('')
   const [kindFilter, setKindFilter] = useState<string>('')
@@ -271,6 +274,9 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
   }, [qc])
 
   const handleNewFolder = useCallback(() => { setNewFolderColor(''); setCreatingFolder(true) }, [])
+  // New folder opens a name field from the phone's add menu, which must not take
+  // the focus back as it closes.
+  const addMenuLayer = useMenuOpensDialog()
   const commitNewFolder = useCallback((name: string) => {
     setCreatingFolder(false)
     // In the gallery, create inside the folder being browsed; the tree view
@@ -1115,7 +1121,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
                     {addArtifactMut.isPending ? <Loader2 size={13} className="animate-spin" /> : <ChevronDown size={13} />}
                   </Btn>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
+                <DropdownMenuContent align="end" onCloseAutoFocus={addMenuLayer.onCloseAutoFocus}>
                   <DropdownMenuItem onSelect={handleAddArtifact}>
                     <FileText size={13} className="text-muted shrink-0" /> {i18nT('pages.artifactsPage.import_from_a_file')}
                   </DropdownMenuItem>
@@ -1131,7 +1137,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
                   {isMobile && (
                     <>
                       <DropdownMenuSeparator />
-                      <DropdownMenuItem onSelect={handleNewFolder}>
+                      <DropdownMenuItem onSelect={() => addMenuLayer.openField(handleNewFolder)}>
                         <FolderPlus size={13} className="text-muted shrink-0" /> {i18nT('pages.artifactsPage.new_folder')}
                       </DropdownMenuItem>
                     </>
@@ -1180,7 +1186,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
         <div className="flex flex-col gap-2 mb-3 pl-rail-offset-0 pr-rail-offset-0 md:flex-row md:flex-wrap md:items-center">
             <SearchInput
               placeholder={i18nT('pages.artifactsPage.filter_by_name_slug_description')}
-              value={filter}
+              value={typedFilter}
               onChange={(e) => setFilter(e.target.value)}
             />
             {/* The "all" row of each filter is the empty string, the value both

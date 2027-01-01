@@ -322,10 +322,13 @@ class _StepPool:
         __slots__ = ("fut", "fn", "args")
 
         def __init__(self, fn: Callable[..., Any], args: tuple[Any, ...]) -> None:
-            self.fut: "concurrent.futures.Future[Any]" = concurrent.futures.Future()
+            fut: "concurrent.futures.Future[Any]" = concurrent.futures.Future()
+            #: ``None`` once a worker took the item: the future's done callback
+            #: holds the item, so the item must not hold the future back.
+            self.fut: "concurrent.futures.Future[Any] | None" = fut
             self.fn: "Callable[..., Any] | None" = fn
             self.args: tuple[Any, ...] = args
-            self.fut.add_done_callback(self._release_if_cancelled)
+            fut.add_done_callback(self._release_if_cancelled)
 
         def _release_if_cancelled(self, fut: "concurrent.futures.Future[Any]") -> None:
             if fut.cancelled():
@@ -335,8 +338,10 @@ class _StepPool:
     def submit(self, fn: Callable[..., Any], *args: Any) -> "concurrent.futures.Future[Any]":
         """Queue ``fn(*args)``; never starts a thread, so it never raises."""
         item = self._Item(fn, args)
+        fut = item.fut
+        assert fut is not None  # no worker has the item yet
         self._queue.put(item)
-        return item.fut
+        return fut
 
     def _run(self) -> None:
         while True:
@@ -344,14 +349,19 @@ class _StepPool:
             if item is None:
                 return
             fut, fn, args = item.fut, item.fn, item.args
-            if not fut.set_running_or_notify_cancel():
-                continue
-            # Only a cancel clears ``fn``, and a cancelled future never runs.
-            assert fn is not None
-            try:
-                fut.set_result(fn(*args))
-            except BaseException as exc:  # noqa: BLE001 - delivered through the future
-                fut.set_exception(exc)
+            item.fut = None
+            assert fut is not None  # each item is queued once
+            if fut.set_running_or_notify_cancel():
+                # Only a cancel clears ``fn``, and a cancelled future never runs.
+                assert fn is not None
+                try:
+                    fut.set_result(fn(*args))
+                except BaseException as exc:  # noqa: BLE001 - delivered through the future
+                    fut.set_exception(exc)
+            # An idle worker keeps no reference to the call it last ran or its result,
+            # and the item let go of the future when this worker took it, so the
+            # result is freed once its last reader drops the future.
+            del item, fut, fn, args
 
     def shutdown(self) -> None:
         """Let every worker exit once the queue ahead of the sentinel drains."""
@@ -371,9 +381,11 @@ class _DeferredEntry:
     arrived mid-step: its step's result is dropped when the step returns, since
     a cancelled request gets no response. ``tool_call_id`` is the harness call
     the request was approved under, installed for each step as it was for the
-    worker; ``progress_token`` is the request's own ``_meta.progressToken``
-    (None when it sent none), and ``progress_sent`` / ``next_progress`` pace the
-    progress heartbeat (:data:`PROGRESS_HEARTBEAT_SECS`).
+    worker; ``received_at`` is the dispatcher's monotonic receive time, also
+    installed for each step so one call keeps one deadline; ``progress_token``
+    is the request's own ``_meta.progressToken`` (None when it sent none), and
+    ``progress_sent`` / ``next_progress`` pace the progress heartbeat
+    (:data:`PROGRESS_HEARTBEAT_SECS`).
     """
 
     __slots__ = (
@@ -387,6 +399,7 @@ class _DeferredEntry:
         "step_started",
         "cancelled",
         "tool_call_id",
+        "received_at",
         "progress_token",
         "progress_sent",
         "next_progress",
@@ -401,6 +414,7 @@ class _DeferredEntry:
         deferred: DeferredTool,
         *,
         tool_call_id: str = "",
+        received_at: float | None = None,
         progress_token: Any = None,
     ) -> None:
         self.req_id = req_id
@@ -413,6 +427,7 @@ class _DeferredEntry:
         self.step_started = 0.0
         self.cancelled = False
         self.tool_call_id = tool_call_id
+        self.received_at = received_at
         self.progress_token = progress_token
         self.progress_sent = 0
         self.next_progress = time.monotonic() + PROGRESS_HEARTBEAT_SECS

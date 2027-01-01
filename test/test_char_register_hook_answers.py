@@ -23,6 +23,7 @@ registration, and that every id next to it registers as before.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -217,3 +218,30 @@ def test_a_registration_saved_earlier_is_still_replaced(summary_key: str) -> Non
     stored = json.loads(path.read_text(encoding="utf-8"))
     assert stored["deploy"]["context_summary"] == "new"
     assert _script_hook_names() == ["block-prod-deploy", "fmt"]
+
+
+@pytest.mark.parametrize(
+    ("app", "refused"),
+    [("local-grant:grt_0123456789abcdef", True), ("local-grant:gone", True), ("notely", False)],
+)
+def test_a_grants_session_registers_no_hook_and_none_it_left_runs(app: str, refused: bool) -> None:
+    from kiro_crew.dashboard.handlers.hooks_webhook_intake import _load_hook_execution
+
+    key = "dashboard:resp-g-0a"
+    execution = replace(execution_for_store(""), app=app)
+    bind_session_execution(key, execution)
+    before = _hooks_file_bytes()
+    with patch.object(control.mcp_core, "_resolve_session_key_strict", return_value=key):
+        result = control.register_hook(
+            "register_hook", {"hook_id": "review:pr-1", "context_summary": "x"}
+        )
+    assert result.startswith("Error: a turn started by an app cannot") is refused
+    assert (_hooks_file_bytes() == before) is refused
+
+    stored = {"left": {"session_key": "hook:left", "execution_context": execution.to_record()}}
+    _hooks_path().write_text(json.dumps(stored), encoding="utf-8")
+    if refused:
+        with pytest.raises(ValueError, match="app's grant"):
+            _load_hook_execution("hook:left")
+    else:
+        assert _load_hook_execution("hook:left") == execution

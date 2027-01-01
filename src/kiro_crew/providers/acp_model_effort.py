@@ -9,7 +9,7 @@ Each function here whose first parameter is ``self`` is an ``AcpProvider`` metho
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_effort_per_model``, ``_picker_probe_at``,
+Instance fields written: ``_effort_per_model``, ``_picker_probe_at``, ``_started_effort``,
 ``_turn_effort_client``, ``_turn_effort_restore``, ``_unbound_effort``, ``_unbound_effort_drop_logged``.
 
 Instance fields read: ``_client``, ``_effort_defaults``, ``_effort_overlay_too_large``, ``_inherited_effort``.
@@ -62,7 +62,12 @@ from kiro_crew.agent_sdk.backends import (
     launch_effort_supported,
 )
 from kiro_crew.agent_sdk.drivers.acp import apply_effort_config_option
-from kiro_crew.effort import EFFORT_LEVELS, model_supports_effort, resolve_effort_for_model
+from kiro_crew.effort import (
+    EFFORT_LEVELS,
+    model_effort_known,
+    model_supports_effort,
+    resolve_effort_for_model,
+)
 from kiro_crew.providers.acp_cli_overlay import _clear_cli_overlay_effort
 from kiro_crew.providers.base import LLMProvider
 from kiro_crew.workspace_cli_settings import CLI_SETTINGS_LOCK_ACTION_TIMEOUT_SECS
@@ -289,6 +294,20 @@ def effort_left_unapplied(self: AcpProvider, stored: str) -> tuple[str, str] | N
     return stored, self._resolve_effort() or ""
 
 
+def harness_default_effort(self: AcpProvider) -> str | None:
+    """The level Default runs on this session when the harness chose it itself, or None.
+
+    The level its effort option reported for this model when the session started
+    (``_started_effort``), which a live clear puts back. None while a level is
+    inherited (Default runs that one), on another model than the session started on,
+    or when the harness chose none of its own.
+    """
+    model, level = self._started_effort
+    if not level or self._inherited_effort or model != self._effort_model:
+        return None
+    return level
+
+
 def _running_effort(provider: AcpProvider, option_id: str) -> str:
     """The advertised level the effort option *option_id*'s ``currentValue`` names, or ``""``."""
     for opt in provider._client.acp_config_options:
@@ -315,6 +334,23 @@ def _on_default_pseudo_model(provider: AcpProvider) -> bool:
     return bool(advertised) and model == advertised[0]
 
 
+def _effort_option_answers(provider: AcpProvider) -> bool:
+    """True when the adapter's effort select, not the registry, says whether a level applies.
+
+    That is a ``ACP_BACKENDS_DEFAULT_PSEUDO_MODEL`` session on its pseudo-model, or on
+    a concrete id no registry row, Haiku version or family name knows
+    (:func:`model_effort_known`), such as an operator's own model served through
+    ``ANTHROPIC_BASE_URL``. The adapter rebuilds that select for the model it serves,
+    so it shows Claude Code will send the level, not that the model server uses it.
+    """
+    if _on_default_pseudo_model(provider):
+        return True
+    return (
+        provider._client.backend in ACP_BACKENDS_DEFAULT_PSEUDO_MODEL
+        and model_effort_known(provider._effort_model) is None
+    )
+
+
 def supports_effort(self: AcpProvider) -> bool:
     """True when this session accepts a reasoning-effort level.
 
@@ -337,7 +373,8 @@ def supports_effort(self: AcpProvider) -> bool:
 
     A session serving its pseudo-model (``ACP_BACKENDS_DEFAULT_PSEUDO_MODEL``)
     has no id the registry can name, so the option the adapter built for the model
-    it serves answers there instead; a concrete id keeps the registry answer.
+    it serves answers there instead. So it does for a concrete id nothing in Crew
+    knows; an id the registry or a family name knows keeps that answer.
     """
     if self._client.backend in ACP_BACKENDS_EFFORT_AT_LAUNCH:
         # The CLI takes a level for every model and maps it onto what the model
@@ -348,7 +385,7 @@ def supports_effort(self: AcpProvider) -> bool:
             return False
         advertised = self._client.get_valid_effort_levels()
         return not advertised or any(level != "off" for level in advertised)
-    if _on_default_pseudo_model(self):
+    if _effort_option_answers(self):
         # The select the adapter built for the model it serves answers; its own
         # ``default`` value is "no override", not a level, so an option offering
         # only that -- or no option reported yet -- answers False.
@@ -542,8 +579,8 @@ def _resolve_effort(self: AcpProvider, *, model: str = "") -> str | None:
     # ran first would drop the very level the live push applied.
     advertised = self._advertised_effort_levels()
     levels = advertised
-    if advertised is None and _on_default_pseudo_model(self):
-        # The registry cannot name the pseudo-model, so ``supports_effort`` answers
+    if advertised is None and _effort_option_answers(self):
+        # The registry cannot name the model, so ``supports_effort`` answers
         # whether it takes a level, and Crew's own ladder which levels: the push
         # steps a level the model lacks down onto one it offers.
         levels = list(EFFORT_LEVELS) if self.supports_effort() else []
@@ -917,13 +954,14 @@ async def clear_effort(self: AcpProvider, *, every_model: bool = False) -> bool 
     session: kiro family with a resolvable workspace default, KAS with the
     model's own level named and no level inherited, or a harness
     whose effort option takes a clear value (``effort_config_option_clear_value``)
-    and advertised it, which accepted the write.
+    and advertised the value the clear writes (that one, or the level the session
+    started on, :func:`harness_default_effort`), which accepted the write.
     Returns False — signalling the caller to reset the session so a cold
     start re-resolves the true default — in the cases that cannot be reset
     live:
     - the config-option channel has no "reset to default" value (there is no
       level to push; only a respawn drops the override), or the session did
-      not advertise it, or refused the write, or a crew/role/chat level is
+      not advertise the value the clear writes, or refused the write, or a crew/role/chat level is
       inherited (a cold start applies that level, not the harness's own), and
     - kiro with no workspace default (the model's built-in default is only
       re-applied on respawn once the overlay is cleared). KAS, which reads no
@@ -1051,16 +1089,21 @@ async def _clear_effort_live(
 
     Taken only where ``effort_config_option_clear_value`` names a value, the
     session's effort option advertises it, and no level is inherited: with one,
-    a cold start applies that level, so the reset is what lands there. The value
-    is written raw, not through ``_set_effort_config_option``: it is the
-    harness's "no override", not a Crew level, so the spelling fold and the
-    step-down ladder do not apply to it. *every_model* drops the other models'
-    stored levels too, as ``clear_effort`` says. A refused write puts back
-    everything taken, so the map still says what the session runs if the
-    caller's reset is itself refused.
+    a cold start applies that level, so the reset is what lands there. A session
+    that started on a level the harness chose itself for this model writes that
+    level instead (:func:`harness_default_effort`): claude-agent-acp's
+    ``default`` runs the CLI's own default for the model, not a level its settings
+    name, so only that level lands where a cold start does. A model the chat
+    switched to has no such level and takes the clear value, as the switch itself
+    does when no level carries over (:func:`reapply_live_effort`). The value is written
+    raw, not through ``_set_effort_config_option``: it is the harness's own value,
+    not a Crew level, so the spelling fold and the step-down ladder do not apply
+    to it. *every_model* drops the other models' stored levels too, as
+    ``clear_effort`` says. A refused write puts back everything taken, so the map
+    still says what the session runs if the caller's reset is itself refused.
     """
     backend = provider._client.backend
-    value = effort_config_option_clear_value(backend)
+    value = provider.harness_default_effort() or effort_config_option_clear_value(backend)
     effort_option = effort_config_option_id(backend)
     if (
         value is None
@@ -1201,6 +1244,10 @@ async def _apply_initial_effort(self: AcpProvider, *, client: Any = None) -> Non
                     )
         return
     session = self._client if client is None else client
+    if client is None and effort_config_option_clear_value(self._client.backend) is not None:
+        # Read before this start's first effort write: the level the harness chose
+        # itself, which its clear value does not bring back (``_clear_effort_live``).
+        self._started_effort = (self._effort_model, self.reported_effort or "")
     level = (
         self._resolve_effort()
         if client is None

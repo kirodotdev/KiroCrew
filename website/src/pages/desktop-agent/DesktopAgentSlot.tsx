@@ -1,6 +1,6 @@
 /**
- * Column B of the desktop agent's panel: the 24 pt slot beside the orb. It
- * holds the one stop for what is live (`faceRuling.ts`), or the glyph that says
+ * The controls and glyphs at the start of a row on the desktop agent's panel: the
+ * one stop for what is live (`faceRuling.ts`), or the glyph that says
  * how something ended (`orbSlot` in `orbRuling.ts`).
  *
  * - Stop: a button with an edge, a small danger square and the word Stop,
@@ -18,15 +18,14 @@
  *   say the same. The slashed microphone is for a voice that failed or a
  *   session that ended; no control draws it.
  *
- * The run's Pause and Resume (`PauseControl`) take the slot's 24 pt circle,
- * with a quiet edge, wherever a face puts them: on the opened run's head row,
- * or on its current step.
+ * The run's Pause and Resume (`PauseControl`) take the slot's 28 pt circle,
+ * with a quiet edge, on the run's head row.
  *
  * Each control's press is its own, so a face's press does not open the run
  * under it, and each carries its name as the native tooltip, drawn outside
  * the panel's small window.
  */
-import type { PointerEvent as ReactPointerEvent } from 'react'
+import { useRef, type PointerEvent as ReactPointerEvent } from 'react'
 import { AlertTriangle, Bell, Check, CircleStop, Loader2, MicOff, Pause, Play, Square, type LucideIcon } from 'lucide-react'
 import { Btn, IconButton } from '../../components/ui'
 import { i18nT } from '../../i18n/t'
@@ -36,19 +35,21 @@ import { actAs } from './desktopAgentActs'
 import { carryAs } from './useFocusCarry'
 
 /** A press that a control inside a face takes for itself. */
-export const ownPress = (e: ReactPointerEvent) => e.stopPropagation()
+const ownPress = (e: ReactPointerEvent) => e.stopPropagation()
 
-/** The slot's 24 pt circle, centered in column B. */
-const SLOT_BOX = 'relative inline-flex size-6 shrink-0 items-center justify-center rounded-full'
+/** The slot's 28 pt circle. */
+const SLOT_BOX = 'relative inline-flex size-7 shrink-0 items-center justify-center rounded-full'
 
 /** Stop: one stop request per press. Its name is what a press does; the
  *  status line says Stopping, and the button is *busy* until the run answers.
- *  The danger-edged button, 24 pt tall, with the word Stop beside the square
+ *  The danger-edged button, 28 pt tall, with the word Stop beside the square
  *  in every row. The word is the button's own name, so it is not read twice.
- *  *shortcuts*: the face's own key, where
- *  no button does what it does (`aria-keyshortcuts`). */
-export function StopButton({ panel, busy = panel.stopping, shortcuts }: { panel: DesktopAgentPanel; busy?: boolean; shortcuts?: string }) {
-  const label = i18nT('desktopAgent.panel.stop')
+ *  The second click of a double click that began before the button was there, on the
+ *  run's line for one, is no press of it. *queued*: no run goes on, and it stops
+ *  the requests that wait. */
+export function StopButton({ panel, busy, queued = false }: { panel: DesktopAgentPanel; busy: boolean; queued?: boolean }) {
+  const label = i18nT(queued ? 'desktopAgent.panel.stop_queued' : 'desktopAgent.panel.stop')
+  const pressed = useRef(false)
   return (
     <Btn
       danger
@@ -56,10 +57,14 @@ export function StopButton({ panel, busy = panel.stopping, shortcuts }: { panel:
       aria-label={label}
       title={label}
       aria-busy={busy || undefined}
-      aria-keyshortcuts={shortcuts}
       onPointerDown={ownPress}
-      onClick={e => { e.stopPropagation(); void panel.stop() }}
-      className="h-6 shrink-0 justify-center gap-1 rounded-full py-0 pr-2.5 pl-2 text-[12px] font-medium *:pointer-events-none"
+      onClick={e => {
+        e.stopPropagation()
+        if (e.detail === 2 && !pressed.current) return
+        pressed.current = true
+        void panel.stop()
+      }}
+      className="h-7 shrink-0 justify-center gap-1 rounded-full py-0 pr-3 pl-2.5 text-[13px] font-medium *:pointer-events-none"
       {...actAs('stop')}
       data-desktop-agent-slot="stop"
       data-stop-busy={busy ? 'true' : 'false'}
@@ -80,7 +85,7 @@ export function StopButton({ panel, busy = panel.stopping, shortcuts }: { panel:
  *  never does the other's as the reply ends. */
 export function VoiceStop({ panel }: { panel: DesktopAgentPanel }) {
   const { speaking } = panel
-  const label = i18nT(speaking ? 'desktopAgent.panel.stop_voice' : 'desktopAgent.panel.stop_listening')
+  const label = i18nT(speaking ? (panel.handsFree.talk ? 'desktopAgent.talk.stop_talking' : 'desktopAgent.panel.stop_voice') : 'desktopAgent.panel.stop_listening')
   return (
     <IconButton
       key={speaking ? 'stop-reading' : 'stop-listening'}
@@ -90,12 +95,12 @@ export function VoiceStop({ panel }: { panel: DesktopAgentPanel }) {
       onClick={e => { e.stopPropagation(); (speaking ? panel.stopReply : panel.stopListening)() }}
       {...carryAs('switch')}
       {...actAs(speaking ? 'stop-reading' : 'stop-listening')}
-      className="relative inline-flex h-6 shrink-0 items-center gap-1 rounded-full bg-accent-subtle py-0 pr-2.5 pl-1.5 text-accent hover:bg-accent-subtle hover:text-accent"
+      className="relative inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-accent-subtle py-0 pr-2.5 pl-1.5 text-accent hover:bg-accent-subtle hover:text-accent"
       data-desktop-agent-slot={speaking ? 'stop-reading' : 'stop-listening'}
       data-testid="desktop-agent-stop-listening"
     >
       <CircleStop size={14} strokeWidth={2.25} aria-hidden="true" data-desktop-agent-glyph="circle-stop" />
-      <span aria-hidden="true" className="text-[12px] font-medium whitespace-nowrap" data-testid="desktop-agent-stop-name">{label}</span>
+      <span aria-hidden="true" className="text-[13px] font-medium whitespace-nowrap" data-testid="desktop-agent-stop-name">{label}</span>
     </IconButton>
   )
 }

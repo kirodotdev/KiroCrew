@@ -20,7 +20,9 @@ answers with the reason instead.
 
 from __future__ import annotations
 
+import asyncio
 import copy
+from collections.abc import Collection
 from typing import Any, Optional
 
 from kiro_crew.mcp_gateway.daemon.identity import _StubConn
@@ -29,6 +31,7 @@ from kiro_crew.mcp_gateway.resource_subscription_store import (
     RETAINED_CONTAINER_MAX_BYTES,
     serialized_container_size,
 )
+from kiro_crew.mcp_utils import mcp_server_alias
 
 #: Live registered connections, oldest first. A dict for its insertion order:
 #: the newest matching connection is the one a session started last.
@@ -52,6 +55,7 @@ def track_live_conn(
     *,
     private_backend: bool,
     agent_name: Optional[str] = None,
+    writer: Optional[asyncio.StreamWriter] = None,
 ) -> None:
     """Remember *conn*, the Register it was accepted with, and how it was served.
 
@@ -61,6 +65,7 @@ def track_live_conn(
     """
     conn.private_backend = private_backend
     conn.resource_holder = bool(register.get(RESOURCE_HOLDER_FIELD))
+    conn.writer = writer
     # Measured as it is kept, without its per-connection uuid, token and
     # reconnect mark, so the daemon, the service and the store measure one
     # size. A shallow copy: nothing nested is copied before the bound is checked.
@@ -97,11 +102,33 @@ def forget_live_conn(conn: _StubConn) -> None:
     _LIVE_CONNS.pop(conn, None)
 
 
-def _attributed(conn: _StubConn, session_key: str, server: str) -> bool:
+def _served(conn: _StubConn) -> str:
+    """The server *conn* registered for."""
     register = conn.register
-    served = register.get("server_name") if register is not None else conn.oversized_server
+    name = register.get("server_name") if register is not None else conn.oversized_server
+    return name if isinstance(name, str) else ""
+
+
+def close_holders(servers: Collection[str]) -> int:
+    """Hang up on the gateway's own holders of *servers*, and answer how many.
+
+    A holder keeps asking its server for events or updates for as long as it is
+    connected, so waiting for its calls to end would keep a dropped server's
+    subscriptions running. Its next Register finds no target, and it waits.
+    """
+    aliases = {mcp_server_alias(server) for server in servers}
+    closed = 0
+    for conn in list(_LIVE_CONNS):
+        if conn.resource_holder and conn.writer is not None:
+            if mcp_server_alias(_served(conn)) in aliases:
+                conn.writer.close()
+                closed += 1
+    return closed
+
+
+def _attributed(conn: _StubConn, session_key: str, server: str) -> bool:
     return (
-        served == server
+        _served(conn) == server
         and not conn.resource_holder
         and conn.caller is not None
         and conn.caller.session_key == session_key

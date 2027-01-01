@@ -39,7 +39,7 @@ import logging
 import sys
 from collections.abc import Iterable
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import ModuleType
 from typing import Any
 from unittest import mock
 
@@ -483,32 +483,25 @@ def test_no_moved_function_needs_its_class_body(stem: str) -> None:
 
 @pytest.mark.asyncio
 async def test_a_facade_patch_reaches_each_moved_reader() -> None:
-    """One call per owner reading a name the tests rebind on the facade, each answered by
-    the facade's stand-in: ``safety_override`` and ``sel`` in the ``/yolo`` handler, and
-    ``sel`` again in the typed-reply approval intercept."""
+    """An owner reading a name the tests rebind on the facade gets the facade's stand-in:
+    ``sel`` in the typed-reply approval intercept."""
     reached: list[str] = []
     # A dispatcher registers its drain process-wide; the one built here must not outlive
     # the test as the channel's wake target.
     reset_drains()
     d = _dispatcher(FakeSessions(FakeProvider([])), FakeCtx(), FakeClient())
 
-    def _grant() -> Any:
-        reached.append("safety_override")
-        return SimpleNamespace(is_active=lambda: False, deactivate=lambda source: None)
-
     def _audit() -> Any:
         reached.append("sel")
         return mock.MagicMock()
 
     try:
-        with mock.patch.object(td, "safety_override", _grant), mock.patch.object(td, "sel", _audit):
-            await d._handle_yolo(_inbound("/yolo off"))
+        with mock.patch.object(td, "sel", _audit):
             assert await d._maybe_answer_approval(_inbound("2"), "k", permitted=True) is True
     finally:
         reset_drains()
 
-    assert reached == ["safety_override", "sel", "sel"]
-    assert "YOLO OFF" in d.client.sent[0][1]
+    assert reached == ["sel"]
 
 
 # ── owner placement ──────────────────────────────────────────────────────────────

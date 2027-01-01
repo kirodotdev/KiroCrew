@@ -89,7 +89,7 @@ async def api_agents_installed(request: web.Request) -> web.Response:
     # json.loads over ~/.kiro/agents — blocking filesystem work that, on a large
     # agents dir (network home, many project-registry agents), can stall the
     # event loop past the loop-stall watchdog when a browser loads the dashboard.
-    # Offload to the discovery pool, same as /api/skills.
+    # Offload to the discovery pool, same as /api/prompts.
     def _collect() -> list[Any]:
         agents = list(list_agents())
         agents.sort(key=lambda a: (0 if a.name == "kirocrew" else 1, a.name))

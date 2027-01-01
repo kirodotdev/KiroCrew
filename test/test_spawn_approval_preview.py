@@ -12,14 +12,19 @@ change leaves as they are.
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from chat_test_helpers import _make_state
 from test_discord_spawn_approval_delivery import _clean_seam  # noqa: F401
 from test_discord_spawn_approval_delivery import _governance_permits  # noqa: F401
 from test_discord_spawn_approval_delivery import _dispatcher as _discord_dispatcher
 
+from kiro_crew.providers.base import LLMEvent
 from kiro_crew.subagent import SubagentManager
+from kiro_crew.subagent_manager.admission import spawn_preview
 from kiro_crew.subagent_manager.admission.spawn_preview import (
     TASK_HIDDEN,
     spawn_approval_reason,
@@ -137,3 +142,63 @@ async def test_discord_posts_the_mark_and_never_the_override(task: str) -> None:
     pending.cancel()
     with pytest.raises(asyncio.CancelledError):
         await pending
+
+
+def test_the_whole_text_is_there_only_for_a_prompt_that_cut_it():
+    assert spawn_preview.whole_text() == ""
+    with spawn_preview.whole_text_of(LONG_TASK):
+        assert spawn_preview.whole_text() == LONG_TASK
+    for task in ("short", "a" * 100 + "\u202e"):
+        with spawn_preview.whole_text_of(task):
+            assert spawn_preview.whole_text() == ""
+    with spawn_preview.whole_text_of("x" * (spawn_preview.WHOLE_TEXT_CHARS + 5)):
+        assert spawn_preview.whole_text().endswith("x… [+5 characters not shown]")
+    assert spawn_preview.whole_text() == ""
+
+
+def test_the_whole_text_is_redacted():
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    token = github_classic()
+    with spawn_preview.whole_text_of(f"{'x ' * 60} use {token} to push"):
+        assert spawn_preview.whole_text() and token not in spawn_preview.whole_text()
+
+
+@pytest.mark.asyncio
+async def test_the_dashboard_card_gets_the_whole_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The person read 80 characters of what their yes starts, and could open no more."""
+    from kiro_crew.slack.gateway import GatewayOrchestrator
+
+    raised: list[dict] = []
+
+    async def request_approval(_id: str, _source: str, title: str, **card: object) -> bool:
+        raised.append({"title": title, **card})
+        return False
+
+    state = _make_state(tmp_path)
+    monkeypatch.setattr(state, "request_approval", request_approval)
+    gateway = SimpleNamespace(
+        slack=None,
+        _owner_id="",
+        dashboard_state=state,
+        _cfg=SimpleNamespace(hooks={}),
+        _approval_mode="reads",
+        autonudge_svc=None,
+        sessions=None,
+        _dashboard_client_attached=lambda: True,
+    )
+    callback = GatewayOrchestrator._interactive_approval(gateway, "subagent")
+
+    async def approval(request_id: str, description: str, parent: str = "") -> bool:
+        event = LLMEvent(kind="permission_request", request_id=request_id, title=description)
+        return await callback(event, parent)
+
+    mgr = _manager(approval)
+    info = mgr.spawn(LONG_TASK, parent_session_key="dashboard:chat-7")
+    assert info is not None
+    await await_until(mgr._tasks[info.id])
+    [card] = raised
+    assert card["title"] == spawn_approval_reason(LONG_TASK)
+    assert card["tool_input"] == LONG_TASK

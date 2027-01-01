@@ -383,12 +383,14 @@ def mcp_grant_pattern(entry: str) -> str | None:
     return _mcp_pattern(entry)
 
 
-def server_auto_approve_refs(spec: dict[str, Any]) -> list[str]:
-    """``@server/tool`` for each tool a server entry of *spec* approves itself
-    (``autoApprove``), as KAS is told. Imported lazily, as above."""
-    from kiro_crew.acp.kas_auto_approve import auto_approve_refs
+def mcp_runs_unasked(
+    spec: dict[str, Any], server: str, agent_id: str = ""
+) -> tuple[Callable[[str], bool], bool, list[str]]:
+    """Which tools of MCP *server* KAS runs under *spec* with no permission request: one by
+    name, every one, and the names the rules write out. Imported lazily, as above."""
+    from kiro_crew.acp.kas_auto_approve import mcp_runs_unasked as unasked
 
-    return auto_approve_refs(spec, audit=False)
+    return unasked(spec, server, agent_id)
 
 
 def watch_agent_turns(provider: object, callback: Callable[[], None] | None) -> bool:
@@ -436,7 +438,7 @@ __all__ = [
     "mcp_call_arguments",
     "cached_mcp_tool_names",
     "mcp_grant_pattern",
-    "server_auto_approve_refs",
+    "mcp_runs_unasked",
     "harness_id_tool_name",
     "claude_fused_mcp_tool",
     "watch_agent_turns",

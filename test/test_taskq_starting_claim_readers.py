@@ -94,6 +94,10 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("subagent_manager/cancellation.py", "CancellationCoordinator.cancel_all_impl"): (
         "shutdown: a start left in flight leaves a starting row for the boot reconcile"
     ),
+    ("subagent_manager/start_cards.py", "close_waiting"): (
+        "shutdown: ends only a registered run whose start card is open, which a start in "
+        "flight has not drawn yet"
+    ),
     ("subagent_manager/monitoring.py", "OrphanStallMonitor._reaper_loop_impl"): (
         "reaps registered runs past their own deadline; an unregistered row has none"
     ),

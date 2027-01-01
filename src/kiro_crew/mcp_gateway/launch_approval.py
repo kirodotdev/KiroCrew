@@ -709,6 +709,12 @@ class LaunchApprovals:
         prefix = f"{command_hash}:"
         return any(pair.startswith(prefix) for pair in self.approved_pairs.get(stem, ()))
 
+    def admits_only_without_env(self, stem: str, command_hash: str) -> bool:
+        """Whether *command_hash* is approved, and in every approved pair with no env."""
+        prefix = f"{command_hash}:"
+        pairs = {p for p in self.approved_pairs.get(stem, ()) if p.startswith(prefix)}
+        return pairs == {launch_pair(command_hash, env_fingerprint({}))}
+
     def saw_command(self, stem: str, command_hash: str) -> bool:
         """Whether this pass recorded a launch of *command_hash* for *stem*."""
         prefix = f"{command_hash}:"
@@ -1960,3 +1966,21 @@ def launch_approved(server_name: str, command_hash: str, derived_env_hash: str) 
     """gatewayd check for one exact command/effective-environment pair."""
     approvals = load_approvals()
     return approvals.admits_launch(target_stem(server_name), command_hash, derived_env_hash)
+
+
+def edited_launch_has_no_env(
+    server_name: str,
+    command_hash: str,
+    registered_env_hash: str,
+    approvals: LaunchApprovals | None = None,
+) -> bool:
+    """Whether a launch found for a chat that registered another one starts without an env.
+
+    True only when the chat registered no env and *command_hash* is approved with none,
+    in every approved pair: a pair with an env can be this chat's own agent's. An
+    approval left from an earlier env counts too, which costs one new session.
+    """
+    if registered_env_hash != env_fingerprint({}):
+        return False
+    approvals = load_approvals() if approvals is None else approvals
+    return approvals.admits_only_without_env(target_stem(server_name), command_hash)

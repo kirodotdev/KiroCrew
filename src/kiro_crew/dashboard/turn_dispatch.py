@@ -1030,13 +1030,18 @@ def _hand_off_if_unstarted(state: Any, slot: Any, task: "asyncio.Task[Any]") -> 
     """Hand off *task*'s slot queue when its exit marked the turn unstarted.
 
     The chat runner's ``_hand_off_unstarted_turn`` decides whether one is owed
-    and owns it; the check here only spares every other turn the import.
+    and owns it; the check here only spares every other turn the import. Worker reports that
+    turn was to carry are owed again, also when its chat was closed meanwhile: nothing else
+    ends the turn.
     """
-    if getattr(slot, "task", None) is not task:
-        return
     if getattr(slot, "_unstarted_generation", None) != getattr(slot, "_turn_generation", None):
         return
     try:
+        from kiro_crew.dashboard import mate_limited_reports
+
+        mate_limited_reports.owe_unstarted(state, slot)
+        if getattr(slot, "task", None) is not task:
+            return
         # circular import: the chat runner imports this module at load.
         from kiro_crew.dashboard.chat_runner import _hand_off_unstarted_turn
 

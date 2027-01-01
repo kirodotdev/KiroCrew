@@ -1716,7 +1716,7 @@ def test_remove_unshares_a_gone_server_and_restarts_chats(env, tmp_path, monkeyp
     env["real_stub"] = True
     unshared = []
 
-    async def apply_stub(*, launch_approved):
+    async def apply_stub(*, launch_approved, servers):
         # The real unshare route runs after removal, without a resolvable entry.
         assert _stored(env) == {}
         unshared.append(loader.KiroCrewConfig.load().mcp_gateway.stub_servers)

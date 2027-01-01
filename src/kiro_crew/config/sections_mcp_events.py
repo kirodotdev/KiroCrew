@@ -14,7 +14,8 @@ from kiro_crew.config.fields import _meta
 class McpEventSubscriptionsConfig:
     """``mcp_gateway.event_subscriptions``: sessions subscribed to a local MCP server's events.
 
-    ``rfc-mcp-events.md`` §4.8. Read at broker start, so it needs a restart.
+    ``rfc-mcp-events.md`` §4.8. Starts and stops the event source with the broker that
+    runs it (:mod:`kiro_crew.dashboard.mcp_subscription_switches`).
     """
 
     enabled: bool = field(
@@ -26,7 +27,6 @@ class McpEventSubscriptionsConfig:
             "list(kind=sources), list(kind=event) and cancel. Kiro Crew then holds one gateway connection per session and "
             "server, and each event wakes the chat once, as an untrusted turn, also "
             "after a restart. Needs the chat wake inbox (channel_servers.wakes) set. "
-            "Takes effect after a restart. Default False -- opt-in.",
-            restart=True,
+            "Default False -- opt-in.",
         ),
     )

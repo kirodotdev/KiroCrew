@@ -1336,16 +1336,25 @@ class TestEveryOutputSiteIsListed:
     #: outside one they keep redacting. A caller of ``log_redaction.redact_log_shapes``
     #: listed here says why it runs that pass itself.
     _FOLLOWS_ITS_CALLER = {
+        "dashboard/change_card_channel.py": (
+            "_clip: a change card's text, cut after its pass for the channel post that "
+            "carries it, whose renderer passes it again"
+        ),
         "dashboard/messaging_api/channel_delivery.py": (
             "the send legs: inside api_send_message's CHANNELS seam they follow the setting; "
             "the notification bridge's owner DM reaches them outside it and keeps redacting"
         ),
+        "messaging/cards/links.py": "gateway_link: a link checked for the card that carries it",
         "messaging/cards/render.py": "a card rendered for the post or the turn that carries it",
         "messaging/inbound_spool.py": "the restart notice that quotes a spooled message back",
         "notifications/bridge_transport.py": "measures a note's shown length and sends nothing",
         "platform/update_provider.py": (
             "runs the log line's shape pass on an update command's whole output before the "
             "logged excerpt is cut; its Bearer pass runs whatever the setting"
+        ),
+        "slack/gateway_runtime/cron_delivery.py": (
+            "a cron job's name in the result and reminder captions: no caller opens a seam, so "
+            "it keeps redacting whatever the setting, as render_for_slack's header pass does"
         ),
         "slack/thread_jobs.py": (
             "slack_display: the !jobs reply inside the Slack handler's CHANNELS seam follows the "

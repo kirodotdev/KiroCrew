@@ -1,5 +1,6 @@
 ---
 title: KAS chats run the engine's own sub-agents behind one default-off Feature Preview
+summary: "Built by [#39781](https://github.com/kirodotdev/KiroCrew/pull/39781), merged 2026-11-24 (`3dd52e1d7b`: the `kas_subagents` preview and the `kirocrew-helper` agent); the design is not yet accepted. Before that merge, at `47edb00308`: the default agent's contract names only `spawn_run` and `spawn_sub_agents` (`config/prompt.md`), the default agent does not mount the KAS engine's sub-agent tool, which a person's own agent can mount and use (`acp/kas_subagent_targets.py` registers the agents its `availableAgents` names), and there is no `kas_subagents` preview, no `agent.subagents` key and no `kirocrew-helper` agent. Proposes one default-off Feature Preview, \"KAS sub-agents\", under which a KAS dashboard chat on the default agent runs its in-turn sub-agents inside the engine (a built-in helper and up to 8 of the person's own agents) at parity with kiro-cli v3, with every remaining difference listed; off or never set keeps Kiro Crew's own sub-agents. Records seven rulings of the repository owner for the design review. Acceptance requested from a maintainer."
 status: draft
 author: bolichen97, with a kirocrew agent session
 created: 2026-11-22

@@ -397,6 +397,7 @@ export function useGuideStepTracker({
   onFound,
   earlierSteps,
   onPreselected,
+  covered,
 }: {
   /** Changes whenever the tracked step changes (guide, action, step). */
   stepId: string
@@ -429,6 +430,12 @@ export function useGuideStepTracker({
    * the pick (its Next reports `observed`). Without it the step completes.
    */
   onPreselected?: () => void
+  /**
+   * Asked before each look at the page: while true, that look is skipped, so
+   * nothing scrolls. For what can come over the page after the render that set
+   * `enabled` (a dialog whose portal mounts in the same commit).
+   */
+  covered?: () => boolean
 }): GuideRect | null {
   const [rect, setRect] = useState<GuideRect | null>(null)
   // Cleared in the render the step changes, not an effect later: an earlier
@@ -438,8 +445,8 @@ export function useGuideStepTracker({
     setRectStep(stepId)
     setRect(null)
   }
-  const cb = useRef({ onObserved, onMissing, onFound, suppressMissing, earlierSteps, onPreselected })
-  cb.current = { onObserved, onMissing, onFound, suppressMissing, earlierSteps, onPreselected }
+  const cb = useRef({ onObserved, onMissing, onFound, suppressMissing, earlierSteps, onPreselected, covered })
+  cb.current = { onObserved, onMissing, onFound, suppressMissing, earlierSteps, onPreselected, covered }
 
   useEffect(() => {
     setRect(null)
@@ -460,7 +467,7 @@ export function useGuideStepTracker({
     // Choosing again: the earlier choice no longer binds the steps after it.
     if (!recover && step.complete.kind === 'select') clearFrozenPicks(step.complete.selection)
     const tick = () => {
-      if (done) return
+      if (done || cb.current.covered?.()) return
       let fact = factVerdict(step)
       if (!recover && step.complete.kind === 'select' && cb.current.onPreselected) {
         const picked = pickMade(step)

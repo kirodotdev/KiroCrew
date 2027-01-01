@@ -35,7 +35,8 @@ Instance fields written: ``_background_launches``, ``_between_turn_credits``,
 ``prompt_unanswered``.
 
 Instance fields read: ``_acp_backend``, ``_entitlement_probe_inflight``, ``_mcp_gateway_socket``,
-``_native_skill_projection``, ``_sandbox_hidden_dirs``, ``_sandbox_mode``,
+``_native_skill_projection``, ``_permission_gate_events``, ``_permission_options``,
+``_sandbox_hidden_dirs``, ``_sandbox_mode``,
 ``_sandbox_wrapped_by_crew``, ``_start_time``, ``_stub_session_token``, ``_work_dir``,
 ``last_prompt_stats``, ``memory_mode``.
 """
@@ -734,19 +735,18 @@ def _reset_state(self: AcpClient) -> None:
         except Exception:
             logger.debug("skill projection release failed", exc_info=True)
     # The pi MCP handoff file of a spawn that never reached an established
-    # session: one unlink, the same shape as the sandbox file above.
+    # session: one unlink, held for a retry at the next Pi start when it fails.
     handoff_path, _payload = getattr(self, "_pi_mcp_handoff", ("", b""))
     self._pi_mcp_handoff = ("", b"")
     self._pi_mcp_server_names = ()
     self._pi_mcp_refused = ()
     self._pi_switched_off_tools = frozenset()
     if handoff_path:
-        try:
-            os.remove(handoff_path)
-        except OSError:
-            pass
+        from kiro_crew.acp.harness.pi import reset_pi_mcp_handoff
+
+        reset_pi_mcp_handoff(handoff_path)
     # The Copilot CLI launch MCP config of a spawn that never reached initialize
-    # (a spawn error after resolve_spawn wrote it): same shape, one unlink.
+    # (a spawn error after resolve_spawn wrote it): one unlink.
     copilot_config = getattr(self, "_copilot_mcp_config_path", "")
     self._copilot_mcp_config_path = ""
     if copilot_config:
@@ -837,6 +837,12 @@ def _reset_state(self: AcpClient) -> None:
     # harness transcript (restore_cost_session keeps the baseline). Zeroing
     # here re-billed the whole lifetime on the first turn after every resume.
     self._buffer.clear()
+    # An approval the dead process asked for has no one left to answer: an
+    # ``approve_tool`` on its id must not write an allow to the next process,
+    # whose own request ids can repeat it. The same two maps the per-turn
+    # clear in ``client_turn`` empties.
+    getattr(self, "_permission_options", {}).clear()
+    getattr(self, "_permission_gate_events", {}).clear()
     # The replacement process cannot send an abandoned compaction's terminal.
     clear_stale_compaction_state(self)
     self._stderr_lines.clear()

@@ -20,6 +20,7 @@ import os
 import pathlib
 import stat
 import sys
+import time
 from ctypes import wintypes
 from pathlib import Path
 from typing import TypeVar
@@ -1263,7 +1264,16 @@ def open_file_no_reparse(
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
         if nonblocking:
             flags |= getattr(os, "O_NONBLOCK", 0)
-        return os.open(os.fspath(path), flags)
+        deadline = time.monotonic() + 1
+        while True:
+            try:
+                return os.open(os.fspath(path), flags)
+            except BlockingIOError:
+                from kiro_crew.atomic_write import on_event_loop
+
+                if on_event_loop() or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.001)
 
     fd = _win_open_without_following(path, deny_write=deny_write)
     try:

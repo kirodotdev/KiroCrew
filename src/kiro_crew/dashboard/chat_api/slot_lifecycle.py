@@ -877,14 +877,12 @@ async def _close_slot(
     # ``finally``, on every exit.
     _teardown_basis = _begin_teardown(state, name)
     try:
-        if state._slots.pop(name, None) is slot:
+        if popped := state._slots.pop(name, None) is slot:
             # Only now has the close become real: a refusal above leaves the chat open
             # with its waiting owner wakes.
-            from kiro_crew.dashboard import yolo_lineage
             from kiro_crew.dashboard.crew_api_owner_bot_wake import chat_closed
 
             chat_closed(state, name)
-            yolo_lineage.note_closed(slot)
         # Release any blocking wait before cancelling the task: a question pending on
         # the blocking POST /api/ask-question path holds an MCP worker on an open
         # HTTP request, and the slot is going away, so nobody will answer its card.
@@ -1312,6 +1310,9 @@ async def _close_slot(
             state.push_slot_removed(name)
     finally:
         SlotRegistry.close_takeover_basis(state, _teardown_basis)
+        from kiro_crew.dashboard import yolo_lineage
+
+        yolo_lineage.note_close_ended(state, name, slot, popped)
         await _notify_unsaved_messages(state, slot)
     # The app was already told, and compensated if the persist above failed — see
     # the notify block before the pop and the rollback in the except branch.
@@ -1434,8 +1435,9 @@ async def api_chat_slot_delete(request: web.Request) -> web.Response:
             closed: list[str] = []
             failed: list[str] = []
         else:
+            agent = request.get("internal_auth") is True
             closed, failed = await close_as_person(
-                state, slot, name, pre_pop_check=check, before_worker=check.add
+                state, slot, name, pre_pop_check=check, before_worker=check.add, by_agent=agent
             )
     except SlotCloseError as exc:
         if exc.status == 403:
@@ -1590,11 +1592,9 @@ async def api_chat_slots_cleanup(request: web.Request) -> web.Response:
         if not removed:
             candidate.cancel_close()
             continue
-        from kiro_crew.dashboard import yolo_lineage
         from kiro_crew.dashboard.crew_api_owner_bot_wake import chat_closed
 
         chat_closed(state, name)
-        yolo_lineage.note_closed(removed)
         # Same teardown takeover watch as the single-tab close, for the same
         # window: opened before any teardown await so a resume beginning while
         # this pass cancels the task or waits on the archive is observed by
@@ -1923,6 +1923,9 @@ async def api_chat_slots_cleanup(request: web.Request) -> web.Response:
                 _resettle_restricted_key(state, name)
         finally:
             SlotRegistry.close_takeover_basis(state, _teardown_basis)
+            from kiro_crew.dashboard import yolo_lineage
+
+            yolo_lineage.note_close_ended(state, name, removed, True)
             _close_registration.close()
             await _notify_unsaved_messages(state, removed)
         # Re-check identity ONE more time, and KEY-scoped here rather than

@@ -197,6 +197,18 @@ describe('tz.jobSourceZone and jobZoneCaption', () => {
     expect(isLocalZone('Local')).toBe(true)
     expect(isLocalZone('localtime')).toBe(false)
   })
+
+  it('captions a no-zone cron job with its clock zone only when the render zone differs', () => {
+    const job = { timezone: '', effective_tz: 'America/Los_Angeles', cron_expr: '0 9 * * *' }
+    expect(jobZoneCaption(job, 'Europe/Paris')).toBe('America/Los Angeles')
+    expect(jobZoneCaption(job, 'America/Los_Angeles')).toBe('')
+    expect(jobZoneCaption({ ...job, effective_tz: 'Asia/Kolkata' }, 'Asia/Calcutta')).toBe('')
+    expect(jobZoneCaption({ ...job, effective_tz: 'Etc/UTC' }, 'UTC')).toBe('')
+    expect(jobZoneCaption({ ...job, cron_expr: null }, 'Europe/Paris')).toBe('')
+    expect(jobZoneCaption({ ...job, effective_tz: 'Mars/Olympus_Mons' }, 'Europe/Paris')).toBe('Mars/Olympus Mons')
+    expect(jobZoneCaption({ ...job, effective_tz: null }, 'Europe/Paris')).toBe('')
+    expect(jobZoneCaption({ ...job, timezone: 'Asia/Tokyo', effective_tz: 'Asia/Tokyo' }, 'Asia/Tokyo')).toBe('Asia/Tokyo')
+  })
 })
 
 describe('tz.jobSourceZone with a zone the browser refuses', () => {

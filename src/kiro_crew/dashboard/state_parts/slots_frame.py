@@ -1344,11 +1344,10 @@ def _attach_crew_work(self: DashboardState, rows: list[dict]) -> None:
     conductor's board is followed (its ``work`` fold kept current, and primed once
     when nothing is held yet), so a restart does not leave its row on the old
     reading until its ledger next moves, and a sub-conductor's report reaches its
-    root's worker list as a push. Roots are followed first, so the follow bound
-    never trades a root for a sub-conductor; a conductor that left the frame is
+    root's worker list as a push; a conductor that left the frame is
     released. The summary reads the held items against this frame's live slots.
     A Bot's thread, and a conductor another chat opened, keep a board as well: they are
-    followed last, and their rows carry only its questions for the person
+    followed too, and their rows carry only its questions for the person
     (``person_asks``), which every conductor's row carries too. No I/O.
     """
     from kiro_crew import crew_mode

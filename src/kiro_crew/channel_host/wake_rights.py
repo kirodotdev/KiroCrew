@@ -3,8 +3,9 @@
 When a turn makes a
 row that will wake its chat later (a schedule, a subscription), the gateway signs a grant for
 the row (:func:`sign_grant`): the chat's inbox, the row's name, the values that decide what it
-sends, and one answer: whether that turn itself followed the chat's mode
-(:func:`setter_follows`). A row is stored on this computer, so each time it sends,
+sends, and one answer: whether that turn itself followed the chat's mode, or was a listed
+channel sender's proven live message, which takes the chat's tool grants alone
+(:func:`setter_follows`, :data:`LISTED`). A row is stored on this computer, so each time it sends,
 :func:`grant_follows` reads that answer back, and the gateway signs the one ``kiro.*`` event it
 sends (:func:`signed_event`) with no more than that. The inbox may be a service on another
 machine, so what comes out of it proves nothing by itself: :func:`event_follows` reads the
@@ -12,7 +13,8 @@ event's answer back.
 
 A wake-up it says yes to starts a turn as any other background turn of the chat does, with
 the same rule (``deny_override.turn_opens_in_chat_mode``) and the mode the chat has at that
-moment. Every other wake-up still comes, as an untrusted turn. So a wake-up never has a right
+moment. One a listed sender's turn set starts a turn like that one
+(:func:`runs_as_listed`). Every other wake-up still comes, as an untrusted turn. So a wake-up never has a right
 the turn that set it lacked.
 """
 
@@ -22,7 +24,7 @@ import hashlib
 import hmac
 import json
 import logging
-from typing import Any
+from typing import Any, Literal, Union
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +40,20 @@ _JOB_LABEL = b"kirocrew/schedule-wakes/job/v1"
 _SIGNED = {"text": str, "follows": bool, "own": bool}
 #: How a schedule's signature is kept in the job's ``header``: ``<version>:<follows>:<mac>``.
 _HEADER_VERSION = "w1"
+#: The grant that says no: with no key, and for a turn that lost its right before the row was made.
+NO_GRANT = f"{_HEADER_VERSION}:0:"
+
+#: The answer of a turn that a listed channel sender's proven live message started: ordinary
+#: tool calls take the chat's Trust, YOLO and saved patterns, and nothing else follows its mode.
+LISTED: Literal["listed"] = "listed"
+#: What a wake-up may take of the chat: all of its mode, :data:`LISTED`, or nothing.
+Follows = Union[bool, Literal["listed"]]
+#: *follows* in a stored header. A build that knows no "2" reads it as a no.
+_FOLLOWS_CODES: dict[str, Follows] = {"0": False, "1": True, "2": LISTED}
+#: The event data key that says :data:`LISTED`, with a signature of its own. ``follows`` stays
+#: False beside it, so a build that does not know the key runs the event untrusted.
+_LISTED_KEY = "listed"
+_LISTED_LABEL = b"kirocrew/schedule-wakes/listed/v1"
 
 
 def _key(label: bytes) -> bytes | None:
@@ -68,19 +84,24 @@ def _mac(key: bytes, inbox: str, event_id: str, kind: str, due: float, data: dic
     return _digest(key, [inbox, event_id, kind, float(due), *(data[name] for name in _SIGNED)])
 
 
-def setter_follows(slot: Any) -> bool:
-    """Whether the turn *slot* runs now may set a wake-up that follows the chat's mode: only
-    when the turn does so itself. A wake-up never has a right the turn that set it lacked."""
-    from kiro_crew.dashboard.deny_override import turn_follows_chat_mode
+def setter_follows(slot: Any) -> Follows:
+    """What the turn *slot* runs now may give a wake-up it sets: the chat's mode only when the
+    turn follows it itself, :data:`LISTED` only when it is a listed sender's own turn. A
+    wake-up never has a right the turn that set it lacked."""
+    from kiro_crew.dashboard.deny_override import turn_follows_chat_mode, turn_is_listed_senders
 
-    return bool(getattr(slot, "running", False)) and turn_follows_chat_mode(slot) is True
+    if not getattr(slot, "running", False):
+        return False
+    if turn_follows_chat_mode(slot) is True:
+        return True
+    return LISTED if turn_is_listed_senders(slot) else False
 
 
-def _row_said(inbox: str, subject: str, said: list[Any], follows: bool) -> list[Any]:
+def _row_said(inbox: str, subject: str, said: list[Any], follows: Follows) -> list[Any]:
     return [inbox, subject, said, follows]
 
 
-def sign_grant(inbox: str, subject: str, said: list[Any], *, follows: bool) -> str:
+def sign_grant(inbox: str, subject: str, said: list[Any], *, follows: Follows) -> str:
     """The setter's signed grant, which a stored row (a schedule, a subscription) keeps beside
     itself. Blocking.
 
@@ -90,28 +111,28 @@ def sign_grant(inbox: str, subject: str, said: list[Any], *, follows: bool) -> s
     is :func:`setter_follows` of the turn that made the row. Without the key the answer is no.
     """
     key = _key(_JOB_LABEL)
-    follows = follows is True and key is not None
     if key is None:
-        return f"{_HEADER_VERSION}:0:"
-    mac = _digest(key, _row_said(inbox, subject, said, follows))
-    return f"{_HEADER_VERSION}:{int(follows)}:{mac}"
+        return NO_GRANT
+    code = "1" if follows is True else "2" if follows == LISTED else "0"
+    mac = _digest(key, _row_said(inbox, subject, said, _FOLLOWS_CODES[code]))
+    return f"{_HEADER_VERSION}:{code}:{mac}"
 
 
-def grant_follows(grant: object, inbox: str, subject: str, said: list[Any]) -> bool:
-    """Whether the row's signed grant says yes for these values. Anything missing, changed or
+def grant_follows(grant: object, inbox: str, subject: str, said: list[Any]) -> Follows:
+    """What the row's signed grant says for these values. Anything missing, changed or
     moved is a no, which gives no right. Blocking."""
     if not isinstance(grant, str):
         return False
     header = grant
     parts = header.split(":")
-    if len(parts) != 3 or parts[0] != _HEADER_VERSION or parts[1] not in ("0", "1"):
+    if len(parts) != 3 or parts[0] != _HEADER_VERSION or parts[1] not in _FOLLOWS_CODES:
         return False
-    follows = parts[1] == "1"
+    follows = _FOLLOWS_CODES[parts[1]]
     key = _key(_JOB_LABEL)
     if key is None or not follows:
         return False
     mac = _digest(key, _row_said(inbox, subject, said, follows))
-    return hmac.compare_digest(mac.encode(), parts[2].encode("utf-8", "replace"))
+    return hmac.compare_digest(mac.encode(), parts[2].encode("utf-8", "replace")) and follows
 
 
 def signed_event(
@@ -120,7 +141,7 @@ def signed_event(
     due: float,
     text: str,
     *,
-    follows: bool,
+    follows: Follows,
     kind: str = WAKE_TYPE,
     own: bool | None = None,
     extra: dict[str, Any] | None = None,
@@ -137,6 +158,7 @@ def signed_event(
     if not kind.startswith(OWN_PREFIX):
         raise ValueError("only a kiro.* event is signed")
     key = _key(_MAC_LABEL)
+    listed = follows == LISTED
     follows = follows is True and key is not None
     own = (kind == WAKE_TYPE) if own is None else own is True
     data: dict[str, Any] = {
@@ -148,11 +170,13 @@ def signed_event(
     }
     if key is not None:
         data["mac"] = _mac(key, inbox, event_id, kind, due, data)
+        if listed and own:
+            data[_LISTED_KEY] = _listed_mac(data["mac"])
     return {"id": event_id, "type": kind, "data": data}
 
 
 def wake_event(
-    inbox: str, event_id: str, due: float, text: str, *, follows: bool
+    inbox: str, event_id: str, due: float, text: str, *, follows: Follows
 ) -> dict[str, Any]:
     """A schedule's event: :func:`signed_event` of type :data:`WAKE_TYPE`."""
     return signed_event(inbox, event_id, due, text, follows=follows)
@@ -170,6 +194,30 @@ def runs_in_chat_mode(inbox: str, event: dict[str, Any]) -> bool:
         and data.get("own") is True
         and "payload" not in data
     )
+
+
+def _listed_mac(mac: str) -> str:
+    """The signature that says :data:`LISTED` of the one event whose own signature is *mac*."""
+    key = _key(_LISTED_LABEL)
+    return _digest(key, [mac]) if key is not None else ""
+
+
+def runs_as_listed(inbox: str, event: dict[str, Any]) -> bool:
+    """Whether *event* starts a turn like the listed sender's one that set it
+    (:data:`LISTED`): signed here as such, and everything the turn reads from it is the
+    setter's own signed text, as :func:`runs_in_chat_mode` asks. Never under
+    ``gateway --approval yolo``, where a listed sender's own turn is untrusted too. Blocking."""
+    from kiro_crew.safety_override import safety_override
+
+    if safety_override().is_cli_launch is True:
+        return False
+    data = event.get("data")
+    if not isinstance(data, dict) or data.get("own") is not True or "payload" in data:
+        return False
+    given = data.get(_LISTED_KEY)
+    if not isinstance(given, str) or not given or event_follows(inbox, event) is not False:
+        return False
+    return hmac.compare_digest(_listed_mac(data["mac"]).encode(), given.encode("utf-8", "replace"))
 
 
 def event_follows(inbox: str, event: dict[str, Any]) -> bool | None:

@@ -57,7 +57,13 @@ def _frontend_toolchain_present(gate, _floor_monkeypatch):
 
 
 def _args(**overrides):
-    defaults = {"base": "origin/main", "dry_run": True, "full": False, "tree_scans": False}
+    defaults = {
+        "base": "origin/main",
+        "dry_run": True,
+        "full": False,
+        "tree_scans": False,
+        "budget_minutes": "0",
+    }
     defaults.update(overrides)
     return argparse.Namespace(**defaults)
 
@@ -640,6 +646,12 @@ def _write_website_lockfiles(website: Path, *, locked: dict[str, str], installed
         path.write_text(json.dumps({"lockfileVersion": 3, "packages": packages}), encoding="utf-8")
 
 
+def _no_repeated_names(monkeypatch) -> None:
+    """The selector lists the checkout's files with git, which these tests stub out."""
+    selector = importlib.import_module("run_scoped_tests")
+    monkeypatch.setattr(selector, "_repeated_names", frozenset)
+
+
 @pytest.fixture
 def worktree_install(tmp_path, monkeypatch):
     """A worktree whose website has the locked vitest entry point, checked by the real gate."""
@@ -666,6 +678,7 @@ def test_an_install_older_than_the_lockfile_stops_a_frontend_diff(
     monkeypatch.setattr(gate, "frontend_install_problem", frontend_install_problem)
     monkeypatch.setattr(gate, "changed_files", lambda base: ["website/src/App.tsx"])
     _related(monkeypatch, gate, {"frontend": ["src/test/MemberMemoryPanel.test.tsx"]})
+    _no_repeated_names(monkeypatch)
     ran: list[list[str]] = []
     monkeypatch.setattr(
         gate.subprocess, "run", lambda cmd, *_a, **_k: ran.append(cmd) or subprocess.CompletedProcess(cmd, 0)
@@ -739,6 +752,7 @@ def test_missing_website_packages_fail_closed_on_a_frontend_diff(
         "backend": ["test/test_gatewayd_diag.py"],
         "frontend": ["src/test/App.deployRoute.test.tsx"],
     })
+    _no_repeated_names(monkeypatch)
     ran: list[list[str]] = []
 
     def record_run(cmd, *_a, **_k):
@@ -749,6 +763,75 @@ def test_missing_website_packages_fail_closed_on_a_frontend_diff(
     assert gate.main([]) == 2
     assert not [cmd for cmd in ran if cmd and cmd[0] != "git"]
     assert "npm ci" in capsys.readouterr().err
+
+
+def test_a_website_that_cannot_run_leaves_its_minutes_to_the_backend(gate, monkeypatch) -> None:
+    """A checkout without npm ci spent half of the budget on specs it then skipped."""
+    # Each plan reads the host's free memory, which moves between the two plans.
+    monkeypatch.setattr(gate, "gate_workers", lambda: 4)
+    monkeypatch.setattr(gate, "changed_files", lambda base: ["src/kiro_crew/gateway.py"])
+    _related(monkeypatch, gate, {
+        "backend": ["test/test_gatewayd_diag.py"],
+        "frontend": ["src/test/AcpAdapter.defaults.test.ts"],
+    })
+    seen: list[dict[str, float]] = []
+
+    def split(minutes, *, frontend_only, seconds):
+        seen.append(dict(seconds))
+        return {"backend": minutes, "frontend": minutes}
+
+    monkeypatch.setattr(gate, "split_minutes", split)
+    gate.build_plan(_args(budget_minutes="5"))
+    monkeypatch.setattr(gate, "frontend_install_problem", lambda: gate._NO_NODE_MODULES)
+    gate.build_plan(_args(budget_minutes="5"))
+    assert seen[0]["frontend"] > 0 and seen[1]["frontend"] == 0
+    assert seen[0]["backend"] == seen[1]["backend"]
+
+
+def test_a_plan_reads_free_memory_once(gate, monkeypatch) -> None:
+    """Free memory moves between reads. A plan that read it for each surface's seconds and
+    again for each cut split the budget on one worker count and cut it on another."""
+    reads: list[int] = []
+    monkeypatch.setattr(
+        importlib.import_module("xdist_budget"),
+        "_host_available_mib",
+        lambda: reads.append(1) or 64 * 1024,
+    )
+    monkeypatch.setattr(gate, "changed_files", lambda base: ["src/kiro_crew/gateway.py"])
+    _related(monkeypatch, gate, {
+        "backend": ["test/test_gatewayd_diag.py"],
+        "frontend": ["src/test/AcpAdapter.defaults.test.ts"],
+    })
+    gate.build_plan(_args())
+    assert len(reads) == 1
+
+
+@pytest.mark.parametrize(
+    ("options", "code", "result"),
+    [([], 5, 5), (["--pytest-args", "-p x -m 'not slow'"], 5, 0),
+     (["--pytest-args", "-p x -m 'not slow'"], 1, 1)],
+)
+def test_more_pytest_options_reach_the_backend_runs_only(
+    gate, monkeypatch, options, code, result
+) -> None:
+    """CI's shards deselect some tests; a run that keeps them fails where they would not."""
+    plan = gate.Plan("test plan")
+    plan.add("backend", [sys.executable, "-m", "pytest", "--", "test/test_a.py"], gate._REPO_ROOT)
+    plan.add("frontend", ["node", "vitest"], gate._REPO_ROOT / "website")
+    monkeypatch.setattr(gate, "build_plan", lambda _args: plan)
+    ran: list[list[str]] = []
+
+    def fake_run(cmd, *_a, **_k):
+        if cmd[0] == "git":
+            return subprocess.CompletedProcess(cmd, 1, "", "")
+        ran.append(cmd)
+        return subprocess.CompletedProcess(cmd, code if "pytest" in cmd else 0)
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    assert gate.main(options) == result
+    more = ["-p", "x", "-m", "not slow"] if options else []
+    assert ran[0] == [sys.executable, "-m", "pytest", *more, "--", "test/test_a.py"]
+    assert ran[1][1:] == ["vitest"]
 
 
 def test_backend_only_diff_runs_related_not_full(gate, monkeypatch) -> None:

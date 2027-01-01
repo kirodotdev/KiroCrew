@@ -19,12 +19,9 @@ if TYPE_CHECKING:
         run_to_completion,
         save_slot_off_loop,
     )
-    from kiro_crew.dashboard.chat_turn.queue_drain import (
-        _next_queued_is_recovery_continuation,
-        _patch_turn_end,
-        _stamp_turn_end,
-    )
+    from kiro_crew.dashboard.chat_turn.queue_drain import _next_queued_is_recovery_continuation
     from kiro_crew.dashboard.chat_turn.regenerate_swap import regenerate_replaced_rows
+    from kiro_crew.dashboard.chat_turn.turn_end_row import _patch_turn_end, _stamp_turn_end
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
 
 
@@ -261,30 +258,50 @@ async def _begin_local_turn_marker(
     cancelled runner that outlives its replacement never writes over it.
     A restricted session (``memory_mode`` other than ``persistent``) is saved like
     any other: every reader that learns gates on the line's ``memory_mode``.
+
+    With *generation* ``0`` only the rows are saved, and the turn is not marked as running:
+    a report wake asks for that, and marks it just before its prompt is sent
+    (``mate_limited_reports.before_send``).
     """
+    await _save_local_turn_marker(state, slot, generation, opener, required=False)
+
+
+async def _save_local_turn_marker(
+    state: DashboardState,
+    slot: _ChatSlot,
+    generation: int,
+    opener: "dict[str, Any] | None",
+    *,
+    required: bool,
+) -> None:
+    """:func:`_begin_local_turn_marker`'s save. With *required* the turn ends with an error
+    when it fails, as one that took a delivery does."""
     row = _turn_opener(slot, opener)
     slot._turn_in_flight_generation = generation
     slot._turn_in_flight_anchor = _turn_anchor(slot, row)
     slot._turn_in_flight_prompt = _local_turn_opening_row(slot, opener)
-    await _turn_admitted(slot, slot._turn_in_flight_prompt)
+    if generation > 0:
+        await _turn_admitted(slot, slot._turn_in_flight_prompt)
     if state.conversation_log is None:
         return
     # A close has raised its fence: it saves the window itself, and a write from
     # here would have nothing left to order against it.
     if getattr(slot, "is_closing", False):
         slot._dirty = True
+        if required:
+            raise RuntimeError(_NOT_SAVED_TEXT)
         return
-    took_delivery = _took_a_delivery(opener or row)
+    required = required or _took_a_delivery(opener or row)
     saved = False
     try:
         # A save that a newer queue save overtook writes nothing and says so: try again.
-        for _attempt in range(3 if took_delivery else 1):
+        for _attempt in range(3 if required else 1):
             saved = saved or await run_to_completion(
                 save_slot_off_loop(
                     state,
                     slot,
                     force=True,
-                    best_effort=not took_delivery,
+                    best_effort=not required,
                     expected_history_key=slot_history_key(slot),
                     expected_slot_name=slot.key,
                 )
@@ -292,7 +309,7 @@ async def _begin_local_turn_marker(
     except Exception as exc:
         slot._dirty = True
         raise RuntimeError(_NOT_SAVED_TEXT) from exc
-    if took_delivery and not saved:
+    if required and not saved:
         raise RuntimeError(_NOT_SAVED_TEXT)
 
 
@@ -363,7 +380,7 @@ def _retire_local_turn_marker(slot: _ChatSlot, generation: int) -> bool:
 def land_turn_end(turn: _ChatTurn) -> None:
     """Mark a turn's newest row as its end, ahead of the save that keeps the reply.
 
-    The mark otherwise comes with the queue hand-off (``queue_drain._mark_turn_end``),
+    The mark otherwise comes with the queue hand-off (``turn_end_row._mark_turn_end``),
     after that save, and changing a saved row costs a rewrite of the whole transcript.
     Not for a turn that already knows it goes on. A continuation queued after this, by
     the Stop hook, takes the mark back (:func:`reopen_turn_end`).

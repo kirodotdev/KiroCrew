@@ -116,7 +116,7 @@ describe('mcpServerDeny', () => {
   it('gives a spared server only the tool-by-tool fact', () => {
     const out = mcpServerDeny(perCall(['kirocrew-core']), 'kirocrew-core')
     expect(out.rule).toBe('')
-    expect(out.exception).toMatch(/on OpenAI Codex turning off one tool here stops only that tool\.$/)
+    expect(out.exception).toMatch(/On OpenAI Codex, turning off one tool here stops only that tool\.$/)
   })
 
   it('gives every other server only the rule', () => {

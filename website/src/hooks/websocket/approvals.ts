@@ -157,17 +157,12 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
         if (approved) {
           dispatch(sseSubagentSpawn({ slot, id: agentId, task: '', agent: '' }))
         } else {
-          // The spawn card renders this value verbatim under its error label,
-          // so both denials have to arrive as a sentence: the raw `expired` or
-          // `rejected` token read as a subagent crash when it was a decision.
-          dispatch(sseSubagentDone({
-            slot,
-            id: agentId,
-            elapsed: 0,
-            error: decision === 'expired'
-              ? i18nT('hooks.useWebSocket.approval_wait_expired')
-              : i18nT('hooks.useWebSocket.approval_rejected'),
-          }))
+          // A person's no is their decision, so the card reads as stopped. An
+          // expiry nobody answered is a failure, and the card renders its value
+          // verbatim under the error label, so it arrives as a sentence.
+          dispatch(sseSubagentDone(decision === 'expired'
+            ? { slot, id: agentId, elapsed: 0, error: i18nT('hooks.useWebSocket.approval_wait_expired') }
+            : { slot, id: agentId, elapsed: 0, outcome: 'stopped', start_rejected: true }))
         }
       }
       if (target.origin === 'coordinator' && id.startsWith('spawn:') && !outcomeKnown) {
@@ -286,7 +281,7 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
             dispatch(addNotification({
               kind: 'approval',
               title: i18nT('hooks.useWebSocket.tool_approval', { name: promptLabel(a.id, a.tool) || i18nT('hooks.useWebSocket.unknown') }),
-              body: approvalNotificationBody(a.source, a.tool_input),
+              body: approvalNotificationBody(a.source, a.tool_input, a.tool_purpose, a.safety_flagged),
               ts: String(a.ts || Date.now() / 1000),
               approval_id: a.id,
               approval_instance: target.instance,
@@ -353,7 +348,7 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
         const approvalNote = {
           kind: 'approval',
           title: i18nT('hooks.useWebSocket.tool_approval', { name: promptLabel(target.id, data.tool) || i18nT('hooks.useWebSocket.unknown') }),
-          body: approvalNotificationBody(data.source, data.tool_input, data.tool_purpose),
+          body: approvalNotificationBody(data.source, data.tool_input, data.tool_purpose, data.safety_flagged),
           ts: String(data.ts || Date.now() / 1000),
           approval_id: target.id,
           approval_instance: target.instance,

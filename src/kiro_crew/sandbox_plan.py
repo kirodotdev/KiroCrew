@@ -249,6 +249,9 @@ class PlanHost:
     #: Emitted only, never checked against an exception, window or carve-out, for the
     #: same reason as the targets: the person's project folder must stay writable.
     project_ancestor_guards: tuple[str, ...] = ()
+    #: Seatbelt only: the project folder itself (as given and resolved) when it is one of
+    #: those guards, taken out of :attr:`project_ancestor_guards`. Emitted the same way.
+    project_root_guards: tuple[str, ...] = ()
     #: The resolved Bot records that gate an approval (the Bot-move ledger and the
     #: revoked-approvals record), sealed read-only.
     mate_ledger_targets: tuple[str, ...] = ()
@@ -515,6 +518,9 @@ class ConfinementPlan:
     #: path-based rule. On Linux a bind mount moves with its directory, and the parents
     #: the agent could rename are pinned through ``runtime_ancestor_guards`` instead.
     operator_ancestor_guards: tuple[str, ...] = ()
+    #: Seatbelt only: :attr:`PlanHost.project_root_guards`, denied only the unlink half of
+    #: a write, so a rename is refused while ``access(W_OK)`` on the project still passes.
+    project_root_guards: tuple[str, ...] = ()
     #: :attr:`PlanHost.mask_parent_pins`, which the namespace launcher binds over
     #: themselves after every mask. Always empty on the Seatbelt plan.
     mask_parent_pins: tuple[str, ...] = ()
@@ -1288,18 +1294,6 @@ def _visible_lifts(path: str, visible: tuple[str, ...], cwd: str) -> tuple[str, 
     return tuple(v for v in visible if hidden_path_contains_visible_path(path, (v,), cwd))
 
 
-def carveout_candidates(request: SandboxRequest) -> tuple[str, ...]:
-    """The ``extra_writable_dirs`` spellings the plan validates, for the host to probe.
-
-    The namespace plan folds crew-home alias spellings and validates the folded
-    spelling, so the host probes that one; the Seatbelt plan validates them as given.
-    """
-    if request.backend == BACKEND_NAMESPACE:
-        aliases = request.crew_home_aliases
-        return tuple(fold_crew_home_alias(path, aliases) for path in request.extra_writable_dirs)
-    return tuple(request.extra_writable_dirs)
-
-
 def plan_confinement(request: SandboxRequest, host: PlanHost) -> ConfinementPlan:
     """Decide what *request* masks, seals and re-opens on *host*.
 
@@ -1848,6 +1842,7 @@ def _seatbelt_plan(
         runtime_ancestor_guards=tuple(
             dict.fromkeys((*ancestor_guards, *host.project_ancestor_guards))
         ),
+        project_root_guards=host.project_root_guards,
         files=tuple(store_files),
         expose=tuple((path, os.path.basename(path)) for path in sorted(expose_abs)),
         windows=tuple(dict.fromkeys([*windows_for, *caller_windows])),

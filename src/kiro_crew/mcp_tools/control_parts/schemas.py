@@ -271,7 +271,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "delay ('in 3 minutes'): any message of theirs ends the wait; use `schedule` if "
                 "you have it. Not for a background job of your own or a sub-agent: its result "
                 "reaches you by itself. It can end early (End-wait button, steer, queued message, "
-                "a job ending): read the end reason; never re-issue a wait ended deliberately. "
+                "a job): read the end reason; never re-issue a wait ended deliberately. "
                 "until_pid ends it when that process exits; read its log."
             ),
             "inputSchema": {
@@ -287,7 +287,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     },
                     "until_pid": {
                         "type": "integer",
-                        "minimum": 2,
+                        "minimum": 0,
                         "description": "A pid from your own shell, not a connected computer",
                     },
                 },
@@ -610,7 +610,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "description": (
                             "How many times this watch may wake its session. Omit it, or "
                             "pass 0, for no wake ceiling: the watch is then retired by its "
-                            "runtime, token and provider-error budgets instead. Pass a "
+                            "runtime and token budgets instead. Pass a "
                             "positive number only when a count of wakes is itself the "
                             "thing you want bounded."
                         ),
@@ -649,10 +649,11 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "type": "string",
                         "enum": ["events"],
                         "description": (
-                            '"events": no monitor loop; each change of a GitHub pull '
-                            "request wakes this chat once, with wake_instructions as the "
-                            "text, when MCP event subscriptions are on. objective is not "
-                            "used; budgets, wake_on_terminal and also_wake_on are refused."
+                            '"events": the same watch, run by the Event service on MCP '
+                            "events instead of a monitor loop, when MCP event "
+                            "subscriptions are on. GitHub pull requests only; every "
+                            "other argument works as without it, except also_wake_on, "
+                            "which is refused."
                         ),
                     },
                 },
@@ -710,8 +711,8 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "actively-used session. Works from dashboard chat, Slack "
                 "threads, Discord DMs, and Webex conversations. Put the check instructions and "
                 "the exit "
-                "condition in the message, then reply with one line and END YOUR TURN — the "
-                "loop wakes you on the "
+                "condition in the message, then do other work; with none left, "
+                "reply with one line and END YOUR TURN — the loop wakes you on the "
                 "interval. You decide when it is done: check live state yourself "
                 "on each wake (e.g. gh pr view for a PR watch). When the exit "
                 "condition is met (or the user says stop), first send the user ONE "
@@ -946,6 +947,14 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                             "naming a watch gates the loop on its own"
                         ),
                     },
+                    "deliver": {
+                        "type": "string",
+                        "enum": ["events"],
+                        "description": (
+                            '"events": run this watch of ONE GitHub PR on MCP events; '
+                            "no gate=false, watch or banner"
+                        ),
+                    },
                 },
                 "required": ["message"],
             },
@@ -1021,7 +1030,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "maximum": MAX_MONITOR_AGENT_TURNS,
                         "description": (
                             "New wake ceiling for a structured monitor. 0 removes the "
-                            "ceiling, leaving the runtime, token and provider-error "
+                            "ceiling, leaving the runtime and token "
                             "budgets as the watch's only bounds."
                         ),
                     },

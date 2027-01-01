@@ -125,20 +125,24 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     "/v1/crew/bots/{bot_id}/reports": "crew_api.bots.reports.resolve",
     "/v1/crew/bots/{bot_id}/wake": "crew_api.bots.wake",
     crew_api_chat_names.PATH: "crew_api.chats.list",
-    # The machine owner or a Shared Crew teammate (crew_api_teammate): no app is served it
-    # (not in APP_SERVED_ROUTES).
+    # The machine owner, a Shared Crew teammate (crew_api_teammate), and an app on its own
+    # chats (crew_api_app_chats).
     crew_api_chat_names.ITEMS_PATH: "crew_api.chats.items.list",
     # One change to one chat (crew_api_chat_edit), the owner only.
     crew_api_chat_names.CHAT_PATH: "crew_api.chats.update",
-    # The running turn of one chat (crew_api_chat_stream_route), the owner only.
+    # The running turn of one chat (crew_api_chat_stream_route).
     crew_api_chat_names.PATH + "/{chat_id}/stream": "crew_api.chats.stream.read",
-    # Sends a message to one chat (crew_api_chat_send), the owner only.
+    # Sends a message to one chat (crew_api_chat_send).
     crew_api_chat_names.MESSAGES_PATH: "crew_api.chats.messages.create",
-    # Close a chat and open a closed one again (crew_api_chat_close), the owner only.
+    # Close a chat and open a closed one again (crew_api_chat_close); the owner alone reopens.
     crew_api_chat_names.CLOSE_PATH: "crew_api.chats.close",
     crew_api_chat_names.REOPEN_PATH: "crew_api.chats.reopen",
-    # Stops one chat's running turn (crew_api_chat_cancel), the owner only.
+    # Stops one chat's running turn (crew_api_chat_cancel).
     crew_api_chat_names.CANCEL_PATH: "crew_api.chats.turn.cancel",
+    # The messages that wait in one chat (crew_api_chat_queue).
+    crew_api_chat_names.QUEUE_PATH: "crew_api.chats.queue.list",
+    crew_api_chat_names.QUEUED_PATH: "crew_api.chats.queue.delete",
+    crew_api_chat_names.RUN_QUEUED_PATH: "crew_api.chats.queue.run",
     # Bot messaging for the Bot page (crew_api_bot_messaging): owner only, never an app.
     # Each path's handlers audit under their own names (crew_api_bot_messaging.OPERATIONS).
     "/v1/crew/bot-messaging/users": "crew_api.bot_messaging.users.list",
@@ -210,6 +214,16 @@ APP_SERVED_ROUTES: Final = frozenset(
         ("GET", "/v1/crew/bots/{bot_id}/reports"),
         ("POST", "/v1/crew/bots/{bot_id}/wake"),
         ("GET", crew_api_chat_names.PATH),
+        # An app's own chats (``crew_api_app_chats``), for a grant holding chats:write.
+        ("POST", crew_api_chat_names.PATH),
+        ("GET", crew_api_chat_names.ITEMS_PATH),
+        ("GET", crew_api_chat_names.PATH + "/{chat_id}/stream"),
+        ("POST", crew_api_chat_names.MESSAGES_PATH),
+        ("POST", crew_api_chat_names.CANCEL_PATH),
+        ("POST", crew_api_chat_names.CLOSE_PATH),
+        ("GET", crew_api_chat_names.QUEUE_PATH),
+        ("DELETE", crew_api_chat_names.QUEUED_PATH),
+        ("POST", crew_api_chat_names.RUN_QUEUED_PATH),
         ("GET", "/v1/crew/capabilities"),
         ("GET", "/v1/crew/info"),
         ("GET", "/v1/crew/artifacts"),

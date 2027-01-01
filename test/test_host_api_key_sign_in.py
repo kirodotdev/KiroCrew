@@ -148,7 +148,7 @@ def test_api_key_stdin_saves_the_key_as_the_settings_form_does(_home: Path) -> N
     assert f"KIRO_API_KEY={KEY}" in env
     # The host that saves it is POSIX; Windows keeps no such mode bits.
     assert os.name == "nt" or stat.S_IMODE((_home / ".env").stat().st_mode) == 0o600
-    assert agent["kas_api_key_sign_in"] is True and agent["kas_bundle"] is True
+    assert agent["kas_api_key_sign_in"] is True and "kas_bundle" not in agent
     assert agent["acp_backend"] == "kas"
 
 

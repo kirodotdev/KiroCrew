@@ -345,9 +345,10 @@ def gateway_version_lines(gateway_version: str, *, refused: bool) -> list[str]:
     if not gateway_version:
         return []
     from kiro_crew import __version__ as cli_version
+    from kiro_crew.apps.version import same_release
 
     shown = safe_terminal_line(gateway_version)
-    if gateway_version == cli_version:
+    if same_release(gateway_version, cli_version):
         return [f"   Decided by the running gateway, Kiro Crew {shown}."]
     lines = [
         f"   Decided by the running gateway, Kiro Crew {shown}; "

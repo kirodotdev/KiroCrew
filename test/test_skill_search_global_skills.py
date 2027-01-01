@@ -24,6 +24,7 @@ from __future__ import annotations
 import glob
 import json
 import logging
+import math
 import os
 import shutil
 from pathlib import Path
@@ -42,6 +43,7 @@ from kiro_crew.acp.types import PROVIDER_LABEL_KAS
 from kiro_crew.agent_discovery import child_skill_globs, session_skill_globs
 from kiro_crew.agent_sdk.provider_identity import PROVIDER_ACP
 from kiro_crew.config.loader import KiroCrewConfig, SkillsConfig, config_dir
+from kiro_crew.skill_runtime import search as search_module
 from kiro_crew.skills import SkillBodyPage, SkillReadRefusal, SkillsLoader
 from kiro_crew.testing.links import make_dir_link
 
@@ -87,6 +89,21 @@ def _make_rig(kiro: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, opene
     checkout.mkdir()
     loader = opened(SkillsLoader(skills_path=tmp_path / "crew-skills", install_builtins=False))
     return _Rig(kiro, package, checkout, loader)
+
+
+@pytest.fixture(autouse=True)
+def _no_wall_clock_budget_on_body_work(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """A search here indexes and reads every body it needs, however loaded the host is.
+
+    ``_rows`` asserts a complete answer, and the shipped body-work budget is
+    wall-clock seconds, so on a busy worker the first search can outrun it and
+    report ``incomplete``.
+    """
+    _floor_monkeypatch.setattr(
+        search_module,
+        "_BODY_WORK_BUDGET_SECS",
+        math.inf,  # flake-ok: removes the wall-clock budget rather than setting a short one
+    )
 
 
 @pytest.fixture

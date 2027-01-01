@@ -155,6 +155,8 @@ async def test_focus_in_the_page_itself_is_answered_as_the_page_told_it() -> Non
         # A closed root: what surrounds the frame is unknown.
         ({"tag": "div"}, {"secretish": True}),
         ({"tag": ""}, {"secretish": True}),
+        # Focus is in a frame of the page's own site that a secret field holds.
+        ({"tag": "", "secret": True}, {"secretish": True, "secret": True}),
     ],
 )
 async def test_a_field_in_a_frame_is_marked_by_what_the_page_around_it_knows(

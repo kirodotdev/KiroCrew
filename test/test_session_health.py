@@ -379,7 +379,7 @@ class TestSnapshotFromObjects:
             _inflight_tool=inflight,
             parked_for_secs=lambda: 2.5,
             _ingress_seq=17,
-            last_prompt_stats=SimpleNamespace(text_chunks=4),
+            last_prompt_stats=SimpleNamespace(text_chunks=4, thinking_chunks=6),
         )
         slot = SimpleNamespace(
             key="chat-2-2",
@@ -399,7 +399,7 @@ class TestSnapshotFromObjects:
         assert snap.inflight_tool_name == "execute_bash"
         assert snap.inflight_dispatch_age_secs == 100.0
         assert snap.parked_for_secs == 2.5
-        assert snap.progress_marker == (1, "2026-09-12T10:00:00", 17, 4, 900.0)
+        assert snap.progress_marker == (1, "2026-09-12T10:00:00", 17, 4, 6, 900.0)
 
     def test_snapshot_of_a_bare_object_does_not_raise(self):
         snap = sh.snapshot_slot(object())

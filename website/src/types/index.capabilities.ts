@@ -654,3 +654,10 @@ export interface McpUnreadableFile {
   /** The gateway's fixed repair reason, e.g. "it is saved as UTF-16; re-save it as UTF-8". */
   reason: string
 }
+
+/** `GET /api/mcp/unreadable`. */
+export interface McpUnreadableFiles {
+  files: McpUnreadableFile[]
+  /** Set while the gateway cannot write the agent config: why, with the command that repairs it. */
+  agent_config_blocked?: string
+}

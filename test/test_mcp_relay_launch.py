@@ -38,6 +38,7 @@ from kiro_crew.acp_backends import (
     ACP_BACKEND_PI,
     ACP_BACKEND_STRANDS,
     ACP_BACKENDS_MCP_FAILURE_ENDS_START,
+    ACP_BACKENDS_MCP_FAILURE_ENDS_TURN,
     ACP_BACKENDS_MCP_SILENCE_HOLDS_START,
     ACP_BACKENDS_MCP_SSE_BY_TYPE,
     ACP_BACKENDS_MCP_SSE_RELAY,
@@ -229,7 +230,11 @@ def _stand_in(server: str, seconds: int) -> dict:
 
 def test_the_relay_stands_in_only_where_a_failed_server_costs_the_chat(monkeypatch):
     _checked(monkeypatch, "notes", "error")
-    costly = ACP_BACKENDS_MCP_FAILURE_ENDS_START | ACP_BACKENDS_MCP_SILENCE_HOLDS_START
+    costly = (
+        ACP_BACKENDS_MCP_FAILURE_ENDS_START
+        | ACP_BACKENDS_MCP_FAILURE_ENDS_TURN
+        | ACP_BACKENDS_MCP_SILENCE_HOLDS_START
+    )
     for backend in ARRAY:
         out = _one(STDIO, backend)
         assert (out != STDIO) is (backend in costly), backend
@@ -241,6 +246,22 @@ def test_the_relay_stands_in_only_where_a_failed_server_costs_the_chat(monkeypat
 def test_a_server_whose_last_check_did_not_fail_is_not_stood_in_for(monkeypatch, status):
     _checked(monkeypatch, "notes", status)
     assert _one(STDIO, ACP_BACKEND_GOOSE) == STDIO
+
+
+@pytest.mark.parametrize("server", [STDIO, HTTP], ids=["local", "remote"])
+def test_antigravity_stands_in_for_a_server_whose_last_check_failed(monkeypatch, server):
+    """Antigravity ends every turn of a session one server of which does not load."""
+    _checked(monkeypatch, server["name"], "error")
+    assert _options(_one(server, ACP_BACKEND_ANTIGRAVITY))["stand_in"] == UNPROVEN
+
+
+@pytest.mark.parametrize("status", ["ok", "needs_auth", None])
+@pytest.mark.parametrize("server", [STDIO, HTTP], ids=["local", "remote"])
+def test_antigravity_keeps_any_other_server_its_own(monkeypatch, server, status):
+    """A server Crew's check signs nothing into stays Antigravity's, its sign-in with it."""
+    if status is not None:
+        _checked(monkeypatch, server["name"], status)
+    assert _one(server, ACP_BACKEND_ANTIGRAVITY) == server
 
 
 @pytest.mark.parametrize("backend", sorted(ACP_BACKENDS_MCP_SILENCE_HOLDS_START))
@@ -335,15 +356,17 @@ def test_a_relayed_remote_server_counts_as_stdio_for_codex(tmp_path):
 
 def test_the_harnesses_with_a_rule_of_their_own_are_in_no_relay_set():
     """Claude, OpenCode and MiMo Code hide a tool, speak sse and wait for nothing."""
-    own = {ACP_BACKEND_CLAUDE, ACP_BACKEND_OPENCODE, ACP_BACKEND_MIMOCODE, ACP_BACKEND_ANTIGRAVITY}
+    own = {ACP_BACKEND_CLAUDE, ACP_BACKEND_OPENCODE, ACP_BACKEND_MIMOCODE}
     relayed = (
         ACP_BACKENDS_MCP_SSE_RELAY
         | ACP_BACKENDS_MCP_SSE_BY_TYPE
         | ACP_BACKENDS_MCP_FAILURE_ENDS_START
+        | ACP_BACKENDS_MCP_FAILURE_ENDS_TURN
         | ACP_BACKENDS_MCP_SILENCE_HOLDS_START
     )
     assert not own & relayed
     assert relayed == {
+        ACP_BACKEND_ANTIGRAVITY,
         ACP_BACKEND_CODEX,
         ACP_BACKEND_COPILOT,
         ACP_BACKEND_DEEPSEEK,

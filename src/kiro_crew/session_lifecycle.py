@@ -445,7 +445,7 @@ class SessionLifecycleState:
     origin_links: dict[str, Any] = field(default_factory=dict)
     on_recycled: _RecycleCallback | None = None
     child_teardown: _ChildTeardownHandler | None = None
-    # Per-session-key count of Stop requests, keyed by folded key. Bumped by
+    # Per-session-key count of Stop requests, keyed by canonical key. Bumped by
     # :meth:`SessionLifecycleService.stop_turn` BEFORE the provider cancel is
     # awaited, so a turn runner that snapshots the count at turn start and
     # re-reads it at its end-of-turn gates sees a Stop from ANY surface that
@@ -753,8 +753,8 @@ class SessionLifecycleService:
     _retire_kiro_bg_runtime = _identity_retirement._retire_kiro_bg_runtime
     # ── A key's turn across a Stop or a reset (turn_stop) ──
     stop_generation = _turn_stop.stop_generation
-    _stop_bucket = _turn_stop._stop_bucket
     note_stop = _turn_stop.note_stop
+    keep_stops_recordable = _turn_stop.keep_stops_recordable
     open_replay_gap = _turn_stop.open_replay_gap
     has_open_replay_gap = _turn_stop.has_open_replay_gap
     close_replay_gap = _turn_stop.close_replay_gap

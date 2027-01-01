@@ -616,16 +616,15 @@ review dialog or folder question for such a server.
   to the bare name that resolves to it changes no launch; a command that
   resolves nowhere keeps its written spelling, and a bare name that now resolves
   to another file is a changed launch. No `args` and `[]`, and no `env` and `{}`,
-  are one launch. It forces a broker restart (`launch_approved=True`,
-  which also resets open chats so they pick the change up) only when the pass
+  are one launch. The broker changes only when the pass
   changed the shared set or the launch of a server the broker routes moved
   (`auto_share.changed_launch_names`); an edit to a per-chat server, or sharing
-  switched back on with nothing new to share, applies without one. An unrelated
-  spec edit restarts nothing. When the launch of routed servers is the only
-  thing that moved, the running daemon swaps just their targets first
-  (`_replace_mcp_targets`, the `replace-targets` frame in
-  `mcp-gateway-daemon-lifecycle.md`) and only the chats whose stubs registered
-  for them are reset; the restart runs only when that swap does not apply.
+  switched back on with nothing new to share, applies without it. An unrelated
+  spec edit changes nothing. The running daemon takes just the added, dropped and
+  edited servers (`_replace_mcp_targets`, "Changing one server in place" in
+  `mcp-gateway-daemon-lifecycle.md`), and only the chats that need the change are
+  reset. When it cannot, the watch forces a broker restart (`launch_approved=True`),
+  which resets every open chat.
   A launch is keyed by its declaring file too, so the same server added to one
   more agent counts as a change. That change is not a restart: when only the
   files that declare a routed server moved and its launch did not

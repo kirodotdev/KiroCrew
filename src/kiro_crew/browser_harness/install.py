@@ -46,7 +46,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from kiro_crew import platform_compat, sdk_extras
+from kiro_crew import packed_modules, platform_compat, sdk_extras
 from kiro_crew.browser_harness import HARNESS_VERSION, build_deps, chromium, venv_links
 from kiro_crew.platform_compat import IS_WINDOWS
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
@@ -676,6 +676,8 @@ def _runtime_harness_files() -> list[tuple[Path, Path, tuple[int, int], Path]] |
     without startup ``.pth`` hooks. Kept sources must resolve within their distribution
     root and are returned resolved with their regular-file identity and root. Never spawns.
     """
+    if packed_modules.in_use():
+        return None  # ``dist.files`` leaves out what an archive holds, and the copy would too
     pins = _lock_pins()
     if not all(name in pins for name in _RUNTIME_DISTRIBUTIONS):
         return None

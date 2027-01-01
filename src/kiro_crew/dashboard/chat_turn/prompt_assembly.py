@@ -30,6 +30,7 @@ from kiro_crew.dashboard.chat_folders import _resolve_folder_steering_dirs, slot
 from kiro_crew.dashboard.chat_tag_grants import refresh_cache as refresh_tag_grants_cache
 from kiro_crew.dashboard.chat_tags import resolve_board_tags
 from kiro_crew.dashboard.chat_utils import (
+    _AUTO_RESUME_MSG,
     _BUSY_RECOVER_MSG,
     _CONN_RECOVER_MSG,
     _MANUAL_RESUME_MSG,
@@ -104,7 +105,6 @@ if TYPE_CHECKING:
         _take_context_cap_seed,
     )
     from kiro_crew.dashboard.chat_turn.prompt_assembly_frontmatter import _strip_yaml_frontmatter
-    from kiro_crew.dashboard.chat_turn.queue_drain import settle_drained_subagent_notices
     from kiro_crew.dashboard.chat_turn.regenerate_swap import (
         regenerate_replaced_rows,
         rows_before_regenerate_target,
@@ -599,7 +599,7 @@ def _typed_words_as_sent(typed: str, sender_tags: bool = False) -> str:
     )
     from kiro_crew.context_assembly.markers import neutralize_sender_tag
 
-    sent = _neutralize_structural_markers("x" + typed)[1:]
+    sent = _neutralize_structural_markers("x" + typed, typed=True)[1:]
     if sender_tags:
         sent = neutralize_sender_tag("x" + sent)[1:]
     return sent.translate(_MULTIBYTE_TABLE)
@@ -1006,15 +1006,17 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                     turn.message = message
                     _carries_other_text = True
                     turn._carries_others_words = True
-        # A turn that CONTINUES an interrupted one, on a natively resumed session
-        # (session/load), which may have come back without that turn
+        # A turn that CONTINUES an interrupted one: a natively resumed session
+        # (session/load) may have come back without that turn
         # (``dashboard.cut_turn``). Read here, while ``message`` is the continuation
         # text, or a retry's, with the notices its first attempt picked up in front.
-        _continues_cut_turn = (
-            _provider_has_history
-            and _synthetic_recovery_turn
-            and any(
-                one in message for one in (_MANUAL_RESUME_MSG, _CONN_RECOVER_MSG, _BUSY_RECOVER_MSG)
+        _continues_cut_turn = _synthetic_recovery_turn and any(
+            one in message
+            for one in (
+                _MANUAL_RESUME_MSG,
+                _AUTO_RESUME_MSG,
+                _CONN_RECOVER_MSG,
+                _BUSY_RECOVER_MSG,
             )
         )
         logger.info("Chat slot=%s is_new=%s mode=%r", slot.key, is_new, slot.mode)
@@ -1026,6 +1028,9 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         from kiro_crew.owner_actions import notes as owner_notes
 
         owner_notes.adopt(state, slot, session_key)
+        from kiro_crew.dashboard import pause_cut_note
+
+        pause_cut_note.at_turn(turn)
         if slot._pending_subagent_failures:
             failures = slot._pending_subagent_failures[:]
             slot._pending_subagent_failures.clear()
@@ -1044,7 +1049,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             if fresh:
                 message = "\n\n".join(fresh) + "\n\n" + message
                 turn.message = message
-                _carries_other_text = True
+                _carries_other_text |= not all(map(pause_cut_note.brings_no_words, fresh))
         # Shared Crew: tell the agent who sent this message (prompt only). On a
         # Crew others can write in, or a turn with a sender line, the text put
         # before the typed text so far (a cancelled turn's request, notices) loses
@@ -1125,7 +1130,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             # Imported here: this body runs on the chat runner module's globals.
             from kiro_crew.slack.turn_requester import forget_turn_requester
 
-            forget_turn_requester(slot)
+            forget_turn_requester(slot, queued=True)
         # The message that started the Slack thread this session joined
         # (``chat_slack._seed_thread_parent``), handed to build_message as the
         # fenced ``[SLACK THREAD CONTEXT — UNTRUSTED DATA]`` block, the same block
@@ -1291,7 +1296,8 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 slot,
                 rows_before_regenerate_target(slot, list(slot.messages)),
                 resume_row=_current_replay_message,
-                resumed=is_new,
+                resumed=is_new and _provider_has_history,
+                replayed=not _provider_has_history,
             )
             turn._interrupted_turn_preamble = _interrupted_turn_preamble
         # A Slack Conductor thread's conductor gets that surface's patrol-reply
@@ -1649,6 +1655,7 @@ def _copy_landed(turn: _ChatTurn) -> bool:
     if (
         turn._saw_terminal_event
         and turn._stop_reason == STOP_REASON_CANCELLED
+        and not turn._terminal_synthetic
         and turn._turn_emitted
         and capabilities_of(turn.client).keeps_history_on_cancel
     ):
@@ -1656,6 +1663,15 @@ def _copy_landed(turn: _ChatTurn) -> bool:
     if not turn._turn_landed or turn._empty_verdict_left_prompt_unanswered:
         return False
     return reinjection_landed(turn._stop_reason if turn._saw_terminal_event else None)
+
+
+def _quiet_cancel_kept(turn: _ChatTurn) -> bool:
+    """Only an answered cancel can confirm the quiet end's prompt stayed in history."""
+    return (
+        turn._stop_reason == STOP_REASON_CANCELLED
+        and getattr(turn, "_quiet_repeat", False)
+        and _copy_landed(turn)
+    )
 
 
 async def _turn_settle_debts(turn: _ChatTurn) -> None:
@@ -1683,24 +1699,13 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
     if turn._admission_slot is not None and not turn._admission_slot.handed_off:
         turn._admission_slot.release()
         turn._admission_slot = None
-    # Settle only notices the model consumed; otherwise requeue them at the
-    # front, still owed, so they are announced again rather than lost.
-    if turn._drained_subagent_notices:
-        if turn._consumed_reported:
-            settle_drained_subagent_notices(state, turn.slot, turn._drained_subagent_notices)
-        else:
-            turn.slot._pending_subagent_failures[:0] = turn._drained_subagent_notices
-    # Replay settlement belongs on the one path every turn exit crosses.
-    # A clean, non-synthetic landed end_turn is the only ordinary terminal
-    # whose fresh native transcript is durable enough to replace the prior
-    # full-history SID. Exceptions, hard cancellation, synthetic completion,
-    # recovery returns and unlanded terminals re-arm the lease; close_all then
-    # sees provider_switch_replay and preserves the old SID on restart. A re-arm
-    # whose turn kept its prompt (the first-turn history rule below) notes the
-    # replay delivered, so the next prompt does not send it again. A slash
-    # command's native answer never commits the SID, and neither does a turn
-    # admitted on a delivered lease whose process was respawned before its prompt
-    # went out: that conversation never got the replay, so the next turn sends it.
+    from kiro_crew.dashboard.stop_report_hold import settle_prompt_notices
+
+    settle_prompt_notices(state, turn)
+    # A replay replaces the prior SID only once its history is durable. A
+    # re-armed lease that kept the prompt records delivery for this incarnation
+    # so the next turn skips the copy. A slash command sent no history.
+    quiet_cancel_kept = _quiet_cancel_kept(turn)
     if _replay_accepted_this_turn:
         try:
             _replay_reached = (
@@ -1708,8 +1713,10 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
                 or turn._replay_admitted_incarnation == turn.client.context_incarnation
             )
             _replay_landed = (
-                turn._turn_landed
-                and turn._stop_reason == STOP_REASON_END_TURN
+                (
+                    (turn._turn_landed and turn._stop_reason == STOP_REASON_END_TURN)
+                    or quiet_cancel_kept
+                )
                 and not _terminal_synthetic
                 and not turn._had_empty_response_verdict
                 and not turn.is_slash
@@ -1854,7 +1861,7 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
     # (``not _turn_emitted``: a pre-stream 5xx re-queue, a bare early return)
     # never streamed, so the history did NOT reach the provider and the debt
     # correctly stays armed for the re-queue to rebuild.
-    _first_turn_history_delivered = _kiro_cli_kept_the_prompt(turn)
+    _first_turn_history_delivered = _kiro_cli_kept_the_prompt(turn) or quiet_cancel_kept
     # By the same rule, the kept agentSpawn output a first observe turn, or a
     # rewound prompt, owed.
     if turn._agent_spawn_context_sent and _first_turn_history_delivered:

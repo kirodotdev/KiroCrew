@@ -1,5 +1,6 @@
 ---
 title: A plain session is the default template, never the default crewmate
+summary: "Built by [#18342](https://github.com/kirodotdev/KiroCrew/pull/18342). Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: CrysisDeu
 created: 2026-10-09

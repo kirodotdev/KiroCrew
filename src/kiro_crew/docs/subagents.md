@@ -29,7 +29,7 @@ The grammar is `spawn <task>` (or `bg <task>`) — there is no `run` subcommand;
 
 The `spawn_run` tool accepts:
 - `task` — single task description
-- `tasks` — array of tasks for parallel execution
+- `tasks` — array of tasks for parallel execution. Give `task` or `tasks`, never both: a call whose `task` holds text and whose `tasks` is not empty is refused and starts nothing, so write what every task needs into each entry of `tasks`
 - `agent` / `agents` — optional agent name(s) for each task
 - `include_memory` / `include_lessons` / `include_project` — booleans (default `true`) switching off a context group the sub-agent would otherwise inherit. An unset `include_memory` follows `agent.subagent_memory`: `full` (default) keeps memory, `shadow` keeps it and logs what `withhold` would drop, `withhold` drops it. The same setting covers a workflow `ctx.agent()` node (`memory=True` always keeps memory) and a `task_run` step; a spawn or task a person starts and a crew delegation are not changed
 - `max_turns` — per-spawn tool-call budget override (0 = unset, max 1000)
@@ -112,10 +112,10 @@ asks for delegation or the task needs a different agent, model or crew. A long t
 model name alone is not a reason to delegate. Guidance lives in the prompt; no
 runtime gate refuses a one-task call.
 
-The spawn receipt says whether bounded parent work is supported (a
-dashboard-owned parent turn). When supported, the parent may finish at most one
-minute of ready non-overlapping work, then end the turn so queued results can
-arrive. Otherwise it yields immediately. `spawn_continue` always yields.
+The spawn receipt says whether parent work is supported (a dashboard-owned parent
+turn). When supported, the parent goes on with its own ready work that no child has,
+for as long as there is any, then ends the turn so queued results can arrive.
+Otherwise it yields immediately. `spawn_continue` always yields.
 
 Wait through completion events when no useful independent work remains. Do not
 repeat a child's task to stay busy. Collect all outcomes in the batch, including
@@ -166,7 +166,23 @@ When a backend does not run an agent's own guards and the chat the work came fro
    you asks on every call, under Trust and YOLO too. A cloud command that cannot be
    undone asks once per service under Trust and never under YOLO. Every other call a
    helper makes under Trust or YOLO, browser scripts included, shows no card (see
-   [What Trust and YOLO ask](security-model.md#what-trust-and-yolo-ask))
+   [What Trust and YOLO ask](security-model.md#what-trust-and-yolo-ask)).
+   Under Approve for me, Kiro Agent judges the calls of a helper you asked for as it
+   judges the chat's own: a safe call runs without a card, and one it finds unsafe
+   or is not sure of shows a card. The agent writes what a
+   helper is told, so it never counts as your request: a call Kiro Agent finds
+   dangerous, such as deleting a folder or a push, shows a card in a helper even if you
+   asked the chat for it. A helper's call that
+   deletes, uploads, sends or stops something never runs on Kiro Agent's word alone: it
+   shows a card also when Kiro Agent finds it safe. So does a command that opens a web
+   address (`curl`, `git clone https://…`). Kiro Crew does not look inside a
+   script the helper runs, so add a denied command for what must never run. The helper
+   starts without a card too, on every
+   harness; on one other than Kiro Agent nothing judges its calls, so each call that
+   asks shows a card. Take the chat off Approve for me and no later call runs on Kiro
+   Agent's word. A helper that a schedule, a wake-up, another helper's result, an app or a
+   messaging channel started does not follow Approve for me, nor does one that goes on
+   with a conversation another chat started
 3. Results are automatically injected back as `[Subagent completion event]`
 4. Kiro Crew synthesizes the results into a final response
 
@@ -188,6 +204,16 @@ told, with the new run id, so it tracks that run instead of starting the work
 again. A finished, stopped or parentless run, one with a live child of its own,
 one on a shared crew, and one already resumed twice in the last day get the usual
 interrupted-run notice with its `spawn_continue` hint instead.
+
+When a start can tell that the gateway before it stopped unexpectedly (a crash or a
+kill, within the last 30 minutes, after that gateway had finished its own start), it
+continues the runs that gateway started, by the same rules, with no record. Any other
+start resumes only what a planned restart recorded. Until each one is continued or turned down, its chat's
+Resume button answers that sub-agents are running. A chat whose own turn had ended,
+and which now holds notices of cut runs, gets one turn of its own to read them, at
+most twice a day. A chat whose own turn was cut keeps its Resume button for that
+turn until a continued run reports back.
+A Resume all press while those turns start waits for them, then runs by itself.
 
 ## Limits
 
@@ -358,13 +384,24 @@ than run it without them, Kiro Crew leaves it out.
   used from the chat. Both files must be in your own agents folder,
   `~/.kiro/agents/`. An agent from a project's `.kiro/agents/` folder can't be
   used this way: Kiro Crew checks a project file's hooks as project hooks, so
-  they don't count as the same entry as a hook in your own folder. This works
-  only when the other agent has
-  no hook on another event (`postToolUse`, `stop`, `agentSpawn`,
-  `userPromptSubmit`): those run only
-  in a chat of its own. Where a security policy lists the hooks that may run, it
-  must allow the other agent's hooks under that agent's own name too. Start a new
-  chat session after the change.
+  they don't count as the same entry as a hook in your own folder. Where a
+  security policy lists the hooks that may run, it must allow the other agent's
+  hooks under that agent's own name too. Start a new chat session after the change.
+
+**Hooks on other events.** A hook on `agentSpawn`, `userPromptSubmit`,
+`postToolUse` or `stop` never keeps an agent out: none of them can refuse a call.
+The agent is used from the chat without those hooks, and the chat says so once
+when it starts, for example "helper-a starts here without its agentSpawn hooks.
+To run those hooks, open a chat with helper-a." The second sentence is left out
+when a security policy would not let those hooks run there either. The
+shell-audit hook that Kiro Crew puts in the agent files it makes is not named.
+Agents the default agent reaches through its own sub-agent tool, which you did
+not list, get no such line.
+
+When a listed agent is left out for what its file holds (its hooks, limits or
+servers), `gateway.log` gets one warning line with the reason and its cause, and
+the security log's `kas_subagent_target_denied` event names each denied agent,
+with each reason in the event's metadata.
 
 Hooks from the Hooks page and from `~/.kiro/hooks` run for every agent in every
 chat, so they never keep an agent out.
@@ -456,7 +493,9 @@ redacted partial transcript streamed so far, under a
 `[RUNNING · <elapsed>s · <N> turns · last tool: <X>]` header. A run still
 parked on the spawn-approval prompt has launched no process, so its header
 leads with `AWAITING-APPROVAL` instead of `RUNNING` and the body says to
-approve it in the dashboard (Approvals) to start it. The partial view grows
+approve it in the dashboard (Approvals) to start it. When you reject
+it there, the run ends as stopped, not failed, and the agent that asked is told
+that you said no and not to start it again unless you ask. The partial view grows
 as the run streams and, past the manager's bound, is truncated from the
 front, so line offsets can shift between polls: `offset`/`limit` paging is
 best-effort until completion. Completed-run output is unchanged.

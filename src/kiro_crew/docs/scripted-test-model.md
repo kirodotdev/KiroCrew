@@ -89,8 +89,14 @@ kirocrew gateway
 ```
 
 Replace `<python>` with that interpreter's full path. The root is read only when
-the throwaway home holds no engine of its own, which is the case for a fresh
-home; do not run `kirocrew kas install` in it.
+Kiro Crew finds no engine of its own first:
+
+- **In the installed package.** The wheel for your platform, which the install script
+  and the desktop app use, carries the engine, so the stand-in is not used there. Run
+  this from a source checkout, or install the wheel whose name ends in
+  `py3-none-any.whl`.
+- **In the throwaway home.** A fresh home holds none; do not run
+  `kirocrew kas install` in it.
 
 Chat in the dashboard, trigger the cron job or open the app, and the replies
 come from `replies.json`. Background work Kiro Crew starts on its own, such as

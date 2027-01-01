@@ -176,6 +176,29 @@ def _no_board_host_name_lookup(_floor_monkeypatch) -> None:
 
 
 @per_test_guard
+def _reset_board_short_home_memo():
+    """Forget the board scrubber's 8.3 short spellings of the home.
+
+    ``board.model._SHORT_HOME_MEMO`` keeps ``GetShortPathNameW``'s last answer for the
+    home, keyed by its long spellings. Tests reuse homes and stub the lookup, so an
+    answer one test left would be read by the next. Looked up in ``sys.modules`` so a
+    run that never imported the board pays nothing.
+    """
+
+    def clear() -> None:
+        module = sys.modules.get("kiro_crew.slack.code_channels.board.model")
+        memo = getattr(module, "_SHORT_HOME_MEMO", None)
+        if memo is not None:
+            memo.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_conductor_thread_notices():
     """Forget which people a Conductor thread already told it is the owner's.
 
@@ -259,6 +282,37 @@ def _reset_permission_cards():
         module = sys.modules.get("kiro_crew.slack.permission_cards")
         if module is not None:
             module.reset()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _reset_change_card_channel():
+    """Forget every change card a channel shows, every Discord owner turn and every press token.
+
+    ``kiro_crew.dashboard.change_card_channel_posts.reset()`` clears ``_shown`` (the
+    message that shows each card, and its revision), ``_redrawing``, ``_dirty`` and
+    ``_tasks``; ``kiro_crew.discord.change_card_turns.reset()`` clears ``_turns`` (the
+    owner's typed message that opened each session's running turn);
+    ``kiro_crew.dashboard.change_card_press_token.reset()`` clears ``_unspent`` (the
+    tokens minted and not yet spent, with the request each is for). Tests reuse card
+    ids and keys, so each starts with none. Looked up in ``sys.modules`` so a run that
+    never imported them pays nothing.
+    """
+
+    def clear() -> None:
+        for name in (
+            "kiro_crew.dashboard.change_card_channel_posts",
+            "kiro_crew.discord.change_card_turns",
+            "kiro_crew.dashboard.change_card_press_token",
+        ):
+            module = sys.modules.get(name)
+            if module is not None:
+                module.reset()
 
     clear()
     try:

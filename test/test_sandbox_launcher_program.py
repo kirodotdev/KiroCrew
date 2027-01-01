@@ -93,6 +93,7 @@ def payload(**overrides: Any) -> dict[str, Any]:
     # Emitted only when the operator configured the read-only layer.
     optional = {
         "config_file_display",
+        "created_documents",
         "operator_readonly_dirs",
         "operator_writable_dirs",
         "bus_sockets",

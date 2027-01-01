@@ -120,3 +120,54 @@ def command_line_from_buffer(buf: ctypes.Array[ctypes.c_char]) -> str | None:
     if not head.Buffer or length % 2 or offset < 0 or offset + length > len(buf):
         return None
     return bytes(buf.raw[offset : offset + length]).decode("utf-16-le", errors="replace")
+
+
+def split_command_line(command_line: str) -> list[str]:
+    """*command_line* split the way the Microsoft C runtime builds ``argv``.
+
+    Spaces and tabs outside quotes separate arguments, and ``"`` toggles quoting
+    (an apostrophe is an ordinary character). A run of backslashes is literal
+    unless a ``"`` follows it: 2n backslashes then give n and the quote toggles,
+    2n+1 give n and a literal ``"``. Inside quotes ``""`` is a literal ``"``.
+    So ``"C:\\Program Files\\Python\\python.exe" "-Wignore:x y" -m kiro_crew``
+    gives the interpreter path, the one ``-W`` option and the module unquoted.
+    """
+    args: list[str] = []
+    current: list[str] = []
+    in_arg = in_quotes = False
+    index, length = 0, len(command_line)
+    while index < length:
+        char = command_line[index]
+        if char in " \t" and not in_quotes:
+            if in_arg:
+                args.append("".join(current))
+                current, in_arg = [], False
+            index += 1
+            continue
+        in_arg = True
+        if char == "\\":
+            run = index
+            while index < length and command_line[index] == "\\":
+                index += 1
+            count = index - run
+            if index < length and command_line[index] == '"':
+                current.append("\\" * (count // 2))
+                if count % 2:
+                    current.append('"')
+                    index += 1
+            else:
+                current.append("\\" * count)
+            continue
+        if char == '"':
+            if in_quotes and index + 1 < length and command_line[index + 1] == '"':
+                current.append('"')
+                index += 2
+                continue
+            in_quotes = not in_quotes
+            index += 1
+            continue
+        current.append(char)
+        index += 1
+    if in_arg:
+        args.append("".join(current))
+    return args

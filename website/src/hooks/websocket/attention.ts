@@ -214,8 +214,12 @@ export function attachFocusRelay({ socket, flushSlotActivity, onActiveSlotChange
   // slot's prefetch.
   // Seeded like lastFocusSent below: the connect catch-up announces this slot.
   let lastAnnounced: string | null = focusedSlotForCurrentSurface()
+  const typingSentAt = new Map<string, number>()
   const sendFocus = (slot: string | null, hidden = false, typing = false) => {
-    lastAnnounced = hidden ? null : slot
+    const announced = hidden ? null : slot
+    // Leaving a chat cancels its start, so the first key after a return counts again.
+    if (announced !== lastAnnounced) typingSentAt.clear()
+    lastAnnounced = announced
     socket.sendIfOpen(hidden ? { type: 'slot_focused', slot: null, hidden: true } : { type: 'slot_focused', slot, ...(typing ? { typing: true } : {}) })
   }
   // A pane change while the page is hidden is only recorded: a frame sent
@@ -241,7 +245,6 @@ export function attachFocusRelay({ socket, flushSlotActivity, onActiveSlotChange
   // finished runs on the same best-effort contract.
   bindSubagentReplaySender(slots => socket.sendIfOpen({ type: 'subagent_replay', slots }))
   const composeSentAt = new Map<string, number>()
-  const typingSentAt = new Map<string, number>()
   bindComposeIntentSender((slot, typing) => {
     if (document.hidden || slot !== lastAnnounced) return
     if (!typing && isMemberThreadSlot(slot, store.getState().dashboard.slots)) return

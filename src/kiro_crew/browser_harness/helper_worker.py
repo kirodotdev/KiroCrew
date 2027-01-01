@@ -74,7 +74,7 @@ _ALLOWLIST: dict[str, tuple[str, tuple[str, ...]]] = {
     "cdp": ("_local_cdp", ("method", "params")),
     "http_get": ("_local_http_get", ("url", "headers", "timeout", "addresses")),
     "js_isolated": ("_local_js_isolated", ("expression",)),
-    "frame_owner_count": ("_local_frame_owner_count", ()),
+    "frame_owner_count": ("_local_frame_owner_count", ("coverable",)),
     "closed_secret_count": ("_local_closed_secret_count", ()),
     "page_clock": ("_local_page_clock", ("state",)),
     "set_files": ("_local_set_files", ("expression", "files")),
@@ -1185,19 +1185,41 @@ def _walk_dom(root: dict[str, Any], who: str) -> Any:
             pending.append((doc, closed))
 
 
-def _local_frame_owner_count(helpers: Any) -> int:
+def _local_frame_owner_count(helpers: Any, coverable: bool = False) -> int:
     """How many ``iframe``/``frame``/``object``/``embed`` elements the tab's DOM holds.
 
     Counted from :func:`_pierced_document`, so an element in a closed shadow root
     is counted, and so is one whose frame runs out of process (the frame tree of
-    this session would miss that one).
+    this session would miss that one). *coverable*: raises when a style set on one of them
+    could lose to the page's (:func:`_component_styles_a_frame`).
     """
     root = _pierced_document(helpers, "frame_owner_count")
+    if coverable and _component_styles_a_frame(root):
+        raise RuntimeError("frame_owner_count: not every frame can be hidden for certain")
     return sum(
         1
         for node, _closed in _walk_dom(root, "frame_owner_count")
         if node["nodeName"].upper() in _FRAME_OWNERS
     )
+
+
+def _component_styles_a_frame(root: dict[str, Any]) -> bool:
+    """Whether a frame's element is handed to a component, or a closed shadow root is above it.
+
+    The style sheet of a component wins over the own ``!important`` style of an element put
+    into it, and what a closed root draws of the elements under it nobody can ask.
+    """
+    pending: list[tuple[dict[str, Any], bool]] = [(root, False)]
+    while pending:
+        node, closed = pending.pop()
+        roots, kids = node.get("shadowRoots") or [], node.get("children") or []
+        kinds = {r.get("shadowRootType") for r in roots} - {"user-agent"}
+        closed = closed or "closed" in kinds
+        if (closed or kinds) and any(k["nodeName"].upper() in _FRAME_OWNERS for k in kids):
+            return True
+        inner = node.get("contentDocument")
+        pending += [(n, closed) for n in (*roots, *kids, *([inner] if inner else []))]
+    return False
 
 
 def _local_closed_secret_count(helpers: Any) -> int:
@@ -1268,7 +1290,7 @@ def _nameless(node: dict[str, Any]) -> bool:
     digits = takewhile("0123456789".__contains__, length)
     if "".join(digits).lstrip("0") == "1":
         return True
-    named = attrs.get("name", "").strip() or attrs.get("id", "").strip()
+    named = any(attrs.get(k, "").strip().lower() not in _EMPTY_NAMES for k in ("name", "id"))
     return not named and attrs.get("autocomplete", "").strip().lower() in ("", "on", "off")
 
 
@@ -1307,6 +1329,8 @@ _FRAME_OWNERS = frozenset({"IFRAME", "FRAME", "OBJECT", "EMBED"})
 _SECRET_AUTOCOMPLETE = ("current-password", "new-password", "one-time-code", "cc-csc")
 #: Input types that are only pressed or ticked (the walker's ``NO_VALUE_TYPES``).
 _NO_VALUE_TYPES = ("checkbox", "radio", "submit", "button", "reset", "image")
+#: ``dom_census.EMPTY_NAMES``, kept equal by a test.
+_EMPTY_NAMES = ("", "value", "input", "field")
 #: The walker's ``SECRET_NAME_RE`` (snapshot_walker.js), kept equal by a test.
 _SECRET_NAME_RE = re.compile(
     r"(^|[^a-z])(pass[-_ ]?(word|wd|code|phrase)|pwd|otp|totp|mfa|cvv|cvc|secret|token|api[-_ ]?key|one[-_ ]?time[-_ ]?code)([^a-z]|$)",

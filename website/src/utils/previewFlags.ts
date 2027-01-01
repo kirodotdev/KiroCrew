@@ -359,9 +359,11 @@ export const PREVIEW_AUTOMATIONS = `${PREVIEW_FLAG_PREFIX}automations`
  * First-run cards: a new chat's start screen shows three cards and a "Show more
  * ideas" button in place of the grid of four to six (`WelcomeView`). With no
  * suggestions from Crew the three are the first-run cards. It also shows the page
- * guides of Schedule, Artifacts and Discover (`usePageIntro`). Has SERVER behavior:
- * on, the gateway answers `GET /api/suggestions` with an empty list until a first
- * message is sent. Default OFF, and OFF is these pages as they are on `main`.
+ * guides of Schedule, Artifacts and Discover (`usePageIntro`), and the last page of an
+ * import from another agent says in plain words what came over (`AgentImportFlow`).
+ * Has SERVER behavior: on, the gateway answers `GET /api/suggestions` with an empty
+ * list until a first message is sent, and first run ends without its screens
+ * (`shell/boot/firstRun.tsx`). Default OFF, and OFF is these pages as they are on `main`.
  */
 export const PREVIEW_FIRST_RUN_CARDS = `${PREVIEW_FLAG_PREFIX}first-run-cards`
 
@@ -373,6 +375,31 @@ export const PREVIEW_FIRST_RUN_CARDS = `${PREVIEW_FLAG_PREFIX}first-run-cards`
  * `useDesktopAgentOffered`. Default OFF, and OFF keeps what the person stored.
  */
 export const PREVIEW_ASK_KIRO_CREW = `${PREVIEW_FLAG_PREFIX}ask-kiro-crew`
+
+/**
+ * Link peeks: a chat link to a local file with a line reference shows the
+ * lines around that line when the pointer rests on it (`markdown/filePeek.tsx`).
+ * Default OFF: a resting pointer then costs a read the reader never clicked
+ * for, so the owner turns that on knowingly.
+ */
+export const PREVIEW_LINK_PEEKS = `${PREVIEW_FLAG_PREFIX}link-peeks`
+
+/**
+ * Decision cards: a Bot asks the owner a question with one to four answers, and
+ * the answer goes back to that Bot's chat as one message. Has SERVER behavior:
+ * off, the decision-card routes and the `decision_card` answer origin refuse with
+ * `decision_cards_preview_off`, nothing settles, and kept cards stay on disk
+ * (`kiro_crew/dashboard/decision_cards.py`). Default OFF.
+ */
+export const PREVIEW_DECISION_CARDS = `${PREVIEW_FLAG_PREFIX}decision-cards`
+
+/**
+ * Channels tab: a Bot's chat app connections move from its Profile tab onto their
+ * own Channels tab, one page per connection (`members/BotChannelsTab.tsx`). Has
+ * SERVER behavior: on, a connection's save may list no sender, and it then hears
+ * nobody (`dashboard/handlers/bot_channels.py`). Default OFF.
+ */
+export const PREVIEW_BOT_CHANNELS_TAB = `${PREVIEW_FLAG_PREFIX}bot-channels-tab`
 
 /**
  * Every live preview-flag key, the ones the gateway keeps. Each one's name (see
@@ -410,6 +437,9 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_AUTOMATIONS,
   PREVIEW_FIRST_RUN_CARDS,
   PREVIEW_ASK_KIRO_CREW,
+  PREVIEW_LINK_PEEKS,
+  PREVIEW_DECISION_CARDS,
+  PREVIEW_BOT_CHANNELS_TAB,
 ]
 
 /**

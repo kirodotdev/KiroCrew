@@ -410,6 +410,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _lifecycle_is_closed,
         _pending_approval_fields,
         _summary_text,
+        _typed_by_person,
         created_session_status,
         process_state,
         read_messages,
@@ -427,6 +428,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _is_allowed_format_char,
         _parse_session_color,
         _refuse_hidden_title_characters,
+        _refuse_key_shaped_title,
         _shows_nothing,
         authorize_created_target,
         generate_title_target,
@@ -501,6 +503,8 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         session_owner_dm_refusal,
     )
     from kiro_crew.dashboard.session_control_parts.turn_control import (  # noqa: F401
+        _PERSON_MESSAGE_OPEN,
+        _PERSON_MESSAGE_OPEN_TEXT,
         _continue_turn_of_target,
         _name_attached,
         _reload_busy_error,
@@ -615,6 +619,10 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.execution_context import revouch_at_verified_admission  # noqa: F401
     from kiro_crew.history import metadata_now_iso  # noqa: F401
     from kiro_crew.history import transcript_stem  # noqa: F401
+    from kiro_crew.history_schema import (  # noqa: F401
+        HUMAN_TURN_META_KEY,
+        is_retracted_steer_row,
+    )
     from kiro_crew.history_search import _has_user_content  # noqa: F401
     from kiro_crew.llm_helpers import slot_switch_session_lock  # noqa: F401
     from kiro_crew.mate_worker_conducts import holds_conducting_kit  # noqa: F401

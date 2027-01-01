@@ -779,8 +779,8 @@ async def _run_before(request: web.Request, who: _Who, response_id: str) -> web.
             raise idempotency.ResultUnreadable from exc
         if kept is None:
             return None
-    # That read was a wait: an app must still be let in, as for any read.
-    denied = await idempotency.refused_now(request)
+    # That read was a wait: an app must still be let in, its token's expiry aside.
+    denied = await idempotency.refused_now(request, expired_ok=True)
     return _run_answer(request, response_id) if denied is None else denied
 
 

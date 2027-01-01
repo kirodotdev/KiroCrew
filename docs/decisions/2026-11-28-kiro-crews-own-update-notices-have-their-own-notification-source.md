@@ -1,5 +1,6 @@
 # Kiro Crew's own update notices have their own notification source
 
+Summary: Kiro Crew's own update notices arrive on their own Notifications source, "Kiro Crew updates", not on "agent" or "App updates"; its mute, priority and chat route start as the "agent" source's.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-28
 

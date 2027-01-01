@@ -43,9 +43,8 @@ git diff --text --no-color --no-textconv --no-ext-diff "$(git merge-base origin/
 PR_BODY="$(cat pr-body.md)" python3 .github/scripts/take_away_check.py /tmp/pr.diff
 ```
 
-`diff_signals.py --check-body` in the prepare-pr skill runs its own body checks
-(`pr-description-check.sh`, the sibling-sweep and proof-line checks, and
-others), not this one.
+`diff_signals.py --check-body` in the prepare-pr skill runs this check too, from the
+base branch's copy and with the same flags, and exits 29 on a finding.
 
 Design Review also runs a TAKE-AWAY CHECK and blocks on a reader it finds broken
 and unlisted; a reader a `Breaking:` line names counts as listed. That lane is

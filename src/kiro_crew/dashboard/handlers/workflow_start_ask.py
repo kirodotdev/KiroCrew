@@ -1,7 +1,7 @@
 """Ask a person before a workflow the model starts runs, in the modes that ask.
 
 Under the gateway's ``interactive`` and ``reads`` approval modes (``--approval``, else
-``agent.approval_mode``), a sub-agent the model spawns starts only on a rung of the
+the live ``agent.approval_mode``), a sub-agent the model spawns starts only on a rung of the
 spawn ladder or on a person's answer. A dynamic workflow the model starts is held to
 the same ladder: its ``workflow_run`` call (``source``, ``intent`` or ``workflow``) and
 its ``workflow_rerun_subtree`` call reach the launch routes with the internal secret,
@@ -213,22 +213,26 @@ async def _decide(
     ask: Any,
     request_id: str,
     reason: str,
+    opened: str,
     session_key: str,
     tool: str,
     state: Any,
     arrival: Arrival,
 ) -> str:
-    """Wait on the prompt; ``""`` for a yes, else the refusal code."""
+    """Wait on the prompt *reason*, whose card can open *opened*; ``""`` for a yes, else the
+    refusal code. A parked start keeps both, so neither is the text it was asked with."""
     from kiro_crew.dashboard.deny_override import asking_for_session
     from kiro_crew.messaging import owner_grants
     from kiro_crew.subagent import SpawnApprovalUnreachable
     from kiro_crew.subagent_backend_guards import run_origin
     from kiro_crew.subagent_host_decision import HostSpawnDecision
+    from kiro_crew.subagent_manager.admission.spawn_preview import card_opens
 
     try:
         # The approver reads both marks, as for a spawn's prompt (``_spawn_with_approval``).
         withheld = arrival.withheld
-        with asking_for_session("" if withheld else arrival.launch.lender or ""):
+        lender = "" if withheld else arrival.launch.lender or ""
+        with asking_for_session(lender), card_opens(opened):
             answer = await owner_grants.asked_about(
                 withheld, ask(request_id, reason, run_origin(session_key, state) or session_key)
             )
@@ -348,12 +352,25 @@ async def model_start_refusal(
         fingerprint = _fingerprint(request, body)
         return await _collect(body.get("approval"), session_key, tool, fingerprint, body)
     state = request.app["state"]
-    if getattr(state, "gateway_approval_mode", "") not in ASKING_MODES:
+    from kiro_crew.approval_mode_live import configured_approval_mode
+
+    # The boot copy is the fallback, as for every reader: while the ``agent`` section
+    # is degraded the live document holds the default ``auto``, which never asks.
+    mode = configured_approval_mode(
+        getattr(state, "boot_config", None), getattr(state, "gateway_approval_mode", "")
+    )
+    if mode not in ASKING_MODES:
         return None
-    from kiro_crew.subagent_manager.admission.spawn_preview import spawn_approval_reason
+    from kiro_crew.subagent_manager.admission.spawn_preview import (
+        openable_text,
+        spawn_approval_reason,
+    )
 
     fingerprint = _fingerprint(request, body)
     manager = getattr(state, "subagents", None)
+    from kiro_crew.dashboard import answering_mode
+
+    await answering_mode.refresh_job(arrival.launch.lender or "", state)
     rung = _rung(manager, session_key, arrival) if manager is not None else ""
     if rung:
         await _audit(session_key, tool, "auto_approved_workflow_start", rung)
@@ -377,9 +394,10 @@ async def model_start_refusal(
     request_id = f"workflow:{uuid.uuid4().hex[:16]}"
     run_args = body.get("args")
     if isinstance(run_args, dict) and run_args:
-        shown = json.dumps(run_args, sort_keys=True, default=str, ensure_ascii=False)
-        preview = f"{preview} args={shown}"
-    reason = spawn_approval_reason(preview.replace("\r\n", "\n"), tool=tool)
+        with_args = json.dumps(run_args, sort_keys=True, default=str, ensure_ascii=False)
+        preview = f"{preview} args={with_args}"
+    preview = preview.replace("\r\n", "\n")
+    reason, opened = spawn_approval_reason(preview, tool=tool), openable_text(preview)
     logger.info(
         "Workflow start awaiting approval (request_id=%s, session=%s)",
         request_id,
@@ -390,7 +408,7 @@ async def model_start_refusal(
         tool=tool,
         fingerprint=fingerprint,
         decision=asyncio.ensure_future(
-            _decide(ask, request_id, reason, session_key, tool, state, arrival)
+            _decide(ask, request_id, reason, opened, session_key, tool, state, arrival)
         ),
     )
     _PARKED[request_id] = parked

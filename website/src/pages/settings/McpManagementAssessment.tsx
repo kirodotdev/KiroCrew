@@ -302,9 +302,6 @@ export function AssessmentView({
 }) {
   return (
     <div className="space-y-4">
-      <p className="max-w-[76ch] text-[13px] leading-relaxed text-[var(--muted)]">
-        {i18nT('pages.mcpManagement.assessment.lede')}
-      </p>
       {/* Where the verdicts come from. Without this, a fleet whose rows mostly read
           "not measured" looks like a feature that does not work, rather than one
           waiting on a probe that runs elsewhere and a couple of servers at a time.

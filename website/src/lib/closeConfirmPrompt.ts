@@ -14,6 +14,7 @@ import { dashboardAutomationSlotKey } from '../monitoring/automation'
 import { closeBusyReasons, openWorkerCount, type CloseBusyReason } from './closeBusyGate'
 import { displayName } from '../api/sharedCrewMode'
 import { isUnknownPrincipal } from '../api/sharedCrewUi'
+import { slotRowByKey } from '../store/slotIndex'
 
 // One literal `i18nT` call per reason, so the key checks can see every key.
 export function reasonLine(reason: CloseBusyReason): string {
@@ -59,12 +60,19 @@ export function reasonLine(reason: CloseBusyReason): string {
  * person is known from the chat's attribution against `viewerIds`, every id
  * that names the verified viewer (the owner writes under several); with no
  * viewer known, nothing is assumed about who started it.
+ *
+ * `workerKeys` are the keys of the sessions the close takes (the preview's
+ * `worker_keys`), `workersBusy` the server's answer whether any of them still owns
+ * work (`workers_busy`): the conductor prompt says they stop what they are doing
+ * unless they are known to be idle (`workersLive`); `null` keeps that wording.
  */
 export function closeConfirmPrompt(
   state: RootState,
   slotKey: string,
   { settingOn, checkBusy = true, viewerIds = [] }: CloseConfirmOptions,
   workers: number | null = 0,
+  workerKeys: readonly string[] | null = null,
+  workersBusy: boolean | null = null,
 ): ConfirmOptions | null {
   // Always read the live work for the TEXT: the alias that skips the busy
   // check still must not tell the user "nothing is running" over a live turn.
@@ -73,7 +81,9 @@ export function closeConfirmPrompt(
   const starter = otherStarter(state, slotKey, viewerIds)
   const jobs = jobsLine(reportingJobNames(slotKey), 'close')
   // Taking workers always asks; `null` is a count that could not be read.
-  if (workers === null || workers > 0) return conductorClosePrompt(reasons, workers, starter, [tasks, jobs])
+  if (workers === null || workers > 0) {
+    return conductorClosePrompt(reasons, workers, starter, [tasks, jobs], workersLive(state, workers, workerKeys, workersBusy))
+  }
   if (starter === null && !jobs && !settingOn && (!checkBusy || reasons.length === 0)) return null
   // The reasons share one paragraph however many there are.
   const busy = joinSentences([...reasons.map(reasonLine), tasks, jobs])
@@ -98,25 +108,54 @@ export function closeConfirmPrompt(
 export interface CloseConfirmOptions { settingOn: boolean; checkBusy?: boolean; viewerIds?: readonly string[] }
 
 /**
- * How many open sessions closing `slotKey` would close with it, as the server's
- * own close selection answers (`GET .../close-preview`): only the server knows
- * which stamped sessions it still manages. `null` when that read fails.
+ * Whether any of the `workers` sessions a conductor close takes has live work:
+ * the server's own answer (`busy`, from each session's activity snapshot), or
+ * live work this dashboard already sees by the close gate's rule
+ * (`closeBusyReasons`), which can be newer than that answer. True when that
+ * cannot be told: no answer, no keys, keys that do not match the count, or a
+ * session this dashboard does not list.
  */
-export async function closeWorkerCount(slotKey: string): Promise<number | null> {
+function workersLive(state: RootState, workers: number | null, keys: readonly string[] | null, busy: boolean | null): boolean {
+  if (busy !== false || keys === null || keys.length !== workers) return true
+  return keys.some(key => !slotRowByKey(state.dashboard.slots, key) || closeBusyReasons(state, key).length > 0)
+}
+
+/** What `closePreview` answers. */
+export interface ClosePreview { workers: number | null; keys: string[] | null; busy: boolean | null }
+
+/**
+ * How many open sessions closing `slotKey` would close with it, their keys and
+ * whether any of them still owns work, as the server's own close selection
+ * answers (`GET .../close-preview`): only the server knows which stamped sessions
+ * it still manages. `workers` is `null` when that read fails, `keys` and `busy`
+ * also when the gateway sends none.
+ */
+export async function closePreview(slotKey: string): Promise<ClosePreview> {
+  const unknown = { workers: null, keys: null, busy: null }
   try {
     // Asked once: the prompt can do without the count, and the press waits for it.
-    const { workers } = await askedOnce(() => api.chatSlotClosePreview(slotKey))
-    return typeof workers === 'number' && workers >= 0 ? workers : null
+    const { workers, worker_keys: keys, workers_busy: busy } = await askedOnce(() => api.chatSlotClosePreview(slotKey))
+    if (typeof workers !== 'number' || workers < 0) return unknown
+    return {
+      workers,
+      keys: Array.isArray(keys) && keys.every(k => typeof k === 'string') ? keys : null,
+      busy: typeof busy === 'boolean' ? busy : null,
+    }
   } catch {
-    return null
+    return unknown
   }
+}
+
+/** The count alone of `closePreview`, `null` when the read fails. */
+export async function closeWorkerCount(slotKey: string): Promise<number | null> {
+  return (await closePreview(slotKey)).workers
 }
 
 /**
  * Work out the close prompt and hand it to `decide` (`null`: close without
  * asking). Synchronous when no session in the list is stamped with `slotKey`,
  * since such a close cannot take workers (`openWorkerCount`); otherwise it asks
- * the server first (`closeWorkerCount`) and builds the prompt from the state as
+ * the server first (`closePreview`) and builds the prompt from the state as
  * it is when that answer arrives.
  */
 export function decideClosePrompt(
@@ -129,7 +168,7 @@ export function decideClosePrompt(
     decide(closeConfirmPrompt(getState(), slotKey, opts))
     return
   }
-  void closeWorkerCount(slotKey).then(workers => decide(closeConfirmPrompt(getState(), slotKey, opts, workers)))
+  void closePreview(slotKey).then(({ workers, keys, busy }) => decide(closeConfirmPrompt(getState(), slotKey, opts, workers, keys, busy)))
 }
 
 /**
@@ -188,10 +227,11 @@ export function workersLine(count: number | null): string {
  * The one question a conductor close with open workers asks: the title counts
  * the workers (or says "its open workers" when the count could not be read), the
  * body names another person who started it and any live work in the conductor
- * itself, then what happens to the workers, then what is kept. Confirming runs
+ * itself, then what happens to the workers (that they stop what they are doing
+ * only when `workersLive`), then what is kept. Confirming runs
  * the ordinary close, which takes the workers with it; Cancel closes nothing.
  */
-function conductorClosePrompt(reasons: CloseBusyReason[], workers: number | null, starter: string | null, lines: string[]): ConfirmOptions {
+function conductorClosePrompt(reasons: CloseBusyReason[], workers: number | null, starter: string | null, lines: string[], live: boolean): ConfirmOptions {
   const why = [
     ...(starter !== null ? [i18nT('hooks.useSessionActions.close_confirm.reason_other_starter', { name: starter })] : []),
     ...reasons.map(reasonLine),
@@ -199,7 +239,9 @@ function conductorClosePrompt(reasons: CloseBusyReason[], workers: number | null
   ]
   const paragraphs = [
     ...(why.length > 0 ? [joinSentences(why)] : []),
-    i18nT('hooks.useSessionActions.close_confirm.conductor_workers'),
+    live
+      ? i18nT('hooks.useSessionActions.close_confirm.conductor_workers')
+      : i18nT('hooks.useSessionActions.close_confirm.conductor_workers_idle'),
     i18nT('hooks.useSessionActions.close_confirm.actions'),
   ]
   return {

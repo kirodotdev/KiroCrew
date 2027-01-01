@@ -189,7 +189,7 @@ describe('a canvas artifact', () => {
   it.each([
     ['masked_merge_copied', /copies or moves a hidden credential to another note/],
     ['masked_merge_restored', /brings back a note whose hidden credential was already deleted/],
-    ['masked_merge_edited', /only be edited before the first one or after the last one/],
+    ['masked_merge_edited', /can be edited only before the first one or after the last one/],
     ['masked_merge_refused', /touches a hidden credential in a way that can't be saved/],
   ])('a refusal with code %s names its own cause and offers Reload, not a retry', async (code, message) => {
     updateArtifact.mockRejectedValueOnce(new ApiError(400, 'raw server text', JSON.stringify({ code })))
@@ -522,6 +522,25 @@ describe('a canvas never loses or overwrites work', () => {
     expect(screen.queryAllByTestId('canvas-shape')).toHaveLength(0)
     act(() => { answer = mayLeave() })
     expect(answer).toBe(true)
+  })
+
+  it('an exit that asked about a failed save goes on once its edits are discarded', async () => {
+    updateArtifact.mockRejectedValueOnce(new Error('offline'))
+    const goOn = vi.fn()
+    let mayLeave: (resume?: () => void) => boolean = () => true
+    function Probe() { mayLeave = useMayLeaveForNavigation(); return null }
+    render(wrap(
+      <NavigationLeaveGuardProvider>
+        <CanvasArtifactBody artifact={art(serializeCanvas(emptyCanvas()))} isCurrent />
+        <Probe />
+      </NavigationLeaveGuardProvider>,
+    ))
+    addSticky()
+    await act(async () => { await vi.advanceTimersByTimeAsync(800) })
+    act(() => { mayLeave(goOn) })
+    expect(goOn).not.toHaveBeenCalled()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Discard changes' })) })
+    expect(goOn).toHaveBeenCalledTimes(1)
   })
 
   it('undo after the canvas changed elsewhere cannot write the old canvas back', async () => {

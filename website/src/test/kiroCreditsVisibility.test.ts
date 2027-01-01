@@ -18,6 +18,7 @@ const table: [string, KiroAccountUsage, boolean, boolean, boolean, boolean][] = 
   ['signin-required', 'signin-required', false, true, false, true],
   ['signin-rejected', 'signin-rejected', false, true, false, true],
   ['api-key', 'api-key', false, true, false, true],
+  ['api-key-no-credits', 'api-key-no-credits', false, true, true, true],
   ['no-limit', 'no-limit', false, true, true, true],
   // The harness is unknown: the card reports the failed config read.
   ['config-unreadable', 'config-unreadable', true, true, true, true],

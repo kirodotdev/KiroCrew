@@ -83,7 +83,7 @@ describe('PortabilityTab memory-only export', () => {
     expect(chats().disabled).toBe(true)
     const chatTip = chats().closest('div')?.querySelector('button[aria-label="More information"]')
     expect(chatTip).toHaveAttribute('title', "A memory export holds the agent's summaries of chats, not the chats.")
-    expect(screen.queryByText(/keep this archive private/)).toBeNull()
+    expect(screen.queryByText(/Keep this archive private/)).toBeNull()
     fireEvent.click(screen.getByRole('checkbox', { name: /export memory only/i }))
     // It does not come back ticked on its own.
     expect(chats().checked).toBe(false)
@@ -150,12 +150,12 @@ describe('PortabilityTab memory-only import', () => {
 
     const box = await screen.findByRole('checkbox', { name: /import memory only/i }) as HTMLInputElement
     await waitFor(() => expect(box.closest('div')?.querySelector('button[aria-label="More information"]'))
-      .toHaveAttribute('title', 'This archive holds memory only, so it imports with Merge.'))
+      .toHaveAttribute('title', 'This archive holds memory only. It imports with Merge.'))
     expect(box.checked).toBe(true)
     expect(box.disabled).toBe(true)
     expect(screen.getByText('Import memory', { selector: 'h3' })).toBeTruthy()
     expect(screen.getByText(/Adds the file's memory/)).toBeTruthy()
-    expect(screen.queryByText(/existing chats are never replaced/)).toBeNull()
+    expect(screen.queryByText(/Existing chats are never replaced/)).toBeNull()
     // The option is read before the button that commits the import.
     expect(box.compareDocumentPosition(importButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     fireEvent.click(importButton)

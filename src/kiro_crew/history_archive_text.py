@@ -43,6 +43,7 @@ from kiro_crew.history_files import (
     is_rotate_header,
     path_present,
 )
+from kiro_crew.history_late_results import without_own_record
 from kiro_crew.history_metadata_line import (
     METADATA_LINE_READABLE,
     METADATA_LINE_TRANSIENT,
@@ -849,8 +850,11 @@ def row_identity(row: dict, line: str) -> str | bytes:
 
 
 def _whole_row_digest(row: dict) -> bytes:
-    """A digest of every field of *row*, so two rows match only when nothing differs."""
-    text = json.dumps(row, sort_keys=True, ensure_ascii=False, default=str)
+    """A digest of every field of *row*, so two rows match only when nothing differs.
+
+    Not of what a rotation noted on it: an open tab saves its row back without that.
+    """
+    text = json.dumps(without_own_record(row), sort_keys=True, ensure_ascii=False, default=str)
     # A persisted row can hold an escaped lone surrogate; strict UTF-8 would raise on it.
     return hashlib.blake2b(text.encode("utf-8", "surrogatepass"), digest_size=16).digest()
 

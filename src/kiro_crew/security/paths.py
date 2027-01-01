@@ -1271,6 +1271,17 @@ def write_protected_home_targets(exclude_leaves: tuple[str, ...] = ()) -> tuple[
     return _anchored_home_targets(exclude_leaves, _WRITE_PROTECTED_HOME_PATHS)
 
 
+def write_protected_home_target_split(
+    leaves: tuple[str, ...],
+) -> tuple[tuple[str, ...], frozenset[str]]:
+    """:func:`write_protected_home_targets`, and the targets only *leaves* add, from ONE root
+    lookup, so the second set cannot fail apart from the first. Blocking; call it off the loop."""
+    roots = _resolve_root_anchors(str(Path.home()), profiles=False)
+    every = _anchored_home_targets((), _WRITE_PROTECTED_HOME_PATHS, roots=roots)
+    rest = _anchored_home_targets(leaves, _WRITE_PROTECTED_HOME_PATHS, roots=roots)
+    return every, frozenset(every) - frozenset(rest)
+
+
 # ---------------------------------------------------------------------------
 # Layer two: the command-line orchestrator
 # ---------------------------------------------------------------------------

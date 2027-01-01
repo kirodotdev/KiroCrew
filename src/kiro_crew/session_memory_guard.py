@@ -26,7 +26,9 @@ which:
   signalling it; elsewhere it stops nothing, because the pinned terminator signals
   nothing there;
 * writes one log line, and hands the owning chat's notice and, for a stop, the
-  ledger summary to ``SessionManager.on_memory_guard_stop``.
+  ledger summary to ``SessionManager.on_memory_guard_stop``; after a stop of a tree
+  one session's own runtime ran, it has that session's model told that no person
+  stopped it (``SessionManager.memory_guard_tell_model``).
 
 The next pass runs on the next notifier sample and only while the trigger holds,
 so one tree is stopped per pass and memory is re-read in between.
@@ -109,6 +111,7 @@ class ProcessView:
 
     children: Callable[[int], list[int]]
     cmdline: Callable[[int], bytes]
+    #: What *pid* adds to its tree's size: on Linux its share of shared pages (PSS).
     rss_mb: Callable[[int], float]
     start_id: Callable[[int], str | None]
     #: ``(pid, start_id)`` of each detached leftover, read with the session listing.
@@ -121,7 +124,7 @@ class ProcessView:
     #: an MCP server whose configured command is ``bash -c ...`` has the same shape
     #: and parent as the shell tool, but not its environment.
     is_shell_tool: Callable[[int], bool] = lambda _pid: False
-    #: The ACP session id a shell-tool root carries (``KIRO_SESSION_ID``), or None.
+    #: The ACP session id a shell-tool root carries (``KIRO_SESSION_ID``), empty or None.
     #: On a runtime several sessions share it names which of them started the tree.
     session_id: Callable[[int], str | None] = lambda _pid: None
     #: Whether runtime *pid*'s own cgroup scope uses more than its ``memory.high``.
@@ -137,7 +140,8 @@ class Member:
     #: The basenames of argv0 and argv1, each cut to 15 bytes as the kernel's ``comm``
     #: is: a script run through its shebang has its own name as ``comm``.
     names: tuple[str, ...]
-    rss_mb: int
+    #: Not rounded: many small shares are summed again when a tree cannot be re-read.
+    rss_mb: float
 
 
 @dataclass(frozen=True)
@@ -155,7 +159,7 @@ class Candidate:
     #: ``(pid, start_id)`` leaf first, as ``terminate_pids_pinned`` takes them.
     targets: tuple[tuple[int, str], ...]
     members: tuple[Member, ...] = ()
-    #: The root's ``KIRO_SESSION_ID``, or None.
+    #: The root's ``KIRO_SESSION_ID``, empty or None.
     acp_session: str | None = None
     #: The runtime's scope was over its own ``memory.high`` when the tree was read.
     over_high: bool = False
@@ -192,6 +196,12 @@ class MemoryGuardState:
     seen: dict[int, Seen] = field(default_factory=dict)
     #: Kernel OOM reports still being told, held so the loop keeps them alive.
     oom_tasks: set[asyncio.Task[Any]] = field(default_factory=set)
+    #: Whether the last pass chose a tree or job to stop; None while one runs or
+    #: after one failed. The idle pressure recycle acts only on False.
+    last_found: bool | None = None
+    #: Whether free memory still falls, read after a ``fall`` pass's re-measure
+    #: (``ResourcePressureNotifier.fall_continues``); None when not wired: act anyway.
+    fall_continues: Callable[[], bool] | None = None
 
 
 def _safe_label(raw: bytes) -> str:
@@ -214,18 +224,30 @@ def _rss_mb(pid: int) -> float:
     return float(_process_mb(pid))
 
 
+def _linux_pss_mb(pid: int) -> float:
+    """*pid*'s proportional set size, or its resident size where that cannot be read.
+
+    A tree's members are summed, and resident pages count a page the members share once
+    in each of them, so a forked tree would read several times what stopping it frees.
+    """
+    kb = platform_compat._proc_pss_kb(pid)
+    return kb / 1024 if kb >= 0 else _rss_mb(pid)
+
+
 #: The variable kiro-cli sets on the commands its shell tool runs and on no MCP server
 #: it starts. shortcut: kiro-cli only; another harness's shell trees stay out of tier 2
 #: (its test runners stay in tier 1) until its own marker is listed here.
 SHELL_TOOL_MARKERS = (b"KIRO_SESSION_ID=",)
 
 
-def _linux_environ(pid: int) -> list[bytes] | None:
+def _linux_environ(pid: int, proc: str = "/proc") -> list[bytes] | None:
     try:
-        with open(f"/proc/{pid}/environ", "rb") as handle:
-            return handle.read().split(b"\x00")
+        with open(f"{proc}/{pid}/environ", "rb") as handle:
+            raw = handle.read()
     except OSError:
         return None
+    # An exiting process has no memory left: its environment and argv both read as empty.
+    return raw.split(b"\x00") if raw or _pid_cmdline(pid, Path(proc)) else None
 
 
 def _linux_is_shell_tool(pid: int) -> bool:
@@ -233,12 +255,18 @@ def _linux_is_shell_tool(pid: int) -> bool:
     return any(item.startswith(SHELL_TOOL_MARKERS) for item in env)
 
 
-def _linux_session_id(pid: int) -> str | None:
-    for item in _linux_environ(pid) or []:
-        if item.startswith(SHELL_TOOL_MARKERS[0]):
-            value = item[len(SHELL_TOOL_MARKERS[0]) :].decode("ascii", errors="ignore")
-            return value or None
-    return None
+def linux_session_id(pid: int, proc: str = "/proc") -> str | None:
+    """The ``KIRO_SESSION_ID`` *pid* was exec'd with; None when its environment cannot be read.
+
+    Empty when it carries none. A second entry, or a value that is not ASCII, reads as a
+    text that is no session's id: a signal follows from it, so a doubt names no chat.
+    """
+    env = _linux_environ(pid, proc)
+    if env is None:
+        return None
+    marker = SHELL_TOOL_MARKERS[0]
+    ids = [item[len(marker) :] for item in env if item.startswith(marker)]
+    return b"\x00".join(ids).decode("ascii", errors="backslashreplace")
 
 
 def _darwin_is_shell_tool(pid: int) -> bool:
@@ -376,13 +404,13 @@ def host_view() -> ProcessView | None:
         return ProcessView(
             children=lambda pid: list(child_map.get(pid, ())),
             cmdline=_pid_cmdline,
-            rss_mb=_rss_mb,
+            rss_mb=_linux_pss_mb,
             start_id=platform_compat.get_process_start_id,
             leftovers=lambda root: _linux_leftovers(root, child_map),
             parent_of=platform_compat.parent_pid,
             verifies_parents=True,
             is_shell_tool=_linux_is_shell_tool,
-            session_id=_linux_session_id,
+            session_id=linux_session_id,
             over_high=_linux_over_high,
         )
     if platform_compat.IS_MACOS:
@@ -696,7 +724,7 @@ def _measure(
         heaviest = max(order, key=lambda pid: sizes[pid])
         label = _safe_label(_work_orphan_basename(cmd(heaviest)))
     members = tuple(
-        Member(pid, starts[pid] or "", _comm_names(cmd(pid)), int(sizes[pid])) for pid in order
+        Member(pid, starts[pid] or "", _comm_names(cmd(pid)), sizes[pid]) for pid in order
     )
     return Candidate(
         session_key=key,
@@ -788,6 +816,28 @@ def owners(
         if len(matched) == 1:
             return matched
     return candidate_sharers
+
+
+def model_owner(
+    candidate: Candidate,
+    tenants: dict[int, list[str]],
+    acp_ids: dict[str, str],
+    claims: frozenset[str],
+) -> str | None:
+    """The session whose model started *candidate*, or None when Crew's records name none.
+
+    The chat a notice goes to is not proof of that (:func:`owners` may pick it by the
+    root's own environment), so this asks the gateway's records: the runtime holds one
+    session, no sub-agent claims it (*claims*, ``RUNTIME_TENANCY.tenant_keys_on_pid``:
+    a sub-agent sharing a runtime is recorded only there), and the root's
+    ``KIRO_SESSION_ID`` is that session's ACP id. A sub-agent's job that outlived its
+    claim still names the sub-agent's session there, so it names no owner.
+    """
+    held = tenants.get(candidate.runtime_pid, [])
+    if len(held) != 1 or claims:
+        return None
+    acp_id = acp_ids.get(held[0])
+    return held[0] if acp_id and candidate.acp_session == acp_id else None
 
 
 def remember(
@@ -1033,6 +1083,7 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
     loop = asyncio.get_running_loop()
     from kiro_crew import session_memory_guard_hold
 
+    state.last_found = None  # unknown until this pass ends on a verdict
     inputs = await guard_inputs(manager)
     # The loop watchdog's step reads these when this loop is the thing that is silent.
     session_memory_guard_hold.publish(inputs)
@@ -1047,6 +1098,7 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
         relieve = getattr(manager, "memory_guard_job_relief", None)
         if relieve is not None and trigger == "critical":
             if await relieve(_was_low(status, trigger)):
+                state.last_found = True
                 return
         if not state.unsupported_warned:
             state.unsupported_warned = True
@@ -1055,6 +1107,7 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
                 "read tool process trees, so nothing was stopped",
                 status.available_gb,
             )
+        state.last_found = False
         return
     now = time.monotonic()
     items = await loop.run_in_executor(executor, bound_items, manager, candidates, tenants, acp_ids)
@@ -1071,15 +1124,25 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
         )
         items = {**fresh, **items}
         remember(state, again or [], time.monotonic(), tenants, acp_ids, items, inputs.unheld)
+        if state.fall_continues is not None and not state.fall_continues():
+            # The fall levelled off during the re-measure: the tree that grew in that
+            # second is not what made free memory fall, so nothing is stopped. The
+            # pass's trigger is gone, so its verdict stays unknown (None): the idle
+            # pressure recycle acts only on a pass that still held and found nothing.
+            state.last_found = None
+            return
         growing = pick_growing(candidates, again or [])
         if growing is None:
+            state.last_found = False
             return  # memory falls, but no Crew tree is the one growing
         chosen, grew_mb = growing
     else:
         picked = pick(candidates, state.stopped_at, now)
         if picked is None:
+            state.last_found = False
             return
         chosen = picked
+    state.last_found = True
     identity = (chosen.root_pid, chosen.root_start)
     can_stop = can_stop_trees()
     first = identity not in state.handled
@@ -1155,3 +1218,11 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
     reported = stopped and chosen.runtime_pid not in inputs.unheld
     summary = ledger_summary(chosen, status, trigger, rate) if reported else None
     callback(sharers[0], notice, summary)
+    tell_model = getattr(manager, "memory_guard_tell_model", None)
+    if reported and tell_model is not None:
+        from kiro_crew.runtime_ownership import RUNTIME_TENANCY
+
+        claims = RUNTIME_TENANCY.tenant_keys_on_pid(chosen.runtime_pid)
+        owner = model_owner(chosen, tenants, acp_ids, claims)
+        if owner is not None:
+            tell_model(owner, acp_ids[owner], notice)

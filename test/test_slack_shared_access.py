@@ -1111,6 +1111,7 @@ async def test_an_answered_press_gets_no_refusal_notice(
         ("approve_tool", True),
         ("reject_tool", True),
         ("mc_tool_approve_x", True),
+        ("mc_tool_reason_x", True),
         ("options_choice_1", True),
         ("mc_stop_confirm", True),
         ("mc_inline_stop_k", True),

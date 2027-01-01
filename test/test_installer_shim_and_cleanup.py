@@ -675,6 +675,54 @@ def test_clean_stale_no_stale_leaves_file_untouched(tmp_path, monkeypatch):
     assert p.read_text(encoding="utf-8") == content  # not rewritten when nothing to remove
 
 
+_OFF = {"disabledTools": ["browser"]}
+
+
+@pytest.mark.parametrize(
+    "entry, removed, left",
+    [
+        (_OFF, False, _OFF),
+        ({"command": "kirocrew", "args": ["mcp-core"], **_OFF}, True, _OFF),
+        ({"command": "kirocrew", "args": ["mcp-core"]}, True, None),
+        ({"disabledTools": []}, True, None),
+        ({}, True, None),
+        ({"disabledTools": "notebook"}, True, None),
+        ({"disabledTools": ["browser", 3, ""]}, True, _OFF),
+        (False, True, None),
+        (0, True, None),
+        (None, True, None),
+    ],
+    ids=[
+        "a-card-made-it",
+        "left-over-with-a-switch",
+        "left-over",
+        "nothing-off",
+        "empty",
+        "switch-is-no-list",
+        "list-with-non-names",
+        "entry-false",
+        "entry-zero",
+        "entry-null",
+    ],
+)
+def test_clean_stale_keeps_a_tool_switched_off_by_a_card(
+    tmp_path, monkeypatch, entry, removed, left
+):
+    """The dashboard's toggle-tool route keeps the switch for Crew's own servers here."""
+    p = tmp_path / "mcp.json"
+    own = {"command": "own-server", "args": []}
+    text = json.dumps({"mcpServers": {"kirocrew-core": entry, "own": own}})
+    p.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(mcp_cleanup, "_KIRO_MCP_JSON", p)
+
+    assert mcp_cleanup.clean_stale_managed_mcp() == (["kirocrew-core"] if removed else [])
+    after = p.read_text(encoding="utf-8")
+    servers = json.loads(after)["mcpServers"]
+    assert servers["own"] == own and servers.get("kirocrew-core") == left
+    assert removed or after == text  # nothing to remove: the file is not rewritten
+    assert mcp_cleanup.clean_stale_managed_mcp() == []  # a second setup changes nothing
+
+
 def test_clean_stale_purges_deleted_playwright_proxy(tmp_path, monkeypatch):
     """The deleted mcp-playwright-proxy verb is matched by argv, not by server
     name — so an operator's own playwright server (launched via npx) survives."""

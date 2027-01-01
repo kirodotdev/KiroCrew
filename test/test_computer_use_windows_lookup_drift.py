@@ -47,7 +47,7 @@ from kiro_crew.computer_use import lookup_drift, render
 from kiro_crew.computer_use import service as cu_service
 from kiro_crew.computer_use import snapshot_windows as S
 from kiro_crew.computer_use import tools as cu_tools
-from kiro_crew.computer_use import windows_desktop, windows_driver
+from kiro_crew.computer_use import what_changed, windows_desktop, windows_driver
 from kiro_crew.computer_use import windows_ffi as ffi
 from kiro_crew.computer_use.index import SnapshotIndex
 from kiro_crew.computer_use.service import ComputerUseService
@@ -357,9 +357,15 @@ def _index_of(title: str) -> int:
 
 class TestThroughTheDispatcher:
     def test_a_click_walks_the_window_twice(
-        self, windows: _Node, walks: list[int], acted: list[str]
+        self,
+        windows: _Node,
+        walks: list[int],
+        acted: list[str],
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """The lookup and the refresh; no walk before them."""
+        # Nothing changes here, so the refresh would be made again for a moment.
+        monkeypatch.setattr(what_changed, "WAIT_SECS", 0.0)
         out = _dispatch(TOOL_CLICK, app=_APP.name, element_index=_index_of("Save"))
         assert not out.startswith(ERROR_PREFIX), out
         assert len(walks) == 2

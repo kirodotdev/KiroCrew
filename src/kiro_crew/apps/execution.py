@@ -927,7 +927,13 @@ def _execution_admission(
     else:
         provenance = "provenance=unverified"
     if builtin or granted or third_party_execution_allowed():
-        return None, provenance
+        # Imported here: an MCP helper loads this module and never reaches the latch.
+        from kiro_crew.apps import boot_latch
+
+        if builtin or boot_latch.admit(app_name):
+            return None, provenance
+        # Unread: whoever takes its resources down keeps the owner's edits.
+        return UnreadDenial("this app is being restored; it starts when that is done"), provenance
 
     reason = repository_denied or (
         # Settings -> Security -> Third-party apps only lists and revokes per-app

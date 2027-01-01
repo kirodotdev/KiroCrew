@@ -206,7 +206,7 @@ describe('KiroAccountModal', () => {
       expect(await screen.findByTestId('kiro-credit-forecast')).toBeInTheDocument()
       kiroUsageMock.mockImplementation(async () => { throw new Error('boom') })
       await queryClient.refetchQueries({ queryKey: ['provider-usage'] })
-      expect(await screen.findByText("Could not load recent usage, so the run-out date can't be shown.")).toBeInTheDocument()
+      expect(await screen.findByText('Could not load recent usage.')).toBeInTheDocument()
       expect(screen.queryByTestId('kiro-credit-forecast')).toBeNull()
     })
 
@@ -216,7 +216,7 @@ describe('KiroAccountModal', () => {
       renderWithProviders(
         <KiroAccountModal open onClose={vi.fn()} usage={{ ...BASE_USAGE, used: 1_300, limit: 3_000, resets: '2026-11-01' }} />,
       )
-      expect(await screen.findByText("Could not load recent usage, so the run-out date can't be shown.")).toBeInTheDocument()
+      expect(await screen.findByText('Could not load recent usage.')).toBeInTheDocument()
       kiroUsageMock.mockImplementation(async () => KIRO_USAGE_EMPTY)
       fireEvent.click(screen.getByRole('button', { name: /^Refresh$/ }))
       expect(await screen.findByTestId('kiro-credit-forecast')).toBeInTheDocument()
@@ -229,7 +229,7 @@ describe('KiroAccountModal', () => {
         <KiroAccountModal open onClose={onClose} usage={{ ...BASE_USAGE, used: 1_300, limit: 3_000, resets: '2026-11-01' }} />,
       )
       expect(await screen.findByText(
-        "Could not load recent usage, so the run-out date can't be shown.",
+        'Could not load recent usage.',
         {}, { timeout: 10_000 },
       )).toBeInTheDocument()
       expect(screen.queryByTestId('kiro-credit-forecast')).toBeNull()
@@ -395,13 +395,15 @@ describe('KiroAccountModal', () => {
   // account, so the balance the login would show is not what the chats spend.
   // The modal says whose credits are used and offers no Refresh, which would
   // answer the same until the key is removed.
-  it('explains that credits are spent on the API key, with no Refresh and no alert', async () => {
-    const usage = parseKiroUsagePayload({ usage: { available: false, reason: 'api_key' } })
-    expect(usage).toBe('api-key')
+  it.each([
+    ['api_key', 'api-key', 'components.kiroAccountModal.credit_usage_api_key'],
+    ['api_key_no_credits', 'api-key-no-credits', 'components.kiroAccountModal.credit_usage_api_key_no_credits'],
+  ] as const)('explains the API key state %s, with no Refresh and no alert', async (reason, state, key) => {
+    const usage = parseKiroUsagePayload({ usage: { available: false, reason } })
+    expect(usage).toBe(state)
     renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={usage} />)
 
-    const notice = i18nT('components.kiroAccountModal.credit_usage_api_key')
-    expect(notice).toContain('KIRO_API_KEY')
+    const notice = i18nT(key)
     expect(await screen.findByText(notice)).toBeInTheDocument()
     expect(screen.queryByText('Could not read your balance.')).not.toBeInTheDocument()
     expect(screen.queryByText('No balance reading is available for this account yet.')).not.toBeInTheDocument()
@@ -697,7 +699,7 @@ describe('KiroAccountModal refresh', () => {
     await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['kirocrewConfig'] }))
     const dialog = screen.getByRole('dialog', { name: 'Kiro Account' })
     const alert = within(dialog).getByRole('status')
-    expect(alert).toHaveTextContent('Could not load settings, so your balance can’t be shown.')
+    expect(alert).toHaveTextContent('Could not load settings. Press Refresh to try again.')
     expect(within(alert).getByRole('button', { name: /Ask the agent/i })).toBeInTheDocument()
     expect(within(dialog).queryByRole('progressbar')).not.toBeInTheDocument()
 

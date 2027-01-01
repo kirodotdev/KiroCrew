@@ -35,6 +35,8 @@ from kiro_crew.dashboard.instance_pane_route_class import (
     OWNER_ONLY_READS,
     _as_routed,
     _canonical_path,
+    _loose_patterns,
+    _may_reach,
     _resource_matches,
     _routed_pattern,
     app_refused_read,
@@ -78,7 +80,6 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("POST", "/api/computer-use/desktop-agent/pause"),
         ("POST", "/api/computer-use/desktop-agent/resume"),
         ("POST", "/api/computer-use/desktop-agent/panel-input"),
-        ("POST", "/api/computer-use/desktop-agent/addressed"),
         ("POST", "/api/computer-use/desktop-agent/opened"),
         ("GET", "/api/computer-use/desktop-agent/voice-provider"),
         ("PUT", "/api/computer-use/desktop-agent/voice-provider"),
@@ -98,6 +99,33 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         # The crew_api_data preview reads items only after slot detail gives the host
         # owner's own dashboard a chat id. A relayed pane keeps the /api rows.
         ("GET", "/v1/crew/chats/{chat_id}/items"),
+        # Kiro Workflows' routes and a chat's Use workflows pick stay deny-other in
+        # the baseline: a relayed pane does not read or drive the remote's workflow
+        # runs. Its engine read fails, so the Kiro Workflows panels there show as
+        # they do with the switch off, and a Use workflows pick fails.
+        ("DELETE", "/api/workflows/kas/recipes"),
+        ("GET", "/api/workflows/engine"),
+        ("GET", "/api/workflows/kas/recipes"),
+        ("GET", "/api/workflows/kas/recipes/detail"),
+        ("GET", "/api/workflows/kas/runs"),
+        ("GET", "/api/workflows/kas/runs/{workflow_id}"),
+        ("GET", "/api/workflows/kas/runs/{workflow_id}/steps/{node_id}/transcript"),
+        ("GET", "/api/workflows/kas/slots/{slot}/runs"),
+        ("GET", "/api/workflows/kas/state"),
+        ("POST", "/api/chat/slots/{slot}/workflow-launch"),
+        ("POST", "/api/workflows/kas/approvals/{key}"),
+        ("POST", "/api/workflows/kas/questions/{key}"),
+        ("POST", "/api/workflows/kas/recipes"),
+        ("POST", "/api/workflows/kas/runs"),
+        ("POST", "/api/workflows/kas/runs/{workflow_id}/restart"),
+        ("POST", "/api/workflows/kas/runs/{workflow_id}/retry"),
+        ("POST", "/api/workflows/kas/runs/{workflow_id}/steps/{node_id}/cancel"),
+        ("POST", "/api/workflows/kas/runs/{workflow_id}/steps/{node_id}/complete"),
+        ("POST", "/api/workflows/kas/runs/{workflow_id}/steps/{node_id}/grant"),
+        ("POST", "/api/workflows/kas/runs/{workflow_id}/steps/{node_id}/model"),
+        ("POST", "/api/workflows/kas/runs/{workflow_id}/steps/{node_id}/reply"),
+        ("POST", "/api/workflows/kas/runs/{workflow_id}/{action}"),
+        ("POST", "/api/workflows/kas/slots/{slot}/reconnect"),
         # The one-time Kiro CLI removal notice is the host owner's own read; a
         # relayed pane never shows it, so it never dismisses it.
         ("POST", "/api/kas-bundle/kiro-cli-notice/dismiss"),
@@ -1157,6 +1185,23 @@ def test_only_the_webhook_list_itself_is_owner_only(path: str) -> None:
 
 # ── the reads an app's pod call is refused beside the owner-only ones ──
 
+#: Listed only because a ``{token}`` matches any run of characters, so the listed route
+#: above each takes it: ``/api/skills/{name}``, ``/api/cloud/launch/{id}`` and, for a
+#: picture called ``export``, ``/api/chat/slots/{slot}/export``.
+_TAKEN_BY_A_LISTED_READ = frozenset(
+    {
+        "/api/skills/-/audit",
+        "/api/skills/-/budget",
+        "/api/skills/-/trust",
+        "/api/skills/-/uninstalled",
+        "/api/skills/-/pending",
+        "/api/skills/-/pending/{slug}",
+        "/api/skills/-/discover/preview",
+        "/api/cloud/launch/{id}/task",
+        "/api/chat/slots/{slot}/card-picture/{name}",
+    }
+)
+
 
 def test_the_app_refused_reads_are_known_get_routes_on_no_other_list() -> None:
     """Each is a GET route the classification knows (a pane read or a baseline row), and
@@ -1169,6 +1214,29 @@ def test_the_app_refused_reads_are_known_get_routes_on_no_other_list() -> None:
         "/api/chat/slots/{slot}/export",
         "/api/knowledge/export",
         "/api/telemetry/prompt-as-sent",
+        "/api/browse-dirs",
+        "/api/path-complete",
+        "/api/project/tree",
+        "/api/project/git",
+        "/api/agents/catalog",
+        "/api/prompts",
+        "/api/prompts/{name}",
+        "/api/steering",
+        "/api/steering/{key}",
+        "/api/chat/slots/{slot}/steering",
+        "/api/skills",
+        "/api/skills/{name}",
+        "/api/skills/{name}/-/tree",
+        "/api/skills/-/discover",
+        "/api/cloud/launch",
+        "/api/cloud/launch/{id}",
+        "/api/app-store/search",
+        "/api/mcp/discover",
+        "/api/update/check",
+        "/api/discord/intents",
+        "/api/slack/manifest/status",
+        "/api/decisions/provider",
+        *_TAKEN_BY_A_LISTED_READ,
     }
     known = _ALLOW | _read_baseline()
     for route, kind in APP_REFUSED_READS.items():
@@ -1217,7 +1285,7 @@ def test_an_app_refused_read_matches_in_every_spelling_and_says_what_it_reads() 
 )
 def test_a_read_refused_before_keeps_its_refusal_and_gains_no_words(path: str) -> None:
     """A spelling the listed set or the owner-only set refuses is refused as before; the
-    words are only for a read that set of seven alone refuses."""
+    words are only for a read ``APP_REFUSED_READS`` alone refuses."""
     assert is_credential_route("GET", path) or is_owner_only_read("GET", path)
     assert app_refused_read("GET", path) == ""
 
@@ -1243,15 +1311,111 @@ def test_a_read_refused_before_keeps_its_refusal_and_gains_no_words(path: str) -
         "/api/chat/slots/s1/exports",
         "/api/knowledge/exportx",
         "/api/telemetry/prompt-as-sentx",
+        "/api/browse-dirsx",
+        "/api/path-completex",
+        "/api/project/treex",
+        "/api/project/gitx",
+        "/api/project",
+        "/api/agents/catalogx",
+        "/api/promptsx",
+        "/api/x/prompts",
+        "/api/steeringx",
+        "/api/chat/slots/s1/steeringx",
+        "/api/chat/slots/steering",
+        "/api/skillsx",
+        "/api/x/skills",
+        "/api/cloud/launchx",
+        "/api/cloud",
+        "/api/app-store/searchx",
+        "/api/mcp/discoverx",
+        "/api/update/checkx",
+        "/api/discord/intentsx",
+        "/api/slack/manifest/statusx",
+        "/api/decisions/providerx",
     ],
 )
 def test_a_read_beside_an_app_refused_one_is_read_as_before(path: str) -> None:
-    """The entries are those seven routes: a read the app's docs name, a route the lists
-    do not know and a route spelled near one of the seven are not refused."""
+    """The entries are the listed routes: a read the app's docs name, a route the lists
+    do not know and a route spelled near a listed one are not refused."""
     for read in ("GET", "HEAD"):
         assert not is_owner_only_read(read, path), (read, path)
         assert not is_credential_route(read, path), (read, path)
         assert app_refused_read(read, path) == "", (read, path)
+
+
+@pytest.mark.parametrize(
+    ("path", "kind"),
+    [
+        # A file in a fixed place under the owner's home, a path the caller names, a
+        # sign-in prompt, a call out of the pod.
+        ("/api/steering", "a read of steering files"),
+        ("/api/project/tree?path=/etc/x", "a project folder's file tree"),
+        ("/api/cloud/launch/0a1b2c3d4e5f", "a read of cloud launch jobs"),
+        ("/api/update/check", "an update check"),
+        # A token the router lets span segments: a skill key, a steering key and a
+        # prompt name hold a slash.
+        ("/api/skills/kiro-user/notes", "the skills API"),
+        ("/api/skills/kiro-user/notes/-/tree", "the skills API"),
+        ("/api/skills/kiro-user/../notes", "the skills API"),
+        ("/api/steering/user/notes.md", "a read of steering files"),
+        ("/api/prompts/team/notes", "a read of prompt files"),
+        # A route under a listed one, as it is, with a trailing slash, with more segments.
+        ("/api/skills/-/budget", "the skills API"),
+        ("/api/skills/-/budget/", "the skills API"),
+        ("/api/skills/-/pending/draft-1", "the skills API"),
+        ("/api/skills/-/pending/draft-1/-/tree", "the skills API"),
+        ("/api/skills/-/discover/preview?provider=p&id=i", "the skills API"),
+        ("/api/cloud/launch/0a1b2c3d4e5f/task", "a read of cloud launch jobs"),
+        ("/api/chat/slots/..%2F../steering", "a read of steering files"),
+        # A route the lists do not know, under a listed one.
+        ("/api/skills/-/brand-new", "the skills API"),
+        ("/api/skills/x/-/brand-new", "the skills API"),
+    ],
+)
+def test_an_owner_read_named_for_an_app_is_refused_with_its_words(path: str, kind: str) -> None:
+    for read in ("GET", "HEAD"):
+        assert is_owner_only_read(read, path), (read, path)
+        assert app_refused_read(read, path) == kind, (read, path)
+    assert not is_credential_route("GET", path)
+
+
+def test_the_entries_of_one_family_share_their_words() -> None:
+    """For each entry written with these tokens and tails, the entries that match the
+    path hold one phrase: the entries of one family share their words."""
+    patterns = {route: _loose_patterns(frozenset({route})) for route in APP_REFUSED_READS}
+    several = 0
+    for _method, canonical in APP_REFUSED_READS:
+        for token in ("x", ".", "..", "a/b", "-/tree", "..%2F..", "a%2Fb"):
+            for tail in ("", "/", "/x", "/-/tree"):
+                path = re.sub(r"\{[^{}]*\}", lambda _m: token, canonical) + tail
+                said = {
+                    APP_REFUSED_READS[route]
+                    for route, pattern in patterns.items()
+                    if _may_reach(pattern, "GET", path)
+                }
+                several += len(said) > 0
+                assert len(said) <= 1, (path, said)
+    assert several > 100, "no path matched an entry: the test checks nothing"
+
+
+@pytest.mark.asyncio
+async def test_an_app_refused_read_takes_no_live_read_it_does_not_name(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """A ``{token}`` matches any run of characters, so a listed route takes each live
+    route under it. Every live read the list takes is on the list by name: a new route
+    under a listed one fails here until it is named, or the listed one is narrowed."""
+    live = await _live_routes(tmp_path, monkeypatch)
+    listed = {route[1] for route in _DENY_LISTED | OWNER_ONLY_READS | set(APP_REFUSED_READS)}
+    reads = {path for method, path in live if method in ("GET", "*") and path not in listed}
+    assert len(reads) > 400, "the live router's reads are not here: the test checks nothing"
+    taken = {
+        canonical
+        for canonical in reads
+        for token in ("x", "a.b", "-", "export")
+        if app_refused_read("GET", re.sub(r"\{[^{}]*\}", token, canonical))
+    }
+    assert taken == set()
 
 
 # ── the path as the pod's router reads it ──

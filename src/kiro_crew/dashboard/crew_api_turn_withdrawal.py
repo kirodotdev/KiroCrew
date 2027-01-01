@@ -4,8 +4,8 @@ The turn's request was judged when it arrived. The owner can take the grant, a s
 the Bot or the turn's work folder away while the turn runs, so what the caller is sent
 after that is judged again first (:class:`TurnHold`): each write of a stream, and the
 one answer of a JSON request (:func:`judged`). What was sent already stays sent. A retry
-that is answered a kept turn has no turn of its own and is not judged here
-(``crew_api_response_reads.replay_turn``).
+that is answered a kept turn has no turn of its own: it is judged by :func:`turn_refusal`
+as it leaves (``crew_api_idempotency``, ``crew_api_response_reads.replay_turn``).
 
 * A stream ends on an ``error`` event with the refusal the caller's next request gets,
   and the turn is stopped by the stop of a turn's lease

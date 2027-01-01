@@ -225,6 +225,9 @@ class Launch:
         #: they were. Absent from the payload when no app is sealed.
         self.app_data_open = plan.get("app_data_open", [])
         self.sensitive_files = plan["sensitive_files"]
+        #: The document Kiro Crew creates for a masked policy file, by path. Absent from
+        #: the payload when no policy file is masked.
+        self.created_documents = plan.get("created_documents", {})
         #: Session-bus socket names to mask (:func:`mask_sensitive_files`). Absent from
         #: the payload on a host with none.
         self.bus_sockets = plan.get("bus_sockets", [])
@@ -1106,6 +1109,7 @@ from kiro_crew.sandbox_launcher_parts.exec_lockdown import (  # noqa: E402
 )
 from kiro_crew.sandbox_launcher_parts.mask_stages import (  # noqa: E402
     _close_stand_in_source,
+    _created_document,
     _exposed_parents_below,
     _glob_leaf_matches,
     _held_below,

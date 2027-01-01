@@ -243,6 +243,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _remove_deleted_agent_leftovers,
     )
     from kiro_crew.cli_commands_app import (  # noqa: F401
+        _CHANNEL_APPROVE_ROUTE,
+        _CHANNELS_DESC,
+        _CHANNELS_LASTING_DESC,
         _DASHBOARD_REMEDY_BY_ACTION,
         _MEMBER_THREADS_DESC,
         _SESSION_APPROVAL_CONSENT_REQUIRED,
@@ -251,6 +254,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _app_declares_backend,
         _apply_through_gateway,
         _audit_file_only_toggle,
+        _calls_channel_approve,
         _cleanup_app_crons_from_scheduler,
         _config_get_phase,
         _deregister_or_report,

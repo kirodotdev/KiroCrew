@@ -9,12 +9,14 @@ before it fails the same way. This module is the one rule every surface follows
    chat's "continue after the reset" stays the person's opt-in
    (``dashboard/limit_continue.py``).
 2. A Crew sub-agent (``spawn_run``) and a TaskRunner step wait on ONE dependency
-   scope, :data:`SCOPE`, until the reset, then resume (``taskq/adapters/acp_provider``).
+   scope, :data:`SCOPE`, until the reset, then resume (``taskq/adapters/acp_provider``). They
+   resume early when a new sign-in's usage is read (:func:`note_account`) or a reading shows
+   that no window is spent any more, as after an upgrade (:func:`note_usage_windows`).
 3. A scheduled agent job's run is not counted toward auto-pause; its next run
    waits for the reset; the bell rings once per window, not once per job
    (``kiro_crew.usage_limit_cron_hold``).
 4. Background passes (consolidation, the chat title, tips, suggestions) send
-   nothing until the reset (:func:`hold_in_force`).
+   nothing until the reset (:func:`hold_in_force`), or until the same early end.
 5. Failover wins: a run whose ``agent.acp_failover`` chain moves it to another
    backend hops there instead of waiting.
 
@@ -68,6 +70,11 @@ _LIMIT_MET_SECS: Final[float] = 1200.0
 
 _lock = threading.Lock()
 _hold_until: float | None = None
+#: The hold of a Kiro limit whose reset was read off the usage (:func:`reset_from_usage`):
+#: apart from the one above, since only this one ends when a reading shows no spent window.
+_usage_hold_until: float | None = None
+#: The reset of such a hold dropped with its account: its work wakes at the next sign-in.
+_wake_owed_until = 0.0
 _noticed_reset: float | None = None
 _windows: tuple[UsageWindowReading, ...] = ()
 _refresh_requested = False
@@ -120,14 +127,21 @@ def note_usage_windows(windows: Sequence[UsageWindowReading]) -> None:
 
     A spent window alone stops nothing (bonus or pack credits may still pay), so the
     hold starts only when a Kiro 402 was met in the last :data:`_LIMIT_MET_SECS`. An
-    empty *windows* is a reading without windows.
+    empty *windows* is a reading without windows. A reading whose windows are all short of
+    their limit, as after an upgrade, ends the hold and wakes the work waiting for its reset.
     """
-    global _windows, _limit_met_at, _spent_until
+    global _windows, _limit_met_at, _spent_until, _usage_hold_until
     reset_at = spent_reset_at(list(windows))
+    room = bool(windows) and not any(w.spent for w in windows)
     with _lock:
         _windows = tuple(windows)
         if windows:
             _spent_until = reset_at or 0.0
+        wake = room and (_usage_hold_until or 0.0) > time.time()  # past its reset it woke already
+        if room:
+            _usage_hold_until = None
+        if wake:
+            _limit_met_at = None
         met = _limit_met_at is not None and time.monotonic() - _limit_met_at <= _LIMIT_MET_SECS
         # The same bound :func:`limit_reset_at` holds a wait to, so a far reset
         # (a spent monthly window) stops work as before and holds nothing.
@@ -136,8 +150,25 @@ def note_usage_windows(windows: Sequence[UsageWindowReading]) -> None:
             _limit_met_at = None
         else:
             reset_at = None
+    if wake:
+        _wake_waiting_work()
     if reset_at is not None:
-        note_hold(reset_at)
+        note_hold(reset_at, from_usage=True)
+
+
+def _wake_waiting_work() -> None:
+    """Make the work waiting on :data:`SCOPE` due now.
+
+    The wake is staged: one run goes first, and one that meets a limit again waits for that
+    limit's reset with the rest. shortcut: the scope is one for all harnesses, so a run
+    waiting on another harness's limit can be the one that goes first; split the scope by
+    harness if that refused request ever matters.
+    """
+    from kiro_crew.taskq.dependency import current_coordinator  # lazy: a disabled queue loads none
+
+    coordinator = current_coordinator()
+    if coordinator is not None:
+        coordinator.recovered(SCOPE)
 
 
 def note_published_windows(published: object) -> None:
@@ -156,7 +187,10 @@ def note_published_windows(published: object) -> None:
 
 
 def forget_account() -> None:
-    """The signed-in account changed: drop its windows, its hold and any 402 not yet read."""
+    """The signed-in account changed: drop its windows, its hold and any 402 not yet read.
+
+    Maybe signed out, so the work that waited for its reset waits on (:func:`note_account`).
+    """
     global _hold_account, _spent_until
     _drop_account_state()
     with _lock:
@@ -165,11 +199,12 @@ def forget_account() -> None:
 
 
 def _drop_account_state() -> None:
-    global _windows, _hold_until, _limit_met_at, _account
+    global _windows, _hold_until, _usage_hold_until, _limit_met_at, _account, _wake_owed_until
     with _lock:
+        _wake_owed_until = max(_wake_owed_until, _usage_hold_until or 0.0)
         _account = None
         _windows = ()
-        _hold_until = None
+        _hold_until = _usage_hold_until = None
         _limit_met_at = None
 
 
@@ -224,8 +259,13 @@ def usage_hold_ends(account: str, until: float) -> float:
     return until if spent_until is None else min(until, spent_until)
 
 
-def note_account(account: tuple[str | None, str | None], email: object = None) -> None:
+def note_account(
+    account: tuple[str | None, str | None], email: object = None, *, answered: bool = True
+) -> None:
     """Usage was read for *account*: when the state here is another account's, drop it.
+
+    An answer proves the sign-in works, so it wakes the work a dropped account left waiting,
+    once, the same account back included. Not *answered* is a failed read: it wakes nothing.
 
     Kept here, not taken from the last reading served: a failure marker that names
     no account can come between the two accounts, and must not hide the change.
@@ -234,7 +274,7 @@ def note_account(account: tuple[str | None, str | None], email: object = None) -
     account is unknown: it proves no change to the holds scheduled jobs saved
     (:func:`usage_hold_ends`).
     """
-    global _account, _hold_account, _spent_until
+    global _account, _hold_account, _spent_until, _wake_owed_until
     named = (*account, email if isinstance(email, str) and not account[0] else None)
     known = named if any(named) else None
     tag = "" if known is None else _account_tag(known)
@@ -254,6 +294,11 @@ def note_account(account: tuple[str | None, str | None], email: object = None) -
             earlier = _hold_account.split(".")
             earlier += [""] * (tag.count(".") + 1 - len(earlier))
             _hold_account = ".".join(a or b for a, b in zip(tag.split("."), earlier))
+        wake = answered and _wake_owed_until > time.time()
+        if answered:
+            _wake_owed_until = 0.0
+    if wake:
+        _wake_waiting_work()
 
 
 def reset_from_usage(exc: BaseException) -> bool:
@@ -324,22 +369,27 @@ async def resolve_reset(exc: BaseException, timeout: float = _RESOLVE_SECS) -> N
         logger.debug("Usage read after a usage limit failed", exc_info=True)
 
 
-def note_hold(reset_at: float) -> None:
-    """Hold background passes until *reset_at*; a later reset extends the hold."""
-    global _hold_until
+def note_hold(reset_at: float, *, from_usage: bool = False) -> None:
+    """Hold background passes until *reset_at*; a later reset extends the hold.
+
+    *from_usage* is :func:`reset_from_usage` of the limit that was met: a reading can then
+    end this hold early, and one newer than *reset_at* already may have.
+    """
+    global _hold_until, _usage_hold_until
     with _lock:
-        if _hold_until is None or reset_at > _hold_until:
-            _hold_until = float(reset_at)
+        if from_usage:
+            if at := min(float(reset_at), _spent_until or 0.0):
+                _usage_hold_until = max(_usage_hold_until or 0.0, at)
+        else:
+            _hold_until = max(_hold_until or 0.0, float(reset_at))
 
 
 def hold_until(now: float | None = None) -> float | None:
     """The reset background passes wait for, or ``None`` when none is in force."""
     with _lock:
-        at = _hold_until
+        at = max(_hold_until or 0.0, _usage_hold_until or 0.0)
     current = time.time() if now is None else now
-    if at is None or at <= current:
-        return None
-    return at
+    return at if at > current else None
 
 
 def hold_in_force(now: float | None = None) -> bool:
@@ -352,7 +402,7 @@ async def record_hold(exc: BaseException) -> None:
     await resolve_reset(exc)
     reset_at = limit_reset_at(exc)
     if reset_at is not None:
-        note_hold(reset_at)
+        note_hold(reset_at, from_usage=reset_from_usage(exc))
 
 
 def refuse_while_held(error: type[Exception]) -> None:
@@ -374,10 +424,12 @@ def first_notice(reset_at: float) -> bool:
 def reset_state() -> None:
     """Forget the hold, the notice, the windows, any refresh request and the refresher. Test helper."""
     global _hold_until, _noticed_reset, _windows, _refresh_requested, _limit_met_at, _refresher
-    global _account, _hold_account, _spent_until
+    global _account, _hold_account, _spent_until, _usage_hold_until, _wake_owed_until
     _refresher = None
     _refreshing.clear()
     with _lock:
+        _usage_hold_until = None
+        _wake_owed_until = 0.0
         _account = None
         _hold_account = ""
         _spent_until = None

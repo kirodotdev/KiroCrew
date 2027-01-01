@@ -185,9 +185,7 @@ describe('SecurityPanel — governance policy viewer', () => {  beforeEach(() =>
     renderWithProviders(<SecurityPanel />, { route: '/?section=governance' })
 
     expect(await screen.findByText('No enterprise policy in effect')).toBeInTheDocument()
-    expect(
-      screen.getByText(/No policy or host profile limits the host surface\./),
-    ).toHaveTextContent(/A policy change shows up after the next restart\.$/)
+    expect(screen.getByText(/^To set one, write/)).toHaveTextContent(/ and restart, or a .+ file for the host\.$/)
     // No governed rows are rendered in standalone mode.
     expect(screen.queryByText('policy ∩ profile')).not.toBeInTheDocument()
   })
@@ -443,7 +441,7 @@ describe('SecurityPanel — governance policy viewer', () => {  beforeEach(() =>
     const block = (await screen.findByText('Profile scopes not in this build')).parentElement!
     fireEvent.click(within(block).getByRole('button', { name: /more information/i }))
     expect(
-      await screen.findByText(/this build does not register.*no effect in this build/),
+      await screen.findByText('They have no effect in this build.'),
     ).toBeInTheDocument()
   })
 

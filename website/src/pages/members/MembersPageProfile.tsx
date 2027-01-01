@@ -48,6 +48,7 @@ import CrewNotesTab from './CrewNotesTab'
 import MateSessionsList from './MateSessionsList'
 import BotSessionListSwitches from './BotSessionListSwitches'
 import BotChannelsSection from './BotChannelsSection'
+import BotChannelsTab from './BotChannelsTab'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import CrewWakeSection from '../../components/CrewWakeSection'
 import { crewWakeQueryKey, wakesCrew } from '../../components/crew/wakesCrew'
@@ -59,7 +60,7 @@ import { type MembersPageCrewEditing } from './useMembersPageCrewEditor'
 import { type MembersPageLayout } from './useMembersPageLayout'
 import { type MembersPageRosterSignals } from './useMembersPageRoster'
 import { type AutomationRecord, type LegacyGoalLoop } from '../../monitoring/automation'
-import { readSessionAutomationSnapshot } from '../../monitoring/sessionAutomationSnapshot'
+import { readSessionAutomationSnapshot, sessionAutomationQueryRetry } from '../../monitoring/sessionAutomationSnapshot'
 import { memoryRoute } from '../settings/memoryRoute'
 
 // Lazy for the same reason as `CrewEditorDialog` in MembersPage.tsx: its fields come from the crew manager page module.
@@ -405,11 +406,13 @@ export function useMembersPageProfileFlight({
   // stopped state and full owner-gated structured details.
   const activeAutomation = active ? automationOf(active) : null
   const profileSlot = activeSlot || active?.slot_key || ''
+  const automationClient = useQueryClient()
   const profileMonitorQuery = useQuery({
     queryKey: ['session-automation', profileSlot],
     enabled: !!profile && !!profileSlot,
     queryFn: () => readSessionAutomationSnapshot(profileSlot),
     staleTime: 0,
+    ...sessionAutomationQueryRetry(automationClient),
   })
   // Fails closed: a read that failed shows no record, so the head face carries
   // no active mark it cannot prove and the Schedules tab shows no patrol row.
@@ -811,8 +814,12 @@ export function MembersPageProfileCard({
       faceHidden={!!faceFlight}
       settingsBody={<Suspense fallback={null}><CrewProfileSettings member={activeView} slotKey={confirmedSlot || null} waiting={!confirmedSlot} onStartersDraftChange={onStartersDraftChange} openSetting={profile.setting} onSettingOpened={clearProfileSetting} /></Suspense>}
       // The owner's only, as Pause is; a Bot this gateway does not hold has no entry here.
+      // The card shows one of the two: the tab while the Channels tab preview is on.
       channelsBody={pauseOpen && activeSlug && activeMemberName && !activeCollision
         ? <BotChannelsSection slug={activeSlug} member={activeMemberName} name={crewDisplayName(activeView ?? active)} onChooseHarness={() => openProfile('profile', 'acp_backend')} />
+        : null}
+      channelsTabBody={pauseOpen && activeSlug && activeMemberName && !activeCollision
+        ? <BotChannelsTab slug={activeSlug} member={activeMemberName} name={crewDisplayName(activeView ?? active)} onChooseHarness={() => openProfile('profile', 'acp_backend')} />
         : null}
       onClose={requestCloseProfile}
       onRequestBack={requestProfileBack}

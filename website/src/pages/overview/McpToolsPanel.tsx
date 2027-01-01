@@ -11,7 +11,7 @@ import { reportForError } from '../../utils/errorReport'
 import { refusalText } from '../../utils/toolGrantRefusal'
 import { useMcpHandoffHint, useMcpHandoffWouldLoseEdits } from '../connections/mcpStagedEditsContext'
 import { McpToolOffInFile } from './McpDisabledWhere'
-import { McpToolGrantsNote, revokeToolGrant, toolGrantErrorText, toolGrantRef, toolGrantState, toolGrantsKey, toolGrantsPrefix, useToolGrants } from './McpToolAlwaysAllow'
+import { McpToolGrantsNote, ToolAskLocked, revokeToolGrant, toolGrantErrorText, toolGrantRef, toolGrantState, toolGrantsKey, toolGrantsPrefix, useToolGrants } from './McpToolAlwaysAllow'
 
 /** What one tool does when a chat calls it. */
 type ToolRule = 'always' | 'ask' | 'off'
@@ -108,7 +108,7 @@ function ToolLine({ server, tool, enabled, offInFile, staged, locked, onToggle }
     // answer take this line with them, and only what is said here still runs.
     onSuccess: (snap: McpToolGrants | undefined, { thenOn }) => {
       if (snap) qc.setQueryData(toolGrantsKey(server), snap)
-      if (thenOn && !toolGrantState(snap, server, tool).granted) onToggle(true)
+      if (thenOn) onToggle(true)
     },
     // Every copy re-reads after each write; the last read sees them all.
     onSettled: () => qc.invalidateQueries({ queryKey: toolGrantsPrefix }),
@@ -128,6 +128,7 @@ function ToolLine({ server, tool, enabled, offInFile, staged, locked, onToggle }
     <div className="border-t border-border px-3 py-1.5 first:border-t-0" data-tool={tool} data-staged={staged ? 'true' : undefined}>
       <div className="flex items-center justify-between gap-3">
         <code className={`min-w-0 break-all font-mono text-[12px] ${enabled ? 'text-text' : 'text-muted'}`}>{tool}</code>
+        {granted && !canAsk && <ToolAskLocked data={data} />}
         <div className={staged ? 'rounded-md ring-1 ring-warn' : undefined}>
           <NativeSelect
             aria-label={i18nT('pages.mcpServers.tool_rule_for', { tool })}
@@ -151,7 +152,7 @@ function ToolLine({ server, tool, enabled, offInFile, staged, locked, onToggle }
       )}
       {grant.isError && (
         // No hand-off while edits are staged: navigating away would discard them.
-        <ErrorNotice variant="inline" message={toolGrantErrorText(grant.error, i18nT('pages.overview.mcpTab.always_allow_failed'))} report={reportForError(grant.error)} askAgent={!handoffWouldLoseEdits} handoffHint={handoffHint} />
+        <ErrorNotice variant="inline" message={toolGrantErrorText(grant.error, server, i18nT('pages.overview.mcpTab.always_allow_failed'))} report={reportForError(grant.error)} askAgent={!handoffWouldLoseEdits} handoffHint={handoffHint} />
       )}
     </div>
   )

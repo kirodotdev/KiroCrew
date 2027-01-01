@@ -5,11 +5,12 @@ import type { LaunchOrigin } from '../../../api/client/chat'
 import type { ChatLaunchOptions } from '../../../app-sdk'
 import { chatLaunchOpensDraft } from '../../../app-sdk/chatLaunch'
 import type { ComposerDraftStore } from '../../../chat-core/composer/draftStore'
+import { terminalCommand } from '../../../hooks/useTerminalCommand'
 import { i18nT } from '../../../i18n/t'
 import type { AppDispatch } from '../../../store'
 import { createSlot, setPendingInput } from '../../../store/chatSlice'
 import { addNotification } from '../../../store/notificationsSlice'
-import { mergeIntoDraft, setDraft } from '../../../utils/chatDrafts'
+import { mergeIntoDraft, setDraft, trimTrailingNewlines } from '../../../utils/chatDrafts'
 import { consumeChatHandoff, handoffToChat, persistClaimedChatHandoffs, subscribeChatHandoff } from '../../../utils/errorReport'
 import { PREFILL_HANDOFF_PARAM, takePrefillHandoff, writePrefill } from '../../../utils/navIntent'
 import { markExternalPrefill, takeExternalPendingInput } from '../../../utils/externalPrefill'
@@ -510,6 +511,11 @@ interface AutoSendIntakeOptions {
   widgetPrefillRef: MutableRefObject<string | null>
   setInput: ComposerDraftStore['set']
   raisePrefillHint: () => void
+  /** False while the page shows no composer of its own (Split View, a crew
+   *  window): a widget's text is declined, not put in a draft nobody sees. */
+  composerShown?: boolean
+  /** The live draft: a widget's text is never added to a terminal command. */
+  getInput?: ComposerDraftStore['get']
 }
 
 /** The armed auto-send, and a widget action's composer prefill. */
@@ -522,6 +528,8 @@ export function useAutoSendIntake({
   widgetPrefillRef,
   setInput,
   raisePrefillHint,
+  composerShown = true,
+  getInput,
 }: AutoSendIntakeOptions) {
   // Auto-send when navigated with ?autoSend=1 or ?token= with prompt
   useEffect(() => {
@@ -551,15 +559,19 @@ export function useAutoSendIntake({
   // and presses Enter. We also record the pre-filled text so the resulting
   // send is tagged meta.origin='widget' for forensics.
   useEffect(() => {
+    if (!composerShown) return
     const handler = (e: Event) => {
       const text = (e as CustomEvent).detail?.text
       if (typeof text !== 'string' || !text) return
+      if (getInput && terminalCommand(getInput()) !== null) return
+      e.preventDefault() // taken: lib/widgetAction.ts says so when no chat takes it
       widgetPrefillRef.current = text
-      setInput(prev => (prev.trim() ? `${prev.trimEnd()}\n${text}` : text))
+      setInput(prev => (prev.trim() ? `${trimTrailingNewlines(prev)}\n${text}` : text))
       raisePrefillHint()
-      revealComposer()
+      // A full-screen artifact keeps the focus: the composer is behind it.
+      if (!document.querySelector('[aria-modal="true"]')) revealComposer()
     }
     window.addEventListener('mc-widget-send', handler)
     return () => window.removeEventListener('mc-widget-send', handler)
-  }, [raisePrefillHint, setInput, widgetPrefillRef])
+  }, [composerShown, getInput, raisePrefillHint, setInput, widgetPrefillRef])
 }

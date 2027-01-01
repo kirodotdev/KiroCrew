@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
 import { useChatPaneDraft } from './useChatPaneDraft'
-import { PANE_DRAFTS_KEY, readPaneDraft, __resetPaneDraftsForTests } from '../utils/chatPaneDrafts'
+import { useMessageQuote } from '../chat-core/composer/useMessageQuote'
+import { PANE_DRAFTS_KEY, mergePaneDraft, readPaneDraft, type PaneDraftHost, __resetPaneDraftsForTests } from '../utils/chatPaneDrafts'
 
 /* A reload (an update's gateway restart reloads the tab) never unmounts the
  * pane, so the unmount park does not run. The unsent text must still come
@@ -22,6 +23,45 @@ describe('useChatPaneDraft across a page reload', () => {
     if (kept !== null) sessionStorage.setItem(PANE_DRAFTS_KEY, kept)
     const reloaded = renderHook(() => useChatPaneDraft('member-a'))
     expect(reloaded.result.current.input).toBe('a long unsent draft')
+  })
+
+  it('restores a quoted message with its own chat, after a reload too, and not once it was sent', () => {
+    const pane = (slot: string) => renderHook(({ slot }) => {
+      const draft = useChatPaneDraft(slot)
+      return { draft, quote: useMessageQuote({ slot, parked: draft.quoteRef }) }
+    }, { initialProps: { slot } })
+    const first = pane('member-a')
+    act(() => first.result.current.quote.quoteMessage('assistant', 'the reply', 't1', 'm1'))
+    act(() => { window.dispatchEvent(new Event('pagehide')) })
+    const kept = sessionStorage.getItem(PANE_DRAFTS_KEY)
+    __resetPaneDraftsForTests()
+    sessionStorage.setItem(PANE_DRAFTS_KEY, kept!)
+    const { result, rerender, unmount } = pane('member-a')
+    expect(result.current.quote.pendingQuote).toEqual({ role: 'assistant', text: 'the reply', ts: 't1', mid: 'm1' })
+    rerender({ slot: 'member-b' })
+    expect(result.current.quote.pendingQuote).toBeNull()
+    rerender({ slot: 'member-a' })
+    expect(result.current.quote.pendingQuote?.text).toBe('the reply')
+    rerender({ slot: 'member-b' })
+    // A command that ran, then text that arrived, while the chat was left: neither takes the quote.
+    act(() => { mergePaneDraft('member-a', '/late-command', []); result.current.draft.dropParked('member-a', '/late-command'); mergePaneDraft('member-a', 'a late arrival', []) })
+    rerender({ slot: 'member-a' })
+    expect(result.current.quote.pendingQuote?.text).toBe('the reply')
+    expect(result.current.draft.input).toBe('a late arrival')
+    act(() => { result.current.quote.consume('') })
+    unmount()
+    expect(pane('member-a').result.current.quote.pendingQuote).toBeNull()
+  })
+
+  it('a Split View pane whose page lent no draft parks its text and not its quote', () => {
+    const host: PaneDraftHost = { lend: () => null, keep: () => ({ shown: null, stored: false }), drop: () => false, ownsPark: () => null, restore: () => false }
+    const { result, unmount } = renderHook(() => {
+      const draft = useChatPaneDraft('chat-1', host)
+      return { draft, quote: useMessageQuote({ slot: 'chat-1', parked: draft.quoteRef }) }
+    })
+    act(() => { result.current.draft.setInput('typed'); result.current.quote.quoteMessage('assistant', 'the reply') })
+    unmount()
+    expect(readPaneDraft('chat-1')).toEqual({ text: 'typed', files: [], pastes: [] })
   })
 
   it('a page restored from the back/forward cache keeps one copy of the text', () => {

@@ -19,7 +19,6 @@ import pytest
 import pytest_asyncio
 import test_crew_api_app_credential as kit
 import test_crew_api_bots as botkit
-import yaml
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
@@ -30,6 +29,7 @@ from jsonschema import Draft202012Validator
 from test_crew_api_grant_turn import _identity
 from test_crew_api_responses import _hermetic_home, _Turn  # noqa: F401 -- autouse fixture
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.dashboard import app_bot_wake, crew_api_app_turn, crew_api_auth
 from kiro_crew.dashboard import crew_api_bot_wake as bot_wake
@@ -58,10 +58,8 @@ OWNER = "U_OWNER"
 AS_OWNER = {"X-Test-User": OWNER}
 WAKE = "bots:wake"
 _SPEC = Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api"
-_COMPONENTS = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))
-_OPERATION = yaml.safe_load((_SPEC / "crew-public.yaml").read_text(encoding="utf-8"))["paths"][
-    PATH
-]["post"]
+_COMPONENTS = load_yaml_file(_SPEC / "components.yaml")
+_OPERATION = load_yaml_file(_SPEC / "crew-public.yaml")["paths"][PATH]["post"]
 
 
 def _as_grant(grant_id: str = GRANT, scopes: str = WAKE) -> dict[str, str]:
@@ -220,6 +218,7 @@ async def test_an_app_wakes_a_bot_of_its_grant_and_the_end_reaches_its_stream_al
     slot = entered["slot"]
     assert slot.key.startswith("resp-g-w")
     assert (slot._app, slot.agent, slot.memory_mode) == (f"local-grant:{GRANT}", BOT, "incognito")
+    assert (slot.workspace, slot._workspace_from_bot) == ("default", False)
     assert entered["kwargs"] == {"_directive_user_origin": False, "_message_is_typed": False}
     await async_wait_until(lambda: not client.state._slots.get(slot.key))
     _no_wake_left(client)
@@ -309,6 +308,7 @@ async def test_the_owner_wakes_any_bot_and_reads_the_end_on_the_owners_stream(cl
     assert _ends(instance_events.OWNER_STREAM) == [(PRIVATE, "m1", "completed")]
     slot = client.turn.entered[0]["slot"]
     assert slot.key.startswith("resp-w") and slot._app == ""
+    assert slot._workspace_from_bot is True
     assert client.turn.entered[0]["message"] == app_bot_wake.wake_prompt(
         {bot_wake.OWNER_LABEL: ["m1"]}
     )

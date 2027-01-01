@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import SimpleSelect from '../components/SimpleSelect'
+import { SettingsSelect } from '../components/settings'
 
 /**
  * SimpleSelect on a TOUCH device renders a native `<select>` rather than the
@@ -145,6 +146,31 @@ describe('SimpleSelect touch path over a custom face', () => {
     expect(select).toHaveClass('h-full')
     expect(select).toHaveClass('min-h-12')
     expect((select.parentElement as HTMLElement).style.height).toBe('100%')
+  })
+
+  it('a Settings row with a line per option reads its name alone while closed, as a field that dims when it is disabled', () => {
+    const row = (disabled: boolean) => <SettingsSelect label="Mode" options={['a', 'b']} optionLabels={['A', 'B']} optionSublines={['One.', 'Two.']} value="a" onChange={() => {}} disabled={disabled} />
+    const { rerender } = render(row(false))
+    const face = screen.getByTestId('simple-select-overlay').parentElement!
+    expect(face.firstElementChild).toHaveTextContent(/^A$/)
+    expect(face.firstElementChild).toHaveClass('border')
+    expect(face).not.toHaveClass('opacity-40')
+    const select = screen.getByRole('combobox', { name: 'Mode' }) as HTMLSelectElement
+    expect([...select.options].map(o => o.textContent?.slice(-4))).toEqual(['One.', 'Two.'])
+    rerender(row(true))
+    expect(select).toBeDisabled()
+    expect(face).toHaveClass('opacity-40')
+  })
+
+  it('keeps the same select in the page while the value of a Settings row loads', () => {
+    const row = (value: string) => <SettingsSelect label="Mode" options={['a', 'b']} optionLabels={['A', 'B']} optionSublines={['One.', 'Two.']} value={value} onChange={() => {}} />
+    const { rerender } = render(row(''))
+    const select = screen.getByRole('combobox', { name: 'Mode' })
+    expect(screen.getByTestId('simple-select-overlay').parentElement!.firstElementChild).toHaveTextContent(/^\u2014$/)
+    select.focus()
+    rerender(row('a'))
+    expect(screen.getByRole('combobox', { name: 'Mode' })).toBe(select)
+    expect(select).toHaveFocus()
   })
 
   it('leaves a select with no custom face at its own height', () => {

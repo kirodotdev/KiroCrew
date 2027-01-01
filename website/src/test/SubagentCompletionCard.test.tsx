@@ -952,6 +952,39 @@ describe('SubagentCompletionCard — tally chips and glyph speak in words', () =
     expect(screen.getByTestId('chip-stopped').querySelector('.sr-only')?.textContent).toBe('2 agents stopped')
   })
 
+  it('shows a batch where every run was stopped as stopped, not completed', () => {
+    const allStopped = WAVE.replace('8 ✅ · 1 ❌ · 0 ⏹ of 9 agents', '0 ✅ · 0 ❌ · 9 ⏹ of 9 agents')
+    renderWithProviders(<SubagentCompletionCard message={msg(allStopped)} />, { store: store() })
+    expect(screen.getByTestId('glyph-stopped')).toBeTruthy()
+    expect(screen.getByTestId('glyph-state').textContent).toBe('Stopped')
+    expect(screen.getByText('9 of 9 results delivered')).toBeTruthy()
+    expect(screen.getByTestId('chip-stopped').querySelector('.sr-only')?.textContent).toBe('9 agents stopped')
+    expect(screen.queryByText(/finished/)).toBeNull()
+  })
+
+  it('says a run whose start the person rejected was rejected, not stopped', () => {
+    const content = SINGLE.replace('completed ✅', 'stopped: the person rejected its start')
+    const meta = { subagentCompletion: { kind: 'single', agentId: '53e3e5eb', outcome: 'stopped', startRejected: true } }
+    renderWithProviders(<SubagentCompletionCard message={{ ...msg(content), meta }} />, { store: store() })
+    expect(screen.getByText('Rejected')).toBeTruthy()
+    expect(screen.getByTestId('glyph-rejected')).toBeTruthy()
+    expect(screen.queryByText('Stopped')).toBeNull()
+  })
+
+  it.each([
+    ['all rejected', 2, 0, 'Rejected', 'Rejected', null],
+    ['one rejected and one stopped', 1, 0, '2 agents', 'Stopped', '1 agent stopped'],
+    ['one rejected and one finished', 1, 1, '1 of 2 agents ran', 'Completed', null],
+  ])('tells rejected starts from stopped runs in a batch: %s', (_name, startRejected, ok, heading, state, stoppedChip) => {
+    const meta = { subagentCompletion: { kind: 'batch', final: true, chunk: 1, chunks: 1, ok, failed: 0, stopped: 2 - ok, startRejected, total: 2 } }
+    renderWithProviders(<SubagentCompletionCard message={{ ...msg(WAVE), meta }} />, { store: store() })
+    expect(screen.getAllByText(heading).length).toBeGreaterThan(0)
+    expect(screen.queryByText(/never started|finished/)).toBeNull()
+    expect(screen.getByTestId('glyph-state').textContent).toBe(state)
+    expect(screen.getByTestId('chip-rejected').textContent).toBe(` ${startRejected} Rejected`)
+    expect(screen.queryByTestId('chip-stopped')?.querySelector('.sr-only')?.textContent ?? null).toBe(stoppedChip)
+  })
+
   it('says a mid-wave chunk is partly delivered', () => {
     renderWithProviders(<SubagentCompletionCard message={msg(CHUNK)} />, { store: store() })
     expect(screen.getByTestId('glyph-state').textContent).toBe('Partly delivered')

@@ -32,7 +32,7 @@ export function OrchestratorMemoryToggle() {
             {t('pages.developer.agentBackendTab.orchestrator_memory_preview')}
           </Badge>
         }
-        hint={t('pages.developer.agentBackendTab.orchestrator_memory_hint')}
+        description={t('pages.developer.agentBackendTab.orchestrator_memory_hint')}
         checked={config.data?.agent?.orchestrator_memory === true}
         disabled={!config.data || config.isError}
         busy={save.isPending}

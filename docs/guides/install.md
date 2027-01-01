@@ -634,8 +634,9 @@ app shows each release on the About page, and downloads it when you click
 Download there.
 A locally built app is stamped ahead of the stable channel, so on stable it gets
 no update until a newer release ships. The updater is also off when the app runs from the DMG or
-another read-only volume, from a macOS translocated copy (move it to
-Applications), as an AppImage in a directory it cannot write, as an unknown
+another read-only volume, from a macOS translocated copy (the app
+offers to move itself to Applications, or to restart from there when it is there
+already), as an AppImage in a directory it cannot write, as an unknown
 package format, under a bare `EXTERNALLY-MANAGED` marker, or as an unpackaged
 build; About then says automatic updates are unavailable, or managed elsewhere,
 instead of showing the switch. Details:
@@ -660,10 +661,12 @@ updates** on the About page), which hands the package to `dpkg` / `rpm`. That ne
 elevation prompt (`pkexec` or `sudo`) at install time — it is the package
 manager doing the write, not the app. If that install fails, the app
 quits without installing and without a message (updates never pop up). The
-`sudo dpkg -i` / `sudo rpm -U` command that installs the downloaded package by
+`sudo dpkg -i` / `sudo dnf install` command that installs the downloaded package by
 hand is written to `gateway-launch.log` in the app's log folder
 (`~/.config/kirocrew-desktop/logs/` for the stable app), and the same update is
-offered again at the next launch. `sudo apt remove kirocrew` /
+offered again at the next launch. A copy that an older version restarted after an update
+cannot ask for the password: About then says to quit the app and open it from the
+applications menu before you install. `sudo apt remove kirocrew` /
 `sudo dnf remove kirocrew` uninstalls; see
 [Uninstalling](#uninstalling) for what happens to your data.
 
@@ -729,7 +732,7 @@ Linux, `.\make.ps1 <target>` on Windows.
 | `make wheel` | Self-contained pip wheel with the dashboard bundled, into `dist/` |
 | `make backend-bin` | Frozen standalone backend binary (host arch only) |
 | `make desktop` | Full desktop app: DMG on macOS, AppImage plus `.deb` and `.rpm` on Linux, NSIS installer on Windows |
-| `make test` | Build, then run the `pytest` suite |
+| `make test` | Build, then run the whole `pytest` suite, which is CI's job: before a push run the [gate](../../AGENTS.md#the-gate-before-you-commit) instead |
 | `make clean` | Remove build artifacts, dists, and caches |
 
 Override the Python interpreter with `make PY=python3.12 build`, or
@@ -1209,11 +1212,13 @@ next steps, that agents cannot run until this command installs the profile. Thos
 steps then name `kirocrew service install` before `kirocrew gateway`: the install
 refuses while a gateway runs, and the service starts the dashboard itself.
 
-The installer skips the profile silently, with a reason it can print, when
-AppArmor is not an active LSM, when the sysctl is not `1`, when
-`apparmor_parser` is absent, or when the parser is older than 4.x (the `userns`
-rule needs 4.x or newer). So on Debian, Arch, RHEL and Amazon Linux nothing
-changes.
+The installer skips the profile, with a reason it can print, when AppArmor is
+not an active LSM or when the sysctl is not `1`. So on Debian, Arch, RHEL and
+Amazon Linux nothing changes. When the sysctl is `1` but `apparmor_parser` is
+absent, unreadable or older than 4.x (the `userns` rule needs 4.x or newer),
+the profile is needed and cannot be installed: `kirocrew service install`
+prints a warning that names the `apparmor` package, and `kirocrew sandbox
+install-profile` exits 1.
 
 **Running the gateway outside systemd** (for example `kirocrew gateway` in a
 terminal) is covered *only when the launch goes through the attached launcher
@@ -1280,7 +1285,9 @@ This writes `/etc/apparmor.d/kirocrew-launcher`, granting the same single
 kernel can apply it at exec time with no cooperation from the process. The
 backend the app spawns inherits it. It is the same mechanism stock Ubuntu uses
 for `/etc/apparmor.d/chrome`, `brave`, `1password` and `Discord`.
-`kirocrew sandbox remove-profile` unloads and removes it.
+`kirocrew sandbox remove-profile` unloads and removes it. Without sudo rights,
+run `install-profile` anyway: it prints one command for an administrator to run, or
+names the profile that is there already and has to be removed first.
 
 Three things the command refuses to do, because an attachment is a permission
 grant keyed on a path:
@@ -1295,7 +1302,9 @@ grant keyed on a path:
 - **A world-writable location** (`/tmp`, `/var/tmp`, `/dev/shm`, `/run`, or any
   directory in the path whose permissions let others write). Anyone with a local
   account could put their own file at that path and inherit the grant. Keep the
-  AppImage somewhere durable such as `~/Applications`. This also rules out the
+  AppImage somewhere durable such as `~/Applications`. On Ubuntu a file or folder
+  you make is group-writable, so the command refuses both and prints the one
+  `chmod go-w` line that clears them. This also rules out the
   AppImage's own `/tmp/.mount_XXXXXX` runtime directory, which is a fresh random
   path on every launch and could never match twice.
 - **A shared interpreter** such as `/usr/bin/python3`. That would grant
@@ -1336,11 +1345,13 @@ sandbox probe names the failing step so you can tell them apart:
 
 | Symptom | Mechanism | Remedy |
 |---|---|---|
-| `unshare(CLONE_NEWNS)` fails `EPERM`, sysctl is `1` | Ubuntu >= 23.10 AppArmor userns restriction | `kirocrew service install`, or `kirocrew sandbox install-profile` for the AppImage (this page) |
+| `unshare(CLONE_NEWNS)` fails `EPERM`, sysctl is `1` (token `apparmor_userns`) | Ubuntu >= 23.10 AppArmor userns restriction | `kirocrew service install`, or `kirocrew sandbox install-profile` for the AppImage (this page) |
+| The same failure in a container (token `container_apparmor_userns`) | The same restriction, on the host of the container | A host profile named with `--security-opt`, see [Hosts that restrict user namespaces](docker.md#hosts-that-restrict-user-namespaces) |
 | `unshare(CLONE_NEWUSER)` fails `ENOSPC` / `EUSERS` and `/proc/sys/user/max_user_namespaces` reads `0` (token `userns_cap_zero`) | User namespaces are disabled: `user.max_user_namespaces=0`, a deliberate hardening setting on CIS-hardened and IT-managed hosts | Check with whoever manages the host, then raise it (`sudo sysctl -w user.max_user_namespaces=15000`) and persist it in a file under `/etc/sysctl.d/`. On ENOSPC the result is not cached, so no restart is needed once the value is raised. On EUSERS the result is cached for the life of the gateway, so restart the gateway after raising the value. |
 | `unshare(CLONE_NEWUSER)` fails `ENOSPC` / `EUSERS` and that file reads non-zero or cannot be read (token `max_user_namespaces`) | The per-user cap was reached, or (`ENOSPC` only) momentary resource pressure | Retry; if it keeps happening, raise that sysctl |
 | `unshare` fails and `kernel.unprivileged_userns_clone=0` | Debian-family legacy knob (defaults to 1 since Debian 11) | Set it to 1 |
-| `unshare` fails `EINVAL` / `ENOSYS` | Kernel built without `CONFIG_USER_NS` | None short of a different kernel |
+| `unshare` fails `EINVAL` / `ENOSYS` (token `no_user_ns`) | Kernel built without `CONFIG_USER_NS` | None short of a different kernel |
+| `unshare` fails `EINVAL` / `ENOSYS` on WSL (token `wsl_no_user_ns`) | WSL 1 has no user namespaces, or a WSL 2 custom kernel was built without `CONFIG_USER_NS` | WSL 1: back up your files, then run `wsl --set-version <distribution name> 2` in Windows PowerShell, with the name `wsl -l -v` lists. WSL 2 custom kernel: use one built with `CONFIG_USER_NS` |
 | Fails inside Docker/Podman | The container's seccomp filter denies `unshare` | Container run flags, **not** host config |
 | Both `unshare` steps pass, `mount(MS_REC\|MS_PRIVATE)` on `/` fails `EACCES` (or `EPERM`) | The container runtime's default AppArmor profile (`deny mount`), or a seccomp filter without `mount`; the Kubernetes default on AppArmor nodes | `--security-opt apparmor=unconfined` / Pod `appArmorProfile: Unconfined` plus a seccomp profile permitting `unshare` and `mount`, or `agent.sandbox_allow_unsandboxed_exec=true` — see [Kubernetes and AppArmor](docker.md#kubernetes-and-apparmor) |
 | RHEL/Fedora/Rocky/AL2023 | SELinux, not AppArmor | userns is enabled there; the profile is inert |
@@ -1356,8 +1367,8 @@ sb.reset_backend(); print(sb.detect_backend(), sb._last_unshare_failure)"
 `kirocrew doctor` reports the same verdict without the one-liner, and the
 dashboard's **Sandbox unavailable** screen names the mechanism and the command
 for it directly — the probe classifies the failing step into one of
-`apparmor_userns`, `userns_cap_zero`, `max_user_namespaces`, `userns_denied`,
-`no_user_ns` or `mount_denied`, which is the row of the table above that applies
+`apparmor_userns`, `container_apparmor_userns`, `userns_cap_zero`, `max_user_namespaces`, `userns_denied`,
+`no_user_ns`, `wsl_no_user_ns` or `mount_denied`, which is the row of the table above that applies
 to you.
 
 ## Troubleshooting

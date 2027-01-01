@@ -17,13 +17,19 @@ from typing import TYPE_CHECKING
 import kiro_crew.config.resolution as _resolution
 from kiro_crew import model_registry, model_scope, platform_compat
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKENDS_DEFAULT_PSEUDO_MODEL,
     ACP_BACKENDS_EFFORT_AT_LAUNCH,
     ACP_BACKENDS_EFFORT_FROM_ADVERTISED_OPTION,
     effort_config_option_clear_value,
     launch_effort_supported,
     resolve_cc_permission_mode,
 )
-from kiro_crew.agent_sdk.capabilities import MODEL_NAMESPACE_ACP, SubagentRun, capabilities_for
+from kiro_crew.agent_sdk.capabilities import (
+    MODEL_NAMESPACE_ACP,
+    MODEL_NAMESPACE_CLAUDE_CODE,
+    SubagentRun,
+    capabilities_for,
+)
 from kiro_crew.config.integration_sections import (
     AppSettingsConfig,
     AppUpdatesConfig,
@@ -139,10 +145,11 @@ from kiro_crew.config.sections import (
     WorkLedgerConfig,
     WorkspaceConfig,
     _meta,
+    background_cc_model,
     coerce_effort,
     normalize_agent_model,
 )
-from kiro_crew.effort import is_valid_effort, model_supports_effort
+from kiro_crew.effort import is_valid_effort, model_effort_known, model_supports_effort
 
 if TYPE_CHECKING:
     from kiro_crew.required_harness import StartableRequiredPick
@@ -423,11 +430,11 @@ class KiroCrewConfig:
         metadata=_meta(
             "Hooks",
             "Script hook definitions keyed by hook ID.",
-            # Declared so the schema can carry the restart mark: the gate follows
-            # a change at once, but the static grants it withholds are written
-            # when the agent spec is rebuilt, so a saved change reports that a
-            # restart is needed instead of claiming it applied. The field stays a
-            # plain dict, so every other hooks key still round-trips untouched.
+            # Declared so the schema can describe the confirm list: the gate
+            # follows a change at once, and the dashboard's applier rebuilds the
+            # agent spec whose static grants it withholds
+            # (``server_runtime/config_watch.py``). The field stays a plain dict,
+            # so every other hooks key still round-trips untouched.
             properties={
                 "confirm_tools": {
                     "type": "array",
@@ -439,11 +446,10 @@ class KiroCrewConfig:
                             "ask before running. A matching MCP server stays mounted but "
                             "loses its blanket auto-approve grant, and a match outranks an "
                             "auto_approve_tools or auto_approve_tool_identities grant at the "
-                            "gate. The gate follows a change "
-                            "at once; a grant already in the agent spec is withdrawn at the "
-                            "next restart, when the spec is rebuilt."
+                            "gate. The gate follows a change at once, and the agent config "
+                            "is rewritten with it; an open chat that applies MCP changes "
+                            "live drops a withdrawn grant at its next message."
                         ),
-                        "restart": True,
                     },
                 },
                 "batch_write_guard": {
@@ -644,6 +650,8 @@ class KiroCrewConfig:
     #: Sections discarded by this load alone, without process-wide sticky observations.
     #: None denotes a manually constructed snapshot without read provenance.
     _read_degraded_sections: frozenset[str] | None = field(default=None, repr=False, compare=False)
+    #: Which of those this load discarded whole (``resolution.whole_discards``).
+    _read_whole_discards: frozenset[str] | None = field(default=None, repr=False, compare=False)
 
     #: True when the load that built this instance found ``config.json`` present
     #: but unparseable, so every base setting here is a DEFAULT, not the user's.
@@ -667,6 +675,11 @@ class KiroCrewConfig:
     #: read, like ``_base_unreadable``; never serialized. ``degraded_sections`` cannot
     #: answer this for one load: its whole-config marker lasts the process.
     _overlay_unreadable: bool = field(default=False, repr=False, compare=False)
+
+    #: True when the host was too short of descriptors or memory to read one of the files
+    #: this load, so the next read can succeed with the file unchanged. Describes this
+    #: read; never serialized.
+    _host_shortage: bool = field(default=False, repr=False, compare=False)
 
     #: True when ``config.json`` or ``config.local.json`` exists as a name but read as
     #: absent this load (a link whose target is gone). Describes this read; never
@@ -1218,8 +1231,10 @@ class KiroCrewConfig:
 
         Precedence: ``model_override`` (an explicit caller model or the value
         the session layer resolved) > a named agent's own kiro ``model`` pin
-        (``kirocrew`` itself and the no-agent case use the global directly) >
-        the collapsed global. ``global_model`` lets the factory pass its
+        (``kirocrew`` itself and the no-agent case use the global directly; on
+        ``claude_code`` a background worker whose spec pins nothing takes
+        :func:`background_cc_model` first, and its caller's ``auto`` is no pin)
+        > the collapsed global. ``global_model`` lets the factory pass its
         build-time collapsed ``agent.model``; when omitted it is recomputed
         the same way (``agent.model``, collapsed through
         :meth:`_resolve_agent_model` when it is the ``auto`` sentinel).
@@ -1272,12 +1287,24 @@ class KiroCrewConfig:
         # Kiro's namespace is ``acp``, so a supplied member route is unambiguous.
         if namespace is None:
             namespace = capabilities_for(self.agent.acp_backend).model_id_namespace
+        # Claude Code cannot resolve ``auto``, so a background agent there names the
+        # Background model's Claude Code spelling instead of falling to the chat
+        # model or Claude Code's own (costly) default. Computed from the settings in
+        # memory: this runs on the event loop.
+        background_cc = (
+            namespace == MODEL_NAMESPACE_CLAUDE_CODE and agent in BACKGROUND_WORKER_AGENTS
+        )
         candidates: list[tuple[str, str]] = []
-        if model_override:
+        # A background caller's ``auto`` means "the Background model", not a pin.
+        if model_override and not (background_cc and model_override == DEFAULT_MODEL):
             candidates.append((model_override, "model_override"))
         if agent and agent != "kirocrew":
             candidates.append((template_model_pin(self, agent), f"templates.{agent}.model"))
-            candidates.append((self._resolve_named_agent_model(agent), f"agent spec {agent}"))
+            spec_model = self._resolve_named_agent_model(agent)
+            if background_cc and spec_model in ("", DEFAULT_MODEL):
+                cc_model = background_cc_model(self.agent.resolve_model("background"))
+                candidates.append((cc_model, "agent.role_models.background (claude_code)"))
+            candidates.append((spec_model, f"agent spec {agent}"))
         candidates.append((global_model, "agent.model"))
         # A pin says WHAT was picked, never for WHICH harness, so a backend switch
         # hands the next session a model the new harness never served. Scope each
@@ -1630,6 +1657,7 @@ class KiroCrewConfig:
         """
         from kiro_crew.agent_sdk.drivers.acp import build_acp_provider
         from kiro_crew.agent_sdk.tool_gate import harness_sandbox_mode
+        from kiro_crew.chat_sandbox_floor import session_tier
         from kiro_crew.mcp_gateway.session_confinement import PER_CHAT_ENV, uses_shared_backends
         from kiro_crew.session_work_dir import is_disposable_session_key
 
@@ -1840,7 +1868,15 @@ class KiroCrewConfig:
                 _launch_ok = launch_effort_supported(_backend, _eff)
             else:
                 _launch_ok = False
-            _registry_ok = _launch_ok or (is_valid_effort(_eff) and model_supports_effort(m))
+            # On claude a model id nothing in Crew knows (an operator's own, served
+            # through ANTHROPIC_BASE_URL) is judged by the effort option the adapter
+            # builds for it at ``session/new`` (``acp_model_effort._effort_option_answers``).
+            _option_judges = (
+                _backend in ACP_BACKENDS_DEFAULT_PSEUDO_MODEL and model_effort_known(m) is None
+            )
+            _registry_ok = _launch_ok or (
+                is_valid_effort(_eff) and (_option_judges or model_supports_effort(m))
+            )
             # With nothing pinned there is no model id to key the level under
             # yet: the backend picks the model and reports it on ``session/new``.
             # The level is carried unkeyed and the provider binds it to the
@@ -1880,7 +1916,10 @@ class KiroCrewConfig:
                         session_key or "?",
                         m,
                     )
-            _tier = harness_sandbox_mode(_backend, sandbox, harness_sandbox)
+            # Raised to the chat's own floor, when an app opened it with one.
+            _tier = session_tier(
+                harness_sandbox_mode(_backend, sandbox, harness_sandbox), session_key
+            )
             if _gw_overlay is not None and not uses_shared_backends(_backend, _tier):
                 # Fenced tighter than a shared backend: its stubs run every server per chat.
                 extra_env = {**(extra_env or {}), PER_CHAT_ENV: "1"}

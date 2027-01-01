@@ -86,7 +86,13 @@ SAFE_SITES: dict[str, str] = {
     "src/kiro_crew/dashboard/file_api/editor.py::api_file_diff._run::names:status": (
         "the `??` status code only"
     ),
+    "scripts/check_commit_subjects.py::_checker_source::names:ls-tree": (
+        "existence only; ls-tree takes its paths literally"
+    ),
     # Shown to a person or a model as git prints it; nothing compares the names.
+    ".github/scripts/portability_scan.py::added_lines::patch-header": (
+        "printed beside the finding; the hunk counts say which lines are headers"
+    ),
     "src/kiro_crew/cli_server_update.py::_update::names:status": (
         "a count and the first ten lines, shown as git prints them"
     ),

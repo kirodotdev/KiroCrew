@@ -45,6 +45,7 @@ from dataclasses import dataclass, field
 from itertools import chain
 from typing import Any, NamedTuple
 
+from kiro_crew.clear_command import CONVERSATION_RESET_KIND, CONVERSATION_RESET_ROLE
 from kiro_crew.constants import (
     _TRAILING_CONTROL_LINES_RE,
     OPTIONS_RE_LINE,
@@ -64,6 +65,7 @@ from kiro_crew.dashboard.system_notices import (
     is_turn_row,
 )
 from kiro_crew.messaging.alternation_echo import is_stored_echo_row
+from kiro_crew.messaging.steer_ack import close_open_ack, strip_steering_acks
 from kiro_crew.option_marker_scan import option_labels
 from kiro_crew.preview_text import hidden_invisible_assistant_row
 
@@ -368,9 +370,13 @@ _NOT_SAVED_NOTICES = (GATEWAY_NOTICE_CHAT_NOT_SAVED, GATEWAY_NOTICE_BOT_CHAT_NOT
 
 
 def _nobody_wrote(role: object, meta: object) -> bool:
-    """A row an open or a boot added by itself: neither activity nor unread."""
+    """A bookkeeping row that counts as neither activity nor unread."""
     return is_restart_notice(role, meta) or (
-        isinstance(meta, dict) and meta.get("notice") in _NOT_SAVED_NOTICES
+        isinstance(meta, dict)
+        and (
+            meta.get("notice") in _NOT_SAVED_NOTICES
+            or (role == CONVERSATION_RESET_ROLE and meta.get("kind") == CONVERSATION_RESET_KIND)
+        )
     )
 
 
@@ -506,7 +512,7 @@ def summarize_rows(
                         has_options = bool(options)
                         if has_options:
                             options_ts = str(message.get("ts") or "")
-                            stripped = redact(strip_options(text))
+                            stripped = redact(strip_steering_acks(strip_options(text)).strip())
                             prompt_preview = (
                                 stripped[:240] + "…" if len(stripped) > 240 else stripped
                             )
@@ -514,7 +520,9 @@ def summarize_rows(
                     # Stripped, redacted and cut by the caller, which strips
                     # before redacting so markdown cannot split a credential
                     # signature and then rejoin it on the wire.
-                    last_msg = last_message_preview(text)
+                    last_msg = last_message_preview(
+                        close_open_ack(text, choices_out=True) if role == "assistant" else text
+                    )
         elif not last_msg and is_posted_note_row(message):
             # Preview text only: a note is not the agent speaking, so it moves
             # neither ``last_conv_role`` nor the options ask.

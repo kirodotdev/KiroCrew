@@ -219,11 +219,14 @@ def _session_touched_sensitive(messages: Iterable[dict]) -> bool:
 
     Checks both recording schemas:
     - Legacy: substring match over each entry in ``msg["tools"]`` list.
-    - Dashboard: substring match over ``content`` when ``role`` indicates a tool event.
+    - Dashboard: substring match over ``content`` when ``role`` indicates a tool event, and
+      over a tool row's title that a later row carries: the tool row itself may be gone.
 
     Designed to be conservative — a false positive just means we skip
     auto-creation for this session.
     """
+    from kiro_crew.history_late_results import row_texts
+
     for msg in messages:
         # Legacy schema: tools list on assistant messages
         tools = msg.get("tools")
@@ -236,10 +239,12 @@ def _session_touched_sensitive(messages: Iterable[dict]) -> bool:
                     if pattern in lower:
                         return True
         # Dashboard schema: role="tool" with tool info in content
-        if msg.get("role") in _TOOL_ROLES:
-            content = msg.get("content", "")
-            if isinstance(content, str):
-                lower = content.lower()
+        texts = [msg.get("content", "")] if msg.get("role") in _TOOL_ROLES else []
+        carried = row_texts({**msg, "content": ""})
+        texts += [text for role, text in carried if role in _TOOL_ROLES]
+        for text in texts:
+            if isinstance(text, str):
+                lower = text.lower()
                 for pattern in _SENSITIVE_TOOL_PATTERNS:
                     if pattern in lower:
                         return True

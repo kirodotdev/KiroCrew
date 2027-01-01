@@ -1,5 +1,6 @@
 # A repeated proposal shows the waiting change card again at the end of the chat
 
+Summary: When a Bot asks again for a change whose card is still waiting in the same chat, the one card is shown again at the end of the chat and its first place keeps a "shown again below" line; the repeat is still refused and no second card is made.
 Decided by: Bolin Chen (@bolichen97), maintainer
 Date: 2026-11-14
 

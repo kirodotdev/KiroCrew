@@ -1,6 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
+import WeekGrid from '../components/WeekGrid'
+import { api } from '../api/client'
 import SchedulePage from '../pages/SchedulePage'
 import type { CronJob } from '../types'
 
@@ -46,6 +48,11 @@ vi.mock('../api/client', () => ({
 }))
 
 const VERBOSE = 'At 12:00 AM, on day 30 of the month, only in February'
+
+// Each test sets its own crons answer; none may reach the next test.
+beforeEach(() => {
+  vi.mocked(api.crons).mockReset()
+})
 
 describe('SchedulePage schedule cell', () => {
   beforeEach(() => {
@@ -102,5 +109,58 @@ describe('SchedulePage schedule cell', () => {
     const zone = screen.getByText('America/New York')
     expect(zone.className).toContain('block')
     expect(zone.closest('td')).toBe(screen.getByTitle(VERBOSE))
+  })
+})
+
+describe('SchedulePage schedule cell for a job with no zone of its own', () => {
+  const DAILY = 'At 09:00 AM (UTC)'
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.setSystemTime(new Date('2026-12-30T12:00:00Z'))
+    localStorage.setItem('kirocrew.schedule.renderTz', 'America/New_York')
+  })
+  afterEach(() => {
+    localStorage.removeItem('kirocrew.schedule.renderTz')
+    vi.useRealTimers()
+  })
+
+  const showCell = async (job: CronJob) => {
+    vi.mocked(api.crons).mockResolvedValue({ jobs: [job] })
+    renderWithProviders(<SchedulePage />)
+    await waitFor(() => expect(screen.getByText(job.name)).toBeInTheDocument())
+    return screen.getByTitle(job.schedule)
+  }
+
+  it('names the effective zone when the list renders in another zone', async () => {
+    const job = mkJob({ name: 'Daily job', schedule: DAILY, cron_expr: '0 9 * * *', timezone: '', effective_tz: 'UTC' })
+    render(<WeekGrid jobs={[job]} renderTz="America/New_York" />)
+    expect(screen.getAllByLabelText('Daily job at 04:00 America/New_York').length).toBeGreaterThan(0)
+    cleanup()
+
+    // The digits stay as written while the grid draws 04:00, so the cell must
+    // say which zone 9:00 AM is in.
+    const cell = await showCell(job)
+    expect(cell.textContent).toContain('9:00 AM')
+    expect(cell.querySelector('span.block')?.textContent).toBe('UTC')
+  })
+
+  it('adds nothing when the effective zone is the render zone', async () => {
+    const cell = await showCell(mkJob({ name: 'Same zone job', schedule: DAILY, cron_expr: '0 9 * * *', timezone: '', effective_tz: 'America/New_York' }))
+
+    expect(cell.textContent).toContain('9:00 AM')
+    expect(cell.querySelector('span.block')).toBeNull()
+  })
+
+  it('adds nothing to a job with no clock', async () => {
+    const cell = await showCell(mkJob({ name: 'Interval job', schedule: 'every 600s', timezone: '', effective_tz: 'UTC' }))
+
+    expect(cell.textContent).toBe('every 600s')
+  })
+
+  it('keeps a zoned job reading its own zone', async () => {
+    const cell = await showCell(mkJob({ name: 'Paris job', schedule: DAILY, cron_expr: '0 9 * * *', timezone: 'Europe/Paris', effective_tz: 'Europe/Paris' }))
+
+    expect(cell.querySelector('span.block')?.textContent).toBe('Europe/Paris')
   })
 })

@@ -309,7 +309,7 @@ def test_the_tools_lists_and_limits_are_the_ones_that_are_judged() -> None:
     assert catalog.KINDS == di.KINDS and catalog.COLORS == tuple(di.COLORS)
     assert catalog.WIDTHS == tuple(di.WIDTHS) and catalog.SIZES == tuple(di.SIZES)
     assert input_bounds.MAX_SCREEN_DRAW_ITEMS == di.MAX_ITEMS
-    assert input_bounds.MAX_SCREEN_DRAW_SECONDS == di.MAX_SECONDS
+    assert input_bounds.MAX_SCREEN_CLEAR_IDS == di.MAX_SHOWN
     properties = catalog.schemas()[0]["inputSchema"]["properties"]["items"]["items"]["properties"]
     assert set(properties) == di.ITEM_KEYS
 

@@ -1,5 +1,6 @@
 # Every crewmate still bound to a user-level agent moves onto its conductor, and a restriction its file cannot carry moves with it and is named in its notice
 
+Summary: Every crewmate still bound to a user-level agent moves onto its conductor; a hook or `permissions` / `toolsSettings` restriction its file cannot carry moves with it and is named in its notice instead of keeping it in place, and the shared-template pass never writes a spec Kiro Crew does not own. Supersedes the 2026-10-27 crewmate-migration entry.
 Decided by: Ray (project owner, @buluoray)
 Date: 2026-10-28
 Supersedes: 2026-10-27-every-used-crewmate-moves-to-the-conductor.md

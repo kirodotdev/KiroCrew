@@ -8,6 +8,8 @@ the chat, its queue and its turns are real (``webhook_connection_helpers``).
 
 from __future__ import annotations
 
+import asyncio
+import threading
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -31,10 +33,11 @@ from kiro_crew.dashboard import create_rate_limit, gateway_notice, webhook_queue
 from kiro_crew.dashboard.chat_runner import _start_next_queued_turn, chat_done_payload
 from kiro_crew.dashboard.chat_turn import queue_drain
 from kiro_crew.dashboard.handlers import hooks as H
+from kiro_crew.dashboard.handlers import members_thread
 from kiro_crew.dashboard.session_control import containment_meta
 from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY, RESTORED_SEND_CHOSEN_KEY
 from kiro_crew.shared_crew import admission_entry, admission_gate
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 
 __all__ = ["desk_fixture", "wired_fixture"]
 
@@ -663,6 +666,42 @@ async def test_an_expired_connection_is_neither_rotated_nor_resumed(desk, monkey
     ):
         assert (resp.status, (await resp.json())["code"]) == (409, "expired")
     assert stored(token_id) == before
+
+
+async def test_the_first_messages_at_once_to_a_new_bot_are_all_taken(desk, monkeypatch):
+    """The first open writes the thread's record before its binding: a message that looks
+    in between waits for that open, and is not told that the Bot is gone."""
+    add_bot("code-reviewer")
+    made = await desk.connect("bot", "code-reviewer")
+    recorded, looked = asyncio.Event(), asyncio.Event()
+    real_bind = members_thread._bind_thread
+    real_read = members_thread.members_mod.read_dm_binding
+    loop = asyncio.get_running_loop()
+    release = threading.Event()
+
+    def held_bind(slug, member, previous, slot_key, store):
+        desk.state.conversation_log.update_metadata(f"dashboard:{slot_key}", {"title": "new"})
+        loop.call_soon_threadsafe(recorded.set)
+        assert release.wait(FALLBACK_TIMEOUT_SECS)
+        real_bind(slug, member, previous, slot_key, store)
+
+    def seen_read(slug):
+        binding = real_read(slug)
+        if recorded.is_set():
+            loop.call_soon_threadsafe(looked.set)
+        return binding
+
+    monkeypatch.setattr(members_thread, "_bind_thread", held_bind)
+    monkeypatch.setattr(members_thread.members_mod, "read_dm_binding", seen_read)
+    first = asyncio.ensure_future(desk.send(made["token"], "one"))
+    try:
+        await await_until(recorded, what="the first open's record")
+        second = asyncio.ensure_future(desk.send(made["token"], "two"))
+        await await_until(looked, what="the second message's look for the binding")
+    finally:
+        release.set()
+    answers = [await await_until(task, what="the answer") for task in (first, second)]
+    assert [status for status, _ in answers] == [202, 202], answers
 
 
 async def test_the_list_gives_a_bot_the_name_people_see(desk):

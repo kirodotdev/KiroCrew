@@ -50,7 +50,8 @@ PINS = json.dumps(
 )
 PAGE = "website/src/apps/papyrus/Page.tsx"
 OTHER = "website/src/apps/notes/Page.tsx"
-BODY = "## What changed\n\n{} changes.\n"
+# The frame satisfies the screenshot check (exit 31): these cases change pages.
+BODY = "## What changed\n\n{} changes.\n\n![after](https://example.com/after.png)\n"
 APP_REPO_LINE = "\nApp repo: {}#13\n".format(SLUG)
 CI_MESSAGE = "This PR changes the wheel copy of an adopted app."
 PIN_ROW_MESSAGE = "papyrus: this PR adds or changes its pin row"

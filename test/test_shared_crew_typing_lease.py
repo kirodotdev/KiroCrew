@@ -451,6 +451,20 @@ async def test_a_steer_into_a_running_turn_is_never_held(dash_state):
 
 
 @pytest.mark.asyncio
+async def test_a_command_sent_as_a_steer_is_held_because_it_queues(dash_state):
+    slot = dash_state.get_or_create_slot("s1")
+    dash_state._shared_crew_typing_lease = _registry(_Clock())
+    dash_state._shared_crew_typing_lease.typed("s1", "ws:a", ALICE)
+    slot.task = MagicMock(done=MagicMock(return_value=False))
+    async with _client(dash_state) as client:
+        status, body = await _post(
+            client, "bob", {"slot": "s1", "message": "/compact", "steer": True}
+        )
+    assert status == 409 and body["code"] == "composer_locked"
+    assert not slot._queue
+
+
+@pytest.mark.asyncio
 async def test_a_steer_flag_with_no_running_turn_is_still_held(dash_state):
     dash_state.get_or_create_slot("s1")
     typing_lease.typing_lease_for(dash_state).typed("s1", "ws:a", ALICE)

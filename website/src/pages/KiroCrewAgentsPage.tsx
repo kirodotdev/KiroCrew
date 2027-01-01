@@ -296,10 +296,10 @@ export default function KiroCrewAgentsPage({ embedded }: { embedded?: boolean } 
   // a template's display name), so the filter searches those labels too; the
   // ids stay searchable, as before.
   const filtered = agents.filter(a =>
-    !filter || [
+    !filter.trim() || [
       a.name, crewDisplayName(a), a.kiro_agent, a.workspace, a.memory_store,
       rosterBuiltFrom(a).label, memoryStoreLabel(a.name, a.memory_store, kirocrewCfg?.memory_stores),
-    ].join(' ').toLowerCase().includes(filter.toLowerCase())
+    ].join(' ').toLowerCase().includes(filter.trim().toLowerCase())
   )
 
   /** Workspaces and memory stores that more than one crew points at. Surfacing

@@ -515,6 +515,7 @@ class TestPartialBlock:
 POLICY_DENIED = ("Write /vault/a.md", False, False, "Denied by governance profile: no writes\nnote")
 HOOK_REFUSED = ("Bash ls /vault", False, False, "Refused by the agent spec's PreToolUse hook")
 TIMED_OUT = ("Read /vault/b.md", False, False, "")
+APPROVAL_FIELD = "This job's Approval field on the Schedule page sets which calls ask."
 
 
 class TestUnapprovedRun:
@@ -593,6 +594,44 @@ class TestUnapprovedRun:
         assert body.startswith(f"Blocked: {job.last_error}"), "the banner and last_error disagree"
         assert "I was unable to complete" in body, "the model's own prose was dropped"
         assert job.last_result is not None and job.last_result.startswith("Blocked: ")
+
+    @pytest.mark.parametrize(
+        ("gate", "named"),
+        [
+            ([TIMED_OUT], True),
+            ([("Read /vault/b.md", False, False, "waiting for approval")], True),
+            # The unanswered call is past the three the line names.
+            ([POLICY_DENIED, POLICY_DENIED, POLICY_DENIED, TIMED_OUT], True),
+            ([POLICY_DENIED], False),
+            ([HOOK_REFUSED], False),
+            # The field does not help the call a rule blocked.
+            ([BLOCKED, TIMED_OUT], False),
+            ([APPROVED, TIMED_OUT], False),
+        ],
+        ids=["expired", "card-open", "fourth", "policy", "hook", "security", "one-ran"],
+    )
+    @pytest.mark.parametrize("agents", [None, ["researcher"]], ids=["single", "sequence"])
+    def test_the_line_names_the_approval_field_when_nobody_approved(
+        self, gate: GateScript, named: bool, agents: list[str] | None
+    ) -> None:
+        job = _run_cron_runs(gate, agent_sequence=agents)
+
+        assert job.last_result is not None
+        line = job.last_result.split("\n", 1)[0]
+        assert line.endswith(f"did not happen. {APPROVAL_FIELD}") is named, line
+        assert (APPROVAL_FIELD in job.last_result) is named
+        assert APPROVAL_FIELD not in (job.last_error or "")
+
+    def test_a_batch_guard_deferral_does_not_name_the_approval_field(self) -> None:
+        """It carries no reason either, but nobody was asked."""
+        from kiro_crew.slack.gateway import _annotate_partial_block, _GateTally
+
+        tally = _GateTally()
+        tally.note("Write /vault/a.md", False, False, deferred=True)
+
+        text = _annotate_partial_block("prose", tally)
+        assert text.startswith("Blocked: none of 1 tool call(s) ran")
+        assert APPROVAL_FIELD not in text
 
     def test_it_reaches_the_sequential_path(self) -> None:
         job = _run_cron_runs(

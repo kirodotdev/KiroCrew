@@ -807,7 +807,32 @@ def test_issue_56763_the_host_s_payer_runs_a_reload_another_caller_left_owed_onc
     assert [m["content"] for m in w.slot.messages if m["content"] == "first"] == ["first"]
 
 
-def test_issue_56763_only_the_host_s_payer_asks_the_reload_for_a_refusal():
+@pytest.mark.parametrize("ends", [True, False], ids=["job ends", "job runs"])
+def test_a_reload_keeps_the_result_of_a_job_that_ends_while_it_waits_for_the_registry(
+    tmp_path, eager, cfg, monkeypatch, ends
+):
+    """The turn that reads the result is still to start, and goes with the session. A job
+    that still runs is stopped: its owner's change applies now."""
+    w = _payer_world(tmp_path, cfg, monkeypatch)
+
+    async def run():
+        await w.start(False)
+        w.record()
+        w.mgr.release(w.key)
+        await w.mgr._lock.acquire()
+        asked = asyncio.ensure_future(w.reloads.reload_if_idle(w.state, w.slot))
+        await _queued_on(w.mgr._lock)
+        if ends:
+            w.bt.STORE.upsert("sid-a", w.bt.BACKEND_KAS, "job-1", status=w.bt.STATUS_COMPLETED)
+        w.mgr._lock.release()
+        return await asked
+
+    assert asyncio.run(run()) == (w.reloads.BUSY if ends else w.reloads.RELOADED)
+    assert w.provider.shutdown.await_count == (0 if ends else 1)
+    assert w.reloads.is_owed(w.state, w.slot) is ends
+
+
+def test_issue_56763_only_the_worker_reloads_ask_the_reload_for_a_refusal():
     """Every other caller of ``reload_slot_session`` leaves ``refuse_if`` out: its
     reset is called as before."""
     import ast
@@ -820,5 +845,6 @@ def test_issue_56763_only_the_host_s_payer_asks_the_reload_for_a_refusal():
         for node in ast.walk(ast.parse(text))
         if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "reload_slot_session"
     )
-    assert len(asks) == 6  # crew update, tab menu, repair, session control, two worker reloads
-    assert [name for name, passed in asks if passed] == ["crewmate_worker_reload.py"]
+    # Bot restart, crew update, tab menu, repair, session control, two worker reloads
+    assert len(asks) == 7
+    assert [name for name, passed in asks if passed] == ["crewmate_worker_reload.py"] * 2

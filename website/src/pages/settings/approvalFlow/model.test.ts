@@ -13,7 +13,7 @@ const EXPECTED: Record<string, { outcome: Outcome; where: Where; decidedBy: Deci
   'orgask-oss': { outcome: 'runs', where: 'crew', decidedBy: { kind: 'mode', mode: 'trust' }, end: 'cupCrewRun', row: '8' },
   'orgask-lts': { outcome: 'card', where: 'crew', decidedBy: { kind: 'latch' }, end: 'card', row: '9' },
   'afm-safe': { outcome: 'runs', where: 'crew', decidedBy: { kind: 'afm' }, end: 'cupCrewRun', row: '14' },
-  'afm-unsafe': { outcome: 'refused', where: 'ka', decidedBy: { kind: 'classifier' }, end: 'cupKaRefused', row: '15' },
+  'afm-unsafe': { outcome: 'card', where: 'crew', decidedBy: { kind: 'latch' }, end: 'card', row: '15' },
   normal: { outcome: 'card', where: 'crew', decidedBy: { kind: 'mode', mode: 'normal' }, end: 'card', row: '4' },
 }
 
@@ -82,6 +82,11 @@ describe('approval flow model: rule table rows', () => {
   it('S5: an unsure classifier verdict becomes a card under Approve for me', () => {
     const r = run({ ...base, mode: 'afm', classifier: 'unsure' })
     expect(r).toMatchObject({ outcome: 'card', where: 'crew' })
+  })
+
+  it('S5 + S7 + S9: a call marked unsafe is for a person, also a provable read', () => {
+    const r = run({ ...base, tool: { label: 'write_app', read: true }, mode: 'afm', classifier: 'unsafe' })
+    expect(r).toMatchObject({ outcome: 'card', where: 'crew', decidedBy: { kind: 'latch' } })
   })
 
   it('S12: Approve for me on LTS without a policy listing it behaves as Normal', () => {

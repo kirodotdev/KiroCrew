@@ -191,6 +191,11 @@ def close_question(slot: Any, future: "asyncio.Future[str]") -> None:
             _OPEN_QUESTIONS.pop(slot, None)
 
 
+def is_question(slot: Any, future: "asyncio.Future[str]") -> bool:
+    """Whether *future* waits for the answer to an MCP question of *slot*."""
+    return future in _OPEN_QUESTIONS.get(slot, ())
+
+
 def holds_open_question(slot: Any) -> bool:
     """Whether *slot* holds an MCP question nobody has answered yet."""
     return any(not future.done() for future in _OPEN_QUESTIONS.get(slot, ()))

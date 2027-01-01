@@ -196,6 +196,14 @@ describe('parseRecoveryMessage', () => {
     expect(detail).not.toMatch(/continu|resum|request/)
   })
 
+  it('does not say the reader asked for a resume nobody pressed', () => {
+    const auto = parseRecoveryMessage('[Continue — automatic]\nKeep going.')
+    const manual = parseRecoveryMessage('[Continue — requested by the user]\nKeep going.')
+    expect(auto).toMatchObject({ kind: 'auto_resume', body: 'Keep going.', detail: manual?.detail })
+    expect(auto?.title).not.toBe(manual?.title)
+    expect(auto?.title).not.toMatch(/you|request/i)
+  })
+
   it('does not attribute a hook continuation to the user', () => {
     // `manual` is the user-pressed Continue row and reads "Continued at your
     // request". A hook continuation is machine-driven, so it must not borrow it.
@@ -621,7 +629,7 @@ describe('injectOpensTurn – which inject rows begin a turn of their own', () =
 
   it('classifies every stamped kind, and the table is the union', () => {
     // A kind missing here fails to compile, so this pins the VALUES only.
-    expect(INJECT_KIND_OPENS_TURN).toEqual({ cron: true, mcp_app: true, resource: true, synthesis: true, recovery: false, user_replay: false, automation_notice: true, workflow: true, heartbeat: true, subagent_health: true, terminal_run: true, approval_answered: true, webhook: true })
+    expect(INJECT_KIND_OPENS_TURN).toEqual({ cron: true, mcp_app: true, resource: true, synthesis: true, recovery: false, user_replay: false, automation_notice: true, workflow: true, heartbeat: true, subagent_health: true, terminal_run: true, card_result: true, approval_answered: true, webhook: true })
     for (const [kind, opens] of Object.entries(INJECT_KIND_OPENS_TURN)) expect(injectOpensTurn(row({ injectKind: kind })), kind).toBe(opens)
   })
 

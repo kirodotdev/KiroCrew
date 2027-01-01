@@ -71,7 +71,7 @@ describe('Kiro operations in the permissions card', () => {
     render(<KiroOperationsBox grant={{ approved: [long], staged: [] }} />)
     expect(screen.getByTestId(`kiro-operation-${long}`).className).toContain('break-all')
     render(<StagedCodeList label="held" entries={[long]} testId="staged-long" />)
-    expect(within(screen.getByTestId('staged-long')).getByText(long).className).toContain('break-all')
+    expect(within(screen.getByTestId('staged-long')).getByText(long).className).toContain('break-words')
   })
 
   it('renders nothing when the app declares none', () => {

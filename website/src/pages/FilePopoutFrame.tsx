@@ -1,29 +1,32 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ContextType } from 'react'
-import { UNSAFE_NavigationContext, parsePath, useSearchParams, type To } from 'react-router-dom'
+import { UNSAFE_NavigationContext, parsePath, useLocation, useNavigate, type To } from 'react-router-dom'
 import { hasInstructionDraft, hasRowEditDraft, instructionDraftKeyFor } from '../components/CommentOverlay'
 import { useConfirm } from '../components/ConfirmDialog'
 import ErrorNotice from '../components/ErrorNotice'
 import MarkdownPanel, { hasUnaddedCommentDraft } from '../components/MarkdownPanel'
 import { scrollMemoryKeyFor } from '../hooks/useScrollMemory'
+import { isChatPath } from '../hooks/notificationBanner'
 import { useConnected, useGatewayConnecting } from '../hooks/useConnected'
 import { useMemberDocumentComments } from '../hooks/useMemberDocumentComments'
 import { writeFile } from '../hooks/usePanelDocumentActions'
-import { useAppSelector } from '../store'
+import { useRenderedLocationIsCurrent } from '../hooks/useRenderedLocationIsCurrent'
+import { useAppSelector, useAppStore } from '../store'
+import { dropActiveSlot, selectOpeningSession } from '../store/chatSlice'
 import { slotRowByKey } from '../store/slotIndex'
 import { onDocumentBodiesEvicted } from '../hooks/usePanelTabs'
 import { appSpacePath } from './AppPopoutFrame'
 import { HydratingFileTab } from './chat/SidePanel'
 import { i18nT } from '../i18n/t'
-import { closeSelf, forwardToMain } from '../utils/filePopout'
+import { closeSelf, forwardToMain, loadedWith } from '../utils/filePopout'
 import { commentsSaveFailed, forgetCommentsSaveFailure } from '../utils/commentDrafts'
+import { setUnloadGuard } from '../lib/unloadGuard'
 import type { PartialCause } from '../utils/fileReadQuery'
 
 /**
  * The router's navigation context with every push and replace handed to the
- * main dashboard. The panel's own exits (an artifact, Open in Files) would
- * otherwise land on the pop-out route tree's catch-all, which mounts this
- * window afresh: the click does nothing and unsaved edits are lost. Same
- * scoping as the app pop-out's navigator, with no in-window destination.
+ * main dashboard. The panel's own exits (an artifact, Open in Files) go there
+ * without changing this window's address first. Same scoping as the app
+ * pop-out's navigator, with no in-window destination.
  */
 function useMainWindowNavigation(): ContextType<typeof UNSAFE_NavigationContext> {
   const navigation = useContext(UNSAFE_NavigationContext)
@@ -36,6 +39,41 @@ function useMainWindowNavigation(): ContextType<typeof UNSAFE_NavigationContext>
     }
     return { ...navigation, navigator: { ...navigation.navigator, push: exit, replace: exit } }
   }, [navigation])
+}
+
+/**
+ * The query of the address this window loaded with, which names its file for as
+ * long as it lives. A jump made outside the panel (a Command Bar row, a chat key)
+ * changes the address under the frame, which `App` keeps mounted for that: the
+ * page, or the chat the jump opened, goes to the main dashboard, and the address
+ * goes back. The file and its unsaved edit stay on screen.
+ */
+function useJumpsHandedToMain(): string {
+  const location = useLocation()
+  const home = useRef(loadedWith ? parsePath(loadedWith) : location).current
+  const navigate = useNavigate()
+  const store = useAppStore()
+  // A closed chat is named only once the gateway has opened it. A chat picked after it ends the
+  // wait. One that cannot be opened has no key to hand over, so the main window then shows its
+  // chat page, where the person can pick again, and this window keeps showing only its file.
+  const opening = useAppSelector(s => selectOpeningSession(s) !== null)
+  // That answer can render before a newer jump does: then the newer one is handed over.
+  const locationIsCurrent = useRenderedLocationIsCurrent()
+  const { pathname, search } = location
+  const toChat = isChatPath(pathname)
+  useEffect(() => {
+    if (pathname === home.pathname || (toChat && opening) || !locationIsCurrent()) return
+    const slotKey = (toChat && store.getState().chat.activeSlot) || undefined
+    // A Split View there would keep the picked chat off the screen. With no main window this opens
+    // a tab, as a link inside the file does. If the browser blocks that tab, its own pop-up control
+    // offers it, and this window on purpose adds no notice: it shows only its file, the edit is
+    // kept, and the same row can be picked again.
+    forwardToMain({ path: pathname, search: search || undefined, slotKey, leaveSplit: slotKey ? true : undefined })
+    // This window shows no chat, so the next jump must not carry this one's.
+    store.dispatch(dropActiveSlot())
+    navigate(home, { replace: true })
+  }, [pathname, search, home, toChat, opening, locationIsCurrent, navigate, store])
+  return home.search ?? ''
 }
 
 /** The window's file: the buffer, what was last read from or written to disk,
@@ -60,7 +98,7 @@ interface PopoutDoc { text: string; saved: string; binary?: boolean; partial?: P
  * already asked about.
  */
 export default function FilePopoutFrame() {
-  const [params] = useSearchParams()
+  const params = new URLSearchParams(useJumpsHandedToMain())
   const path = params.get('path') ?? ''
   const slot = params.get('sid')
   const navigation = useMainWindowNavigation()
@@ -143,16 +181,21 @@ export default function FilePopoutFrame() {
   // The window's own close skips the panel's guard, so it asks for unsaved
   // edits, for the only copy of a file deleted on disk and for comment text.
   const guardRef = useRef(false)
-  guardRef.current = dirty || (!!doc && lastCopy)
+  const fileUnsaved = dirty || (!!doc && lastCopy)
+  guardRef.current = fileUnsaved
+  const [handler] = useState(() => (e: BeforeUnloadEvent) => {
+    if (closing.current || !(guardRef.current || hasUnsentRef.current())) return
+    e.preventDefault()
+    e.returnValue = ''
+  })
   useEffect(() => {
-    const handler = (e: BeforeUnloadEvent) => {
-      if (closing.current || !(guardRef.current || hasUnsentRef.current())) return
-      e.preventDefault()
-      e.returnValue = ''
-    }
-    window.addEventListener('beforeunload', handler)
-    return () => window.removeEventListener('beforeunload', handler)
-  }, [])
+    setUnloadGuard(handler, true, false)
+    return () => setUnloadGuard(handler, false)
+  }, [handler])
+  // The listener stays added and decides inside it; the desktop app's Quit is
+  // told only about the file's own unsaved edit, which is state. Comment text
+  // is read from storage at close time and is not told (#59548).
+  useEffect(() => { setUnloadGuard(handler, true, fileUnsaved) }, [handler, fileUnsaved])
 
   // The panel has already asked about its own edits before it calls this, and
   // says whether it also asked about a comment. Its drafts stay stored until

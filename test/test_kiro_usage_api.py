@@ -827,6 +827,7 @@ class TestWindowsCliStore:
         db.parent.mkdir(parents=True)
         con = sqlite3.connect(str(db))
         con.execute("CREATE TABLE auth_kv (key TEXT PRIMARY KEY, value TEXT)")
+        con.execute("CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT)")
         future = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
         con.execute(
             "INSERT INTO auth_kv VALUES (?, ?)",
@@ -866,6 +867,7 @@ class TestWindowsCliStore:
         db.parent.mkdir(parents=True)
         con = sqlite3.connect(str(db))
         con.execute("CREATE TABLE auth_kv (key TEXT PRIMARY KEY, value TEXT)")
+        con.execute("CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT)")
         future = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
         con.execute(
             "INSERT INTO auth_kv VALUES (?, ?)",

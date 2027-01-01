@@ -183,6 +183,7 @@ const SYSTEM_NOTE_TITLE_KEY = {
   wake_waits_event: 'components.notifications.systemNote.wake_waits_title',
   wake_waits_named_event: 'components.notifications.systemNote.wake_waits_named_title',
   wake_chat_deleted: 'components.notifications.systemNote.wake_chat_deleted_title',
+  wake_bot_deleted: 'components.notifications.systemNote.wake_bot_deleted_title',
 } as const
 type SystemNoteId = keyof typeof SYSTEM_NOTE_TITLE_KEY
 /** A heartbeat note's body is the user's task and the agent's result, so only
@@ -262,6 +263,7 @@ const SYSTEM_NOTE_BODY_KEY: Record<Exclude<SystemNoteId, 'heartbeat_result'>, st
   wake_waits_event: 'components.notifications.systemNote.wake_waits_event_body',
   wake_waits_named_event: 'components.notifications.systemNote.wake_waits_event_body',
   wake_chat_deleted: 'components.notifications.systemNote.wake_chat_deleted_body',
+  wake_bot_deleted: 'components.notifications.systemNote.wake_bot_deleted_body',
 }
 
 /** The note's title and body, in the dashboard's language when the gateway

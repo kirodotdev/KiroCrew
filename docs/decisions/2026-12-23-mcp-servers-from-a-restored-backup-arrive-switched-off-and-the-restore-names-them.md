@@ -1,5 +1,6 @@
 # MCP servers from a restored backup arrive switched off, and the restore names them
 
+Summary: MCP servers from a restored backup arrive switched off, as servers added on the page do. The restore names them, and servers that are already there unchanged stay as they are.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-23
 

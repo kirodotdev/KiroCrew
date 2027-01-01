@@ -8,6 +8,8 @@ could ever run for it. Each job counts each probe failure once, whichever job pr
 
 from __future__ import annotations
 
+import errno
+import subprocess
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -191,3 +193,36 @@ async def test_a_probed_refusal_still_counts(monkeypatch):
 
     assert job.consecutive_failures == 5
     assert job.auto_paused and not job.enabled
+
+
+def test_a_full_disk_is_named_and_the_next_run_tries_again(monkeypatch):
+    """A probe that could not start for lack of space says nothing about the shell."""
+    monkeypatch.setattr(cron_script, "_POSIX_STRICT_CACHE", {})
+    monkeypatch.setattr(cron_script, "_BRACE_OFF_SHELLS", {})
+    monkeypatch.setattr(cron_script.platform_compat, "IS_WINDOWS", False)
+    monkeypatch.setattr(cron_script.os.path, "isfile", lambda p: p == "/bin/sh")
+    clock = {"now": 1200.0, "full": True}
+    monkeypatch.setattr(cron_script, "_now", lambda: clock["now"])
+
+    def _launch(argv, *args, **kwargs):
+        if clock["full"]:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return subprocess.CompletedProcess(argv, 0, "x.{a,a}\n", "")
+
+    monkeypatch.setattr(cron_script, "_run_sandboxed_once_more_after_a_config_save", _launch)
+
+    first = cron_script.run_command_sandboxed("echo hi", job_id="a")
+    assert "the disk is full" in first["output"]
+    assert "POSIX shell" not in first["output"]
+    assert "shell_refusal_cached" not in first
+
+    # A minute job on a disk that stays full counts one failure per interval, not one per run.
+    clock["now"] += 60.0
+    assert cron_script.run_command_sandboxed("echo hi", job_id="a")["shell_refusal_cached"] is True
+    clock["now"] += cron_script._POSIX_STRICT_RETRY_SECS
+    again = cron_script.run_command_sandboxed("echo hi", job_id="a")
+    assert "shell_refusal_cached" not in again
+
+    clock["now"] += 1.0
+    clock["full"] = False
+    assert cron_script._resolve_command_shell() == "/bin/sh"

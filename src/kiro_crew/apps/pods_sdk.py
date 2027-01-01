@@ -38,9 +38,11 @@ Kit level 79):
   its owner that hands back what no text pass bounds: a file at a path the caller names,
   a stored channel credential's preview, an MCP server's stored values, the config's env
   maps (``is_owner_only_read``), and so are a listing or a search of the files of the
-  computer the pod runs on, the audit rows, and a whole export of the pod's memory, chats,
-  knowledge or prompts (``APP_REFUSED_READS``; that refusal names the read and the
-  owner's ``kirocrew pod api``). Every other answer takes the app credential pass
+  computer the pod runs on, the audit rows, a whole export of the pod's memory, chats,
+  knowledge or prompts, the reads that answer from the owner's home (prompts, steering,
+  agents, a project folder, everything under ``/api/skills``), a cloud launch job and
+  the reads that call out of the pod (``APP_REFUSED_READS``; that refusal names the
+  read and the owner's ``kirocrew pod api``). Every other answer takes the app credential pass
   (``app_redaction.redacted_for_app``), as a ``gh`` command's output does; a host that
   cannot run that pass hands back nothing. The method is one of exactly
   :data:`METHODS`; any other value or spelling, and a read with a body, are refused

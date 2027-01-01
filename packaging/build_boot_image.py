@@ -95,11 +95,12 @@ def _environment(home: Path) -> dict[str, str]:
 
 def _opened_files() -> dict[str, None]:
     """From here on, each file this process opens for its content, in order. What the
-    import system opens is left out: the image serves it."""
+    import system opens is left out: the image serves it. So is an archive: a start needs
+    the few modules of it that the image lacks, and not to read all of it ahead."""
     opened: dict[str, None] = {}
 
     def hook(event: str, args: tuple[object, ...]) -> None:
-        if event == "open" and args and isinstance(args[0], str):
+        if event == "open" and args and isinstance(args[0], str) and args[0][-4:] != ".zip":
             opener = sys._getframe(1).f_code.co_filename
             if not opener.startswith("<frozen importlib"):
                 opened.setdefault(args[0])
@@ -230,7 +231,7 @@ def _shipped_codegen(home: Path) -> dict[bytes, object]:
 
 
 def _check() -> int:
-    from kiro_crew import boot_image
+    from kiro_crew import boot_image, packed_modules
 
     image = boot_image.BootImage.open(boot_image.image_path())
     if image is None or not image.sealed:
@@ -240,9 +241,13 @@ def _check() -> int:
         entry = image.entry(name)
         assert entry is not None
         try:
-            return boot_image.source_digest(Path(entry.path).read_bytes()) == digest
+            try:
+                source: bytes | None = Path(entry.path).read_bytes()
+            except (FileNotFoundError, NotADirectoryError):  # a file that is there wins
+                source = packed_modules.source(entry.path)
         except OSError:
             return False
+        return source is not None and boot_image.source_digest(source) == digest
 
     changed = [name for name, digest in image.sources.items() if not unchanged(name, digest)]
     if changed:

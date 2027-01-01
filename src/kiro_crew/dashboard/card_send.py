@@ -23,6 +23,12 @@ What the server enforces, because the frame cannot be trusted to:
   which a chat turn cannot reach, so refusing here is what keeps the two apart;
 * at most one send per :data:`CARD_MIN_INTERVAL_SECS` per thread.
 
+A decision card's answer (``decision_cards_gate.answer_send_refusal``) takes every
+check but the last two: on a thread that is not idle it is steered into the running
+turn or queued for the next one, as the owner's composer send is
+(``decision_cards_busy``), never as an answer to an open decision. Only that answer
+gets this; a Dashboard page's send is refused on a busy thread as above.
+
 The turn that does run carries :data:`CARD_TURN_PREFIX` in its text, so the person
 sees it in the transcript and the agent reads it, and it is NOT given a person's
 authority over session directives. A first word of ``/new`` or ``/clear`` is not a
@@ -42,6 +48,7 @@ import yarl
 from aiohttp import web
 
 from kiro_crew import remote_turn
+from kiro_crew.dashboard import crew_api_app_turn
 from kiro_crew.dashboard.prompt_above import PROMPT_ABOVE_SCAN_ROWS, newest_durable_prompt_before
 
 if TYPE_CHECKING:
@@ -225,7 +232,8 @@ async def card_turn_delegation_middleware(request: web.Request, handler: Any) ->
     start would read the thread's trust or run as a turn nobody marked as a card's.
     Every other request, and every request from a session that runs no card turn,
     passes untouched. Written to the SEL like every other card decision. A turn of the
-    owner's remote credential is refused the same routes, also once it has ended.
+    owner's remote credential is refused the same routes, also once it has ended, and so
+    is the session of an app's grant.
     """
     if request.get("internal_auth") is True and is_delegation_route(request.method, request.path):
         caller = request.headers.get("X-Session-Key", "").strip()
@@ -236,12 +244,15 @@ async def card_turn_delegation_middleware(request: web.Request, handler: Any) ->
 
 
 def _delegation_refusal(request: web.Request, session_key: str) -> web.Response | None:
-    """The audited 403 when *session_key* runs a card's turn or is a remote credential's
-    (:mod:`kiro_crew.remote_turn`)."""
+    """The audited 403 when *session_key* runs a card's turn, is a remote credential's
+    (:mod:`kiro_crew.remote_turn`) or belongs to an app's grant
+    (:func:`crew_api_app_turn.grant_of_request`)."""
     if card_turn_seen(request, session_key):
         code, who = "card_turn_delegation_refused", "a turn started by a Dashboard card"
     elif remote_turn.is_turn(session_key):
         code, who = remote_turn.CODE, "a remote credential's turn"
+    elif crew_api_app_turn.grant_of_request(request):
+        code, who = "app_turn_delegation_refused", "a turn started by an app"
     else:
         return None
     refusal = _refuse(403, code, f"{who} cannot hand work to another session or job")
@@ -252,7 +263,8 @@ def _delegation_refusal(request: web.Request, session_key: str) -> web.Response 
 def card_turn_queue_refusal(
     request: web.Request, session_key: str, action: str
 ) -> web.Response | None:
-    """The 403 for session-control queue *action* called from a card or remote turn, or ``None``.
+    """The 403 for session-control queue *action* called from a card or remote turn or a
+    grant's session, or ``None``.
 
     Listing and moving share ``POST /api/session-control/queue``, so its handler asks
     here with the action the body names. Listing passes this check; a remote turn is then
@@ -267,7 +279,8 @@ def card_turn_queue_refusal(
 def card_turn_cron_tool_refusal(
     request: web.Request, session_key: str, tool_name: str
 ) -> web.Response | None:
-    """The 403 for cron tool *tool_name* called from a card or remote turn, or ``None``.
+    """The 403 for cron tool *tool_name* called from a card or remote turn or a grant's
+    session, or ``None``.
 
     ``POST /api/crons/tools`` calls this with the tool name it already validated and
     the session it already verified. Reads and stops pass; a tool that schedules,
@@ -338,7 +351,7 @@ def valid_card_text(text: str) -> bool:
     return bool(text) and len(text) <= CARD_MAX_CHARS and not _has_control(text)
 
 
-def card_turn_text(text: str) -> str:
+def card_turn_text(text: str, prefix: str = CARD_TURN_PREFIX) -> str:
     """The text a card-sent turn carries: the tag, then the page's words.
 
     The words come from a page, not from the person's keyboard, so they get the
@@ -359,7 +372,7 @@ def card_turn_text(text: str) -> str:
     from kiro_crew.dashboard.chat_handlers import queued_text_for_display
     from kiro_crew.validation import strip_hidden_unicode
 
-    return CARD_TURN_PREFIX + queued_text_for_display(strip_hidden_unicode(text), user_origin=False)
+    return prefix + queued_text_for_display(strip_hidden_unicode(text), user_origin=False)
 
 
 def _refuse(
@@ -380,7 +393,7 @@ def has_open_decision(state: Any, slot: "_ChatSlot") -> bool:
 
 
 def pending_decision_refusal(
-    request: web.Request, state: Any, slot: "_ChatSlot"
+    request: web.Request, state: Any, slot: "_ChatSlot", *, source: str = CARD_ORIGIN
 ) -> web.Response | None:
     """The refusal for a card send that finds a decision open AFTER the gate admitted it.
 
@@ -394,14 +407,16 @@ def pending_decision_refusal(
     refusal = _refuse(
         409, "card_send_pending_decision", "this thread is waiting on an approval or a question"
     )
-    _audit(request, slot, refusal)
+    _audit(request, slot, refusal, source=source)
     return refusal
 
 
-def busy_refusal(request: web.Request, slot: "_ChatSlot | None") -> web.Response:
+def busy_refusal(
+    request: web.Request, slot: "_ChatSlot | None", *, source: str = CARD_ORIGIN
+) -> web.Response:
     """The refusal for a card send that finds its thread busy (and its SEL record)."""
     refusal = _refuse(409, "card_send_slot_busy", "this thread is busy")
-    _audit(request, slot, refusal)
+    _audit(request, slot, refusal, source=source)
     return refusal
 
 
@@ -438,8 +453,18 @@ def _reset_rate_limit_for_tests() -> None:
         _last_send.clear()
 
 
-def _audit(request: web.Request, slot: "_ChatSlot | None", refusal: web.Response | None) -> None:
-    """One SEL record per card-send decision, like every other ``chat_send`` denial."""
+def _audit(
+    request: web.Request,
+    slot: "_ChatSlot | None",
+    refusal: web.Response | None,
+    *,
+    source: str = CARD_ORIGIN,
+) -> None:
+    """One SEL record per card-send decision, like every other ``chat_send`` denial.
+
+    *source* names the send's origin: a decision card's answer is logged as one, so it
+    is never read as a send from a Bot's Dashboard page.
+    """
     from kiro_crew.dashboard.chat_handlers import sel
 
     code = ""
@@ -453,7 +478,7 @@ def _audit(request: web.Request, slot: "_ChatSlot | None", refusal: web.Response
             caller=request.remote or "",
             operation="chat_send",
             outcome="denied" if refusal is not None else "allowed",
-            source="dashboard_card",
+            source=source,
             resources=f"slot={slot.key if slot is not None else ''}",
             error=code,
         )
@@ -487,27 +512,57 @@ def card_caller_refusal(request: web.Request) -> web.Response | None:
 
 
 async def card_send_refusal(
-    request: web.Request, state: Any, slot: "_ChatSlot | None", message: str
+    request: web.Request,
+    state: Any,
+    slot: "_ChatSlot | None",
+    message: str,
+    *,
+    require_opt_in: bool = True,
+    source: str = CARD_ORIGIN,
+    busy_ok: bool = False,
+    typed: bool = False,
 ) -> web.Response | None:
     """The refusal for a card-origin send, or ``None`` when it may go through.
 
     *slot* is the thread the body names, already looked up WITHOUT creating it.
     Runs before ``get_or_create_slot``, so a refused card send leaves no trace.
     Every decision, admitted or refused, is written to the SEL.
+
+    *require_opt_in* False skips only the crewmate's ``dashboard_card_send`` switch:
+    a decision card's buttons are drawn by the host from the card's own answers,
+    not by a Bot's page (``decision_cards``). Every other check still runs.
+
+    *busy_ok* True, also a decision card's answer only, skips the three checks of the
+    thread's state (an open decision, a thread that is not idle, the per-thread rate):
+    a busy answer is steered or queued the way the owner's composer send is
+    (``decision_cards_busy``), and a card answers once, which bounds its sends. A
+    Dashboard page's send keeps all three.
+
+    *typed* True, a reply the owner typed on a decision card: it may be anything the
+    composer takes, so it only must not be blank.
     """
-    refusal = await _decide(request, state, slot, message)
-    _audit(request, slot, refusal)
+    refusal = await _decide(
+        request, state, slot, message, require_opt_in=require_opt_in, busy_ok=busy_ok, typed=typed
+    )
+    _audit(request, slot, refusal, source=source)
     return refusal
 
 
 async def _decide(
-    request: web.Request, state: Any, slot: "_ChatSlot | None", message: str
+    request: web.Request,
+    state: Any,
+    slot: "_ChatSlot | None",
+    message: str,
+    *,
+    require_opt_in: bool = True,
+    busy_ok: bool = False,
+    typed: bool = False,
 ) -> web.Response | None:
     from kiro_crew.config import KiroCrewConfig
     from kiro_crew.members import DM_SLOT_KEY_PREFIX, DM_SLOT_MODE, read_dm_binding_for_slot
 
-    if (refusal := caller_refusal(request)) is not None:
-        return refusal
+    if (refused := caller_refusal(request)) is not None:
+        return refused
     if slot is None or slot.mode != DM_SLOT_MODE or not slot.key.startswith(DM_SLOT_KEY_PREFIX):
         return _refuse(
             403, "card_target_invalid", "a card can only send into a crewmate's own thread"
@@ -519,14 +574,22 @@ async def _decide(
         )
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     agent = cfg.agents.get(slot.agent)
+    if agent is None and not require_opt_in:
+        return _refuse(
+            403, "card_target_invalid", "a card can only send into a crewmate's own thread"
+        )
     # Off by default: absent or non-bool reads as off, so a crewmate that never
     # opted in refuses every card send and the host falls back to the composer.
-    if agent is None or getattr(agent, "dashboard_card_send", False) is not True:
+    if require_opt_in and (
+        agent is None or getattr(agent, "dashboard_card_send", False) is not True
+    ):
         return _refuse(403, "card_send_off", "card sending is off for this crewmate")
-    if not valid_card_text(message):
+    if not (message.strip() if typed else valid_card_text(message)):
         return _refuse(
             400, "card_text_invalid", "the card text is empty, too long or has control characters"
         )
+    if busy_ok:
+        return None
     if has_open_decision(state, slot):
         return _refuse(
             409, "card_send_pending_decision", "this thread is waiting on an approval or a question"

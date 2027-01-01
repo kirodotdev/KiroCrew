@@ -34,7 +34,12 @@ import time
 from typing import TYPE_CHECKING
 
 from kiro_crew import diagnostics_kiro_home_logs, platform_compat, runtime_death
-from kiro_crew.acp import kas_engine_refusal, kas_extract_repair, runtime_process_tree
+from kiro_crew.acp import (
+    kas_engine_refusal,
+    kas_extract_repair,
+    runtime_process_tree,
+    tool_commands,
+)
 from kiro_crew.acp.kas_engine_refusal import is_kas_engine_refusal_output
 from kiro_crew.acp.session_handle import AcpRuntimeDead
 from kiro_crew.acp.transport_errors import (
@@ -299,7 +304,8 @@ async def _is_stale(self: AcpRuntime) -> str | None:
 def session_tenancy(self: AcpRuntime, session_id: str) -> int | None:
     """Registered-session count only when *session_id* is a proven tenant.
 
-    Process cleanup needs a positive exclusivity statement. A session whose
+    Process cleanup needs a positive count: one, or more when the shell root
+    names its session (``KIRO_SESSION_ID``). A session whose
     ``session/new`` or ``session/load`` is still running may already have
     spawned children before its queue is registered. A timed-out start collector
     represents the same window after its caller left. A native backend subagent
@@ -948,6 +954,10 @@ async def _retire_tracking_after_exit(self: AcpRuntime) -> None:
                 exc_info=True,
             )
         return
+    # A shell command leads its own session, so no group signal reaches it and
+    # the sweep knows no line for it: end the ones the engine left running now,
+    # before a recovered turn can start the same work beside them.
+    await tool_commands.end_tool_commands(self, pid, self._process_instance)
     if platform_compat.pid_exists(pid):
         return
     # The root is confirmed gone without a kill (an OOM kill, a crash, a pkill),

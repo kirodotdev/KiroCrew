@@ -681,7 +681,7 @@ What became of a message sent to a chat. Amendment, 2026-12-23, proposed.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | string | yes | The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream. |
+| `id` | string | yes | The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream. It is not the id of the message's item in GET /v1/crew/chats/{chat_id}/items. |
 | `object` | `chat.message` | yes |  |
 | `chat` | string | yes | The chat the message was sent to. |
 | `status` | string | yes | An open set; a client reads a value it does not know as accepted. started: a turn opened for the message. steered: it joined the running turn; outside a Bot's own chat, an approval that turn was waiting on is declined. In a Bot's own chat that turn is stopped when its agent does not confirm the message within 3 seconds, and the next turn takes it. queued: it waits in the chat's queue for a later turn, whether or not a turn runs now. no_turn: it is settled and no turn will ever open for it, such as /clear answered by Kiro Crew itself, a turn that failed before it started, or a chat that refused to run it. Kiro Crew's own answer is in the chat's items; the error of the other two is only in the chat's own record in the dashboard. Do not send the message again for it. accepted: it was taken, and no turn is confirmed to have opened for it; one can still open. response_id is then null: wait on the chat's stream for the turn whose crew.message_ids hold id, or read the chat's items once that turn has ended. Do not send the message again as a new one, or the chat gets it twice. The status is what was true when the gateway looked at the chat, right after its last save of the message; the chat's stream and items tell what happens later. |
@@ -693,7 +693,19 @@ The message to send. Amendment, 2026-12-23, proposed.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `text` | string | yes | The message, as typed in the dashboard. Not only white space. |
+| `text` | string | yes | The message, as typed in the dashboard. Not empty and not only white space, unless files is given. |
+| `files` | array of string | no | The ids of files the machine owner uploaded with POST /v1/files, to attach to the message. Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529. |
+| `when_busy` | string: `steer`, `queue` | no | What the message does while a turn runs. steer, also when the field is absent, it joins that turn as the dashboard's default does. queue, it waits for a later turn and leaves the running one alone; 409 chat_busy when a scheduled job holds the chat's session as the gateway takes the send. |
+
+## ChatQueue
+
+The messages that wait in a chat for a later turn. Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `list` | yes |  |
+| `data` | array of [QueuedChatMessage](schemas.md#queuedchatmessage) | yes | The waiting messages sent with POST /v1/crew/chats/{chat_id}/messages, in the order of the queue. |
+| `other_waiting` | integer (at least 0) | yes | How many other entries wait in the same queue. They are not described. |
 
 ## ChatReopened
 
@@ -711,10 +723,10 @@ One of the user's chats, metadata only: never a message, a preview, an option, a
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | string | yes | Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. It stays the same when the chat is closed and reopened. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events, the machine owner's routes under /v1/crew/chats/{chat_id} and the target of an inbound webhook accept it. |
+| `id` | string | yes | Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. It stays the same when the chat is closed and reopened. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events, the machine owner's routes under /v1/crew/chats/{chat_id} and the target of an inbound webhook accept it. Those routes also accept, from an app whose grant holds chats:write, the id of a chat that app made (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change). |
 | `object` | `chat` | yes |  |
 | `instance` | string | yes | The Kiro Crew the chat runs on, as GET /v1/crew/info names it, an id from the list's instances. |
-| `title` | string or null | yes | Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, for a chat with no title yet, and to a Shared Crew teammate for a title that may have been cut before it was saved. |
+| `title` | string or null | yes | Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, for a chat with no title yet, and to a Shared Crew teammate for a title that may have been cut before it was saved. A chat an app made with chats:write carries its title, to that app, whatever chat_titles says (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change). |
 | `model` | string or null | yes | The agent or Bot that runs the chat, as an id GET /v1/models lists to the owner; never the LLM. Null when the chat runs an agent that list does not hold. |
 | `parent_id` | string or null | yes | The id of the listed chat that opened this one; null for a top-level chat or a parent this list does not show. |
 | `conductor` | boolean | yes | True on a Crew Mode conductor. |
@@ -1064,7 +1076,7 @@ In-instance event. Types and fields are only ever added; clients skip unknown ty
 |---|---|---|---|
 | `seq` | integer | yes | Strictly increasing within this stream. A conversation stream has one numbering per conversation; the instance stream is numbered separately for each grant, so an app cannot read activity elsewhere from the numbers. Gaps can still occur within one stream, and a client must not treat a gap as a loss. |
 | `event_id` | string | yes | Globally unique; deduplicate across streams, push and replay by it. |
-| `type` | string: `conversation.created`, `conversation.deleted`, `conversation.updated`, `turn.started`, `message.created`, `tool.called`, `tool.completed`, `plan.updated`, `approval.requested`, `approval.decided`, `turn.completed`, `grant.revoked`, `notice`, `bot.reply`, `bot.turn.completed`, `chat.turn.completed`, `chat.created`, `chat.updated`, `chat.closed`, `chat.turn.started`, `question.requested`, `question.resolved`, `response.completed`, `response.failed`, `response.incomplete`, `response.cancelled` | yes | Open enum. |
+| `type` | string: `conversation.created`, `conversation.deleted`, `conversation.updated`, `turn.started`, `message.created`, `tool.called`, `tool.completed`, `plan.updated`, `approval.requested`, `approval.decided`, `turn.completed`, `grant.revoked`, `notice`, `bot.reply`, `bot.turn.completed`, `chat.turn.completed`, `chat.created`, `chat.updated`, `chat.closed`, `chat.turn.started`, `question.requested`, `question.resolved`, `decision_card.requested`, `decision_card.resolved`, `response.completed`, `response.failed`, `response.incomplete`, `response.cancelled` | yes | Open enum. |
 | `conversation` | string or null | no |  |
 | `response` | string or null | no |  |
 | `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
@@ -1322,7 +1334,7 @@ The one place an inbound webhook sends to.
 
 ## IncompleteReason
 
-Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. budget_exceeded (amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667): the request's own turns were billed its `crew.max_credits` or more and it still needed another prompt. grant_unverified (amendment, 2026-12-23, proposed): the user took away what the turn needs while it ran, with or without background; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message.
+Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. budget_exceeded (amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667): the request's own turns were billed its `crew.max_credits` or more and it still needed another prompt. grant_unverified (amendment, 2026-12-23, proposed): the user took away the scope, the Bot or the work folder the turn needs while it ran, with or without background, or its grant could not be verified when its lease ran out; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message. A turn stopped because its grant was revoked, given up or paused, or its App was turned off, reads status cancelled and has no reason.
 
 Type: `turn_token_limit`, `tool_call_limit`, `turn_time_limit`, `grant_unverified`, `output_schema_mismatch`, `budget_exceeded`.
 
@@ -1525,6 +1537,7 @@ Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/cr
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `ts` | string or null | no | Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row of this message carries (`ts`, ISO 8601), copied unchanged, so a reader can place the item among the rows it reads elsewhere; null when the row has none. |
+| `decision_card` | object | no | Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change: only on the message that answered a decision card, and only to the machine owner. Its texts pass the redaction the message's own text passes. It stays while the Feature Preview is off. |
 
 ## Metadata
 
@@ -1623,6 +1636,7 @@ Amendment, 2026-12-23, proposed: fields added by Crew. Kept in memory only, so e
 | `tool_call_id_truncated` | [ApprovalCallTruncated](schemas.md#approvalcalltruncated) | yes | Amendment, 2026-12-23, proposed: whether the engine named the call and `tool_call_id` leaves it out. False when it is given or the engine named none. Null when nothing is held of the request. |
 | `options` | [ApprovalOptions](schemas.md#approvaloptions) | yes | Amendment, 2026-12-23, proposed: the options the engine offered with the request, in its order. For display only: the decision route takes `allow` or `deny`, never an option id. Null when the engine offered none or it is not known. At most 1,024 options and 16,384 bytes of JSON. That bound protects the gateway's memory: what one waiting approval holds, and what the chat stream holds of it. The largest of 136 lists recorded from 12 engines takes 326 bytes. Past it the first option that allows and the first that rejects are kept, by their `kind`, a one-time one first; long labels are null, the longest first and those of these two last; then other options are left out from the end. A list too large to redact, by the limits of `McpCallItemCrew.input`, and one the stream has no room for (its limit for the long fields of a turn, in `McpCallItemCrew.input`) give only the kinds of these two. In a list that was cut, the `kind` of these two is the one the gateway answers them as when the engine gave none. When no option is left the list is null and `options_truncated` is true, never empty. |
 | `options_truncated` | [ApprovalOptionsTruncated](schemas.md#approvaloptionstruncated) | yes | Amendment, 2026-12-23, proposed: whether an option, an id or a label was left out of `options` for its size. True with null `options` when none of them could be kept. False when the engine offered none. Null when nothing is held of the request. |
+| `marks` | object or null | no | Amendment, 2026-12-31, proposed: what the approval card warns of beside the tool. Show it before you ask for an answer. Null when the card warns of nothing. A gateway from before this field leaves it out, so read its absence as null. |
 | `chat` | string or null | yes | The id GET /v1/crew/chats lists the chat of the request under. Null when no chat raised it, and when the list leaves the chat out or the chat was cleared or closed since. |
 
 ## OwnerApprovalDecision
@@ -1774,7 +1788,7 @@ A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slu
 | `removed_goal` | object or null | yes |  |
 | `goal_id` | string | no |  |
 | `dropped_characters` | array of string | no |  |
-| `spend` | object or null | no |  |
+| `spend` | object or null | no | On the read only: what the Bot's workers used. Proposed amendment, 2027-01-01, not built yet: for the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says. |
 | `limits` | object | yes |  |
 
 ## OwnerBotHealth
@@ -1788,6 +1802,102 @@ A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slu
 | `queued` | integer or null | yes | Messages that wait for the running turn to end. null when the chat is not open or could not be read. |
 | `stall_after_seconds` | integer | yes | How long a turn may go without progress before stalled is true. |
 | `turn` | object or null | yes | null when no turn runs. |
+
+## OwnerBotMcpPendingWorkers
+
+The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends.
+
+Type: integer (at least 0).
+
+## OwnerBotMcpServer
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `crew.bot_mcp_server` | yes |  |
+| `name` | string | yes |  |
+| `revision` | string | yes | The agent file's revision; a write sends it back. |
+| `command` | string | no | Only on a command server. |
+| `args` | array of string | no | Only on a command server. |
+| `env` | object | no | Only on a command server. |
+| `url` | string | no | Only on a URL server. |
+| `headers` | object | no | Only on a URL server. |
+| `status` | [OwnerBotMcpServerStatus](schemas.md#ownerbotmcpserverstatus) | yes |  |
+
+## OwnerBotMcpServerCreate
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | string | yes | Not . or .., and not a word the engine keeps for itself, such as builtin, mcp or sandbox. |
+| `revision` | string | yes |  |
+| `command` | string or null | no |  |
+| `args` | array or null | no |  |
+| `env` | object or null | no | Write only. No answer carries a value. |
+| `url` | string or null | no |  |
+| `headers` | object or null | no | Write only. No answer carries a value. |
+| `disabled` | boolean or null | no |  |
+| `disabledTools` | array or null | no |  |
+| `timeout` | number or null | no |  |
+| `autoApprove` | array or null | no | The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays. |
+
+## OwnerBotMcpServerDeleted
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `crew.bot_mcp_server` | yes |  |
+| `name` | string | yes |  |
+| `deleted` | `true` | yes |  |
+| `revision` | string | yes |  |
+| `stopped` | boolean | yes | Whether nothing runs the server any more. True exactly when the status is 200. |
+| `pending_workers` | [OwnerBotMcpPendingWorkers](schemas.md#ownerbotmcppendingworkers) | yes | The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends. |
+
+## OwnerBotMcpServerList
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `list` | yes |  |
+| `revision` | string | yes |  |
+| `data` | array of [OwnerBotMcpServer](schemas.md#ownerbotmcpserver) | yes |  |
+
+## OwnerBotMcpServerStatus
+
+What is known about the server. No route tries it, so nothing here says that it works or why it does not start.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `state` | string | yes | Open enum: values will be added, and a client must treat one it does not know as not known. disabled: the Bot's file turns the server off. not_checked: nothing has checked the server; it does not mean the server works. |
+
+## OwnerBotMcpServerUpdate
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `revision` | string | yes |  |
+| `command` | string or null | no |  |
+| `args` | array or null | no |  |
+| `env` | object or null | no | Write only. No answer carries a value. |
+| `url` | string or null | no |  |
+| `headers` | object or null | no | Write only. No answer carries a value. |
+| `disabled` | boolean or null | no |  |
+| `disabledTools` | array or null | no |  |
+| `timeout` | number or null | no |  |
+| `autoApprove` | array or null | no | The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays. |
+
+## OwnerBotMcpServerWritten
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `crew.bot_mcp_server` | yes |  |
+| `name` | string | yes |  |
+| `revision` | string | yes | The agent file's revision; a write sends it back. |
+| `command` | string | no | Only on a command server. |
+| `args` | array of string | no | Only on a command server. |
+| `env` | object | no | Only on a command server. |
+| `url` | string | no | Only on a URL server. |
+| `headers` | object | no | Only on a URL server. |
+| `status` | [OwnerBotMcpServerStatus](schemas.md#ownerbotmcpserverstatus) | yes |  |
+| `newly_auto_approved` | array of string | yes | Each approval the server has now and did not have before, as @server, @server/tool or a pattern that covers it. |
+| `withheld_approvals` | array of string | yes | Each approval the request asked for that the policy did not allow, so the tool still asks. An approval for a server that an app starts is always one. |
+| `pending_workers` | [OwnerBotMcpPendingWorkers](schemas.md#ownerbotmcppendingworkers) | yes | The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends. |
+| `gateway_restart_required` | boolean | yes | Whether a server the MCP gateway shares changes only when the gateway restarts. |
 
 ## OwnerBotRegister
 
@@ -1821,6 +1931,16 @@ The POST /api/agents fields a register may set. The path names the Bot, a new Bo
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `ok` | boolean | yes |  |
+
+## OwnerBotRestart
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | string: `bot.restart` | yes |  |
+| `bot` | string | yes | The Bot's name. |
+| `stopped` | boolean | yes | Whether a running turn was stopped. A stopped turn is not sent again. |
+| `replaced` | boolean | yes | Whether the chat's old engine was ended, or left when other chats share it. The next one starts at once or with the chat's next turn. Always true on 200. |
+| `queued` | integer | yes | Messages waiting in the chat's queue; they run in order once the restart ends. |
 
 ## OwnerBotWake
 
@@ -1876,6 +1996,100 @@ The change cards as GET /api/cards/pending returns them.
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `cards` | array of [OwnerCard](schemas.md#ownercard) | yes |  |
+
+## OwnerDecisionCard
+
+Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. A question a Bot asks the owner. A field the card does not have is left out.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes |  |
+| `object` | `decision_card` | yes |  |
+| `open_id` | string | yes | Names this open of the card. A Bot that opens the card again gives it another one. |
+| `chat` | string | yes | The Bot's own chat with the owner. GET /v1/crew/chats lists it only while it is open. |
+| `bot` | string | yes |  |
+| `kind` | string | yes | Open set. |
+| `title` | string | yes | The question. |
+| `subtitle` | string | no |  |
+| `answers` | array of [OwnerDecisionCardChoice](schemas.md#ownerdecisioncardchoice) | yes |  |
+| `chart` | object | no | type and the rows or values to draw: checks, changes, scale or timeline. Open set. |
+| `big` | object | no | One number before and after: name, now and to. |
+| `images` | array of object | no |  |
+| `look` | object | no | The card's colours as #rrggbb (surface, ink, muted, accent), and radius and title (sans or serif) when the Bot set them. |
+| `has_page` | boolean | yes |  |
+| `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
+| `expires_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
+
+## OwnerDecisionCardAnswer
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `chat` | string | yes | As the card gave it. |
+| `open_id` | string | yes | As the card gave it. |
+| `action` | `choose`, `reply`, `decline` | yes | choose takes answer_id, reply takes text, decline is no answer. |
+| `answer_id` | string | no | choose only. |
+| `text` | string | no | reply only: the person's own words. |
+| `confirm_final` | boolean (default `false`) | no | True only after the person confirmed an answer marked final in a step of its own. |
+| `when_busy` | `steer`, `queue` (default `steer`) | no | While the Bot works, steer joins its turn where the dashboard's answer may, and waits in the chat's queue otherwise. queue always waits. |
+
+## OwnerDecisionCardAnswered
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `decision_card.answer` | yes |  |
+| `card_id` | string | yes |  |
+| `state` | `answered` | yes |  |
+| `already` | boolean | yes | Whether the chat had this answer before the request. |
+
+## OwnerDecisionCardChoice
+
+Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. One answer the card offers.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes |  |
+| `label` | string | yes |  |
+| `recommended` | boolean | yes |  |
+| `final` | boolean | yes | It cannot be taken back. Ask the person once more, then send it with confirm_final. |
+| `has_picture` | boolean | yes |  |
+| `effect` | string | no |  |
+| `hint` | string | no |  |
+
+## OwnerDecisionCardDetail
+
+Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. The card, with its page and its drawings when it has them.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes |  |
+| `object` | `decision_card` | yes |  |
+| `open_id` | string | yes | Names this open of the card. A Bot that opens the card again gives it another one. |
+| `chat` | string | yes | The Bot's own chat with the owner. GET /v1/crew/chats lists it only while it is open. |
+| `bot` | string | yes |  |
+| `kind` | string | yes | Open set. |
+| `title` | string | yes | The question. |
+| `subtitle` | string | no |  |
+| `answers` | array of [OwnerDecisionCardChoice](schemas.md#ownerdecisioncardchoice) | yes |  |
+| `chart` | object | no | type and the rows or values to draw: checks, changes, scale or timeline. Open set. |
+| `big` | object | no | One number before and after: name, now and to. |
+| `images` | array of object | no |  |
+| `look` | object | no | The card's colours as #rrggbb (surface, ink, muted, accent), and radius and title (sans or serif) when the Bot set them. |
+| `has_page` | boolean | yes |  |
+| `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
+| `expires_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
+| `page` | object | no |  |
+| `art` | string | no | An SVG drawn behind the card. Show it as an image, never as markup of the client's own page. |
+| `answer_pictures` | object | no | The pictures of the answers, by answer id. Each has a name for the card's pictures route, or a data_url to show as an image. |
+
+## OwnerDecisionCardList
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `list` | yes |  |
+| `data` | array of [OwnerDecisionCard](schemas.md#ownerdecisioncard) | yes |  |
+| `first_id` | string or null | no |  |
+| `last_id` | string or null | no |  |
+| `has_more` | boolean | yes |  |
 
 ## OwnerGoalMember
 
@@ -1987,6 +2201,50 @@ One field of a form, as the dashboard's card receives it. Limits the server did 
 
 Type: `pending`, `answered`, `declined`, `expired`, `withdrawn`.
 
+## OwnerSetting
+
+One gateway-wide setting.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `value` | string or integer or null | yes | The value the gateway loads. It differs from what a file holds when the gateway cannot use that, such as a harness this machine's policy denies; the harness that new sessions use is then given. It does not say that this harness is installed or signed in. Null on agent.acp_backend alone, when the policy denies every harness and no session can start. For agent.log_level it is the configured level, which the -v flag of the gateway can override. |
+| `saved` | any | yes | What config.json stores, in the version the gateway accepted; null when it stores nothing for this setting. A change made to the file by hand that waits for the owner's review is not in use, and no field shows it. A number that JSON has no form for, such as NaN, is given as text. |
+| `source` | `default`, `config`, `local_override` | yes | Which file sets it. config is config.json. local_override is config.local.json, which wins over config.json, also when it replaces the whole section the setting is in. default means that neither does. |
+| `writable` | boolean | no | False when a change is refused whatever its value, because config.local.json decides the setting, this build fixes it, or config.json cannot take a change now (an edit waits for review, a value is nested too deeply, or its section is not an object). For the harness, also when no allowed one can start on this machine. |
+| `takes_effect` | `now`, `new_sessions`, `restart` | no | When a change reaches the running gateway. new_sessions is for new chats; an open chat that has no pick of its own can move to it later. |
+| `restart_pending` | boolean | yes | True when the running gateway does not use the saved value yet. For cron.max_workers that lasts until the cron worker pool restarts with the new size, which a running gateway does by itself after the save. For agent.max_subagents it is false, since the limit on sub-agents moves at once; the MCP gateway's own spawn ceiling, which is raised to this figure, follows at the next restart. |
+| `choices` | array of string | no | On agent.acp_backend only, the harnesses this machine's policy allows. |
+
+## OwnerSettings
+
+The gateway-wide settings the Owner API serves.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `version` | string | no | Send it with a change. It moves when config.json or config.local.json holds another value for a setting on the list, and only then. |
+| `settings` | object | yes | One entry per setting on the list, by its key, such as agent.model. |
+
+## OwnerSettingsUpdate
+
+A change to one or more gateway-wide settings.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `version` | string | yes | The version of the last read. |
+| `settings` | object | yes | The new value of each setting to change, by its key. |
+
+## QueuedChatMessage
+
+One waiting message. Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes | The id the send answered; crew.message_ids of the turn that takes the message holds it. |
+| `object` | `chat.queued_message` | yes |  |
+| `text` | string | yes | The message as the dashboard's queue shows it, with each attached file given by its name, never by its path. After a restart of the gateway, secrets in it are redacted here; the agent still gets the message as sent. |
+| `held` | boolean | yes | Whether the message waits for the owner. The gateway restarted while it waited, and no turn takes it now; it runs when the owner runs it. Resume all or Continue also runs the first one, when Pause all had stopped the chat's turn and nothing newer waits. On a Shared Crew gateway with Fair Admission on, a message that waited normally runs by itself after the restart. |
+| `deletable` | boolean | yes | Whether it can be taken back. False when the chat already shows it, as far as the gateway holds the chat's messages in memory, and while POST /v1/crew/chats/{chat_id}/queue/{message_id}/run runs it. |
+
 ## Quota
 
 This grant's quota and usage.
@@ -2040,7 +2298,7 @@ Retention: stored responses (with the stream events used to resume), the event i
 | `id` | string | yes |  |
 | `object` | `response` | yes |  |
 | `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
-| `status` | [ResponseStatus](schemas.md#responsestatus) | yes | requires_action means it is waiting for the user to answer an approval (output has an mcp_approval_request). |
+| `status` | [ResponseStatus](schemas.md#responsestatus) | yes | requires_action means it is waiting for the user to answer an approval (output has an mcp_approval_request). Not served yet: a turn that waits for an approval reads in_progress. Its stream sends the mcp_approval_request item, and GET /v1/crew/approvals?state=pending lists the approval of a turn that ran in a conversation. |
 | `model` | string | yes |  |
 | `output` | array of [OutputItem](schemas.md#outputitem) | yes |  |
 | `error` | object or null | no |  |
@@ -2052,7 +2310,7 @@ Retention: stored responses (with the stream events used to resume), the event i
 
 ## ResponseStatus
 
-requires_action means it is waiting for the user to answer an approval (output has an mcp_approval_request).
+requires_action means it is waiting for the user to answer an approval (output has an mcp_approval_request). Not served yet: a turn that waits for an approval reads in_progress. Its stream sends the mcp_approval_request item, and GET /v1/crew/approvals?state=pending lists the approval of a turn that ran in a conversation.
 
 Type: `queued`, `in_progress`, `requires_action`, `completed`, `failed`, `cancelled`, `incomplete`.
 

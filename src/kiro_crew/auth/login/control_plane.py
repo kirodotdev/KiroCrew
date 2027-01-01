@@ -46,8 +46,9 @@ from dataclasses import dataclass
 
 import aiohttp
 
-from kiro_crew import kiro_cps_hosts
+from kiro_crew import __version__, kiro_cps_hosts
 from kiro_crew.auth.login.endpoints import USER_AGENT
+from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED_TEXT, blocked_by_organization
 from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.relay_client.lease import error_type
 
@@ -61,6 +62,8 @@ _MAX_RESULTS = 10
 # cannot hold a sign-in open. 20 pages of 10 is far beyond any real account.
 _MAX_PAGES = 20
 _TARGET = "AmazonCodeWhispererService.ListAvailableProfiles"
+#: The effective settings of one profile (:func:`effective_settings_call`).
+SETTINGS_TARGET = "KiroControlPlaneBearerService.GetEffectiveEnterpriseManagementResourceWithToken"
 # The status of an answer that arrived as a success and could not be used as a
 # listing: the failure names it, so the reader can tell it from a refusal.
 _OK = 200
@@ -99,6 +102,10 @@ class ControlPlaneThrottled(ControlPlaneError):
     """The control plane refused a call as rate-limited."""
 
 
+class ControlPlaneBlocked(ControlPlaneError):
+    """The organization's own key rule refused a call."""
+
+
 def _error_type(text: str) -> str:
     """The exception name in an awsJson error body's ``__type``, or ``""``.
 
@@ -117,6 +124,8 @@ def _error_type(text: str) -> str:
 class KiroProfile:
     arn: str
     profile_name: str
+    # The list's own mark that the organization turned off sign-in with a code.
+    code_sign_in_off: bool = False
 
 
 @dataclass
@@ -125,13 +134,17 @@ class ProfileListing:
 
     ``url`` and ``pages`` exist for diagnostics: an empty listing is reported with
     the host that answered and how many pages it took to say so. ``incomplete``
-    says a host failed or stopped early, so a profile may be missing.
+    says a host failed or stopped early, so a profile may be missing; ``blocked`` that the
+    organization's own rule was one such failure.
     """
 
     profiles: list[KiroProfile]
     url: str
     pages: int
     incomplete: bool = False
+    blocked: bool = False
+    # Set only when the validated viewer host supplied the returned profiles.
+    viewer_cps_url: str = ""
 
 
 def control_plane_url(region: str) -> str:
@@ -197,6 +210,27 @@ def cps_headers(target: str, access_token: str, *, token_type: str = "") -> dict
     return headers
 
 
+def effective_settings_call(
+    access_token: str, profile_arn: str, *, token_type: str = "", version_id: str = ""
+) -> tuple[dict[str, str], dict[str, str]]:
+    """The JSON body and headers that ask for one profile's effective settings.
+
+    *version_id* is the answer the caller already holds, if any. The LTS policy fetch
+    and the sign-in with a code (:mod:`.device_code_setting`) both send this.
+    """
+    body = {"profileArn": profile_arn, "clientSurface": "CREW", "clientVersion": __version__}
+    if version_id:
+        body["manifestVersionId"] = version_id
+    return body, cps_headers(SETTINGS_TARGET, access_token, token_type=token_type)
+
+
+def _code_sign_in_off(entry: dict) -> bool:
+    """Whether a listed profile's own mark says sign-in with a code is off."""
+    features = entry.get("optInFeatures")
+    setting = features.get("deviceCodeSignIn") if isinstance(features, dict) else None
+    return isinstance(setting, dict) and setting.get("toggle") == "OFF"
+
+
 async def _profiles_page(
     url: str, body: dict[str, object], headers: dict[str, str], session: aiohttp.ClientSession
 ) -> tuple[list[KiroProfile], str | None]:
@@ -206,7 +240,9 @@ async def _profiles_page(
     a non-200, an undecodable or malformed body, or a ``nextToken`` that is not a
     string; a rate-limited answer raises its subclass ControlPlaneThrottled.
     """
-    async with session.post(url, json=body, headers=headers, proxy=resolve_proxy(url)) as resp:
+    # Off the event loop: a system proxy is read from the OS (the registry on Windows).
+    proxy = await asyncio.to_thread(resolve_proxy, url)
+    async with session.post(url, json=body, headers=headers, proxy=proxy) as resp:
         if resp.status != 200:
             throttled = resp.status == 429
             kind = ""
@@ -216,9 +252,14 @@ async def _profiles_page(
                 # unknown charset makes decoding raise, and that must still end as
                 # ControlPlaneError so the caller can move on to the next host.
                 try:
-                    kind = _error_type(await resp.text())
+                    text = await resp.text()
                 except (ValueError, LookupError):
-                    kind = ""
+                    text = ""
+                kind = _error_type(text)
+                if blocked_by_organization(text):
+                    raise ControlPlaneBlocked(
+                        ORGANIZATION_BLOCKED_TEXT, status=resp.status, kind=kind
+                    )
                 throttled = kind == "ThrottlingException"
             message = f"ListAvailableProfiles failed: HTTP {resp.status} {kind}".rstrip()
             if throttled:
@@ -249,7 +290,13 @@ async def _profiles_page(
             continue
         arn = entry.get("arn")
         if isinstance(arn, str) and arn:
-            profiles.append(KiroProfile(arn=arn, profile_name=str(entry.get("profileName") or "")))
+            profiles.append(
+                KiroProfile(
+                    arn=arn,
+                    profile_name=str(entry.get("profileName") or ""),
+                    code_sign_in_off=_code_sign_in_off(entry),
+                )
+            )
     return profiles, next_token or None
 
 
@@ -268,12 +315,13 @@ async def list_available_profiles(
     Identity Center region does not name the control plane serving the profile (a
     us-east-1 instance can hold an eu-central-1 profile), and one account can hold
     profiles on several. Each host's listing reads every page
-    (:func:`_list_profiles_at`). Before any profile has been read, a host that
-    refuses or answers malformed is logged and skipped, and a transport error
-    raises; once one has, any failure only ends that host's listing. A non-empty
-    result is returned whatever failed, marked ``incomplete`` when a host did. An
-    empty one raises the first refusal, since the refusing host may hold the
-    profile and an empty list would wrongly say there is none; when every host
+    (:func:`_list_profiles_at`). A host that refuses, answers malformed or cannot be
+    reached is logged and skipped, so it never ends a sign-in whose profile another
+    host lists. A non-empty result is returned whatever failed, marked ``incomplete``
+    when a host did. An empty one raises the first failure as it was, one by the
+    organization's own rule ahead of any other (a transport
+    error stays one; one at the viewer host below comes last), since the failed host
+    may hold the profile and an empty list would wrongly say there is none; when every host
     answered and listed none, the empty result names those hosts and the pages
     they took, for the diagnostic log.
     When a page was refused as rate-limited and the listing then fails, for any
@@ -288,6 +336,8 @@ async def list_available_profiles(
     this sign-in to that host, so asking it here shares the token with no new party.
     Any failure there, a transport error included, counts as a refusal and the prod
     hosts are asked next. The viewer host is asked only in the token Region's partition.
+    A profile whose ARN is in the other partition is dropped from every host's answer,
+    so a viewer that lists only such profiles counts as listing none.
 
     *token_type* is passed to :func:`cps_headers` (``EXTERNAL_IDP`` for an
     External IdP token).
@@ -317,18 +367,24 @@ async def _profiles_of_every_host(
 
     Every page refused as rate-limited is added to *limited*.
     """
-    errors: list[ControlPlaneError] = []
+    errors: list[Exception] = []
+    viewer_down: list[Exception] = []
     empty: list[ProfileListing] = []
     if viewer_cps_url:
         try:
             listing = await _list_profiles_at(
-                viewer_cps_url, access_token, session, limited, token_type=token_type
+                viewer_cps_url, access_token, session, limited, region=region, token_type=token_type
             )
         except (ControlPlaneError, aiohttp.ClientError, asyncio.TimeoutError) as err:
             detail = _failure_detail(err)
             logger.warning("ListAvailableProfiles at %s failed: %s", viewer_cps_url, detail)
-            errors.append(
-                ControlPlaneError(
+            failures = errors if isinstance(err, ControlPlaneError) else viewer_down
+            # A block stays one: the pick below looks for the type. A throttle is kept in *limited*.
+            kept = (
+                ControlPlaneBlocked if isinstance(err, ControlPlaneBlocked) else ControlPlaneError
+            )
+            failures.append(
+                kept(
                     f"the relay viewer control plane failed: {detail}",
                     status=getattr(err, "status", None),
                     kind=getattr(err, "kind", ""),
@@ -336,7 +392,9 @@ async def _profiles_of_every_host(
             )
         else:
             if listing.profiles:
-                return _deduped(listing.profiles, [listing])
+                result = _deduped(listing.profiles, [listing])
+                result.viewer_cps_url = viewer_cps_url
+                return result
             empty.append(listing)
     found: list[KiroProfile] = []
     listed: list[ProfileListing] = []
@@ -345,10 +403,16 @@ async def _profiles_of_every_host(
             continue  # already asked above
         try:
             listing = await _list_profiles_at(
-                url, access_token, session, limited, listed=bool(found), token_type=token_type
+                url,
+                access_token,
+                session,
+                limited,
+                region=region,
+                listed=bool(found),
+                token_type=token_type,
             )
-        except ControlPlaneError as err:
-            logger.warning("ListAvailableProfiles at %s failed: %s", url, err)
+        except (ControlPlaneError, aiohttp.ClientError, asyncio.TimeoutError) as err:
+            logger.warning("ListAvailableProfiles at %s failed: %s", url, _failure_detail(err))
             errors.append(err)
             continue
         if listing.profiles:
@@ -356,11 +420,15 @@ async def _profiles_of_every_host(
             listed.append(listing)
         else:
             empty.append(listing)
+    errors += viewer_down
     if found:
         failed = bool(errors) or any(listing.incomplete for listing in empty)
-        return _deduped(found, listed, incomplete=failed)
+        blocked = any(isinstance(err, ControlPlaneBlocked) for err in errors) or any(
+            listing.blocked for listing in empty
+        )
+        return _deduped(found, listed, incomplete=failed, blocked=blocked)
     if errors:
-        raise errors[0]
+        raise next((err for err in errors if isinstance(err, ControlPlaneBlocked)), errors[0])
     return ProfileListing(
         profiles=[],
         url=", ".join(listing.url for listing in empty),
@@ -368,18 +436,39 @@ async def _profiles_of_every_host(
     )
 
 
+def _in_partition(profiles: list[KiroProfile], region: str, url: str) -> list[KiroProfile]:
+    """*profiles* without those whose ARN is outside *region*'s AWS partition."""
+    kept = [p for p in profiles if kiro_cps_hosts.arn_matches_region(p.arn, region)]
+    if len(kept) < len(profiles):
+        logger.warning(
+            "ListAvailableProfiles at %s: dropped %d profile(s) of another AWS partition",
+            url,
+            len(profiles) - len(kept),
+        )
+    return kept
+
+
 def _deduped(
-    profiles: list[KiroProfile], listings: list[ProfileListing], *, incomplete: bool = False
+    profiles: list[KiroProfile],
+    listings: list[ProfileListing],
+    *,
+    incomplete: bool = False,
+    blocked: bool = False,
 ) -> ProfileListing:
-    """*profiles* with each ARN once, first-seen order, read from *listings*' hosts."""
+    """*profiles* with each ARN once, first-seen order, read from *listings*' hosts.
+
+    A mark that sign-in with a code is off stays, whichever copy carried it.
+    """
     by_arn: dict[str, KiroProfile] = {}
     for profile in profiles:
-        by_arn.setdefault(profile.arn, profile)
+        if by_arn.setdefault(profile.arn, profile) is not profile and profile.code_sign_in_off:
+            by_arn[profile.arn].code_sign_in_off = True
     return ProfileListing(
         profiles=list(by_arn.values()),
         url=", ".join(listing.url for listing in listings),
         pages=sum(listing.pages for listing in listings),
         incomplete=incomplete or any(listing.incomplete for listing in listings),
+        blocked=blocked or any(listing.blocked for listing in listings),
     )
 
 
@@ -395,10 +484,11 @@ async def _list_profiles_at(
     session: aiohttp.ClientSession,
     limited: list[ControlPlaneThrottled],
     *,
+    region: str,
     listed: bool = False,
     token_type: str = "",
 ) -> ProfileListing:
-    """Every profile CPS host *url* lists, following ``nextToken`` to the last page.
+    """Every profile of *region*'s partition CPS host *url* lists, to the last page.
 
     A page fails on a non-200 or malformed body, on a token the service already
     handed out (a loop), and past :data:`_MAX_PAGES` pages. Such a failure, or a
@@ -422,7 +512,7 @@ async def _list_profiles_at(
             except ControlPlaneThrottled as err:
                 limited.append(err)
                 raise
-            profiles.extend(page_profiles)
+            profiles.extend(_in_partition(page_profiles, region, url))
             if next_token is None:
                 return ProfileListing(profiles=profiles, url=url, pages=page)
             if next_token in seen_tokens:
@@ -444,4 +534,10 @@ async def _list_profiles_at(
             len(profiles),
             _failure_detail(err),
         )
-        return ProfileListing(profiles=profiles, url=url, pages=page, incomplete=True)
+        return ProfileListing(
+            profiles=profiles,
+            url=url,
+            pages=page,
+            incomplete=True,
+            blocked=isinstance(err, ControlPlaneBlocked),
+        )

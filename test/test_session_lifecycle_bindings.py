@@ -82,7 +82,6 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_select_shared_children": ("function", False, "197b82a5019f", "turn_stop"),
     "_send_abort_for_session": ("function", True, "a6707a152144", "turn_stop"),
     "_snapshot_parent_children": ("function", False, "4be47402b13f", "parent_end"),
-    "_stop_bucket": ("function", False, "f1d40e624ae4", "turn_stop"),
     "_stop_shared_children": ("function", True, "c4ace4d1df6b", "turn_stop"),
     "_suppress_replay": ("property", False, "67a56d539800", "session_lifecycle"),
     "_wake_turn_waiters": ("staticmethod", False, "09f69d038204", "turn_stop"),
@@ -95,7 +94,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "close_replay_gap": ("function", False, "958babeb61c8", "turn_stop"),
     "destroy": ("function", True, "90a6b2cda311", "teardown"),
     "destroy_if": ("function", True, "b2e16ab8f2dd", "teardown"),
-    "discard_conversation": ("function", True, "882e8ae87fe9", "teardown"),
+    "discard_conversation": ("function", True, "1a0d5925f422", "teardown"),
     # Added confirm_teardown (bool) and unconfirmed_handle_out (list | None):
     # confirm_teardown=True makes shared-KAS close failures visible to callers
     # (trust-revocation path), unconfirmed_handle_out receives the runtime handle
@@ -113,6 +112,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
         "identity_retirement",
     ),
     "note_stop": ("function", False, "1eda252b53bd", "turn_stop"),
+    "keep_stops_recordable": ("function", False, "958babeb61c8", "turn_stop"),
     "open_replay_gap": ("function", False, "958babeb61c8", "turn_stop"),
     "refresh_defaults": ("function", True, "8d9c819b471f", "fleet"),
     "reload_provider_factory": ("function", True, "80d446c30ec5", "fleet"),

@@ -7,8 +7,10 @@ import { isRegistrySourced, type InstalledApp, type RegistryApp, type StagedGran
 import type { BrowserVerb } from '../components/appstore/browserVerbs'
 import type { DesktopCapability } from '../components/appstore/desktopCapabilities'
 import { appDescription, appDisplayName, appHighlights, appUseCases, appConfiguration } from '../components/appstore/appManifest'
-import { memoryAccessLabel, memoryRequested } from '../components/appstore/memoryAccessLabel'
+import { memoryRequested } from '../components/appstore/memoryAccessLabel'
+import { permissionTitle } from '../components/appstore/permissionTitles'
 import SessionApprovalModes from '../components/appstore/SessionApprovalModes'
+import { callsChannelApprove } from '../components/appstore/TrustAppModal'
 import AppAutoUpdateCard from '../components/appstore/AppAutoUpdateCard'
 import ErrorNotice from '../components/ErrorNotice'
 import { Btn, Card, CardTitle } from '../components/ui'
@@ -24,12 +26,12 @@ import AppDetailLinks, { appRepoLinks } from './AppDetailLinks'
 import AppDetailTags from './AppDetailTags'
 import {
   AppDetailAgentTools, BrowserRecipesBox, BrowserVerbsBox, ChatLaunchBox, ChatSlotsBox,
-  DesktopCapabilitiesBox, HarnessRequirementsBox, HiddenSessionsBox, KiroOperationsBox, UserSessionReachBox,
+  ConnectionCallsBox, DesktopCapabilitiesBox, FlagGrantBoxes, HarnessRequirementsBox, HiddenSessionsBox, KiroOperationsBox, UserSessionReachBox,
   WebhookConnectionsBox, WebhookSourceBox, WorkerAutoApproveBox, knownBrowserVerbs, knownDesktopCapabilities, reachVerbs,
 } from './AppDetailGrantBoxes'
 
 type AppDetailContentApp = RegistryApp
-  & Pick<StagedGrantRows, 'agentToolsGrant' | 'browserGrant' | 'browserRecipesGrant' | 'kiroOperationsGrant' | 'harnessRequirementsGrant' | 'crewApiGrant' | 'ownerActionsGrant'>
+  & Pick<StagedGrantRows, 'agentToolsGrant' | 'browserGrant' | 'browserRecipesGrant' | 'kiroOperationsGrant' | 'connectionCallsGrant' | 'harnessRequirementsGrant' | 'crewApiGrant' | 'ownerActionsGrant' | 'membersGrant' | 'unattendedGrant' | 'slackGrant' | 'podsGrant' | 'pullRequestsGrant' | 'hostsGrant'>
   & Partial<Pick<InstalledApp, 'installedAt' | 'source'>> & {
     manifest?: Pick<InstalledApp['manifest'], 'agents' | 'skills' | 'crons' | 'repo' | 'minKiroCrewVersion'> & {
       permissions?: InstalledApp['manifest']['permissions'] & { memory?: boolean | string }
@@ -254,7 +256,7 @@ export default function AppDetailContent({
             <div className="grid gap-2 mt-2 text-[13px]">
               {(app.manifest.permissions.api || []).length > 0 && (
                 <div>
-                  <div className="text-muted text-[11px] uppercase tracking-wider mb-1">{i18nT('pages.appDetailPage.api_access')}</div>
+                  <div className="text-muted text-[11px] uppercase tracking-wider mb-1">{permissionTitle('api', app.manifest.permissions.api)}</div>
                   <div className="flex flex-wrap gap-1">
                     {(app.manifest.permissions.api || []).map((p: string) => (
                       <code key={p} className="bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">
@@ -267,7 +269,7 @@ export default function AppDetailContent({
               )}
               {(app.manifest.permissions.events || []).length > 0 && (
                 <div>
-                  <div className="text-muted text-[11px] uppercase tracking-wider mb-1">{i18nT('pages.appDetailPage.websocket_events')}</div>
+                  <div className="text-muted text-[11px] uppercase tracking-wider mb-1">{permissionTitle('events', app.manifest.permissions.events)}</div>
                   <div className="flex flex-wrap gap-1">
                     {(app.manifest.permissions.events || []).map((e: string) => (
                       <code key={e} className="bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">
@@ -280,7 +282,7 @@ export default function AppDetailContent({
               )}
               {(app.manifest.permissions.mcpTools || []).length > 0 && (
                 <div>
-                  <div className="text-muted text-[11px] uppercase tracking-wider mb-1">{i18nT('pages.appDetailPage.mcp_tools')}</div>
+                  <div className="text-muted text-[11px] uppercase tracking-wider mb-1">{permissionTitle('mcpTools', app.manifest.permissions.mcpTools)}</div>
                   <div className="flex flex-wrap gap-1">
                     {(app.manifest.permissions.mcpTools || []).map((t: string) => (
                       <code key={t} className="bg-ok-subtle border border-ok/20 px-1.5 py-0.5 rounded text-[11px] text-ok-text">{t}</code>
@@ -302,6 +304,12 @@ export default function AppDetailContent({
                       {i18nT('pages.appDetailPage.session_approval_member_threads')}
                     </div>
                   )}
+                  {callsChannelApprove(app.manifest.permissions.api || []) && (
+                    <>
+                      <div className="mt-1 text-text">{i18nT('components.appstore.trustAppModal.session_approval_channels')}</div>
+                      <div className="mt-1 text-text">{i18nT('components.appstore.trustAppModal.session_approval_channels_lasting')}</div>
+                    </>
+                  )}
                   <SessionApprovalModes
                     className="mt-1.5 text-[12px]"
                     label={i18nT('pages.appDetailPage.session_approval_modes')}
@@ -313,6 +321,7 @@ export default function AppDetailContent({
                 </div>
               )}
               {app.manifest.permissions.workerAutoApprove && <WorkerAutoApproveBox staged={stagedWorkerAutoApprove} />}
+              <FlagGrantBoxes app={app} />
               {app.manifest.permissions.chatSlots === true && <ChatSlotsBox />}
               {app.manifest.permissions.hiddenSessions === true && <HiddenSessionsBox />}
               <ChatLaunchBox declared={app.manifest.permissions.chatLaunch} />
@@ -320,15 +329,16 @@ export default function AppDetailContent({
               <DesktopCapabilitiesBox declared={knownDesktopCapabilities(app.manifest.permissions.desktopCapabilities)} staged={stagedDesktopCapabilities} />
               <BrowserVerbsBox declared={knownBrowserVerbs(app.manifest.permissions.browser)} staged={stagedBrowser} preview={app.browserGrant?.preview} />
               <KiroOperationsBox grant={app.kiroOperationsGrant} />
+              <ConnectionCallsBox grant={app.connectionCallsGrant} />
               <HarnessRequirementsBox grant={app.harnessRequirementsGrant} />
               <BrowserRecipesBox grant={app.browserRecipesGrant} appName={app.name} enabled={app.enabled} onChanged={onGrantsChanged} />
               {app.manifest.permissions.webhookSource === true && <WebhookSourceBox source={app.name} />}
               {app.manifest.permissions.webhookConnections === true && <WebhookConnectionsBox />}
               <div className="flex flex-wrap gap-3 text-[12px] text-muted mt-1">
-                {app.manifest.permissions.storage && <span className="flex items-center gap-1">{i18nT('pages.appDetailPage.storage_yes')}</span>}
-                {app.manifest.permissions.cron && <span className="flex items-center gap-1">{i18nT('pages.appDetailPage.cron_yes')}</span>}
-                {app.manifest.permissions.network && <span className="flex items-center gap-1">{i18nT('pages.appDetailPage.network_yes')}</span>}
-                {memoryRequested(app.manifest.permissions.memory) && <span className="flex items-center gap-1">{memoryAccessLabel(app.manifest.permissions.memory as boolean | string)}</span>}
+                {app.manifest.permissions.storage && <span className="flex items-center gap-1">{permissionTitle('storage', true)}</span>}
+                {app.manifest.permissions.cron && <span className="flex items-center gap-1">{permissionTitle('cron', true)}</span>}
+                {app.manifest.permissions.network && <span className="flex items-center gap-1">{permissionTitle('network', true)}</span>}
+                {memoryRequested(app.manifest.permissions.memory) && <span className="flex items-center gap-1">{permissionTitle('memory', app.manifest.permissions.memory)}</span>}
               </div>
             </div>
           </Card>

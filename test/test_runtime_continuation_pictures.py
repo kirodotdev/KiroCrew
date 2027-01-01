@@ -838,6 +838,7 @@ SITES = {
         "<module> -> marker PROMISE_ONLY_RECOVERY_PREFIX",
     ],
     "dashboard/chat_utils_turn_recovery.py": [
+        "<module> -> marker AUTO_RESUME_RECOVERY_PREFIX",
         "<module> -> marker MANUAL_RESUME_RECOVERY_PREFIX",
         "<module> -> marker MANUAL_RESUME_RECOVERY_PREFIX",
         "<module> -> marker REFUSAL_FALLBACK_RECOVERY_PREFIX",
@@ -865,9 +866,13 @@ SITES = {
         "answer_text -> marker APPROVAL_ANSWERED_RECOVERY_PREFIX",
         "answer_text -> marker APPROVAL_ANSWERED_RECOVERY_PREFIX",
         "answer_text -> marker APPROVAL_ANSWERED_RECOVERY_PREFIX",
+        "answer_text -> marker APPROVAL_ANSWERED_RECOVERY_PREFIX",
     ],
     # A steer; the run's next prompt is sent as injected context, like its others.
     "late_approvals.py": ["_tell -> steer_notice_into_refused_turn"],
+    # A steer of a sub-agent completion: one text block, never built into an image;
+    # the completion it stands in for is queued as injected text when it is not taken.
+    "dashboard/completion_steer.py": ["steer_completion -> steer_notice_into_refused_turn"],
     "deny_notice.py": [
         "build_refused_turn_resume_prompt -> build_refusal_steer_notice",
         "steer_refusal_notice -> build_refusal_steer_notice",

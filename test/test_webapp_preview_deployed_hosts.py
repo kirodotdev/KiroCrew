@@ -76,6 +76,18 @@ async def test_host_this_install_deployed_is_framed(store) -> None:
 
 
 @pytest.mark.asyncio
+async def test_only_a_missing_record_reads_as_unrecorded(store, monkeypatch) -> None:
+    """The card answers it with one listing, so no other refusal may ask for that."""
+    assert await wp._remote_unrecorded(OWN) is True
+    deployed_hosts.record_deployed_urls([OWN])
+    assert await wp._remote_unrecorded(OWN) is False
+    assert await wp._remote_unrecorded("") is False
+    assert await wp._remote_unrecorded("https://example.com/") is False
+    monkeypatch.setattr(wp, "_REMOTE_FRAME_SUPPORTED", False)
+    assert await wp._remote_unrecorded(FOREIGN) is False
+
+
+@pytest.mark.asyncio
 async def test_lookalike_hosts_stay_refused_even_if_recorded(store) -> None:
     path, heads = store
     path.parent.mkdir(parents=True, exist_ok=True)

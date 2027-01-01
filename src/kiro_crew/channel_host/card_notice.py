@@ -109,6 +109,11 @@ def _origin_of(slot_key: str) -> _Origin | None:
     return origin
 
 
+def started_turn(slot_key: str) -> bool:
+    """Whether the turn running in *slot_key* is one a channel message started."""
+    return _origin_of(slot_key) is not None
+
+
 def _one_line(text: str) -> str:
     """*text* redacted, on one line, cut to :data:`SUMMARY_MAX`, without backticks."""
     from kiro_crew.security.exfil import redact_exfiltration_urls_then_credentials

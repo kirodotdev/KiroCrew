@@ -10,7 +10,6 @@ repeated ``eventId`` and wakes the session through the same sink.
 from __future__ import annotations
 
 import asyncio
-import json
 from types import SimpleNamespace
 
 import pytest
@@ -26,6 +25,7 @@ from kiro_crew.mcp_gateway.resource_events_http import (
     parse_event_uri,
 )
 from kiro_crew.mcp_gateway.resource_holder import HolderPaused
+from kiro_crew.mcp_gateway.resource_subscription_store import ResourceSubscriptionStore
 from kiro_crew.mcp_gateway.resource_subscriptions import (
     EVENT_MAY_HAVE_CHANGED,
     EVENT_PAUSED,
@@ -60,26 +60,22 @@ async def _subscribe(service, uri: str = KEY) -> dict:
 
 
 def _stored(tmp_path) -> dict:
-    # Remote records live in their own file beside the stdio store.
-    doc = json.loads((tmp_path / "store" / "remote-subscriptions.json").read_text())
-    records = doc if isinstance(doc, list) else doc.get("records", doc.get("holders", []))
-    return next(r for r in records if r["session_key"] == SESSION).get("event_state", {})
+    # Read as the service reads: under the store lock, which its worker thread
+    # holds while it replaces the file. A read outside that lock can open the file
+    # during the rename, and Windows refuses that open with PermissionError. Call
+    # it off the loop: on the loop thread a held lock is refused, not waited for.
+    records = ResourceSubscriptionStore(tmp_path / "store" / "subscriptions.json").load()
+    return next((r.event_state for r in records if r.session_key == SESSION), {})
 
 
 async def _wait_stored(tmp_path, predicate) -> dict:
-    """The stored event state once *predicate* holds, read off the loop.
-
-    The service replaces the store file from a worker thread, so a read can
-    meet the rename on Windows (``PermissionError``) or a not-yet-written file.
-    """
+    """The stored event state once *predicate* holds, read off the loop."""
 
     def read() -> dict:
         state = _stored(tmp_path)
         return state if predicate(state) else {}
 
-    await async_wait_until(
-        lambda: bool(read()), off_loop=True, ignoring=(PermissionError, FileNotFoundError)
-    )
+    await async_wait_until(lambda: bool(read()), off_loop=True)
     return await asyncio.to_thread(_stored, tmp_path)
 
 

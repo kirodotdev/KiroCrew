@@ -9,8 +9,9 @@ identity mismatch strips the directive marker, an oversized payload is refused,
 and a slot-less session (sub-agent, cron, webhook, task-runner) is denied - so
 the reply text "requested" is compatible with NO loop existing.
 
-This script is the evidence the reply cannot give: it reads the auto-nudge loop
-store and reports whether an ACTIVE loop is present, optionally requiring the
+This script is the evidence the reply cannot give: it reads both loop stores (the
+auto-nudge store, and the quiet-time schedule's loop jobs, where a plain dashboard
+loop runs) and reports whether an ACTIVE loop is present, optionally requiring the
 loop's message to name a specific PR (so a stale loop from earlier work is not
 mistaken for this round's driver).
 
@@ -40,6 +41,11 @@ import time
 from pathlib import Path
 
 STORE_NAME = "autonudge.json"
+#: The quiet-time schedule's store, under the data home: a loop job is a job of its
+#: ``crons.json`` whose target starts with LOOP_TARGET; its row (loop id, caps) is in
+#: ``loops.json`` and its count of wakes in ``idle.json``, one directory up.
+SCHEDULE_DIR = ("channel-host", "scheduling-store")
+LOOP_TARGET = "wakes-loop:"
 #: On Windows a backup or sync tool, or the gateway's own locked read, can refuse
 #: the open for a moment (a sharing or lock violation, ``PermissionError``). The
 #: gateway's reader (``atomic_write.retry_read_sharing_window``) waits that window
@@ -74,11 +80,60 @@ def err(msg):
     sys.stderr.write(msg + "\n")
 
 
-def store_path():
-    """Return the auto-nudge store path, honouring KIROCREW_HOME."""
+def data_home():
+    """Return the data home, honouring KIROCREW_HOME."""
     home = os.environ.get("KIROCREW_HOME", "").strip()
-    root = Path(home).expanduser() if home else Path.home() / ".kiro" / "crew"
-    return root / STORE_NAME
+    return Path(home).expanduser() if home else Path.home() / ".kiro" / "crew"
+
+
+def store_path():
+    """Return the auto-nudge store path."""
+    return data_home() / STORE_NAME
+
+
+def load_loop_jobs(root):
+    """Return the quiet-time schedule's loop jobs as loop dicts (the REPORT_FIELDS and
+    ``message``); none when that store is not there or cannot be read."""
+    store = root.joinpath(*SCHEDULE_DIR)
+    try:
+        jobs = json.loads(_read_text(store / "cron-store" / "crons.json")).get("jobs") or []
+    except (OSError, ValueError, AttributeError):
+        return []
+    rows = _read_json(store / "loops.json")
+    counts = _read_json(store / "idle.json")
+    found = []
+    for job in jobs:
+        target = job.get("target_session_key") if isinstance(job, dict) else None
+        if not isinstance(target, str) or not target.startswith(LOOP_TARGET):
+            continue
+        try:
+            tab = json.loads(target[len(LOOP_TARGET) :])[0]
+        except (ValueError, IndexError, KeyError, TypeError):
+            tab = ""
+        row = rows.get(job.get("id")) if isinstance(rows.get(job.get("id")), dict) else {}
+        count = counts.get(job.get("id")) if isinstance(counts.get(job.get("id")), dict) else {}
+        schedule = job.get("schedule") if isinstance(job.get("schedule"), dict) else {}
+        found.append(
+            {
+                "id": row.get("loop_id") or job.get("id"),
+                "slot_key": tab,
+                "active": job.get("enabled") is True and not row.get("replaced"),
+                "cycle_count": count.get("wakes", 0),
+                "max_cycles": row.get("max_cycles"),
+                "idle_secs": schedule.get("every_secs"),
+                "next_due_ts": job.get("next_run_ts"),
+                "message": job.get("message") or "",
+            }
+        )
+    return found
+
+
+def _read_json(path):
+    try:
+        data = json.loads(_read_text(path))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def load_loops(path):
@@ -136,14 +191,17 @@ def main(argv):
     args = ap.parse_args(argv)
 
     path = store_path()
+    jobs = load_loop_jobs(data_home())
     try:
-        loops = load_loops(path)
+        loops = load_loops(path) + jobs
     except FileNotFoundError:
-        err(
-            "ERROR: no auto-nudge store at {} - nothing has ever armed a loop "
-            "on this host. Treat as NOT armed.".format(path)
-        )
-        return 2
+        if not jobs:
+            err(
+                "ERROR: no auto-nudge store at {} and no loop job - nothing has ever "
+                "armed a loop on this host. Treat as NOT armed.".format(path)
+            )
+            return 2
+        loops = jobs
     except (OSError, ValueError) as exc:
         err("ERROR: cannot read {}: {}. Treat as NOT armed.".format(path, exc))
         return 2
@@ -156,7 +214,7 @@ def main(argv):
             print(json.dumps({"armed": False, "active_loops": len(active)}, indent=2))
         elif not active:
             err(
-                "NOT ARMED: the loop store holds no active loop ({} total entr"
+                "NOT ARMED: the loop stores hold no active loop ({} total entr"
                 "{}). monitor_start reported a request, but nothing was applied."
                 "".format(len(loops), "y" if len(loops) == 1 else "ies")
             )

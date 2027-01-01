@@ -19,7 +19,6 @@ export function CrewIndicatorSetting() {
       <SettingsCard>
         <SettingsButtonGroup
           label={i18nT('pages.settings.displayPanel.bot_indicator')}
-          hint={i18nT('pages.settings.displayPanel.bot_indicator_desc')}
           value={statusDot ? 'dot' : 'orbit'}
           options={[
             { value: 'orbit', label: i18nT('pages.settings.displayPanel.bot_indicator_orbit') },

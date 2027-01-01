@@ -14,7 +14,10 @@ place:
   app registration, a built-in app's own credential mints (its host grants'
   ``relay_credential_paths``) and the webhook bearers (each
   hands back a credential that outlives the relay session), the
-  local-secret CLI routes, the secrets vault and the redacted-value reveal, whose
+  local-secret CLI routes, the secrets vault, the redacted-value reveal and the
+  routes that write a credential (connection mints, an MCP client secret, a cron
+  job's secrets, the Kiro API key, the Tailscale credential and invites, and the
+  sign-in link status, whose body is the link), whose
   values would otherwise cross the relay in plaintext, and the relay viewer's routes
   under ``/api/relay-viewer``;
 * shutdown;
@@ -103,6 +106,21 @@ _LOCAL_CREDENTIAL_EXACT = frozenset(
         # own, after the relay session ends. The second path is the same for the Crew API.
         "/api/webhooks/tokens",
         "/v1/crew/inbound-webhooks",
+        # Whether a sign-in link was opened: its body is the link itself.
+        "/api/auth/mobile-link/status",
+        # Connection token mints, which hand back a provider credential.
+        "/api/connections/mint",
+        "/api/connections/premint",
+        # An MCP server's OAuth client secret, written to or cleared from the vault.
+        "/api/mcp/client-secret",
+        "/api/mcp/client-secret/clear",
+        # Saves the KIRO_API_KEY this machine signs in with. Removing it stores
+        # nothing and stays open.
+        "/api/kas-login/api-key",
+        # The Shared Crew Tailscale credential and the invites, whose join links
+        # let another device into the tailnet.
+        "/api/shared-crew/tailscale/credential",
+        "/api/shared-crew/tailscale/invites",
     }
 )
 #: Under these, every route manages a stored credential: the vault's entries and
@@ -117,6 +135,11 @@ _LOCAL_CREDENTIAL_PREFIXES = (
 _RELAY_VIEWER = "/api/relay-viewer"
 #: The app secret exchange (``POST /api/apps/<name>/token``), any method.
 _APP_TOKEN_EXCHANGE_RE = re.compile(r"\A/api/apps/[^/]+/token/?\Z")
+#: A cron job's secrets write (``PUT /api/crons/<id>/secrets``), a Tailscale invite's
+#: revoke and its resend, which mails the join link again.
+_CREDENTIAL_ROUTE_RE = re.compile(
+    r"\A(?:/api/crons/[^/]+/secrets|/api/shared-crew/tailscale/invites/[^/]+(?:/resend)?)/?\Z"
+)
 
 _INSTANCES = "/api/instances"
 _SHUTDOWN = "/api/shutdown"
@@ -198,6 +221,8 @@ def is_local_credential_path(path: str) -> bool:
     if builtin_host_grants.is_relay_credential_path(trimmed):
         return True
     if path.startswith(_LOCAL_CREDENTIAL_PREFIXES) or _APP_TOKEN_EXCHANGE_RE.match(path):
+        return True
+    if _CREDENTIAL_ROUTE_RE.match(path):
         return True
     return _at_or_under(path, _RELAY_VIEWER)
 

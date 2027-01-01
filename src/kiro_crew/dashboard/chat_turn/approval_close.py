@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.slack_reconnect_wait import wait_for_slack_reconnect
 from kiro_crew.dashboard.state import _mark_permission_resolved, row_mid
+from kiro_crew.deny_notice import DENY_CAUSE_ANSWER_FAILED
 from kiro_crew.shared_crew.decisions import settle_slot_approval
 from kiro_crew.slack.handler import resolve_linked_approval
 
@@ -34,15 +35,20 @@ class _OpenApproval:
     row: dict[str, Any]
     meta: dict[str, Any]
     decision_id: str
-    trace: Any
-    crew_log_session: str
-    crew_log_turn: Any
+    trace: Any = None
+    crew_log_session: str = ""
+    crew_log_turn: Any = None
     #: Its copy in the linked Slack thread, and the relay to a conductor's channel.
-    slack_channel: str
-    slack_ts: str | None
-    worker_relay: Any
+    slack_channel: str = ""
+    slack_ts: str | None = None
+    worker_relay: Any = None
     #: The crew log already has this card's end (``deferred_approvals.retire``).
     log_closed: bool = False
+    #: Its ``ApprovalRequested`` hook fire, and the request and session it named: the
+    #: close fires ``ApprovalDecided`` only for a card that fired the first.
+    hook_requested: "asyncio.Task | None" = None
+    hook_event: Any = None
+    hook_session_key: str = ""
 
 
 async def _close_approval(
@@ -118,6 +124,22 @@ async def _close_approval(
             by=("host" if (host_cause or host_cancelled or host_stopped) else ""),
             cause=host_cause,
         )
+    # Notify-only ``ApprovalDecided``; it runs after the card's ``ApprovalRequested``.
+    if card.hook_requested is not None:
+        from kiro_crew.hook_approval_events import decision_of, schedule_approval_decided
+
+        schedule_approval_decided(
+            state,
+            card.hook_event,
+            card.hook_requested,
+            session_key=card.hook_session_key,
+            decision=decision_of(
+                outcome,
+                host_deny_cause=host_cause,
+                # A Stop rejects an open card nobody answered.
+                host_cancelled=host_cancelled or host_stopped,
+            ),
+        )
     trace_steps.approval_closed(
         card.trace,
         approved=_crew_log_decision == "approved",
@@ -126,10 +148,14 @@ async def _close_approval(
     # The same attribution decides the approval hold: a decision
     # no host route made came from a person, and a loop paused for
     # approval on this slot resumes because someone is back.
-    if not (host_cause or host_cancelled or host_stopped):
+    # A yes that failed here (``answer_failed``) was a person's answer too.
+    if not (host_cause or host_cancelled or host_stopped) or host_cause == DENY_CAUSE_ANSWER_FAILED:
         from kiro_crew.autonudge import release_approval_hold_for
 
         release_approval_hold_for(slot.key, why="an approval was answered")
+        from kiro_crew.dashboard.mcp_watch_turns import approval_answered
+
+        approval_answered(slot.key)
         # The same person answer is what a worker's "waits on an approval"
         # report asked for: record it on the worker's item, so its "needs
         # you" clears without waiting for the worker's next report.

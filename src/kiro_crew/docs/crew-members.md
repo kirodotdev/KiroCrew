@@ -492,7 +492,10 @@ update --memory-store` refuses it — because a Bot's memory is its identity.
 Deleting a Bot removes it, along with its picture and its goal check-ins. Its other
 schedules are paused and stay on the Schedule page. A schedule cannot move to another Bot:
 make a new one for that Bot, then delete the paused one. A reminder, a script and a command
-need no Bot, so they stay on. The Bot's workspace, its memory and its past chats are kept. A new Bot can take that
+need no Bot, so they stay on, and so does a schedule that runs an installed agent of the same
+name. A wake-up the Bot set in its own chat comes as a notification with its text; one that
+repeats does so once and then ends. The Bot's workspace, its memory and its past chats are
+kept. A new Bot can take that
 memory over: pick it under **Memory** in the New Bot dialog's **Advanced
 settings**, and the new Bot owns that store and its past chats.
 

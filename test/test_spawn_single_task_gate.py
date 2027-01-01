@@ -222,7 +222,7 @@ def test_receipt_still_controls_the_parent_work_boundary(supported) -> None:
         "spawn_run", {"task": "x"}, {"id": "a1", "parent_work_supported": supported}
     )
     assert "END YOUR TURN" in result
-    assert ("at most one minute" in result) is (supported is True)
+    assert ("go on with your own ready work" in result) is (supported is True)
     assert ("no confirmed parent-work" in result) is (supported is not True)
 
 

@@ -21,7 +21,7 @@ here is about context cost, not permission.
 
 | backend | how | notes |
 |---|---|---|
-| **`browser` MCP tool** | `browser(op="navigate", args={"url": ...})` then `browser(op="screenshot")`. It writes a PNG and returns its absolute path; read that file. | The live path: the user watches the page in the chat while you verify. It refuses a loopback URL unless that exact `host:port` is listed under **Settings → Browser → Local preview origins** (every URL in this skill is loopback), so this backend works only when the user listed your dev server's origin. A refusal means it is not listed: say so and use a row below, or ask them to add it. The exception is a refusal that says listing will not help (the URL is on the dashboard's own port, or that port cannot be read): use a row below and do not ask them to add it. |
+| **`browser` MCP tool** | `browser(op="navigate", args={"url": ...})` then `browser(op="screenshot")`. It writes a PNG and returns its absolute path; read that file. | The live path: the user watches the page in the chat while you verify. It refuses a loopback URL unless the owner of this computer wrote that exact `host:port` in this chat or listed it under **Settings → Browser → More → Local addresses** (every URL in this skill is loopback). A refusal means neither: say so and use a row below, or ask them to write it with its port, like `localhost:5173`, and end your turn with that question. The exception is a refusal that says listing will not help (the URL is on the dashboard's own port, or that port cannot be read): use a row below and do not ask them for it. |
 | **agent-browser** (`vercel-labs/agent-browser`) | `agent-browser open <url>` then `screenshot <path>`; `snapshot -i` for refs, `screenshot --full` for a whole page, `screenshot --annotate` for numbered element labels, `diff screenshot --baseline before.png` for a pixel diff, `a11y` for an axe-core audit. Batch a whole flow in one call with `agent-browser batch`. | A standalone Rust CLI (`npm install -g agent-browser` plus `agent-browser install`); it drives its own Chrome, so frames land on disk and do **not** appear in the chat's live view. Reach for it when it is already installed, or when you specifically want annotated frames, a baseline pixel diff, or the a11y audit. |
 | **Scripted Playwright** | the `pod-e2e` runner, or a repo capture harness under `website/scripts/`, writing PNGs to a directory. | The right choice for many deterministic frames or a repeatable harness in CI, and it keeps this loop working on a host with no browser set up at all. |
 
@@ -76,8 +76,9 @@ visual verification you did not do. Say plainly that you verified the code but n
 the rendering, and name the fix. Give the USER the one-click route rather than only
 a command they have to paste: **Settings → Browser** installs the browser engine
 on the gateway's machine (and connects their own Chrome on a desktop). The same
-page holds **Local preview origins**, where they list the `host:port` your dev
-server binds so the `browser` tool may open it. `agent-browser` installs with its
+page holds **More → Local addresses**, where they list the `host:port` your dev
+server binds so the `browser` tool may open it in every chat; in this one it is enough
+that they write it. `agent-browser` installs with its
 own commands, and scripted Playwright via `pod-e2e` needs no browser set up at
 all. There is no Browser Mode setting to switch on.
 
@@ -105,10 +106,10 @@ to the other two backends unchanged; only the navigate and screenshot calls diff
    Include the auth token in the URL when the app needs one; a screenshot of a 403
    page verifies nothing. The result carries the URL and title, enough to confirm
    you landed on the right page. **A refusal here is the loopback gate**, not a
-   broken install: the origin is not in the user's list. Say so and either ask
-   them to add it or switch to another backend; never try to widen the gate.
+   broken install: the user did not name the origin here or list it. Say so and either ask
+   them to write it or switch to another backend; never try to widen the gate.
    If the refusal says listing will not help, switch to another backend and do
-   not ask them to add it.
+   not ask them for it.
 4. **Screenshot** with `browser(op="screenshot")` and take the path it returns,
    then **read the file** and actually check it: is the surface you changed
    present, laid out, and legible? A screenshot you never looked at is not

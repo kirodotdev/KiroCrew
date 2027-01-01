@@ -561,8 +561,8 @@ async def test_model_text_that_spells_the_failure_report_is_text(tmp_path: Path)
     assert events[-1].stop_reason == "end_turn"
 
 
-# How pi-acp answers the failing turn's prompt: 0.0.35, as captured, with ``end_turn``;
-# 0.0.36 with this JSON-RPC error, its live capture's last frame.
+# How pi-acp answers the failing turn's prompt: 0.0.36, as captured, with this
+# JSON-RPC error, its live capture's last frame; 0.0.35 with ``end_turn``.
 _PI_ACP_0036_PROMPT_ERROR = {
     "code": -32603,
     "message": "Internal error: Could not load credentials from any providers",
@@ -587,8 +587,10 @@ def _model_error_turn(
     # The turn begins after the session/new and set-model answers (ids 1-3).
     start = next(i for i, f in enumerate(frames) if f.get("id") == 3) + 1
     turn = frames[start:]
-    assert turn[-1]["result"] == {"stopReason": "end_turn"}
-    if pi_acp == "0.0.36":
+    assert turn[-1]["error"] == _PI_ACP_0036_PROMPT_ERROR
+    if pi_acp == "0.0.35":
+        turn[-1] = {"jsonrpc": "2.0", "id": turn[-1]["id"], "result": {"stopReason": "end_turn"}}
+    else:
         turn[-1] = {"jsonrpc": "2.0", "id": turn[-1]["id"], "error": error}
     client, reader = _client(tmp_path, None)
     client._pi_gate_nonce = meta["gate_envelope_nonce"]

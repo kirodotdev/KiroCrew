@@ -30,7 +30,7 @@ from session_storage_helpers import (  # noqa: F401 -- fixtures are requested by
 )
 
 from conftest import requires_symlinks
-from kiro_crew import session_storage
+from kiro_crew import platform_compat, session_storage
 from kiro_crew.history import transcript_stem
 from kiro_crew.session_storage import SessionIndex, SessionStorageError
 from kiro_crew.testing.links import make_dir_link
@@ -183,6 +183,17 @@ def _crew_log_exists(unit_id: str) -> bool:
     return CrewLog.exists(KIND_SESSION, unit_id)
 
 
+def _staged_logs(batch_id: str, **sizes: int) -> Path:
+    """A batch's crew-log staging with one ``<name>/log.jsonl`` of each size."""
+    from kiro_crew.crew_log.store import crew_log_trash_root
+
+    staging = crew_log_trash_root() / batch_id
+    for name, size in sizes.items():
+        (staging / name).mkdir(parents=True)
+        (staging / name / "log.jsonl").write_text("x" * size, encoding="utf-8")
+    return staging
+
+
 class TestCrewLogsAreTheSessions:
     """A session's crew logs are measured, reclaimed and restored with it.
 
@@ -263,6 +274,140 @@ class TestCrewLogsAreTheSessions:
         assert freed >= batch.bytes
         assert not (crew_log_trash_root() / batch.batch_id).exists()
         assert not _crew_log_exists("acp-before-reset")
+
+    def test_a_held_crew_log_is_not_counted_as_freed_and_its_folder_is_named(
+        self, stores: tuple[Path, Path], caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """One locked file costs its own bytes, not its siblings', and is never silent.
+
+        On Windows the file is really held open; elsewhere the coarse path is forced and
+        its unlink refuses the way that hold does.
+        """
+        staging = _staged_logs("batch-1", held=100, free=10)
+        held = staging / "held" / "log.jsonl"
+        with pytest.MonkeyPatch.context() as patched, held.open("rb"):
+            if os.name != "nt":
+                real_unlink = platform_compat.PinnedDirectory.unlink
+
+                def _unlink(pinned: platform_compat.PinnedDirectory, name: str) -> None:
+                    if Path(pinned.path, name).resolve() == held.resolve():
+                        raise PermissionError(errno.EACCES, "held by another process", name)
+                    real_unlink(pinned, name)
+
+                patched.setattr(session_storage, "_FD_SAFE_DELETE", False)
+                patched.setattr(platform_compat.PinnedDirectory, "unlink", _unlink)
+            with caplog.at_level("WARNING", logger=session_storage.logger.name):
+                assert session_storage._discard_crew_staging("batch-1") == 10
+
+        assert [path for path in staging.rglob("*") if path.is_file()] == [held]
+        assert f"the rest is in {staging}" in caplog.text
+
+    def test_a_session_named_like_the_manifest_is_emptied_too(
+        self, stores: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Crew-log staging has no manifest: that name can only be a session's folder."""
+        staging = _staged_logs("batch-1", **{session_storage.MANIFEST_NAME: 10})
+        monkeypatch.setattr(session_storage, "_FD_SAFE_DELETE", False)
+
+        assert session_storage._discard_crew_staging("batch-1") == 10
+        assert not staging.exists()
+
+    def test_a_staging_that_only_held_logs_back_goes_without_a_warning(
+        self,
+        stores: tuple[Path, Path],
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Releasing the holds removes the whole staging, so the sweep finds nothing."""
+        session_storage._record_crew_holds("batch-1", "uid-1", ["acp-1"])
+        staging = session_storage._crew_staging("batch-1")
+        assert staging.is_dir()
+        monkeypatch.setattr(session_storage, "_FD_SAFE_DELETE", False)
+
+        with caplog.at_level("WARNING", logger=session_storage.logger.name):
+            session_storage._discard_crew_staging("batch-1")
+
+        assert not staging.exists()
+        assert "could not all be removed" not in caplog.text
+
+    def test_what_cannot_be_read_hides_nothing_else_from_the_sums(
+        self, stores: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A folder that cannot be listed is left out of each sum; its sibling counts."""
+        staging = _staged_logs("batch-1", locked=100, free=10)
+        real_scandir = os.scandir
+        real_child = platform_compat.PinnedDirectory.child_if_real_dir
+
+        def _scandir(path="."):
+            if not isinstance(path, int) and Path(path).name == "locked":
+                raise PermissionError(errno.EACCES, "access is denied", str(path))
+            return real_scandir(path)
+
+        def _child(pinned: platform_compat.PinnedDirectory, name: str):
+            if name == "locked":
+                raise PermissionError(errno.EACCES, "access is denied", name)
+            return real_child(pinned, name)
+
+        monkeypatch.setattr(session_storage, "_FD_SAFE_DELETE", False)
+        with monkeypatch.context() as patched:
+            patched.setattr(os, "scandir", _scandir)
+            patched.setattr(platform_compat.PinnedDirectory, "child_if_real_dir", _child)
+            assert session_storage._tree_bytes(staging) == 10
+            assert session_storage._discard_crew_staging("batch-1") == 10
+
+        assert not (staging / "free").exists()
+        assert (staging / "locked" / "log.jsonl").is_file()
+
+    @pytest.mark.parametrize("where", ["in-a-session", "for-a-session", "for-the-batch"])
+    def test_a_link_in_the_crew_log_trash_is_not_counted_or_followed(
+        self,
+        stores: tuple[Path, Path],
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        where: str,
+    ) -> None:
+        """On Windows the link is a junction, which a directory scan reports as a directory.
+
+        The target holds a ``held`` list too: releasing holds must not reach it.
+        """
+        target = tmp_path / "elsewhere"
+        target.mkdir()
+        (target / "kept.txt").write_text("x" * 100, encoding="utf-8")
+        (target / "held").write_text("acp-other\n", encoding="utf-8")
+        root = _staged_logs("batch-1", free=10).parent
+        batch = "batch-2" if where == "for-the-batch" else "batch-1"
+        link = (
+            root
+            / {
+                "in-a-session": "batch-1/free/link",
+                "for-a-session": "batch-1/linked",
+                "for-the-batch": "batch-2",
+            }[where]
+        )
+        make_dir_link(link, target)
+        expected = 0 if where == "for-the-batch" else 10
+        monkeypatch.setattr(session_storage, "_FD_SAFE_DELETE", False)
+
+        assert session_storage._tree_bytes(root / batch) == expected
+        assert session_storage._discard_crew_staging(batch) == expected
+        assert sorted(child.name for child in target.iterdir()) == ["held", "kept.txt"]
+
+    def test_a_crew_log_trash_on_another_drive_is_still_emptied(
+        self, stores: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """The trash folder itself may be a link the user made; it empties as it did."""
+        from kiro_crew.crew_log.store import crew_log_trash_root
+
+        real = tmp_path / "other-drive"
+        real.mkdir()
+        crew_log_trash_root().parent.mkdir(parents=True, exist_ok=True)
+        make_dir_link(crew_log_trash_root(), real)
+        _staged_logs("batch-1", free=10)
+        assert (real / "batch-1").is_dir()
+        monkeypatch.setattr(session_storage, "_FD_SAFE_DELETE", False)
+
+        assert session_storage._discard_crew_staging("batch-1") == 10
+        assert not (real / "batch-1").exists()
 
     @pytest.mark.parametrize("coarse", [False, True], ids=["platform-delete", "coarse-delete"])
     def test_the_empty_job_total_is_what_the_delete_frees(
@@ -373,7 +518,7 @@ class TestCrewLogsAreTheSessions:
         def _unlistable(**_kwargs):
             raise OSError(errno.EIO, "injected crew-log listing failure")
 
-        def _unwalkable(_directory: Path):
+        def _unwalkable(_directory: Path, **_kwargs):
             raise OSError(errno.EIO, "injected crew-log walk failure")
 
         with monkeypatch.context() as patch:

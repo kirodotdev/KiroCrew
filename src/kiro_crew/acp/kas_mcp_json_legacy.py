@@ -66,14 +66,14 @@ def _read(path: Path) -> frozenset[str] | None:
     would also record the files written since the first run.
     """
     try:
-        raw = path.read_text(encoding="utf-8")
+        raw = path.read_bytes()
     except FileNotFoundError:
         return None
     except OSError:
         logger.warning("%s cannot be read; no agent file keeps mcp.json servers", path)
         return frozenset()
     try:
-        names = json.loads(raw).get("agents")
+        names = json.loads(raw.decode("utf-8")).get("agents")
     except (ValueError, AttributeError):
         names = None
     if not isinstance(names, list):

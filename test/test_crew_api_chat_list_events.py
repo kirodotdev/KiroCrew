@@ -124,7 +124,13 @@ def _started(*rows: dict[str, Any]) -> tuple[_World, Any]:
 
 def test_the_first_list_with_no_book_reports_every_listed_chat_after_an_earlier_cursor(log) -> None:
     cursor = log.events_after(OWNER_STREAM, 0, 0)["latest_seq"]
-    world = _World(_row("c1", 1), _row("c2", 2), _row("hidden", 3, memory_mode="incognito"))
+    world = _World(
+        _row("c1", 1),
+        _row("c2", 2),
+        _row("hidden", 3, memory_mode="incognito"),
+        # A chat an app made with chats:write (crew_api_app_chats) is not reported either.
+        _row("grant-chat", 4, app="local-grant:grt_AAAAAAAAAAAAAAAA"),
+    )
     book = list_events._Book()
     world.compare(book)
     assert book.rows is not None and set(book.rows) == {_chat("c1"), _chat("c2")}
@@ -216,9 +222,10 @@ def test_an_idle_chats_activity_time_is_a_change(log) -> None:
         ({"memory_mode": "incognito"}, None),
         ({}, _slot(_pending_memory_mode="temporary")),
         ({"app": "another-app"}, None),
+        ({"app": "local-grant:grt_AAAAAAAAAAAAAAAA"}, None),
         ({}, _slot(channel_origin=True)),
     ],
-    ids=["temporary", "incognito", "switching", "app-owned", "channel"],
+    ids=["temporary", "incognito", "switching", "app-owned", "grant-chat", "channel"],
 )
 def test_a_chat_leaving_and_rejoining_the_list_is_closed_and_created(log, left, slot) -> None:
     world, book = _started(_row("c1", 1))

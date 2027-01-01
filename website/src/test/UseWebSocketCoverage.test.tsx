@@ -419,7 +419,7 @@ describe('useWebSocket frame router', () => {
     }
   })
 
-  it.each(['live', 'reconciled'])('fences %s approval commands while preserving its purpose policy', async delivery => {
+  it.each(['live', 'reconciled'])('fences %s approval commands and says what the call is for', async delivery => {
     const approval = {
       id: 'ap-literal', instance: 'inst-ap-literal', source: 'cron', tool: 'execute_bash',
       tool_input: 'echo ```; rm -rf *cache*', tool_purpose: '**Reason:** cleanup', ts: 5,
@@ -432,8 +432,7 @@ describe('useWebSocket frame router', () => {
       act(() => { ws.simulateMessage({ type: 'approval', data: approval }) })
     }
     const note = testStore.getState().notifications.items.find(n => n.approval_id === approval.id)
-    const body = '**Source:** cron\n\n````approval-command\necho ```; rm -rf *cache*\n````'
-    expect(note?.body).toBe(delivery === 'live' ? `${body}\n\n**Reason:** cleanup` : body)
+    expect(note?.body).toBe('**Source:** cron\n\n````approval-command\necho ```; rm -rf *cache*\n````\n\n**Reason:** cleanup')
   })
 
   it('a fresh tab removes a stored approval row the authority no longer holds, and keeps the live one', async () => {
@@ -1231,13 +1230,12 @@ describe('useWebSocket frame router', () => {
       action.type === 'chat/sseSubagentSpawn' && action.payload?.id === 'ok')
     expect(chat().subagents['ok']?.status).toBe('running')
     expect(spawned).toHaveLength(1)
-    expect(chat().subagents['no']?.status).toBe('error')
-    // Same verbatim ErrorNotice slot as the expiry path: a rejection must land
-    // as the catalog sentence, never as the raw `rejected` decision token.
-    const rejectedCopy = i18nT('hooks.useWebSocket.approval_rejected')
-    expect(rejectedCopy).toBe('The approval was rejected, so the request was denied.')
-    expect(chat().subagents['no']?.error).toBe(rejectedCopy)
-    expect(chat().subagents['no']?.error).not.toBe('rejected')
+    // The person's own no is a stop, never the error an expiry is.
+    expect(chat().subagents['no']?.status).toBe('stopped')
+    expect(chat().subagents['no']?.startRejected).toBe(true)
+    expect(chat().subagents['no']?.error).toBeUndefined()
+    // The row shows this catalog sentence, never the raw `rejected` token.
+    expect(i18nT('hooks.useWebSocket.approval_rejected')).toBe('The approval was rejected. The request was denied.')
   })
 
   it('retires an expired approval with the stale vocabulary, not as a rejection', () => {
@@ -1294,7 +1292,7 @@ describe('useWebSocket frame router', () => {
     // The card renders this value verbatim under its error label, so the wire
     // token must arrive as the catalog sentence, not as the machine word.
     const expiredCopy = i18nT('hooks.useWebSocket.approval_wait_expired')
-    expect(expiredCopy).toBe('The approval wait expired, so the request was denied.')
+    expect(expiredCopy).toBe('The approval wait expired. The request was denied.')
     expect(doneFor('agent-x')[0][0].payload.error).toBe(expiredCopy)
     expect(doneFor('agent-x')[0][0].payload.error).not.toBe('expired')
     expect(chat().subagents['agent-x']?.status).toBe('error')
@@ -1349,10 +1347,8 @@ describe('useWebSocket frame router', () => {
         })
       })
       expect(lifecycleFor('no')).toHaveLength(1)
-      const rejectedCopy = i18nT('hooks.useWebSocket.approval_rejected')
-      expect(lifecycleFor('no')[0][0].payload.error).toBe(rejectedCopy)
-      expect(lifecycleFor('no')[0][0].payload.error).not.toBe('rejected')
-      expect(chat().subagents['no']?.status).toBe('error')
+      expect(chat().subagents['no']?.status).toBe('stopped')
+      expect(chat().subagents['no']?.startRejected).toBe(true)
     } finally {
       vi.useRealTimers()
     }
@@ -1486,6 +1482,15 @@ describe('useWebSocket frame router', () => {
     })
     const steer = chat().messages.find(m => m.content === 'B mid-turn')
     expect(steer?.meta?.author).toEqual(author)
+  })
+
+  it("a card answer's steer echo keeps its card, so the row is drawn as that card at once", () => {
+    const { ws } = mount()
+    const meta = { decisionCardId: 'card-1', decisionCardFace: { title: 'Ship it?' } }
+    act(() => {
+      ws.simulateMessage({ type: 'steer_push', data: { slot: ACTIVE, content: 'Ship', ts: '34', meta } })
+    })
+    expect(chat().messages.find(m => m.content === 'Ship')?.meta).toMatchObject(meta)
   })
 
   it('a steer echo keeps its paste blocks and knowledge mark, so another tab draws the chips', () => {

@@ -74,6 +74,7 @@ const UPDATE_ERROR_KEYS = {
   integrity: 'pages.settings.aboutPanel.update_error_integrity',
   misconfigured: 'pages.settings.aboutPanel.update_error_misconfigured',
   diskSpace: 'pages.settings.aboutPanel.update_error_disk_space',
+  reopenFirst: 'pages.settings.aboutPanel.update_error_reopen_first',
   unknown: 'pages.settings.aboutPanel.update_error_unknown',
   installUnknown: 'pages.settings.aboutPanel.update_error_install_unknown',
   gatewayStillRunning: 'pages.settings.aboutPanel.update_error_gateway_still_running',
@@ -110,6 +111,7 @@ function updateErrorText(st: UpdateState | null | undefined): string {
     case 'integrity': return i18nT(UPDATE_ERROR_KEYS.integrity)
     case 'misconfigured': return i18nT(UPDATE_ERROR_KEYS.misconfigured)
     case 'disk-space': return i18nT(UPDATE_ERROR_KEYS.diskSpace)
+    case 'reopen-first': return i18nT(UPDATE_ERROR_KEYS.reopenFirst)
     // The command itself renders beside this text (gatewayStopCommand), so the
     // sentence points at it; without a command the install generic applies.
     case 'gateway-still-running':
@@ -537,13 +539,15 @@ export function AboutPanel() {
   const cardFailedPhase = updateState?.phase === 'download' || updateState?.phase === 'install'
   const cardFailed = cardState === 'error' && cardFailedPhase
   const cardInstallFailed = cardState === 'error' && updateState?.phase === 'install'
+  // Retry from this window ends in the same refusal: only a newly opened app installs.
+  const mustReopen = cardInstallFailed && updateState?.code === 'reopen-first'
   // An install refused because the gateway kept running: the error text ends
   // by pointing at the command that stops it, rendered right under it.
   const refusedStopCommand = cardInstallFailed ? gatewayStopCommand(updateState) : null
   // The quit-time install keeps the card: the person sees each real stage until
   // the app quits, which takes the card with it.
   const cardInstalling = cardState === 'installing'
-  // The bytes are here and Windows unpacks them: nothing downloads any more.
+  // The bytes are here and the app unpacks them: nothing downloads any more.
   const cardPreparing = cardState === 'downloading' && updateState?.stage === 'preparing'
   const showUpdateCard = !checking && (cardState === 'found' || cardState === 'available' || cardState === 'downloading' || cardState === 'downloaded' || cardInstalling || cardFailed)
   const cardBusy = cardState === 'available' || cardState === 'downloading'
@@ -582,7 +586,7 @@ export function AboutPanel() {
           </span>
         </div>
         <div className="shrink-0">
-          {ctaOwnedByRequest || cardInstalling || cardPreparing ? null : cardReady ? (
+          {ctaOwnedByRequest || cardInstalling || cardPreparing || mustReopen ? null : cardReady ? (
             // Armed: the click is done and nothing restarts by itself, so the
             // control is the plain Restart now (a quit whose install runs).
             updateArmed ? (

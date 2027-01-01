@@ -18,13 +18,15 @@ conductor waits for its report. That turn opens with the marks of the turn that 
 A conductor reads its worker's card as open too, so its next prompt says when such a card
 closed with nothing approved (:func:`tell_conductor`): it would go on to ask for an answer.
 
-:func:`record_stop` closes the open cards at a stop, writes a row in each chat and keeps what
+:func:`record_stop` closes the open cards at a stop, those that wait to start a sub-agent
+included (:func:`_close_start_cards`), writes a row in each chat and keeps what
 their agents are still to hear, marks included, in a signed record the sandbox masks
 (:mod:`kiro_crew.kept_grants`). :func:`take_after_start` takes that record once.
 
 A crash runs no stop. So the same is kept for the cards open now, each time one opens or
 closes (:func:`note_open_cards`), and a start that finds it writes the rows and the notes. It
-starts no turn: after a crash no chat goes on by itself.
+starts no turn: after a crash no chat goes on by itself. The background jobs that run now are
+kept in the same record (:mod:`kiro_crew.dashboard.crash_jobs`).
 
 Spec: ``docs/system-specs/modules/learn-cron-dashboard.md`` (Approval prompts).
 """
@@ -42,8 +44,8 @@ from collections.abc import Collection
 from typing import Any
 
 from kiro_crew import kept_grants
-from kiro_crew.dashboard import deferred_approvals
-from kiro_crew.dashboard.approval_opener import OpenerMarks, marks_to_reopen
+from kiro_crew.dashboard import crash_jobs, deferred_approvals
+from kiro_crew.dashboard.approval_opener import NO_OPENER, OpenerMarks, marks_to_reopen
 from kiro_crew.dashboard.state import APPROVAL_ANSWERED_RECOVERY_PREFIX
 from kiro_crew.external_message_contract import with_out_of_memory
 
@@ -74,12 +76,19 @@ _disk = threading.Lock()
 #: What every text here opens with.
 _HEAD = f"{APPROVAL_ANSWERED_RECOVERY_PREFIX}\n"
 _REJECTED = f"{_HEAD}The person rejected the call that was waiting for approval"
+#: How ``deferred_approvals.answer_text`` opens a refusal that was the host's own.
+_REFUSED = f"{_HEAD}The call that was waiting for approval was refused"
 _STOPPED = f"{_HEAD}The approval card for this call closed because the chat was stopped"
 _CLOSED = f"{_HEAD}The approval card for this call closed when Kiro Crew restarted"
 #: The same news for a turn the call's text is not for.
 _REJECTED_UNNAMED = (
     f"{_HEAD}A call of an earlier turn that was waiting for approval was rejected. It did not run and "
     "its card is closed. Do not make it again unless the person who wanted it asks for it."
+)
+_REFUSED_UNNAMED = (
+    f"{_HEAD}A call of an earlier turn that was waiting for approval was refused by Kiro Crew itself, "
+    "not by a person. It did not run and its card is closed. Do not make it again unless the "
+    "person who wanted it asks for it."
 )
 _STOPPED_UNNAMED = (
     f"{_HEAD}The approval card for a call of an earlier turn closed because the chat was stopped. "
@@ -91,6 +100,37 @@ _CLOSED_UNNAMED = (
     "answered it and the call did not run. There is no card to answer now. If the person who "
     "wanted the call asks for it again, make it again: that asks for approval anew."
 )
+#: What a chat that was closed with a card open is told once it is opened again.
+_CHAT_CLOSED = (
+    f"{_HEAD}An approval card of an earlier turn closed when this chat was closed. Nobody answered "
+    "it and the call did not run. There is no card to answer now, whatever the messages above say. "
+    "If the person still wants the call, make it again: that asks for approval anew."
+)
+#: What a fork is told of the cards open in the chat it was copied from. It is read later,
+#: when such a card can be answered already, so it does not say that one is open.
+_OPEN_ELSEWHERE = (
+    f"{_HEAD}This chat is a copy of another one. The approval card the copied messages speak of "
+    "was not copied: it belongs to the first chat, and an answer to it counts only there. "
+    "Nothing waits for approval in this chat."
+)
+
+
+def tell_closed_chat(state: Any, slot: Any) -> None:
+    """Keep for the agent of *slot*, a chat that is being closed, that its open card closed
+    too: the chat can be opened again, and its messages say that a call waits."""
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.owner_actions import notes
+
+    if slot.memory_mode == "persistent":
+        notes.hold(state, effective_session_key(slot), _CHAT_CLOSED)
+
+
+def tell_fork(slot: Any, fork: Any) -> None:
+    """Tell *fork*'s agent, in its first prompt, that the cards *slot* has open are not here:
+    the copied transcript says that a call waits."""
+    if deferred_approvals.open_card_rows(slot):
+        fork._pending_subagent_failures.append(_OPEN_ELSEWHERE)
+
 
 #: What ended a worker's card, as its conductor is told (:func:`tell_conductor`).
 BY_REJECTION = "the call was rejected"
@@ -188,6 +228,8 @@ def for_turn(lines: list[str], *, chats_own: bool) -> list[str]:
 def _unnamed(line: str) -> str:
     if line.startswith(_REJECTED):
         return _REJECTED_UNNAMED
+    if line.startswith(_REFUSED):
+        return _REFUSED_UNNAMED
     if line.startswith(_STOPPED):
         return _STOPPED_UNNAMED
     return _CLOSED_UNNAMED if line.startswith(_CLOSED) else line
@@ -204,12 +246,39 @@ def ask_for_report(state: Any, slot: Any, text: str) -> str:
     return text + _REPORT_AGAIN if is_worker(state, slot) else text
 
 
-def tell_rejected(state: Any, slot: Any, entry: Any, text: str) -> None:
+def _in_panel(slot: Any, card: Any) -> bool:
+    """Whether the desktop agent's panel shows the request of the row *card* of *slot*: no other
+    one, and no other run of the routine, began since. The page reads the rows so, too
+    (``desktopAgentFeed``)."""
+    from kiro_crew.dashboard.desktop_agent_sessions import is_desktop_chat
+
+    for row in reversed(slot.messages if is_desktop_chat(slot) else []):
+        meta = row.get("meta") or {}
+        if row is card or meta.get("routine") or (row["role"] == "user" and not meta.get("steer")):
+            return row is card
+    return False
+
+
+async def tell_rejected(state: Any, slot: Any, entry: Any, text: str) -> None:
     """Tell *slot*'s agent of a plain rejection of the card *entry*, which no turn was told."""
+    from kiro_crew.dashboard import desktop_replies
+    from kiro_crew.dashboard.state import append_and_surface
+
     if is_worker(state, slot):
         start_turn(state, slot, text, entry.asked_by, saves_nothing=entry.saves_nothing)
-    else:
-        slot._pending_subagent_failures.append(_note(entry, rejected_note(entry.named)))
+        return
+    failed = text.startswith(_REFUSED)
+    told = text if failed else rejected_note(entry.named)
+    slot._pending_subagent_failures.append(_note(entry, told))
+    if not _in_panel(slot, entry.row):
+        return
+    # It shows the agent's last words, which say that the card waits.
+    line = await desktop_replies.not_allowed(slot, failed=failed)
+    # Still, once the settings are read. One line does for all of its cards.
+    shown = _in_panel(slot, entry.row) and slot.messages[-1]["content"] != line
+    if shown and not slot.is_closing:
+        meta = {"localCommand": True, "ending": "not-done"}
+        append_and_surface(state, slot, "assistant", line, "msg msg-a", meta=meta)
 
 
 def tell_stopped(state: Any, slot: Any, entry: Any) -> None:
@@ -304,8 +373,12 @@ async def record_stop(state: Any, *, restart: bool, woken: Collection[str] = ())
     try:
         setattr(state, _OPEN_STOPS_ATTR, _stops(state) + 1)
         ready = getattr(state, _OPEN_READY_ATTR, False) is True
-        rows: list[tuple[Any, str]] = []
+        rows: _ConductorRows = {}
         items = _close_cards(state, frozenset(woken), rows)
+        try:
+            items += await _close_start_cards(state, frozenset(woken), rows)
+        except Exception:  # noqa: BLE001 -- the other cards' news is still kept
+            logger.warning("closed approval cards: a sub-agent's start was not told", exc_info=True)
         items += _untold(state)
         try:
             await asyncio.wait_for(asyncio.to_thread(_save, items, restart, ready), timeout=2.0)
@@ -316,56 +389,147 @@ async def record_stop(state: Any, *, restart: bool, woken: Collection[str] = ())
         logger.warning("closed approval cards: the stop was not fully recorded", exc_info=True)
 
 
+@dataclasses.dataclass(frozen=True)
+class _Closed:
+    """One card a stop closed, as its chat is told of it."""
+
+    #: How the agent is told which call it was, and the row's words for it.
+    named: str
+    title: str
+    asked_by: OpenerMarks
+    saves_nothing: bool
+    #: Whether the chat's own agent made the call: only then is it told.
+    agents_own: bool = True
+
+
+#: The rows due in the conductors' chats, each with its chat, by conductor and worker: one for
+#: a worker whose tool's card and start card both closed.
+_ConductorRows = dict[tuple[str, str], tuple[Any, str]]
+
+
 def _close_cards(
-    state: Any, woken: frozenset[str], conductor_rows: list[tuple[Any, str]]
+    state: Any, woken: frozenset[str], conductor_rows: _ConductorRows
 ) -> list[dict[str, Any]]:
     """Close each open card with a row in its chat; what the agents are to hear.
 
     The rows due in a worker's conductor go to *conductor_rows*, each with its chat.
     """
+    items: list[dict[str, Any]] = []
+    lineage: _Lineage | None = None
+    for slot in list(state._slots.values()):
+        closed = []
+        for entry in list(slot._deferred_approvals.values()):
+            if entry.future.done():
+                continue
+            # Its Slack post closes too: a click there after the start would find no card.
+            deferred_approvals.retire(slot, entry.request_id)
+            title = _title(entry)
+            closed.append(_Closed(entry.named, title, entry.asked_by, entry.saves_nothing))
+        if closed:
+            lineage = lineage or _lineage(state)
+            items += _tell_closed(state, slot, closed, woken, conductor_rows, lineage)
+    return items
+
+
+async def _close_start_cards(
+    state: Any, woken: frozenset[str], conductor_rows: _ConductorRows
+) -> list[dict[str, Any]]:
+    """:func:`_close_cards` for the cards that wait to start a sub-agent.
+
+    No turn waits on one, and the run it would start has no record on disk: the next start
+    knows of neither.
+    """
+    from kiro_crew.dashboard.answering_mode import run_follows
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.dashboard.deny_override import _crew_is_owners_alone
+    from kiro_crew.dashboard.state import _displaying_slot
+    from kiro_crew.subagent_manager.admission.spawn_preview import spawn_approval_reason
+    from kiro_crew.subagent_manager.start_cards import cancel_rows, close_waiting
+
+    items: list[dict[str, Any]] = []
+    in_chat: dict[str, tuple[Any, list[_Closed]]] = {}
+    manager = getattr(state, "subagents", None)
+    runs = close_waiting(manager)
+    # Read now: the ended wait takes its card off this list.
+    shown = {run.id: (state._pending_approvals.get(f"spawn:{run.id}") or {}) for run in runs}
+    # The queue says that a run never started before its chat does.
+    for run in await cancel_rows(manager, runs):
+        asked = spawn_approval_reason(run.task)
+        named = f"{asked}\nThe sub-agent {run.id} never started, so it sends no answer."
+        # Whose turn asked is known only for a turn of the chat's own.
+        own = _crew_is_owners_alone() and run_follows(run)
+        slot = state._slots.get(shown[run.id].get("slot")) or _displaying_slot(
+            state, run.root_session_key or run.parent_session_key
+        )
+        card = _Closed(
+            named=named,
+            title=f"Start sub-agent: {asked.removeprefix('spawn_run(').removesuffix(')')}",
+            asked_by=OpenerMarks() if own else OpenerMarks(NO_OPENER),
+            saves_nothing=run.memory_mode != "persistent",
+            agents_own=slot is None or effective_session_key(slot) == run.parent_session_key,
+        )
+        if slot is not None:
+            in_chat.setdefault(slot.key, (slot, []))[1].append(card)
+        elif run.depth == 1 and not card.saves_nothing:
+            # A channel's conversation no tab shows: its next turn reads the note.
+            text = _note(card, closed_text(named))
+            items.append({"slot": "", "session": run.parent_session_key, "text": text})
+    lineage = _lineage(state) if in_chat else None
+    for slot, closed in in_chat.values():
+        items += _tell_closed(state, slot, closed, woken, conductor_rows, lineage)
+    return items
+
+
+def _tell_closed(
+    state: Any,
+    slot: Any,
+    closed: list[_Closed],
+    woken: frozenset[str],
+    conductor_rows: _ConductorRows,
+    lineage: _Lineage | None,
+) -> list[dict[str, Any]]:
+    """Write a row in *slot* for each card in *closed*; what its agent is to hear."""
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
     from kiro_crew.dashboard.slot_projection import turn_in_flight
     from kiro_crew.dashboard.state import _cut_streamed_segment, append_and_surface
 
     items: list[dict[str, Any]] = []
-    lineage: _Lineage | None = None
-    for slot in list(state._slots.values()):
-        cards = [entry for entry in slot._deferred_approvals.values() if not entry.future.done()]
-        if not cards:
+    # A turn may be streaming: its text so far stays whole above the rows.
+    _cut_streamed_segment(slot)
+    worker = is_worker(state, slot, lineage)
+    turn = worker and slot.key not in woken and not turn_in_flight(slot)
+    if worker and (conductor := conductor_of(state, slot, lineage)) is not None:
+        tell_conductor(state, slot, BY_RESTART, lineage)
+        conductor_rows[conductor.key, slot.key] = (conductor, _conductor_row(slot))
+    for card in closed:
+        # The row names the call, so it stays where the asking turn's rows do.
+        meta = with_out_of_memory(None) if card.saves_nothing else None
+        row = _card_row(card.title, worker=worker)
+        append_and_surface(state, slot, "notice", row, "msg msg-warn", meta=meta)
+        # An incognito chat: no later start brings it back, and it leaves no file.
+        if slot.memory_mode != "persistent" or not card.agents_own:
             continue
-        # A turn may be streaming: its text so far stays whole above the rows.
-        _cut_streamed_segment(slot)
-        lineage = lineage or _lineage(state)
-        worker = is_worker(state, slot, lineage)
-        turn = worker and slot.key not in woken and not turn_in_flight(slot)
-        if worker and (conductor := conductor_of(state, slot, lineage)) is not None:
-            tell_conductor(state, slot, BY_RESTART, lineage)
-            conductor_rows.append((conductor, _conductor_row(slot)))
-        for entry in cards:
-            # Its Slack post closes too: a click there after the start would find no card.
-            deferred_approvals.retire(slot, entry.request_id)
-            # The row names the call, so it stays where the asking turn's rows do.
-            meta = with_out_of_memory(None) if entry.saves_nothing else None
-            row = _card_row(entry, worker=worker)
-            append_and_surface(state, slot, "notice", row, "msg msg-warn", meta=meta)
-            if slot.memory_mode != "persistent":
-                continue  # No later start brings this chat back, and it leaves no file.
-            item = {
-                "slot": slot.key,
-                "session": effective_session_key(slot),
-                "text": _note(entry, closed_text(entry.named)),
-            }
-            if turn:
-                item["turn_text"] = closed_text(entry.named)
-                item["marks"] = dataclasses.asdict(entry.asked_by)
-                item["saves_nothing"] = entry.saves_nothing
-            items.append(item)
+        item = {
+            "slot": slot.key,
+            "session": effective_session_key(slot),
+            "text": _note(card, closed_text(card.named)),
+        }
+        if turn and card.asked_by.opener != NO_OPENER:
+            item["turn_text"] = closed_text(card.named)
+            item["marks"] = dataclasses.asdict(card.asked_by)
+            item["saves_nothing"] = card.saves_nothing
+        items.append(item)
     return items
 
 
-def _card_row(entry: Any, *, worker: bool) -> str:
-    """The row a chat shows of the card *entry* that this process's end closed."""
-    title = entry.named.split("\n", 1)[0][:_ROW_TITLE_MAX]
+def _title(entry: Any) -> str:
+    """A row's words for the call of the card *entry*."""
+    return entry.named.split("\n", 1)[0]
+
+
+def _card_row(title: str, *, worker: bool) -> str:
+    """The row a chat shows of the card for *title* that this process's end closed."""
+    title = title[:_ROW_TITLE_MAX]
     row = f'⚠ The approval card for "{title}" closed when Kiro Crew restarted. It did not run.'
     # A worker is told by itself, and asks anew when it still needs the call.
     return row if worker else f"{row} Ask again to run it."
@@ -379,7 +543,7 @@ def _conductor_row(slot: Any) -> str:
     )
 
 
-async def _write_conductor_rows(state: Any, rows: list[tuple[Any, str]]) -> None:
+async def _write_conductor_rows(state: Any, rows: _ConductorRows) -> None:
     """Write each row in its conductor's chat, below its own words about a card that waits,
     which the person reads first. A chat nobody opened is read from the disk off the loop."""
     from kiro_crew.dashboard.state import (
@@ -388,7 +552,7 @@ async def _write_conductor_rows(state: Any, rows: list[tuple[Any, str]]) -> None
         load_window_off_loop,
     )
 
-    for conductor, row in rows:
+    for conductor, row in rows.values():
         await load_window_off_loop(conductor)
         _cut_streamed_segment(conductor)
         append_and_surface(state, conductor, "notice", row, "msg msg-warn")
@@ -410,14 +574,14 @@ def _untold(state: Any) -> list[dict[str, Any]]:
         queues += [("", session, lines) for session, lines in held.items()]
     for slot_key, session, lines in queues:
         items += [
-            # A build before the Stop's note knows no form of it to show a linked channel.
+            # A build before these two notes knows no form of them to show a linked channel.
             {
                 "slot": slot_key,
                 "session": session,
-                "text": _STOPPED_UNNAMED if line.startswith(_STOPPED) else line,
+                "text": _unnamed(line) if line.startswith((_STOPPED, _REFUSED)) else line,
             }
             for line in lines
-            if line.startswith(APPROVAL_ANSWERED_RECOVERY_PREFIX)
+            if line.startswith((APPROVAL_ANSWERED_RECOVERY_PREFIX, crash_jobs.NOTE_PREFIX))
         ]
     return items
 
@@ -510,7 +674,8 @@ def _read() -> tuple[list[dict[str, Any]], bool]:
 
 
 def note_open_cards(state: Any) -> None:
-    """Keep what the agents are to hear if this process dies now: a card opened or closed.
+    """Keep what the chats are to hear if this process dies now: a card opened or closed, or
+    a background job started or ended.
 
     Written off the loop, one write at a time. Before the last process's were read
     (:func:`take_after_start`) nothing is written over them.
@@ -535,7 +700,8 @@ async def _keep_open_cards(state: Any) -> None:
 
 
 def _open_items(state: Any) -> list[dict[str, Any]]:
-    """What each chat with an open card, and its conductor, is told after a crash."""
+    """What each chat with an open card or a running job, and its conductor, is told after a
+    crash."""
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
     items: list[dict[str, Any]] = []
@@ -552,7 +718,7 @@ def _open_items(state: Any) -> list[dict[str, Any]]:
                     "slot": slot.key,
                     "session": effective_session_key(slot),
                     "text": _note(entry, closed_text(entry.named)),
-                    "row": _card_row(entry, worker=worker),
+                    "row": _card_row(_title(entry), worker=worker),
                     "saves_nothing": entry.saves_nothing,
                 }
             )
@@ -566,7 +732,7 @@ def _open_items(state: Any) -> list[dict[str, Any]]:
                     "row": _conductor_row(slot),
                 }
             )
-    return items
+    return items + crash_jobs.open_items(state, lineage)
 
 
 def _stops(state: Any) -> int:
@@ -625,6 +791,8 @@ async def _show_rows(state: Any, items: list[dict[str, Any]]) -> None:
                 continue
             await load_window_off_loop(slot)
             meta = with_out_of_memory(None) if item.get("saves_nothing") is True else None
+            if isinstance(kind := item.get("kind"), str):
+                meta = {**(meta or {}), "kind": kind}
             row = str(item.get("row"))
             # A person can have started a turn here while other chats were restored.
             _cut_streamed_segment(slot)
@@ -638,7 +806,8 @@ async def _take_after_crash(state: Any) -> None:
     try:
         items = await asyncio.to_thread(_take_open)
         for item in items:
-            _queue_note(state, item)
+            if item.get("text"):  # A chat's own lost job is a row alone.
+                _queue_note(state, item)
         if items:
             task = asyncio.create_task(_show_rows(state, items), name="crash-card-rows")
             state._background_tasks.add(task)
@@ -737,7 +906,9 @@ __all__ = [
     "record_stop",
     "start_turn",
     "take_after_start",
+    "tell_closed_chat",
     "tell_conductor",
+    "tell_fork",
     "tell_rejected",
     "tell_stopped",
 ]

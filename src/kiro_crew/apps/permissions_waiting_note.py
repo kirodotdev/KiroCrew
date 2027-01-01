@@ -22,7 +22,8 @@ stored note once nothing waits (the app not installed, disabled, or nothing left
 to approve) and otherwise keeps it as it is. They are the enable route's approval
 (``grantsConsent``, an approval whose ``setup.onEnable`` rolls the app back
 included), the disable and uninstall routes, and the owner's site change on the
-app's page (``POST /api/apps/{name}/browser-sites``). An app disabled another way
+app's page (``POST /api/apps/{name}/browser-sites``). A Disconnect of a Connection does
+the same for every app with a note (:func:`settle`). An app disabled another way
 keeps its note until the next call for it. While a Crew API record or the owner's
 browser sites cannot be read, its page offers none of those entries, so a call that
 finds nothing waiting keeps the note rather than removing it over a failed read. A
@@ -35,7 +36,10 @@ watch recipe's separate yes (``browser_recipes.WATCH_FAMILY``), a site or a Crew
 entry its grant row does not stage (a site the owner removed, turned off or added
 there; every Crew API entry while what the owner approved cannot be read), and a
 framed-origin or link declaration that fails validation, which its row offers
-none of (a re-registration is not validated).
+none of (a re-registration is not validated). Connection tools are the ones the
+page can approve now (``connection_call_grants.connection_calls_waiting``): a tool
+approved under an older sign-in waits again, and one whose Connection has no
+readable sign-in does not wait, since the owner has to connect it first.
 
 The app listing reads the same set (:func:`has_permissions_waiting`), so a script
 can find every app waiting for approval without opening each page. So does the audit
@@ -117,6 +121,13 @@ def waiting_entries(
     # Only what the page's approval offers: it gives the watch yes on its own, and its
     # sites row stages no site the owner ruled on.
     held.pop(browser_recipes.WATCH_FAMILY, None)
+    # Connection tools wait per sign-in, which the stored names do not show. Deferred:
+    # it reaches crew_oauth, which the MCP listing path must not load.
+    from kiro_crew.apps import connection_call_grants  # noqa: PLC0415
+
+    held[connection_call_grants.GRANT_FAMILY] = connection_call_grants.connection_calls_waiting(
+        name, manifest
+    )
     if sites := held.get(browser_sites.GRANT_FAMILY):
         row = browser_sites.browser_sites_grant_row(name, manifest).get("browserSitesGrant", {})
         held[browser_sites.GRANT_FAMILY] = [s for s in sites if s in row.get("staged", ())]
@@ -241,6 +252,18 @@ async def publish(state: Any, name: str, before: dict[str, list[str]] | None = N
             "could not update the permissions-waiting note of app %r", name, exc_info=True
         )
         return False
+
+
+async def settle(state: Any) -> None:
+    """Remove each stored note whose app has nothing left to approve. ON the loop; total.
+
+    For a change that is not one app's own: a Disconnect ends the approval that a
+    waiting Connection tool offered. It never rings.
+    """
+    prefix = _key("")
+    keys = [str(n.get("key") or "") for n in getattr(state, "_notification_log", ())]
+    for key in dict.fromkeys(k for k in keys if k.startswith(prefix)):
+        await publish(state, key[len(prefix) :])
 
 
 async def _publish(state: Any, name: str, before: dict[str, list[str]] | None) -> bool:

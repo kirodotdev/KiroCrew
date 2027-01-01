@@ -23,7 +23,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
-from typing import TYPE_CHECKING, Awaitable, Callable
+from typing import TYPE_CHECKING, Awaitable, Callable, Mapping
 
 from kiro_crew import (
     agent_scratch,
@@ -31,16 +31,22 @@ from kiro_crew import (
     platform_compat,
     repo_checkout_guard,
 )
-from kiro_crew.acp import runtime_process_tree
+from kiro_crew.acp import runtime_process_tree, tool_commands
+from kiro_crew.acp.client_timeouts import _EOF_EXIT_GRACE_SECS
 from kiro_crew.acp.runtime_process_tree import ChildRecord, _capture_child_records, _get_child_pids
+from kiro_crew.acp.types import ACP_BACKEND_KAS
+from kiro_crew.background_pools import run_in_reclaim_pool
+from kiro_crew.close_slot import wait_outside_slot
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.runtime_ownership import authorize_runtime_kill
 from kiro_crew.sandbox import release_bound_agent_workspace
 from kiro_crew.session_pid import (
+    _marked_group_members,
     _pgroup_has_member_besides,
     _pid_gone_or_unmanaged,
     _replace_child_pids,
     _signal_orphaned_runtime_group,
+    _track_child_pids,
     _untrack_child_pids,
     _untrack_pid,
     _untrack_pid_if_dead,
@@ -175,7 +181,61 @@ def _release_stdin(process: asyncio.subprocess.Process) -> None:
         logger.debug("AcpRuntime kill: could not release the root's stdin", exc_info=True)
 
 
-def _prune_dead_descendants(saved: dict[int, ChildRecord]) -> list[int]:
+async def _engine_exits_on_eof(
+    runtime: AcpRuntime, process: asyncio.subprocess.Process, *, expected: bool
+) -> bool:
+    """Windows: let a KAS engine end itself before its tree is terminated.
+
+    The engine keeps a lease file per session it has open and deletes them as it
+    exits. Its next start reads a lease whose pid is alive as a session another
+    program owns and refuses the chat, and Windows soon gives a dead engine's pid
+    to another process. POSIX asks with SIGTERM; Windows has only a forced
+    termination, which leaves every lease behind, so stdin's EOF asks here.
+
+    Bounded by ``_EOF_EXIT_GRACE_SECS``; whatever still runs is terminated by the
+    caller. A kill of a runtime found dead or broken (not *expected*) does not wait.
+    Neither does a tree without a Job object: only the job still reaches a process
+    whose parent exited. The wait gives back the shutdown slot the caller holds, so a
+    gateway stop asks every engine at once and only the terminations stay bounded.
+
+    Returns whether the wait was cancelled. The caller terminates the tree first
+    and re-raises after, so a cancelled teardown leaves no process.
+    """
+    asks = (
+        expected
+        and runtime.acp_backend == ACP_BACKEND_KAS
+        and process.returncode is None
+        and platform_compat.windows_tree_keeps_job(process.pid)
+    )
+    if not asks:
+        return False
+    _release_stdin(process)
+    try:
+        await wait_outside_slot(_root_exits(process, _EOF_EXIT_GRACE_SECS))
+    except asyncio.CancelledError:
+        return True
+    if process.returncode is None:
+        logger.info(
+            "AcpRuntime: engine PID %d still ran %.1fs after its stdin closed; ending it",
+            process.pid,
+            _EOF_EXIT_GRACE_SECS,
+        )
+    return False
+
+
+async def _root_exits(process: asyncio.subprocess.Process, timeout: float) -> None:
+    """Return once *process* itself has exited, or after *timeout* seconds.
+
+    Polls ``returncode``: ``process.wait()`` wakes only once every pipe has closed, and
+    a descendant that inherited stdout holds one open until the tree is terminated.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while process.returncode is None and loop.time() < deadline:
+        await asyncio.sleep(_GROUP_EXIT_POLL_SECS)
+
+
+def _prune_dead_descendants(saved: Mapping[int, object]) -> list[int]:
     """Untrack the descendants that are gone; return the ones still alive.
 
     A descendant's entry is pruned by ITS OWN liveness, never by the root's
@@ -199,7 +259,7 @@ def _prune_dead_descendants(saved: dict[int, ChildRecord]) -> list[int]:
     return [pid for pid in saved if pid not in dead]
 
 
-#: How often a kill re-reads whether the group a root left behind has emptied.
+#: How often a kill re-reads whether a root, or the group it left behind, has exited.
 _GROUP_EXIT_POLL_SECS = 0.05
 
 
@@ -747,7 +807,8 @@ async def kill(self: AcpRuntime, *, expected: bool = False, reason: str = "") ->
         private_state = getattr(self, "_private_state_dir", None)
         if private_state is not None and self._process_tree_confirmed_dead:
             try:
-                await asyncio.to_thread(agent_scratch.sweep_dead_scratch, only=private_state.name)
+                # Its own pool: one tree, so it never waits behind the hourly sweep.
+                await run_in_reclaim_pool(agent_scratch.sweep_dead_scratch, only=private_state.name)
             except Exception:
                 logger.debug("private-state reclaim at kill failed", exc_info=True)
             self._private_state_dir = None
@@ -787,7 +848,7 @@ def teardown_leftovers_running(
     root_dead: bool,
     root_pid: int | None,
     root_start: str | None,
-    survivors: dict[int, ChildRecord],
+    survivors: Mapping[int, object],
 ) -> bool:
     """Whether a teardown's leftovers still run: its root, or a descendant it left.
 
@@ -810,7 +871,7 @@ def end_prompts_after_teardown(
     root_dead: bool,
     root_pid: int | None,
     root_start: str | None,
-    survivors: dict[int, ChildRecord],
+    survivors: Mapping[int, object],
 ) -> None:
     """End ``instance``'s unanswered prompts once its process tree is gone.
 
@@ -927,6 +988,7 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
         # which is why this must not be softened into a best-effort call.
         process = self._process
         pid = process.pid
+        cancelled = await _engine_exits_on_eof(self, process, expected=expected)
         try:
             try:
                 await platform_compat.terminate_windows_asyncio_tree(process)
@@ -978,6 +1040,8 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
         self._process_instance = ""
         self._scope_unit = ""
         # Tracking was retired by the shared drain under the original pin.
+        if cancelled:
+            raise asyncio.CancelledError
         return
 
     if self._process:
@@ -998,25 +1062,39 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
         # SIGTERM goes through it to its whole group, and only that group is
         # waited out below.
         root_held = self._root_identity() == "holds"
+        # An exit status already in hand is the proof the engine died before
+        # this kill; an unreadable identity alone is not.
+        exited_first = not root_held and self._process.returncode is not None
 
-        async def escalate_spawn_group() -> None:
-            if instance:
-                await asyncio.get_running_loop().run_in_executor(
-                    subprocess_executor(),
-                    functools.partial(
-                        signal_orphaned_spawn_group, pid, platform_compat.SIGKILL, instance
-                    ),
-                )
+        async def escalate_spawn_group() -> tuple[dict[int, str | None], dict[int, str | None]]:
+            """SIGKILL what is left of this spawn's group: the members found, and those it got."""
+            if not instance:
+                return {}, {}
+            return await asyncio.get_running_loop().run_in_executor(
+                subprocess_executor(),
+                functools.partial(
+                    signal_orphaned_spawn_group, pid, platform_compat.SIGKILL, instance
+                ),
+            )
+
+        async def group_reaped() -> None:
+            """A killed member still counts for the checks below until it is reaped."""
+            reaped_by = asyncio.get_running_loop().time() + self._KILL_REAP_TIMEOUT
+            await _wait_for_group_exit(pid, reaped_by)
 
         grace_ends = asyncio.get_running_loop().time() + self._KILL_TERM_TIMEOUT
         orphaned_group = await self._signal_tree(pid, platform_compat.SIGTERM, instance=instance)
+        # The group's members found here, which no scan may have listed as children.
+        found = dict(orphaned_group)
         escalated = False
         try:
             try:
                 await asyncio.wait_for(self._process.wait(), timeout=self._KILL_TERM_TIMEOUT)
             except asyncio.TimeoutError:
                 escalated = True
-                await self._signal_tree(pid, platform_compat.SIGKILL, instance=instance)
+                found.update(
+                    await self._signal_tree(pid, platform_compat.SIGKILL, instance=instance)
+                )
                 # Reap the child so a delivered SIGKILL doesn't leave a zombie
                 # that the liveness probe below would misread as a survivor.
                 try:
@@ -1059,6 +1137,7 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
                 await asyncio.shield(escalate())
                 raise
             await escalate()
+            await group_reaped()
         elif root_held:
             # A late member may hold the root's pipes open past wait()'s timeout,
             # or outlive a root whose wait() returns inside the grace. Both paths
@@ -1072,7 +1151,22 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
                 await asyncio.shield(escalate_spawn_group())
                 raise
             if not group_empty:
-                await escalate_spawn_group()
+                members, signalled = await escalate_spawn_group()
+                found.update(members)
+                if signalled or escalated:
+                    await group_reaped()
+        # An engine that died before this kill, or that did not end cleanly on its
+        # SIGTERM (an OOM kill or abort inside the grace), ran no cleanup of its
+        # own, so its shell commands are ended here; the death path may have done
+        # it already, or been cancelled mid-way. One that went down on its SIGTERM
+        # ended its own, so the record is only dropped.
+        commands_left: list[int] = []
+        # Only an exit our SIGTERM asked for (or a clean one) means the engine shut
+        # itself down; SIGKILL, an abort or any other fatal status ran no cleanup.
+        clean_exit = self._process.returncode in (0, -platform_compat.SIGTERM)
+        if exited_first or escalated or not clean_exit:
+            commands_left = await tool_commands.end_tool_commands(self, pid, instance)
+        await tool_commands.drop_tool_commands(self)
         # Before the handle is dropped, whatever the ladder reached: see
         # _release_stdin for the tree this is the whole teardown of.
         _release_stdin(self._process)
@@ -1118,7 +1212,15 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
         # Runs on BOTH branches above: whether the root died or survived says
         # nothing about a descendant that left the process group, and the
         # entry of one still running is what the sweep needs to reap it.
-        saved_children = dict(self._child_pids)
+        if not root_held:
+            # A member whose signal the kernel refused is in no answer above.
+            left = functools.partial(_marked_group_members, pid, instance)
+            found.update(
+                await asyncio.get_running_loop().run_in_executor(subprocess_executor(), left)
+            )
+        found.pop(pid, None)  # the root has its own checks
+        saved_children = {**found, **self._child_pids}
+        unlisted = found.keys() - self._child_pids.keys()
         self._child_pids = {}
         survivors: list[int] = []
         if saved_children:
@@ -1130,6 +1232,13 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
                     len(survivors),
                     survivors,
                 )
+                if new := {p: saved_children[p] for p in survivors if p in unlisted}:
+                    try:
+                        await asyncio.to_thread(_track_child_pids, new, pid)
+                    except Exception:
+                        logger.warning("AcpRuntime: PIDs %s not recorded", list(new), exc_info=True)
+        # A shell command still running is a survivor too: it has no line of its own.
+        survivors += [p for p in commands_left if p not in survivors]
         self._process_tree_confirmed_dead = root_confirmed_dead and not survivors
         # What a later evict re-checks: the PIDs this kill could not show gone.
         self._unreaped_pids = tuple(survivors) + ((pid,) if not root_confirmed_dead else ())
@@ -1138,5 +1247,6 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
             root_confirmed_dead,
             pid,
             dying_start,
-            {p: saved_children[p] for p in survivors},
+            # A surviving shell command may have no record: then None.
+            {p: saved_children.get(p) for p in survivors},
         )

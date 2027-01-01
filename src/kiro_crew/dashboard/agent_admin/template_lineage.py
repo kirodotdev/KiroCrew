@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import contextlib
 import json
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -41,9 +41,9 @@ def _is_reserved_basename(name: str) -> bool:
 
 
 def _write_spec_file(dest: Path, data: dict) -> None:
-    """Exclusive create: 'x' refuses an existing destination — including a
+    """Exclusive create: refuses an existing destination — including a
     differing-case sibling on case-insensitive filesystems — instead of
-    truncating it. Serialization happens here too so callers offload BOTH
+    replacing it (``publish_new_file``). Serialization happens here too so callers offload BOTH
     to a thread; a near-limit spec would otherwise stall the event loop.
 
     Governance runs HERE, at the single writer both fork and publish use:
@@ -53,27 +53,14 @@ def _write_spec_file(dest: Path, data: dict) -> None:
     writer must filter immediately before persisting.
     """
     from kiro_crew.host_import_ledger import crew_written
+    from kiro_crew.new_file import publish_new_file
 
     sanitize_agent_config_governance(data)
-    try:
-        payload = (json.dumps(data, indent=2) + "\n").encode("utf-8")
-        with open(dest, "xb") as f:
-            with crew_written(dest, data.get("hooks"), payload=payload, copied=True):
-                f.write(payload)
-                f.flush()
-    except FileExistsError:
-        # The exclusive create lost the race: dest is a CONCURRENT CREATOR'S
-        # file, never ours to remove.
-        raise
-    except BaseException:
-        # A partial write (ENOSPC) would leave a truncated, unparseable spec
-        # that every later create refuses as name_taken. The create is ours
-        # (exclusive), so removing it on failure is always safe. Unlink AFTER
-        # the with-block closed the handle — Windows refuses to unlink an
-        # open file with a sharing violation.
-        with contextlib.suppress(OSError):
-            dest.unlink()
-        raise
+    payload = (json.dumps(data, indent=2) + "\n").encode("utf-8")
+    if os.path.lexists(dest):
+        raise FileExistsError(f"{dest} already exists")
+    with crew_written(dest, data.get("hooks"), payload=payload, copied=True):
+        publish_new_file(dest, payload)
 
 
 class _AmbiguousTemplateName(Exception):

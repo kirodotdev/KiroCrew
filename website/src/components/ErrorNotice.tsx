@@ -54,7 +54,7 @@ export function ErrorNoticeMenuItem({
   outcome?: string
   /** The structured report, for a host whose `message` is its own rewording
    *  and so differs from the journal entry `findReport` looks up. */
-  report?: ErrorReport
+  report?: ErrorReport | { message: string; detail?: string }
   onHandoff?: () => void
 }) {
   // Same gate as AskAgentButton, for the same reason: while the gateway is

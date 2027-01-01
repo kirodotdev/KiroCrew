@@ -3,8 +3,8 @@
 POSIX drops every record lock a process holds on a file when it closes ANY
 descriptor of that file. A gateway that lost its locks on ``knowledge.db`` that
 way keeps writing through its open ``-wal``. When another process then closes
-its last connection to the library -- the agent tool server after a search or a
-dedup, each on a thread of its own -- SQLite sees no lock, checkpoints and
+its last connection to the library -- the agent tool server after a dedup, on a
+thread of its own -- SQLite sees no lock, checkpoints and
 deletes ``-wal`` and ``-shm``, and the gateway's later commits go to an unlinked
 file no other process reads. Every test uses a real SQLite file under ``tmp_path``.
 """
@@ -59,16 +59,11 @@ def run(case):
     if case["driver"] == "without-setconfig":
         sqlite_wal.keep_wal_on_close = lambda conn: False
     mcp_core.sel = _Audit
-    # The search tool's cached store, without its embedding model.
-    mcp_core._get_knowledge_search = lambda db_path, cfg_path: (KnowledgeStore(case["db"]), None)
     failed = []
 
     def call():
         try:
-            if case["tool"] == "search":
-                knowledge.local_knowledge_search("local_knowledge_search", {"query": "note"})
-            else:
-                knowledge.knowledge_dedup("knowledge_dedup", {})
+            knowledge.knowledge_dedup("knowledge_dedup", {})
         except BaseException as exc:
             failed.append(exc)
             raise
@@ -209,7 +204,7 @@ def _drop_this_process_locks(db: Path) -> None:
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX record-lock semantics")
 @pytest.mark.parametrize("driver", ["store-driver", "without-setconfig"])
-@pytest.mark.parametrize("tool", ["search", "dedup"])
+@pytest.mark.parametrize("tool", ["dedup"])
 def test_another_process_close_keeps_the_wal_a_lockless_gateway_writes_through(
     tmp_path: Path, opened, other_process, tool: str, driver: str
 ):

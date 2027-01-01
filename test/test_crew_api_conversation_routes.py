@@ -11,7 +11,6 @@ import threading
 from typing import Any
 
 import pytest
-import yaml
 from test_crew_api_conversations import (
     NOT_IDS,
     PATH,
@@ -26,6 +25,7 @@ from test_crew_api_conversations import (
 )
 from test_crew_api_responses import AS_OWNER, ASK, CALLERS, MODEL, SPEC_DIR, _ask, _valid
 from test_crew_api_responses import client as _responses_client
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.dashboard import crew_api_conversation_lists as lists
 from kiro_crew.dashboard import crew_api_conversations as conversations
@@ -42,7 +42,7 @@ def _hermetic_home(tmp_path, _floor_monkeypatch):
     _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
 
 
-OPERATIONS = yaml.safe_load((SPEC_DIR / "crew-public.yaml").read_text(encoding="utf-8"))["paths"]
+OPERATIONS = load_yaml_file(SPEC_DIR / "crew-public.yaml")["paths"]
 QUOTA = ["X-Crew-Quota-Limit", "X-Crew-Quota-Remaining", "X-Crew-Quota-Reset"]
 
 

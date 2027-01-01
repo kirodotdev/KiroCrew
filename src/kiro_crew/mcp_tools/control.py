@@ -20,14 +20,16 @@ every existing patch site.
 from __future__ import annotations
 
 import importlib as _importlib
+import json
 import logging
 import sys as _sys
 import uuid
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import _facade_mirror, mcp_core, platform_compat
+from kiro_crew import _facade_mirror, mcp_core, mcp_sent_file, platform_compat
 from kiro_crew.constants import WAIT_TOOL_MAX_SECS
+from kiro_crew.hooks import FileTooLargeError
 from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DeferredTool
 from kiro_crew.mcp_tools.control_parts.directive import (
@@ -82,6 +84,41 @@ def task_run(name: str, args: dict[str, Any]) -> str:
     task_name = args.get("name", "")
     _src = "cron" if mcp_core._resolve_session_key().startswith("cron:") else "mcp"
     body: dict[str, Any] = {"spec": spec, "name": task_name, "source": _src}
+    if not spec.startswith(mcp_sent_file.INLINE_SPEC):
+        # Read as this chat, not by the gateway, which is outside the chat's sandbox.
+        real, data, failure = "", b"", ""
+        try:
+            real, data = mcp_sent_file.read_chat_spec(spec)
+        except (FileTooLargeError, mcp_sent_file.NotCopiedError) as exc:
+            failure = str(exc)
+        mcp_core.sel().log_tool_invocation(
+            session_key="taskrunner",
+            source="taskrunner",
+            tool_name="spec_read_validate",
+            outcome="allowed" if real else "denied",
+            error=failure or ("" if real else data.decode()),
+            metadata={"raw": spec, "resolved": real, "reader": "chat"},
+        )
+        if failure:
+            return f"Error: {failure}"
+        if not real:
+            return "Error: invalid spec path. Give the full path of a file that this chat can open."
+        # The path that was read: the gateway has a folder and a home of its own.
+        body["spec"] = real
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            return "Error: the spec file is not UTF-8 text"
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        # As ``_post`` writes it, where a letter outside ASCII takes 6 bytes or more.
+        size = len(json.dumps(text)) / 1024**2
+        if size > mcp_sent_file.SPEC_SEND_MAX_MB:
+            return (
+                f"Error: the spec file is too large. Its text takes {size:.1f} MB to send, and "
+                f"the limit is {mcp_sent_file.SPEC_SEND_MAX_MB} MB. A letter outside plain "
+                "English takes 6 bytes or more. Split the spec into smaller files."
+            )
+        body["content"] = text
     if isinstance(args.get("include_memory"), bool):
         body["include_memory"] = args["include_memory"]
     else:
@@ -100,7 +137,33 @@ def task_run(name: str, args: dict[str, Any]) -> str:
         safe_label, _ = redact_credentials(safe_label)
     else:
         safe_label = redact_and_truncate(spec, 80)
-    return f"Task runner started: {safe_label}"
+    reply = f"Task runner started: {safe_label}"
+    folder = d.get("work_dir")
+    if isinstance(folder, str) and folder:
+        safe_folder, _ = redact_exfiltration_urls(folder)
+        safe_folder, _ = redact_credentials(safe_folder)
+        reply += (
+            f"\nIt was started for this folder: {safe_folder}\n"
+            "That is not the spec's folder or this chat's project, unless it is the same folder. "
+            "In a git repository the steps work at the top of a separate checkout of the whole "
+            "repository, on a new branch, also when the run was started for a subfolder. When that "
+            "checkout cannot be made, or outside a git repository, they work straight in this "
+            "folder. Tell the user this folder, and about the branch if it is a git "
+            "repository.\n"
+            "No message comes to this conversation when the run ends, so do not promise to say "
+            "here that it is done, also when the user asked for that. Tell the user that the "
+            "Task Runner page shows when and how it ends."
+        )
+    return reply
+
+
+#: What a ``wait`` that a job of the session ended says on waiting on. As in the tool's own
+#: description, a time the user set goes to ``schedule``: a message of the user ends a wait.
+_WAIT_AGAIN = (
+    "For a time the user set, call `schedule`, and `wait` again only if it is missing or "
+    "refuses. Otherwise call `wait` again only for something no job of yours watches and no "
+    "command can check. "
+)
 
 
 def wait(name: str, args: dict[str, Any]) -> "str | DeferredTool":
@@ -143,7 +206,9 @@ def wait(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         seconds=seconds,
         reason_safe=reason_safe,
         identified=identified,
-        until_pid=int(until_pid) if until_pid is not None else None,
+        # 0 and 1 are what an agent with no process to watch sends. Neither names
+        # one (0 is the caller's group, 1 is init), so it waits the plain duration.
+        until_pid=int(until_pid) if until_pid is not None and until_pid >= 2 else None,
     )
 
 
@@ -265,6 +330,7 @@ class _WaitStep(DeferredTool):
                 ended_early=True,
                 ended_by=str(reply.get("end_wait_by") or "")[:128],
                 end_reason=str(reply.get("end_wait_reason") or ""),
+                kept=reply.get("end_wait_kept") is True,
             )
         self.next_ping = now + self.ping_secs
         return None
@@ -312,6 +378,7 @@ class _WaitStep(DeferredTool):
         ended_by: str,
         process_exited: bool = False,
         end_reason: str = "",
+        kept: bool = False,
     ) -> str:
         # Measured on the same monotonic clock as the deadline, so the reply
         # states the time that really passed, even when a step ran late.
@@ -328,18 +395,42 @@ class _WaitStep(DeferredTool):
                 f"{elapsed}. Resuming: {self.reason_safe}"
             )
         if ended_early and end_reason == "queued":
+            left = round(self.seconds - waited)
+            if kept:
+                return (
+                    f"Wait ended early after {elapsed}: a message is queued for this session. "
+                    "It reaches you only after this turn ends, so end the turn now. The rest of "
+                    f"the pause is kept for you: in {left}s a new turn starts here by itself and "
+                    "says what you waited for. So do not wait, sleep or schedule for it again: "
+                    "in the turn the message starts, answer it and end that turn too. Only a new "
+                    "step that needs a pause of its own gets its own `wait`. "
+                    f"Was waiting for: {self.reason_safe}"
+                )
+            # ``WAIT_SCHEMA`` refuses less than 60 seconds.
             return (
                 f"Wait ended early after {elapsed}: a message is queued for this session. "
                 "It reaches you only after this turn ends, so end the turn instead of "
-                "waiting again. If the user asked for this at a set time and you have "
-                f"`schedule`, first schedule it in the {max(15, round(self.seconds - waited))}s "
-                f"left: else it is lost. Was waiting for: {self.reason_safe}"
+                "waiting again. If the user asked for this at a set time, first call `schedule` "
+                f"for the {max(15, left)}s left, or it is lost. If `schedule` is missing or "
+                f"refuses, `wait` {max(60, left)}s more in the turn that message starts. "
+                f"Was waiting for: {self.reason_safe}"
             )
         if ended_early and end_reason == "job_end":
             return (
                 f"Wait ended early after {elapsed}: a background job of this session "
-                "ended, and you read its result next. Wait again only for something "
-                f"other than that job. Was waiting for: {self.reason_safe}"
+                f"ended, and you read its result next. {_WAIT_AGAIN}"
+                f"Was waiting for: {self.reason_safe}"
+            )
+        if ended_early and end_reason == "job_running":
+            return (
+                f"Wait ended at once, after {elapsed}: a background job of this session still "
+                "runs, and its end reaches you by itself, in this turn or as a new one. Do not "
+                "wait for it, and do not end the turn yet. Few later steps of the request need "
+                "all of its result: a build, a test or a check also runs now, on what is there "
+                "already or on a candidate or a copy; a report or a note needs the result in a "
+                "line or two, so write the rest now. Do these first. With none left, end your "
+                f"turn and say what still runs. {_WAIT_AGAIN}"
+                f"Was waiting for: {self.reason_safe}"
             )
         if ended_early:
             return f"Wait ended early by the user after {elapsed}. Resuming: {self.reason_safe}"
@@ -394,6 +485,13 @@ def register_hook(name: str, args: dict[str, Any]) -> str:
         return "Error: the hook's execution identity is unavailable; Global was not used"
     if execution.memory_mode != "persistent":
         return "Error: hook registration is disabled for Incognito and Temporary sessions"
+    from kiro_crew.dashboard.crew_api_app_turn import is_grants
+
+    if is_grants(execution.app):
+        mcp_core.sel().log_tool_invocation(
+            session_key=caller, source="mcp", tool_name="register_hook", outcome="denied"
+        )
+        return "Error: a turn started by an app cannot register a hook"
     if execution.member_id is not None:
         hook_id = f"{execution.store.store_id}:{hook_id}"
     # After the member prefix: a member's id always holds a ":", so only a Global
@@ -795,6 +893,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         EVENTS_UNUSED_ARGS,
         _arming_preflight_refusal,
         _compact_monitor_inspection,
+        _events_start,
         _events_watch,
         _finished_watch,
         _monitor_context_refusal,

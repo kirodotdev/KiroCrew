@@ -167,6 +167,21 @@ class InProcessEmbedder:
             return cached
         return await run_in_embed_pool(self.is_available)
 
+    def availability_without_load(self) -> bool:
+        """:meth:`is_available`'s answer as far as it can be given without the model.
+
+        The cached verdict while inside its TTL; else true when the model is in
+        memory or an embed would load it. Never probes and never starts a load:
+        for a caller that must not touch the model, such as a search with no
+        stored vector to score.
+        """
+        cached = self._fresh_cached_availability()
+        if cached is not None:
+            return cached
+        embedder = self._get_embedder()
+        can_load = getattr(embedder, "can_load_on_demand", None)
+        return bool(embedder.is_ready() or (callable(can_load) and can_load()))
+
     def _fresh_cached_availability(self) -> bool | None:
         """The cached verdict while it is inside the TTL, else ``None``.
 
@@ -368,8 +383,9 @@ def _positive_or(value: object, default: float) -> float:
 def create_embedder_from_config(config: dict) -> InProcessEmbedder:
     """Create the knowledge embedder (embeddings are always-on).
 
-    Reads the raw ``config.json`` dict so it works in the MCP server process
-    without a full config load. Every legacy ``embedding_provider`` value
+    Reads the ``knowledge`` section of the document it is handed: the gateway
+    passes the two embed settings of the config it loaded, so the loader's
+    reading of each value is the one used. Every legacy ``embedding_provider`` value
     ("ollama", "none") is treated as enabled — matching the loader's
     ``_coerce_embedding_provider`` so knowledge and vector memory never
     split-brain on the same config file.

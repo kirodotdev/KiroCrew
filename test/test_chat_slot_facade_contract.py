@@ -59,6 +59,8 @@ _TO_DICT_KEYS = (
     "admission_work_id",
     # The drained sends that waiting turn runs, by queue id, so the transcript finds their rows.
     "admission_queue_ids",
+    # The row that waiting turn runs on, by `meta.mid`, which a requeued steer's row needs.
+    "admission_row_mid",
     # The running turn still waits for a background-turn permit.
     "background_queued",
     # Epoch seconds the running run started.
@@ -66,6 +68,8 @@ _TO_DICT_KEYS = (
     # Epoch seconds the running turn started, for the chat's live clock.
     "turn_started_ts",
     "wake_starting",
+    # The running turn waits for a slow session start.
+    "session_starting",
     # Turn identity beside `running`: the slot's monotonic turn counter and the
     # gateway process generation it is comparable within. The dashboard uses the
     # pair to match an idle row to its `chat_done` and history reply.
@@ -96,6 +100,7 @@ _TO_DICT_KEYS = (
     "has_conversation",
     "interrupted_stale",
     "interrupted_by_sign_in",
+    "interrupted_below_wakes",
     "stop_state",
     "wait_state",
     "created",

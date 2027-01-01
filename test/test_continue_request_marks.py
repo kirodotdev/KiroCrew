@@ -23,6 +23,7 @@ from kiro_crew.dashboard.chat_persistence import _rehydrate_slot_from_history, _
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.crew_api_app_turn import APP_ROW_REPLAY_CODE
 from kiro_crew.dashboard.crew_api_responses import _GRANT_ROW_MARKS
+from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
 from kiro_crew.history_archive_text import rotated_segment_paths
 
 _APP = dict.fromkeys(_GRANT_ROW_MARKS, True)
@@ -322,3 +323,80 @@ async def test_a_chat_closed_during_the_check_is_not_armed(tmp_path, monkeypatch
         response = await client.post(f"/limit/{slot.key}")
     assert response.status == 404
     arm.assert_not_called()
+
+
+def _hook(meta: dict | None = None, kind: str = "webhook") -> dict:
+    return {
+        "role": "inject",
+        "content": "report the build",
+        "meta": {"injectKind": kind, **(meta or {})},
+    }
+
+
+_CUT = {"role": "error", "content": "cut", "meta": {"kind": "gateway_restart_interruption"}}
+_IN_MODE = {OUTSIDE_TEXT_META_KEY: False}
+_NOT_IN_MODE = {OUTSIDE_TEXT_META_KEY: True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("older_unread", [False, True])
+@pytest.mark.parametrize(
+    "press",
+    [
+        {"directive_owner_origin": True},
+        {"directive_owner_origin": False, "directive_teammate_origin": ("ssm:mate",)},
+    ],
+    ids=["owner", "teammate"],
+)
+@pytest.mark.parametrize(
+    ("rows", "card", "outside"),
+    [
+        ([_hook(_IN_MODE), _CUT], False, False),
+        ([_hook(_NOT_IN_MODE), _CUT], False, True),
+        ([_hook(), _CUT], True, False),
+        # The message before it had its own turn, with its own limits.
+        ([_hook({**_CARD, **_NOT_IN_MODE}), _CUT, _hook(_IN_MODE), _CUT], False, False),
+        ([_hook(_IN_MODE), _CUT, _hook(), _CUT], True, False),
+        # A Resume of it that was cut too goes on with the same turn.
+        ([_hook(_IN_MODE), _CUT, _hook(_IN_MODE, "recovery"), _CUT], False, False),
+    ],
+    ids=["mode", "no-mode", "does-not-say", "after-a-card", "after-one-in-mode", "resumed"],
+)
+async def test_a_message_nobody_typed_goes_on_with_its_own_turns_rights(
+    tmp_path, monkeypatch, rows, card, outside, older_unread, press
+):
+    """The owner or a teammate presses Resume in a chat where nobody has spoken. The text is a webhook
+    sender's: the press must not make its turn theirs, and what the turn before it
+    was allowed says nothing for it."""
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("hook")
+    for row in rows:
+        slot.append(row["role"], row["content"], "msg", meta=dict(row["meta"]))
+    if older_unread:
+        slot._disk_older_count = 3
+        _unreadable(state, slot, monkeypatch)
+
+    await ch.continue_slot_turn(state, slot, directive_user_origin=True, **press)
+
+    (entry,) = list(slot._queue)
+    assert entry["meta"].get(CARD_ORIGIN_META_KEY, False) is card
+    assert entry["meta"][OUTSIDE_TEXT_META_KEY] is outside
+    assert not entry.get("_directive_user_origin")
+    assert not entry.get("_directive_owner_origin")
+    assert not entry.get("_directive_teammate_origin")
+
+
+@pytest.mark.asyncio
+async def test_a_heartbeats_prompt_is_the_owners_own_and_goes_on_as_theirs(tmp_path):
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("beat")
+    slot.append("inject", "report", "msg", meta={"injectKind": "heartbeat"})
+    slot.append("error", "cut", "msg", meta=dict(_CUT["meta"]))
+
+    await ch.continue_slot_turn(
+        state, slot, directive_user_origin=True, directive_owner_origin=True
+    )
+
+    (entry,) = list(slot._queue)
+    assert entry["_directive_owner_origin"] is True
+    assert CARD_ORIGIN_META_KEY not in entry["meta"]

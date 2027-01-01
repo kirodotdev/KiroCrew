@@ -1,5 +1,6 @@
 ---
 title: Snooze a session until a chosen time
+summary: "Nothing built. Accepted 2026-11-05 by bolichen97, recorded in that document's §11. Only a maintainer's approval of #23906 in review accepts the changes after `fdd005dd0a` that §11 lists. Verified at `31c4cc1bcf`: `SessionActionsMenu.tsx` (the chat header title dropdown, the row's right-click menu and its ⋮ menu) offers Pin and Mute but no snooze, and the only time-based hiding is the dormant collapse in `website/src/pages/staleCollapse.ts`, which reads last activity and never brings a row back. Proposes a user-only `PATCH /api/chat/slots/{slot}/snooze` that persists `snoozed_until` in the slot metadata line, a wake check on the existing 5-second flush tick that wakes due sessions after a restart too, and a grayed \"snoozed\" zone below each container's dormant zone. Tracks [#21448](https://github.com/kirodotdev/KiroCrew/issues/21448)."
 status: accepted
 author: Pearcekieser
 created: 2026-10-24

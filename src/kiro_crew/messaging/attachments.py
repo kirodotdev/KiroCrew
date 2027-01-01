@@ -49,6 +49,7 @@ from dataclasses import dataclass, field
 from kiro_crew import transcribe
 from kiro_crew.context_assembly.markers import neutralize_attachment_frame
 from kiro_crew.doc_parser import extract_text, is_parseable_document
+from kiro_crew.live_temp_dir import live_temp_dir
 from kiro_crew.messaging.raster import SNIFF_BYTES, sniff_raster_mime
 from kiro_crew.messaging.split import close_open_fence
 from kiro_crew.platform_compat_native import IS_WINDOWS
@@ -358,6 +359,7 @@ def _make_temp(suffix: str) -> str:
     written to it yet. Offloading only the ``close`` would move a temp-directory
     stall up one line rather than removing it.
     """
+    live_temp_dir()
     fd, dest = tempfile.mkstemp(suffix=suffix)
     os.close(fd)
     return dest
@@ -447,6 +449,7 @@ def _write_whole_text(text: str) -> str:
     ``O_CREAT|O_EXCL``, so no path another process could swap for a link is
     ever opened for writing.
     """
+    live_temp_dir()
     fd, path = tempfile.mkstemp(suffix=".txt")
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:

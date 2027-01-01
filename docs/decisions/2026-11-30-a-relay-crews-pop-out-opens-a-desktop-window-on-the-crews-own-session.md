@@ -1,5 +1,6 @@
 # In the desktop app, Pop out in a crew opened through the relay opens a desktop window on that crew's own session
 
+Summary: In the desktop app, Pop out in a crew opened through the relay opens a desktop window on that crew's own address and session, with the same protections as its tab; the relay access is added only to that crew's own requests, and the window closes when the crew's tab or window closes or the crew is unloaded.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-30
 

@@ -578,7 +578,7 @@ async def test_an_open_past_its_ceiling_answers_and_closes_the_late_file_off_the
             closed.set()
 
     def held_fdopen(fd, mode="r", *a, **k):
-        if mode != "rb":
+        if mode != "rb" or not os.path.samestat(os.fstat(fd), os.stat(f)):
             return real_fdopen(fd, mode, *a, **k)
         opening.set()
         release.wait()
@@ -617,8 +617,14 @@ async def test_an_open_past_its_ceiling_answers_and_closes_the_late_file_off_the
 _FILES = "kiro_crew.dashboard.handlers.files"
 
 
-async def _get_stream_body(path, *, read_started=None, **kwargs):
-    """GET a media stream; returns (status, bytes received, ended short)."""
+async def _get_stream_body(path, *, read_started=None, closed=None, **kwargs):
+    """GET a media stream; returns (status, bytes received, ended short).
+
+    With *closed*, the client of a stream (200 or 206) stays connected until that
+    event is set. The test server cancels a handler whose client leaves, which the
+    gateway never does, so leaving first can cancel the route's close while it
+    still waits for a worker. Any other status returns at once.
+    """
     import asyncio
 
     import aiohttp
@@ -653,6 +659,10 @@ async def _get_stream_body(path, *, read_started=None, **kwargs):
                     received.extend(chunk)
             except aiohttp.ClientPayloadError:
                 short = True
+            if closed is not None and resp.status in (200, 206):
+                await async_wait_until(
+                    closed.is_set, describe=lambda: "the streamed file was never closed"
+                )
             return resp.status, bytes(received), short
 
     with (
@@ -736,7 +746,7 @@ async def test_after_a_stall_the_close_is_deferred_to_its_own_thread(tmp_path, m
             super().close()
 
     def locked_fdopen(fd, mode="r", *a, **k):
-        if mode == "rb":
+        if mode == "rb" and os.path.samestat(os.fstat(fd), os.stat(f)):
             return _Locked(io.FileIO(fd, "r"))
         return real_fdopen(fd, mode, *a, **k)
 
@@ -780,6 +790,7 @@ async def test_a_healthy_stream_reads_and_closes_on_the_transfer_pool(tmp_path, 
     f = tmp_path / "long.mp4"
     f.write_bytes(payload)
     threads: list[str] = []
+    closed = threading.Event()
     real_fdopen = os.fdopen
 
     class _Spy(io.BufferedReader):
@@ -794,21 +805,26 @@ async def test_a_healthy_stream_reads_and_closes_on_the_transfer_pool(tmp_path, 
         def close(self):
             threads.append(threading.current_thread().name)
             super().close()
+            closed.set()
 
     def spy_fdopen(fd, mode="r", *a, **k):
-        if mode == "rb":
+        # os.fdopen is the whole worker's: wrap only this test's file.
+        if mode == "rb" and os.path.samestat(os.fstat(fd), os.stat(f)):
             return _Spy(io.FileIO(fd, "r"))
         return real_fdopen(fd, mode, *a, **k)
 
     with patch("os.fdopen", spy_fdopen):
-        status, body, short = await _get_stream_body(f, headers={"Range": "bytes=100-"})
+        status, body, short = await _get_stream_body(
+            f, closed=closed, headers={"Range": "bytes=100-"}
+        )
     assert status == 206 and not short
     assert body == payload[100:]
     # The open-and-sniff runs on the probe pool; everything after it on the
-    # transfer pool. No call lands on the loop's default executor.
+    # transfer pool. No call lands on the loop's default executor. A str
+    # message, so pytest prints every name and not only the first six.
     assert threads
-    assert all(n.startswith(("mc-pathprobe", "mc-pathxfer")) for n in threads), threads
-    assert threads[-1].startswith("mc-pathxfer")
+    assert all(n.startswith(("mc-pathprobe", "mc-pathxfer")) for n in threads), str(threads)
+    assert threads[-1].startswith("mc-pathxfer"), str(threads)
 
 
 @pytest.mark.asyncio

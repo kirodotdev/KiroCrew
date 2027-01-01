@@ -417,7 +417,12 @@ def _build_message_entry_uncached(
         # keep them; `_redact_meta_for_role` re-validates whatever survives.
         _keep_records_a_remask_left(meta_in, before_mask, content)
         drop_records_without_placeholders(meta_in, content)
-        entry["meta"] = _redact_meta_for_role(role, meta_in)
+        # Function scope: an owner imports only what the facade imports.
+        from kiro_crew.history_late_results import without_carried
+
+        # A row read back with other rows' results is written without them: the save puts
+        # back the ones the file still needs (``late_results.carry_over``).
+        entry["meta"] = _redact_meta_for_role(role, without_carried(meta_in))
         # The records an older build kept beside its suspicious-URL placeholder go
         # back as the line carried them while the text still holds that placeholder,
         # so a transcript round-trips unchanged; no emit path sends them.

@@ -43,7 +43,13 @@ from kiro_crew.acp.client import (
 from kiro_crew.acp.kas_cli_settings import default_model_notice, kiro_cli_default_model
 from kiro_crew.acp.kas_engine_refusal import AcpKasEngineRefused, kas_engine_refused
 from kiro_crew.acp.kas_extract_repair import AcpKasExtractBroken
-from kiro_crew.acp.kas_hung_start import KasStartHung, unless_hung
+from kiro_crew.acp.kas_hung_start import (
+    KasStartHung,
+    end_given_up,
+    given_up_ended,
+    last_try,
+    unless_hung,
+)
 from kiro_crew.acp.mcp_session_report import (
     McpSessionReport,
     sanitize_sink_text,
@@ -51,9 +57,10 @@ from kiro_crew.acp.mcp_session_report import (
 )
 from kiro_crew.acp.no_model_provider import AcpModelListRefused
 from kiro_crew.acp.proxy_refusal import _is_proxy_refusal
-from kiro_crew.acp.runtime import AcpRuntime, AcpRuntimeError
+from kiro_crew.acp.runtime import AcpRuntime, AcpRuntimeDead, AcpRuntimeError
 from kiro_crew.acp.runtime_session_create import _add_start_phase
 from kiro_crew.acp.session_handle import AcpSessionHandle
+from kiro_crew.acp.session_handle_mcp import KasGovernanceOffError
 from kiro_crew.acp.session_handle_model_selection import apply_configured_model
 from kiro_crew.acp.session_handle_runtime_contract import AcpResumeNotRestored, answer_lost
 from kiro_crew.acp.session_mcp import agent_spec_snapshot
@@ -76,7 +83,7 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.agent_sdk import host_auth
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS
-from kiro_crew.agent_sdk.start_patience import patient_start
+from kiro_crew.agent_sdk.start_tries import claim_waits, note_engines_spent, tries_once
 from kiro_crew.agent_sdk.tool_gate import (
     ADAPTER_EXPOSED_CREDENTIAL_LEAVES,
     adapter_expose_files,
@@ -202,16 +209,56 @@ def credential_mask_auth_note(backend: str, hidden: tuple) -> str:
     )
 
 
+# What codex writes when its own ``credential_export`` command (the provider's
+# ``aws.credential_export`` in ~/.codex/config.toml) fails. The command runs
+# under the same mask. codex-acp 2.15.0 with codex 0.177.4 or 0.179.0 writes
+# the reason as the turn's text, and the turn's error carries it
+# (captured frames in test_codex_terminal_error_fidelity).
+_MASKED_CREDENTIAL_EXPORT_RE = re.compile(
+    r"aws credential export command (?:timed out|exited)", re.IGNORECASE
+)
+
+
+def credential_mask_export_note(backend: str, hidden: tuple) -> str:
+    """The note naming the credential mask when *backend*'s credential export fails.
+
+    The stores are named as :func:`credential_mask_auth_note` names them. The
+    note is built per runtime, which may serve several chats, so it cannot tell
+    whether the failing chat is a bot's: it gives both steps a person has. A bot
+    pinned to *backend* keeps it until its own Agent harness setting changes
+    (``select_provider_backend``: the pin outranks the default). A running chat
+    keeps its harness, so Settings, Agent Harness (the default) helps a new chat.
+    shortcut: a chat created with a backend pick (``spawn_run`` or
+    ``session_create`` with ``backend``) outranks both steps; only the agent that
+    made it can pick again. Name that case if users hit it.
+    """
+    home = os.path.expanduser("~")
+    stores = sorted({os.path.basename(p) for p in hidden if os.path.dirname(p) == home})
+    label = label_for(backend)
+    named = ", ".join(
+        f"~/{name} (all but ~/.aws/config)" if name == ".aws" else f"~/{name}" for name in stores
+    )
+    return (
+        f"Kiro Crew hides {named} from {label} and from its credential export command. "
+        "An export that reads a sign-in kept there cannot work here. For a bot, "
+        "pick another Agent harness in that bot's settings. For other chats, pick "
+        "another harness in Settings \u2192 Agent Harness, then start a new chat."
+    )
+
+
 def _with_credential_mask_note(
     runtime: object, message: str, cause: BaseException, *, read_stderr: bool = True
 ) -> str:
-    """*message*, plus :func:`credential_mask_auth_note` when the mask explains *cause*.
+    """*message*, plus the mask note when the mask explains *cause*.
 
     Added only when all three hold: this spawn ran under a credential mask, that
     mask re-exposes ``~/.aws/config`` (so ``~/.aws`` itself is hidden), and the
-    failure or the child's stderr says the AWS SDK could not load a credential.
-    Never added twice. ``read_stderr=False`` matches *cause* alone: the stderr
-    tail lives as long as the runtime, so a turn must not inherit an old line.
+    failure or the child's stderr says codex's credential export timed out or
+    exited (:func:`credential_mask_export_note`) or, failing that, that the AWS
+    SDK could not load a credential (:func:`credential_mask_auth_note`). Never
+    added twice.
+    ``read_stderr=False`` matches *cause* alone: the stderr tail lives as long
+    as the runtime, so a turn must not inherit an old line.
     """
     backend = getattr(runtime, "acp_backend", None)
     hidden = getattr(runtime, "sandbox_hidden_dirs", None)
@@ -222,11 +269,36 @@ def _with_credential_mask_note(
         return message
     tail_reader = getattr(runtime, "redacted_stderr_tail", None) if read_stderr else None
     tail = tail_reader() if callable(tail_reader) else ""
-    haystack = f"{cause}\n{tail if isinstance(tail, str) else ''}"
-    if not _MASKED_CREDENTIAL_AUTH_RE.search(haystack):
+    kind = _masked_credential_failure(str(cause), tail if isinstance(tail, str) else "")
+    if kind == "export":
+        note = credential_mask_export_note(backend, hidden)
+    elif kind == "auth":
+        note = credential_mask_auth_note(backend, hidden)
+    else:
         return message
-    note = credential_mask_auth_note(backend, hidden)
     return message if note in message else f"{message} {note}"
+
+
+def _masked_credential_failure(cause: str, tail: str) -> str | None:
+    """``"export"``, ``"auth"`` or ``None``: which mask note the newest failure needs.
+
+    The failure's own text decides first: an export failure also says AWS
+    credentials failed to load, so the export pattern is tried first there. Only
+    when it names neither does the stderr tail decide, and there the pattern
+    whose last match comes later wins: the tail lives as long as the runtime, so
+    an earlier export failure must not name a later credential-load failure.
+    """
+    if _MASKED_CREDENTIAL_EXPORT_RE.search(cause):
+        return "export"
+    if _MASKED_CREDENTIAL_AUTH_RE.search(cause):
+        return "auth"
+    last_export = max((m.start() for m in _MASKED_CREDENTIAL_EXPORT_RE.finditer(tail)), default=-1)
+    last_auth = max((m.start() for m in _MASKED_CREDENTIAL_AUTH_RE.finditer(tail)), default=-1)
+    if last_export < 0 and last_auth < 0:
+        return None
+    # One export line says both ("failed to load AWS credentials: AWS credential
+    # export command ..."), and its export match starts later, so it stays "export".
+    return "export" if last_export > last_auth else "auth"
 
 
 def _name_credential_mask(runtime: object, exc: BaseException, *, read_stderr: bool = True) -> None:
@@ -318,6 +390,32 @@ def _bot_chat_with_apps(key: str) -> bool:
     return session_has_app_mount(key)
 
 
+async def _end_failed_setup(
+    provider: AcpProvider, runtime: AcpRuntime, session_id: str | None, error: BaseException
+) -> None:
+    """Kill *runtime*, whose session setup ended with *error*, and keep an unconfirmed end.
+
+    The placeholder ``_client`` this start never replaced launched nothing; this runtime
+    did, and the app servers its session started may outlive the failure. Unless its whole
+    tree is confirmed dead, it is kept as this provider's unconfirmed close with the runtime
+    as the retry handle, which the provider's shutdown then reports
+    (``_settle_shutdown_confirmation``).
+    """
+    killed = False
+    cancelled = isinstance(error, asyncio.CancelledError)
+    try:
+        await runtime.kill(
+            expected=True,
+            reason=f"{'cancelled' if cancelled else 'failed'} session setup cleanup",
+        )
+        killed = True
+    finally:
+        if not (killed and teardown_confirmed(runtime, None, killed=True)):
+            note_unconfirmed_teardown(
+                provider, runtime, session_id, session_key=provider._owning_session_key()
+            )
+
+
 async def _start_kiro_runtime(self: AcpProvider) -> None:
     """Spawn an AcpRuntime + session; time the kiro cold-start split.
 
@@ -326,6 +424,7 @@ async def _start_kiro_runtime(self: AcpProvider) -> None:
     for claude, tagged ``backend=<host id>`` + ``phase=<...>`` (spawn+initialize,
     session/new, set_model). Best-effort: a telemetry failure never affects startup.
     """
+    self._starting_runtimes = ()
     t0 = time.monotonic()
     phases: dict[str, float] = {}
     # Capture the session key and backend BEFORE the impl runs: on success it
@@ -337,15 +436,55 @@ async def _start_kiro_runtime(self: AcpProvider) -> None:
     }
     outcome = "error"
     try:
+        only = tries_once()
         try:
-            await self._start_kiro_runtime_impl(phases, meta)
-        except KasStartHung as exc:
-            if getattr(self, "_kas_shutdown_unconfirmed", False):
-                raise  # the hung engine may still run, and this provider holds it
-            logger.info("%s; starting once more", exc)
-            phases.clear()  # the map tells where the start that worked spent its time
-            with patient_start():
+            with last_try(only is True):
                 await self._start_kiro_runtime_impl(phases, meta)
+        except (KasGovernanceOffError, AcpRuntimeDead):
+            note_engines_spent()
+            raise
+        except KasStartHung as hung:
+            note_engines_spent()
+            if meta.get("resume_outcome") == "fallback_replay":
+                # The claim's provider knows nothing of the replay and would load again.
+                hung.new_start_reads_again = False
+            # A slow line is no broken agent, but an engine that cannot be ended is one.
+            unended = getattr(self, "_kas_shutdown_unconfirmed", False)
+            hung.kiro_gave_no_answer = not unended
+            if only or unended:
+                raise  # the last try, or a hung engine this provider still holds
+            logger.info("The engine got no answer from Kiro at its start; starting once more")
+            phases.clear()  # the map tells where the start that worked spent its time
+            if meta.get("resume_outcome") == "fallback_replay":
+                # That try gave the saved conversation up and replays it: loaded now,
+                # the model would read it twice.
+                self._client._resume_session_id = ""
+
+            def is_last() -> bool:
+                """Asked anew while this try runs."""
+                waits = claim_waits()
+                if waits is not None:  # a claim that waits makes one more
+                    return not waits
+                # A load that fails turns the try into the replay, and the claim makes none
+                # after that.
+                return only is None or meta.get("resume_outcome") == "fallback_replay"
+
+            try:
+                with last_try(is_last):
+                    await self._start_kiro_runtime_impl(phases, meta)
+            except Exception as last:
+                note_engines_spent()  # whatever this one met
+                if isinstance(last, KasStartHung):
+                    if claim_waits() is False:  # nobody waits: see first how the ends come out
+                        await given_up_ended(of=self)
+                    unended = getattr(self, "_kas_shutdown_unconfirmed", False)
+                    last.kiro_gave_no_answer = not unended
+                if (
+                    isinstance(last, (KasStartHung, KasGovernanceOffError))
+                    and meta.get("resume_outcome") == "fallback_replay"
+                ):
+                    last.new_start_reads_again = False
+                raise
         outcome = "ready"
         self.start_phases = phases
         # A session was created, so this backend is signed in: its warm pool may fill.
@@ -1103,6 +1242,7 @@ async def _start_kiro_runtime_impl(
             meta["chat_runtime_joined"] = share.joined
             meta["chat_runtime_leases"] = share.leases_on_runtime
         else:
+            self._starting_runtimes += (runtime,)
             await _spawn_checked(runtime)
     finally:
         # subprocess launch + ACP `initialize` handshake
@@ -1154,6 +1294,13 @@ async def _start_kiro_runtime_impl(
                 session_file = kiro_sessions_dir() / f"{resume_sid}.json"
                 should_load = await asyncio.to_thread(session_file.exists)
             if should_load:
+                # An engine given up a moment ago was to load the same conversation.
+                await given_up_ended(resume_sid)
+                if getattr(self, "_kas_shutdown_unconfirmed", False):
+                    raise KasStartHung(
+                        "This chat could not start: the engine that was to load it got no answer "
+                        "from Kiro, and it has not ended yet. Try again in a moment."
+                    )
                 # F2 load-recovery: retry past a stale "active in another
                 # process" lock (Phase 1); on persistent failure fall through
                 # to a fresh session/new below WITH Kiro Crew history replay
@@ -1265,6 +1412,7 @@ async def _start_kiro_runtime_impl(
                     remember_remote_workspace(
                         session_key, remote.profile_name, remote.workdir, owner=runtime
                     )
+                self._starting_runtimes += (runtime,)
                 try:
                     await runtime.spawn(
                         start_priority=start_priority,
@@ -1341,10 +1489,7 @@ async def _start_kiro_runtime_impl(
                     ),
                     phases=phases,
                 )
-                # Not where a load was tried first: run again, the start would load again.
-                created = await unless_hung(
-                    runtime, create, when=own_process and not resume_sid, admitted=admitted
-                )
+                created = await unless_hung(runtime, create, when=own_process, admitted=admitted)
                 handle = created
             except KasStartHung:
                 raise
@@ -1510,31 +1655,23 @@ async def _start_kiro_runtime_impl(
                 await share.abandon(runtime, getattr(handle, "session_id", None))
                 _keep_abandoned_close(self, runtime, getattr(handle, "session_id", None), setup_exc)
             else:
-                killed = False
+                end = functools.partial(
+                    _end_failed_setup, self, runtime, getattr(handle, "session_id", None), setup_exc
+                )
+                beside = (
+                    own_process
+                    and isinstance(setup_exc, (KasStartHung, KasGovernanceOffError))
+                    and setup_exc.new_start_reads_again
+                )
                 try:
-                    await runtime.kill(
-                        expected=True,
-                        reason=(
-                            "cancelled session setup cleanup"
-                            if isinstance(setup_exc, asyncio.CancelledError)
-                            else "failed session setup cleanup"
-                        ),
-                    )
-                    killed = True
-                finally:
-                    # The placeholder ``_client`` this start never replaced launched
-                    # nothing; this runtime did, and the app servers its session
-                    # started may outlive the failure. Unless its whole tree is
-                    # confirmed dead, keep it as this provider's unconfirmed close
-                    # with the runtime as the retry handle, which the provider's
-                    # shutdown then reports (``_settle_shutdown_confirmation``).
-                    if not (killed and teardown_confirmed(runtime, None, killed=True)):
-                        note_unconfirmed_teardown(
-                            self,
-                            runtime,
-                            getattr(handle, "session_id", None),
-                            session_key=self._owning_session_key(),
-                        )
+                    # The record of a Bot chat's app servers names one start at a time.
+                    beside = beside and not _bot_chat_with_apps(self._owning_session_key())
+                except RuntimeError:  # a mount on another thread changed the record meanwhile
+                    beside = False
+                if beside:
+                    end_given_up(runtime, end, resumes=resume_sid, of=self)
+                else:
+                    await end()
         except Exception:
             logger.debug(
                 "Cleanup kill of runtime after failed session setup failed",

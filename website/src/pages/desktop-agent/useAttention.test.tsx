@@ -54,6 +54,25 @@ describe('useAttention: the pointer', () => {
     expect(now.attended).toBe(false)
   })
 
+  it('the browser only remembers as the panel comes back is not on it, until it is seen at another place', () => {
+    const at = (x: number) => { fireEvent.pointerMove(panel(), { pointerType: 'mouse', clientX: x, clientY: 9 }); after(1_000) }
+    const { set } = mount()
+    at(40)
+    expect(now.over).toBe(true)
+    set({ inView: false })
+    set({ inView: true, summons: 1 })
+    // The pointer is far away by now: these come with none there, and no leave ever follows.
+    fireEvent.pointerEnter(panel(), { pointerType: 'mouse', clientX: 40, clientY: 9 })
+    at(40)
+    expect([now.over, now.held]).toEqual([false, true])
+    keys = false
+    fireEvent.blur(window)
+    after(KEYS_BACK_MS)
+    expect(now.attended).toBe(false)
+    at(41)
+    expect(now.over).toBe(true)
+  })
+
   it('that only crosses the panel, or comes back before it closed, changes nothing', () => {
     mount()
     over()

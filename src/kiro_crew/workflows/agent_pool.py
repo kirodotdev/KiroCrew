@@ -30,6 +30,7 @@ so this is unit-testable with fakes and never spawns kiro-cli in tests.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 import logging
 import time
@@ -70,6 +71,7 @@ from kiro_crew.workflows.agent_exec import (
     step_effort_kwargs,
     step_gate_agent,
     step_gate_app_kwargs,
+    step_limit_continue,
     step_on_event,
     step_session_name,
     step_text,
@@ -77,6 +79,7 @@ from kiro_crew.workflows.agent_exec import (
     vet_step_spawn,
 )
 from kiro_crew.workflows.shared_nodes import acquire_step_session
+from kiro_crew.workflows.step_hooks import StepTurnHooks, open_step_hooks
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +110,7 @@ def _log_unpooled_teardown_failure(action: str, exc: BaseException) -> None:
 async def _run_step(
     provider: Any,
     prompt: str,
+    hooks: Optional[StepTurnHooks] = None,
     *,
     key: str,
     timeout: Optional[float] = None,
@@ -115,6 +119,11 @@ async def _run_step(
     agent: str = "",
 ) -> str:
     """Stream one workflow agent step through ``provider`` and redact its output.
+
+    *hooks* are the step's turn hooks (``step_hooks.open_step_hooks``): their spec
+    PreToolUse gate judges each call and they fire ``PostToolUse``; the caller opens
+    them and fires ``Stop`` once the turn has landed. Without them only the spec's
+    PreToolUse gate runs.
 
     Single source of truth for the per-step contract shared by the pooled worker
     and the ``session=`` bypass path: AUTO_APPROVE policy, the shared
@@ -147,15 +156,20 @@ async def _run_step(
         max_turns=_MAX_TURNS_PER_STEP,
         on_complete=watch.on_complete,
         on_event=watch.observe(step_on_event(key, refusals, opts, provider)),
-        spec_hooks=SessionSpecGate(provider, key),
+        spec_hooks=hooks or SessionSpecGate(provider, key),
         agent=agent,
+        request_limit_continue=step_limit_continue(),
         **step_gate_app_kwargs(app),
         **(await unattended_kwargs()),
     )
     coro = under_launch(opts, turn)
-    text = await (asyncio.wait_for(coro, timeout) if timeout is not None else coro)
+    # The Hooks page's PreToolUse fires inside the stream, judged as the step's agent.
+    async with hooks.streaming() if hooks is not None else contextlib.nullcontext():
+        text = await (asyncio.wait_for(coro, timeout) if timeout is not None else coro)
     if stop is None:
         watch.raise_if_interrupted()
+    if hooks is not None:
+        hooks.reply = text  # Stop hears the reply, not the executor's refusal lines
     return redact(step_text(refusals, text, opts))
 
 
@@ -287,6 +301,15 @@ class _WorkflowSessionWorker:
             await wait_for_declared_mcp(self._provider, UNATTENDED_MCP_WAIT_SECS)
         # Honor the pool's per-task timeout: a wedged turn is terminated here
         # instead of holding a _task_sema permit until the run-level ceiling.
+        step_hooks = await open_step_hooks(
+            self._provider,
+            self._key,
+            step_gate_agent(self._sessions, self._key, self._agent),
+            prompt,
+            is_new=self._is_new,
+            app=self._app,
+            origin=self._parent_session_key,
+        )
         if self._memory_scope is not None:
             prompt = await self._memory_scope.prompt(
                 self._context_builder,
@@ -303,6 +326,7 @@ class _WorkflowSessionWorker:
             )
         # Wall clock for THIS turn only (acp leaves TurnUsage.duration_ms at 0),
         # started right before the turn so session reuse is not charged to it.
+        prompt = await step_hooks.with_context(prompt)
         _turn_t0 = time.monotonic()
         stop = StepStopWatch()
         # Per-turn usage row on the warm pool's REAL key (wf-pool:…), through the
@@ -317,6 +341,7 @@ class _WorkflowSessionWorker:
             result = await _run_step(
                 self._provider,
                 prompt,
+                step_hooks,
                 key=self._key,
                 timeout=timeout,
                 stop=stop,
@@ -324,6 +349,7 @@ class _WorkflowSessionWorker:
                 agent=step_gate_agent(self._sessions, self._key, self._agent),
             )
         stop.raise_if_interrupted()
+        await step_hooks.stop(step_hooks.reply)
         if self._memory_scope is not None:
             await self._memory_scope.validate()
         self._is_new = False
@@ -652,6 +678,15 @@ def build_pooled_agent_fn(
             await publish_turn_identity(sessions, key)
             if is_new:
                 await wait_for_declared_mcp(provider, UNATTENDED_MCP_WAIT_SECS)
+            step_hooks = await open_step_hooks(
+                provider,
+                key,
+                step_gate_agent(sessions, key, opts.get("agent") or default_agent),
+                prompt,
+                is_new=is_new,
+                app=app,
+                origin=session_key,
+            )
             if memory_scope is not None:
                 prompt = await memory_scope.prompt(
                     context_builder,
@@ -664,6 +699,7 @@ def build_pooled_agent_fn(
                     cwd=opts.get("cwd") or cwd,
                     include_memory=opts.get("memory") is True,
                 )
+            prompt = await step_hooks.with_context(prompt)
             # Wall clock for this turn only (acp leaves TurnUsage.duration_ms at 0).
             _turn_t0 = time.monotonic()
             stop = StepStopWatch()
@@ -680,12 +716,14 @@ def build_pooled_agent_fn(
                 result = await _run_step(
                     provider,
                     prompt,
+                    step_hooks,
                     key=key,
                     stop=stop,
                     app=app,
                     agent=step_gate_agent(sessions, key, opts.get("agent") or default_agent),
                 )
             stop.raise_if_interrupted()
+            await step_hooks.stop(step_hooks.reply)
             if memory_scope is not None:
                 await memory_scope.validate()
             return result

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import functools
 import hashlib
 import json
 import logging
@@ -29,6 +30,7 @@ import shutil
 import stat
 import subprocess as subprocess_mod
 import tempfile
+import threading
 import uuid
 from collections.abc import Collection, Iterator
 from contextlib import contextmanager, suppress
@@ -81,8 +83,10 @@ __all__ = [
     "PI_INSTALL_COMMAND",
     "PI_MIN_VERSION",
     "PI_NPM_PKG",
+    "PI_WINDOWS_MIN_VERSION",
     "PiLaunch",
     "pi_gate_extension_path",
+    "pi_min_version",
 ]
 
 
@@ -146,6 +150,7 @@ _PI_READBACK_TIMEOUT_S = 30.0
 # load and the session would hold none of Crew's tools, while the card says it
 # holds them.
 PI_MIN_VERSION = (0, 99, 2)
+PI_WINDOWS_MIN_VERSION = (1, 1, 0)
 
 # Every npm name pi has shipped under. The old one stopped at 0.73.1, so an
 # install made under it is always below the floor; it is named so that install
@@ -193,6 +198,9 @@ _ENV_PI_MCP_GRANT_ONLY = "KIROCREW_PI_MCP_GRANT_ONLY"
 # The handoff file's marker, beside the session nonce it is bound to.
 _PI_MCP_HANDOFF_MARKER = "kiro-crew-mcp"
 
+_HELD_MCP_HANDOFFS: dict[str, None] = {}
+_HELD_MCP_HANDOFFS_LOCK = threading.Lock()
+
 # pi's own rule for a server name; a name outside it makes ``registerMcpServer``
 # throw, so such an element is left out here and logged instead.
 _PI_MCP_SERVER_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
@@ -209,7 +217,7 @@ _PI_MCP_SERVER_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
 # digest over the raw bytes would read every Windows install as tampered and refuse
 # every pi session there. ``.gitattributes`` pins the checkout LF as well; the
 # normalization here is what keeps the property from resting on a repo-config line.
-PI_GATE_EXTENSION_SHA256 = "07347f48db9046da1e68a81889c027927842581f2d08a0a89512fbb7cb3aed30"
+PI_GATE_EXTENSION_SHA256 = "9414349f26db3b14d22605c54ecdc85e71a462e1f27055a794ad0ca38ed63d63"
 
 _pi_acp_argv_cache: tuple[list[str] | None, str] | object = launch_mod._UNRESOLVED
 
@@ -394,24 +402,31 @@ def _pi_manifest(pi_bin: str) -> dict | None:
     return None
 
 
-def _pi_version_issue(pi_bin: str) -> str:
+def pi_min_version() -> tuple[int, int, int]:
+    return PI_WINDOWS_MIN_VERSION if platform_compat.IS_WINDOWS else PI_MIN_VERSION
+
+
+def _pi_version_issue(pi_bin: str, *, adapter: bool = True) -> str:
     """Why *pi_bin* is too old for the adapter, or ``""`` when it is not known to be.
 
+    Without the *adapter* on the host, the update installs it too (``PI_INSTALL_COMMAND``).
     Blocking (see :func:`_pi_installed_version`); callers run it off the loop.
     """
+    minimum = pi_min_version()
     installed = _pi_installed_version(pi_bin)
-    if installed is None or installed[0] >= PI_MIN_VERSION:
+    if installed is None or installed[0] >= minimum:
         return ""
     version, package = installed
     found = ".".join(str(part) for part in version)
-    floor = ".".join(str(part) for part in PI_MIN_VERSION)
+    floor = ".".join(str(part) for part in minimum)
     # The two names both install a ``pi`` bin, so npm refuses the new one while
     # the old one is still there ("File exists"). Removing it comes first.
     remove = f"'npm rm -g {package}', then " if package != PI_NPM_PKG else ""
+    install = f"npm i -g {PI_NPM_PKG}" if adapter else PI_INSTALL_COMMAND
     return (
         f"{PI_BIN} {found} at {pi_bin} is too old for the {PI_ACP_BIN} adapter, which "
         f"needs {PI_BIN} {floor} or newer: on older releases a chat fails or never answers. "
-        f"Update it: run {remove}'npm i -g {PI_NPM_PKG}', then start a new chat."
+        f"Update it: run {remove}'{install}', then start a new chat."
     )
 
 
@@ -921,6 +936,7 @@ def publish_pi_mcp_handoff(nonce: str, payload: bytes) -> str:
     starts a pi process on either and the extension removes the file after reading
     it where it can. Blocking; callers run it off the loop.
     """
+    _retry_held_pi_mcp_handoffs()
     return _publish_gate_artifact(
         _pi_gate_artifact_dir(),
         _pi_mcp_handoff_name(nonce),
@@ -930,10 +946,47 @@ def publish_pi_mcp_handoff(nonce: str, payload: bytes) -> str:
 
 
 def discard_pi_mcp_handoff(path: str) -> None:
-    """Remove the handoff file; absent already is the same outcome. Blocking."""
-    if path:
+    """Remove the handoff file; absent already is the same outcome. Blocking.
+
+    A Windows sharing violation is retried for about three seconds, then raised.
+    """
+    if not path:
+        return
+    try:
         with suppress(FileNotFoundError):
+            platform_compat.remove_with_retry(path, retry_hint="", file_only=True, log_path=False)
+    except OSError as exc:
+        error = OSError(exc.errno, "could not remove the pi MCP handoff file")
+    else:
+        return
+    raise error
+
+
+def reset_pi_mcp_handoff(path: str) -> None:
+    _retry_held_pi_mcp_handoffs()
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        logger.warning("could not remove the pi MCP handoff file (errno %s)", exc.errno)
+        with _HELD_MCP_HANDOFFS_LOCK:
+            _HELD_MCP_HANDOFFS[path] = None
+
+
+def _retry_held_pi_mcp_handoffs() -> None:
+    with _HELD_MCP_HANDOFFS_LOCK:
+        held = tuple(_HELD_MCP_HANDOFFS)
+    for path in held:
+        try:
             os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            logger.warning("could not remove the pi MCP handoff file (errno %s)", exc.errno)
+            continue
+        with _HELD_MCP_HANDOFFS_LOCK:
+            _HELD_MCP_HANDOFFS.pop(path, None)
 
 
 def _pi_readback_remedy() -> str:
@@ -1256,7 +1309,9 @@ class PiLaunch(ProcessAdapter):
         # spawn, for the same reason the opencode read-back is: this child is the
         # agent itself, loading extensions out of the operator's own directories,
         # moments before the masked spawn.
-        readback_argv, readback_cleanup = await wrap_argv_async(
+        readback_argv, readback_cleanup = await launch_mod.wrap_harness_child(
+            wrap_argv_async,
+            self.backend,
             [self._launcher, *_PI_RPC_ARGS],
             mode=ctx.sandbox_mode,
             strip_python_env=True,
@@ -1295,6 +1350,7 @@ class PiLaunch(ProcessAdapter):
             stderr_label=spawn_label,
             extra_hidden_dirs=hidden,
             extra_expose_files=expose,
+            wrap_child=functools.partial(launch_mod.wrap_harness_session, self.backend),
         )
 
     def session_mcp_servers(self, session: ProcessSession) -> list[dict[str, Any]]:

@@ -14,7 +14,7 @@ already gone green on every lane with auto-merge armed.
 monitor_start(
   message="Check https://github.com/owner/repo/pull/123 with green_age.py "
           "--pr 123 then pr_status.py --reviewers gpt,opus. "
-          "green_age 30: rebase and run the gates and related tests in a "
+          "green_age 30: rebase and run the gates (related tests included) in a "
           "throwaway detached worktree. Green: do NOT push; move the "
           "branch to it and report it. Otherwise leave the branch "
           "where it is, so the next cycle still reads 30. A "
@@ -27,7 +27,8 @@ monitor_start(
           "pr_findings.py and triage; a red main follows When main is red; "
           "once you have decided to change code, harvest the failing log and "
           "each reviewer lane's verdict (a cancelled lane never posts), then "
-          "cancel that head's runs before editing. "
+          "cancel that head's runs before editing, except the CI run of a held head "
+          "(references/cancel-runs.md). "
           "Kiro Crew AI repairs MUST follow kirocrew-prepare-pr Review repair routing "
           "with model-pinned subagents, then parent verification and Phases "
           "1 -> 2 -> 3. Push only if authorized. Exit 0: Phase 4, arm "

@@ -548,6 +548,8 @@ class _HandlerBackend:
 class _RecordingPool:
     """Records whether the handler released a hand-out reservation."""
 
+    dropped_servers: frozenset[str] = frozenset()
+
     def __init__(self) -> None:
         self.unreserved: list[Any] = []
         #: Every kwargs dict the handler passed to ``_acquire_backend``. The

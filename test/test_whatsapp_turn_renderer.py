@@ -817,6 +817,74 @@ class TestNothingIsLostOrLooped:
         assert "AFTER-WINDOW-ONE" in shown
         assert "AFTER-WINDOW-TWO" in shown, "text generated after the window was dropped"
 
+    @pytest.mark.parametrize(
+        "opener,rest",
+        [
+            ("[OP", "TIONS: Yes | No]"),
+            ("[", "OPTIONS: Yes | No]"),
+            ("`[OPTI", "ONS: Yes | No]`"),
+            ("**[OP", "TIONS: Yes | No]**"),
+        ],
+    )
+    async def test_a_bubble_frozen_by_the_edit_window_never_shows_a_control_tag(self, opener, rest):
+        """A tag line followed by the start of a trailer is not the last line yet,
+        so a live frame that showed it relied on a later edit to take it back. Past
+        the edit window that edit is refused and the old bubble keeps the tag.
+        """
+        from kiro_crew.whatsapp import client as wa_client
+
+        r, transport, client = make()
+        await r.on_turn_start()
+        await r.on_text_chunk("Here is the report body, long enough to open a bubble.")
+        await settle(r)
+        r._last_edit_at = 0.0
+        await r.on_text_chunk("\n<!-- keep-visible -->\n" + opener)
+        await settle(r)
+        r._live_sent_at = asyncio.get_running_loop().time() - wa_client.EDIT_WINDOW_S - 1
+        r._last_edit_at = 0.0
+        await r.on_text_chunk(rest)
+        await settle(r)
+        await r.on_done()
+
+        last_text = {f"ID{n}": text for n, (_jid, text) in enumerate(transport.sent, 1)}
+        last_text.update(client.edits)
+        assert not [text for text in last_text.values() if "<!--" in text], last_text
+        assert "report body" in "".join(last_text.values())
+
+    @pytest.mark.parametrize("tail", ["  ", "<!-- k", "[OPTIONS: Yes | No]"])
+    async def test_a_finished_line_after_a_tag_stays_on_screen(self, tail):
+        """The hold is for the line still arriving. A line a newline ended stays
+        shown when the next chunk is only whitespace, a tag still arriving or a
+        complete trailer, none of which the frame shows.
+        """
+        r, transport, client = make()
+        await r.on_turn_start()
+        await r.on_text_chunk("Here is the report body.\n<!-- keep-visible -->\nDone.\n")
+        await settle(r)
+        r._last_edit_at = 0.0
+        await r.on_text_chunk(tail)
+        await settle(r)
+
+        frames = [text for _jid, text in transport.sent] + [text for _m, text in client.edits]
+        assert frames and all("Done." in text for text in frames), frames
+
+    async def test_a_paragraph_finished_after_a_tag_seals_before_the_turn_ends(self):
+        """A settled slice ends just before its newline, so the line it ends on is
+        finished, not arriving: holding it would keep the bubbles past it from
+        sealing until the next line ends.
+        """
+        caps = TransportCapabilities(max_message_chars=60, max_buttons=0)
+        transport, client = _pair()
+        r = WhatsAppRenderer(transport, client, "c@s.whatsapp.net", caps)
+        await r.on_turn_start()
+        await r.on_text_chunk("Intro.\n<!-- keep-visible -->\n" + "word " * 30 + "end\n")
+        await settle(r)
+        r._last_edit_at = 0.0
+        await r.on_text_chunk("Next")
+        await settle(r)
+
+        assert r._sealed_count >= 1, (transport.sent, client.edits)
+
     async def test_a_refused_edit_never_seals_a_chunk_that_did_not_land(self):
         """The third instance of one defect class, and the reason ``_show`` exists.
 

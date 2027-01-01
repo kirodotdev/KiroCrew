@@ -37,6 +37,22 @@ describe('speech boundaries', () => {
     expect(voiceBoundary(table, 0, true)).toBe(table.indexOf('Done'))
     expect(voiceBoundary('One. Two. Three', 'One. '.length, true)).toBe('One. Two.'.length)
   })
+  it('keeps a list item\'s number with its item, and begins each numbered item on its own', () => {
+    expect(voiceSentences('Here is how:\n1. Boil the water first. Use a big pot.\n2. Add salt.')).toEqual(['Here is how:', '1. Boil the water first.', 'Use a big pot.', '2. Add salt.'])
+    // Items with no stop at their ends, and marks before the number.
+    expect(voiceSentences('1. Apples\n2. Milk\n10. Bread')).toEqual(['1. Apples', '2. Milk', '10. Bread'])
+    expect(voiceSentences('- **1. Notes** is open.\n  2. 点击邮件。')).toEqual(['- **1. Notes** is open.', '2. 点击邮件。'])
+    // A number that ends a sentence, a year and a number alone are read as ever.
+    expect(voiceSentences('I found 3. All are open.')).toEqual(['I found 3.', 'All are open.'])
+    expect(voiceSentences('2024. It rained.')).toEqual(['2024.', 'It rained.'])
+    expect(voiceSentences('7.')).toEqual(['7.'])
+    // Still arriving, in either mode.
+    expect(voiceBoundary('1. Apples\n2', 0, true)).toBe(0)
+    expect(voiceBoundary('1. Apples\n2. M', 0, true)).toBe('1. Apples\n'.length)
+    expect(voiceBoundary('1.', 0)).toBe(0)
+    expect(voiceBoundary('Here:\n1.', 0)).toBe('Here:\n'.length)
+    expect(voiceBoundary('1. Boil it.', 0)).toBe('1. Boil it.'.length)
+  })
   it('bounds the wait for a long clause without chopping a word', () => {
     const text = '这是需要尽快播放的内容'.repeat(7) + '，接下来'
     expect(voiceBoundary(text, 0)).toBe(text.indexOf('，') + 1)
@@ -87,6 +103,16 @@ describe('PCM streaming playback', () => {
     await vi.waitFor(() => expect(nodes).toHaveLength(1))
     player.stop()
     expect(audible).toHaveBeenLastCalledWith(null)
+    player.close()
+  })
+
+  it.each([[0.5, 750], [0, null], [undefined, null]])('says how many ms later the loudspeaker is heard, from an output latency of %s s: %s', (outputLatency, late) => {
+    const { player } = setup()
+    const Running = globalThis.AudioContext
+    vi.stubGlobal('AudioContext', function () { return Object.assign(new Running(), { outputLatency, baseLatency: 0.25 }) })
+    expect(player.latency()).toBeNull()
+    player.unlock()
+    expect(player.latency()).toBe(late)
     player.close()
   })
 

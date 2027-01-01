@@ -1,5 +1,6 @@
 # A universal Mac install updates onto the single-arch build for its host
 
+Summary: An unstamped universal Mac install follows `feed/<channel>/<hostArch>/` on its next update and is offered the matching per-arch DMG (`arm64` on Apple Silicon, also under Rosetta; `x64` on Intel), keeping the universal feed only when the arch cannot be resolved; single-arch installs do not change. An app later moved to a Mac of the other arch needs a reinstall.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-17
 

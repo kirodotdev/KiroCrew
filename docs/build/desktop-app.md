@@ -54,18 +54,26 @@ The electron-builder configuration lives in
   over the bottom divider line.
   It performs no timer-driven bitmap work or `Sleep` on the NSIS UI thread;
   Windows CI installs the real artifact, records its duration, and enforces a
-  200-second ceiling. An update unpacks into a folder of its own inside the install
-  and then swaps the two versions by renaming (`build/installer-switch.nsh`); the
+  200-second ceiling. An update unpacks into a folder of its own inside the install,
+  has Windows write every file to the disk (about 6 s, as in a first install), so that a
+  power cut after the swap leaves a whole version, and then swaps the two versions by
+  renaming (`build/installer-switch.nsh`); the
   previous version's uninstaller is not run. One that the app had unpacked while it
   ran (`runtime/update/win-prepare.js`, `--prepare`) shows no window. Any other skips
-  the wizard's decision pages, shows the native extraction progress and closes by
+  the wizard's decision pages, shows the native extraction progress, then a bar without
+  an end while the files are written, and closes by
   itself, also when an older app starts it with `/S --updated`. Kiro Crew is started
-  again with `--force-run` (a restart was asked for), and when the switch of an update that
-  lay unpacked ended an app a person had just opened: it comes back as the new version.
+  again with `--force-run`, which every quit of the app asks for, and when the switch of an
+  update that lay unpacked ended an app a person had just opened: it comes back as the new
+  version. After a plain quit nobody waits for it, so the quit adds `--open-behind`, the
+  installer hands that on to the app, and its window opens behind the others without the
+  keyboard (`opened-behind.js`). With `--open-behind=without-update` the installer says that
+  the update could not go in; the next quit then leaves out `--force-run`, and the app comes
+  back only when the update goes in. When Windows ends the session no installer is started.
   An app that a person opens while the update unpacks is left alone, and the update goes
   in at the next quit. The runs that the app starts change nothing in an install with the
-  `EXTERNALLY-MANAGED` marker beside the app; a person's or a packager's own run installs
-  there.
+  `EXTERNALLY-MANAGED` marker beside the app and open no app there; a person's or a
+  packager's own run installs there.
 - linux targets: `AppImage`, `deb`, `rpm` (category `Development`). One backend
   tree is packaged three times, with `scripts/stamp-distribution.sh` re-run
   between electron-builder invocations so each artifact's beacon `dist` names
@@ -105,6 +113,19 @@ The electron-builder configuration lives in
   on the same Electron, so any other Electron app's rpm (and the nightly rpm)
   claims the same link paths and rpm refuses the second install, in-app
   updates included, as a file conflict.
+  In an update rpm runs the old package's removal script after the new package's
+  post-install, and electron-builder's removal script takes the
+  `/usr/bin/kirocrew-desktop` link and the AppArmor profile away without asking
+  whether this is an update. The `build.afterPack` step
+  `website/electron/scripts/rpm-update-scripts.js` therefore gives fpm two more
+  scripts. `--rpm-posttrans` runs after the old package's removal script and does
+  the post-install again when the command is gone, which also repairs an update
+  from a package without this step. `--after-upgrade` makes fpm run our own
+  removal script at an uninstall only, so a downgrade keeps the command too. A
+  deb needs neither: dpkg runs the old package's removal script before the new
+  package's post-install. `website/electron/test/rpm-update-scripts.test.js` runs
+  the scripts in rpm's order, and `scripts/smoke-linux-packages.sh` updates and
+  downgrades a real rpm.
   Both lists name libgbm (`libgbm1` / `mesa-libgbm`) because the desktop
   binary links `libgbm.so.1` and no other entry requires it: Ubuntu 24.04,
   Debian 12 and Amazon Linux 2023 bring it in only as a recommendation or weak
@@ -698,6 +719,14 @@ same way). Key details:
   (`Scripts\kirocrew.cmd` is the `bin\` shim's copy). Native executables such as
   `uv.exe` stay as they are; a frozen launcher with no script payload fails the
   build. `test/test_build_desktop_windows_launcher.py` pins both writers.
+- **Windows `bin\kirocrew.exe`** — the same script also writes this launcher
+  from pip's own distlib stub (`pip/_vendor/distlib/t64.exe`; nothing new is
+  compiled). It starts the bundled `python.exe` by full path with
+  `-s -P -m kiro_crew`, the command line the `.cmd` beside it produces, so
+  `kirocrew stop` and the desktop app recognise the gateway either way. cmd.exe
+  reads the arguments of the `.cmd` first, so a caller with free text runs the
+  `.exe`. `kirocrew.cmd` stays: the app finds the bundle by that name, and the
+  agent shells' `.cmd` forwarder runs it.
 - **macOS/Linux `bin/` console scripts are relocatable** — pip writes every
   console script in `bin/` (`httpx`, `tqdm`, `f2py`, ...) with a `#!` naming the
   build machine's absolute `bin/python3.12` (or distlib's `/bin/sh` +
@@ -813,6 +842,43 @@ same way). Key details:
   The build fails if a traced module lacks a valid cache, if the standard
   library or `kiro_crew` is not covered, or if an interpreter started without
   that variable would still write.
+- **Windows: packed.** A Windows install creates, scans and later deletes every file of the
+  app, so the number of files is most of what an install or an update costs. Four steps take
+  it from about 22,200 to about 8,000. They and the ones around them are
+  `finish_windows_backend` (`packaging/desktop-bytecode.sh`), which `build.yml`'s
+  `build-windows-installer` runs on its own tree too, so a pull request that touches them
+  installs and starts what a release would ship:
+  - `packaging/pack_python_modules.py` puts most modules into two archives,
+    `site-packages/_kirocrew_packed.zip` and `kiro_crew/_packed_modules.zip`, each with an
+    index (`.idx`) beside it, and `kiro_crew/packed_modules.py` imports from them
+    ([slack-gateway: Packed modules](../system-specs/modules/slack-gateway.md#packed-modules)).
+    The archives are plain zips with every source uncompressed, and the bytecode of the
+    traced closure beside it. A module stays a file when something could want it as one: it
+    uses `__file__`, a string names its file, code asks for its `__file__`, it lies in a
+    folder that is listed (`KEPT_FOLDERS`, each with its reason), or its package is one that
+    another interpreter runs. The last is `pip` as a whole: `pip --python <another>` starts
+    pip's own files with that interpreter, which knows nothing of the archives. `--list`
+    changes nothing and prints the decision for every module. A tree is packed once: on a
+    packed one this step and the next one stop with an error and leave the archives as they are.
+  - `packaging/pack_botocore_data.py` puts botocore's service descriptions into
+    `botocore/data.zip`. Every AWS service stays available: the build fails unless the packed
+    botocore gives the same answer for every one of them. Each look asks which archive lies
+    there now, because a managed install may lead the folder's name to another version while
+    the gateway runs, also to one that has the files.
+  - `prune_unread_package_files` (`packaging/desktop-bytecode.sh`) deletes headers, import
+    libraries and type stubs of installed packages, and pywin32's samples.
+  - The page's `.br` and `.gz` twins are left out, as on macOS and Linux, except the `.br`
+    of the 14 files its document names (`drop_precompressed_dist`): Defender reads a plain
+    script at its first open, which made the first start after an install 0.5 s slower.
+  Everything after the packing runs the packed tree: the boot image's traced gateway start
+  and the voice check. **To change a module of a finished tree, put a file at its place**: a
+  real file wins over the archive. A packager that lays files over the tree needs nothing
+  else than the boot image step below, which holds for files as before. **A module cannot be
+  taken out of a finished tree that way.** Without a file at its place the packed one
+  answers, so a package that `pip uninstall` removed can still be imported in part, and so
+  can a module that a newer version of a package laid over the tree no longer has. Take
+  modules out before `finish_windows_backend`; nothing in the app uninstalls from its own
+  tree.
 - **Boot image.** Every platform then gets one more file,
   `kiro_crew/__pycache__/gateway-boot.cpython-312.image`, with the modules a gateway
   start loads ([slack-gateway: Boot image](../system-specs/modules/slack-gateway.md#boot-image)).
@@ -1921,7 +1987,8 @@ proven Windows home-gateway check in `holder-decision.js` and the manual-quit
 takeover in `family-takeover.js`. On Windows it therefore runs `netstat -ano`
 through `windowsListenPidsRetrying` with two attempts of 5 s each, so one slow
 or failed run does not decide; a run that names no listener is not retried, and
-two failed runs still give `null`. The Windows owner probe
+two failed runs still give `null`. A row is the listener's when its foreign port is
+0, whatever host stands before it. The Windows owner probe
 (`probeGatewayPortOwner`) reads the listener the same way
 (`winListenPidsRetrying`), because the restart hand-over's successor check and
 the host-capability IPC gate refuse when it answers `unknown`; two failed runs
@@ -2004,21 +2071,30 @@ time when that limit is unbounded, as it is in many containers.
   stops the gateway first owns the stop, so the other adds no second
   `/api/shutdown`. Pinned by
   `website/electron/test/session-end-gateway-stop.test.js`.
+- On macOS and Windows a quit that puts in an update opens the app again, behind the other
+  windows when it was a plain quit ([release.md](release.md), "On macOS every quit that puts
+  in an update opens the app again" and "Two Windows details do not generalise"). To the
+  gateway that quit stays a user stop, so the YOLO and chat trust it keeps end with it, and
+  the connection windows are not reopened. The app that comes back starts its gateway as at
+  any start.
 - The liveness monitor's wedge kill (`killGatewayProcessTree` in
   `runtime/gateway/shutdown.js`) runs `taskkill /T /F` on Windows on the
   gateway child this app spawned without reading its command line first: the
   child is still alive and the app holds its handle, so its pid cannot have
   been reused, and a read that times out on a busy machine must not shrink the
-  tree kill to the parent alone. Every other Windows kill (a port holder, an
-  adopted gateway, the graceful stop's bounded tree kill) still goes through
+  tree kill to the parent alone. The graceful stop (quit, update) ends the same
+  child the same way, within 5 seconds. Neither runs for a child that has an
+  exit code or a signal code. Every other Windows kill (a port holder, an
+  adopted gateway) still goes through
   `windowsTaskkill`, which refuses unless the command line is trusted. When the
   graceful stop's tree kill rejects, the launch log gets `gateway tree kill
   failed for pid=<pid>: <code>; falling back to a single-pid kill` before that
   kill, which can leave the gateway's children running. `<code>` is taskkill's
   exit code, its spawn error code, the signal its own 5 second bound sent, or
-  `refused` when `windowsTaskkill` refused before running taskkill; never the
+  `refused` when the kill was refused before running taskkill; never the
   error's message, which carries taskkill's path and output. Pinned by
-  `website/electron/test/gateway-stop.test.js`.
+  `website/electron/test/gateway-stop.test.js` and
+  `website/electron/test/wedge-tree-kill.test.js`.
 - When the other release family's app (Kiro Crew vs Kiro Crew Nightly) holds the
   port, macOS
   offers **Quit <other> & Continue**. When the holder is that family's macOS
@@ -2503,7 +2579,7 @@ ones the packager never reads). The body is optional JSON:
 
 `relaunchPath` is for an install whose launch path changes with each version,
 such as a version-pinned payload behind a stable launch link. When the app
-relaunches after an apply (the start-time apply, or Restart now) it normally calls Electron's `app.relaunch()`, which
+relaunches after an apply (the start-time apply, or Restart now) it normally calls `app.relaunch()`, which
 re-runs the path the app was started as. A macOS app opened from the Dock is
 started as its version's own payload path, so it would come back on the version
 the apply just replaced, and the dashboard would keep offering Restart to update. With
@@ -2684,12 +2760,15 @@ the 2026-11-10 decision "updates never restart a running gateway"):
 - **Restart now is a plain relaunch.** `updateAPI.relaunch()` (the
   `update:relaunch` IPC, local dashboard only) quits and relaunches with no
   `updateCommand` of its own; an armed update is applied by the quit it
-  triggers, and the relaunch uses `relaunchPath` as above. The relaunch is
+  triggers, and the relaunch uses `relaunchPath` as above. While work is running
+  the page asks first, as **Restart gateway** does
+  (`api.confirmRestartIfWorkRunning`), and it asks too when that read fails or takes
+  over 15 seconds; a "no" there is a quiet cancel. The relaunch is
   requested before the quit, so a quit-time apply that is refused (governance,
   a newer feed, a gateway still running) still brings the app back; the feed
   lane asks for it explicitly on each of those stand-downs, because only
-  `quitAndInstall` honors its relaunch flag. The update modal and Settings →
-  About show Restart now only where that IPC would accept the window:
+  `quitAndInstall` honors its relaunch flag. Settings → About shows
+  Restart now only where that IPC would accept the window:
   `updateAPI.canRelaunch()` (the `update:can-relaunch` IPC) runs the same
   `assertLocalDashboard` check and answers a boolean, like
   `gateway:can-restart`. `useInstallDispatch` asks it when the update arms and
@@ -2699,6 +2778,19 @@ the 2026-11-10 decision "updates never restart a running gateway"):
   a port another process forwards, say), only "Install when I quit" is
   offered. A shell without `canRelaunch` offers Restart now whenever
   `relaunch` exists.
+- **A .deb or .rpm never starts its next copy through Electron.** Electron's own
+  `app.relaunch()` sets the kernel flag `no_new_privs` on the new copy. The flag cannot be
+  taken off and every child inherits it, so `pkexec` could not become root and each later
+  update failed without a password dialog, as did `sudo` in the app's terminal.
+  `relaunchAsChild` (`relaunch-intent.js`) replaces `app.relaunch` at startup with an
+  ordinary child process that waits for this one to end. It starts through `bash`, which
+  first closes the open files and sockets that Chromium would hand on. Every caller goes
+  through it, the start that electron-updater makes after it has installed the package
+  included. An AppImage keeps Electron's, because its program is gone once the process
+  ends. A copy that has the flag all the same (an older version restarted it) refuses to
+  arm an update (`cannotBecomeRoot`, code `reopen-first`), and About says to quit the
+  app and open it from the applications menu, without a Retry button. Its quit leaves the
+  downloaded package out.
 - **Every apply is logged to `gateway-launch.log`.** `updateCommand` writes
   `[update] managed update command started (pid N)` when it spawns and
   `... ended: <outcome>, ran N ms, N bytes of output` when it ends, on quit and

@@ -29,11 +29,14 @@ import io
 import json
 import os
 import re
+import runpy
 import shutil
+import signal
 import subprocess
 import sys
 import venv
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -339,3 +342,353 @@ def test_both_writers_relocate_the_remaining_launchers_after_the_kirocrew_shim()
     assert workflow.index('(Join-Path $out "Scripts\\kirocrew.cmd")') < workflow.index(call)
     after = workflow[workflow.index(call) + len(call) :].lstrip().splitlines()[0]
     assert after.startswith("if ($LASTEXITCODE -ne 0)"), after
+
+
+# --- bin\kirocrew.exe: the CLI entry no shell parses ------------------------
+
+
+def windows_only(test: Callable[..., None]) -> Callable[..., None]:
+    """Windows only, on one worker, so the module builds one runnable bundle."""
+    skip = pytest.mark.skipif(os.name != "nt", reason="runs the bundle's Windows launchers")
+    return pytest.mark.xdist_group("windows-cli-bundle")(skip(test))
+
+
+_FAKE_CLI = """\
+import json, os, sys, time
+if os.environ.get("KC_WAIT"):
+    try:
+        open(os.environ["KC_WAIT"], "w").close()
+        time.sleep(60)
+    except KeyboardInterrupt:
+        sys.exit(42)
+print(json.dumps({"argv": sys.argv[1:], "PYTHONPATH": os.environ.get("PYTHONPATH"),
+    "PYTHONHOME": os.environ.get("PYTHONHOME"), "kept": os.environ.get("KC_KEEP"),
+    "flags": [sys.flags.no_user_site, sys.flags.safe_path], "orig": sys.orig_argv}))
+code = int(os.environ.get("KC_EXIT", "0"))
+sys.exit(code - (1 << 32) if code >= 1 << 31 else code)
+"""
+
+_THREE_LINES = "line one\nline two\nline three"
+
+
+def _distlib_stub() -> bytes:
+    for wheel in Path(sys.base_prefix, "Lib", "ensurepip", "_bundled").glob("pip-*.whl"):
+        with zipfile.ZipFile(wheel) as zf:
+            return zf.read("pip/_vendor/distlib/t64.exe")
+    return Path(sys.prefix, "Lib/site-packages/pip/_vendor/distlib/t64.exe").read_bytes()
+
+
+def _cli_bundle(root: Path, stub: bytes) -> None:
+    """A bundle tree with pip's stub, run through the real build step."""
+    distlib = root / "Lib" / "site-packages" / "pip" / "_vendor" / "distlib"
+    distlib.mkdir(parents=True, exist_ok=True)
+    (distlib / "t64.exe").write_bytes(stub)
+    assert _load_relocate().main(["--root", str(root)]) == 0
+
+
+@pytest.fixture(scope="module")
+def windows_bundle(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A runnable bundle, both launchers in ``bin\\``, under a non-ASCII folder.
+
+    The bundle root sits one level below the venv's prefix: with ``python.exe``
+    in the root, ``site`` takes the prefix from the folder above it.
+    """
+    prefix = tmp_path_factory.mktemp("win") / "Kiro Crew \u00e9\u4e2d"
+    venv.create(prefix, with_pip=False)
+    root = prefix / "backend"
+    root.mkdir()
+    shutil.copy(prefix / "Scripts" / "python.exe", root / "python.exe")
+    package = prefix / "Lib" / "site-packages" / "kiro_crew"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_bytes(b"")
+    (package / "__main__.py").write_text(_FAKE_CLI, encoding="utf-8")
+    _cli_bundle(root, _distlib_stub())
+    shim = "".join(f"{line}\r\n" for line in _render_cmd_launcher())
+    (root / "bin" / "kirocrew.cmd").write_bytes(shim.encode("ascii"))
+    return root
+
+
+def _run_cli(command: list[str], cwd: Path, **options: object) -> subprocess.CompletedProcess[str]:
+    env = _child_env(
+        PYTHONPATH=str(cwd),
+        PYTHONHOME=str(cwd / "none"),
+        KC_KEEP="kept",
+        KC_EXIT=str(options.pop("exit_code", 0)),
+        KCVAR="EXPANDED",
+    )
+    return subprocess.run(
+        command,
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=default_timeout(),
+        check=False,
+        **options,
+    )
+
+
+def test_the_build_step_writes_one_cli_launcher_into_bin(tmp_path: Path) -> None:
+    _cli_bundle(tmp_path, _STUB)
+
+    raw = (tmp_path / "bin" / "kirocrew.exe").read_bytes()
+    assert raw.startswith(_STUB + b'#!"<launcher_dir>\\..\\python.exe" -I -S -B\n')
+    assert sorted(path.name for path in (tmp_path / "bin").iterdir()) == ["kirocrew.exe"]
+
+
+def _exe_child_argv(root: Path, monkeypatch: pytest.MonkeyPatch, *args: str) -> list[str]:
+    """What ``bin\\kirocrew.exe``'s ``__main__.py`` starts, run without the stub."""
+    calls: list[list[str]] = []
+    launcher = root / "bin" / "kirocrew.exe"
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "call", lambda argv: calls.append(argv) or 0)
+        patch.setattr(signal, "signal", lambda *_: None)
+        patch.setattr(sys, "argv", [str(launcher), *args])
+        patch.setenv("PYTHONPATH", "dropped")
+        patch.delenv("PYTHONHOME", raising=False)  # restored after the bootstrap's pop
+        with pytest.raises(SystemExit) as stopped:
+            runpy.run_path(str(launcher), run_name="__main__")
+        assert "PYTHONPATH" not in os.environ
+    assert stopped.value.code == 0
+    (argv,) = calls
+    return argv
+
+
+def test_the_exe_runs_kiro_crew(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _cli_bundle(tmp_path, _STUB)
+
+    argv = _exe_child_argv(tmp_path, monkeypatch, "gateway")
+
+    assert argv == [sys.executable, "-s", "-P", "-m", "kiro_crew", "gateway"]
+
+
+def test_python_callers_get_the_bundle_exe_and_unwrap_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Callers that pass free text get the ``.exe``; MCP spawns skip both launchers."""
+    from kiro_crew import agent, env_own_kirocrew, platform_compat
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "kirocrew.cmd").write_bytes(b"@echo off\r\n")
+    assert agent._kirocrew_bin_subpath(tmp_path) == tmp_path / "bin" / "kirocrew.cmd"
+
+    _cli_bundle(tmp_path, _STUB)
+    launcher = tmp_path / "bin" / "kirocrew.exe"
+    assert agent._kirocrew_bin_subpath(tmp_path) == launcher
+    monkeypatch.setattr(agent, "_resolve_kirocrew_bin", lambda: str(launcher))
+    monkeypatch.setattr(agent, "_interpreter_runnable", lambda path: True)
+    command, args = agent._kirocrew_mcp_invocation("mcp-core")
+    assert Path(command) == tmp_path / "python.exe"
+    assert args[-3:] == ["-m", "kiro_crew", "mcp-core"]
+    # Not one of the agent shells' own launchers, which doctor treats differently.
+    assert env_own_kirocrew.exe_interpreter(str(launcher)) is None
+
+
+@pytest.mark.parametrize("name", ["kirocrew.exe", "kirocrew.EXE", "KiroCrew.exe"])
+def test_the_agent_shells_batch_entry_runs_the_bundle_cmd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """The ``.cmd`` stands in while no new ``.exe`` runs, so it never runs the bundle's."""
+    from kiro_crew import agent, env_own_kirocrew
+
+    _cli_bundle(tmp_path / "bundle", _STUB)
+    shim = tmp_path / "bundle" / "bin" / "kirocrew.cmd"
+    shim.write_bytes(b"@echo off\r\n")
+    monkeypatch.setattr(env_own_kirocrew, "windows_exe_payload", lambda: None)
+    directory = tmp_path / "own"
+
+    agent._refresh_windows_forwarder(directory, str(shim.with_name(name)))
+
+    written = env_own_kirocrew.forwarder_target(str(directory / "kirocrew.cmd"))
+    assert written == str(shim)
+
+
+# --- A gateway started by either launcher is known as ours -------------------
+
+_BUNDLE = "C:\\Program Files\\Kiro Crew\\resources\\backend"
+
+#: The gateway's command line, with the interpreter as the ``.cmd`` spells it and
+#: as Python may resolve it for the ``.exe``'s child.
+#: ``website/electron/test/gateway-stop.test.js`` holds the desktop app's check to
+#: the same two.
+_CMD_LINE = f'"{_BUNDLE}\\bin\\..\\python.exe" -s -P -m kiro_crew gateway'
+_RESOLVED_LINE = f'"{_BUNDLE}\\python.exe" -s -P -m kiro_crew gateway'
+
+
+@pytest.fixture(params=["cmd", "exe", "exe-resolved"])
+def launched(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[str, str]:
+    """The command line a launcher gives a gateway, and the launcher's path."""
+    if request.param == "cmd":
+        (shim,) = [row for row in _render_cmd_launcher() if "python.exe" in row]
+        line = shim.replace("%~dp0", f"{_BUNDLE}\\bin\\").replace("%*", "gateway")
+        assert line == _CMD_LINE
+        return line, f"{_BUNDLE}\\bin\\kirocrew.cmd"
+    _cli_bundle(tmp_path, _STUB)
+    argv = _exe_child_argv(tmp_path, monkeypatch, "gateway")
+    resolved = request.param == "exe-resolved"
+    python = f"{_BUNDLE}\\python.exe" if resolved else f"{_BUNDLE}\\bin\\..\\python.exe"
+    line = subprocess.list2cmdline([python, *argv[1:]])
+    assert line == (_RESOLVED_LINE if resolved else _CMD_LINE)
+    return line, f"{_BUNDLE}\\bin\\kirocrew.exe"
+
+
+def _as_windows_process(monkeypatch: pytest.MonkeyPatch, line: str) -> None:
+    from kiro_crew import platform_compat
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(platform_compat, "process_command_line", lambda pid: line)
+
+
+def test_stop_knows_the_gateway(launched: tuple[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    from kiro_crew import port_resolution
+
+    _as_windows_process(monkeypatch, launched[0])
+
+    assert port_resolution._is_kirocrew_process(4321)
+
+
+def test_the_gateway_lock_knows_the_gateway(
+    launched: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import gateway_lock
+
+    _as_windows_process(monkeypatch, launched[0])
+
+    assert not gateway_lock._command_line_is_not_a_gateway(4321)
+
+
+def test_the_deny_floor_protects_the_gateway(launched: tuple[str, str]) -> None:
+    from kiro_crew.security.deny_gate import is_denied
+
+    line, launcher = launched
+    verb = "st" "op"
+    for command in (
+        f'"{launcher}" {verb}',
+        line.replace("gateway", verb),
+        "taskkill /f /im kirocrew.exe",
+    ):
+        assert is_denied(command) is not None, command
+
+
+@windows_only
+def test_both_launchers_start_the_same_gateway_command(
+    windows_bundle: Path, tmp_path: Path
+) -> None:
+    lines = [
+        json.loads(_run_cli([str(windows_bundle / "bin" / name), "gateway"], tmp_path).stdout)[
+            "orig"
+        ]
+        for name in ("kirocrew.cmd", "kirocrew.exe")
+    ]
+
+    assert lines[0][1:] == lines[1][1:] == ["-s", "-P", "-m", "kiro_crew", "gateway"]
+    first, second = (os.path.normcase(os.path.normpath(line[0])) for line in lines)
+    assert first == second
+
+
+@windows_only
+def test_the_exe_keeps_a_multi_line_argument_that_the_cmd_cuts(
+    windows_bundle: Path, tmp_path: Path
+) -> None:
+    """Before and after, one bundle: the ``.cmd`` still exits 0 after losing text."""
+    root = windows_bundle
+    arguments = [_THREE_LINES, "--later"]
+
+    before = _run_cli([str(root / "bin" / "kirocrew.cmd"), *arguments], tmp_path)
+    after = _run_cli([str(root / "bin" / "kirocrew.exe"), *arguments], tmp_path)
+
+    assert before.returncode == 0, before.stderr
+    assert "--later" not in json.loads(before.stdout)["argv"], before.stdout
+    assert json.loads(after.stdout)["argv"] == arguments, after.stderr
+
+
+@windows_only
+@pytest.mark.parametrize("exit_code", [0, 3, 0xC000013A])
+def test_the_exe_passes_arguments_environment_and_exit_code(
+    windows_bundle: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exit_code: int
+) -> None:
+    root = windows_bundle
+    work = tmp_path / "work"
+    (work / "kiro_crew").mkdir(parents=True)  # -P: the caller's folder is not imported
+    (work / "kiro_crew" / "__main__.py").write_text("raise SystemExit(9)\n", encoding="utf-8")
+    monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+    monkeypatch.chdir(work)
+    found = shutil.which("kirocrew", path=str(root / "bin"))
+    assert found is not None and found.lower().endswith(".exe"), found
+    arguments = [
+        _THREE_LINES,
+        'say "hi" now',
+        '{"a": "b c"}',
+        "",
+        "a&type<nul>marker",
+        "x|y",
+        "x^y",
+        "50% of %KCVAR%",
+        "\u4e2d\u6587 \U0001f98b",
+        "x" * 12000,
+        "--later",
+    ]
+
+    result = _run_cli(
+        [found, *arguments],
+        work,
+        exit_code=exit_code,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+
+    assert result.returncode == exit_code, result.stderr
+    report = json.loads(result.stdout)
+    del report["orig"]
+    assert report == {
+        "argv": arguments,
+        "PYTHONPATH": None,
+        "PYTHONHOME": None,
+        "kept": "kept",
+        "flags": [1, True],
+    }
+    assert not (work / "marker").exists()
+
+
+#: Runs in a console of its own, so its Ctrl+C reaches only the launcher's tree.
+_CTRL_C_DRIVER = """\
+import ctypes, os, signal, subprocess, sys, time
+ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)  # undo an inherited ignore
+ready = sys.argv[2]
+child = subprocess.Popen([sys.argv[1]], env={**os.environ, "KC_WAIT": ready})
+deadline = time.monotonic() + 40
+while not os.path.exists(ready):
+    if time.monotonic() > deadline or child.poll() is not None:
+        sys.exit(98)
+    time.sleep(0.05)
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+ctypes.windll.kernel32.GenerateConsoleCtrlEvent(0, 0)
+sys.exit(child.wait(timeout=40))
+"""
+
+
+@windows_only
+def test_ctrl_c_reaches_the_cli_and_its_exit_code_returns(
+    windows_bundle: Path, tmp_path: Path
+) -> None:
+    root = windows_bundle
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _CTRL_C_DRIVER,
+            str(root / "bin" / "kirocrew.exe"),
+            str(tmp_path / "ready"),
+        ],
+        env=_child_env(),
+        creationflags=subprocess.CREATE_NEW_CONSOLE,
+        timeout=default_timeout(),
+        check=False,
+    )
+
+    assert result.returncode == 42

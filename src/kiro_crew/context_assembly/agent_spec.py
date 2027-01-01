@@ -339,9 +339,9 @@ def _load_steering_resources(
     from kiro_crew.platform_compat_links import strip_extended_length_prefix
 
     off = {strip_extended_length_prefix(p) for p in excluded}
-    parts = [
-        body
-        for _path, resolved, body in steering_resource_documents(
+    documents = [
+        (path, body)
+        for path, resolved, body in steering_resource_documents(
             project,
             harness_reads_agents_md=harness_reads_agents_md,
             claude_memory=claude_memory,
@@ -351,7 +351,18 @@ def _load_steering_resources(
         )
         if body is not None and str(resolved) not in off
     ]
-    if parts:
+    from kiro_crew import steering_budget
+
+    parts, omitted = steering_budget.budget_steering_documents(documents)
+    if omitted:
+        logger.info(
+            "steering resources over budget: %d document(s) left out (limits: %d documents, "
+            "%d characters)",
+            len(omitted),
+            steering_budget.STEERING_RESOURCES_MAX_DOCUMENTS,
+            steering_budget.STEERING_RESOURCES_MAX_CHARS,
+        )
+    elif parts:
         logger.debug(
             "loaded %d steering bytes from %d files", sum(len(p) for p in parts), len(parts)
         )
@@ -1323,9 +1334,11 @@ def _resolve_agent_prompt(
         except Exception:
             agent_prompt = ""
     elif is_custom:
+        from kiro_crew.member_essential_context import _readable_project  # as the essentials do
+
         agent_prompt = self._load_agent_prompt(
             agent or "",
-            project,
+            _readable_project(project) if private_owner else project,
             owner_template=(agent or "") if private_owner else "",
             spec_path=ctx.pinned_session_skill_spec(session_key),
             managed_out=managed,
@@ -1369,6 +1382,7 @@ def _resolve_agent_prompt(
         # Not snapshotted here: the record already holds still between a session's
         # starts and loads, and a load must change it (``contract_jobs_mode``).
         background_jobs=lambda: _live_background_jobs(provider_type, key),
+        spawn_instead=lambda: _live_spawn_instead(provider_type, agent, key),
         member_dispatch_mounted=member_dispatch_mounted,
         spawns_forbidden=spawns_forbidden,
     )
@@ -1411,6 +1425,17 @@ def _live_background_jobs(provider_type: str | None, key: str) -> str:
     return contract_jobs_mode(provider_type, key)
 
 
+def _live_spawn_instead(provider_type: str | None, agent: str | None, key: str) -> str:
+    """The ``spawn_sub_agents`` line a KAS start noted for *key*, on KAS only: a chat
+    that moved to another backend keeps its key but not KAS's denies."""
+    from kiro_crew.agent_sdk.kas_engine_subagents import spawn_instead_line
+    from kiro_crew.agent_sdk.kas_tool_names import is_kas_provider_label
+
+    if not is_kas_provider_label(provider_type):
+        return ""
+    return spawn_instead_line(key, _named_agent(agent))
+
+
 def _fill_live_bot_name(prompt: str) -> str:
     """``{bot_name}`` filled outside the builder: the live name, else the configured
     one (a CLI chat starts no config watcher), else KAS's default."""
@@ -1437,6 +1462,7 @@ def render_live_contract(
         substitute_bot_name=_fill_live_bot_name,
         engine_subagents=lambda: _live_engine_subagents(provider_label, agent, session_key),
         background_jobs=lambda: _live_background_jobs(provider_label, session_key),
+        spawn_instead=lambda: _live_spawn_instead(provider_label, agent, session_key),
     )
 
 
@@ -1451,6 +1477,7 @@ def _render_contract(
     substitute_bot_name: Callable[[str], str],
     engine_subagents: Callable[[], str] = lambda: "",
     background_jobs: Callable[[], str] = lambda: "",
+    spawn_instead: Callable[[], str] = lambda: "",
     member_dispatch_mounted: bool | None = None,
     spawns_forbidden: bool = False,
 ) -> str:
@@ -1502,18 +1529,29 @@ def _render_contract(
             agent_prompt = _engine.with_engine_sentence(agent_prompt)
     # A KAS session whose start stated background jobs on, whatever its agent: it is
     # told how to start a job and how one ends, worded for a run that waits for its own
-    # jobs or for a chat. Then a worker or conductor: how its jobs meet its reports.
-    jobs = background_jobs()
-    if jobs:
-        from kiro_crew.agent_sdk.background_job_contract import CONTRACT_JOBS_RUN
-        from kiro_crew.agent_sdk.background_tasks import chat_kind
+    # jobs or for a chat. Then a worker or conductor: how its jobs meet its reports, and
+    # with jobs off how it stops a process, which ``config/prompt.md`` tells the others.
+    from kiro_crew.agent_sdk.background_job_contract import CONTRACT_JOBS_RUN
+    from kiro_crew.agent_sdk.background_tasks import CHAT_CONDUCTOR, chat_kind, is_bot_thread
 
+    jobs = background_jobs()
+    kind = chat_kind(session_key or "", agent or "")
+    if jobs:
         agent_prompt = _sections.background_jobs_section(
-            agent_prompt, run=jobs == CONTRACT_JOBS_RUN
+            agent_prompt, run=jobs == CONTRACT_JOBS_RUN, conductor=kind == CHAT_CONDUCTOR
         )
-        role_rule = _sections.background_jobs_role_rule(chat_kind(session_key or "", agent or ""))
-        if role_rule:
-            agent_prompt = f"{agent_prompt}\n\n{role_rule}" if agent_prompt else role_rule
+    if jobs and is_bot_thread(session_key or "", agent or ""):
+        # A Bot's thread runs workers whose jobs are live work, as a conductor does.
+        kind = CHAT_CONDUCTOR
+    role_rule = _sections.background_jobs_role_rule(kind, jobs=bool(jobs))
+    if role_rule and role_rule not in agent_prompt:
+        agent_prompt = f"{agent_prompt}\n\n{role_rule}" if agent_prompt else role_rule
+    # A KAS chat whose sub-agent tool is denied listed agents that a session of their
+    # own runs: it is told to start them with ``spawn_sub_agents``. Recorded at the
+    # session's start, before either render, so the block and the wire prompt agree.
+    line = "" if spawns_forbidden else spawn_instead()
+    if line and line not in agent_prompt:
+        agent_prompt = f"{agent_prompt}\n\n{line}" if agent_prompt else line
     # Native Windows refuses a ``command`` cron, so the rule names a ``script`` job,
     # and its shell is PowerShell, so a background-jobs watch loop is put in words.
     from kiro_crew import platform_compat
@@ -1554,7 +1592,7 @@ def _render_contract(
 
     guidance = (
         _guidance.worker_guidance_for_session(session_key or "")
-        if agent == _guidance.WORKER_AGENT
+        if agent in _guidance.WORKER_AGENTS
         else ""
     )
     return substitute_bot_name(agent_prompt) + guidance

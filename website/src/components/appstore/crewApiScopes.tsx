@@ -60,7 +60,10 @@ const UNATTENDED_ACTIONS: Record<string, () => string> = {
 export function unattendedAction(tool: string): string {
   const mcp = /^@([^/]+)\/(.+)$/.exec(tool)
   if (mcp) return i18nT('components.appstore.trustAppModal.crew_api_unattended_mcp', { tool: mcp[2], server: mcp[1] })
-  return UNATTENDED_ACTIONS[tool]?.() ?? i18nT('components.appstore.trustAppModal.crew_api_unattended_other', { tool })
+  // Own keys only: a tool named `constructor` or `__proto__` is not a built-in.
+  return Object.hasOwn(UNATTENDED_ACTIONS, tool)
+    ? UNATTENDED_ACTIONS[tool]()
+    : i18nT('components.appstore.trustAppModal.crew_api_unattended_other', { tool })
 }
 
 /** Whether *scopes* let any tool run without asking, so no line says every call asks. */
@@ -78,7 +81,7 @@ export function crewApiScopeLine(scope: string, unasked = false): string {
     if (scope.startsWith(OWN_BOTS_PREFIX)) return i18nT('components.appstore.trustAppModal.crew_api_unattended_bots_line', { action })
     return i18nT('components.appstore.trustAppModal.crew_api_unattended_line', { action })
   }
-  return SCOPE_LINES[scope]?.() ?? scope
+  return Object.hasOwn(SCOPE_LINES, scope) ? SCOPE_LINES[scope]() : scope
 }
 
 /** One row per scope: what it lets the App do, then the scope id. *approved*: what the

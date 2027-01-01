@@ -43,7 +43,6 @@ from kiro_crew.dashboard.handlers import usage as usage_mod
 from kiro_crew.dashboard.turn_billed import _note_turn_billed
 from kiro_crew.dashboard.turn_dispatch import TurnTimeoutError, spawn_guarded_turn
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
-from kiro_crew.shared_crew import turn_gate
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 TOKENS = TurnUsage(
@@ -354,9 +353,6 @@ def engine(client, monkeypatch, tmp_path):  # noqa: F811
     sessions.record_failure = AsyncMock()
     client.state.is_yolo_active = MagicMock(return_value=False)
     monkeypatch.setattr(responses, "_run_chat", chat_runner._run_chat)
-    # A turn that overlaps its continuation leaves its finished task in this registry, and
-    # the task holds the test's whole gateway: about 12 MB a test for the life of the worker.
-    monkeypatch.setattr(turn_gate, "_UNADMITTED_RUNNING", {})
     return provider
 
 

@@ -356,7 +356,8 @@ def cron_prior_result_context(job: CronJob) -> str:
     so carried-over text keeps no boundary of its own.
 
     Pure, like :func:`build_cron_session_context`: a stateless job, or one
-    with no result yet, gets ``""``.
+    with no result yet, gets ``""``. So does a one-time job: a result it already has
+    is from a run before its time, and the run at that time owes the whole message.
     """
     from kiro_crew.context_assembly.markers import (
         UNTRUSTED_CRON_RESULT_FENCE_CLOSE,
@@ -368,6 +369,8 @@ def cron_prior_result_context(job: CronJob) -> str:
     last = job.last_result
     # Only a stored text result is carried; anything else is no result.
     if not job.persistent_session or not isinstance(last, str) or not last:
+        return ""
+    if job.schedule.kind == "at":
         return ""
     if job.minimal_context and len(last) > 2000:
         last = "[truncated]…" + last[-2000:]
@@ -398,7 +401,8 @@ def cron_acked_items_context(job: CronJob) -> str:
     fences with every fence, bracket boundary marker and dashed turn fence
     neutralized.
 
-    Pure: a job with no acknowledged items gets ``""``.
+    Pure: a job with no acknowledged items gets ``""``, and so does a one-time job, as
+    for its previous result.
     """
     from kiro_crew.context_assembly.markers import (
         UNTRUSTED_CRON_RESULT_FENCE_CLOSE,
@@ -407,7 +411,7 @@ def cron_acked_items_context(job: CronJob) -> str:
         neutralize_untrusted_text,
     )
 
-    if not job.acked_items:
+    if not job.acked_items or job.schedule.kind == "at":
         return ""
     listed = "\n".join(f"- {item}" for item in job.acked_items)
     safe = _neutralize_dashed_turn_fences(neutralize_untrusted_text(listed))

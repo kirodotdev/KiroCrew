@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import platform_compat
+from kiro_crew import platform_compat, sandbox_rlimit
 from kiro_crew.sandbox_rlimit import RLIMIT_PROFILE_NONE, run_limited
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -221,6 +221,68 @@ def test_run_limited_routes_its_windows_spawn_through_it(monkeypatch: pytest.Mon
     assert seen == [
         (_ARGV, {"preexec_fn": None, "capture_output": True, "timeout": FALLBACK_TIMEOUT_SECS})
     ]
+
+
+def _record_end(proc: Any) -> None:
+    proc.events.append("end")
+
+
+@pytest.mark.parametrize(
+    ("outcome", "events"),
+    [
+        ((0, "out", "err"), ["communicate"]),
+        (_timeout(FALLBACK_TIMEOUT_SECS), ["communicate", "end"]),
+        (KeyboardInterrupt(), ["communicate", "kill"]),
+    ],
+    ids=["finishes", "times-out", "interrupted"],
+)
+def test_end_on_timeout_ends_only_a_timed_out_child(
+    monkeypatch: pytest.MonkeyPatch, outcome: Any, events: list[str]
+) -> None:
+    """With *end_on_timeout* the spawn is ``popen_limited``'s, and only a timeout calls it."""
+    seen: list[tuple[Any, dict[str, Any]]] = []
+
+    class _Proc:
+        def __init__(self) -> None:
+            self.args, self.returncode, self.events = _ARGV, 0, []
+
+        def __enter__(self) -> "_Proc":
+            return self
+
+        def __exit__(self, *_exc: Any) -> None:
+            return None
+
+        def communicate(self, timeout: Any = None) -> tuple[str, str]:
+            self.events.append("communicate")
+            assert timeout == FALLBACK_TIMEOUT_SECS
+            if isinstance(outcome, BaseException):
+                raise outcome
+            self.returncode = outcome[0]
+            return outcome[1], outcome[2]
+
+        def kill(self) -> None:
+            self.events.append("kill")
+
+    proc = _Proc()
+
+    def _popen(argv: Any, **kw: Any) -> _Proc:
+        seen.append((argv, kw))
+        return proc
+
+    monkeypatch.setattr(sandbox_rlimit, "popen_limited", _popen)
+    kwargs = {"capture_output": True, "timeout": FALLBACK_TIMEOUT_SECS}
+
+    if isinstance(outcome, BaseException):
+        with pytest.raises(type(outcome)):
+            run_limited(_ARGV, profile=RLIMIT_PROFILE_NONE, end_on_timeout=_record_end, **kwargs)
+    else:
+        result = run_limited(
+            _ARGV, profile=RLIMIT_PROFILE_NONE, end_on_timeout=_record_end, **kwargs
+        )
+        assert (result.returncode, result.stdout, result.stderr) == (0, "out", "err")
+    assert proc.events == events
+    pipes = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+    assert seen == [(_ARGV, {"profile": RLIMIT_PROFILE_NONE, **pipes})]
 
 
 def test_the_stdlib_form_kills_the_tree_past_a_replaced_subprocess_run(windows) -> None:

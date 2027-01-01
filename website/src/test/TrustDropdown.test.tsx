@@ -554,7 +554,7 @@ describe('TrustDropdown timed grants', () => {
     expect(screen.getByText('How long')).toBeInTheDocument()
     expect(durations().map(b => b.textContent)).toEqual(['1 hour', 'Today', 'This chat'])
     const ends = screen.getByTestId('trust-duration-ends')
-    expect(ends.textContent).toBe('Until you close this chat')
+    expect(ends.textContent).toBe('Until you close this chat, or until Kiro Crew restarts')
     expect(rowTexts()).toEqual(['This exact command', 'Any find or head command', 'Read-only commands', 'All tools'])
     // Each name in mono, the "or" in prose.
     expect([...screen.getByTestId('trust-base-scope').querySelectorAll('.font-mono')].map(n => n.textContent)).toEqual(['find', 'head'])
@@ -589,12 +589,12 @@ describe('TrustDropdown timed grants', () => {
     render(timed())
     fireEvent.click(screen.getByText('Trust'))
     // The caption names when the chosen lifetime ends, for every choice.
-    expect(screen.getByTestId('trust-duration-ends').textContent).toBe('Until you close this chat')
+    expect(screen.getByTestId('trust-duration-ends').textContent).toBe('Until you close this chat, or until Kiro Crew restarts')
     choose('Today')
-    expect(screen.getByTestId('trust-duration-ends').textContent).toBe('Until midnight')
+    expect(screen.getByTestId('trust-duration-ends').textContent).toBe('Until midnight, or until Kiro Crew restarts')
     choose('1 hour')
     const ends = screen.getByTestId('trust-duration-ends')
-    expect(ends.textContent).toBe(`Until ${fmtTime(new Date(2026, 0, 15, 23, 30, 0))}`)
+    expect(ends.textContent).toBe(`Until ${fmtTime(new Date(2026, 0, 15, 23, 30, 0))}, or until Kiro Crew restarts`)
     // In no segment (the track itself is checked against the real Radix
     // group in ToolApprovalCard.touchModal.test.tsx).
     for (const segment of durations()) expect(segment.contains(ends)).toBe(false)
@@ -686,7 +686,7 @@ describe('TrustDropdown timed grants', () => {
     render(timed({ onAction }))
     fireEvent.click(screen.getByText('Trust'))
     choose('1 hour')
-    expect(screen.getByTestId('trust-duration-ends').textContent).toBe(`Until ${fmtTime(new Date(2026, 0, 15, 23, 30, 0))}`)
+    expect(screen.getByTestId('trust-duration-ends').textContent).toBe(`Until ${fmtTime(new Date(2026, 0, 15, 23, 30, 0))}, or until Kiro Crew restarts`)
     // Twenty minutes reading the command: the grant still ends at 23:30.
     vi.setSystemTime(new Date(2026, 0, 15, 22, 50, 0))
     clickRow('This exact command')
@@ -705,7 +705,7 @@ describe('TrustDropdown timed grants', () => {
       render(timed({ onAction }))
       fireEvent.click(screen.getByText('Trust'))
       choose('Today')
-      expect(screen.getByTestId('trust-duration-ends').textContent).toBe(`Until ${fmtTime(new Date(2026, 10, 1, 23, 30, 0))}`)
+      expect(screen.getByTestId('trust-duration-ends').textContent).toBe(`Until ${fmtTime(new Date(2026, 10, 1, 23, 30, 0))}, or until Kiro Crew restarts`)
       clickRow('This exact command')
       expect(onAction).toHaveBeenCalledWith('trust_command', 'ls /tmp', 24 * 60 * 60)
     } finally {

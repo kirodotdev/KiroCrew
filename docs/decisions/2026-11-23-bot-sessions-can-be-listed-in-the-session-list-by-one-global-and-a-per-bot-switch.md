@@ -1,5 +1,6 @@
 # Bot sessions can be listed in the person's Sessions list by one global switch and a per-bot switch
 
+Summary: A global "Show all bots in my Sessions" switch (Settings > Chat > Sessions, and atop each bot's Sessions list) lists every bot's sessions, each in its bot's folder, and while on overrides the restored per-bot "Show {name} in my Sessions" switch, which then shows on and locked (supersedes, in part, the 2026-11-16 Bot sessions entry).
 Decided by: Ray Xu (maintainer, @buluoray)
 Date: 2026-11-23
 Supersedes: 2026-11-16-a-bots-sessions-open-in-its-side-panel-and-always-leave-the-session-list.md

@@ -120,7 +120,6 @@ async def outgrown(sup: HarnessSupervisor, handle: HarnessHandle | None) -> bool
     A chat keeps the browser it begins on, so a kept "no session" is asked again here,
     also with no *handle*: the start that follows then reads the new answer.
     """
-    env = sup._env()
 
     def in_use(handle: HarnessHandle) -> bool:
         relay = handle.relay
@@ -133,6 +132,7 @@ async def outgrown(sup: HarnessSupervisor, handle: HarnessHandle | None) -> bool
         return False
 
     def windowed_now() -> bool:
+        env = sup._env()
         # The stat of a named socket can block, so it runs here, off the event loop.
         if names_display(live_display_names(env)):
             return False

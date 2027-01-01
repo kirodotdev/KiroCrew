@@ -215,10 +215,9 @@ export function recordRouteNavigation(navigationType: 'PUSH' | 'POP' | 'REPLACE'
   // DESTINATION: it renders the same address as the entry beneath it and the
   // guard carries any pop that lands on it straight through. So it must not
   // raise the watermark — otherwise Forward would offer a move onto the trap,
-  // the guard's carry-through `forward()` no-ops at the stack top, its
-  // self-move flag leaks, and the next native Back skips the draft ask. A trap
-  // sits one above its page, so on a trap the Forward frontier is the page
-  // itself: watermark = idx - 1.
+  // where the guard's carry-through `forward()` no-ops at the stack top and the
+  // press shows nothing. A trap sits one above its page, so on a trap the
+  // Forward frontier is the page itself: watermark = idx - 1.
   const trap = isTrapEntry(state)
   const frontier = trap ? idx - 1 : idx
   // A PUSH truncates everything above the entry it lands on, so it RESETS the

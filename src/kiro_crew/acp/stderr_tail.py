@@ -11,12 +11,14 @@ run) do not match it: every character of the key is published, and deleting the
 separator recovers it whole.
 
 So the tail is offered to the redactor in BOTH spellings: as published, and with
-the line breaks removed so an interrupted run rejoins. When either spelling is
-rewritten, the tail is withheld entirely and a fixed marker says so. Only a tail
-neither spelling flags is published, and it is bounded in characters, because
-the ring buffer bounds lines, not their length. A caller that quotes part of the
-tail instead uses :func:`join_redacting_wrapped`, which masks such a secret in
-place, and :func:`shown_line` to quote from it a line it classified elsewhere.
+the line breaks removed so an interrupted run rejoins. The second is judged
+twice, from the lines as written and from each line stripped, so an indented
+continuation rejoins too. When either spelling is rewritten, the tail is
+withheld entirely and a fixed marker says so. Only a tail neither spelling flags
+is published, and it is bounded in characters, because the ring buffer bounds
+lines, not their length. A caller that quotes part of the tail instead uses
+:func:`join_redacting_wrapped`, which masks such a secret in place, and
+:func:`shown_line` to quote from it a line it classified elsewhere.
 """
 
 from __future__ import annotations
@@ -68,10 +70,15 @@ def safe_stderr_tail(
     # *joined*, so a separator that also occurs INSIDE a line is not mistaken for
     # a line break.
     rejoined = "".join(kept)
+    unindented = "".join(line.strip() for line in kept)
     # Both spellings are judged WHOLE, before any cut: a cut can start the window
     # mid-secret, leaving a fragment with neither its prefix nor its full run,
     # which no pattern recognises.
-    if refuses(joined, redact) or refuses(rejoined, redact):
+    if (
+        refuses(joined, redact)
+        or refuses(rejoined, redact)
+        or (unindented != rejoined and refuses(unindented, redact))
+    ):
         return STDERR_WITHHELD
     return joined[-max_chars:]
 

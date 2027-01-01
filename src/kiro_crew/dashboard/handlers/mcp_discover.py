@@ -896,19 +896,24 @@ async def _install_via_capability(request: web.Request, server_id: str) -> web.R
     from kiro_crew.dashboard.handlers.mcp import (
         _agent_home_not_owned,
         _agent_home_not_owned_response,
+        _global_mcp_json,
+        _kirocrew_mcp_json,
+        _load_json_or_empty,
         _mark_live_sessions,
         _mcp_config_busy,
         _mcp_write_failed,
+        _offload_config_write,
         _sync_mcp_to_agent,
     )
 
-    # Ownership BEFORE the first mutation: the package manager runs ahead of
-    # the spec write, so a refusal reached only at the write leaves the package
-    # installed while the spec declares none of it.
+    # Check ownership and both registries before installing the package.
+    # A refusal during spec sync would leave the package installed.
     not_owned = await asyncio.to_thread(_agent_home_not_owned, server_id)
     if not_owned is not None:
         return not_owned
 
+    await asyncio.to_thread(_load_json_or_empty, _global_mcp_json())
+    await asyncio.to_thread(_load_json_or_empty, _kirocrew_mcp_json())
     res = await install_for_person(_capability_manager(), "mcp", server_id)
     if not res.ok:
         sel().log_api_access(
@@ -921,12 +926,12 @@ async def _install_via_capability(request: web.Request, server_id: str) -> web.R
         message = _redact_external(res.message or "install failed")[:500]
         return web.json_response({"error": message}, status=500)
 
-    async with _get_config_lock():
+    async with _get_mcp_lock(), _get_config_lock():
         # Off the loop: _sync_mcp_to_agent takes bridges' synchronous _mcp_lock
         # for a full kirocrew.json RMW; a direct call would freeze the gateway if
         # app registration holds that lock. Same offload as api_capability_mcp_install.
         try:
-            await asyncio.to_thread(_sync_mcp_to_agent, server_id, True)
+            await _offload_config_write(_sync_mcp_to_agent, server_id, True)
         except SharedAgentHomeRefused:
             # Ownership flipped DURING the install above: the preflight ran
             # before it. Answered as the refusal it is, like every other write

@@ -1,5 +1,6 @@
 ---
 title: Crew LTS Edition -- a build-time edition that requires login, fetches governance rules before it opens, and turns most governable features off by default
+summary: "On main: `src/kiro_crew/edition.py` ([#23213](https://github.com/kirodotdev/KiroCrew/pull/23213)), the LTS gate in `lts_gate.py`, `lts_boot.py` and `lts_signin_gateway.py` ([#23697](https://github.com/kirodotdev/KiroCrew/pull/23697), [#23968](https://github.com/kirodotdev/KiroCrew/pull/23968), [#26818](https://github.com/kirodotdev/KiroCrew/pull/26818)), the control-plane policy fetch in `platform/enterprise_policy_fetch.py` ([#24661](https://github.com/kirodotdev/KiroCrew/pull/24661)) and the LTS baseline; [#32970](https://github.com/kirodotdev/KiroCrew/pull/32970) renamed Enterprise to LTS. The prose status line names what remains. Re-audited 2026-11-14 against `1d08e941b3`."
 status: partial
 author: iamwhatever, with kirocrew-worker
 created: 2026-10-22

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useCallback, useMemo, type ReactNode } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
-import { Bot, ChevronDown, ChevronRight, ScrollText, X, Lock, CheckCircle, AlertCircle, Loader as LoaderIcon, Ban, Wrench, MessageCircleQuestionMark, Workflow, BookmarkPlus, Component, GitPullRequest, CircleDot, CircleMinus, Square, RotateCcw, Clock, Search, Link as LinkIcon, ExternalLink } from 'lucide-react'
+import { Bot, ChevronDown, ChevronRight, ScrollText, X, Lock, CheckCircle, AlertCircle, Loader as LoaderIcon, Ban, Wrench, MessageCircleQuestionMark, Workflow, BookmarkPlus, Component, GitPullRequest, CircleDot, CircleMinus, CircleStop, RotateCcw, Clock, Search, Link as LinkIcon, ExternalLink } from 'lucide-react'
 import { api } from '../../api/client'
 import { isBenignSupersededRetry, isNotFoundError, isTerminalApprovalRefusal, noPendingApprovalError } from '../../api/apiError'
 import { LogViewer } from '../LogsPage'
@@ -68,6 +68,7 @@ import { pollWhileVisible } from '../../lib/pollWhileVisible'
 import { fmtCredits } from '../../i18n/format'
 import { formatCost } from '../../utils/formatCost'
 import MarkdownRenderer from '../../components/MarkdownRenderer'
+import { extractSteeringAcks } from '../../app-sdk/protocol/steering'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
 import { showInvisible } from '../../utils/invisibleText'
 import { findReport, type ErrorReport } from '../../utils/errorReport'
@@ -78,7 +79,7 @@ const STATUS = {
   tool: <Wrench size={12} className="text-warn" />,
   done: <CheckCircle size={12} className="text-ok" />,
   error: <AlertCircle size={12} className="text-danger" />,
-  stopped: <Square size={12} className="text-muted" />,
+  stopped: <CircleStop size={12} className="text-muted" />,
 } as const
 
 // Resource-link type ('cr' | 'issue' | 'other', from extractChatLinks) is
@@ -118,7 +119,7 @@ function DiskLoader({ id, slot, autoLoad }: { id: string; slot: string; autoLoad
     api.spawnStatus(id, { signal: ctrl.signal })
       .then(d => {
         if (ctrl.signal.aborted) return
-        setText(d.result || '(no output)')
+        setText(extractSteeringAcks(d.result || '').cleaned || '(no output)')
         if (d.tool_calls?.length) dispatch(fillSubagentToolCalls({ slot, id, calls: d.tool_calls }))
       })
       .catch(() => { if (!ctrl.signal.aborted) setError(true) })
@@ -184,6 +185,7 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
     if (isDone && !wasDone.current) { const t = setTimeout(() => setCollapsed(true), 2000); wasDone.current = true; return () => clearTimeout(t) }
   }, [isDone])
   const isRunning = a.status === 'running' || a.status === 'tool'
+  const output = collapsed ? '' : extractSteeringAcks(a.streaming || a.result || '', { hidePartial: isRunning }).cleaned
 
   // Approval handling for pending subagents
   const dispatch = useAppDispatch()
@@ -243,7 +245,7 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
       // spawn/chunk/done stream; a rejected one never runs and emits nothing
       // further, leaving the card stuck on "Resolving…" without this dispatch.
       if (action === 'reject' && slot) {
-        dispatch(sseSubagentDone({ slot, id: a.id, elapsed: 0, error: 'rejected' }))
+        dispatch(sseSubagentDone({ slot, id: a.id, elapsed: 0, outcome: 'stopped', start_rejected: true }))
       }
     }).catch((e: unknown) => {
       dispatch(markSubagentApproving({ id: a.id, approving: false }))
@@ -335,7 +337,7 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
     : a.status === 'tool' ? i18nT('pages.chat.activityViewer.running_tool')
       : a.status === 'running' ? (a.streaming ? i18nT('pages.chat.activityViewer.running') : i18nT('pages.chat.activityViewer.starting'))
         : a.status === 'done' ? i18nT('pages.chat.activityViewer.complete')
-          : a.status === 'stopped' ? i18nT('pages.chat.activityViewer.stopped')
+          : a.status === 'stopped' ? i18nT(a.startRejected ? 'pages.chat.recoveryCard.approval_answered_no' : 'pages.chat.activityViewer.stopped')
             : a.error?.includes('Cancelled') ? i18nT('pages.chat.activityViewer.cancelled')
               // A run a memory wait ended never ran, so the header says that rather
               // than "Error". It still counts under "Retry failed": retrying it is
@@ -389,7 +391,7 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
             }
           : {})}
       >
-        <span className="shrink-0 flex items-center">{STATUS[a.status]}</span>
+        <span className="shrink-0 flex items-center">{a.status === 'stopped' && a.startRejected ? <Ban size={12} className="text-muted" /> : STATUS[a.status]}</span>
         <span className="text-[13px] font-semibold text-text truncate min-w-0" title={i18nT('pages.chat.activityViewer.subagent', { label: statusLabel })}>{statusLabel}</span>
         {identity && <code className="text-[11px] text-muted/50 bg-bg-hover px-1.5 py-0.5 rounded shrink-[3] min-w-0 max-w-[6.5rem] truncate inline-block align-middle" title={identity}>{identity}</code>}
         {waveTag && <code data-testid="subagent-batch" data-batch={a.batchId} className="text-[11px] text-muted/40 bg-bg-hover px-1.5 py-0.5 rounded shrink-[3] min-w-0 max-w-[6.5rem] truncate inline-block align-middle" title={waveTag}>{waveTag}</code>}
@@ -511,16 +513,17 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
       <>
       {/* The agent's reasoning, collapsed like the transcript's; never part of Output. */}
       {a.thinking && <div className="px-3 pb-1" data-testid="subagent-thinking"><ThinkingBlock content={a.thinking} /></div>}
-      <div className="px-3 pb-2">
+      {/* A start the person rejected never ran: its label says so and there is no output. */}
+      {!a.startRejected && <div className="px-3 pb-2">
         <div className="text-[10px] text-muted/40 uppercase tracking-wider mb-1">{i18nT('pages.chat.activityViewer.output')}</div>
         {/* Sub-agent output is usually markdown (fences, lists, tables): render it
             the way the transcript's completion card does. `streaming` holds a
             half-typed fence until it closes. */}
         <div ref={bodyRef} onScroll={onScroll} data-testid="subagent-output-body" className="px-2.5 py-2 bg-bg rounded-md text-[12px] break-words max-h-[240px] overflow-y-auto text-muted/80 leading-relaxed">
-          {(a.streaming || a.result) ? <MarkdownRenderer content={a.streaming || a.result || ''} streaming={isRunning && !!a.streaming} softBreaks readOnlyCode /> : (isDone ? (a.engine ? <span className="text-muted/70 italic">{i18nT('pages.chat.activityViewer.engine_no_output')}</span> : isNative ? <span className="text-muted/30 italic">{i18nT('pages.chat.activityViewer.output_shown_in_chat')}</span> : isNeverStarted(a.error) ? <span className="text-muted/70 italic">{i18nT('pages.chat.activityViewer.no_output_never_started')}</span> : <DiskLoader id={a.id} slot={slot} autoLoad={selected} />) : <span className="text-muted/30 italic">{i18nT('pages.chat.activityViewer.waiting_for_output')}</span>)}
+          {output ? <MarkdownRenderer content={output} streaming={isRunning && !!a.streaming} softBreaks readOnlyCode /> : (isDone ? (a.engine ? <span className="text-muted/70 italic">{i18nT('pages.chat.activityViewer.engine_no_output')}</span> : isNative ? <span className="text-muted/30 italic">{i18nT('pages.chat.activityViewer.output_shown_in_chat')}</span> : isNeverStarted(a.error) ? <span className="text-muted/70 italic">{i18nT('pages.chat.activityViewer.no_output_never_started')}</span> : <DiskLoader id={a.id} slot={slot} autoLoad={selected} />) : <span className="text-muted/30 italic">{i18nT('pages.chat.activityViewer.waiting_for_output')}</span>)}
           {a.lastTool && !a.toolCalls?.length && <div className="text-accent mt-1 font-mono"><Wrench className="lucide-inline" /> {sanitizeLlmOutput(a.lastTool)}</div>}
         </div>
-      </div>
+      </div>}
       <SubagentToolCalls a={a} slot={slot} isRunning={isRunning} />
       {/* A spawn_run run's KAS background jobs, each with its Stop.
           Hand-off on: nothing in this panel is unsaved. */}
@@ -1104,7 +1107,7 @@ function ArtifactListRow({ row, busy, onOpen, onSave }: {
   )
 }
 
-export default function ActivityViewer({ subagents, toolLog, open, onToggle, slot, onFileOpen, onFolderOpen, onArtifactOpen, navLinks, navResolving, view, sources, selectedSourceUrl, onSelectSource, onReconcileSource, onDismissSource, issues, selectedIssueUrl, onSelectIssue, onReconcileIssue, onAddToChat, pins, pinsLoading, onJumpToPin, onPutPinInComposer, onUnpin, slotTitle, chatMode, remoteEnvironmentName }: {
+export default function ActivityViewer({ subagents, toolLog, open, onToggle, slot, onFileOpen, onFolderOpen, onArtifactOpen, navLinks, navResolving, view, sources, selectedSourceUrl, onSelectSource, onReconcileSource, onDismissSource, issues, selectedIssueUrl, onSelectIssue, onReconcileIssue, onAddToChat, pins, pinsLoading, pinsLoadFailed, onJumpToPin, onPutPinInComposer, onUnpin, slotTitle, chatMode, remoteEnvironmentName }: {
   /** Set when the session runs on a remote environment: the Git view then
    *  shows the guest's checkout instead of the gateway's local one. */
   remoteEnvironmentName?: string
@@ -1122,6 +1125,7 @@ export default function ActivityViewer({ subagents, toolLog, open, onToggle, slo
    *  `slotTitle` / `chatMode` only shape the copyable deep link. */
   pins?: ChatPin[]
   pinsLoading?: boolean
+  pinsLoadFailed?: boolean
   onJumpToPin?: (messageTs: string, mid?: string) => void
   onPutPinInComposer?: (messageTs: string, mid?: string) => boolean | void
   onUnpin?: (id: string) => void
@@ -1523,6 +1527,7 @@ export default function ActivityViewer({ subagents, toolLog, open, onToggle, slo
           <PinnedMessagesPanel
             pins={pins ?? []}
             loading={!!pinsLoading}
+            loadFailed={!!pinsLoadFailed}
             slotKey={slot}
             slotTitle={slotTitle}
             mode={chatMode}

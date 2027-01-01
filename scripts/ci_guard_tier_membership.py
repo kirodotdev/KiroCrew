@@ -185,7 +185,7 @@ def base_tier(base: str, root: Path) -> tuple[list[str], str]:
         ["git", "-C", str(root), "archive", "--format=tar", base, "scripts", "test"],
         check=True,
         capture_output=True,
-        timeout=60,
+        timeout=300,
     ).stdout
     with tempfile.TemporaryDirectory(prefix="guard-tier-base-") as scratch:
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
@@ -196,7 +196,7 @@ def base_tier(base: str, root: Path) -> tuple[list[str], str]:
             capture_output=True,
             text=True,
             encoding="utf-8",
-            timeout=60,
+            timeout=300,
         )
         if own.returncode == 0 and own.stdout.strip():
             return own.stdout.split(), "the base's own rule"

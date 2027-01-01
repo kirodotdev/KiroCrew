@@ -219,6 +219,7 @@ class _AgentSocketOpener:
 def build_bridge(doc: dict[str, Any], *, server: str, out: Any, err: Any) -> ConnectionBridge:
     """The bridge a verified ``connection`` snapshot describes."""
     from kiro_crew import agent_ipc_client
+    from kiro_crew.loopback_http import loopback_url_host
 
     port = int(doc["port"])
     headers = {
@@ -246,7 +247,7 @@ def build_bridge(doc: dict[str, Any], *, server: str, out: Any, err: Any) -> Con
             headers["X-Session-Key"] = str(doc["session"])
         opener = _GatewayOpener(port)
     return ConnectionBridge(
-        f"http://127.0.0.1:{port}{PROXY_PATH}",
+        f"http://{loopback_url_host(port)}:{port}{PROXY_PATH}",
         headers,
         server=server,
         out=out,

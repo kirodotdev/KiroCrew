@@ -15,13 +15,12 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.channel_host import inbox_worker
+from kiro_crew.channel_host import chat_gone, inbox_worker
 from kiro_crew.channel_host.wake_receiver import build
 from kiro_crew.portable_events import store as store_mod
 from kiro_crew.portable_events.api import Fault
 from kiro_crew.portable_events.http import Remote, serve
 from kiro_crew.portable_events.store import SqliteStore
-from kiro_crew.scheduling import chat_wakes
 from kiro_crew.scheduling.chat_wakes import Conversation
 
 TOKENS = {"a" * 40: "crew"}
@@ -87,7 +86,7 @@ async def test_a_full_account_frees_the_inboxes_of_gone_chats_and_the_next_wake_
     taken = Taken()
     monkeypatch.setattr(inbox_worker, "_receive", taken.receive)
     alive = {_chat(2)}
-    monkeypatch.setattr(chat_wakes, "_is_gone", lambda _state, chat, _late: chat not in alive)
+    monkeypatch.setattr(chat_gone, "is_gone", lambda _state, chat, _late: chat not in alive)
     state = SimpleNamespace(get_slot=lambda _key: None, notify=lambda *a, **k: None)
     wakes = build(SimpleNamespace(dashboard_state=state), ENTRY)
     await wakes.start()
@@ -107,7 +106,7 @@ async def test_a_gone_chat_with_a_waiting_row_keeps_its_inbox(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, two_inboxes: None
 ) -> None:
     monkeypatch.setattr("kiro_crew.config.paths.data_home", lambda: tmp_path)
-    monkeypatch.setattr(chat_wakes, "_is_gone", lambda *_a: True)
+    monkeypatch.setattr(chat_gone, "is_gone", lambda *_a: True)
     state = SimpleNamespace(get_slot=lambda _key: None, notify=lambda *a, **k: None)
     wakes = build(SimpleNamespace(dashboard_state=state), ENTRY)
     await wakes.start()
@@ -117,7 +116,7 @@ async def test_a_gone_chat_with_a_waiting_row_keeps_its_inbox(
         for n in (1, 2):
             address = port.ensure(key=_chat(n).inbox)["address"]
             port.send(address=address, event={**EVENT, "id": f"evt_{n}"})
-        assert await wakes.reclaim() == 0
+        assert await wakes.reader.reclaim() == 0
         assert len(port.backlog()["inboxes"]) == 2
     finally:
         await wakes.stop()

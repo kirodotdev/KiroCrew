@@ -27,6 +27,7 @@ from kiro_crew.acp_backends import (
     ACP_BACKEND_MIMOCODE,
     ACP_BACKEND_OPENCODE,
     ACP_BACKEND_PI,
+    ACP_BACKEND_STRANDS,
     ACP_BACKENDS_ACP_RUNTIME,
     ACP_BACKENDS_ADVERTISED_MODEL_SELECTION,
     ACP_BACKENDS_COMPACT,
@@ -171,6 +172,7 @@ def test_membership_is_unchanged_by_the_move() -> None:
             ACP_BACKEND_PI,
             ACP_BACKEND_COPILOT,
             ACP_BACKEND_MIMOCODE,
+            ACP_BACKEND_STRANDS,
         }
     )
     assert ACP_BACKENDS_INTERNAL_SANDBOX == frozenset({ACP_BACKEND_KIRO})

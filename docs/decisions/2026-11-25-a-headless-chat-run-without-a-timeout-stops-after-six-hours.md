@@ -1,5 +1,6 @@
 # A headless chat run without a timeout stops after six hours
 
+Summary: `kirocrew chat --headless` given no `--timeout` stops its run after 6 hours (exit 4); `--timeout 0` turns the cap off and `--timeout N` is unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-25
 

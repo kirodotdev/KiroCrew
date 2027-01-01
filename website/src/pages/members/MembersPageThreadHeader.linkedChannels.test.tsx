@@ -2,7 +2,7 @@
 // only: its rows write, and a roster or cached key can name a session the
 // member-thread endpoint refused (#34978).
 import { createRef } from 'react'
-import { fireEvent, screen, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { useQuery } from '@tanstack/react-query'
 import { createTestStore, renderWithProviders } from '../../test/helpers'
 import { MembersPageThreadHeader } from './MembersPageThreadHeader'
@@ -14,6 +14,12 @@ vi.mock('../../api/client', async importOriginal => {
   const mod = await importOriginal<typeof import('../../api/client')>()
   return { ...mod, api: { ...mod.api, channelTargets: vi.fn() } }
 })
+
+/** The menu gives the focus back one task after it is gone, so wait past both. */
+async function menuClosed() {
+  await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+  await act(() => new Promise(done => setTimeout(done, 0)))
+}
 
 const SLOT = 'member-mate.memory-member-mate-zzq'
 const noop = () => {}
@@ -85,5 +91,18 @@ describe('MembersPageThreadHeader linked-channel chip', () => {
     mount('')
     expect(screen.getByTestId('member-thread-header')).toBeInTheDocument()
     expect(screen.queryByTestId('member-linked-channels')).toBeNull()
+  })
+
+  it('Search in the chip menu opens its field with the focus still there', async () => {
+    // The field mounts only when Search is picked, as the chat's search box does.
+    const host = document.createElement('input')
+    onTestFinished(() => host.remove())
+    mount(SLOT, { onOpenSearch: () => { document.body.append(host); host.focus() } })
+    const chip = screen.getByTestId('member-linked-channels')
+    fireEvent.keyDown(chip, { key: 'Enter' })
+    fireEvent.click(await screen.findByTestId('member-header-search'))
+    await waitFor(() => expect(host).toHaveFocus())
+    await menuClosed()
+    expect(host).toHaveFocus()
   })
 })

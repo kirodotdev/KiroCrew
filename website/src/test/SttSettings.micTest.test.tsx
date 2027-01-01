@@ -8,6 +8,7 @@
  * decisions: which label the default gets, which constraint opens which device,
  * and that every way out of a test stops the tracks and closes the context.
  */
+import type { ComponentProps } from 'react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -149,9 +150,14 @@ async function waitLive() {
   expect(screen.getByRole('meter')).toBeTruthy()
 }
 
+/** The test's button and status line, with no picker row around them. */
+function Strip(props: Omit<ComponentProps<typeof MicTestStrip>, 'children'>) {
+  return <MicTestStrip {...props}>{(button, status) => <>{button}{status}</>}</MicTestStrip>
+}
+
 describe('MicTestStrip', () => {
   it('opens the picked device with exact constraints and shows a meter', async () => {
-    render(<MicTestStrip deviceId="webcam" />)
+    render(<Strip deviceId="webcam" />)
     fireEvent.click(screen.getByRole('button', { name: /test microphone/i }))
     await waitLive()
     expect(gum).toHaveBeenCalledWith({ audio: { ...CAPTURE_PROCESSING, deviceId: { exact: 'webcam' } } })
@@ -161,7 +167,7 @@ describe('MicTestStrip', () => {
   })
 
   it('opens the system default with no device constraint', async () => {
-    render(<MicTestStrip deviceId="" />)
+    render(<Strip deviceId="" />)
     fireEvent.click(screen.getByRole('button', { name: /test microphone/i }))
     await waitLive()
     expect(gum).toHaveBeenCalledWith({ audio: { ...CAPTURE_PROCESSING } })
@@ -173,7 +179,7 @@ describe('MicTestStrip', () => {
   })
 
   it('stop releases the tracks and closes the audio context', async () => {
-    render(<MicTestStrip deviceId="studio" />)
+    render(<Strip deviceId="studio" />)
     fireEvent.click(screen.getByRole('button', { name: /test microphone/i }))
     await waitLive()
     fireEvent.click(screen.getByRole('button', { name: /stop test/i }))
@@ -184,10 +190,10 @@ describe('MicTestStrip', () => {
   })
 
   it('switching device mid-test reopens on the new one and releases the old', async () => {
-    const { rerender } = render(<MicTestStrip deviceId="studio" />)
+    const { rerender } = render(<Strip deviceId="studio" />)
     fireEvent.click(screen.getByRole('button', { name: /test microphone/i }))
     await waitLive()
-    rerender(<MicTestStrip deviceId="webcam" />)
+    rerender(<Strip deviceId="webcam" />)
     await waitFor(() => expect(gum).toHaveBeenLastCalledWith({ audio: { ...CAPTURE_PROCESSING, deviceId: { exact: 'webcam' } } }))
     await screen.findByText(/listening on webcam mic/i)
     expect(streams[0].tracks[0].readyState).toBe('ended')
@@ -196,14 +202,14 @@ describe('MicTestStrip', () => {
   })
 
   it('an idle strip does not open the mic when the picker changes', async () => {
-    const { rerender } = render(<MicTestStrip deviceId="studio" />)
-    rerender(<MicTestStrip deviceId="webcam" />)
+    const { rerender } = render(<Strip deviceId="studio" />)
+    rerender(<Strip deviceId="webcam" />)
     await act(async () => {})
     expect(gum).not.toHaveBeenCalled()
   })
 
   it('unmounting (leaving Settings) releases a running test', async () => {
-    const { unmount } = render(<MicTestStrip deviceId="studio" />)
+    const { unmount } = render(<Strip deviceId="studio" />)
     fireEvent.click(screen.getByRole('button', { name: /test microphone/i }))
     await waitLive()
     unmount()
@@ -214,7 +220,7 @@ describe('MicTestStrip', () => {
   it('a stream that arrives after Stop is stopped, not kept', async () => {
     let resolve!: (s: MediaStream) => void
     gum.mockImplementationOnce((c: MediaStreamConstraints) => new Promise(r => { resolve = () => r(fakeStream(c, 'Studio Mic')) }))
-    render(<MicTestStrip deviceId="studio" />)
+    render(<Strip deviceId="studio" />)
     fireEvent.click(screen.getByRole('button', { name: /test microphone/i }))
     fireEvent.click(screen.getByRole('button', { name: /stop test/i }))
     await act(async () => { resolve({} as MediaStream) })
@@ -224,7 +230,7 @@ describe('MicTestStrip', () => {
 
   it('a permission denial shows the mic error and holds nothing open', async () => {
     gum.mockRejectedValueOnce(Object.assign(new Error('denied'), { name: 'NotAllowedError' }))
-    render(<MicTestStrip deviceId="studio" />)
+    render(<Strip deviceId="studio" />)
     fireEvent.click(screen.getByRole('button', { name: /test microphone/i }))
     await screen.findByText(/permission denied/i)
     expect(screen.queryByRole('meter')).toBeNull()
@@ -232,7 +238,7 @@ describe('MicTestStrip', () => {
   })
 
   it('a device that ends mid-test shows an error and releases capture', async () => {
-    render(<MicTestStrip deviceId="studio" />)
+    render(<Strip deviceId="studio" />)
     fireEvent.click(screen.getByRole('button', { name: /test microphone/i }))
     await waitLive()
     const track = streams[0].tracks[0]
@@ -246,48 +252,46 @@ describe('MicTestStrip', () => {
 
   it('a new pick clears the previous device\'s error', async () => {
     gum.mockRejectedValueOnce(Object.assign(new Error('gone'), { name: 'NotFoundError' }))
-    const { rerender } = render(<MicTestStrip deviceId="studio" />)
+    const { rerender } = render(<Strip deviceId="studio" />)
     fireEvent.click(screen.getByRole('button', { name: /test microphone/i }))
     await screen.findByText(/no microphone found/i)
-    rerender(<MicTestStrip deviceId="webcam" />)
+    rerender(<Strip deviceId="webcam" />)
     await waitFor(() => expect(screen.queryByText(/no microphone found/i)).toBeNull())
     expect(gum).toHaveBeenCalledTimes(1)
   })
 
   it('offers the agent hand-off on an error only when the host allows it', async () => {
     gum.mockRejectedValue(Object.assign(new Error('busy'), { name: 'NotReadableError' }))
-    const { unmount } = render(<MicTestStrip deviceId="studio" />)
+    const { unmount } = render(<Strip deviceId="studio" />)
     fireEvent.click(screen.getByRole('button', { name: /test microphone/i }))
     await screen.findByText(/microphone is unavailable/i)
     expect(screen.getByRole('button', { name: /ask the agent/i })).toBeTruthy()
     unmount()
-    render(<MicTestStrip deviceId="studio" askAgent={false} />)
+    render(<Strip deviceId="studio" askAgent={false} />)
     fireEvent.click(screen.getByRole('button', { name: /test microphone/i }))
     await screen.findByText(/microphone is unavailable/i)
     expect(screen.queryByRole('button', { name: /ask the agent/i })).toBeNull()
   })
 
   it('keeps one status line through idle, live and stopped, so the page does not jump', async () => {
-    render(<MicTestStrip deviceId="studio" />)
+    render(<Strip deviceId="studio" />)
     const strip = screen.getByTestId('mic-test')
-    const lines = () => strip.querySelectorAll(':scope > p').length
-    expect(screen.getByText(/shows your microphone's level\. nothing is recorded or sent/i)).toBeTruthy()
+    const lines = () => strip.querySelectorAll('p').length
     expect(lines()).toBe(1)
     fireEvent.click(screen.getByRole('button', { name: /test microphone/i }))
     await screen.findByText(/listening on studio mic/i)
     expect(lines()).toBe(1)
     fireEvent.click(screen.getByRole('button', { name: /stop test/i }))
-    await screen.findByText(/shows your microphone's level\. nothing is recorded or sent/i)
+    await waitFor(() => expect(screen.queryByText(/listening on studio mic/i)).toBeNull())
     expect(lines()).toBe(1)
   })
 
   it('says the microphone is opening while the permission prompt may be up', async () => {
     let resolve!: () => void
     gum.mockImplementationOnce((c: MediaStreamConstraints) => new Promise(r => { resolve = () => r(fakeStream(c, 'Studio Mic')) }))
-    render(<MicTestStrip deviceId="studio" />)
+    render(<Strip deviceId="studio" />)
     fireEvent.click(screen.getByRole('button', { name: /test microphone/i }))
     expect(await screen.findByText(/opening the microphone/i)).toBeTruthy()
-    expect(screen.queryByText(/nothing is recorded or sent/i)).toBeNull()
     // No meter until the device is open: an empty track reads as a silent mic.
     expect(screen.queryByRole('meter')).toBeNull()
     await act(async () => { resolve() })
@@ -295,7 +299,7 @@ describe('MicTestStrip', () => {
   })
 
   it('offers no agent hand-off for a disconnect, whose fix is the picker above', async () => {
-    render(<MicTestStrip deviceId="studio" />)
+    render(<Strip deviceId="studio" />)
     fireEvent.click(screen.getByRole('button', { name: /test microphone/i }))
     await waitLive()
     const track = streams[0].tracks[0]
@@ -305,7 +309,7 @@ describe('MicTestStrip', () => {
   })
 
   it('sends nothing over the network', async () => {
-    render(<MicTestStrip deviceId="studio" />)
+    render(<Strip deviceId="studio" />)
     fireEvent.click(screen.getByRole('button', { name: /test microphone/i }))
     await waitLive()
     fireEvent.click(screen.getByRole('button', { name: /stop test/i }))

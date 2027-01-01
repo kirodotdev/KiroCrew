@@ -318,6 +318,19 @@ class TestParkInStartAgent:
         assert rt._parked_copies == set()
 
     @pytest.mark.asyncio
+    async def test_the_answer_to_its_load_ends_the_clock_of_the_start(self, tmp_path, monkeypatch):
+        """The engine answered for this conversation: what follows has limits of its own."""
+        from kiro_crew.acp.kas_hung_start import AccountRead
+
+        rt = _runtime(tmp_path)
+        monkeypatch.setattr(rt, "_send_and_await", _Wire())
+        rt._account_read_hung = AccountRead()
+
+        await rt._park_in_start_agent(_SID, _parking(), 30.0)
+
+        assert rt._account_read_hung.session_came
+
+    @pytest.mark.asyncio
     async def test_a_session_already_parked_is_only_freed(self, tmp_path, monkeypatch):
         """A re-open cut off after this step left the start agent as the stored mode."""
         rt = _runtime(tmp_path)

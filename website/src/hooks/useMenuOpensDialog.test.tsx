@@ -2,14 +2,19 @@
  * `useMenuOpensDialog`: the one-shot restore-skip flag, the one-macrotask
  * deferred open, and the hand-back to the recorded opener.
  */
-import { describe, it, expect, vi, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
 import type { SyntheticEvent } from 'react'
+import { isTouchDevice } from '../utils/isTouchDevice'
 import { useMenuOpensDialog } from './useMenuOpensDialog'
+
+vi.mock('../utils/isTouchDevice', () => ({ isTouchDevice: vi.fn(() => false) }))
 
 function closeEvent() {
   return { preventDefault: vi.fn() } as unknown as Event & { preventDefault: ReturnType<typeof vi.fn> }
 }
+
+beforeEach(() => { vi.resetAllMocks() })
 
 afterEach(() => {
   vi.useRealTimers()
@@ -38,6 +43,18 @@ describe('useMenuOpensDialog', () => {
     const second = closeEvent()
     expect(result.current.onCloseAutoFocus(second)).toBe(false)
     expect(second.preventDefault).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])('openField suppresses one restore, and opens at once only on a touch device (touch: %s)', touch => {
+    vi.useFakeTimers()
+    vi.mocked(isTouchDevice).mockReturnValue(touch)
+    const { result } = renderHook(() => useMenuOpensDialog())
+    const open = vi.fn()
+    act(() => result.current.openField(open))
+    expect(open).toHaveBeenCalledTimes(touch ? 1 : 0)
+    expect(result.current.onCloseAutoFocus(closeEvent())).toBe(true)
+    act(() => { vi.runAllTimers() })
+    expect(open).toHaveBeenCalledTimes(1)
   })
 
   it('armSkipRestore arms without deferring, and disarm clears it', () => {
