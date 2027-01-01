@@ -312,9 +312,14 @@ async def test_a_row_cut_short_is_no_session_and_spoils_no_other(gateway):
 
 
 @pytest.mark.asyncio
-async def test_a_row_the_disk_damaged_is_no_session(gateway):
+@pytest.mark.parametrize(
+    "damaged",
+    [lambda row: row.replace(b'"', b"?"), lambda row: row.rstrip() + b"?\n"],
+    ids=["its params", "its end"],
+)
+async def test_a_row_the_disk_damaged_is_no_session(gateway, damaged):
     sid = await gateway.open()
-    gateway.path.write_bytes(gateway.path.read_bytes().replace(b'"', b"?"))
+    gateway.path.write_bytes(damaged(gateway.path.read_bytes()))
     await gateway.crash()
     assert await gateway.call(sid) == 404
 
