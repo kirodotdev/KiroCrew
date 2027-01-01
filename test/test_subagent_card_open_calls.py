@@ -171,6 +171,8 @@ def _recorded(run_id: str) -> list[dict]:
 async def test_a_call_open_at_the_end_is_sent_kept_and_recorded_as_unknown(monkeypatch) -> None:
     clock = ManualClock()
     clock.install(monkeypatch, card_tool_results)
+    # Read right after the run: the ending's wait for its write must not run out first.
+    monkeypatch.setattr("kiro_crew.subagent._STATE_DRAIN_TIMEOUT", 600.0)
     waited = 90
 
     async def _end_after_a_wait(_manager: object, _info: object, task: asyncio.Task[None]) -> None:
@@ -287,7 +289,14 @@ async def test_a_second_terminal_result_of_a_call_sends_no_second_row() -> None:
             )
         ],
         [
-            _call("dispatch-1", title="agent"),
+            # KAS turns a dispatch's ``tool_call`` frame into a roster event: its request
+            # is the one frame that names the call to the run's loop.
+            LLMEvent(
+                kind=EVENT_PERMISSION_REQUEST,
+                tool_call_id="dispatch-1",
+                request_id="req-dispatch",
+                title="Sub-agent: agent",
+            ),
             LLMEvent(
                 kind=EVENT_SUBAGENT_LIST,
                 subagents=[
