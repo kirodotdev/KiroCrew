@@ -31,14 +31,18 @@ kiro-cli's writes.
 
 from __future__ import annotations
 
+import asyncio
 import os
 from typing import TYPE_CHECKING, Any
+
+from kiro_crew.edition_locks import runtime_fabric_on
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import _share_as_drive, validate_file_path
     from kiro_crew.dashboard.chat_turn.file_change_blobs import _snapshot_before_blob
     from kiro_crew.dashboard.chat_turn.file_changes import (
         _MAX_SNAPSHOT_PATH_CHARS,
+        _WRITE_COMMANDS,
         _disk_before_snapshot,
         _snapshot_write_target,
     )
@@ -227,3 +231,31 @@ def _snapshot_tool_writes(event: Any, cwd: str = "") -> list[dict[str, Any]]:
             snapshot = _snapshot_before_blob(_disk_before_snapshot(anchored, canonical), None, None)
             snapshots.append(_marked_if_missing(snapshot))
     return snapshots
+
+
+def _names_no_write(event: Any) -> bool:
+    """Whether *event*'s ``command`` alone says :func:`_snapshot_tool_writes` finds nothing.
+
+    A shell call that names its command line there is such an event. A ``command`` is a
+    write only when it is one of kiro-cli's file commands; no other write shape has the
+    key, and a patch text is its call's only argument.
+    """
+    raw_params = getattr(event, "raw_tool_params", None)
+    if not isinstance(raw_params, dict) or "command" not in raw_params:
+        return False
+    command = raw_params["command"]
+    return not isinstance(command, str) or command not in _WRITE_COMMANDS
+
+
+async def _snapshots_before_write(event: Any, cwd: str) -> list[dict[str, Any]]:
+    """:func:`_snapshot_tool_writes` off the event loop: it reads the file from disk, and
+    a slow or hung filesystem must not stall the loop. A call that names no write has no
+    file to read, so it waits for no thread."""
+    if _names_no_write(event):
+        return []
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import tool_rows_fabric  # noqa: PLC0415 -- on only
+
+        if tool_rows_fabric.writes_no_file(event):
+            return []
+    return await asyncio.to_thread(_snapshot_tool_writes, event, cwd)

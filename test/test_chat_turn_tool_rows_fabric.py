@@ -636,4 +636,4 @@ async def test_only_a_call_that_writes_a_file_goes_to_a_thread_for_it(
         assert (change["path"], change["after"]) == (str(made), "a line")
         told.append(_told(record, []))
     assert told[1] == told[0]
-    assert looked == [["shell", "shell", "read", "read", "write", "write"], ["write", "write"]]
+    assert looked == [["read", "read", "write", "write"], ["write", "write"]]

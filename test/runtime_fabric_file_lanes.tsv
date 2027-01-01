@@ -464,6 +464,7 @@ src/kiro_crew/request_limit_level_fabric.py	L3
 src/kiro_crew/dashboard/chat_turn/request_limit_notice.py	L9
 src/kiro_crew/dashboard/handlers/crew_pause.py	L8b
 src/kiro_crew/dashboard/tool_rows_fabric.py	L9
+src/kiro_crew/dashboard/chat_turn/file_change_shapes.py	L9
 src/kiro_crew/dashboard/chat_turn/tool_rows.py	L9
 src/kiro_crew/dashboard/chat_turn/tool_results.py	L9
 src/kiro_crew/dashboard/chat_turn/segment_flush.py	L9

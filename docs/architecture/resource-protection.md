@@ -330,9 +330,9 @@ its descendants), biasing the kernel OOM killer toward tool subprocesses so a
 memory-ballooning command is killed *before* `memory.max` takes out the entire agent scope.
 It is requested explicitly (`--oom-bias`) by the `tool`, `build`, `extractor` and
 `unbounded_session_host` profiles only (`_PROFILE_OOM_BIAS`). A command KAS runs itself is no
-Crew spawn, so when it becomes a background job Crew writes the same score on its processes
-(`background_job_relief.prefer_for_oom`); otherwise many small jobs leave the engine as the
-scope's biggest process, and the kernel's kill ends all of them with it.
+Crew spawn, so when one becomes a background job Crew writes the same score on the commands
+the engine runs (`acp.tool_commands.prefer_for_oom`); otherwise many small jobs leave the engine
+as the scope's biggest process, and the kernel's kill ends all of them with it.
 
 With the runtime fabric on, an engine no person waits on (the class the background
 `CPUWeight` above goes by) and everything it starts carry 300 points more than a person's
@@ -1099,6 +1099,11 @@ itself and the injection works as described above.
   two-worker `mc-replay` pool (`subagent_replay_scope.replay_executor`): every tab starts
   one on each connect, so a reconnect burst would otherwise hold the workers every
   `asyncio.to_thread` caller or every chat turn needs (`test/test_subagent_replay_scope.py`).
+  The reads of the commands an engine runs (`acp.tool_commands`) run on their own two-worker
+  `mc-toolcmds` pool (`tool_commands.read_pool`), because a command no read has recorded by
+  the time its engine dies runs on: behind the clean-up of other dead engines on
+  `subprocess_executor` a read waits for seconds, and behind a sweep on `maintenance_executor`
+  for minutes (`test/test_acp_tool_commands_table.py`).
   An app's `ctx.pods` calls (`apps.pods_sdk`) run their exchange on the four-worker
   `mc-pods` pool, so a long lock wait never holds the gateway's shared pool
   (`test/test_app_pods_sdk.py`).
