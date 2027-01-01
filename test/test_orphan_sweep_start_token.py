@@ -12,6 +12,7 @@ import pytest
 from own_thread_patch_helpers import patch_on_this_thread
 
 import kiro_crew.session_pid as sp
+from kiro_crew import _process_group_supervisor
 from kiro_crew.platform_compat import SIGKILL, ProcStat
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX sweep: killpg and SIGKILL")
@@ -421,6 +422,39 @@ class TestGatewaydArm:
             ("pinned", 906, SIGKILL),
         ]
 
+    def test_a_leader_recycled_after_the_group_read_licenses_no_sigkill(
+        self,
+        tmp_path: Path,
+        recorded: list[tuple[str, int, int]],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        tokens = {901: "r", 905: "m5"}
+
+        def group(_pgid: int) -> list[tuple[int, str | None]]:
+            tokens[901] = "recycled"
+            return [(901, "r"), (905, "m5")]
+
+        assert self._escalate(tmp_path, monkeypatch, tokens, group) == 1
+        assert recorded == [("pinned", 901, signal.SIGTERM)]
+
+    def test_a_leader_that_left_its_group_during_the_read_licenses_no_sigkill(
+        self,
+        tmp_path: Path,
+        recorded: list[tuple[str, int, int]],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        groups = iter([901, 700])
+        tokens = {901: "r", 905: "m5"}
+        killed = self._escalate(
+            tmp_path,
+            monkeypatch,
+            tokens,
+            _group([901, 905]),
+            getpgid=lambda _pid: next(groups),
+        )
+        assert killed == 1
+        assert recorded == [("pinned", 901, signal.SIGTERM)]
+
     def test_a_group_read_without_the_leader_sends_no_sigkill(
         self,
         tmp_path: Path,
@@ -441,6 +475,7 @@ class TestGatewaydArm:
             ),
             (ProcStat(state="Z", pgrp=901, start_ticks=51), [], "sigterm"),
             (ProcStat(state="S", pgrp=901, start_ticks=50), [], "sigterm"),
+            (ProcStat(state="Z", pgrp=700, start_ticks=50), [], "sigterm"),
             (None, [], "sigterm"),
         ],
     )
@@ -497,7 +532,7 @@ class TestGatewaydArm:
         ("group_read", "recycled", "refused", "method"),
         [
             ([(901, "r"), (905, "m5")], (), (), "sigterm+sigkill"),
-            ([(901, "r"), (905, "m5")], (901,), (), "sigterm+sigkill"),
+            ([(901, "r"), (905, "m5")], (901,), (), "sigterm"),
             ([(901, "r"), (905, "m5")], (905,), (), "sigterm+sigkill"),
             ([(901, "r")], (901,), (), "sigterm"),
             ([(901, "r")], (), (901,), "sigterm"),
@@ -608,7 +643,23 @@ class TestGatewaydGroupTargets:
         assert sorted(targets) == [(901, "50"), (905, "77")]
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="pidfd and /proc are Linux only")
+def _can_signal_through_a_pidfd() -> bool:
+    if not _process_group_supervisor.can_reap():
+        return False
+    try:
+        fd = _process_group_supervisor._pidfd_open(os.getpid())
+    except (AttributeError, OSError):
+        return False
+    try:
+        _process_group_supervisor._pidfd_send_signal(fd, 0)
+    except (AttributeError, OSError):
+        return False
+    finally:
+        os.close(fd)
+    return True
+
+
+@pytest.mark.skipif(not _can_signal_through_a_pidfd(), reason="needs Linux pidfds this host allows")
 def test_the_sweep_token_the_group_read_and_the_pinned_signal_agree_on_a_live_process() -> None:
     child = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True

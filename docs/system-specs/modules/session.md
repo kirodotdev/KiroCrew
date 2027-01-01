@@ -7962,8 +7962,9 @@ provably unreachable regardless of who launched it.
   group number is never signalled. A daemon that does not lead its own group,
   shares the sweeper's group, or has a pgid of 1 or below gets one SIGKILL
   alone, with no group read, pinned to the same start token as the TERM. A
-  group escalation runs only when the daemon still holds its start token: alive
-  in the group read, or a zombie when read again after it. The audit records
+  group escalation runs only when the daemon, read again after the group read,
+  still holds its start token and leads that group, alive or a zombie, so the
+  group number cannot have been reused during the read. The audit records
   `sigterm+sigkill` only when at least one of those SIGKILLs was delivered.
   A cmdline re-verify runs before the escalation too. Same-uid + reparented-to-init
   candidacy, the age floor, and the kill budget all still apply.

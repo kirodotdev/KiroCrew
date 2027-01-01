@@ -99,11 +99,19 @@ def _kill_orphan_gatewayd(pid: int, cmdline: bytes, root_token: str | None) -> i
         pgid = os.getpgid(pid)
         if pgid == pid and pgid != os.getpgrp() and pgid > 1:
             targets = _gatewayd_group_targets(pgid)
-            if (pid, root_token) not in targets:
+            if (pid, root_token) in targets:
+                held = _start_token_holds(pid, root_token) and os.getpgid(pid) == pgid
+            else:
                 leader = platform_compat.read_proc_stat(pid)
-                if leader is None or leader.state != "Z" or str(leader.start_ticks) != root_token:
-                    _sel_orphan_kill(pid, pid, cmdline, "sigterm")
-                    return 1
+                held = (
+                    leader is not None
+                    and leader.state == "Z"
+                    and leader.pgrp == pgid
+                    and str(leader.start_ticks) == root_token
+                )
+            if not held:
+                _sel_orphan_kill(pid, pid, cmdline, "sigterm")
+                return 1
         else:
             targets = [(pid, root_token)]
         for member, token in targets:
