@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock
 import pytest
 import pytest_asyncio
 from aiohttp import web
+from local_asyncio_helpers import asyncio_with_sleep
 from test_browser_harness_relay import FakeBrowser, browser, relay  # noqa: F401
 from test_browser_harness_supervisor_cov import _handle, _Proc, stopped  # noqa: F401
 
@@ -221,14 +222,20 @@ async def test_a_browser_that_went_away_leaves_no_page_to_hold_what_is_left_of_i
 # ── runs, and a person at one's page ──
 
 
+@pytest.mark.parametrize("window", ["a_page", "a_page_and_its_popup", "a_page_in_its_own_context"])
 @pytest.mark.parametrize("session", ["subagent:run-1", "cron:job-1"])
 @pytest.mark.asyncio
-async def test_the_page_of_a_run_holds_it_only_while_the_run_goes_on(
-    gateway: _Gateway, monkeypatch: pytest.MonkeyPatch, session: str
+async def test_the_window_of_a_run_holds_it_only_while_the_run_goes_on(
+    gateway: _Gateway, monkeypatch: pytest.MonkeyPatch, session: str, window: str
 ) -> None:
     key = live_session_key(session)
-    gateway.start_browser()
+    own = gateway.start_browser().relay
     await gateway.open_window(key, "T1")
+    if window == "a_page_and_its_popup":
+        own._agent_targets.append("T2")
+        own._openers["T2"] = "T1"
+    elif window == "a_page_in_its_own_context":
+        own._session_contexts[key] = "C1"
     gateway.runs.append(SimpleNamespace(id="run-1", conversation_key=""))
     monkeypatch.setattr(browser_windows, "_running_cron_keys", lambda: frozenset({key}))
     assert await gateway.up_after(31)
@@ -391,12 +398,17 @@ async def test_the_browser_is_asked_for_its_downloads_once_and_before_its_first_
 
 
 @pytest.mark.asyncio
-async def test_a_browser_that_cannot_tell_of_downloads_stays(
+async def test_a_browser_that_cannot_tell_of_downloads_stays_and_is_asked_at_its_next_tab(
     gateway: _Gateway, browser: FakeBrowser, relay: CdpRelay, runtime_fabric_on  # noqa: F811
 ) -> None:
     gateway.start_browser(relay)
     relay.forget_target(await _open_tab(relay))
     assert await gateway.up_after(600)
+
+    _names_itself(browser)
+    relay.forget_target(await _open_tab(relay))
+    assert await gateway.up_after(29)
+    assert not await gateway.up_after(1)
 
 
 @pytest.mark.parametrize(
@@ -570,9 +582,10 @@ async def test_a_call_that_comes_during_the_stop_runs_in_a_fresh_browser(
 class _Running:
     """A started app with the real browser lifecycle, and the supervisor of its home."""
 
-    def __init__(self, runner: web.AppRunner, gateway: _Gateway) -> None:
+    def __init__(self, runner: web.AppRunner, gateway: _Gateway, waits: set[float]) -> None:
         self.runner = runner
         self.gateway = gateway
+        self.waits = waits  # the lengths the watch slept between its looks
 
     def watches(self) -> list[asyncio.Task[Any]]:
         return [t for t in asyncio.all_tasks() if t.get_name() == "browser-idle-stop"]
@@ -582,14 +595,21 @@ class _Running:
 async def running(
     clock: _Clock, stopped: list[Any], monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> AsyncIterator[Callable[[], Any]]:
-    """Start the gateway's browser lifecycle; its startup reclaim is over when this returns."""
+    """Start the gateway's browser lifecycle; its startup reclaim is over when this returns.
+
+    The watch sleeps one turn of the loop each time, whatever length it asks for."""
     started: list[_Running] = []
+    waits: set[float] = set()
+
+    async def _one_turn(seconds: float) -> None:
+        waits.add(seconds)
+        await asyncio.sleep(0)
 
     async def _start() -> _Running:
         gateway = _Gateway(data_home(), clock)
         sups = {gateway.sup.home: gateway.sup}
         monkeypatch.setattr(supervisor, "_SUPERVISORS", sups)
-        monkeypatch.setattr(browser_idle_fabric, "LOOK_S", 0)  # a look at each turn of the loop
+        monkeypatch.setattr(browser_idle_fabric, "asyncio", asyncio_with_sleep(_one_turn))
         monkeypatch.setattr(gateway.sup, "_shutdown_stray_daemon", AsyncMock())
         monkeypatch.setattr(
             browser_harness_status, "auto_setup_browser_harness", AsyncMock(return_value="ready")
@@ -602,7 +622,7 @@ async def running(
         server._register_browser_harness_lifecycle(app, state)  # type: ignore[arg-type]
         runner = web.AppRunner(app)
         await runner.setup()
-        started.append(_Running(runner, gateway))
+        started.append(_Running(runner, gateway, waits))
         await await_until(asyncio.gather(*state._background_tasks), what="the startup reclaim")
         return started[0]
 
@@ -616,7 +636,8 @@ async def running(
 async def test_the_watch_stops_its_own_gateways_browser_and_no_other_homes(
     running: Callable[[], Any], clock: _Clock, tmp_path: Path, runtime_fabric_on
 ) -> None:
-    here = (await running()).gateway
+    app = await running()
+    here = app.gateway
     other = _Gateway(tmp_path / "other-home", clock)
     supervisor._SUPERVISORS[other.sup.home] = other.sup
     here.start_browser()
@@ -624,6 +645,7 @@ async def test_the_watch_stops_its_own_gateways_browser_and_no_other_homes(
     clock.now += 30 * 60
     await async_wait_until(lambda: here.sup._handle is None)
     assert other.sup._handle is theirs and not theirs.relay.closed
+    assert app.waits == {60}, "the watch looks once a minute"
 
 
 @pytest.mark.asyncio

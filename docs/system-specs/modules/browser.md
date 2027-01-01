@@ -460,10 +460,11 @@ while a sign-in may be in it that is not on disk. The 30 minutes count from the 
 its start, the last look that found it in use, the last helper call and the last news of a
 download, so a chat's window stays for as long as its chat. Chromium tells only of
 downloads that begin after it was asked, so `window_call` asks a headless browser once,
-before its first tab; one that cannot be asked is not stopped. The stop is the supervisor's
-own teardown under its start lock: a use that comes meanwhile waits and gets a fresh browser,
-and a stop that hangs is cut after `PRE_EXEC_STOP_TIMEOUT_SECS`, for the next use or look to
-finish. A browser with a window on a screen, the person's own included, is never stopped.
+before its first tab; one that cannot be asked is asked again at its next tab, and not
+stopped before that. The stop is the supervisor's own teardown under its start lock: a use
+that comes meanwhile waits and gets a fresh browser, and a stop that hangs is cut after
+`PRE_EXEC_STOP_TIMEOUT_SECS`, for the next use or look to finish. A browser with a window on
+a screen, the person's own included, is never stopped.
 
 - **The window of a run.** That of a sub-agent or cron run that ended keeps the browser
   only while a person watches or holds its page, which is closed in the last two minutes
