@@ -33,6 +33,27 @@ def _reset_sel_clean_text_memo():
 
 
 @per_test_guard
+def _reset_clean_text_memory():
+    """Start each test with no text known to hold no credential.
+
+    ``security.clean_text_fabric`` keeps the texts a search found nothing in, and a rule a
+    test patches is no part of what it keys on.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.security.clean_text_fabric")
+        for half in ("_young", "_old"):
+            # Not there yet while a thread the test left is importing the module.
+            getattr(module, half, set()).clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_search_shown_text_memo():
     """Start each test with an empty redaction memo for chat search.
 

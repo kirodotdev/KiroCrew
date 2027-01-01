@@ -202,6 +202,10 @@ ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
             "_spans: where the text of a decision request may be cut is placed by the keys the "
             "gate's own check finds, and that check runs in full (decisions/gate.py)"
         ),
+        "security/clean_text_fabric.py": (
+            "answer: that nothing was found is kept for every later asker, so the search runs in "
+            "full, also when the setting is turned off as it starts"
+        ),
         "dashboard/crew_api_bot_wake_view.py": (
             "_reply_of: the start of an app wake turn's reply, kept for the Bot page's "
             "Sessions list, which every dashboard reader of that list sees, not the owner alone"

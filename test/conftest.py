@@ -716,6 +716,7 @@ from conftest_resets_search import (  # noqa: E402,F401 -- bound for pytest and 
     _fresh_moving_picture_reads,
     _reset_bedrock_kb_client_setups,
     _reset_chat_search_cache_stores,
+    _reset_clean_text_memory,
     _reset_search_shown_text_memo,
     _reset_sel_clean_text_memo,
 )

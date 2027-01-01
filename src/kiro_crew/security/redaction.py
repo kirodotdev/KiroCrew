@@ -594,9 +594,18 @@ def _credential_redaction_plan(
     if credential_pass_bypassed():
         return [], [], {}
 
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415 -- not at import
+
     # Lazy: the detectors' seam imports this module's tags.
     from kiro_crew.security.redaction_structured import compat, readings
 
+    # A table that has not loaded yet is loaded by the read below, or that answers closed.
+    if runtime_fabric_on() and compat._LOADED:
+        from kiro_crew.security.clean_text_fabric import answer  # noqa: PLC0415 -- on only
+
+        known = answer(text, defer_token_param, token_param_prefixes)
+        if known is not None:
+            return known
     if reads_as_written_here(text):
         with readings.escapes_as_written():
             return _credential_redaction_plan(
