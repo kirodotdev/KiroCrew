@@ -14,6 +14,7 @@ import ast
 import asyncio
 import contextvars
 import importlib
+import logging
 import random
 import sys
 from collections.abc import Callable
@@ -63,6 +64,13 @@ def inside(scope: contextvars.ContextVar, value: object, text: str) -> str:
         return ask(text)
     finally:
         scope.reset(token)
+
+
+@pytest.fixture(autouse=True)
+def no_log_line_is_searched(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only a test's own texts reach the search: a dashboard built earlier in this process
+    leaves its live log handler behind, and that one redacts every line logged."""
+    monkeypatch.setattr(logging.getLogger("kiro_crew"), "handlers", [])
 
 
 @pytest.fixture
