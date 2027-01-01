@@ -1,0 +1,243 @@
+"""The installed-skills gauge walks the skill folders only after a change, Runtime Fabric on.
+
+It reads every five minutes for as long as the gateway lives. A walk of every folder and a
+rewrite of the stored list each time is work nobody asked for while nothing changed, and a
+change the person makes by hand, which no counter of Crew's tells of, still has to show as
+soon as it does with a walk at every reading: in the reading after the one that meets it.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import pytest
+
+from kiro_crew import skills as sk
+from kiro_crew import skills_discovery
+from kiro_crew.config.loader import config_dir
+from kiro_crew.metrics import inventory_gauges as ig
+from kiro_crew.metrics import inventory_skills_fabric as fabric
+from kiro_crew.skill_runtime import shared_walk
+from kiro_crew.skill_search_index import SkillSearchIndex
+from kiro_crew.testing.wait import default_timeout, wait_until
+
+#: A wall clock long after every file here was written.
+_LATER = 4e9
+
+links = pytest.mark.skipif(sys.platform == "win32", reason="making a link needs a privilege")
+
+
+def _skill(folder: Path, line: str = "description: d") -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    text = f"---\nname: {folder.name}\n{line}\n---\n\nbody\n"
+    (folder / "SKILL.md").write_text(text, encoding="utf-8")
+
+
+@pytest.fixture
+def root(monkeypatch: pytest.MonkeyPatch, runtime_fabric_on: None) -> Iterator[Path]:
+    """The data home's skills folder with three skills and a folder that holds none."""
+    folder = config_dir() / "skills"
+    for name in ("alpha", "beta", "gamma"):
+        _skill(folder / name)
+    (folder / "none").mkdir()
+    monkeypatch.setattr(sk, "_COLD_CATALOG_WAIT_SECS", default_timeout())
+    monkeypatch.setattr(fabric, "wall_clock", lambda: _LATER)
+    ig.reset_for_testing()
+    yield folder
+    loader = ig._skills_loader
+    ig.reset_for_testing()
+    if loader is not None:
+        loader.close()
+
+
+@pytest.fixture
+def walks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """``"walk"`` for each walk of the skills folder, ``"store"`` for each write of the list."""
+    log: list[str] = []
+    folder = config_dir() / "skills"
+    walk, store = sk._iter_skill_files, SkillSearchIndex.store_catalog
+
+    def walked(base: Path, **kwargs: object) -> list[tuple[str, Path]]:
+        if base == folder:
+            log.append("walk")
+        return walk(base, **kwargs)  # type: ignore[arg-type]
+
+    def stored(self: SkillSearchIndex, *args: object, **kwargs: object) -> str:
+        log.append("store")
+        return store(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(sk, "_iter_skill_files", walked)
+    monkeypatch.setattr(SkillSearchIndex, "store_catalog", stored)
+    return log
+
+
+def _reading() -> int | None:
+    """What the gauge reads five minutes after the last time; a walk it started has ended."""
+    loader = ig._skills_loader
+    if loader is not None:
+        with loader._catalog_lock:
+            for scope, (_until, rows) in list(loader._iter_cache.items()):
+                loader._iter_cache[scope] = (0.0, rows)
+    shared_walk._SHARED_WALKS.clear()  # no other loader walked within the last minute
+    with ig._lock:
+        ig._cache.clear()
+    count = ig.read_installed_skills()
+    wait_until(lambda: not ig._skills_loader._catalog_refreshes)
+    return count
+
+
+def test_folders_that_did_not_change_are_walked_once(root: Path, walks: list[str]) -> None:
+    assert [_reading() for _ in range(5)] == [3] * 5
+    assert walks == ["walk", "store"]
+
+
+@pytest.mark.parametrize(
+    "change, count",
+    [
+        pytest.param(lambda root: _skill(root / "delta"), 4, id="a skill copied in"),
+        pytest.param(lambda root: shutil.rmtree(root / "alpha"), 2, id="a skill removed"),
+        pytest.param(lambda root: _skill(root / "none"), 4, id="a skill in a folder that had none"),
+        pytest.param(lambda root: _skill(root / "alpha" / "in"), 4, id="a skill inside another"),
+        pytest.param(lambda root: (root / "beta" / "SKILL.md").unlink(), 2, id="a file removed"),
+        pytest.param(lambda root: _skill(root / "beta", "app: none"), 3, id="a file edited"),
+    ],
+)
+def test_a_change_by_hand_is_walked_once_and_then_told(
+    root: Path, walks: list[str], change: Callable[[Path], None], count: int
+) -> None:
+    assert _reading() == 3
+    walks.clear()
+    change(root)
+    assert _reading() == 3  # this reading starts the walk, as one without a change does in main
+    assert [_reading(), _reading()] == [count] * 2
+    assert walks == ["walk", "store"]
+
+
+@links
+def test_a_link_whose_target_appears_is_followed(root: Path) -> None:
+    target = config_dir() / "apps" / "maker" / "skills" / "delta"
+    (root / "linked").symlink_to(target, target_is_directory=True)
+    assert [_reading(), _reading()] == [3, 3]
+    _skill(target)
+    _reading()
+    assert _reading() == 4
+
+
+def test_a_skill_copied_in_while_the_walk_runs_is_found(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    walk = sk._iter_skill_files
+    late = [root / "delta"]
+
+    def walked(base: Path, **kwargs: object) -> list[tuple[str, Path]]:
+        rows = walk(base, **kwargs)  # type: ignore[arg-type]
+        if base == root and late:
+            _skill(late.pop())
+        return rows
+
+    monkeypatch.setattr(sk, "_iter_skill_files", walked)
+    assert [_reading(), _reading()] == [3, 3]
+    assert _reading() == 4
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no time there tells of such a copy")
+def test_a_copy_that_puts_the_folders_old_time_back_is_found(root: Path) -> None:
+    assert _reading() == 3
+    before = root.stat()
+    _skill(root / "delta")
+    os.utime(root, ns=(before.st_atime_ns, before.st_mtime_ns))
+    _reading()
+    assert _reading() == 4
+
+
+def test_only_what_a_walk_enters_is_listed(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _skill(root / "alpha" / "node_modules" / "vendored")
+    monkeypatch.setattr(fabric, "is_sensitive_resolved_path", lambda real: real.endswith("beta"))
+    marked = {Path(path).relative_to(root).as_posix() for path in fabric._marks([root])}
+    assert marked == {".", "alpha", "alpha/SKILL.md", "beta", "gamma", "gamma/SKILL.md", "none"}
+
+
+@links
+def test_a_link_out_of_the_allowed_folders_is_not_listed(root: Path, tmp_path: Path) -> None:
+    _skill(tmp_path / "repository" / "deep" / "one")
+    (root / "linked").symlink_to(tmp_path / "repository", target_is_directory=True)
+    marked = fabric._marks([root])
+    assert str(root / "linked") in marked
+    assert not [path for path in marked if path.startswith(str(root / "linked") + os.sep)]
+
+
+def test_a_change_in_an_edition_folder_that_replaced_another(
+    root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    edition = (tmp_path / "edition").resolve()
+    _skill(edition / "delta")
+    assert _reading() == 3
+    monkeypatch.setattr(skills_discovery, "_read_edition_paths", lambda configured: [edition])
+    _reading()
+    assert _reading() == 4
+    _skill(edition / "epsilon")
+    _reading()
+    assert _reading() == 5
+
+
+def test_an_app_that_is_switched_off_takes_its_skills_out_without_a_walk(
+    root: Path, walks: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _skill(root / "owned", "app: maker")
+    assert _reading() == 4
+    walks.clear()
+    monkeypatch.setattr(ig._skills_loader, "_get_disabled_app_names", lambda: frozenset({"maker"}))
+    assert _reading() == 3
+    assert walks == []
+
+
+def test_a_stored_list_is_walked_before_it_is_kept(root: Path) -> None:
+    """The index's list is another loader's, and a skill copied in since moved nothing in it."""
+    other = sk.SkillsLoader(install_builtins=False)
+    assert len(other._iter_visible()) == 3
+    wait_until(lambda: not other._catalog_refreshes)
+    _skill(root / "delta")
+    assert _reading() == 3
+    _reading()
+    assert _reading() == 4
+
+
+def test_a_walk_that_was_thrown_away_vouches_for_no_older_list(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _reading() == 3
+    store = SkillSearchIndex.store_catalog
+    answers = ["stale"]  # another process changed the catalog while this walk ran
+
+    def stored(self: SkillSearchIndex, *args: object, **kwargs: object) -> str:
+        return answers.pop() if answers else store(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(SkillSearchIndex, "store_catalog", stored)
+    _skill(root / "delta")
+    assert [_reading(), _reading()] == [3, 3]
+    assert _reading() == 4
+
+
+def test_a_folder_changed_a_moment_before_the_walk_is_walked_once_more(
+    root: Path, walks: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One step of a file system's clock can hold that change and one just after the walk."""
+    newest = max(path.stat().st_mtime for path in root.rglob("*"))
+    monkeypatch.setattr(fabric, "wall_clock", lambda: newest + 1.0)
+    _reading()
+    monkeypatch.setattr(fabric, "wall_clock", lambda: _LATER)
+    _reading()
+    assert walks == ["walk", "store"] * 2
+    _reading()
+    assert walks == ["walk", "store"] * 2
+
+
+@pytest.mark.usefixtures("runtime_fabric_off")
+def test_the_switch_off_walks_with_mains_own_loader(root: Path, walks: list[str]) -> None:
+    assert [_reading(), _reading()] == [3, 3]
+    assert type(ig._skills_loader) is sk.SkillsLoader
+    assert walks == ["walk", "store"] * 2

@@ -178,6 +178,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Optional
 # The knowledge store holds knowledge.db open in this process through the shim; a
 # probe on a second SQLite library would drop that store's locks when it closes.
 from kiro_crew._sqlite_compat import sqlite3
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.metrics.schema import validate_name
 from kiro_crew.sqlite_uri import read_only_uri
 
@@ -549,6 +550,12 @@ def _read_installed_skills_uncached() -> "int | _Pending":
     from kiro_crew.skills import SkillsLoader
 
     with _lock:
+        if _skills_loader is None and runtime_fabric_on():
+            from kiro_crew.metrics.inventory_skills_fabric import (  # noqa: PLC0415 -- on only
+                WalkOnChangeSkillsLoader,
+            )
+
+            _skills_loader = WalkOnChangeSkillsLoader(install_builtins=False)
         if _skills_loader is None:
             # install_builtins=False: syncing builtins onto disk is a write path
             # with content hashing, and a metrics probe must not perform it.
