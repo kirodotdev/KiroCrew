@@ -24,6 +24,7 @@ from kiro_crew.dashboard import chat_recovery_fabric
 from kiro_crew.dashboard import setup_failure_report as sfr
 from kiro_crew.dashboard import worker_orphans
 from kiro_crew.dashboard import worker_recovery as wr
+from kiro_crew.dashboard.chat_utils import TRANSIENT_GIVE_UP_TEXT, TRANSIENT_THROTTLE_GIVE_UP_TEXT
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import finished
 
@@ -820,14 +821,16 @@ def test_a_stop_during_the_throttle_hold_drops_the_held_retry(monkeypatch) -> No
 
     monkeypatch.setattr(ch, "_start_next_queued_turn", start_next)
 
-    async def hold_then_release(stop: bool) -> SimpleNamespace:
+    throttle = RuntimeError("throttled")
+
+    async def hold_then_release(stop: bool, error: Exception = throttle) -> SimpleNamespace:
         slot = _held_slot()
         turn = _held_turn(slot)
 
         def on_stop(stopped: bool) -> bool:
             if not (stopped or chat_runner._stop_pressed(turn)):
                 return False
-            chat_recovery_fabric.end_dropped_transient_replay(slot, RuntimeError("throttled"))
+            chat_recovery_fabric.end_dropped_transient_replay(slot, error)
             return True
 
         assert await wr.hold_instead_of_sleep(turn, 5.0, on_stop=on_stop)
@@ -841,8 +844,10 @@ def test_a_stop_during_the_throttle_hold_drops_the_held_retry(monkeypatch) -> No
 
     stopped = asyncio.run(hold_then_release(True))
     assert stopped._queue == [] and started == []
-    assert stopped.rows and stopped.rows[-1][0] == "error"
+    assert stopped.rows == [("error", TRANSIENT_THROTTLE_GIVE_UP_TEXT)]
     assert stopped._transient_5xx_retries == 0
+    dropped = asyncio.run(hold_then_release(True, ConnectionResetError("reset by peer")))
+    assert dropped.rows == [("error", TRANSIENT_GIVE_UP_TEXT)]
     kept = asyncio.run(hold_then_release(False))
     assert len(kept._queue) == 1 and started == ["chat-w"] and kept.rows == []
 
