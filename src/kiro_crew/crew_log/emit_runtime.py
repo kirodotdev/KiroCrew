@@ -648,6 +648,13 @@ def drain_for_shutdown(timeout: float = _SHUTDOWN_DRAIN_SECONDS) -> bool:
             logger.debug(
                 "crew log eager settle failed at shutdown:\n%s", traceback.format_exc().rstrip()
             )
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on() and drained:
+        from kiro_crew.crew_log import tree_checkpoint_fabric  # noqa: PLC0415 -- on only
+
+        # Only where writes land in time: this one has no limit, and its file is a cache.
+        tree_checkpoint_fabric.save_at_stop()
     return drained
 
 

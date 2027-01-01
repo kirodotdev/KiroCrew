@@ -1879,6 +1879,19 @@ fail-soft, and is retried after `SEED_RETRY_COOLDOWN_SECS` (30 s) rather than la
 for the life of the process. The poll costs above (376 ms cold, 90-120 ms warm at the
 cap) are the cold seed's, not a poll's.
 
+With the runtime fabric on (`crew_log/tree_checkpoint_fabric.py`), a boot searches the
+bytes behind a unit's mark, or its whole log without one, for the tree's three entry types.
+It opens and decodes the unit only where one may be there, where the last line is torn or a
+line is over the store's limit. The folding thread moves a unit's mark to the end of the
+unit's log when it has written the unit's savepoint and when the unit closes, so the boot
+after a run finds a mark for every unit that run finished. It reads what is behind the mark,
+at most four savepoints' worth of entries, and leaves the mark where it is when an entry of
+the tree may be there or the files are not the ones the mark was taken from. The whole file
+is written at each save, so it is saved at most once in 15 seconds (`SAVE_EVERY_SECS`), and
+once more when a clean stop has drained the emitter. A process that dies, or that stops with
+writes left over, leaves a file that lacks its last seconds, and the next boot reads the units
+it does not find there.
+
 **The checkpoint's own size ceiling.** The tree checkpoint is measured against
 `MAX_SESSION_TREE_CHECKPOINT_BYTES` (32 MiB), on the write and on the read, and not against
 `MAX_CHECKPOINT_BYTES` (the 2 MiB crew-log payload ceiling every other savepoint keeps). The caps

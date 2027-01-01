@@ -919,6 +919,10 @@ def _fold_batch(
     # ``status`` and ``class`` read every type, so any wake moves at least one of them.
     for unit_id, seq in newest.items():
         _advance_session(unit_id)
+        if runtime_fabric_on():
+            from kiro_crew.crew_log import tree_checkpoint_fabric  # noqa: PLC0415 -- on only
+
+            tree_checkpoint_fabric.follow(unit_id, seq, closed.get(unit_id, 0) >= seq > 0)
         if closed.get(unit_id, 0) >= seq > 0:
             # Sealed first, as the slot cells above are: the unit will not append
             # again, so its savepoint is brought to the closer before the cell goes.

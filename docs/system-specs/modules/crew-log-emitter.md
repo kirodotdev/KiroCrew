@@ -1744,7 +1744,10 @@ last thing each session did, which is exactly what a reader goes looking for aft
 restart. Blocking is correct here where it is wrong for a producer -- the shutdown path has
 nothing left to keep responsive -- and it is bounded (`_SHUTDOWN_DRAIN_SECONDS`), so a
 wedged filesystem delays the exit rather than hanging it. If the writer pool is already gone
-by then, the drain finishes the work in its own thread instead of losing it. Two
+by then, the drain finishes the work in its own thread instead of losing it. With the runtime
+fabric on, a drain that wrote everything then saves what the session tree's checkpoint still
+lacks (`tree_checkpoint_fabric.save_at_stop`). One that ran out of time does not: that write
+has no limit of its own. Two
 registrations cover the two ways a gateway ends: the dashboard's `on_cleanup` hook for a
 graceful stop, which runs the drain off the loop, and an `atexit` handler for every other
 exit -- a CLI run, a cron subprocess, a signal the server never sees. The gateway's exit

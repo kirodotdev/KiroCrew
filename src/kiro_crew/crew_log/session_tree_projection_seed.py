@@ -714,6 +714,15 @@ def _read_unit(
         and mark[7] <= stat.st_size
     ):
         resume = ResumePoint(segment=names[mark[1]], offset=mark[2], seq=mark[3], cuts=cuts)
+    if _fabric_on():
+        from kiro_crew.crew_log import tree_checkpoint_fabric
+
+        so_far = 0 if resume is None or mark is None else mark[5]
+        found = tree_checkpoint_fabric.read_as_bytes(
+            sid, directory, segments, resume, so_far, cuts, ident
+        )
+        if found is not None:
+            return found
     try:
         handle = CrewLog.open(KIND_SESSION, sid)
     except CrewLogError as exc:

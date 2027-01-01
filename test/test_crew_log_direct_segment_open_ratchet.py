@@ -96,6 +96,10 @@ SEGMENT_OPENERS: "dict[str, dict[str, str]]" = {
         "for a ledger record, a ledger carry or a resumed unit's newest opening, "
         "which can sit anywhere in the log",
     },
+    "crew_log/tree_checkpoint_fabric.py": {
+        "_first_and_last": "byte search for the session tree's types, no decode; from the "
+        "unit's position, whole unit at a start that has none for it",
+    },
     "crew_log/late_writes.py": {
         "_read_carries": "UNCOUNTED, once per later unit per process: a late write's "
         "needle-filtered read of a slot carry an earlier process wrote, stopping at the "
