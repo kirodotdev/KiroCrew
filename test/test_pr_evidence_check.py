@@ -148,6 +148,16 @@ def test_a_draft_rfc_needs_accepted_or_a_draft_line() -> None:
     assert mod.rfc_problems("## Tests\n", accepted) == []
 
 
+def test_an_rfc_needs_a_one_line_summary_in_its_front_matter() -> None:
+    def problems(front: str) -> list[str]:
+        text = f"---\ntitle: X\n{front}---\n\nsummary: below\n"
+        return mod.rfc_summary_problems({"docs/request-for-change/rfc-x.md": text})
+
+    assert problems('summary: "Chats get a colour."\n') == []
+    for front in ("", "summary:\n", "summary: >-\n  Chats get a colour.\n"):
+        assert len(problems(front)) == 1, front
+
+
 # ------------------------------------------------------------ mode
 
 

@@ -899,8 +899,8 @@ def check_reachability(root: Path, docs: list[Path], findings: Findings) -> None
         rel_doc = _rel(doc, root)
         if doc.name in INDEX_NAMES or _is_uncurated(rel_doc):
             continue
-        # Dated decisions are found by searching their summaries.
-        if re.fullmatch(r"docs/decisions/20\d{2}-\d{2}-\d{2}-[^/]+\.md", rel_doc):
+        # Dated decisions and RFCs are found by searching their summaries.
+        if re.fullmatch(r"docs/(decisions/20[\d-]{8}|request-for-change/rfc)-[^/]+\.md", rel_doc):
             continue
         if doc.resolve() in linked:
             continue

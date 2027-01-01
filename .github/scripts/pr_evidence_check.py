@@ -27,7 +27,8 @@ reads them; whether the evidence is convincing stays with the reviewers.
 3. RFC status. Each ``docs/request-for-change/rfc-*.md`` the diff adds or edits
    whose front matter says ``status: draft`` or ``proposed`` needs a body line
    ``RFC status: draft -- <why it lands as a draft>``; otherwise the author sets
-   ``status: accepted`` with a link to the maintainer's sign-off. ``docs/decisions/``
+   ``status: accepted`` with a link to the maintainer's sign-off. Each also needs a
+   one-line ``summary:`` in its front matter, as no table lists it. ``docs/decisions/``
    entries carry no status (every one has ``Decided by:``, and
    ``check_decisions_history.py`` keeps them immutable), so they are out of scope.
 
@@ -97,6 +98,8 @@ FRAME_RE = re.compile(r"!\[[^\]]*\]\([^)]+\)|<img[\s>]|<video[\s>]|user-attachme
 WAIVER = "<!-- no-visual-delta -->"
 RFC_RE = re.compile(r"^docs/request-for-change/rfc-[^/]+\.md$")
 STATUS_RE = re.compile(r"^status:[ \t]*(?P<status>[A-Za-z-]+)", re.M)
+# One line: of a folded or literal block a search shows only the marker.
+SUMMARY_RE = re.compile(r"^summary:[ \t]+(?![>|])\S", re.M)
 DRAFT_LINE_RE = re.compile(r"^(?:[-*+][ \t]+)?RFC status: *draft *(?:--|\u2014) *\S", re.I)
 
 GIT_PINNED = ("-c", "color.ui=never", "-c", "core.quotePath=true", "-c", "diff.renames=false")
@@ -343,6 +346,16 @@ def rfc_problems(body: str, rfcs: dict[str, str]) -> list[str]:
     return problems
 
 
+def rfc_summary_problems(rfcs: dict[str, str]) -> list[str]:
+    """RFCs with no one-line ``summary:`` in the front matter, where a search looks."""
+    return [
+        f"{path} has no one-line 'summary:' in its front matter. Say what it changes in "
+        "one or two sentences, in double quotes, with the words people search for"
+        for path, text in sorted(rfcs.items())
+        if not SUMMARY_RE.search(text.split("\n---", 1)[0])
+    ]
+
+
 def enforced(created_at: str | None, enforce_from: str | None = None) -> bool:
     cutoff = enforce_from if enforce_from is not None else ENFORCE_FROM
     if not cutoff:
@@ -393,6 +406,7 @@ def main() -> int:
         ),
         *(f"Screenshots: {p}" for p in screenshot_problems(body, changed, ui_sha)),
         *(f"RFC status: {p}" for p in rfc_problems(body, rfcs)),
+        *(f"RFC summary: {p}" for p in rfc_summary_problems(rfcs)),
     ]
     if not findings:
         print("PR evidence names this head.")
