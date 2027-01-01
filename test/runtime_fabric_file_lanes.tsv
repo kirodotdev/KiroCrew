@@ -469,3 +469,6 @@ src/kiro_crew/dashboard/chat_turn/tool_results.py	L9
 src/kiro_crew/dashboard/chat_turn/segment_flush.py	L9
 src/kiro_crew/dashboard/chat_tool_data.py	L9
 src/kiro_crew/late_imports.py	L0
+src/kiro_crew/security/clean_text_fabric.py	L7b
+src/kiro_crew/security/redaction.py	L7b
+src/kiro_crew/redaction_seams.py	L3

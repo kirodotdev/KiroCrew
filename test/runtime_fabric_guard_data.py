@@ -982,6 +982,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.chat_turn.tool_rows", "_on_tool_call_update"),
         ("kiro_crew.dashboard.chat_turn.tool_rows", "_rows_of_other_sessions"),
         ("kiro_crew.dashboard.chat_turn.tool_rows", "_write_tool_call"),
+        ("kiro_crew.security.redaction", "_credential_redaction_plan"),
     }
 )
 
