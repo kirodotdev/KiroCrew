@@ -669,6 +669,17 @@ class TestAConductorAnotherSessionOpened(_Shipped):
         alone = asyncio.run(self.told(_CONDUCTOR, _key(1)))
         assert self.shown(_CONDUCTOR, alone) == main | {self._REPORT} != main
 
+    def test_an_agent_that_may_only_read_the_item_is_told_of_no_other_tool(self):
+        own = self.own_agent("own", tools=["@kirocrew-work/work_brief"], excludedTools=_BARE)
+        self._opened(2)
+
+        async def go() -> None:
+            by_a_person, by_a_session = await self.open(own, _key(1)), await self.open(own, _key(2))
+            assert self.shown(own, by_a_person) == {"kirocrew-work::work_brief"}
+            assert by_a_session is by_a_person
+
+        asyncio.run(go())
+
     def test_an_operators_own_list_stays_the_whole_list(self):
         self.mp.setenv(MANDATORY_MCPS_ENV, "")
         self._opened(1)

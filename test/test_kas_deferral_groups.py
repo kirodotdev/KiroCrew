@@ -186,12 +186,11 @@ class TestTheInstalledAgents(_Admitted):
         self.specs["local"] = self.spec(tools=["@srv/unlisted"])
         assert self.listed("local") == {"srv::unlisted"}
         # A list of another kind is no engine's it could join: the first of its own kind is.
-        installed["a-whole"] = self.specs["a-whole"] = installed.pop("whole")
         installed["kirocrew"] = self.specs["kirocrew"] = self.spec(
             tools=["tool_search", "@kirocrew-core"]
         )
-        self.specs["local"] = self.spec(tools=["tool_search", "@far"])
-        assert self.surface("local") == self.surface("kirocrew")
+        self.specs["local"] = self.spec(tools=["@far"])
+        assert self.surface("local") == self.surface("whole")
 
     @pytest.mark.parametrize(
         ("child", "together"),
@@ -381,9 +380,12 @@ class TestTheInstalledAgents(_Admitted):
         assert asyncio.run(placed.place(spawn)) is engine
         assert read == [placed.key.spec_generation] and share._FOUNDING.get() == ""
 
-    def test_a_spec_that_moved_is_sent_its_own_list_and_the_engine_closes(self, monkeypatch):
+    @pytest.mark.parametrize("moved_to", [["@srv"], ["tool_search"]])
+    def test_a_spec_that_moved_is_sent_its_own_list_and_the_engine_closes(
+        self, monkeypatch, moved_to
+    ):
         placed = self.surface("one")
-        self.specs["one"] = self.spec(tools=["@srv"])
+        self.specs["one"] = self.spec(tools=moved_to)
         rt = self._handshaken(monkeypatch, "one", placed)
         assert share._listed(share.surface_of(rt)) == set()
         assert share.surface_of(rt) != placed

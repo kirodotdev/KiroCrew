@@ -123,7 +123,7 @@ class TestTheKey(_Specs):
 
     def test_with_no_settings_sent_or_no_readable_agent_it_is_none(self):
         assert self.surface("agent-a", settings=None) == "" == self.surface("loader", settings=None)
-        assert self.surface("missing") == ""
+        assert self.surface("missing") == "" == share.surface_of(AcpRuntime())
 
     def test_of_an_agent_that_names_the_loader_it_holds_the_job_tools(self):
         loaders = {a: self.surface(a) for a in ("kirocrew", "kirocrew-worker", "loader")}
