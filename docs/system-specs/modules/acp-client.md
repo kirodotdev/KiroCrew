@@ -8930,7 +8930,7 @@ writes anything to the agent's stdin:
   `safe_stderr_tail` (`scope_admission.published_stderr_tail`).
 - An exit during the wait while the user manager is not up is a scope that could
   not be made, so the agent never ran. On that exit `_admit_scope` reads
-  `systemctl --user is-system-running` once (`user_manager_exit.manager_unavailable`):
+  `systemctl --user is-system-running` once (`user_manager_exit.mark_refusal`):
   any word but `running` or `degraded`, or none (no bus), marks the death
   `scope_start_refused = True` (`AcpRuntimeDead` on the runtime, `AcpProcessDied`
   on the client). The decision reads no stderr, so it holds for an incognito or
@@ -8946,9 +8946,11 @@ writes anything to the agent's stdin:
   for each attempt, runs `settle` and starts once more after
   `_revive_after_failed_start`. A second refusal propagates with the sandbox's
   own sentence for a user manager that is not running appended
-  (`sandbox_cgroup._CGROUP_LINGER_REMEDY`, which names `loginctl enable-linger`),
-  and so does a
-  refusal on a remote-workspace handle, whose relay the failed start closed. The
+  (`sandbox_cgroup._CGROUP_LINGER_REMEDY`, which names `loginctl enable-linger`), or,
+  when the word was `initializing` or `starting` (`user_manager_starting` on the
+  death), with a line that says the manager is still starting and to start the chat
+  again. The retry itself does not wait for a starting manager. A refusal on a
+  remote-workspace handle, whose relay the failed start closed, propagates too. The
   KAS engine retries do not count a refused scope as an engine failure
   (`runtime_spawn_entry._engine_start_failure`), so it never moves a chat off the
   engine. `settle` waits

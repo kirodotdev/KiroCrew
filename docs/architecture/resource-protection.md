@@ -643,7 +643,10 @@ doctor's issue list. Nothing stops the write itself.
 ### Availability and fallback
 
 The scope requires Linux with cgroup v2 delegation (the `pids` and `memory` controllers
-delegated to the user slice) plus a systemd user session. Where that is unavailable (older
+delegated to the user manager) plus a systemd user session. The probe reads them from
+`cgroup.controllers` of `user@<uid>.service`, where the scopes live, and from the user slice
+above it only when that file does not exist, not when it cannot be read: the slice can list a controller the manager was not
+delegated. Where that is unavailable (older
 Linux without delegation, no user session, macOS), `cgroup_scope_argv` returns the argv
 unchanged and logs a **one-time loud SECURITY warning**. `RLIMIT_NOFILE` still applies, but
 the fork-bomb and memory ceilings are NOT enforced there. Operators on such hosts should run
@@ -671,7 +674,7 @@ non-blocking `connect()`; one beside that `bus` counts only when the bus answers
 `systemd-run`'s only way there. A session bus that answers with no manager behind it (a gateway under
 its own `dbus-run-session` bus after the manager stopped) is unavailable, and so is a stale
 socket file or a seccomp/LSM policy refusing the connect. Its cached answer is keyed on a
-stat-only fingerprint of the runtime directory, those sockets and the user slice,
+stat-only fingerprint of the runtime directory, those sockets and the controllers file,
 re-checked at every spawn, with a 60-second TTL behind it for a manager that died without
 removing its socket. A gateway that started inside
 an SSH session therefore stops prepending `systemd-run` once the manager is gone, instead of

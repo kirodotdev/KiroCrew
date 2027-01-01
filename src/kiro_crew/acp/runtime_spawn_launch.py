@@ -564,7 +564,7 @@ async def _admit_scope(runtime: AcpRuntime) -> float:
         death = AcpRuntimeDead(scope_admission.died_message(unit, pid, rc, tail, admission.reads))
         # Decided by the manager's state, not by systemd-run's words, which change
         # with how far the manager's exit got (``acp.user_manager_exit``).
-        death.scope_start_refused = await user_manager_exit.manager_unavailable()
+        await user_manager_exit.mark_refusal(death)
         raise death
     scope_admission.log_stage(admission, bound_s=bound, pid=pid, unit=unit)
     if admission.outcome == scope_admission.TIMEOUT:
