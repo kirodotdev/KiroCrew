@@ -486,6 +486,7 @@ class TestAnAppWithoutAWindow:
         ("/Applications/Slides.app", {"LSBackgroundOnly": True}, False),
         ("/Applications/Slides.app", {"LSUIElement": False}, True),
         ("/Applications/A.app/Contents/Frameworks/B.app", {"CFBundleName": "B"}, False),
+        ("/tmp/A.app.bundle/Contents/Frameworks/B.app", {"CFBundleName": "B"}, False),
         ("/Applications/Slides.app", {}, False),
         ("", {"CFBundleName": "Slides"}, False),
     ],
