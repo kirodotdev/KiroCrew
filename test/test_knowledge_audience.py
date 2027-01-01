@@ -293,12 +293,12 @@ def test_knowledge_dedup_never_names_another_bots_document(library):
     assert "B docs" not in text and "b note" not in text
 
 
-def test_the_gateway_is_not_asked_when_no_source_is_for_one_bot(library):
+def test_the_gateway_is_asked_once_even_when_no_source_is_for_one_bot(library):
     store, ids, _ = library
     store.db.execute("UPDATE sources SET audience = NULL")
     store.db.commit()
     text, calls = _tool(library, "knowledge_list_sources", {}, None)
-    assert calls == []
+    assert calls == ["/api/knowledge/agent-scope"]
     assert "B docs" in text
 
 
@@ -830,9 +830,8 @@ def test_a_grants_session_with_no_bot_has_its_document_refused_not_written_globa
         ({"member": "member-a", "may_change": True}, True),
         ({"member": "member-a", "may_change": False}, False),
         ({"member": "member-a"}, False),
-        (OSError("gateway down"), False),
     ],
-    ids=["may change", "read-only grant", "old gateway", "gateway down"],
+    ids=["may change", "read-only grant", "old gateway"],
 )
 def test_knowledge_dedup_deletes_only_when_the_gateway_says_the_caller_may_change(
     library, scope_reply, deletes
@@ -847,8 +846,6 @@ def test_knowledge_dedup_deletes_only_when_the_gateway_says_the_caller_may_chang
         return []
 
     def fake_get(_path, session_key=None, *, timeout=10):
-        if isinstance(scope_reply, Exception):
-            raise scope_reply
         return scope_reply
 
     with (
@@ -1081,3 +1078,154 @@ async def test_an_entity_id_that_is_no_string_is_refused_as_a_malformed_bundle(l
         resp = await client.post("/api/knowledge/import", json=bundle)
         assert resp.status == 400
         assert (await resp.json())["code"] == "malformed_knowledge_bundle"
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("knowledge_list_sources", {}),
+        ("knowledge_dedup", {}),
+        ("knowledge_dedup", {"apply": True}),
+    ],
+    ids=["list sources", "dedup preview", "dedup apply"],
+)
+def test_a_shared_turn_is_refused_by_the_agent_scope_not_read_as_global_only(library, tool, args):
+    """A 403 from the scope route is a refusal, never the Global-only fallback."""
+    from kiro_crew import mcp_core
+    from kiro_crew.slack.turn_requester import SHARED_TURN_REFUSAL, SHARED_TURN_REFUSED_CODE
+
+    _store, _ids, home = library
+    swept = []
+
+    def sweep(_store, *, apply, scope=None):
+        swept.append(apply)
+        return []
+
+    refused = {"error": SHARED_TURN_REFUSAL, "code": SHARED_TURN_REFUSED_CODE}
+    with (
+        patch.object(mcp_core, "config_dir", return_value=home),
+        patch.object(mcp_core, "_get", return_value=refused),
+        patch.object(mcp_core, "dedup_sweep", sweep),
+    ):
+        text = mcp_core._call_tool_inner(tool, args)
+    assert text == SHARED_TURN_REFUSAL
+    assert swept == []
+
+
+@pytest.fixture
+def global_only_home(tmp_path):
+    db = tmp_path / "workspace" / "knowledge" / "knowledge.db"
+    db.parent.mkdir(parents=True)
+    store = KnowledgeStore(str(db))
+    store.add_source("Global docs", "local_folder", "/g")
+    store.db.commit()
+    store._close_all_for_tests()
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("knowledge_list_sources", {}),
+        ("knowledge_dedup", {}),
+        ("knowledge_dedup", {"apply": True}),
+    ],
+    ids=["list sources", "dedup preview", "dedup apply"],
+)
+def test_a_shared_turn_is_refused_even_when_the_library_has_only_global_sources(
+    global_only_home, tool, args
+):
+    """No bot-specific source still means one scope call: the 403 refuses every path."""
+    from kiro_crew import mcp_core
+    from kiro_crew.slack.turn_requester import SHARED_TURN_REFUSAL, SHARED_TURN_REFUSED_CODE
+
+    swept = []
+    refused = {"error": SHARED_TURN_REFUSAL, "code": SHARED_TURN_REFUSED_CODE}
+    with (
+        patch.object(mcp_core, "config_dir", return_value=global_only_home),
+        patch.object(mcp_core, "_get", return_value=refused),
+        patch.object(mcp_core, "dedup_sweep", lambda *_a, **_k: swept.append(1) or []),
+    ):
+        text = mcp_core._call_tool_inner(tool, args)
+    assert text == SHARED_TURN_REFUSAL
+    assert swept == []
+
+
+def test_an_owner_chat_still_lists_global_sources_of_a_global_only_library(global_only_home):
+    from kiro_crew import mcp_core
+
+    def scope(_path, **_k):
+        return {"member": None, "may_change": True}
+
+    with (
+        patch.object(mcp_core, "config_dir", return_value=global_only_home),
+        patch.object(mcp_core, "_get", scope),
+    ):
+        text = mcp_core._call_tool_inner("knowledge_list_sources", {})
+    assert "Global docs" in text
+
+
+UNREADABLE_SCOPE_REPLIES = {
+    "timeout": TimeoutError("timed out"),
+    "connection error": ConnectionRefusedError("refused"),
+    "malformed json": {"error": "Invalid JSON response: Expecting value"},
+    "server error": {"error": "HTTP Error 500", "server_fault": True},
+    "no member field": {"may_change": True},
+    "not a mapping": ["member-a"],
+    "member not a string": {"member": 7},
+}
+SCOPE_TOOLS = [
+    ("knowledge_list_sources", {}),
+    ("knowledge_dedup", {}),
+    ("knowledge_dedup", {"apply": True}),
+]
+
+
+@pytest.mark.parametrize("reply", list(UNREADABLE_SCOPE_REPLIES))
+@pytest.mark.parametrize(("tool", "args"), SCOPE_TOOLS, ids=["list sources", "preview", "apply"])
+def test_a_scope_the_gateway_cannot_give_refuses_and_reads_no_store(library, tool, args, reply):
+    """Fail closed: anything but a clean scope answer is a refusal, never Global-only."""
+    from unittest.mock import MagicMock
+
+    from kiro_crew import mcp_core
+
+    _store, _ids, home = library
+    answer = UNREADABLE_SCOPE_REPLIES[reply]
+
+    def fake_get(_path, session_key=None, *, timeout=10):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    store_class = MagicMock(wraps=mcp_core.KnowledgeStore)
+    swept = []
+    with (
+        patch.object(mcp_core, "config_dir", return_value=home),
+        patch.object(mcp_core, "_get", side_effect=fake_get),
+        patch.object(mcp_core, "KnowledgeStore", store_class),
+        patch.object(mcp_core, "dedup_sweep", lambda *_a, **_k: swept.append(1) or []),
+    ):
+        text = mcp_core._call_tool_inner(tool, args)
+    assert "could not tell who is asking" in text
+    assert "docs" not in text and "note" not in text
+    assert store_class.mock_calls == [] and swept == []
+
+
+@pytest.mark.parametrize(("tool", "args"), SCOPE_TOOLS, ids=["list sources", "preview", "apply"])
+def test_a_refused_shared_turn_never_opens_the_store(library, tool, args):
+    from unittest.mock import MagicMock
+
+    from kiro_crew import mcp_core
+    from kiro_crew.slack.turn_requester import SHARED_TURN_REFUSAL, SHARED_TURN_REFUSED_CODE
+
+    _store, _ids, home = library
+    refused = {"error": SHARED_TURN_REFUSAL, "code": SHARED_TURN_REFUSED_CODE}
+    store_class = MagicMock(wraps=mcp_core.KnowledgeStore)
+    with (
+        patch.object(mcp_core, "config_dir", return_value=home),
+        patch.object(mcp_core, "_get", return_value=refused),
+        patch.object(mcp_core, "KnowledgeStore", store_class),
+    ):
+        text = mcp_core._call_tool_inner(tool, args)
+    assert text == SHARED_TURN_REFUSAL
+    assert store_class.mock_calls == []

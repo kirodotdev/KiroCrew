@@ -445,6 +445,7 @@ class TestMcpParity:
         with (
             patch("kiro_crew.mcp_core.config_dir", return_value=home),
             patch("kiro_crew.mcp_core.sel", return_value=MagicMock()),
+            patch("kiro_crew.mcp_core._get", return_value={"member": None}),
         ):
             return _call_tool_inner("knowledge_list_sources", {})
 
