@@ -1,5 +1,6 @@
 # A chat that runs a Bot outside its own thread starts the MCP servers added to that Bot
 
+Summary: Behind the default-off `bot_chat_own_servers` preview, a dashboard chat that runs a Bot outside its own thread starts the MCP servers added to that Bot, with every limit set on them, or none of them with one line that says why (supersedes, in part, the 2026-11-02, 2026-11-04, 2026-11-09 and 2026-11-23 entries).
 Decided by: open -- no maintainer has decided this yet
 Date: open -- the day of the maintainer's answer
 Supersedes: 2026-11-09-only-a-bots-own-thread-hands-work-to-its-worker.md (in part: such a chat "cannot use abilities added to the bot, which reach only its worker" no longer holds for the MCP servers among them, in the case below; that only a Bot's own thread hands work to its worker stands)

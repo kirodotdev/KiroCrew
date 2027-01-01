@@ -54,11 +54,12 @@ logger = logging.getLogger(__name__)
 CONDUCTS_PIECE = "worker.conducts"
 
 
-def conducting_worker_kit(spec: dict[str, Any]) -> dict[str, Any]:
+def conducting_worker_kit(spec: dict[str, Any], *, one_call: bool = True) -> dict[str, Any]:
     """*spec*, a worker's governed merge, with the conducting kit layered on, in place.
 
-    The caller has already decided the session conducts; this function reads no
-    registry and no config. Returns *spec*.
+    The caller has already decided the session conducts, and *one_call*
+    (:func:`bot_dispatches_in_one_call`); this function reads no registry and no
+    config. Returns *spec*.
     """
     # Call-time imports, as ``mate_worker.mate_worker_prompt`` makes them: the
     # ``agent`` facade's module graph is heavy and must not load with every
@@ -72,7 +73,7 @@ def conducting_worker_kit(spec: dict[str, Any]) -> dict[str, Any]:
         if ref not in allowed:
             allowed.append(ref)
     spec["allowedTools"] = allowed
-    piece = ledger_rules_block(CONDUCTS_PIECE)
+    piece = ledger_rules_block(CONDUCTS_PIECE, one_call=one_call)
     own = spec.get("prompt") if isinstance(spec.get("prompt"), str) else ""
     spec["prompt"] = f"{own.rstrip()}\n\n{piece}" if own else piece
     # Every entry stays: a knowledge base is an object, not a string
@@ -171,13 +172,10 @@ def thread_fork_conducts(caller_key: str, execution: Any) -> bool:
     )
 
 
-def _bot_conducts(member_id: str) -> bool:
-    """Whether Bot *member_id*'s owner has its ``worker_conducts`` switch on now.
-
-    Read as ``bot_worker_cap.bot_max_workers`` reads the limit (the live snapshot,
-    else the cached load). An unreadable record reads as off: the fork then takes
-    the thread's trust, as a plain fork does.
-    """
+def _bot_record(member_id: str) -> Any:
+    """Bot *member_id*'s config record, read as ``bot_worker_cap.bot_max_workers``
+    reads the limit (the live snapshot, else the cached load); ``None`` when
+    unreadable."""
     from kiro_crew.config import live
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.crewmate_harness import crew_for_member_id
@@ -185,8 +183,25 @@ def _bot_conducts(member_id: str) -> bool:
     try:
         snap = live.snapshot()
         cfg = snap if snap is not None else KiroCrewConfig.load()
-        record = cfg.agents.get(crew_for_member_id(cfg, member_id))
-    except Exception:  # noqa: BLE001 - an unreadable switch reads as off
-        logger.debug("could not read worker_conducts for %s", member_id, exc_info=True)
-        return False
-    return getattr(record, "worker_conducts", False) is True
+        return cfg.agents.get(crew_for_member_id(cfg, member_id))
+    except Exception:  # noqa: BLE001 - the callers read an unreadable record as off
+        logger.debug("could not read the Bot record for %s", member_id, exc_info=True)
+        return None
+
+
+def _bot_conducts(member_id: str) -> bool:
+    """Whether Bot *member_id*'s owner has its ``worker_conducts`` switch on now.
+
+    An unreadable record reads as off: the fork then takes the thread's trust, as a
+    plain fork does.
+    """
+    return getattr(_bot_record(member_id), "worker_conducts", False) is True
+
+
+def bot_dispatches_in_one_call(member_id: str) -> bool:
+    """:func:`kiro_crew.context_assembly.member.dispatches_in_one_call` for Bot
+    *member_id*. An unreadable record keeps the four calls."""
+    from kiro_crew.context_assembly.member import dispatches_in_one_call
+
+    record = _bot_record(member_id)
+    return record is not None and dispatches_in_one_call(record)

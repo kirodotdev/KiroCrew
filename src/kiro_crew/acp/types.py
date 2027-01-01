@@ -743,6 +743,8 @@ class JsonRpcMessage:
     #: itself (``live_source.wake_began``); 0 once a queue asked and it starts none. Not part
     #: of the wire format.
     live_turn: int | None = field(default=None, compare=False, repr=False)
+    #: Set on the stand-in for a tool result the reader dropped as oversize. Not wire.
+    output_dropped: bool = field(default=False, compare=False, repr=False)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "JsonRpcMessage":
@@ -944,6 +946,8 @@ class AcpEvent:
     hook_tool_output: str = ""
     #: True when ``hook_tool_output`` holds only part of the redacted result.
     hook_tool_output_cut: bool = False
+    #: True when the result was dropped as oversize and ``tool_output`` is the notice.
+    tool_output_dropped: bool = False
     #: ``(fingerprint, section)`` for every credential redacted from the result,
     #: from ``security.credential_sources.tool_output_fingerprints``. Keyed
     #: digests only: the dashboard uses them to name where a credential in a
@@ -1000,6 +1004,9 @@ class AcpEvent:
     notice_proven: bool = False  #: The frame proves the adapter wrote it (``TextNotice.proven``).
     #: On ``EVENT_STEER_CONSUMED``: the steer is a background job's notice, not a message.
     job_notice: bool = False
+    #: On ``EVENT_STEER_CONSUMED``: the engine's notice about work that runs beside the turn (a
+    #: job, a workflow's step or end). It is read only once the text before it is complete.
+    side_notice: bool = False
     #: True when this ``agent_message_chunk`` named no ``messageId``. Provenance
     #: only, and only meaningful for a harness in
     #: ``ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR``: there model text always names
@@ -1231,6 +1238,8 @@ class AcpEvent:
     child_calls_marked: bool = False
     #: KAS ``_meta.kiro.autoApproval.by`` (``classifier``/``preset``) on a request, else ``""``.
     kas_auto_approval: str = ""
+    #: KAS's line on a call it found unsafe and left to a person (``flagged_reason``), else ``""``.
+    kas_flagged: str = ""
     #: True when the shell this request's command would run in on Windows is KNOWN
     #: to start without loading a profile (``kas_engine_features.engine_shell_loads_no_profile``).
     #: False keeps the name-grant profile refusal.

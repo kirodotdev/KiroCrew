@@ -58,6 +58,7 @@ from kiro_crew.hooks import (
 )
 from kiro_crew.late_approvals import LateApprovals
 from kiro_crew.llm_helpers import (
+    acp_error_needs_sign_in,
     provider_last_turn_usage,
     record_interaction_event,
     stream_and_collect_json,
@@ -92,6 +93,7 @@ from kiro_crew.sandbox import (
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 from kiro_crew.session_allocation_parts.errors import TaskSessionModelError
+from kiro_crew.session_compaction_kept_session import task_compaction_outcome
 from kiro_crew.session_directive import strip_quoted_markers
 from kiro_crew.task_error_fingerprint import _error_fingerprint
 from kiro_crew.task_model_retry import passes_with_time, retried_when_throttled
@@ -1263,13 +1265,14 @@ async def execute_task(
                     compact_result = await client.wait_for_compaction(
                         timeout=sessions.compact_wait_budget_secs()
                     )
-                    if compact_result.get("type") == "completed":
+                    ended = task_compaction_outcome(client, compact_result, _MID_STREAM_COMPACT_PCT)
+                    if ended == "completed":
                         logger.info("Task %d: compaction succeeded", task.index)
                     else:
                         logger.warning(
                             "Task %d: compaction %s, resetting session",
                             task.index,
-                            compact_result.get("type", "unknown"),
+                            ended,
                         )
                         await sessions.reset(session_key)
                 except Exception:
@@ -1422,6 +1425,17 @@ async def execute_task(
             task.error = str(exc)
             logger.warning("Task %d attempt %d failed: %s", task.index, attempt, exc)
             await sessions.record_failure(session_key)
+            if acp_error_needs_sign_in(exc):
+                # Only a sign-in fixes it, so neither a re-prompt nor a re-plan (a
+                # turn on the same harness) can: the step and the run end on the
+                # sign-in message.
+                task.status = TaskStatus.FAILED
+                if run.status == "running":
+                    clean_err, _ = redact_exfiltration_urls(task.error)
+                    clean_err, _ = redact_credentials(clean_err)
+                    run.status = "failed"
+                    run.error = f"Task {task.index} failed: {clean_err}"
+                return False
 
             # A dependency error (a 429 with Retry-After, a 5xx, an auth
             # failure) is not a logic failure: the step parks in

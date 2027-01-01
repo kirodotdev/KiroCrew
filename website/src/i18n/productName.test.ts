@@ -80,7 +80,6 @@ describe('productName interpolation variable', () => {
       // Wire-format identifiers, not brand prose: the generated Slack app name
       // and the webhook signature header names are fixed by the backend, so a
       // rebranded UI must still spell them exactly.
-      'pages.settings.slackPanel.create_the_slack_app_from_the_manifest',
       'pages.webhooksPage.calls_must_send_signature_headers_detail',
     ])
     const flatten = (obj: unknown, prefix = ''): Record<string, string> => {

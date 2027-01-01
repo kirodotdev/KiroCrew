@@ -1,5 +1,6 @@
 ---
 title: Many Bots in one Slack thread or channel -- one seat per Bot, and the gateway decides who speaks
+summary: "Nothing built; it changes no code. Answers [#44095](https://github.com/kirodotdev/KiroCrew/issues/44095); acceptance requested from a maintainer. Verified at `1c3611a501`: a Slack thread runs as one Bot (`_bang_bot` in `slack/handler_runtime/commands.py`), a channel can be given one Channel Bot (`CHANNEL_USAGE` in `slack/channel_handler.py`), and the app never reads its own posts as input (`trusted_bot_admission` in `slack/enterprise.py`), so two Bots of one install cannot hear each other in a thread. Proposes up to three of one owner's Bots in one Slack thread (`!bots`) or channel (`!channel bots`), behind the preview `slack.multi_bot_rooms`, off by default: one seat per Bot that talks and does not work, a gateway floor that decides who speaks, a hidden per-thread ledger, a thread block with a moving summary and every human message marked with its source and name, and caps the gateway counts. The requester ruled its thirteen points (P1 to P13) on 2026-11-29, and the design text carries the rulings."
 status: draft
 author: iamwhatever
 created: 2026-11-28

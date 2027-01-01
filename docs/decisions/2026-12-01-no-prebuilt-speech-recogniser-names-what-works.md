@@ -1,5 +1,6 @@
 # Where no prebuilt speech recogniser exists, voice names what works first
 
+Summary: Where no prebuilt speech recogniser exists (the Intel Mac desktop app included), Settings, the mic prompt and `kirocrew doctor` name "Transcribe (AWS)" or turning voice off first and the C++ compiler and CMake step only for a pip install; the default provider and Apple Speech are unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-01
 

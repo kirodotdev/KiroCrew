@@ -1,5 +1,6 @@
 # A Slack message a Bot's channel server read from Slack itself in its current run is proven live, one read from history or sent again included
 
+Summary: On a Bot connected to Slack through a channel server, "proven live" covers every message the Bot's own server read from Slack itself in its current run: off the socket, from an envelope Slack sent again, or from Slack's history on a backfill; a message read back from the server's own files (the journal, `inbox.json`), a `live` mark a file claims and a Stop press stay untrusted, and no time limit guards a backfill that re-reads an old message after the server's state files were changed.
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-12-20
 

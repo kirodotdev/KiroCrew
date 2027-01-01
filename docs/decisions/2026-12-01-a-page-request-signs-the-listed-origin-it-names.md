@@ -1,5 +1,6 @@
 # A page's own request to a sign-in host signs the listed origin it names
 
+Summary: A page's own `fetch` or XHR to a sign-in host stays failed, but an edition with `page_request_origin` signs the bare `https` origin it names, from any page with no count limit, only when that origin is in both domain lists and passes the URL gate and the ceiling; the page-built sign-in URL is never handed to `sign_in_for_origin`, and the public default build is unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-01
 

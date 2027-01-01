@@ -1089,7 +1089,11 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         # ordered w.r.t. close_all's _closing set. Abort if closing (the outer
         # finally releases the lease).
         try:
-            turn_ceiling.gate(session_key, lambda: sessions.begin_turn(session_key))()
+            turn_ceiling.gate(
+                session_key,
+                lambda: sessions.begin_turn(session_key),
+                person=not turn.from_trusted_bot,
+            )()
         except TurnCeilingExceeded as exc:
             # At the conversation's turn ceiling, so no turn opened. This route
             # streams without a TurnDriver, so the notice is posted directly

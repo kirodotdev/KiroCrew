@@ -57,6 +57,8 @@ row. Put page-level buttons there rather than in the first `Card`.
 
 ### Settings groups: a heading over one box
 
+How much text a row may carry: [frontend-conventions § Settings pages](frontend-conventions.md#settings-pages-a-name-and-a-control).
+
 Every Settings group is a heading, an optional one-line description, then ONE
 rounded box whose direct children are rows split by hairlines. The page itself is
 never wrapped in a card. All groups share one content width
@@ -568,6 +570,11 @@ Render through the shared notice instead of hand-rolling a banner:
 
 Enable `askAgent` only when navigating away cannot discard an unsaved draft; otherwise
 leave it off and document what must stay in place.
+
+Give the notice a `title` that names what failed ("Workflow request failed")
+and pass the failure's own text as `message`,
+never folded into a catalog sentence: `message` is the key the notice finds the
+failure's report by. With no reason to show, the title's sentence is the message.
 
 ## Animations
 

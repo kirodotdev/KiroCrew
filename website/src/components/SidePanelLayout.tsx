@@ -243,7 +243,7 @@ export function useSidePanelLeaveGuard(guard: SidePanelLeaveGuard, atStake = fal
   // TWICE for one navigation. A caller that does NOT opt in (every pane that
   // only ever lives inside a layout, and MemoryTab, which deliberately did not
   // reach the shell) keeps its prior behaviour: a no-op outside a layout.
-  useRegisterNavigationLeaveGuard(() => (alsoGuardAppShell && !register ? latest.current() : true))
+  useRegisterNavigationLeaveGuard(resume => (alsoGuardAppShell && !register ? latest.current(resume) : true))
   React.useEffect(() => {
     if (!register) return
     return register(proceed => latest.current(proceed))

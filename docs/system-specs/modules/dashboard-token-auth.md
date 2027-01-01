@@ -453,10 +453,39 @@ guard as setup, accepts only the four fields setup can name, and deletes exactly
 those keys from `config.local.json` under the config write lock and changes no
 other key there.
 An explicit effective `qr_session_until_restart=false` remains the supported
-timed-session opt-out and is reported as a successful non-persistent setup. A
-retry after removing an override also compares the running gateway's immutable
-tailnet-trust snapshot and still requests a restart when the files no longer
-changed but this process has not loaded the effective identity settings yet.
+timed-session opt-out and is reported as a successful non-persistent setup.
+The six `dashboard.tailscale` settings setup writes apply to the running gateway
+(`dashboard/tailnet_live.py`): after a write the endpoint runs one config-watcher
+cycle (`_hot_apply_after_write`) before it answers, so the trust in force
+(`tailnet_live.current_trust`, not the one the setup request was admitted under)
+already carries the new identity settings, and turning `enabled` on has made one
+attempt to trust this machine's tailnet origin. It requests a restart only when a
+persistent session still cannot be enforced by that trust: no watcher runs in this
+process, or a degraded `dashboard` section deferred the change. The card reads the
+setup status back after a setup that needs no restart, so the step it continues
+from is the one the applied settings produced.
+
+**Live tailnet trust.** Both entrypoints hold the governance-filtered trust in one
+`TailnetTrustHolder` (`tailnet_live.install`), built by the same
+`_resolve_tailnet_trust` at start and on every change to `trust_identity`,
+`allowed_logins`, `pin_scope` or `bind_refresh_chains`. Token auth and the
+handlers it admits read it with `tailnet_live.request_trust`, which pins one value
+to a request the first time it asks, so a request running across a change is judged
+by one trust from start to end. A connection the new trust refuses (a forwarded
+tailnet peer whose login the new trust does not allow, or one admitted with no
+verified peer once identity is enforced) has its transport closed, so a WebSocket or
+event stream does not outlive its person's access; loopback and direct-listener
+requests are not forwarded requests and stay. `enabled` off withdraws the tailnet
+origin (kept when `dashboard.url` or `KIROCREW_CORS_ORIGINS` also names it); a new
+`https_port` moves it after the governance check; either way a connection opened
+from the origin it withdrew is closed too (`TailnetTrustHolder.close_from`: its
+`Origin` is that origin, or its `Host` names a host no longer trusted), so its
+page reconnects and is judged as a new request. `enabled` on makes one attempt and
+leaves background recovery running when the daemon is not ready. A degraded
+`dashboard` or `dashboard.tailscale` section defers every one of these, so the trust
+and origin in force stay until the document validates. Under the Shared Crew preview
+a tailnet path turned on live installs the derived access set, as one on at start
+does, and `access.renote_tailnet` records the path again.
 
 All three are CLAIM-GATED: a token without the claim is not checked against any
 mechanism, so existing sessions and every default path are unaffected.
@@ -631,7 +660,56 @@ Request flow:
 7. Log to SEL
 8. Publish the Shared Crew actor (`shared_crew.identity.publish_actor`) under `request[ACTOR_REQUEST_KEY]`, after every decision above and before the handler, on each path that admits a request: the relay branch (right after `admit_relay_caller`), the internal-secret grant, both mixed-internal cookie branches and the main path. It is attribution only. It runs only for an admitted request, never raises (a failure publishes the Unknown principal), and its daemon lookup for a directly connected tailnet peer (`tailnet.resolve_direct_peer`) is not consulted by the pin or the allowlist, so it can neither admit nor refuse anything. Bypassed routes publish no actor and read as Unknown. Derivation rules are in [shared-crew.md](shared-crew.md) section 2.
 9. Return 403 with JSON for `/api/*`, HTML for pages — **except** non-API `GET`/`HEAD` navigations, which are served the public SPA shell (see below)
+   An `/api/` request with no session also gets a `hint` (`crew_api_errors.SESSION_HINT`): the path that answers without one and, for the operations the Crew API has where the gateway serves it, the owner's credential (the command names the gateway's port and is offered only for a gateway that listens on loopback, the one address it dials) and an installed app's own grant.
    The JSON `code` is `forbidden` for a refused token, with one exception: a `?token=` query link (not the cookie, not a Crew API bearer) that is not an app token, refused because its signature does not verify (`token_auth_tokens.INVALID_SIGNATURE_REASON`), answers `code: "invalid_signature"` (a Crew API path refuses a query token before this step). The status, `X-Auth-Required`, the `error` reason and the SEL row are unchanged, and a session cookie beside the link that authenticates still wins. The sign-in banner reads that code to tell a link another install signed, or one cut short, from one this gateway can re-mint (`test_token_auth_query_refusal_log.py`). For that code it also names the serving gateway by the first 8 characters of its gateway id when `/api/health` gives the browser one, so the reader can compare it with the id `kirocrew token` printed beside the URL ([cli](cli.md), Token Command Output Streams).
+
+#### A change card's channel press
+
+The owner presses Apply, Decline or Undo on a change card a Slack thread or a
+Discord conversation shows
+([messaging § Change cards in a channel](messaging.md#change-cards-in-a-channel)).
+The gateway turns the press into one request to its own loopback listener, the
+owner's decision on the card, `POST /v1/crew/owner/cards/{card_id}/decision`
+(`change_card_channel_press.press`), carrying a press token in `X-Card-Press`.
+That header is decided by its own arm, the first one after the relay arm in
+`_token_flow` (`change_card_press_gate`), and by nothing else: a request that
+carries it is admitted only when every check holds, and refused `403
+card_press_refused` with a `denied` SEL row (`change_card.channel_press`)
+otherwise. It never falls through to another credential.
+
+- The request came over loopback TCP, not the agent socket, with no forwarding
+  header, and carries no `X-Internal-Secret`.
+- It is a `POST` that the router matched to the decision route, for the card its
+  `X-Card-Id` names. `X-Card-Revision` and `X-Card-Step` are ASCII digits
+  (`str.isdigit` alone also passes a superscript or another script's digit,
+  which `int` then refuses), else the request is refused as malformed.
+- The token is one this process minted and still holds
+  (`change_card_press_token.check`). A token is a random nonce; the gateway keeps
+  the request it was minted for beside it (the card id, revision, op, step,
+  method, path, the body's SHA-256, the owner's press it was minted for and a
+  60 s expiry), at most 256 at a time, and the first check pops it and compares
+  every field. Nothing outside the gateway's memory can make or read one, so it
+  carries no signature: a token answers once, in this process, and not after a
+  restart.
+
+A verified press is the machine owner: the arm publishes `request["user"]` as the
+owner id (`local-app` when none is set), `request["app"] = ""`,
+`is_dashboard_user`, an empty `auth_token`, and the grant under
+`request["card_press"]`, then the Shared Crew actor, as the cookie arm does. Its
+`allowed` SEL row names the press (`presser=slack:<user id>` or
+`discord:<user id>`). The
+decision route's own owner gate (`owner_route`, `_host_owner_twin`) and every
+later middleware judge it as the owner's own decision; the route runs each plan
+step in process through `change_card_middleware`, and a step does not inherit the
+`X-Card-Press` header (`crew_api_owner_cards._DROPPED_HEADERS`).
+
+This adds a credential and tightens none, so no client outside this repository
+changes: a token is minted only by the gateway, for its own listener.
+Pinned by `test_change_card_press_token.py` (replay, another step, card, revision,
+op, method or path, an expired token, an edited body, a token this process never
+minted or no longer holds, a non-ASCII-digit card header, the internal secret, a
+non-loopback peer, another route), `test_change_card_channel_slack.py` and
+`test_change_card_channel_discord.py`.
 
 #### Crew API paths: the `Authorization` header
 
@@ -2719,7 +2797,7 @@ checks every call that names no session and did not arrive on an agent-socket
 capability, right after the internal grant and before any other check, with
 `token_auth_sessionless._caller_placement` (the owner-token mint's kind of
 evidence: the connection's peer pid over the unix socket or loopback TCP, matched
-against the app backends this gateway spawned, then the Linux namespaces or the
+against the app backends this gateway spawned or adopted, then the Linux namespaces or the
 macOS sandbox state). An app backend reaches only its own app's paths
 (`token_auth_app_scope._app_owns_path`: `/api/apps/<app>/`), in every mode. Any other
 path, for a read as for a write, answers 403 `app_token_required`
@@ -2791,8 +2869,31 @@ its parent or the root exits, until the tree retires and ends its members. The r
 the root's `Popen`, so the root's pid cannot be reused while the record exists. A worker
 that broke away from the Job, or whose backend was given no Job (cleanup capacity refused,
 or the assignment failed), is matched by descent alone.
-A backend this gateway adopted rather than spawned has no record here, so its calls are not
-attributed to its app.
+A backend this gateway adopted rather than spawned is matched by the owners recorded at
+adoption (`apps.backend.adopted_backend_apps`): a process is the app's when it, or a
+process in its chain of parents below the gateway, is such an owner still running with the
+recorded start identity, or, on POSIX, when the process or one of those parents is in an
+OS session that owner leads. A stop or health rebind keeps displaced owners on record
+until their exit or PID reuse is confirmed. An unreadable identity does not match or
+remove the record. A connection attributed to more than one app is refused, including
+when the apps adopted the same process or matched through different parents or session
+leaders. If the parent chain changes or a lookup fails after an owner matches, both
+named and session-less calls are refused because another owner cannot be ruled out.
+With no match, the lookup still raises the read error. A worker detached from an adopted
+backend with no such parent or session is not matched.
+
+A call that names a session is looked up too, because a backend can declare any session
+(`token_auth_sessionless._named_session_app`). The lookup runs only while
+`apps.backend.backends_may_be_running` answers `True`; with no app backend it costs
+nothing. Only a positive match changes the answer: such a call gets the rule above (its own
+app's paths only, as that app, whatever session it declares, and the declared session
+supplies no app claim). Every other call, one whose process cannot be read included, keeps
+its answer and writes no row from this check. So a named call is still the person's when the
+backend cannot be matched: the two cases above, a lookup that fails, and a backend that
+closes its connection or exits before the gateway reads its owners. Over loopback TCP the
+lookup runs on `internal_caller_executor`; on Linux it first lists the processes under the
+backends (`apps.backend.backend_process_candidates`, one pass over `/proc/<pid>/stat`) and
+reads only their descriptors.
 A connection the gateway itself holds is its own call. A caller no process
 can be named for (no readable owner, owners in two apps, any owner that exited before it
 was matched, or no match while a backend's Job or the caller's chain of parents could not
@@ -2828,7 +2929,8 @@ the mode below. Windows has no OS sandbox: an identified process there is an app
 backend or on the host. The blocking peer read runs on
 `internal_caller_pool.internal_caller_executor` (`mc-callercheck`), as does the same check in
 `sandboxed_internal_caller`, never on the owner-token mint's
-`local_auth_executor`: over loopback TCP the read walks every process's
+`local_auth_executor` (a unix socket's session-less or named-session lookup is cheap and
+runs on `peer_identity_executor`, so it never waits behind a TCP scan): over loopback TCP the read walks every process's
 descriptors, and one call per internal request must not queue the mint.
 The Unix-socket peer checks in `token_auth_callers` (the tenancy walk and the
 per-session token check) run on the same module's `peer_identity_executor`
@@ -3215,6 +3317,24 @@ Note: Loopback is accepted by `origin.check_origin()`'s no-Origin CSRF branch, s
 - Behind a prefix-stripping reverse proxy (the dashboard built with `KIROCREW_BASE_PATH=/kirocrew`, the proxy stripping `/kirocrew`), the path is `<prefix>/api/auth`, where the prefix is the path of `dashboard.url` (`urls.dashboard_path_prefix`), the public URL the operator sets. No path, `/`, an invalid URL, or a path with an empty, `.`/`..` or non-unreserved segment keeps `/api/auth`. A prefix at or under `/api/auth` keeps `/api/auth` too (`refresh_cookie_path`): the browser already sends a cookie at that path to the prefix's refresh and logout routes, so the cookie has one path. Every writer and clearer takes the path from `refresh_tokens.refresh_cookie_path`: the `?token=` exchange's mint and its `no_refresh` clear, `/api/auth/refresh`, `/api/auth/logout`, and the other-port cookie cleanup (`refresh_tokens.foreign_port_cookies`) at both of its call sites. The path always ends in `/api/auth`, never `/`. The API-only server does not hold `dashboard.url` and keeps `/api/auth`
 - `Secure`: conditional on `is_https_request(request)`, same rule as the access cookie
 - `max_age`: remaining seconds from the refresh `session_exp`, bounded by refresh-token validation (`test_tr_u_04_session_exp_within_max`).
+
+### Cookies shared across ports
+
+Opening a valid renewable `?token=` link sets both sign-in cookies on the HTML
+GET response. Sign-in and rotation expire each visible foreign cookie whose
+`session_exp` has passed, even when the cookie jar is small.
+
+Above 6 KiB of visible per-port Crew auth cookies, idle ports go oldest first,
+ordered by each port's newest token. Ports issued within `MAX_SESSION_TTL_SECS`
+keep their remaining cookies under both size limits. Other apps' cookies count
+toward the 8190-byte projected Cookie header limit. This limit triggers eviction
+only when removing idle ports can bring the header within budget.
+
+The projection uses the incoming wire length and the cookies the response will
+replace. On a page outside the refresh cookie's path, each visible foreign
+access cookie supplies a size estimate for its hidden partner. Evicting the port
+expires the access cookie at `/` and the refresh cookie at the configured refresh
+path. A sibling with only a hidden refresh cookie contributes no estimate.
 
 ## Error Handling
 

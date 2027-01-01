@@ -251,6 +251,11 @@ describe('shouldShowHistorySession — dead "New Session…" rows in Older', () 
     expect(shouldShowHistorySession(hist({}))).toBe(false)
   })
 
+  it('drops a never-used session, which the listing titles with its own key', () => {
+    expect(shouldShowHistorySession(hist({ title: 'h1' }))).toBe(false)
+    expect(shouldShowHistorySession(hist({ title: 'h1', preview: 'Hey' }))).toBe(true)
+  })
+
   it('keeps a placeholder-titled session that has a preview (real content)', () => {
     expect(
       shouldShowHistorySession(hist({ title: 'New Session…', preview: 'Hey, what can I…' })),

@@ -117,6 +117,11 @@ docker run -d --name kirocrew \
   ghcr.io/kirodotdev/kirocrew:stable
 ```
 
+This starts the dashboard. Docker's default rules usually block the sandbox that
+the agent runs in, so chats stop at **Sandbox unavailable**. To chat, start the
+container with the options in
+[Let the agent run](docs/guides/docker.md#let-the-agent-run).
+
 See the [Docker guide](docs/guides/docker.md) for first-run login, channel tags,
 [upgrades](docs/guides/docker.md#state-and-upgrades), and the container security
 model.

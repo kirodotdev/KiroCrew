@@ -636,7 +636,7 @@ checklist: Atlassian's `access_denied` answer means either.
 ```bash
 kirocrew status                          # is the gateway running?
 kirocrew logs -n 200                     # what did it log before it stopped?
-curl http://localhost:5476/api/status    # is it answering on the expected port?
+curl http://localhost:5476/api/health    # is it answering? (default address: use your gateway's own address and port)
 ```
 
 If the port is taken by something else, either stop that process or run Kiro Crew
@@ -653,6 +653,11 @@ on another port with `KIROCREW_PORT`.
 - Run `kirocrew gateway -vv` for debug output
 
 ### Context window filling up
+
+To compact a chat yourself, open the context meter under the message box and
+press **Compact now**, or send `/compact`. Your messages stay on screen; the
+agent continues from a summary of them. The button is not shown on a backend
+that has no manual compaction, and it waits while a response is running.
 
 Kiro Crew auto-compacts at `session.autocompact_pct` context usage (70% by
 default for a new install — an existing `config.json` keeps whatever value it

@@ -1,5 +1,6 @@
 # A Bot is paused and resumed from its Profile card, with the same pause a conductor mode crew has
 
+Summary: A Bot's Profile card has Pause and Resume, the same pause a conductor mode crew has with the Bot's thread as its root: its turn and running workers stop, its Heartbeat, check-ins and own schedules skip and messages wait until Resume, which continues what Pause stopped; it survives a restart, and a run already going, a several-agent schedule and chats that run the Bot elsewhere are not held.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-01
 

@@ -33,7 +33,7 @@
 > On the bundle route (`agent.kas_bundle`, [acp-client.md](acp-client.md) § KAS bundle
 > route) Crew spawns its own installed engine and is the auth owner: the callback
 > reaches Crew, and there is no `--auth-method cli` to fall back to. The one
-> exception is `agent.kas_api_key_sign_in` (default on, `restart=True`; a `false` a
+> exception is `agent.kas_api_key_sign_in` (default on, restarts the `kas_engines` part; a `false` a
 > 0.17.0-rc.3 or older release wrote on its own is removed once on load as a superseded default,
 > and the operator's own `false` turns it off): when
 > it is on, KAS machine mode is off (`agent.kas_auth` `machine`
@@ -46,7 +46,7 @@
 > callback), Crew answers no credential callback for that process, and the
 > identity sweep counts the key (`receives_kiro_cli_api_key`), so a key change or a
 > later Kiro sign-in retires the process. A stored sign-in still wins, even an
-> expired one, unless `agent.kas_api_key_first` (default off, `restart=True`) puts
+> expired one, unless `agent.kas_api_key_first` (default off, restarts `kas_engines`) puts
 > the key before it (never on a workload-identity host); the stored sign-in is then
 > kept and unused. With the setting off an ambient key keeps being stripped.
 >
@@ -178,6 +178,11 @@
 > last chat, as before.
 > A marked chat is not borrowed for Kiro memory reads and does not host a new sub-agent in its
 > own process. Remove keeps the default cancellation path.
+> A change to one of the engine's own settings (`agent.kas_api_key_sign_in`,
+> `agent.kas_api_key_first`, `agent.kas_auth` and the other fields of the `kas_engines`
+> part, [config.md](config.md) § A field that restarts one part alone) runs the same
+> marking sweep from the live watcher, with `settle_flagged` so a marked chat waiting for
+> its next turn does not keep it open.
 > The key is sent once and never returned, logged or audited, including any part of it.
 > `GET /api/kas-bundle` adds, for the machine owner only, `api_key_first`,
 > `api_key_can_take_priority`, and `api_key_source`: `env_file`, `launch`, or an empty
@@ -832,6 +837,33 @@ shows the profiles as a step of the sign-in (`components/KasProfileChoice.tsx`);
 profile it used. On an LTS build, picking a profile other than the one a running
 gateway started with is an account change and gets the existing account-changed answer.
 
+**Profiles whose organization turned off sign-in with a code.** A company sign-in made
+with a code is kept off them (`auth/login/device_code_setting.py`). It is marked in
+`KasToken.extra["signed_in_with_code"]`, which a renewal keeps. For a marked sign-in
+`usable_profiles` asks each listed profile's own effective setting
+(`device_code_sign_in.enabled`) at the control plane that listed it (the relay viewer's
+own when that one answered, else the one of its Region), all at
+once, no redirect followed, 10 s at most. When that setting is missing or cannot be
+read, the list's own mark (`optInFeatures.deviceCodeSignIn`) decides, and a profile with
+neither is allowed; the failure is logged by HTTP status or error type only. The check
+runs before the only profile is taken, before a choice is offered, and on a profile
+change. The profiles left out are counted as `hidden_profiles`, only when above zero,
+on the `choose_profile` and profile-change answers, and none of them can be picked by
+its ARN. When one remains, sign-in finishes without a choice and includes the count on
+its `authorized` answer. The terminal says how many were hidden with its existing line.
+The dashboard keeps the count of the last landed sign-in in one place in memory
+(`lib/hiddenProfilesNotice.ts`) and says it in one dismissible app-level notice
+(`HiddenProfilesNotice`), beside the engine notice and in chat embeds and chat, artifact,
+and app popout frames. Sign-in completion runs as for any other sign-in. The next landed sign-in replaces
+the count, 0 included; a dismiss, a sign-out and a reload clear it.
+With none left the poll ends as `device_code_sign_in_off` and stores nothing, or as a failed
+lookup when a control plane failed, since that one may hold a profile; a profile change
+answers the same code as a `409` and keeps the profile in use. The words suggest
+a browser sign-in on the gateway's own computer only where `transport` is `loopback`:
+elsewhere (a container, a gateway started over SSH) that computer would ask for a code
+too. The terminal reads its own shell for this. The filter runs only for sign-ins
+marked as made with a code.
+
 **Changing the profile after sign-in.** `POST /api/kas-login/profiles`
 (`begin_profile_choice`) puts a stored company sign-in (IAM Identity Center or External
 IdP, whose listing sends `TokenType: EXTERNAL_IDP`) back into that same
@@ -860,8 +892,11 @@ build is LTS, where the account lock holds the profile the gateway started with
 the card offers it); when the sign-in can no longer be renewed (`sign_in_expired`);
 when the lookup is refused, or lists fewer than two profiles while a control plane
 failed or stopped early, since that one may hold the other profile
-(`profile_lookup_failed`); and when no control plane failed and none is listed
-(`no_kiro_profile`). One listed profile is offered as a list of one. A control plane that cannot be reached is the `502`
+(`profile_lookup_failed`), except when filtering removed profiles and the sole usable
+one differs from the profile in use, which is offered; and when no control plane failed
+and none is listed
+(`no_kiro_profile`); and when every listed one turned off sign-in with a code and this
+sign-in was made with one (`device_code_sign_in_off`). One listed profile is offered as a list of one. A control plane that cannot be reached is the `502`
 a begin gives. The wait lasts `PROFILE_CHOICE_WAIT` and holds no device code.
 The profile change is host owner only. `POST /api/kas-login/profiles` and the poll
 that stores a profile change take the sign-in routes' owner gate (`_require_owner`)
@@ -1132,7 +1167,10 @@ same, ends the turn with `KIRO_PROFILE_GONE_TEXT`, tagged `kiro_profile_gone`
 beside `signed_in_refused` (notice `kiro_profile_gone`). Any other answer proves nothing and
 the turn goes on below. The dashboard opens Settings > Kiro account's own chooser over that
 row by itself, once, for whoever may change the profile (`KiroProfileGoneChooser`); Resume
-then sends the message again on the new profile. A profile an edition pins, a social sign-in
+then sends the message again on the new profile. If this automatic chooser answers
+`device_code_sign_in_off`, it offers no agent hand-off on the Kiro Agent engine: that
+chat would still use the deleted profile. A manually opened change keeps the hand-off.
+A profile an edition pins, a social sign-in
 and an LTS build are not checked: nothing can be chosen there.
 
 | After the one renewal | The turn |

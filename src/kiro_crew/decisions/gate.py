@@ -93,7 +93,6 @@ DECISION_POINT_NAMES = (
     "memory.recall",
     "nudge.wake",
     "browser.step",
-    "voice.addressed",
     "computer.task",
 )
 
@@ -152,12 +151,6 @@ POINTS_NEEDING_NUDGE_EVIDENCE = frozenset({"nudge.wake"})
 #: screenshots are a request scope of their own (:data:`IMAGE_SCOPES`), on the same
 #: default-on terms and sent only to a provider that declares images.
 POINTS_NEEDING_BROWSER = frozenset({"browser.step"})
-
-#: Points whose request carries WHAT IS SAID NEAR THE DESKTOP AGENT -- an utterance
-#: the hands-free voice session heard, which may be people talking to each other --
-#: and which therefore need the keystone's strict ``desktop_text`` scope
-#: (``consent.consented_desktop_text``). Absent reads as no.
-POINTS_NEEDING_DESKTOP_TEXT = frozenset({"voice.addressed"})
 
 #: Points whose request carries THE TEXT OF AN APP WINDOW on the person's Mac, and which
 #: therefore need the keystone's strict ``desktop_app_text`` scope
@@ -568,7 +561,6 @@ POINT_SCOPE_KEYS: dict[str, str] = {
     **{p: _consent.SCOPE_MEMORY_TEXT for p in POINTS_NEEDING_MEMORY_TEXT},
     **{p: _consent.SCOPE_NUDGE_EVIDENCE for p in POINTS_NEEDING_NUDGE_EVIDENCE},
     **{p: _consent.STATE_KEY_BROWSER for p in POINTS_NEEDING_BROWSER},
-    **{p: _consent.STATE_KEY_DESKTOP_TEXT for p in POINTS_NEEDING_DESKTOP_TEXT},
     **{p: _consent.STATE_KEY_DESKTOP_APP_TEXT for p in POINTS_NEEDING_DESKTOP_APP_TEXT},
 }
 
@@ -594,10 +586,6 @@ _POINT_SCOPES: dict[str, tuple[str, str]] = {
     **{
         p: ("consented_browser", "the outline of the agent's browser tab")
         for p in POINTS_NEEDING_BROWSER
-    },
-    **{
-        p: ("consented_desktop_text", "what is said near the desktop agent")
-        for p in POINTS_NEEDING_DESKTOP_TEXT
     },
     **{
         p: ("consented_desktop_app_text", "the text of the app window a desktop run works in")
@@ -1486,6 +1474,7 @@ async def decide(
         error: str | None,
         meta: dict[str, Any] | None = None,
         provider_ms: int | None = None,
+        model_id: str | None = None,
     ) -> None:
         # Counted for every row this call writes, before the row is built, so a
         # row that fails to build or append is still an attempted decision. Never
@@ -1502,12 +1491,14 @@ async def decide(
         row_written: bool | None = False
         try:
             # Provider-stamped metadata (model, usage, request id) is merged
-            # UNDER the caller's extra, so a point's own field always wins a name
-            # collision and the metadata only ever adds fields. Both are bounded
-            # again by the log's own ``extra`` handling.
+            # UNDER the caller's extra, so a point's own field wins a name
+            # collision and the metadata only ever adds fields. The lane's
+            # ``model_id`` goes over both. All are bounded again by the log's own
+            # ``extra`` handling.
             row_extra = extra
-            if meta:
-                row_extra = {**meta, **(extra or {})}
+            if meta or model_id is not None:
+                base = {} if model_id is None else {"model": model_id}
+                row_extra = {**base, **(meta or {}), **(extra or {}), **base}
             row = _log.build_row(
                 point=point,
                 session_key=session_key,
@@ -1602,7 +1593,9 @@ async def decide(
     if lane == LANE_ENDPOINT and getattr(answering_spec, "id", "") != _provider.PROVIDER_SAGEMAKER:
         model_key = _model_key(cfg)
         if _pause.held(model_key):
-            await _write(latency_ms=0, answers=None, error=f"{ERROR_REFUSED_PREFIX}paused")
+            await _write(
+                latency_ms=0, answers=None, error=f"{ERROR_REFUSED_PREFIX}paused", model_id=model
+            )
             return None
         attempt = _pause.Attempt(model_key, generation)
 
@@ -1671,7 +1664,9 @@ async def decide(
     except asyncio.TimeoutError:
         # Named apart from the generic branch: "timeout" is the one failure an
         # operator can act on mechanically (raise timeout_ms, or accept the rate).
-        await _write(latency_ms=_elapsed_ms(started), answers=None, error=ERROR_TIMEOUT)
+        await _write(
+            latency_ms=_elapsed_ms(started), answers=None, error=ERROR_TIMEOUT, model_id=model
+        )
         return None
     except asyncio.CancelledError:
         raise
@@ -1695,7 +1690,10 @@ async def decide(
         what = "refused the decision" if refused else "call failed"
         logger.log(level, "decisions: %s provider %s (%s)", cause[0], what, cause[1])
         await _write(
-            latency_ms=_elapsed_ms(started), answers=None, error=refused or _provider_error(exc)
+            latency_ms=_elapsed_ms(started),
+            answers=None,
+            error=refused or _provider_error(exc),
+            model_id=model,
         )
         return None
 
@@ -1704,7 +1702,9 @@ async def decide(
         # An implementation returning an empty or out-of-domain mapping broke its
         # contract (raise, never return either), so it is recorded as an
         # error rather than as an answer.
-        await _write(latency_ms=latency_ms, answers=None, error=ERROR_INVALID_RESULT)
+        await _write(
+            latency_ms=latency_ms, answers=None, error=ERROR_INVALID_RESULT, model_id=model
+        )
         return None
     if attempt is not None:
         attempt.answered()
@@ -1723,6 +1723,7 @@ async def decide(
         error=None,
         meta=meta,
         provider_ms=answered_ms,
+        model_id=model,
     )
     return answers
 

@@ -39,7 +39,7 @@ const ROW = {
   allow_senders: ['zhangsan'], allow_conversations: [], restart_needed: false,
   has_bot_id: true, has_secret: true, held: '', taken_over: false,
 }
-const read = (connections) => ({ preview: true, live: true, channel_types: ['wecom'], connections })
+const read = (connections) => ({ preview: true, live: true, proves_live: true, channel_types: ['wecom'], connections })
 
 const browser = await chromium.launch()
 let failed = false

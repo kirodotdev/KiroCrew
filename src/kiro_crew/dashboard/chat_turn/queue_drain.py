@@ -50,6 +50,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     REQUEUED_STEER_ROW_MID_META,
     RESOURCE_WAKE_KIND,
     TEXT_INJECTED_META_KEY,
+    TYPED_ONLY_META_KEY,
     WIRE_AUTOMATION_META_KEY,
     resource_inject_row,
 )
@@ -875,6 +876,7 @@ async def _start_next_queued_turn(
         merge = False
 
     from kiro_crew.dashboard import responsive_chat
+    from kiro_crew.dashboard.queue_edit_hold import head_passes
 
     priority_id = responsive_chat.first_priority_id(slot)
     if priority_id and (slot._stopping or slot._stop_state != "idle"):
@@ -981,6 +983,7 @@ async def _start_next_queued_turn(
             popped = slot.queue_pop(live)
             next_msg, consumed = popped["content"], [popped]
     else:
+        picked = head_passes(slot)  # by Run now
         # ``required_queue_id`` is an explicit request to run exactly one card.
         # Promotion selects it; merging here would consume unrelated queued user
         # prompts in the same turn and falsely acknowledge work the user did not
@@ -992,8 +995,9 @@ async def _start_next_queued_turn(
             slot,
             merge_enabled=merge
             and not required_queue_id
+            and not picked
             and not any(item.get(RESTORED_QUEUE_KEY) for item in slot._queue),
-            selected=explicit_request,
+            selected=explicit_request or picked,
         )
     if next_msg is None:
         return False
@@ -1006,6 +1010,9 @@ async def _start_next_queued_turn(
     if started_consumption is not None:
         _STARTED_TURN_CONSUMPTION.set(None)
     _record_queued_crew_steers(state, consumed)
+    from kiro_crew.dashboard import pause_cut_note
+
+    pause_cut_note.tell(slot, consumed)
 
     # A successor turn is now certain to dispatch (every no-successor path above
     # already returned False), so the predecessor turn's assistant bubble must be
@@ -1459,6 +1466,8 @@ async def _start_next_queued_turn(
         "author",
         "slack_sender",
         "relay",
+        # A merged row is all typing only when every entry in it is.
+        TYPED_ONLY_META_KEY,
     ):
         _addresses = [_address_of(item, _address_key) for item in consumed]
         if any(_address != _addresses[0] for _address in _addresses):

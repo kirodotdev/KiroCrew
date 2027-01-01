@@ -81,11 +81,8 @@ describe('host-owned card freshness and cost controls', () => {
     await waitFor(() => expect(toggle).toBeEnabled())
     expect(toggle).toHaveAttribute('aria-checked', 'false')
     expect(patch).not.toHaveBeenCalled()
-    // The spend is said on the row; what it buys and its caps are in the row's tip.
+    // The spend is said on the row; what it buys and its caps are in the guide.
     expect(screen.getByText('Uses model credits.')).toBeVisible()
-    const tip = toggle.closest('[data-setting-label]')?.querySelector('[data-settings-hint] [title]')?.getAttribute('title')
-    expect(tip).toMatch(/^Writes each session's recent work and next steps for the All Dashboards page\./)
-    expect(tip).toMatch(/one attempt per session every 2 minutes, and 60 an hour across all sessions/)
     fireEvent.click(toggle)
     await waitFor(() => expect(patch).toHaveBeenCalledWith('dashboard.dynamic_dashboard_cards', true))
   })

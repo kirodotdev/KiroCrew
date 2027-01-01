@@ -496,7 +496,8 @@ async def test_a_card_never_enters_an_unmarked_queue_path(env, monkeypatch, hold
         )
     else:
         monkeypatch.setattr(
-            "kiro_crew.dashboard.queue_edit_hold.edit_hold_blocks_user_turn", lambda s: True
+            "kiro_crew.dashboard.queue_edit_hold.edit_hold_blocks_user_turn",
+            lambda s, **_: True,
         )
     before = set(state._slots)
     async with TestClient(TestServer(app)) as client:

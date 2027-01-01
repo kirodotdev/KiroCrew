@@ -261,6 +261,11 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
     "mcp_broker": (
         ("_init_mcp_discovery", "method", "(self) -> 'None'"),
         (
+            "_on_mcp_subscription_config_change",
+            "async method",
+            "(self, change: 'ConfigChange') -> 'None'",
+        ),
+        (
             "_schedule_mcp_launch_approval_persist",
             "method",
             "(self, approvals: 'LaunchApprovals') -> 'None'",
@@ -339,7 +344,8 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_apply_mcp_stub",
             "async method",
-            "(self, *, launch_approved: 'bool' = False, servers: 'Collection[str]' = ()) -> 'dict'",
+            "(self, *, launch_approved: 'bool' = False, servers: 'Collection[str]' = (), "
+            "restart: 'bool' = False, in_place_only: 'bool' = False) -> 'dict'",
         ),
         ("_wire_mcp_gateway_dashboard", "method", "(self) -> 'None'"),
     ),
@@ -448,19 +454,23 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_fire_dashboard_nudge",
             "async method",
-            "(self, loop: 'NudgeLoop', wake_message: 'str | None' = None) -> 'bool | MonitorDispatchResult'",
+            "(self, loop: 'NudgeLoop', wake_message: 'str | None' = None, *, briefs: 'str | None' = None, last_gate: 'Callable[[], Awaitable[bool]] | None' = None, still_may: 'Callable[[], bool] | None' = None) -> 'bool | MonitorDispatchResult'",
         ),
         (
             "_start_dashboard_wake_turn",
             "async method",
-            "(self, loop: 'NudgeLoop', slot: 'Any', wake_message: 'str | None', tagged: 'str', visible: 'str', trigger_text: 'str | None', fired_generation: 'int') -> 'MonitorDispatchResult'",
+            "(self, loop: 'NudgeLoop', slot: 'Any', wake_message: 'str | None', tagged: 'str', visible: 'str', trigger_text: 'str | None', fired_generation: 'int', *, waits_for_start: 'bool' = False, last_gate: 'Callable[[], Awaitable[bool]] | None' = None) -> 'MonitorDispatchResult'",
         ),
         (
             "_work_ledger_wake_loop",
             "method",
             "(self, loop: 'NudgeLoop', wake_message: 'str | None') -> 'bool'",
         ),
-        ("_work_ledger_wake_text", "async method", "(self, loop: 'NudgeLoop') -> 'str'"),
+        (
+            "_work_ledger_wake_text",
+            "async method",
+            "(self, loop: 'NudgeLoop', briefs: 'str | None' = None) -> 'str'",
+        ),
         (
             "_work_ledger_needs_you",
             "async method",
@@ -469,7 +479,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_steer_work_ledger_wake",
             "async method",
-            "(self, loop: 'NudgeLoop', slot: 'Any', text: 'str') -> 'bool'",
+            "(self, loop: 'NudgeLoop', slot: 'Any', text: 'str', *, still_may: 'Callable[[], bool] | None' = None) -> 'bool'",
         ),
         (
             "_dashboard_mode_admits",
@@ -983,6 +993,11 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(self, change: 'ConfigChange') -> 'None'",
         ),
         ("_register_config_appliers", "method", "(self) -> 'None'"),
+        (
+            "_on_channel_servers_config_change",
+            "async method",
+            "(self, change: 'ConfigChange') -> 'None'",
+        ),
         (
             "_start_channel_transports",
             "async method",

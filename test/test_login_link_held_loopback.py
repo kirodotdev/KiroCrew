@@ -316,8 +316,16 @@ class TestLoginLinkHost:
 
 
 _FORWARD_SPECS = [
-    pytest.param("127.0.0.1", "7811:127.0.0.1:7811", id="v4"),
-    pytest.param("::1", '"7811:[::1]:7811"', id="v6"),
+    pytest.param(
+        "127.0.0.1",
+        '-o ExitOnForwardFailure=yes -L 127.0.0.1:7811:127.0.0.1:7811 -L "[::1]:7811:127.0.0.1:7811"',
+        id="v4",
+    ),
+    pytest.param(
+        "::1",
+        '-o ExitOnForwardFailure=yes -L "127.0.0.1:7811:[::1]:7811" -L "[::1]:7811:[::1]:7811"',
+        id="v6",
+    ),
 ]
 
 
@@ -339,9 +347,9 @@ class TestTheForwardTarget:
     @pytest.mark.parametrize(
         ("ssh", "ssm", "line"),
         [
-            pytest.param(True, False, "Dashboard: ssh -NL {} box.example", id="ssh"),
-            pytest.param(False, True, "Forward:   ssh -NL {} <the host", id="ssm"),
-            pytest.param(False, False, "Remote:    ssh -NL {} box", id="remote-hint"),
+            pytest.param(True, False, "Dashboard: ssh -N {} box.example", id="ssh"),
+            pytest.param(False, True, "Forward:   ssh -N {} <the host", id="ssm"),
+            pytest.param(False, False, "Remote:    ssh -N {} box", id="remote-hint"),
         ],
     )
     # A bracketed target is double-quoted: zsh refuses an unquoted ``[::1]`` as
@@ -361,8 +369,10 @@ class TestTheForwardTarget:
         printed = self._lines(monkeypatch, ssh=ssh, ssm=ssm)
         assert line.format(spec) in printed, printed
         assert ":localhost:" not in printed
-        if ssh or ssm:
+        if ssh:
             assert f"http://localhost:7811?token={SESSION}" in printed
+        elif ssm:
+            assert f"http://127.0.0.1:7811?token={SESSION}" in printed
 
     @pytest.mark.parametrize(
         ("ssh", "ssm"),
@@ -376,7 +386,10 @@ class TestTheForwardTarget:
         self, home: Path, monkeypatch: pytest.MonkeyPatch, ssh: bool, ssm: bool
     ) -> None:
         printed = self._lines(monkeypatch, ssh=ssh, ssm=ssm)
-        assert "ssh -NL 7811:localhost:7811" in printed, printed
+        assert (
+            'ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:7811:127.0.0.1:7811 -L "[::1]:7811:127.0.0.1:7811"'
+            in printed
+        ), printed
 
     @pytest.mark.parametrize(("held", "spec"), _FORWARD_SPECS)
     def test_the_doctor_hint_forwards_to_the_held_literal(
@@ -395,7 +408,7 @@ class TestTheForwardTarget:
 
         services._doctor_remote_access_hint(7811)
 
-        assert f"ssh -NL {spec} box.example" in capsys.readouterr().out
+        assert f"ssh -N {spec} box.example" in capsys.readouterr().out
 
 
 class TestTheLinksFollowTheRecord:

@@ -745,12 +745,30 @@ async def sweep_idle_slots(
     return archived
 
 
+def _live_idle_days(boot_days: int) -> int:
+    """``dashboard.idle_slot_sweep_days`` in force now, else *boot_days*: before priming,
+    and while the live ``dashboard`` section is discarded."""
+    from kiro_crew.config import live
+
+    dashboard = live.section_in_force("dashboard", None)
+    if dashboard is None:
+        return boot_days
+    try:
+        return int(dashboard.idle_slot_sweep_days)
+    except (AttributeError, TypeError, ValueError):
+        return boot_days
+
+
 async def idle_slot_sweep_loop(state: "DashboardState", idle_days: int) -> None:
-    """Background task: run :func:`sweep_idle_slots` every :data:`SWEEP_INTERVAL_SECS`."""
+    """Background task: run :func:`sweep_idle_slots` every :data:`SWEEP_INTERVAL_SECS`.
+
+    Each pass reads ``dashboard.idle_slot_sweep_days`` from the live config, so a
+    change applies at the next pass; *idle_days* is the boot value it starts from.
+    """
     while True:
         await asyncio.sleep(SWEEP_INTERVAL_SECS)
         try:
-            await sweep_idle_slots(state, idle_days)
+            await sweep_idle_slots(state, _live_idle_days(idle_days))
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - one bad pass must not end the loop

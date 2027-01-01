@@ -1,5 +1,6 @@
 # An eval run may use the operator's own sign-ins when the operator asks for it
 
+Summary: `kirocrew eval run --use-operator-credentials` runs every arm as the operator with their existing kiro-cli and Claude Code sign-ins, the risk accepted by the owner; without the flag the eval user and eval-only keys stay required.
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-11-19
 

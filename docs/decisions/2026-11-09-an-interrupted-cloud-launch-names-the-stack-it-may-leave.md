@@ -1,5 +1,6 @@
 # An interrupted cloud launch names the stack it may leave and never deletes it for you
 
+Summary: `kirocrew cloud launch` records a new stack before provisioning, and a Ctrl+C during it names the stack, says it may still be creating and billing, and prints the commands to check and remove it; it never deletes the stack or asks to.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-09
 

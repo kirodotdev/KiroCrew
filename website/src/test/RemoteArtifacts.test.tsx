@@ -151,6 +151,21 @@ describe('ArtifactsPage remote-browse gating', () => {
     expect(screen.getByText('Remote ext-9')).toBeInTheDocument()
   })
 
+  it('finds a remote artifact with a space behind the word', async () => {
+    vi.mocked(api).getArtifactPublishProviders = vi.fn().mockResolvedValue({
+      providers: [mkProvider('companion')],
+      kind: 'widget',
+    })
+    vi.mocked(api).browseRemoteArtifacts = vi.fn().mockResolvedValue({ artifacts: [mkRemote('ext-1'), mkRemote('ext-2')] })
+    renderWithProviders(<ArtifactsPage />)
+    // The box waits for the provider list, then for that provider's artifacts.
+    const input = await screen.findByPlaceholderText<HTMLInputElement>(/Filter Companion Provider artifacts/i, {}, { timeout: 5000 })
+    await userEvent.type(input, 'ext-1 ')
+    expect(input.value).toBe('ext-1 ')
+    expect(screen.getByText('Remote ext-1')).toBeInTheDocument()
+    expect(screen.queryByText('Remote ext-2')).not.toBeInTheDocument()
+  })
+
   it('dedups rows that already exist locally (local_slug set)', async () => {
     vi.mocked(api).getArtifactPublishProviders = vi.fn().mockResolvedValue({
       providers: [mkProvider('companion')],

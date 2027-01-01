@@ -269,6 +269,17 @@ describe('every host that draws this gateway\'s replies', () => {
     expect(spy).toHaveBeenCalledWith('dm-slot', record.reveal_id)
   })
 
+  it('reveals the credential on screen, not one that left the prose before it', async () => {
+    const [inThinking, inNote, shown] = [cred(), cred({ ordinal: 1 }), cred({ ordinal: 2 })]
+    const spy = vi.spyOn(api, 'revealRedactedValue').mockResolvedValue({ value: VALUE })
+    const content = `<thinking>\nThey sent ${CRED}.\n</thinking>\n\n[STEERING steer-1a: I put ${CRED} away.] Use ${CRED}.`
+    const noted = { ...row(inNote), content, meta: { redactions: [inThinking, inNote, shown] } }
+    const { getByTestId } = render(<>{renderAssistantBubble(noted, ctx, undefined, { redactionSlot: 'dm-slot' })}</>)
+    fireEvent.click(getByTestId('credential-tag'))
+    fireEvent.click(getByTestId('reveal-show'))
+    await waitFor(() => expect(spy).toHaveBeenCalledWith('dm-slot', shown.reveal_id))
+  })
+
   it('a host with no local slot (the crew window) keeps the plain placeholder', () => {
     const { queryByTestId, container } = render(<>{renderAssistantBubble(row(cred()), ctx)}</>)
     expect(queryByTestId('credential-tag')).toBeNull()

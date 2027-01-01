@@ -1,5 +1,5 @@
 import type { NavigateFunction } from 'react-router-dom'
-import { useEffect, useId, useMemo, useState, type RefObject, type Dispatch, type SetStateAction, type MutableRefObject } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type RefObject, type Dispatch, type SetStateAction, type MutableRefObject } from 'react'
 import { OverlayPortal } from '../../../components/overlayRoot'
 import { CrewModeComposerChip } from '../../../components/crew/CrewModeMarks'
 import { CREW_STEER_MAX_CHARS, crewApprovalDecidableHere, crewModeRoot } from '../../../lib/crewMode'
@@ -98,7 +98,7 @@ function StableChatInput(props: React.ComponentProps<typeof ChatInput>) {
   // Recovery changes the draft store without a user edit. Carry its text across
   // the memo boundary as a prop, so the editor cannot retain the cleared value.
   const value = useComposerDraftText() ?? props.value
-  return <ChatInput {...useStableCallbackProps(props)} value={value} />
+  return <ChatInput {...useStableCallbackProps(props)} value={value} safetyReasonAbove />
 }
 
 /** The composer's Crew Mode chips, one element each: `memo(ChatInput)` compares
@@ -383,6 +383,8 @@ export default function ComposerDockView({
   queuePendingIds, steer, stopTurn, systemDeliveryCount, handleEditLastRequest, composerOptimizing, handleOptimizingChange, memorySwitching, showComposerMemoryChip, switchMemoryMode, composerAbove, typingLock, composerPresence,
   composerSessionControls, crewModeOffered, crewModeMidChatOffered = false, turnOnCrewMode, turnOffCrewMode, crewModeSwitching = null, agentPickerHidden = false, agentPickerKept = false, crewChipPressed = false, agentSwitchLocked = false, steerWorker, steerWorkerRoot = '',
 }: ComposerDockViewProps) {
+  const openSlotRef = useRef(activeSlot)
+  openSlotRef.current = activeSlot
   // A chat on a Session Environment runs in its workspace; see ChatPane.
   const runsHere = useSlotRunsHere(currentSlot && currentSlot.executor !== 'remote' ? currentSlot.key : null)
   const crewModeNoteId = useId()
@@ -686,6 +688,27 @@ export default function ComposerDockView({
               // nothing makes.
               jevAutoAvailable={jevAutoConsented && !!slotRunning}
               onFollowUpSend={(text?: string) => { if (!steerRootClosed) send(text) }}
+              // The context popover's Compact control, on the chat page and its
+              // popout only: a chat embedded in another page offers none, and
+              // neither does a worker of a closed conductor, which sends nothing. An
+              // isolated send carries only its own text, so the draft, the staged
+              // files, the quote and the session references all stay in the composer.
+              // A pending question card is the one exception. The send owns its
+              // refusal report, so it is taken as the person's answer: it releases a
+              // blocking card, and its user row retires a stateless one on the
+              // server. The control is withheld rather than answer a question
+              // with `/compact`. A refusal shows on the dock's refused-press notice
+              // only while the chat that sent it is open; a late one from a chat
+              // the person left is dropped.
+              onCompact={forkUnavailable || steerRootClosed || pendingQuestion ? undefined : () => {
+                const compactSlot = activeSlot
+                setRefusedPress(null)
+                void send('/compact', compactSlot, undefined, true, false, (kind, reason) => {
+                  if (kind === 'refused' && openSlotRef.current === compactSlot) {
+                    setRefusedPress({ action: 'compact', message: reason ?? i18nT('pages.chatPage.send_failed') })
+                  }
+                })
+              }}
               // Streaming, compaction and stopping keep the input interactive (api_chat queues on slot.running and stop preserves the
               typingLock={typingLock}
               presence={composerPresence}

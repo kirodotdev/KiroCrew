@@ -51,8 +51,10 @@ const PREPARE_TIMEOUT_FALLBACK_MS = 300000
 // Older gateways omit their finalization budget. Give their default five-minute
 // native decode ceiling a little transport/cleanup headroom.
 const DEFAULT_FINAL_TIMEOUT_MS = 315000
-// 16 kHz mono Int16: retain a preparation window of speech before auto-stopping.
-const MAX_BUFFERED_BYTES = (READY_TIMEOUT_MS / 1000) * 16000 * 2
+// 16 kHz mono Int16.
+const BYTES_PER_MS = 32
+// Retain a preparation window of speech before auto-stopping.
+const MAX_BUFFERED_BYTES = READY_TIMEOUT_MS * BYTES_PER_MS
 const WORKLET_FLUSH_TIMEOUT_MS = 500
 
 export const streamingSupported =
@@ -82,8 +84,9 @@ interface Opts {
   onDevice?: (label: string, id: string) => void
   /** Fired when the backend endpointer judges the utterance complete, with
    *  whether the next utterance had already begun when it judged (the frame's
-   *  `next_began`). */
-  onEndpoint?: (nextBegan: boolean) => void
+   *  `next_began`), and when the sound of its words began, on this page's clock,
+   *  where the recognizer told that (`began_at_ms`). */
+  onEndpoint?: (nextBegan: boolean, beganAt?: number) => void
   /**
    * What the recogniser is doing while this session waits for it — byte progress
    * of a one-time model download, or a load with no bytes to report — and `null`
@@ -358,20 +361,22 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
     // attached so it still settles readyPromise (no startup wedge).
     const ws = wsRef.current
     if (ws) ws.onmessage = null
+    // Nobody is given what was heard any more, so it does not stay in memory either.
+    finalsRef.current = []
     cleanup(false)
   }, [cleanup])
 
   /**
    * Open a capture. `endpoint: 'vad'` asks the server to end each utterance on
-   * silence alone, with no model (the desktop agent's hands-free session, whose
-   * words must not reach a model before its addressee check); every other
+   * silence alone, with no model (the desktop agent's hands-free session); every other
    * capture keeps the server's default. `wanted` is asked after each wait of
    * the start (the microphone, the audio module, the context's resume), before
    * the next step is built: false stops the tracks, closes what the start built
    * as a cancel does and starts nothing, for a start whose asker gave it up
-   * while it waited.
+   * while it waited. `socket` opens another one in speech-to-text's place, for a session that
+   * takes the same sound and `stop` and answers `ready`, `final` and `error` as it does.
    */
-  const start = useCallback(async (opts?: { endpoint?: 'vad'; wanted?: () => boolean }) => {
+  const start = useCallback(async (opts?: { endpoint?: 'vad'; wanted?: () => boolean; socket?: () => WebSocket }) => {
     if (!streamingSupported) return false
     // A previous session's socket is still set. Callers refuse a start while
     // one is draining, so this one is left over: cancel it and start fresh
@@ -416,7 +421,7 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
     const query = opts?.endpoint === 'vad' ? '?endpoint=vad' : ''
     const url = `${proto}//${window.location.host}/api/ws/stt${query}`
     // A hands-free session may run over the duplex provider the owner picked.
-    const ws = opts?.endpoint === 'vad' ? voiceSessionSocket(url) : new WebSocket(url)
+    const ws = opts?.socket ? opts.socket() : opts?.endpoint === 'vad' ? voiceSessionSocket(url) : new WebSocket(url)
     ws.binaryType = 'arraybuffer'
     wsRef.current = ws
     /** The asker gave the start up during a later wait: what it built goes as
@@ -440,6 +445,12 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
     })
     // Setup may fail before the audio module finishes loading.
     void readyPromise.catch(() => {})
+
+    // Each batch of sound: how many ms the stream holds with it, and when it came here.
+    const batches: { until: number; at: number }[] = []
+    /** When the sound at *ms* of the stream was heard. A busy page takes a batch late and a gap
+     *  delays only what comes after it, so the shortest delay from there on is the true one. */
+    const heardAt = (ms: number) => ms + Math.min(...batches.filter(b => b.until > ms).map(b => b.at - b.until))
 
     let lastPartial = ''
     let reportedError = false
@@ -477,7 +488,8 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
           onPartialRef.current(joinTranscript(parts), { parts, finals: finalsRef.current.length })
         }
         else if (msg.type === 'final') {
-          finalsRef.current.push(msg.text || '')
+          // Another socket's words are its caller's, which shows them and can take them back.
+          if (!opts?.socket) finalsRef.current.push(msg.text || '')
           lastPartial = ''  // this partial has been finalized by Transcribe
           // Re-emit so UI reflects the new committed segment even if no
           // follow-up partial arrives (e.g. user stops mid-silence).
@@ -516,7 +528,8 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
           // so the caller can submit directly.
           // Ignored while muted: silence is all the recogniser hears then, and
           // it would judge the utterance finished and send it.
-          if (msg.complete && !mutedRef.current) onEndpointRef.current?.(msg.next_began === true)
+          const beganAt = heardAt(msg.began_at_ms)
+          if (msg.complete && !mutedRef.current) onEndpointRef.current?.(msg.next_began === true, Number.isFinite(beganAt) ? beganAt : undefined)
         } else if (msg.type === 'status') {
           // Preparation progress, ahead of `ready`. Two stages say work is under
           // way -- the weight fetch, which has bytes, and the load that follows
@@ -688,6 +701,7 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
       if (captureFlushed || session.cancelled || sessionRef.current !== session) return
       const raw = e.data as ArrayBuffer
       if (!(raw instanceof ArrayBuffer)) return
+      batches.push({ until: (batches.at(-1)?.until ?? 0) + raw.byteLength / BYTES_PER_MS, at: Date.now() })
       // A frame read while muted may still hold up to one batch of audio from
       // before the press, so the whole frame goes as zeros.
       const chunk = mutedRef.current ? new ArrayBuffer(raw.byteLength) : raw

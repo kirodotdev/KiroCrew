@@ -12,7 +12,7 @@ import { OverlayPortal } from './overlayRoot'
 import { useQueryClient } from '@tanstack/react-query'
 import { useBranding } from '../hooks/useBranding'
 import { useAppStore, useAppDispatch } from '../store'
-import { switchSlot } from '../store/chatSlice'
+import { selectPendingTurn, switchSlot } from '../store/chatSlice'
 import { useSlotId } from '../providers/SlotContext'
 import { emitComposeIntent, makesText } from '../lib/composeIntent'
 import { offlineProps } from '../utils/offline'
@@ -46,7 +46,7 @@ import PasteHoverLayer from './PasteHoverLayer'
 import FollowUpBar from './FollowUpBar'
 import { platformShortcut } from '../utils/platform'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
-import { useComposerDraftText, useComposerMentionSlice, useComposerPasteSlice, useComposerVoiceSlice } from '../chat-core/composer/Composer'
+import { useComposerDraftText, useComposerMentionSlice, useComposerOwnDraft, useComposerPasteSlice, useComposerVoiceSlice } from '../chat-core/composer/Composer'
 import { useComposerTreeDrop } from './composerTreeDrop'
 import { hasListLine } from './composerListIndent'
 import { useStopEscapeHatch } from '../hooks/useStopEscapeHatch'
@@ -95,6 +95,7 @@ import { useHeldPromptRecall } from './chat-input/heldPromptRecall'
 import { useUndoHistory } from '../chat-core/composer/undoHistory'
 import { useOptimizeBeforeSend, usePromptOptimizer, usePromptOptimizerEnabled } from './chat-input/optimizer'
 import { usePasteTokens } from '../chat-core/composer/pasteEditor'
+import { useOwnDraft } from '../chat-core/composer/ownDraft'
 import { FilePreviewStrip } from './chat-input/FilePreviewStrip'
 import { UploadingStrip } from './chat-input/UploadingStrip'
 import { useComposerUploadsRunning } from '../utils/composerSendHolds'
@@ -205,6 +206,7 @@ function ChatInput({
   projectLocked = false,
   projectSwitching = false,
   compacting = false,
+  onCompact,
   stopDeclined = false,
   onStop,
   stopShortcut = false,
@@ -274,6 +276,7 @@ function ChatInput({
   slotApprovalChrome = true,
   promptOptimizer: promptOptimizerProp = true,
   inlineToolbarWhileFits = false,
+  safetyReasonAbove = false,
   promptStash: promptStashEnabled = true,
   collapsible = false,
   connected = true,
@@ -610,6 +613,28 @@ function ChatInput({
     : 'components.chatInput.continue_thread')
   // A peer session's threshold is the peer's; this machine has none to show.
   const autoCompactThreshold = useAutoCompactThreshold({ activeSlot: sessionOnPeer ? null : activeSlot, ctxPopoverOpen, queryClient, dispatch })
+  // The popover's manual compaction. A peer session compacts on its own gateway,
+  // and a composer with no chat yet has nothing to fold.
+  // A press is held by the mark a send leaves on its chat until the server
+  // confirms the turn (`selectPendingTurn`): the popover reads it, and a press
+  // reads it here first, so no second `/compact` goes out behind the first.
+  const runCompact = useCallback(() => {
+    if (!onCompact || !activeSlot || selectPendingTurn(chatStore.getState(), activeSlot)) return
+    onCompact()
+  }, [onCompact, activeSlot, chatStore])
+  // Why the composer takes no send, in the composer's own words: the popover
+  // shows it under the control it holds. A host that says its reason elsewhere
+  // locks the composer with an empty one, and the control is held all the same.
+  const compactUnavailable = !connected
+    ? offlinePlaceholder
+    : typingLock
+      ? i18nT(typingLock.tookOver ? 'sharedCrew.composer_taken_over' : 'sharedCrew.composer_locked', { name: typingLock.holderName })
+      : disabled
+        ? (lockedPlaceholder ?? i18nT('components.chatInput.stopping'))
+        : null
+  const compactControl = useMemo(() => (onCompact && activeSlot && !sessionOnPeer
+    ? { slot: activeSlot, run: runCompact, stopping: !!stopState && stopState !== 'idle', unavailable: compactUnavailable }
+    : null), [onCompact, runCompact, activeSlot, sessionOnPeer, stopState, compactUnavailable])
   const { composerCollapsed, collapsedBarRef, collapseComposer, expandComposer, collapsedDraftLine } = useComposerCollapse({ collapsible, composerControl, value })
   // The message box's guide scope (`composer.box`): a step through the
   // collapsed bar completes the moment the box reads open again.
@@ -619,6 +644,12 @@ function ChatInput({
   // so it doesn't re-create on every keystroke.
   const valueRef = useRef(value)
   valueRef.current = value
+  // `onEdit` is a change of the field, the person's own when `own`. Everything the page puts in by
+  // itself goes through `onChange`.
+  const ownDraft = useComposerOwnDraft()
+  useOwnDraft(ownDraft, slotId, value)
+  const onEdit = useCallback((v: string, own: boolean, typing?: boolean) => { if (own) ownDraft.edit(valueRef.current, v, typing); onChange(v) }, [ownDraft, onChange])
+  const onOwnEdit = useCallback((v: string, typing?: boolean) => onEdit(v, true, typing), [onEdit])
   // Mirror the paste blocks so the undo-recording effect (keyed on
   // [value, autoFocusKey], not pasteBlocks) always snapshots the freshest set.
   const pasteBlocksRef = useRef(pasteBlocks)
@@ -671,7 +702,7 @@ function ChatInput({
     attachListContinuation(textarea)
   }, [setTextareaRef, attachListContinuation])
   const { optimizeError, setOptimizeError, optimizePending, optimizing, optimizePrompt, cancelOptimize, optimizeBusy, sayBusy } = usePromptOptimizer({
-    slotId, chatStore, valueRef, pasteBlocks, onChange, onOptimizeResult, lexicalComposer, lexicalLoadFailed, composerControl, placeCaret, inputRef,
+    slotId, chatStore, valueRef, ownDraft, pasteBlocks, onChange, onOptimizeResult, lexicalComposer, lexicalLoadFailed, composerControl, placeCaret, inputRef,
     valueFromUserRef, optimizingRef, appendUndoBoundary: appendBoundary, terminalCommands, optimizerMentionGuard,
     composerDisabled: disabled || typingLocked,
   })
@@ -720,7 +751,7 @@ function ChatInput({
   const {
     mirrorRef, hoverRef, pastePreviewPanelId, setPastePreviewPanelId, rawPasteRef, noteKeyDown,
     handleTokenKey, handlePaste, handleTextareaClick, handleSelectSnap, handleCopy, handleCut,
-  } = usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChange, showFullPastes, fencePastedCode, onUploadFiles: pastedFilesTo, inputRef, valueRef, valueFromUserRef, recordCaret, ime, mentionEditRange })
+  } = usePasteTokens({ value, onChange: onOwnEdit, onClipboardText: ownDraft.pasted, pasteBlocks, onPasteBlocksChange, showFullPastes, fencePastedCode, onUploadFiles: pastedFilesTo, inputRef, valueRef, valueFromUserRef, recordCaret, ime, mentionEditRange })
   // The textarea's Cmd/Ctrl+Shift+Enter optimize chord, for the Lexical
   // composer. Unset when the host opted out of the optimizer, so the chord
   // falls through to the send rules there too.
@@ -769,10 +800,10 @@ function ChatInput({
     sendOnEnter, connected, fireComposer: sendOrOptimize, wrapperRef, ownsFocusRef, optimizingRef, escapeKey: composerEscape, ime,
   })
   const handleKeyDown = useComposerKeyDown({
-    rawPasteRef, handleUndoKey, endUndoBurst, handleTokenKey, onMentionKey, promptOptimizer: promptOptimizer && !terminal.active, connected, optimizePrompt: optimizeUnlessLocked, sendOnEnter, onChange, onPasteBlocksChange, valueFromUserRef, optimizingRef,
+    rawPasteRef, handleUndoKey, endUndoBurst, handleTokenKey, onMentionKey, promptOptimizer: promptOptimizer && !terminal.active, connected, optimizePrompt: optimizeUnlessLocked, sendOnEnter, onChange, onOwnEdit, onPasteBlocksChange, valueFromUserRef, optimizingRef,
     fireComposer: sendOrOptimize, ime, sentMessages, onEditLastRequest, anyPickerOpenRef, promptHistory, valueRef, inputRef, pasteBlocksRef, escapeKey: composerEscape,
   })
-  const { handleTextareaChange, handleLexicalChange, beforeInputRef } = useEditorInput({ onChange, valueFromUserRef, openPickersForText, recordCaret, lexicalControlRef, voiceCaretRef, mentionEditRange, inputRef })
+  const { handleTextareaChange, handleLexicalChange, beforeInputRef } = useEditorInput({ onChange: onEdit, valueFromUserRef, openPickersForText, recordCaret, lexicalControlRef, voiceCaretRef, mentionEditRange, inputRef })
   // Compose the textarea ref: the existing wiring (autosize + list continuation)
   // and the value-change seam's native `beforeinput` listener. Stable identity
   // so the textarea's listeners are not detached/re-attached every render.
@@ -1111,7 +1142,7 @@ function ChatInput({
       <AnimatePresence key={`approval-card:${activeSlot ?? ''}`}>
         {pendingApproval && approvalId && (
           <ApprovalCardMotion key="approval-card" reduced={reduceMotion} requestKey={approval.approvalKey}>
-          <OfflineInert><ToolApprovalCard approval={approval} activeSlot={activeSlot} approvalMode={approvalMode} memoryWritable={memoryMode !== 'incognito' && memoryMode !== 'temporary'} /></OfflineInert>
+          <OfflineInert><ToolApprovalCard approval={approval} activeSlot={activeSlot} approvalMode={approvalMode} memoryWritable={memoryMode !== 'incognito' && memoryMode !== 'temporary'} safetyFlag={!safetyReasonAbove || !approval.safetyReasonInChat} /></OfflineInert>
           </ApprovalCardMotion>
         )}
       </AnimatePresence>
@@ -1870,7 +1901,7 @@ function ChatInput({
           <div className="flex items-center gap-2 min-w-0">
           {presence}
           {contextPct != null && (
-            <ContextUsageControl contextPct={contextPct} contextUnknown={contextUnknown} contextUsedTokens={contextUsedTokens} contextWindowTokens={contextWindowTokens} derivePctFromUsed={derivePctFromUsed} showContextPct={showContextPct} showContextTokens={showContextTokens} shelfCompact={shelfCompact} modelName={modelName} cacheSlot={sessionOnPeer ? null : activeSlot} ctxPopoverOpen={ctxPopoverOpen} setCtxPopoverOpen={setCtxPopoverOpen} autoCompactThreshold={autoCompactThreshold} />
+            <ContextUsageControl contextPct={contextPct} contextUnknown={contextUnknown} contextUsedTokens={contextUsedTokens} contextWindowTokens={contextWindowTokens} derivePctFromUsed={derivePctFromUsed} showContextPct={showContextPct} showContextTokens={showContextTokens} shelfCompact={shelfCompact} modelName={modelName} cacheSlot={sessionOnPeer ? null : activeSlot} ctxPopoverOpen={ctxPopoverOpen} setCtxPopoverOpen={setCtxPopoverOpen} autoCompactThreshold={autoCompactThreshold} compact={compactControl} />
           )}
           {onModelClick && modelName && (
             <ModelChip modelName={modelName} harnessBackend={harnessBackend} modelIsJevRouted={modelIsJevRouted} modelIsInheritedDefault={modelIsInheritedDefault} modelIsAutoChosen={modelIsAutoChosen} modelIsAgentSet={modelIsAgentSet} reasoningEffort={reasoningEffort} effortIsDefault={effortIsDefault} effortNotOffered={effortNotOffered} hasEffort={hasEffort} isRunning={isRunning} shelfTiny={shelfTiny} composerControl={composerControl} modelChipPressedFromComposerRef={modelChipPressedFromComposerRef} onModelClick={onModelClick} />

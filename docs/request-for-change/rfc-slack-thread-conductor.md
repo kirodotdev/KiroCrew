@@ -1,5 +1,6 @@
 ---
 title: Slack thread conductor — turn one Slack thread into a Conductor, for good
+summary: "PRs A to D of section 9 are on main ([#41290](https://github.com/kirodotdev/KiroCrew/pull/41290), [#41396](https://github.com/kirodotdev/KiroCrew/pull/41396), [#41319](https://github.com/kirodotdev/KiroCrew/pull/41319), [#41322](https://github.com/kirodotdev/KiroCrew/pull/41322)), so `slack.thread_conductor` exists and is off by default (`config/sections_slack.py`), and the per-channel canvas of section 5 is on main as [#44391](https://github.com/kirodotdev/KiroCrew/pull/44391). Revision 2, acceptance requested from a maintainer who owns Slack code channels. Before those PRs, verified at `dcf3c38117`: a plain Slack thread's `session_create` is refused by `_refuse_ineligible_creator` (`dashboard/session_control_parts/target_authorization.py`), which exempts only Discord/Telegram owner DMs and a code channel's own session (`judge_code_channel`); `CodeChannelStore` keys bindings by channel (`slack/code_channels/store.py`); `code_channels_on` gates the code-channel runtime on the code-channel scopes; no `!conductor` command or `slack.thread_conductor` key exists"
 status: draft
 author: iamwhatever
 created: 2026-11-23

@@ -1,5 +1,6 @@
 # The folder cleanup keeps a channel's folder and names Delete folder as the way to remove it
 
+Summary: **Close sessions and delete…** on a folder a channel files into still closes the folder's sessions and keeps the folder, and the line that says why it stays also says that **Delete folder** in the folder's menu removes it and that the channel can make it again later.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-15
 

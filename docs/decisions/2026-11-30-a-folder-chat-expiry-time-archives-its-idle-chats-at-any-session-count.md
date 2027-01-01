@@ -1,5 +1,6 @@
 # A folder's Chat expiry time archives its idle chats at any session count
 
+Summary: A folder's "Chat expiry time (hours)", in the New folder and Folder settings dialog after "Default first prompt", moves a chat filed there (or in a subfolder with no value of its own) that has been idle that long to Older Sessions at the next hourly check, whatever the open-session count, with every existing keep rule, replacing the global idle days for that folder and posting no notice; empty follows the global setting and 0 is not accepted.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-30
 

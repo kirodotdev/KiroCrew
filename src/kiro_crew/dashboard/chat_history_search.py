@@ -69,6 +69,7 @@ from kiro_crew.messaging.outbound_files import (
     local_path,
     strip_url_syntax,
 )
+from kiro_crew.messaging.steer_ack import strip_steering_acks
 from kiro_crew.search_shown_text import WITHHELD, installed_text, rules_added, shown_text
 from kiro_crew.security import redact
 from kiro_crew.span_rewrite import rewrite_spans
@@ -616,6 +617,10 @@ def _read_row(
             return None
         if not is_speech_row(role, content, msg.get("meta"), variants=msg.get("variants")):
             return None
+        if role == "assistant":
+            # The chat draws the note as a chip, not as text, links or pictures.
+            content = strip_steering_acks(content)
+            msg = {**msg, "content": content}
         widgets = parse_widgets(content) if role == "assistant" and "<mcwidget" in content else []
         # A widget's HTML body is not what the message says: its title is.
         prose = readable_text(_without_widgets(content, widgets) if widgets else content)

@@ -7,7 +7,7 @@
  * quiet-mode indicator) and clicking it POSTs 0. The state is pulled fresh on
  * every menu open, so natural expiry needs no live push to self-correct.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
@@ -31,6 +31,7 @@ vi.mock('../src/mochiApi', () => ({
 }))
 
 import { PetContextMenu } from '../src/renderer/PetContextMenu'
+import { i18next } from '../../../i18n/all'
 
 beforeEach(() => {
   getQuietUntil.mockReset()
@@ -54,17 +55,16 @@ describe('pet menu quiet item', () => {
     expect(contextMenuAction).not.toHaveBeenCalled()
   })
 
-  it('offers resume with the expiry time when quiet, POSTing 0 on click', async () => {
-    const until = Date.now() + 30 * 60_000
-    getQuietUntil.mockResolvedValue(until)
+  it.each([
+    ['en', /Resume notifications.*03:05 PM/],
+    ['de', /Benachrichtigungen fortsetzen.*15:05/],
+  ])('offers resume with the expiry time as %s writes it, POSTing 0 on click', async (language, label) => {
+    onTestFinished(async () => { await i18next.changeLanguage('en') })
+    await i18next.changeLanguage(language)
+    getQuietUntil.mockResolvedValue(new Date(2026, 0, 2, 15, 5).getTime())
     renderMenu()
-    const item = await screen.findByText(/Resume notifications/)
     // The label carries WHEN the pet wakes — the quiet-mode indicator.
-    const time = new Intl.DateTimeFormat(undefined, {
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(new Date(until))
-    expect(item.textContent).toContain(time)
+    const item = await screen.findByText(label)
     await userEvent.click(item)
     expect(setQuiet).toHaveBeenCalledWith(0)
   })

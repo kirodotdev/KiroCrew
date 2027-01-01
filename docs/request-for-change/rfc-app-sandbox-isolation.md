@@ -1,5 +1,6 @@
 ---
 title: App Sandbox and Isolation Roadmap
+summary: "App-token HTTP scope is deny-by-default (`dashboard/token_auth_app_scope.py`: own namespace plus manifest `permissions.api`), and slot/folder/tag/WebSocket visibility is app-scoped. Full process isolation, resource ownership across cron/subagents/MCP, and quota enforcement remain incomplete. Verified at `80bd0a81f`."
 status: partial
 kind: framework
 author: Ray Xu (rayrayxu)

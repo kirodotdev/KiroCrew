@@ -102,7 +102,7 @@ def _unavailable(caller: str, operation: str) -> web.Response:
         code = REFUSED_GATEWAY_UNAVAILABLE
         reason = (
             "resource subscriptions are on but their service is not running yet; "
-            "the switch takes effect after a restart"
+            "it starts once the MCP gateway's broker is up"
         )
     _audit(caller, operation, "denied", f"refused={code}")
     return _refused(code, reason)

@@ -1,5 +1,6 @@
 # A confirmed file or folder link has the path chip's right-click menu, headed by the path it points at
 
+Summary: A Markdown link the dashboard confirmed is a local file or folder opens the path chip's right-click menu, under the chip's rules, headed and named by the path it points at; its plain click and Shift+click are unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-24
 

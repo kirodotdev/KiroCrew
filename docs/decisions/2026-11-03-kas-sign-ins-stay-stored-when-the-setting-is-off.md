@@ -1,5 +1,6 @@
 # Turning the KAS sign-in setting off stops stored sign-ins being used but does not erase them
 
+Summary: The KAS sign-in vault stays on by default with the one-time move of a stored `false`; turning it off stops the stored grants being used but does not erase them, and erasing stays a manual step. Corrects where a stored `false` comes from (supersedes the 2026-11-02 KAS sign-in entry).
 Decided by: Ray (@buluoray, repo admin)
 Date: 2026-11-03
 Supersedes: 2026-11-02-kas-keeps-remote-mcp-sign-ins-by-default.md
