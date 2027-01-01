@@ -21,11 +21,12 @@ import { i18nT } from '../../../i18n/t'
 import { useLanguageGeneration } from '../../../i18n/useLanguageGeneration'
 import { useFocusMode, useFocusModeOffered } from '../../../hooks/useFocusMode'
 import { useIsMobile } from '../../../hooks/useIsMobile'
+import { useNoticeHidden } from '../../../hooks/useOutageStand'
 import { safeGetItem, safeSetItem } from '../../../utils/safeStorage'
 import type { ChatMessage } from '../../../types'
 import SubagentProgressBar from '../SubagentProgressBar'
 import { isEndUnknown, isTaskRunning, useBackgroundTasksRead, useBgQueryClient, useLiveWakeTurn } from './backgroundTasksData'
-import { StopTaskBtn, TaskKindIcon, TaskRunFigure, TaskStatusBadge, WakePausedNotice, openBackgroundTasks, smallBtn, stopAllTasks, taskLabel, taskTone, useStopTask, useTick } from './BackgroundTaskParts'
+import { StopTaskBtn, TaskKindIcon, TaskRunFigure, TaskStatusBadge, WakePausedNotice, openBackgroundTasks, smallBtn, stopAllTasks, taskLabel, taskTitle, taskTone, useStopTask, useTaskCommands, useTick } from './BackgroundTaskParts'
 import { pendingWakeApproval, turnIsWake } from './wakeTurns'
 import { useDockHidden } from './dockHidden'
 
@@ -85,6 +86,7 @@ function TasksSection({ slot, tasks, allTasks, wakeApproval, messages, putAway, 
   const stopped = tasks.filter(t => t.status === 'cancelled' || t.status === 'stopped').length
   const reduceMotion = useReducedMotion()
   const now = useTick(running > 0)
+  const commands = useTaskCommands(slot, tasks)
   const { stop, pendingId, failed, reset } = useStopTask(slot)
   const stoppable = allTasks.filter(t => t.can_cancel)
   // The active chat's turn state lives outside `slotRun`; this selector reads both.
@@ -227,7 +229,7 @@ function TasksSection({ slot, tasks, allTasks, wakeApproval, messages, putAway, 
               <span aria-hidden="true" className="shrink-0 font-mono text-border select-none text-[12px]">{i === tasks.length - 1 ? '└─' : '├─'}</span>
               <span className="min-w-0 flex-1 basis-48 flex flex-wrap items-center gap-x-1.5 text-[12px]">
                 <TaskKindIcon kind={t.kind} size={12} />
-                <span className="min-w-24 flex-1 truncate text-text" title={taskLabel(t)} data-testid="background-task-row-name">{taskLabel(t)}</span>
+                <span className="min-w-24 flex-1 truncate text-text" title={taskTitle(t, commands.get(t.id))} data-testid="background-task-row-name">{taskLabel(t)}</span>
                 <TaskRunFigure task={t} now={now} />
                 <TaskStatusBadge task={t} />
               </span>
@@ -303,7 +305,9 @@ function MergedDock({ slot, list, readFailed, retry, showSubagents, showTasks, p
   // (docs/decisions/2026-12-21-a-bots-chat-draws-the-background-tasks-bar.md).
   const paused = panelLinks && showTasks && !putAway && !!list?.wake_paused_until
   // The side panel says it itself while it shows Background tasks.
-  const failedNotice = showTasks && !putAway && readFailed
+  const readFailure = showTasks && !putAway && readFailed ? i18nT('pages.chat.backgroundTasks.list_failed') : null
+  const readHidden = useNoticeHidden(readFailure, true)
+  const failedNotice = readFailure !== null && !readHidden
   const [stopNoticeShown, setStopNoticeShown] = useState(false)
   const ours = (tasks.length > 0 && (!putAway || stopNoticeShown)) || paused || failedNotice
   const [chipShown, setChipShown] = useState(false)
@@ -322,7 +326,8 @@ function MergedDock({ slot, list, readFailed, retry, showSubagents, showTasks, p
                   Tasks still shown are the last read's. */}
               <ErrorNotice
                 impact={list ? 'partial' : undefined}
-                message={i18nT('pages.chat.backgroundTasks.list_failed')}
+                message={readFailure}
+                read
                 askAgent={panelLinks}
                 actions={<Btn className={smallBtn} onClick={retry} data-testid="background-tasks-dock-retry">{i18nT('pages.chat.backgroundTasks.retry')}</Btn>}
                 testId="background-tasks-dock-error"

@@ -22,7 +22,8 @@ memory floor (``agent.spawn_min_memory_gb: 4.0`` stalls the queue on a 16 GB lap
 ``agent.kas_persist_mcp_sign_in: false`` (every remote MCP sign-in asked again per
 session), ``agent.kas_api_key_sign_in: false`` (a ``KIRO_API_KEY`` signs nothing
 in), ``memory.index.mode: "off"`` in a file a pre-0.16 build wrote (every
-recall on a large store reads the whole store) and, on Windows only,
+recall on a large store reads the whole store), ``browser.windows.idle_minutes: 15``
+(a chat's browser window closes with an unsent form in it) and, on Windows only,
 ``agent.sandbox_allow_unsandboxed_exec: false`` (it refuses every KAS spawn there,
 where an undeclared key resolves to true). A wide
 numeric range is not the test: ``instances.warm_set_cap`` 5 is an ordinary config.
@@ -243,6 +244,16 @@ def _written_before_memory_index_on(base: dict) -> bool:
     return _stamp_before_release(_stamp(base), (0, 16, 0))
 
 
+def _written_before_windows_stay(base: dict) -> bool:
+    """Whether a build up to 0.19.0 last wrote *base*: only such a file can hold
+    ``browser.windows.idle_minutes: 15`` as the default a full rewrite materialized. 0.19.0
+    itself is among them, since main carried that number before the default moved: one that
+    was set on purpose from then on is acknowledged as it is written.
+    A file with no stamp holds a choice."""
+    line = _stamp_release_line(_stamp(base))
+    return line is not None and line <= (0, 19, 0)
+
+
 def _overlay_stt_provider() -> object:
     """``stt.provider`` as ``config.local.json`` states it, or ``_ABSENT``.
 
@@ -263,7 +274,7 @@ def _overlay_stt_provider() -> object:
         if local_path.exists() and not local_path.is_file():
             return _ABSENT
         raw = json.loads(read_endorsed_config_text(local_path))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         # ValueError covers malformed JSON and invalid UTF-8 alike.
         return _ABSENT
     stt = raw.get("stt") if isinstance(raw, dict) else None
@@ -753,6 +764,22 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
             "restart the gateway"
         ),
     ),
+    # A chat's browser window closed after 15 minutes without a step, and an unsent form
+    # and a sign-in kept in the tab went with it. It stays open now unless the owner names
+    # a time. Whole-document saves wrote the 15 nobody chose into most installs.
+    #
+    # auto_adopt: with the 15 kept, an upgraded install goes on losing what a person typed.
+    # Any other number is the owner's and stays, and so does a 15 set from now on: a Settings
+    # save or `config set` acks it, and the adoption is one-shot.
+    SupersededDefault(
+        dotted_key="browser.windows.idle_minutes",
+        old_default=15,
+        new_default=None,
+        new_default_display="unset (the window stays as long as its chat)",
+        changed_in="0.19.0",
+        auto_adopt=True,
+        applies=_written_before_windows_stay,
+    ),
     # The memory index answers recall from candidates instead of reading every row.
     # Builds before 0.16 shipped it "off" and wrote every default into config.json,
     # so an upgraded install keeps it off with bytes nobody chose. auto_adopt: "off"
@@ -988,7 +1015,7 @@ def _read_ack_document_status() -> tuple[object, bool]:
         os.close(fd)
     try:
         return json.loads(raw.decode("utf-8")), True
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         # Covers both failure modes without restating them: UnicodeDecodeError and
         # json.JSONDecodeError are both ValueError subclasses.
         logger.debug("Ignoring malformed superseded-default acknowledgments: %s", e)
@@ -1804,7 +1831,7 @@ def render_doctor_section(issues: list[str]) -> None:
     except FileNotFoundError:
         print("  drift:       ✅ no config file yet (current defaults apply)")
         return
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as e:
+    except (OSError, ValueError, RecursionError) as e:
         print(f"  drift:       ⚠️  could not read {path}: {e}")
         issues.append("stored defaults unreadable")
         return

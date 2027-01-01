@@ -25,7 +25,14 @@ from aiohttp import web
 
 from kiro_crew import pinned_memory as pm
 from kiro_crew import pinned_memory_upkeep
+from kiro_crew.dashboard.external_turns import EXTERNAL_TURN_CODE, external_turn_active
 from kiro_crew.dashboard.handlers._shared import read_bounded_json
+from kiro_crew.dashboard.shared_conversation import (
+    SHARED_CONVERSATION_CODE,
+    SHARED_CONVERSATION_NOTICE,
+    audit_left_out,
+    shared_caller,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
@@ -158,6 +165,10 @@ async def api_pinned_memory(request: web.Request) -> web.Response:
         return _bad(f"op must be one of {', '.join(_OPS)}", "op_invalid")
     if await asyncio.to_thread(pm.configured_mode) == pm.MODE_OFF:
         return _refusal("off")
+    if op == "list" and (shared := await shared_caller(request)):
+        # A pin's text is memory, and this conversation's prompt carries no pins.
+        await audit_left_out(request, shared, resources=f"pins:{body.get('chat') or 'own'}"[:200])
+        return _refusal(SHARED_CONVERSATION_CODE, detail=SHARED_CONVERSATION_NOTICE)
     if op == "remember_and_pin":
         from kiro_crew.dashboard.handlers.cron import _agent_memory_writes_refusal
 
@@ -464,6 +475,8 @@ async def _answer(
     if op == "remember_and_pin" and binding.mode != "persistent":
         # Incognito may list, pin and unpin existing memories; it saves none.
         return _refusal("restricted_session")
+    if op == "remember_and_pin" and external_turn_active(state, starter or session_key):
+        return _refusal(EXTERNAL_TURN_CODE)
     store = binding.store
     try:
         current = await asyncio.to_thread(pm.load, session_key, log)

@@ -25,6 +25,7 @@ Both are per-slot routes: the slot-ownership checkpoint decides an app caller
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import hashlib
 import json
@@ -44,6 +45,7 @@ from kiro_crew.dashboard import archived_prefix
 from kiro_crew.dashboard.chat_pins import slot_pins
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.chat_utils_display import _prepare_messages, _redact_meta_for_role
+from kiro_crew.dashboard.decision_card_face import chosen_label
 from kiro_crew.dashboard.display_floor import _hidden_row_count, clip_to_floor, read_display_floor
 from kiro_crew.dashboard.handlers.files import _ALLOWED_VIDEO_EXT
 from kiro_crew.dashboard.handlers.sessions import message_hits, message_query
@@ -59,6 +61,7 @@ from kiro_crew.history import SEARCH_MIN_CHARS
 from kiro_crew.history_projection import TranscriptRevisionChanged
 from kiro_crew.hooks import safe_read_prefix
 from kiro_crew.imessage.plaintext import _grapheme_boundary
+from kiro_crew.jsonl_util import UnreadableRecord
 from kiro_crew.messaging.outbound_files import (
     is_remote_destination,
     iter_local_refs,
@@ -66,7 +69,8 @@ from kiro_crew.messaging.outbound_files import (
     local_path,
     strip_url_syntax,
 )
-from kiro_crew.search_shown_text import shown_text
+from kiro_crew.messaging.steer_ack import strip_steering_acks
+from kiro_crew.search_shown_text import WITHHELD, installed_text, rules_added, shown_text
 from kiro_crew.security import redact
 from kiro_crew.span_rewrite import rewrite_spans
 from kiro_crew.url_token_end import url_runs
@@ -613,9 +617,18 @@ def _read_row(
             return None
         if not is_speech_row(role, content, msg.get("meta"), variants=msg.get("variants")):
             return None
+        if role == "assistant":
+            # The chat draws the note as a chip, not as text, links or pictures.
+            content = strip_steering_acks(content)
+            msg = {**msg, "content": content}
         widgets = parse_widgets(content) if role == "assistant" and "<mcwidget" in content else []
         # A widget's HTML body is not what the message says: its title is.
         prose = readable_text(_without_widgets(content, widgets) if widgets else content)
+        # An answered decision card draws the picked answer's name; its text holds the
+        # card's title and the words the answer sent.
+        picked = chosen_label(msg.get("meta")) if role == "user" else ""
+        if picked and picked not in prose:
+            prose += "\n" + picked
         attached = row_files(msg)
         # A linked local file is a file the chat offers too, so it counts as one,
         # and as a video, PDF or HTML file by its extension.
@@ -769,6 +782,44 @@ def with_html_labels(hit: dict, html_files: int, labels: list[str]) -> dict:
         names = hit.get("html_names", []) + [_label(t) for t in labels]
         hit["html_names"] = names[:MAX_NAMES]
     return hit
+
+
+def withhold_hits(log: Any, key: str, artifact_kind: Any, query: Any, body: Any) -> Any:
+    """*body*, with each hit withheld whose row the rules an edition adds change: the message
+    or a string the hit shows or names, each taken whole. No text of the row read here is
+    shown. One that cannot be read at the hits' revision and layout is withheld too, and one
+    that its row does not make as it is: a cached hit can be older than the row."""
+    revision, layout = body.pop("revision", None), body.get("row_layout")
+    unread = (OSError, ValueError, LookupError, TranscriptRevisionChanged, UnreadableRecord)
+    hits = body["hits"] if rules_added() else []
+    clean: set[int] = set()
+    for at, hit in enumerate(hits if revision is not None else ()):
+        with contextlib.suppress(*unread):
+            page = log.read_messages_chained_page(
+                key, limit=1, before=hit["index"] + 1, expected_revision=revision
+            )
+            (message,) = page.messages
+            row = _read_row(message, artifact_kind=artifact_kind)
+            if row is None or not _row_matches(row, query):
+                continue
+            if _hit_of(message, hit["index"], row, query) != hit:
+                continue
+            paths = [*row.files, *row.images, *row.videos]
+            names = [*map(_basename, paths), *row.widgets, *row.html_labels]
+            flat = " ".join(row.shown.split())  # as the excerpt is cut from it
+            texts = [message["content"], row.shown, flat, *paths, *names]
+            if all(installed_text(text) == shown_text(text) for text in texts):
+                clean.add(at)
+    in_place = False
+    if clean:
+        with contextlib.suppress(*unread):  # once: it opens every archived segment
+            in_place = row_layout(log, key) == layout
+    for at, hit in enumerate(hits):
+        if not in_place or at not in clean:
+            named = ("images", "marks", "meta", "_names", "_titles")
+            kept = {field: hit[field] for field in hit if not field.endswith(named)}
+            hits[at] = {**kept, "snippet": WITHHELD}
+    return body
 
 
 def _hit(
@@ -936,6 +987,7 @@ def search_history(
                     "total": total,
                     "counts": counts,
                     "row_layout": layout,
+                    "revision": revision,
                 }
         cursor = start
         if floor_reached or (since is not None and all_older) or not rows:
@@ -946,6 +998,7 @@ def search_history(
         "total": total,
         "counts": counts,
         "row_layout": layout,
+        "revision": revision,
     }
 
 
@@ -1193,17 +1246,19 @@ async def api_chat_slot_history_search(request: web.Request) -> web.Response:
     from kiro_crew.dashboard import chat_history_cached
 
     log = archived_prefix.page_reader(state.conversation_log)
+    decided = functools.partial(withhold_hits, log, key, artifact_kind, query)
     # shortcut: a cron tab's display floor is read by the paged scan only; cache
     # it too if cron tabs grow long enough for their search to be slow.
     if not floor:
         cached = await chat_history_cached.cached_search(log, key, **search)
         if cached is not None:
-            return web.json_response(cached)
+            return web.json_response(await asyncio.to_thread(decided, cached))
     try:
         with chat_history_cached.scanning():
             body = await asyncio.to_thread(
                 lambda: _read_settled(search_history, log, key, floor=floor, **search)
             )
+            await asyncio.to_thread(decided, body)
     except (OSError, TranscriptRevisionChanged):
         logger.warning("history search failed for %s", key, exc_info=True)
         return web.json_response(

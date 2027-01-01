@@ -34,6 +34,14 @@ describe('ChatFooter', () => {
     expect(container.querySelector('.csb4')).toBeInTheDocument()
   })
 
+  it('says that the session starts in place of "Thinking…" while its start is slow', () => {
+    const view = render(<ChatFooter {...base} running={true} lastRole="user" sessionStarting />)
+    expect(screen.getByRole('status', { name: 'Starting session…' })).toHaveTextContent('Starting session…')
+    expect(screen.queryByText('Thinking…')).toBeNull()
+    view.rerender(<ChatFooter {...base} running={true} lastRole="user" />)
+    expect(screen.getByRole('status', { name: 'Thinking…' })).toBeInTheDocument()
+  })
+
   it('names a starting remote environment instead of "Thinking…"', () => {
     render(
       <ChatFooter

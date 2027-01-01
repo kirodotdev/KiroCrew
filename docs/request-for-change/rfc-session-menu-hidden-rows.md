@@ -1,5 +1,6 @@
 ---
 title: "Session menu rows: let a person hide the rows they never use"
+summary: "Nothing built; it changes no code. Answers [#49144](https://github.com/kirodotdev/KiroCrew/issues/49144) (`tier:T3`, parked); acceptance requested from a maintainer. Verified at `d9ca4892b9`: one `SessionActionsMenu` draws the sidebar ⋮, right-click and chat header menus, every row has a fixed React `key`, `collapseGroups` drops empty groups, and `dashboard.model_picker_hidden_models` is an existing hidden-items list, written on the dashboard config route only through its `_add`/`_remove` pair. Proposes `dashboard.session_menu_hidden_rows`, a list of row ids empty by default, edited as checkboxes under Settings > Chat > Sessions and applied to all three menus; Close session, the \"Bring back to main\" rows, a linked channel's Pause, Resume and Unlink rows, the channel-setup rows and the offline row always show, an error notice is hidden with the row it explains, and an id no longer known is ignored on read. Phase 2, a per-submenu \"Show at top level\" switch, waits for [#48982](https://github.com/kirodotdev/KiroCrew/pull/48982)."
 status: draft
 author: kaiwensun
 created: 2026-12-08

@@ -4,7 +4,7 @@ import { settleInThisTest } from '../lib/moduleStateReset'
 import { ApiError } from '../api/apiError'
 import { downloadBlob } from '../utils/download'
 import { streamingSupported, useStreamingStt } from './useStreamingStt'
-import { acquireMicStream, activeDeviceId, humanizeMicError, createLevelMeter, createAudioSample, getPreferredMicId, setPreferredMicId } from './mic'
+import { acquireMicStream, activeDeviceId, humanizeMicError, createLevelMeter, createAudioSample, getPreferredMicId, setPreferredMicId, watchTrackHealth, micPermissionPrompting } from './mic'
 import { beginTranscription, settleTranscription, subscribeTranscripts, failedCapture, discardFailedCapture, takeFailedCapture } from './voiceTranscriptInbox'
 import type { ShownSpan } from './voiceTranscriptInbox'
 import type { SttModelProgress } from '../lib/sttProviders'
@@ -31,6 +31,13 @@ export const voiceInputSupported =
 
 /** Release a pre-warmed mic if the user presses but doesn't start within this window. */
 const WARM_IDLE_MS = 15000
+
+/**
+ * A startup that has not reached capture by then is cancelled with an error. A
+ * `getUserMedia`, worklet load or `AudioContext.resume()` that never settles
+ * (iOS WebKit) would otherwise hold the start latch, and the hold bar, forever.
+ */
+export const VOICE_START_DEADLINE_MS = 15000
 
 /**
  * Shortest gap between two recogniser prewarm requests.
@@ -127,8 +134,9 @@ interface Opts {
   streaming?: boolean
   onPartial?: (text: string, sessionId: string | null, parts: TranscriptParts) => void
   /** Fired when streaming endpointing judges the utterance complete, with
-   *  whether the next utterance had already begun. */
-  onEndpoint?: (nextBegan: boolean) => void
+   *  whether the next utterance had already begun and when this one's sound began,
+   *  where the recognizer told that. */
+  onEndpoint?: (nextBegan: boolean, beganAt?: number) => void
   /** Streaming capture stopped; final corrections may still arrive while typing. */
   onCaptureStop?: () => void
   /** Id of the session/slot that currently owns the mic. Snapshotted the
@@ -192,6 +200,9 @@ export function useVoiceInput(
   // per-session map or request token is needed. Null when idle.
   const [sessionOwner, setSessionOwner] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // The stream's code for *error* ('' without one): the message is text in the
+  // language it failed in, so a caller that acts on the cause reads this.
+  const [errorCode, setErrorCode] = useState('')
   // The failed request whose audio the inbox still holds, read from the inbox
   // when it settled, with the message that reports it. The audio itself stays
   // in the inbox: this names which held capture the notice is about. Kept apart
@@ -205,7 +216,7 @@ export function useVoiceInput(
   errorRef.current = error
   // What a capture started with `holdReports` has failed with so far: its error
   // and whether it stopped on its own. Null while failures are reported at once.
-  const heldRef = useRef<{ error: string | null; stopped: boolean } | null>(null)
+  const heldRef = useRef<{ error: string | null; code: string; stopped: boolean } | null>(null)
   const [level, setLevel] = useState(0)
   const [deviceLabel, setDeviceLabel] = useState('')
   // The deviceId the live track is ACTUALLY capturing from (may be '' when
@@ -311,10 +322,10 @@ export function useVoiceInput(
     handedOffRef.current = { id: beginTranscription(sessionId).id, sessionId, ...shown }
     return true
   }, [])
-  const streamOnError = useCallback((msg: string) => {
+  const streamOnError = useCallback((msg: string, code = '') => {
     if (handedOffRef.current) handedOffRef.current.error = msg
-    else if (heldRef.current) heldRef.current.error = msg
-    else setError(msg)
+    else if (heldRef.current) Object.assign(heldRef.current, { error: msg, code })
+    else { setError(msg); setErrorCode(code) }
   }, [])
   const streamOnStopped = useCallback(() => {
     if (heldRef.current) heldRef.current.stopped = true
@@ -341,7 +352,7 @@ export function useVoiceInput(
   )
   const optsEndpoint = opts.onEndpoint
   const streamOnEndpoint = useCallback(
-    (nextBegan: boolean) => { optsEndpoint?.(nextBegan) },
+    (nextBegan: boolean, beganAt?: number) => { optsEndpoint?.(nextBegan, beganAt) },
     [optsEndpoint],
   )
   const streamOnDevice = useCallback(
@@ -501,7 +512,7 @@ export function useVoiceInput(
       if (result.text) {
         if (result.replaces === undefined) onTextRef.current(result.text, result.sessionId, 'batch')
         else onTextRef.current(result.text, result.sessionId, 'batch', undefined, result.replaces)
-        if (result.error) setError(result.error)
+        if (result.error) { setError(result.error); setErrorCode('') }
       } else if (result.error) {
         // A failure whose audio the inbox holds is shown through `kept`, which
         // lasts as long as the audio does; any other failure is a plain error.
@@ -510,7 +521,7 @@ export function useVoiceInput(
           const next = { id: result.id, retryable: capture.retryable, message: result.error }
           keptRef.current = next
           setKept(next)
-        } else setError(result.error)
+        } else { setError(result.error); setErrorCode('') }
       }
     },
     // The notice was about that audio; with the audio gone it has nothing left
@@ -626,7 +637,7 @@ export function useVoiceInput(
    * alone): false releases what the start opened and starts nothing, on either
    * transport.
    */
-  const start = useCallback(async (opts?: { holdReports?: boolean; duplex?: boolean; wanted?: () => boolean }) => {
+  const startCapture = useCallback(async (opts?: { holdReports?: boolean; duplex?: boolean; wanted?: () => boolean }) => {
     setError(null)
     if (streamEnabled) {
       // Re-entrancy guard for the async startup window (mirrors the batch path
@@ -636,7 +647,7 @@ export function useVoiceInput(
       // stream actually starts — so a mid-startup slot switch can't misattribute
       // this stream to the slot now on screen.
       if (startingRef.current) return
-      heldRef.current = opts?.holdReports ? { error: null, stopped: false } : null
+      heldRef.current = opts?.holdReports ? { error: null, code: '', stopped: false } : null
       startupTransportRef.current = 'stream'
       startingRef.current = true
       // Stop spoken replies before capture can feed them back into dictation.
@@ -670,7 +681,7 @@ export function useVoiceInput(
       return
     }
     if (!voiceInputSupported || startingRef.current) return
-    heldRef.current = opts?.holdReports ? { error: null, stopped: false } : null
+    heldRef.current = opts?.holdReports ? { error: null, code: '', stopped: false } : null
     startupTransportRef.current = 'batch'
     startingRef.current = true
     if (!opts?.duplex) window.dispatchEvent(new CustomEvent('voice-stop'))
@@ -687,6 +698,10 @@ export function useVoiceInput(
       // starts instantly; otherwise acquire now. acquireWarm sets up the level
       // meter + device label exactly once.
       stream = await acquireWarm()
+      // A newer start or a cancel took over while the microphone was acquired (a
+      // timed-out start whose grant came late): bow out before touching the warm
+      // stream, the chunks or the recording epoch, which may belong to the retry.
+      if (gen !== startGenRef.current) return
       warmRef.current = null // ownership transfers to the recorder; releaseWarm now no-ops
       // The user switched slots while the mic was being acquired. Abort instead
       // of starting a recording the now-active slot can neither see nor stop —
@@ -710,7 +725,18 @@ export function useVoiceInput(
       discardRef.current = false
       const myEpoch = ++recordingEpochRef.current
       mr.ondataavailable = e => { if (e.data.size) chunksRef.current.push(e.data) }
+      // A track the browser ends or keeps muted stops the recording with the
+      // reason; what was captured before still goes to the transcriber. onstop
+      // detaches it, and the guard ignores it for a recorder that is not live.
+      // A capture holding its reports keeps the reason until it is released.
+      const unwatchTrack = watchTrackHealth(stream, message => {
+        if (mediaRef.current !== mr) return
+        if (heldRef.current) Object.assign(heldRef.current, { error: message, code: '' })
+        else { setError(message); setErrorCode('') }
+        stopRef.current()
+      })
       mr.onstop = async () => {
+        unwatchTrack()
         // Superseded by a newer recording — stop only THIS recorder's own tracks
         // and bow out. Touching the shared meter/level/chunks/ownership here would
         // clobber the new session (cancel-then-immediate-restart race).
@@ -771,8 +797,8 @@ export function useVoiceInput(
       warmRef.current = null
       warmPromiseRef.current = null
       setSessionOwner(null)
-      if (heldRef.current) heldRef.current.error = humanizeMicError(e)
-      else setError(humanizeMicError(e))
+      if (heldRef.current) Object.assign(heldRef.current, { error: humanizeMicError(e), code: '' })
+      else { setError(humanizeMicError(e)); setErrorCode('') }
     }
     if (gen === startGenRef.current) startingRef.current = false
   }, [streamEnabled, streamStart, streamStop, acquireWarm])
@@ -794,8 +820,47 @@ export function useVoiceInput(
     const held = heldRef.current
     heldRef.current = null
     if (held?.stopped) dispatchMcNotification(DICTATION_STOPPED_KIND)
-    if (held?.error) setError(held.error)
+    if (held?.error) { setError(held.error); setErrorCode(held.code) }
   }, [])
+
+  // `stop` and `cancel` are declared below and read through refs so the
+  // capture path and the deadline can reach them.
+  const stopRef = useRef<() => void>(() => {})
+  const cancelRef = useRef<() => void>(() => {})
+
+  /**
+   * Start capture, bounded by {@link VOICE_START_DEADLINE_MS}: a startup still
+   * pending then, and not waiting on the microphone permission prompt, is
+   * cancelled with an error, and the returned promise settles,
+   * so neither this hook's latch nor a caller awaiting it stays held.
+   */
+  const start = useCallback((opts?: { holdReports?: boolean; duplex?: boolean; wanted?: () => boolean }) => {
+    const genBefore = startGenRef.current
+    const run = startCapture(opts)
+    // Refused by the latch or unsupported: no startup of ours to bound.
+    if (startGenRef.current === genBefore) return run
+    const gen = startGenRef.current
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const deadline = new Promise<void>(resolve => {
+      const expire = async () => {
+        const live = () => gen === startGenRef.current && startingRef.current
+        // An open permission prompt restarts the window instead of failing a
+        // grant the person is still deciding on.
+        if (live() && await micPermissionPrompting()) {
+          timer = setTimeout(expire, VOICE_START_DEADLINE_MS)
+          return
+        }
+        if (live()) {
+          cancelRef.current()
+          setError(i18nT('hooks.useVoiceInput.microphone_start_timed_out'))
+          setErrorCode('')
+        }
+        resolve()
+      }
+      timer = setTimeout(expire, VOICE_START_DEADLINE_MS)
+    })
+    return Promise.race([run, deadline]).finally(() => clearTimeout(timer))
+  }, [startCapture])
 
   const stop = useCallback(() => {
     // Routed on the utterance in flight, never on the preference: the preference
@@ -818,6 +883,7 @@ export function useVoiceInput(
     }
     setRecording(false)
   }, [streamEnabled, streamStop])
+  stopRef.current = stop
 
   // Cancel (discard) — end capture WITHOUT transcribing. Esc routes here so a
   // mistaken or abandoned dictation is thrown away instead of committed; the
@@ -867,6 +933,7 @@ export function useVoiceInput(
     setRecording(false)
     setSessionOwner(null)
   }, [streamEnabled, streamCancel, releaseWarm])
+  cancelRef.current = cancel
 
   // Drop a stale owner once streaming is the transport and no session of any kind
   // is in flight here. `streamEnabled` is the saved preference, not a first-hand
@@ -1019,5 +1086,5 @@ export function useVoiceInput(
   const shownError = error ?? kept?.message ?? null
   const shownKept = error ? null : keptRecording
 
-  return { recording: isRecording, muted, setMuted, transcribing: transcribing || !!streamDraining, transport: ownTransport, drainCancellable, sessionOwner, follows, streamEnabled, toggle, start, stop, cancel, cut, releaseReports, prewarm, error: shownError, keptRecording: shownKept, level, deviceLabel, deviceId, clearError, partial, download, sampleRef, switchDevice, deviceSwitchIsLive }
+  return { recording: isRecording, muted, setMuted, transcribing: transcribing || !!streamDraining, transport: ownTransport, drainCancellable, sessionOwner, follows, streamEnabled, toggle, start, stop, cancel, cut, releaseReports, prewarm, error: shownError, errorCode: error ? errorCode : '', keptRecording: shownKept, level, deviceLabel, deviceId, clearError, partial, download, sampleRef, switchDevice, deviceSwitchIsLive }
 }

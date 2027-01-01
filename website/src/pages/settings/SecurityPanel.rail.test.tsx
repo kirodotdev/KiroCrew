@@ -7,7 +7,8 @@
  * The redaction describe sets only its own two mocks and reads the rest from the describe
  * before it, so it stays last.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { QueryClient } from '@tanstack/react-query'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { screen, fireEvent, waitFor } from '@testing-library/react'
 import { useLocation } from 'react-router-dom'
 import { renderWithProviders, createTestStore } from '../../test/helpers'
@@ -122,6 +123,17 @@ describe('SecurityPanel — inspector rail', () => {
       'href',
       'https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/security-model.md',
     )
+  })
+
+  it.each([
+    ['posture', 'Learn more', 'security-model.md#the-layers'],
+    ['safety', 'Learn more', 'tool-approvals.md'],
+    ['approval', 'Security guide', 'dashboard.md#security'],
+  ])('%s opens the guide that covers it', async (sub, name, doc) => {
+    renderWithProviders(<SecurityPanel />, { route: `/?sub=${sub}` })
+
+    const link = await screen.findByRole('link', { name })
+    expect(link.getAttribute('href')).toBe(`https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/${doc}`)
   })
 
   it('choosing a section swaps the pane and records it in the URL', async () => {
@@ -265,8 +277,13 @@ describe('SecurityPanel — redaction allowed hosts', () => {
     renderWithProviders(<SecurityPanel />, { route: '/?section=redaction' })
     expect(await screen.findByText('reviews.corp.example')).toBeTruthy()
     expect(screen.getByText('Workspace: default')).toBeTruthy()
+    const invalidate = vi.spyOn(QueryClient.prototype, 'invalidateQueries')
+    onTestFinished(() => invalidate.mockRestore())
     fireEvent.click(screen.getByTestId('redaction-revoke'))
     await waitFor(() => expect(api.redactionRevokeHost).toHaveBeenCalledWith('default', 'reviews.corp.example'))
+    // The bell's briefs carry the links the gateway blocked, so they are read again with this list.
+    await waitFor(() => expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey)).toEqual(
+      expect.arrayContaining([['redaction-allowed-hosts'], ['notifications', 'inbox']])))
   })
 
   it('says so when no host is allowed', async () => {

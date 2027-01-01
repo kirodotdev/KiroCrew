@@ -1,5 +1,6 @@
 ---
 title: Named Kiro sign-ins on the Kiro Agent route -- several held at once, one bound to each session
+summary: "Nothing built on main. Answers [#4184](https://github.com/kirodotdev/KiroCrew/issues/4184), from the closed draft in [#24839](https://github.com/kirodotdev/KiroCrew/pull/24839); acceptance and un-parking requested from a maintainer. Verified at `6c2666442c`: `TokenStore` (`src/kiro_crew/auth/store.py`) is one vault at `<data_home>/kas`, and the engine's token callback reads `default_token_store()` (`src/kiro_crew/acp/kas_host_auth.py`) for every process."
 status: draft
 author: kyleseaman, with kirocrew-worker; from Premshay's draft in #24839
 created: 2026-12-08
@@ -616,7 +617,7 @@ account it serves; `system` means unchanged.
 | `dashboard/handlers/kas_login.py` `KasLoginService(TokenStore(...))` | dashboard sign-in routes | per account (request field, default `system`) |
 | `refresh_once` (`dashboard/sign_in_refresher.py`) | background refresh | every configured account |
 | `vault_identity_sync` (`dashboard/handlers/kiro_vault_identity.py`) | signed-in identity for the account card | per account |
-| `dashboard/handlers/sessions.py` (`_vault_write_stamp`, `_refresh_from_vault`) | credits pill and usage reading | per account: the header pill shows the default account; a chat bound to another account shows its own account's reading; readings are cached per account fingerprint |
+| `dashboard/handlers/sessions_parts/usage_refresh.py` (`_vault_write_stamp`, `_refresh_from_vault`) | credits pill and usage reading | per account: the header pill shows the default account; a chat bound to another account shows its own account's reading; readings are cached per account fingerprint |
 | `kas_crew_signin_ready` (`dashboard/kiro_readiness.py`) | turn readiness verdict | per account (the session's) |
 | `_crew_vault_holds_no_identity` (`kiro_prerequisite_identity.py`) | "nobody is signed in" | per account |
 | `_default_provider` (`apps/kiro_calls.py`) | Kiro calls an app makes as the person | the default, read at call time; app grants are gateway-wide |

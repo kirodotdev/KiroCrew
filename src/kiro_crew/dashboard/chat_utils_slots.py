@@ -18,6 +18,7 @@ import hashlib
 import hmac
 import logging
 import threading
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -39,7 +40,9 @@ from kiro_crew.memory_stores import UnknownMemoryStore
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.sel import sel
 from kiro_crew.session_surface import (
+    add_dashboard_surfaced,
     cron_tab_name,
+    dashboard_surfaced_keys,
     dashboard_tab_name,
     has_dashboard_surface,
     set_dashboard_surfaced,
@@ -322,6 +325,39 @@ def slot_transcript_key(slot_key: str) -> str:
     if job_id is not None and run:
         return f"cron:{job_id}:{run}"
     return _history_key_for(slot_key)
+
+
+def own_linked_session_key(meta: Mapping[str, Any], history_key: str) -> str:
+    """The line's ``linked_session_key`` when it names *history_key*'s own file, else ``""``.
+
+    Every save writes a linked slot's line into its link's own transcript
+    (``slot_history_key``), so a genuine link always names the file it is read
+    from. The line is agent-writable, and a link naming any other file would
+    route the slot's turns to a conversation the tab does not show.
+    """
+    link = str(meta.get("linked_session_key") or "")
+    return link if link and transcript_stem(history_key) in transcript_stems(link) else ""
+
+
+def _own_link(meta: Mapping[str, Any], history_key: str, prefix: str | tuple[str, ...]) -> str:
+    """The line's *prefix* link when it names *history_key*'s own file, else ``""``."""
+    link = own_linked_session_key(meta, history_key)
+    return link if link.startswith(prefix) else ""
+
+
+def own_cron_link(meta: Mapping[str, Any], history_key: str) -> str:
+    """The ``cron:`` key of *history_key*'s own file, else ``""``.
+
+    The line's link when it names that file. An existing ``cron_<job id>``
+    transcript that no tab ever saved carries no link, so it gets the key its
+    job's tab ``cron-<job id>`` restores to (``slot_transcript_key``). No other
+    cron transcript is keyed by its name.
+    """
+    if meta.get("linked_session_key"):
+        return _own_link(meta, history_key, "cron:")
+    stem = transcript_stem(history_key)
+    key = slot_transcript_key("cron-" + stem.removeprefix("cron_"))
+    return key if meta and stem.startswith("cron_") and key.startswith("cron:") else ""
 
 
 def usage_transcript_keys(key: str) -> tuple[str, ...]:
@@ -923,3 +959,33 @@ def _sync_dashboard_slots(state: "DashboardState") -> None:
         push_listing_refresh()
     if lost:
         _owe_listing_refresh(state)
+
+
+def _publish_new_slot(state: "DashboardState", slot: _ChatSlot) -> None:
+    """Publish *slot*, just put in the slot table, to the readers of the open-slot set.
+
+    While a startup restore runs, only this slot's key is added:
+    :func:`_sync_dashboard_slots` reads every open slot, so one call per restored tab
+    grows with the square of the tabs. The restore makes one full sync once every chat has
+    had its turn, and one as each slow chat comes back. It also sends the listing refresh
+    this leaves owed: ``_published_slot_keys`` does not hold the key yet, so that sync
+    counts it as gained.
+    """
+    if getattr(state, "restoring_open_slots", False) is True:
+        key = effective_session_key(slot)
+        # A session another tab shows already needs every slot to pick its tab.
+        if key not in dashboard_surfaced_keys():
+            state.sessions.add_active_dashboard_slot(key)
+            add_dashboard_surfaced(key, slot.key)
+            return
+    _sync_dashboard_slots(state)
+
+
+def _publish_saved_link(state: "DashboardState", slot: _ChatSlot) -> None:
+    """Publish *slot* under the session its saved line links it to.
+
+    A cron or Task Runner result tab learns that session from its line, which is read after
+    the slot was put in the slot table and published under its own name.
+    """
+    if state.sessions and effective_session_key(slot) not in dashboard_surfaced_keys():
+        _publish_new_slot(state, slot)

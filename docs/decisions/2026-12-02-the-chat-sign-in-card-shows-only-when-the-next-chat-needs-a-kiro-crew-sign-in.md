@@ -1,5 +1,6 @@
 # The chat's "Sign in to Kiro Crew once" card shows only when the next chat needs a Kiro Crew sign-in
 
+Summary: The chat's "Sign in to Kiro Crew once" card shows only when the next chat would fail without a Kiro Crew sign-in; while chats run on the Kiro CLI sign-in the chat shows no card, and Settings keeps offering the sign-in that moves new chats to the built-in engine (supersedes, in part, 2026-11-25-the-kiro-account-tab-says-when-a-sign-in-moves-new-chats-to-the-built-in-engine.md: its Settings sentence stands).
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-12-02
 Supersedes: 2026-11-25-the-kiro-account-tab-says-when-a-sign-in-moves-new-chats-to-the-built-in-engine.md (in part: "the chat's "Sign in to Kiro Crew once" card is unchanged", for a host whose chats run on the Kiro CLI sign-in; the Settings sentence stands as written)

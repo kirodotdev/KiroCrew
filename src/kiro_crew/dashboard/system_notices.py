@@ -230,8 +230,42 @@ def is_subagent_completion_row(content: object, meta: object) -> bool:
     )
 
 
+def is_gateway_subagent_card(m: dict) -> bool:
+    """True for a sub-agent card the gateway wrote under the assistant role.
+
+    A run a restart cut, or a report that could not be delivered, leaves one. It is
+    no reply and opens no turn, so a scan for how the chat's newest turn ended reads
+    past it. The drained completion (role ``subagent``) opens a turn and is not one.
+    Twin of ``isGatewaySubagentCard`` (``subagentCompletion.ts``).
+    """
+    return m.get("role") == "assistant" and is_subagent_completion_row(
+        m.get("content"), m.get("meta")
+    )
+
+
 #: Roles whose text is something a person or the agent SAID to the other.
 SPEECH_ROLES: frozenset[str] = frozenset({"user", "assistant"})
+
+
+def is_workflow_completion_row(role: object, content: object) -> bool:
+    return (
+        role == "assistant"
+        and isinstance(content, str)
+        and content.startswith(WORKFLOW_COMPLETION_PREFIX)
+        and WORKFLOW_COMPLETION_HEADER_RE.match(content) is not None
+    )
+
+
+def is_gateway_completion_row(row: dict) -> bool:
+    """True for a workflow or sub-agent completion the gateway wrote into the chat
+    under the assistant role, told by the tag it puts on the row: a person can paste
+    one, and a model's reply can be worded like one."""
+    meta = row.get("meta")
+    return (
+        row.get("role") == "assistant"
+        and isinstance(meta, dict)
+        and (meta.get("kind") == "workflow_result" or SUBAGENT_COMPLETION_META_KEY in meta)
+    )
 
 
 def is_speech_row(role: object, content: object, meta: object, *, variants: object = None) -> bool:
@@ -269,12 +303,8 @@ def is_speech_row(role: object, content: object, meta: object, *, variants: obje
     # The backend's alternation placeholder, which the chat sends as the say-nothing reply.
     if is_stored_echo_row({"role": role, "content": content, "meta": meta, "variants": variants}):
         return False
-    if is_subagent_completion_row(content, meta):
-        return False
     return not (
-        role == "assistant"
-        and content.startswith(WORKFLOW_COMPLETION_PREFIX)
-        and WORKFLOW_COMPLETION_HEADER_RE.match(content) is not None
+        is_subagent_completion_row(content, meta) or is_workflow_completion_row(role, content)
     )
 
 
@@ -314,8 +344,10 @@ def is_turn_row(m: dict) -> bool:
     """True for a row a turn writes as it runs, not a notice or status row."""
     role = m.get("role")
     meta = m.get("meta")
-    return role in TURN_ROW_ROLES and not is_system_notice(
-        role, meta if isinstance(meta, dict) else {}
+    return (
+        role in TURN_ROW_ROLES
+        and not is_system_notice(role, meta if isinstance(meta, dict) else {})
+        and not is_gateway_subagent_card(m)
     )
 
 

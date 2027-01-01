@@ -27,7 +27,7 @@ def test_session_grid_default_false():
 
 
 def test_session_grid_save_load(cfg_file):
-    cfg = KiroCrewConfig()
+    cfg = KiroCrewConfig.load()
     cfg.dashboard.session_grid = True
     cfg.save()
 

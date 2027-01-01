@@ -1,5 +1,6 @@
 # Ultra Mode is marked with a lightning bolt, and its tab is the Board
 
+Summary: With the preview on, Ultra Mode wears a lightning bolt, the Sessions row counts sessions with the chat icon, the side-panel tab is the **Board** (view id `workers` unchanged), an Ultra Mode row's own state is one word with the sentence in its tooltip, and no Ultra Mode text says "conductor" (supersedes "the Crew tab keeps its name" in 2026-10-29-crew-mode-ships-behind-a-default-off-feature-preview.md).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-10-30
 Supersedes: 2026-10-29-crew-mode-ships-behind-a-default-off-feature-preview.md (in part: "the Crew tab keeps its name")

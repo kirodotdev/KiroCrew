@@ -27,7 +27,7 @@ from aiohttp import web
 
 import kiro_crew._facade_mirror as _facade_mirror
 from kiro_crew import pinned_fs
-from kiro_crew.dashboard import pinned_session_order
+from kiro_crew.dashboard import owed_tabs, pinned_session_order
 from kiro_crew.dashboard.chat_folders_records import (
     _agent_in_channel_reachable_session,
     _audit_origin,
@@ -575,7 +575,9 @@ async def api_chat_slot_muted(request: web.Request) -> web.Response:
     menu, so it can name a session other than the active one.
 
     Same contract as :func:`api_chat_slot_mutes_opened`: user-only, the same
-    ownership fences, and persist-before-publish.
+    ownership fences, and persist-before-publish. The one other writer is a cron
+    job opening a new tab muted (``muted`` on ``POST /api/chat/slots``); this
+    toggle never lets one change a tab afterwards.
     """
 
     return await _toggle_slot_user_flag(request, "muted")
@@ -626,7 +628,7 @@ async def _toggle_slot_user_flag(request: web.Request, field: str) -> web.Respon
         )
         return slot_not_found()
     # User-only provenance. The feature contract (and docs/feature-map) say this
-    # flag is set by the dashboard USER alone -- no agent or MCP route reaches
+    # toggle is the USER's alone (a cron only mints tabs muted) -- no agent or MCP route reaches
     # it, because session_create's own contract forbids an agent opening
     # already-silenced sessions. The ownership fences above stop a FOREIGN
     # caller, but an app or internal-agent caller writing to a slot it owns would
@@ -1099,7 +1101,12 @@ async def api_chat_pinned_order(request: web.Request) -> web.Response:
         # the gateway may still be restoring, so it is not checked against the
         # live set: prune keeps keys with no live slot and drops only live,
         # unpinned ones. A reorder from a live sidebar must name live pins.
-        missing = [] if only_if_unset else [key for key in keys if not flags.get(key)]
+        # One a start is still bringing back has no flag yet; prune keeps it, too.
+        missing = (
+            []
+            if only_if_unset
+            else [k for k in keys if not flags.get(k) and not owed_tabs.may_come(state, k)]
+        )
         if missing:
             return web.json_response(
                 {
@@ -1412,6 +1419,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _validate_project_dir,
         _validate_steering_dirs,
         _with_hint,
+        _wsl_interop,
         resolve_folder_project_dir_off_loop,
         slot_steering_principal,
         wsl_spelling_hint,

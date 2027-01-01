@@ -82,6 +82,7 @@ if TYPE_CHECKING:
         redact_exfiltration_urls,
         resolve_bot_name,
         run_config_write,
+        safety_override,
         sel,
         shared_user_refused_for_session,
         slack_title_text,
@@ -105,6 +106,8 @@ async def _handle_slash_command(
     """Dispatch owner-only ``!commands``.  Returns a string (even empty) if handled, None if not."""
 
     cmd = cmd_text.split()[0].lower()
+    # Before the notice below is posted: an ``!yolo on`` never outlives a later off.
+    off_fence = safety_override().off_epoch
 
     # ── Deprecation warning for all bang commands ──
     slash_equiv = _BANG_TO_SLASH.get(cmd)
@@ -114,7 +117,6 @@ async def _handle_slash_command(
         await slack.post_blocks(channel, [warn_block], f"{cmd} is deprecated", reply_ts)
 
     handler = {
-        "!yolo": _bang_yolo,
         "!stop": _bang_stop,
         "!voice": _bang_voice,
         "!agent": _bang_agent,
@@ -129,6 +131,19 @@ async def _handle_slash_command(
         "!trust": _bang_trust,
         "!jobs": _bang_jobs,
     }.get(cmd)
+    if cmd == "!yolo":
+        return await _bang_yolo(
+            cmd_text,
+            slack,
+            sessions,
+            channel,
+            reply_ts,
+            msg_ts,
+            session_key,
+            user_id,
+            conversation_log,
+            off_fence=off_fence,
+        )
     if handler is not None:
         return await handler(
             cmd_text,
@@ -1497,6 +1512,13 @@ async def _handle_compact_command(
     session_key: str,
 ) -> None:
     """Trigger in-place ACP ``/compact`` on the current thread's session."""
+    # Read here, not off the handler module: these two belong to the one function
+    # every channel sends a ``/compact`` through.
+    from kiro_crew.messaging.commands import (
+        keeps_session_on_unhelpful_compaction,
+        start_compaction,
+    )
+
     # Atomically take the turn semaphore for the WHOLE compaction, or refuse.
     # Slack dispatches each message as its own task (asyncio.create_task), so a
     # bare get_provider() + compact() would race a normal turn that holds the
@@ -1576,7 +1598,7 @@ async def _handle_compact_command(
             # emitted async after end_turn — it must NOT be nested inside
             # another timeout, or the graceful "timed out" branch is
             # unreachable and a slow-but-healthy session gets destroyed.
-            await asyncio.wait_for(provider.compact(), timeout=120)
+            await start_compaction(provider)
             cr = await provider.wait_for_compaction(timeout=sessions.compact_wait_budget_secs())
             if cr["type"] == "completed":
                 # ``summary`` is model-facing compacted context, not a
@@ -1602,14 +1624,17 @@ async def _handle_compact_command(
             # full ``destroy`` would fork this thread into a fresh session with
             # none of its context. Housekeeping never unlinks (see
             # ``SessionMap.prune`` and ``SessionManager._recycle_held``).
-            try:
-                await sessions.discard_conversation(session_key)
-            except Exception:
-                logger.warning(
-                    "Failed to discard conversation %s after compact failure",
-                    session_key,
-                    exc_info=True,
-                )
+            # Not on a backend that keeps its session: ``start_compaction`` ended
+            # the turn, so nothing is wedged and the conversation stays.
+            if not keeps_session_on_unhelpful_compaction(provider):
+                try:
+                    await sessions.discard_conversation(session_key)
+                except Exception:
+                    logger.warning(
+                        "Failed to discard conversation %s after compact failure",
+                        session_key,
+                        exc_info=True,
+                    )
             sel().log_tool_invocation(
                 session_key=session_key,
                 source="slack",

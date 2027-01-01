@@ -1,5 +1,6 @@
 ---
 title: Guards on a delegated start -- tell the person, or ask first, when the backend does not run an agent's own guards
+summary: "Accepted 2026-12-08 by maintainer bolichen97 in [his review of #47740](https://github.com/kirodotdev/KiroCrew/pull/47740#pullrequestreview-6232985142). Built in [#53238](https://github.com/kirodotdev/KiroCrew/pull/53238), which takes effect when it merges and replaces #46706 with the same change; read as #46706 sat on main `d266aa2328d8`. Tracks [#45684](https://github.com/kirodotdev/KiroCrew/issues/45684). It covers an agent that starts as a sub-agent, a workflow step or a new chat on a backend that does not run its own guards (a `preToolUse` hook, `toolsSettings` limits). On a backend the person's settings chose, no prompt is added and one line says so once. Any other backend waits for a person on the sub-agent approval prompt. A start with nobody to ask is refused (`backend_guards_unapplied` in the security log). Not a security boundary. The run with real harness processes is recorded in #53238's description. The KAS hand-off itself is [#45686](https://github.com/kirodotdev/KiroCrew/pull/45686), outside this document."
 status: accepted
 author: buluoray, with kirocrew-worker
 created: 2026-12-05

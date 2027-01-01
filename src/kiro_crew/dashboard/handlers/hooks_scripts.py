@@ -29,6 +29,7 @@ from kiro_crew.agent import (
 from kiro_crew.agent_discovery import _read_agent_spec
 from kiro_crew.dashboard.handlers.hooks_webhook_intake import _json_object
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.kiro_hooks_dir_report import rejected_kiro_hooks_dir
 from kiro_crew.shell_audit_log import platform_spec_hooks
 from kiro_crew.validation import sanitize_string
 
@@ -249,11 +250,18 @@ async def api_hook_detail(request: web.Request) -> web.Response:
     store = _get_hook_store(request.app["state"])
     hook_id = request.match_info["hook_id"]
     if request.method == "DELETE":
+        from kiro_crew.dashboard.handlers import undo_identity_guard as undo_guard
+
         hook = store.get(hook_id)
+        # A card's Undo deletes the hook only as its apply left it, read under the lock.
+        expected = undo_guard.expected_fingerprint(request)
+        still = None if expected is None else (lambda h: undo_guard.hook_fingerprint(h) == expected)
         try:
-            deleted = await _mutate_hook_store(store.delete, hook_id)
+            deleted = await _mutate_hook_store(store.delete, hook_id, still)
         except _StoreUnavailable:
             return _store_unavailable_response()
+        if deleted is None:
+            return undo_guard.changed_since_apply()
         if deleted:
             _sel().log_api_access(
                 caller=request.get("user", "dashboard"),
@@ -341,9 +349,11 @@ async def api_hook_test(request: web.Request) -> web.Response:
     # circular import: kiro_crew.hooks pulls dashboard state at module load, so
     # this handler defers the import to call time (matches _get_hook_store above).
     from kiro_crew.hooks import (  # noqa: F811
+        HOOK_EVENT_APPROVAL_DECIDED,
         HOOK_EVENT_SESSION_LANE_CHANGED,
         HOOK_EVENT_STOP,
         HOOK_EVENT_USER_PROMPT_SUBMIT,
+        HOOK_EVENTS_APPROVAL,
         run_script_hook,
     )
     from kiro_crew.platform import redact_via_context
@@ -392,6 +402,18 @@ async def api_hook_test(request: web.Request) -> web.Response:
             "added": ["done"],
             "removed": ["review"],
         }
+    elif hook.event in HOOK_EVENTS_APPROVAL:
+        # Test has no prompt, so the session, request and tool are placeholders,
+        # in the shape a live fire sends (``approval_hooks``).
+        hook_event = {
+            "hook_event_name": hook.event,
+            "cwd": os.getcwd(),
+            "session_key": "dashboard:chat-1",
+            "request_id": "1",
+            "tool_name": "write",
+        }
+        if hook.event == HOOK_EVENT_APPROVAL_DECIDED:
+            hook_event["decision"] = "approved"
     result = await run_script_hook(hook, context, hook_event)
     _sel().log_tool_invocation(
         session_key="dashboard:hook_test",
@@ -556,4 +578,8 @@ async def api_kiro_hooks(request: web.Request) -> web.Response:
             result[event] = tagged
     unsent = await asyncio.to_thread(unsent_kiro_hook_rows)  # off-loop: reads config.json
     unsent = [{k: redact(v) if k in _UNSENT_AUTHORED else v for k, v in r.items()} for r in unsent]
-    return web.json_response({"hooks": result, "unsent": unsent})
+    payload: dict[str, object] = {"hooks": result, "unsent": unsent}
+    rejected_dir = await asyncio.to_thread(rejected_kiro_hooks_dir)  # off-loop, as above
+    if rejected_dir is not None:
+        payload["rejected_dir"] = {k: redact(v) for k, v in rejected_dir.items()}
+    return web.json_response(payload)

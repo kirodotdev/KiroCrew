@@ -35,4 +35,6 @@ def _fresh_browser_windows(_floor_monkeypatch):
     if handlers is not None:
         # The idle timeout each window's ``enter`` read from config, popped by ``leave``.
         handlers._IDLE_S.clear()
+        # When the memory was last looked at, on the process's own clock.
+        handlers._RELIEVED_AT.clear()
     yield

@@ -106,6 +106,10 @@ Response:
 - `kind` is `"file"` or `"dir"`. Directory entries always report `size: 0`.
 - The endpoint returns at most the normalized `limit`; `test_max_results_capped` and `test_limit_param_honoured` pin the default and expansion behavior. The folder panel expands through its fixed tiers while callers that omit `limit` retain the default page.
 - `root` echoes the sole scoped safe root. Unscoped fallback searches return an empty `root`, as `api_file_search` constructs the response.
+- The query and every name are lowered and then composed (NFC) before they are compared, so a name that a Mac stored
+  decomposed (`u` plus U+0308) is found by the `ü` a keyboard types. The page compares its own tree's rows in
+  the same form (`mergeTreeMatches`), so a path that both sides name is listed once.
+  The minimum query length counts composed characters.
 - Ranking is by fuzzy score, then **files before directories** on an equal score, then shorter name, then recency. The file bias keeps directory entries from crowding out the file a user is most likely searching for; `FileIndex.search` and `api_file_search` apply the same ordering, pinned by `test_index_files_outrank_dirs_on_equal_score`. A query holding a path separator, `/` or `\` (a folder and a name, with or without the extension, or a folder with a trailing separator), names a path, so an entry whose root-relative path holds it verbatim ranks above every entry that holds its characters only scattered in order. Root-relative paths use the platform's separator, so a query matches a path only when typed with that one. A query without one gives a path match its plain tier, below the exact, prefix and substring name matches, so a folder fragment such as `cfg` does not lift the files of a `cfg` folder above an abbreviation hit like `config.py`. `test_file_search_path_query_rank.py` pins both, on the index and walk paths.
 
 ### `GET /api/path-complete`
@@ -246,7 +250,15 @@ each flag closes a divergence: `--fixed-strings` (both python passes match
 unconditionally), `--no-ignore` (`os.walk` cannot honour ignore files),
 `--max-filesize` and `--max-count 1` to match the fallback's own ceilings, and
 `--no-config`, because `RIPGREP_CONFIG_PATH` can carry `--pre=<binary>` and the
-child inherits this process's environment. Both text engines number lines as
+child inherits this process's environment. Both text engines handle a byte-order
+mark as ripgrep does with no `--encoding`: a UTF-8 or UTF-16 mark is dropped and the
+rest transcoded, so UTF-16 text is searched and a first-line preview carries no mark.
+The rest is the python walk's own (`_text_as_ripgrep_reads`): it decodes every other
+file as UTF-8 with replacement characters, and it skips a file as binary for a NUL
+anywhere in it (after the transcode for a marked file). ripgrep differs on both: a
+hit on a line that is not valid UTF-8 comes back as `lines.bytes`, which
+`_grep_rg_hit_of` does not read, so its preview is empty, and ripgrep can report a
+match that sits before a later NUL. Both text engines number lines as
 ripgrep does, by `\n` alone, and a preview drops its trailing `\r`. Document containers
 are excluded with `--iglob`, not `--glob`: the document pass claims a file by
 `splitext(name)[1].lower()`, so a case-sensitive exclusion leaves `REPORT.DOCX` in
@@ -270,6 +282,15 @@ python pass matches one literal.
 default relaxed policy — it is handed no provider credentials — and any refusal
 takes the python engine rather than failing the search.
 
+**A host with no sandbox searches in python.** The child is spawned through
+`wrap_argv`, which refuses it where no OS sandbox backend works (a container under
+Docker's default seccomp profile, say) and `agent.sandbox_allow_unsandboxed_exec` is not
+set. The search then takes the python engine: the same rows, more slowly, so a large tree
+can come back `truncated`. `engine` names the engine that answered, and `kirocrew doctor`
+reports the missing backend. Every search meets the same refusal, so the gateway log gets
+it, with its remedy, once per kind for the life of the process; any other spawn failure is
+logged each time, with its traceback.
+
 **Sensitive exclusions are anchored under the root.** `is_sensitive_path` is
 HOME-anchored, so `~/.npmrc` is a credential store and a project's own `.npmrc` is
 an ordinary file the python walk searches. Each entry is therefore resolved to its
@@ -284,10 +305,12 @@ FLOOR of documents the budget did not reach, so "no matches" and "the search
 stopped" stay different facts. ripgrep's records are read on a thread through a
 bounded queue, because ripgrep prints nothing for a non-matching file and an
 inline read could not observe the deadline until it chose to speak; a record over
-`_GREP_RG_MAX_RECORD_BYTES` is skipped and marks the answer short rather than
-being truncated into invalid JSON; and a dead reader with an empty queue ends the
-search, since the end-of-stream sentinel is a non-blocking put that a full queue
-drops.
+`_GREP_RG_READ_LAST_BYTES` (64 KB) is read after everything else, the documents too,
+since a row is redacted whole before it is cut and a few long ones can use up the
+deadline; one over `_GREP_RG_MAX_RECORD_BYTES` (256 KB), or past 32 times that
+waiting together, is skipped and marks the answer short rather than being truncated
+into invalid JSON; and a dead reader with an empty queue ends the search, since the
+end-of-stream sentinel is a non-blocking put that a full queue drops.
 
 **Document extraction is deadline-bounded and re-parsed per request.** A
 document pass extracts `.docx`/`.pdf`/`.pptx`/`.xlsx`. The character cap bounds TEXT, not
@@ -300,6 +323,14 @@ of a document's text — deadline, mid-read failure, or the character cap — ma
 the answer `truncated`. There is no extraction cache: the shared 2 s budget
 already bounds what one keystroke can cost, and a cache keyed by content had to
 carry the partial-parse flag with it to stay honest.
+
+**`.docx`, `.pptx` and `.xlsx` are parsed out of process**
+(`kiro_crew.office_extract`, under the same `extractor` profile as a PDF): opening
+a workbook or parsing an XML part is one library call that no check inside it can
+end, so the child is ended at the request deadline. One child serves the whole
+document pass. A document whose child was stopped counts in `skipped_docs` and
+marks the answer `truncated`. Titles and rows come back unredacted, and the
+gateway redacts them.
 
 **`.pdf` is extracted out of process.** Extracting PDF text has no memory ceiling
 this process can enforce: `pdfplumber` exposes no length limit, and the allocation

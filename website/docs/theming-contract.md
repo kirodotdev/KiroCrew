@@ -118,13 +118,54 @@ The three hue modifiers also mix the same hue, at the same share, into
 `--glass-band-plain` (the polarity's plain band) and set `--glass-band`, so the
 lit top and bottom edges of a tinted pane are lit in its hue; a white band on
 an accent pane read as a white frame in light mode and a grey edge in dark.
-And
-the `--tile-*` set behind the Settings section icons. They are fixed on purpose —
-the glass must read as a lit pane on any light palette and as smoked glass on any
-dark one, and a section's tile is an identity mark that must look the same in
-every theme — the same reasoning as the neutral `glass-shadow` rest shadow. Adding one
-of these takes a `:root` line plus a `[data-mode="light"]` line and no allowlist
-work; adding a color a pack should be able to change takes the role path below.
+They are fixed on purpose — the glass must read as a lit pane on any light
+palette and as smoked glass on any dark one — the same reasoning as the neutral
+`glass-shadow` rest shadow. Adding one of these takes a `:root` line plus a
+`[data-mode="light"]` line and no allowlist work; adding a color a pack should be
+able to change takes the role path below.
+
+**Settings icon tiles are fixed unless a pack opts in.** The `--tile-*` set
+behind the Settings section icons (`src/styles/liquid-glass.css`) is not on the
+allowlist. It is fixed on purpose: a section's tile is an identity mark, so by
+default it is the same system hue, with one white glyph ink, in every theme,
+custom ones included. An installed pack may opt in to its own palette with one
+`theme.json` key:
+
+```json
+"settingsTiles": "palette"
+```
+
+The default is `"fixed"`, and install refuses any other value. In a pack that
+opts in, each hue reads a palette role instead, and its glyph reads that role's
+own `-fg` ink, so the rail follows the roles the pack already sets.
+`buildCustomThemeCss` emits that mapping only for such a pack, on the tile
+element itself (`[data-icon-tile]`, set by `SidePanelLayout`), so a `--tile-*`
+hue read anywhere else keeps its fixed value: the global-memory avatar
+(`MemoryStoreCard`) paints `--tile-blue` in every theme. An editor theme has no
+`theme.json` and keeps the fixed hues.
+
+The opt-in mapping (`SETTINGS_TILE_ROLES` in `src/hooks/themeCss.ts`):
+
+| Tile hue | Fill | Glyph |
+|---|---|---|
+| gray | `--muted` | `--muted-fg` |
+| blue, teal | `--info` | `--info-fg` |
+| green | `--ok` | `--ok-fg` |
+| indigo | `--accent` | `--accent-fg` |
+| orange | `--warn` | `--warn-fg` |
+| pink, purple | `--aim` | `--aim-fg` |
+| red | `--danger` | `--danger-fg` |
+
+The glyph's contrast is the role pair's. A role the pack omits keeps the `:root`
+pair. An ink the pack omits is derived (above): black or white on a saturated
+fill, which clears 4.5:1 on any opaque fill, and `--bg` on the gray tile's
+`--muted`, which reads as well as the pack's own secondary text does on its page.
+An ink the pack declares is used as written, as it already is on that role's
+filled buttons. `src/test/SidePanelLayout.iconTile.test.tsx` pins that every hue
+the Settings tabs use maps onto an allowlisted role and that role's own ink, that
+sparse packs declaring no ink clear 4.5:1 on every tile, that a pack without the
+key gets no mapping, and that no stylesheet rule reassigns a `--tile-*` hue for
+a custom theme.
 
 ## Adding a new color role
 
@@ -407,9 +448,15 @@ be a single compound:
   ignored by the check.
 
 An `@media` block is recursed into with its wrapper preserved and its inner rules
-filtered the same way; every other at-rule is dropped. A kept rule's declaration
+filtered the same way; every other at-rule is dropped. A kept rule that nests rules
+(CSS Nesting) keeps its own declarations, and each inner rule is checked as the
+selector the browser resolves it to: `&` is the parent, and an inner selector
+without `&` is a descendant of the parent, which the no-combinator rule refuses.
+So `.topbar { &:hover { … } }` is kept and `.topbar { .other { … } }` is dropped.
+A kept rule's declaration
 body is then denylisted (`@import`, `expression()`, `javascript:`, `-moz-binding`,
-an external `url()`), both raw and after CSS escape-decoding, so an escaped token
+an external `url()`, an `image-set()` with an http(s) or protocol-relative string),
+both raw and after CSS escape-decoding, so an escaped token
 cannot hide from the scoper.
 
 **Install-time forbidden selectors.** The backend has its own, independent check.
@@ -418,9 +465,13 @@ pack outright if its `overrides.css` contains any of `iframe`, `script`,
 `[data-auth]`, `.token`, `.credential`, `#app-root`, matched case-insensitively
 against both the raw text and a comment-stripped, escape-decoded copy. The same
 module also rejects rules that could hijack the viewport or block interaction
-(`z-index` above 9999, `display:none`, `pointer-events:none`, a
-viewport-covering `position:fixed`), with an exemption for purely decorative
-`body::before` / `body::after`.
+(`z-index` above 9999 or set through `var()` or another function,
+`display:none`, `pointer-events:none`, a viewport-covering `position:fixed`: all
+four sides pinned at 0 through physical or logical insets, or a width or height of
+50 or more in a viewport unit or `%`), with an exemption for purely decorative
+`body::before` / `body::after`. It reads names and values after CSS
+escape-decoding, and reads a nesting rule's own declarations as well as its inner
+rules.
 
 The two layers are deliberately different models: install-time is a denylist that
 refuses the pack with an explainable error, and the runtime scoper is the positive

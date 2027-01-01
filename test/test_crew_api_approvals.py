@@ -35,6 +35,9 @@ AS_OWNER = {"X-Test-User": OWNER}
 AS_APP = {"X-Test-User": "notely", "X-Test-App": "notely"}
 LIST = "/v1/crew/owner/approvals"
 SLOT = "selected"
+# What a flag reason quotes of the call. It holds spaces, so no ``apr_`` hex id or other
+# random id in a row can hold it by chance (D6).
+QUOTED = "rm the quoted call"
 
 
 def _valid(name: str, body: Any) -> None:
@@ -1688,3 +1691,155 @@ async def test_an_answer_the_layer_refused_is_409_and_settles_nothing(client, mo
     )
     assert not future.done()
     assert await _listed(client) == [row]
+
+
+# ── what the engine said of the request ──────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_an_approval_names_its_call_its_options_and_its_chat(client, tmp_path, monkeypatch):
+    from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+    from kiro_crew.dashboard.crew_api_chat_rows import chat_id, id_key
+    from kiro_crew.dashboard.crew_tool_data import ApprovalAsk, hold_ask
+    from kiro_crew.dashboard.token_secret import _get_secret
+
+    state = client.state
+    future = _native(state, "rid", tool_call_id="call-9")
+    slot = state._slots[SLOT]
+    slot.append("user", "go", "msg")
+    options = [
+        {"id": "once", "kind": "allow_once", "label": "Allow"},
+        {"id": "no", "kind": None, "label": None},
+    ]
+    hold_ask(future, ApprovalAsk("call-9", options, False, False))
+    task = await _background(state, "rid-bg")
+    try:
+        waiting, background = await _listed(client)
+        if waiting["tool"] != "shell":
+            waiting, background = background, waiting
+        chat = chat_id(id_key(_get_secret()), slot_history_key(slot))
+        said = {"tool_call_id": "call-9", "options": options, "chat": chat}
+        said["options_truncated"] = said["tool_call_id_truncated"] = False
+        said["marks"] = None
+        nothing = dict.fromkeys(said)
+        assert waiting["crew"] == said
+        assert background["crew"] == nothing
+        # The options are shown, never taken: only allow and deny answer.
+        path = _decision(waiting["id"])
+        refused = await client.post(path, json={"decision": "once"}, headers=AS_OWNER)
+        assert refused.status == 400 and not future.done()
+        answered = await client.post(path, json={"decision": "allow"}, headers=AS_OWNER)
+        assert (await answered.json())["crew"] == said
+        # A cleared chat is another chat: the approval of the old one names neither.
+        with monkeypatch.context() as cleared:
+            cleared.setattr(
+                "kiro_crew.dashboard.chat_utils_slots.slot_history_key",
+                lambda _slot: "dashboard:new",
+            )
+            read = await client.get(f"{LIST}/{waiting['id']}", headers=AS_OWNER)
+            assert (await read.json())["crew"] == {**said, "chat": None}
+        async with _serve(_state(tmp_path, monkeypatch)) as restarted:
+            read = await restarted.get(f"{LIST}/{waiting['id']}", headers=AS_OWNER)
+            body = await read.json()
+            _valid("OwnerApproval", body)
+            assert body["crew"] == nothing
+    finally:
+        await _cancel(task)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("card", "says"),
+    [
+        (
+            {"safety_flagged": "1", "safety_flag_reason": f"It sends {QUOTED}."},
+            {"safety_flagged": True},
+        ),
+        ({"aws_first_use": "1"}, {"aws_first_use": True}),
+        (
+            {"soft_confirm": "row-7", "soft_confirm_why": "It deletes data."},
+            {"cannot_be_undone": "It deletes data."},
+        ),
+        (
+            {"deny_override_rule": "r", "deny_override_irreversible": "It deletes data."},
+            {"cannot_be_undone": "It deletes data."},
+        ),
+        ({"outlives_turn": "1"}, None),
+    ],
+)
+async def test_an_approval_says_what_its_card_warns_of(client, card, says):
+    _native(client.state, "rid", **card)
+    (row,) = await _listed(client)
+    _valid("OwnerApproval", row)
+    nothing = {"safety_flagged": False, "aws_first_use": False, "cannot_be_undone": None}
+    assert row["crew"]["marks"] == (None if says is None else {**nothing, **says})
+    # Why the check flagged the call quotes the call: that is on the chat's own card alone.
+    assert QUOTED not in json.dumps(row)
+
+
+@pytest.mark.asyncio
+async def test_a_background_approval_says_it_too(client):
+    task = asyncio.get_running_loop().create_task(
+        client.state.request_approval("rid-bg", "cron", "aws", aws_first_use="1")
+    )
+    try:
+        await async_wait_until(
+            lambda: "rid-bg" in client.state._pending_approvals,
+            describe=lambda: "the approval never registered",
+        )
+        (row,) = await _listed(client)
+        assert row["crew"]["marks"]["aws_first_use"] is True
+    finally:
+        await _cancel(task)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["cron", "subagent"])
+async def test_a_background_call_the_engine_flagged_says_so(client, source):
+    """From the engine's request to both reads, through the approver of a background run."""
+    from test_background_approval_routing import _event, _make_gateway
+
+    gateway = _make_gateway()
+    gateway.dashboard_state = client.state
+    event = _event()
+    event.kas_flagged = f"Kiro flagged this: it sends {QUOTED}."
+    task = asyncio.ensure_future(gateway._interactive_approval(source)(event, ""))
+    try:
+        await async_wait_until(
+            lambda: bool(client.state._pending_approvals),
+            describe=lambda: "the approval never registered",
+        )
+        (row,) = await _listed(client)
+        response = await client.get(f"{LIST}/{row['id']}", headers=AS_OWNER)
+        one = await response.json()
+        for read in (row, one):
+            _valid("OwnerApproval", read)
+            assert read["crew"]["marks"] == {
+                "safety_flagged": True,
+                "aws_first_use": False,
+                "cannot_be_undone": None,
+            }
+            # Why it was flagged quotes the call.
+            assert QUOTED not in json.dumps(read)
+    finally:
+        await _cancel(task)
+
+
+@pytest.mark.asyncio
+async def test_a_chat_the_list_leaves_out_is_not_named(client):
+    _native(client.state, "rid", tool_call_id="call-9")
+    client.state._slots[SLOT]._app = "notely"
+    (row,) = await _listed(client)
+    assert row["crew"].pop("tool_call_id") == "call-9"
+    names = ("tool_call_id_truncated", "options", "options_truncated", "marks", "chat")
+    assert row["crew"] == dict.fromkeys(names)
+
+
+@pytest.mark.asyncio
+async def test_an_unread_chat_list_still_lists_the_approval(client, monkeypatch):
+    from kiro_crew.dashboard import crew_api_chats
+
+    monkeypatch.setattr(crew_api_chats, "_Context", Mock(side_effect=OSError("no secret")))
+    _native(client.state, "rid", tool_call_id="call-9")
+    (row,) = await _listed(client)
+    assert row["crew"]["chat"] is None and row["crew"]["tool_call_id"] == "call-9"

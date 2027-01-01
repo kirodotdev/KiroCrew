@@ -1,5 +1,6 @@
 ---
 title: Agent self-tagging on the board — governed self-tagging via a protected grants store
+summary: "v1 is on main via [#7779](https://github.com/kirodotdev/KiroCrew/pull/7779) (`780e75e2d`): the `chat_tag` session directive (`mcp_tools/control_parts/directive.py`, applied in `dashboard/session_directive_apply.py`), the protected grants store `dashboard/chat_tag_grants.py` under the masked and fenced `tag-grants` leaf with its HMAC provenance chain and boot seed, the `[BOARD]` context line in `context.py`, the per-tag `agent` policy on the tag PATCH, and strict-boolean `status` validation. [#12983](https://github.com/kirodotdev/KiroCrew/pull/12983) merged as `42e7c8720e`: protected provenance-required identity minting is limited to verified owner-browser creates, explicit owner adoption restores legacy/custom tag identity, internal MCP creates remain rowless, and `TagManagerList` provides the per-tag policy UI with keyboard-complete radio semantics. Open and tracked by [#7774](https://github.com/kirodotdev/KiroCrew/issues/7774): ambient provenance, history and undo; governed folder/session movement including conductor-over-children; proposal confirmation; and movement budgets/anti-oscillation."
 status: partial
 author: jeeshofone
 created: 2026-09-16
@@ -256,6 +257,8 @@ has no tags, and `(none)` renders when all tags are human-only.
 
 - **Named refusals** surface as the directive result string:
   `tag_policy_denied:<id>` (not agent-writable for the op), `unknown_tag:<id>`,
+  `ambiguous_tag_name:<name>` (two or more tags share the name; it lists their
+  ids and is answered before any grant check),
   `status_tag_requires_set_state:<id>` (a status id smuggled through `add`),
   `not_a_status_tag:<id>` (`set_state` on a non-status tag),
   `status_identity_unprotected:<id>` (a vocabulary status tag with no protected
@@ -273,7 +276,9 @@ has no tags, and `(none)` renders when all tags are human-only.
 
 `POST /api/chat/tags` and `PATCH /api/chat/tags/{id}` return `400
 invalid_status` for a non-boolean `status` where coercion would turn a string
-such as `"false"` into true. PATCH accepts
+such as `"false"` into true. PATCH refuses a rename onto a name another tag
+has, compared lowered as create does, with `409 name_taken`, and changes no
+field of that request. PATCH accepts
 `agent: add-remove | add-only | none` only for tags carrying a protected
 identity row. `GET /api/chat/tags` remains a JSON list; each copied row includes
 `agent`, `agent_provenanced`, and `agent_store_degraded`, and none of those

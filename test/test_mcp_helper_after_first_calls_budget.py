@@ -16,12 +16,14 @@ in for it:
 
 - A named list (:data:`FORBIDDEN_AFTER_THE_FIRST_CALLS`) says which known heavy graph came
   back. It holds on every platform.
-- :data:`BASELINE_FILE` lists, per server, what is loaded then beyond the bare
-  interpreter's startup set (``site``, ``.pth`` hooks, ``sitecustomize``, which differ
-  between virtual environments, not between commits): each ``kiro_crew`` module by name,
-  and each other top-level package (``xml``, ``croniter``), since submodules of the
-  standard library and of unpinned dependencies move between releases; build and
-  private names (``_sysconfigdata_*``, ``_cython_*``, ``_uuid``) are left out. A module or package loaded now
+- :data:`BASELINE_FILE` lists, per server, what is loaded then beyond a bare ``-S``
+  interpreter's startup set: each ``kiro_crew`` module by name, and each other top-level
+  package (``xml``, ``croniter``), since submodules of the standard library and of
+  unpinned dependencies move between releases; build and private names
+  (``_sysconfigdata_*``, ``_cython_*``, ``_uuid``) are left out. The measured process
+  adds the interpreter's site directories to its hook-free ``-S`` search path; no
+  ``.pth`` import line, ``sitecustomize`` or ``usercustomize`` hook runs in it, so host
+  startup hooks cannot enter the baseline. A module or package loaded now
   that the list lacks fails, however small. A ``kiro_crew`` module the list holds that does not load
   fails too, so the list stays exact: loading fewer modules is the goal, and the change
   that does it lowers the list in the same PR (run ``--update``), the way the repository's
@@ -31,8 +33,16 @@ in for it:
   total or headroom to use up. It holds on :data:`BASELINE_PLATFORM`, the CI lane the
   list is read on; ``--update`` refuses to run anywhere else.
 
-The modules cannot see memory that grows without a new module (a large table built at
-import, a module that grows); that is the price of not reading RSS.
+A module list cannot see a module that grows, so one more check compares this change
+with its merge base: it compiles each server's listed ``kiro_crew`` modules at the base
+and here, with the same Python (``-OO``, no line tables, then the length of
+``marshal.dumps``, see :func:`_code_bytes`), and fails when this change grows one
+server's start-up code by more than :data:`CODE_GROWTH_BYTES`, unless the pull request
+body has a ``Helper code growth: <why>`` line. No size is stored, so nothing on ``main``
+goes stale and a change that was green cannot turn ``main`` red. Not seen: many changes
+that each grow a server by less than the limit (the daily helper memory reading shows
+their sum), and memory a module builds at import from small code (a large computed
+table); that is the price of not reading RSS.
 
 A failure names the import that began each new graph. Move that import into the function
 that needs it (a lazy import), or, when the module must load there (a line-cap split
@@ -49,11 +59,17 @@ from __future__ import annotations
 
 import contextlib
 import http.server
+import importlib.util
 import json
+import marshal
+import os
+import re
+import site
 import socketserver
 import subprocess
 import sys
 import threading
+import types
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -70,6 +86,26 @@ BASELINE_FILE = Path(__file__).resolve().parent / "mcp_helper_after_first_calls_
 
 #: The interpreter the baseline is read on and held on: the Linux CI lane.
 BASELINE_PLATFORM = "linux 3.12"
+
+#: How much one pull request may grow one server's start-up ``kiro_crew`` code (see
+#: :func:`_code_bytes`) without saying why. Both sides are compiled by the same Python,
+#: so an unchanged module gives the same bytes and the limit is not room for noise:
+#: about one or two new functions of the size the start-up modules hold.
+CODE_GROWTH_BYTES = 2 * 1024
+
+#: The pull request body line that lets one change grow past :data:`CODE_GROWTH_BYTES`.
+_GROWTH_OPT_OUT = re.compile(r"^[ \t>*-]*Helper code growth:[ \t]*(\S.*)$", re.I | re.M)
+
+#: Set to a revision to measure against it instead of the merge base.
+_GROWTH_BASE_ENV = "HELPER_CODE_GROWTH_BASE"
+
+_ROOT = Path(__file__).resolve().parents[1]
+_SPEC = importlib.util.spec_from_file_location(
+    "ratchet_scope", _ROOT / "scripts" / "ratchet_scope.py"
+)
+assert _SPEC is not None and _SPEC.loader is not None
+ratchet_scope = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(ratchet_scope)
 
 #: server -> the calls a chat sends it first (the whole-chat rig's workload). The three
 #: with no calls are read idle: booted, listed, handlers imported.
@@ -172,13 +208,19 @@ _MARK = "AFTER-FIRST-CALLS "
 #: The first id of the ``tools/call`` requests; ``initialize`` is 1 and ``tools/list`` 2.
 _FIRST_CALL_ID = 10
 
+# shortcut: a dependency reachable only through a plain .pth path line other than src is
+# not on the measured path; read .pth path lines (never import lines) if one appears.
+_SITE_DIRS = site.getsitepackages()
+
 #: ``argv`` is ``["-c", "<command>"]``, the shape the package's ``__init__`` reads to
-#: start a server without OpenSSL. A finder records who imported each module, for the
-#: failure message. The server then runs as a chat runs it: the entry, its entry
+#: start a server without OpenSSL. ``-S`` keeps startup hooks out and the probe adds the
+#: interpreter's site directories back. A finder records who imported each module, for
+#: the failure message. The server then runs as a chat runs it: the entry, its entry
 #: function and its stdio loop, which answers the requests the test writes to stdin and
 #: returns at EOF. What is loaded then is the reading.
 _PROBE = f"""
 import sys
+sys.path.extend({_SITE_DIRS!r})
 
 startup = set(sys.modules)
 importers = {{}}
@@ -321,7 +363,7 @@ def _read_all(tmp_root: Path, port: int) -> dict[str, dict]:
                     model.truncate(mcp_no_openssl.MODEL_MIN_BYTES + 1)
                 out, err = tmp_path / "stdout.txt", tmp_path / "stderr.txt"
                 child = subprocess.Popen(
-                    [sys.executable, "-c", _PROBE, command],
+                    [sys.executable, "-S", "-c", _PROBE, command],
                     env=_child_env(
                         tmp_path,
                         KIROCREW_PROJECT_DIR=str(tmp_path),
@@ -405,6 +447,100 @@ def _held(reading: dict) -> set[str]:
     return {key for key in keys if key is not None} - {_key(name) for name in startup}
 
 
+def _without_line_tables(code: types.CodeType) -> types.CodeType:
+    consts = tuple(
+        _without_line_tables(const) if isinstance(const, types.CodeType) else const
+        for const in code.co_consts
+    )
+    return code.replace(co_consts=consts, co_linetable=b"")
+
+
+def _code_bytes(name: str, source: bytes) -> int:
+    """The bytes of module *name*'s code as an optimized helper loads it: compiled under
+    its own name (so no path is in it) with ``-OO`` (the launcher's optimized start drops
+    docstrings and asserts), without line tables (they move between patch releases),
+    marshalled as a ``.pyc`` holds it."""
+    code = compile(source, name, "exec", dont_inherit=True, optimize=2)
+    # nosemgrep: python.lang.security.audit.marshal.marshal-usage -- dumps this checkout's own code to count bytes; nothing is loaded
+    return len(marshal.dumps(_without_line_tables(code)))
+
+
+def _blobs_at(base: str, paths: list[str]) -> dict[str, bytes]:
+    """``{path: bytes}`` for each of *paths* that exists at revision *base* (one git call)."""
+    asks = [f"{base}:{path}" for path in paths]
+    out = subprocess.run(
+        ["git", "cat-file", "--batch"],
+        cwd=_ROOT,
+        input="\n".join(asks).encode() + b"\n",
+        capture_output=True,
+        check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    ).stdout
+    blobs: dict[str, bytes] = {}
+    at = 0
+    for path in paths:
+        end = out.index(b"\n", at)
+        header = out[at:end].split()
+        at = end + 1
+        if header[-1] != b"missing":
+            size = int(header[2])
+            blobs[path] = out[at : at + size]
+            at += size + 1
+    return blobs
+
+
+def _sizes_at(base: str | None, names: set[str]) -> dict[str, int]:
+    """``{module: code bytes}`` for each ``kiro_crew`` module in *names* with a source
+    file in the working tree (*base* ``None``) or at revision *base*."""
+    candidates = {}
+    for name in names:
+        stem = "src/" + name.replace(".", "/")
+        candidates[name] = (stem + ".py", stem + "/__init__.py")
+    if base is None:
+        blobs = {
+            path: (_ROOT / path).read_bytes()
+            for paths in candidates.values()
+            for path in paths
+            if (_ROOT / path).is_file()
+        }
+    else:
+        blobs = _blobs_at(base, [path for paths in candidates.values() for path in paths])
+    sizes = {}
+    for name, paths in candidates.items():
+        found = [path for path in paths if path in blobs]  # path-text-ok: our own keys
+        if found:
+            sizes[name] = _code_bytes(name, blobs[found[0]])
+    return sizes
+
+
+def _growth(
+    was: dict[str, int], was_listed: set[str], now: dict[str, int], now_listed: set[str]
+) -> tuple[int, dict[str, int]]:
+    """``(bytes one server's listed code grew, {module: bytes it moved})``: the sum of
+    *now* over *now_listed* minus the sum of *was* over *was_listed*."""
+    moved = {
+        name: (now.get(name, 0) if name in now_listed else 0)
+        - (was.get(name, 0) if name in was_listed else 0)
+        for name in was_listed | now_listed
+    }
+    return sum(moved.values()), {name: delta for name, delta in moved.items() if delta}
+
+
+def _growth_reason(body: str) -> str | None:
+    """The reason a pull request body gives on its ``Helper code growth:`` line, if any."""
+    found = _GROWTH_OPT_OUT.search(body or "")
+    return found.group(1).strip() if found else None
+
+
+def _pull_request_body() -> str:
+    """The pull request body this CI run was started with (empty off a pull request)."""
+    path = os.environ.get("GITHUB_EVENT_PATH", "")
+    if not path or not Path(path).is_file():
+        return ""
+    event = json.loads(Path(path).read_text(encoding="utf-8"))
+    return (event.get("pull_request") or {}).get("body") or ""
+
+
 def _platform() -> str:
     return f"{sys.platform} {sys.version_info[0]}.{sys.version_info[1]}"
 
@@ -429,6 +565,13 @@ def gateway_port() -> Iterator[int]:
 @pytest.fixture(scope="module")
 def readings(tmp_path_factory: pytest.TempPathFactory, gateway_port: int) -> dict[str, dict]:
     return _read_all(tmp_path_factory.mktemp("after_first_calls"), gateway_port)
+
+
+def test_each_server_starts_without_startup_hooks(readings: dict[str, dict]) -> None:
+    for command, reading in readings.items():
+        assert not {"site", "sitecustomize", "usercustomize", "_virtualenv"} & set(
+            reading["startup"]
+        ), command
 
 
 def test_the_baseline_names_every_budgeted_server() -> None:
@@ -508,6 +651,62 @@ def test_every_listed_package_module_still_loads(command: str, readings: dict[st
 
 
 _UPDATE = "PYTHONPATH=src python test/test_mcp_helper_after_first_calls_budget.py --update"
+
+
+def test_growth_is_this_change_against_its_base() -> None:
+    a, b = "kiro_crew.a", "kiro_crew.b"
+    assert _growth({a: 100, b: 100}, {a, b}, {a: 100, b: 100}, {a, b}) == (0, {})
+    assert _growth({a: 100}, {a}, {a: 150, b: 40}, {a, b}) == (90, {a: 50, b: 40})
+    assert _growth({a: 100, b: 100}, {a, b}, {a: 300}, {a}) == (100, {a: 200, b: -100})
+    assert _growth_reason("x\nHelper code growth: the new card table loads at start\n") == (
+        "the new card table loads at start"
+    )
+    assert _growth_reason("- helper code growth: none") == "none"
+    assert _growth_reason("no Helper code growth: here") is None
+    assert _growth_reason("Helper code growth:   \n") is None
+    assert _growth_reason("") is None
+
+
+def test_this_change_grows_no_server_code_past_the_limit() -> None:
+    """Catches a module that grows, which the module list cannot see; measured against
+    this change's own merge base, so a change that was green cannot turn ``main`` red."""
+    servers = _listed_baseline()["servers"]
+    if os.environ.get("GITHUB_ACTIONS") and os.environ.get("GITHUB_EVENT_NAME") != ("pull_request"):
+        pytest.skip("only a pull request has one change and a body to measure")
+    base, how = ratchet_scope.change_merge_base(_GROWTH_BASE_ENV, cwd=_ROOT)
+    if base is None:
+        pytest.skip(f"no base to measure this change against: {how}")
+    shown = ratchet_scope.show_at(base, "test/" + BASELINE_FILE.name, cwd=_ROOT)
+    base_servers = json.loads(shown)["servers"] if shown else servers
+    now_listed = {c: {n for n in servers[c] if _is_package(n)} for c in servers}
+    was_listed = {c: {n for n in base_servers.get(c, ()) if _is_package(n)} for c in servers}
+    now = _sizes_at(None, set().union(*now_listed.values()))
+    was = _sizes_at(base, set().union(*was_listed.values()))
+    lines = []
+    for command in sorted(servers):
+        grew, moved = _growth(was, was_listed[command], now, now_listed[command])
+        if grew <= CODE_GROWTH_BYTES:
+            continue
+        lines.append(
+            f"{command}: start-up kiro_crew code grew {grew:+,} B (limit {CODE_GROWTH_BYTES:,} B):"
+        )
+        for name in sorted(moved, key=lambda name: (-moved[name], name)):
+            if moved[name] > 0:
+                lines.append(f"  {moved[name]:+,} B  {name}")
+    if not lines:
+        return
+    reason = _growth_reason(_pull_request_body())
+    if reason:
+        print(f"helper code growth allowed by the pull request body: {reason}")
+        return
+    lines.insert(0, f"Measured against {base[:12]} ({how}).")
+    lines.append(
+        "Fix: keep the new code off the servers' start and first-call path (move it into a "
+        "module only the call that needs it imports), or shrink what grew. If it must load "
+        "there, add a line `Helper code growth: <what grew and why>` to the pull request "
+        "body, then push (a re-run reads the body the run started with)."
+    )
+    pytest.fail("\n".join(lines), pytrace=False)
 
 
 def _listed_baseline() -> dict:

@@ -1,5 +1,6 @@
 # The policy-floor pip upgrade says to run it from your own terminal
 
+Summary: When a plain `pip` install is below the policy minimum, the version-compliance log line says to run its in-place upgrade and the restart from your own terminal; the `kirocrew update` print and the extras install commands keep their text.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-08
 

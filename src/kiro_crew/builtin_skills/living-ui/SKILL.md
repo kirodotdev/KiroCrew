@@ -1,6 +1,6 @@
 ---
 name: living-ui
-description: "Use when building an animated or interactive widget, explainer or dashboard page: how motion feels, where the eye goes, where words sit, reduced motion, keyboard and screen readers. Style-neutral: it never picks colours, fonts or shapes. Pairs with the widgets skill."
+description: "Use when building an animated or interactive widget, explainer or dashboard page: motion feel, where eye and words go, reduced motion, keyboard and screen readers. Style-neutral; pairs with widgets."
 ---
 
 # Living UI
@@ -141,7 +141,10 @@ file.
    shoot again.
 
 `examples/build-queue.html` beside this file passes this check; start from it.
-The preview has no Tailwind runtime, so Tailwind classes show unstyled there.
+The preview has no Tailwind runtime and no widget kit, so Tailwind and kit
+classes show unstyled there. For a widget with the kit's `kc` root, check it
+with the `widgets` skill's lint instead: it draws the kit and saves the
+pictures.
 With no browser backend, say that you checked the code, not the pixels. A
 Dashboard page still goes through the check `dashboard_save` runs.
 

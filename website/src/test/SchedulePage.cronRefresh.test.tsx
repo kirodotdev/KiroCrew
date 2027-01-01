@@ -4,6 +4,8 @@ import { act } from 'react'
 import { createTestStore, renderWithProviders } from './helpers'
 import { triggerCronRefresh, triggerRefresh } from '../store/dashboardSlice'
 import SchedulePage from '../pages/SchedulePage'
+import { useQuery } from '@tanstack/react-query'
+import { cronJobsQuery } from '../api/cronJobsQuery'
 import type { CronJob } from '../types'
 
 // The Schedule page re-reads its job list when the cron caches go stale, not on
@@ -44,6 +46,20 @@ describe('Schedule page reload', () => {
     // The same path does count a cron refresh, so the check above could see one.
     act(() => { store.dispatch(triggerCronRefresh()) })
     expect(vi.mocked(api).crons.mock.calls.length).toBe(reads + 1)
+  })
+
+  it('opens on the read the rail has in flight for the same list', async () => {
+    const { api } = await import('../api/client')
+    let answer!: (r: { jobs: CronJob[] }) => void
+    vi.mocked(api).crons.mockReturnValue(new Promise(resolve => { answer = resolve }))
+    // The rail mounts with the shell, before the page's own chunk.
+    function Rail() { useQuery(cronJobsQuery); return null }
+    const store = createTestStore()
+    renderWithProviders(<><Rail /><SchedulePage /></>, { store })
+    expect(api.crons).toHaveBeenCalledTimes(1)
+    await act(async () => { answer({ jobs: [JOB] }) })
+    expect(await screen.findByText('Nightly report')).toBeInTheDocument()
+    expect(api.crons).toHaveBeenCalledTimes(1)
   })
 
   it('re-reads the job list when the cron caches go stale', async () => {

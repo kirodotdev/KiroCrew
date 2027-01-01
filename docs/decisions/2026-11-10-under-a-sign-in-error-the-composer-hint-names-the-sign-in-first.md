@@ -1,5 +1,6 @@
 # Under a sign-in error the composer's hint names the sign-in first
 
+Summary: While a sign-in error is the newest row of a chat, the composer's interrupted hint names the sign-in first ("follow the message above, then press Resume or send your message again") instead of offering Resume alone.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-10
 

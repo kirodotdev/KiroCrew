@@ -182,13 +182,10 @@ export function ApprovalFlowSection() {
   const live = step ? stepText(step, c) : i18nT(CASE_BLURB_KEY[c.id])
 
   return (
-    <SettingsSection title={i18nT('pages.settings.securityPanel.approvalFlow.title')}>
-      <div className="flex flex-col gap-3 text-[13px] leading-relaxed text-muted max-w-[720px] mb-4">
-        <p>{i18nT('pages.settings.securityPanel.approvalFlow.intro_engines')}</p>
-        <p>{i18nT('pages.settings.securityPanel.approvalFlow.intro_ask')}</p>
-        <p>{i18nT('pages.settings.securityPanel.approvalFlow.intro_strictest')}</p>
-        <p>{i18nT('pages.settings.securityPanel.approvalFlow.intro_own_allow', { path: '~/.kiro/settings/permissions.yaml' })}</p>
-      </div>
+    <SettingsSection title={i18nT('pages.settings.securityPanel.approvalFlow.flow_title')}>
+      <p className="text-[13px] leading-relaxed text-muted max-w-[720px] mb-4">
+        {i18nT('pages.settings.securityPanel.approvalFlow.intro_own_allow', { path: '~/.kiro/settings/permissions.yaml' })}
+      </p>
 
       {/* One single-choice control: which case to tell. Arrows move the choice. */}
       <div role="radiogroup" aria-label={i18nT('pages.settings.securityPanel.approvalFlow.cases_label')} className="flex flex-wrap gap-2 mb-3">
@@ -305,10 +302,7 @@ export function ApprovalFlowSection() {
           </div>
         </section>
       </div>
-      <div className="flex flex-col gap-1 text-[12px] text-muted mt-3 max-w-[720px]">
-        <p>{i18nT('pages.settings.securityPanel.approvalFlow.footnote')}</p>
-        <p>{i18nT('pages.settings.securityPanel.approvalFlow.footnote_not_shown')}</p>
-      </div>
+      <p className="text-[12px] text-muted mt-3 max-w-[720px]">{i18nT('pages.settings.securityPanel.approvalFlow.footnote')}</p>
       <div className="sr-only" aria-live="polite">{live}</div>
     </SettingsSection>
   )

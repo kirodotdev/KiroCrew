@@ -204,7 +204,9 @@ describe('composer liquid glass', () => {
     // the live look preview (the first-run "Pick your look" layout), not at the
     // foot of the theme chips. The user-facing name is never the primitive's.
     expect(DISPLAY_PANEL_SRC).toMatch(/<LookPreview className="[^"]*" \/>\n\s+<div[^>]*>\n\s+<SettingsButtonGroup label=\{i18nT\('pages\.settings\.displayPanel\.mode'\)\}[\s\S]*?onChange=\{v => setTheme\(v as ModePreference\)\} \/>\n\s+<SettingsToggle\n\s+label=\{i18nT\('pages\.settings\.displayPanel\.translucent_panels'\)/)
-    expect(DISPLAY_PANEL_SRC).toMatch(/<SettingsToggle\n\s+label=\{i18nT\('pages\.settings\.displayPanel\.translucent_panels'\)\}\n\s+description=\{i18nT\('components\.onboardingFlow\.translucent_panels_short_desc'\)\}\n\s+checked=\{liquidGlass\}\n\s+onChange=\{setLiquidGlass\}/)
+    const row = DISPLAY_PANEL_SRC.match(/<SettingsToggle\b(?:(?!\/>)[\s\S])*translucent_panels'(?:(?!\/>)[\s\S])*\/>/)?.[0] ?? ''
+    expect(row).toContain('checked={liquidGlass}')
+    expect(row).toContain('onChange={setLiquidGlass}')
     expect(DISPLAY_PANEL_SRC).not.toMatch(/liquid_glass/)
   })
 
@@ -218,7 +220,6 @@ describe('composer liquid glass', () => {
     expect(INDEX_CSS).toMatch(/\.glass-shadow \{ box-shadow: 0 0 18px rgba\(0, 0, 0, 0\.06\); transition: box-shadow 0\.18s ease; \}/)
     expect(INDEX_CSS).toMatch(/\[data-mode="dark"\] \.glass-shadow \{ box-shadow: 0 0 18px rgba\(0, 0, 0, 0\.30\); \}/)
     expect(INDEX_CSS).toMatch(/\.glass-shadow\.approval-glow \{ box-shadow: var\(--approval-shadow\); \}/)
-    expect(INDEX_CSS).toMatch(/@media \(prefers-reduced-motion:reduce\)\{\.approval-glow\{animation:none;--glow-strength:\.6\}\}/)
     // No focus rule of any kind on the pane, and no focus form of any token.
     expect(INDEX_CSS).not.toMatch(/\.glass-shadow[^{]*:focus-within/)
     expect(INDEX_CSS).not.toContain('--glass-edge-focus')

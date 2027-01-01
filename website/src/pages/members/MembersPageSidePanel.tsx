@@ -9,10 +9,6 @@
  * the page's hook order: the Sessions tab's driving list (its committed order
  * and fold) and the Schedules draft's retention flags.
  *
- * CAPTURED: Settings > Developer > Feature Previews shows a screenshot of the
- * Crewmates page in its "See what it looks like" dialog. A visible change here
- * makes that picture stale — re-shoot with `scripts/capture-feature-previews.mjs`.
- *
  * The `MembersPage` facade calls each hook here at the point its code sits in
  * the page's hook order, which `MembersPage.owners.test.tsx` pins: React runs
  * a component's effects in registration order, so moving one is a behaviour
@@ -36,9 +32,7 @@ import BotSessionListSwitches from './BotSessionListSwitches'
 import { memberCapabilitiesLink, type CapabilityFix } from '../chat/ErrorCard'
 import { isDashboardPreview, withoutDashboardPreview } from './dashboardPreview'
 import { claimDashboardOnLoad } from './dashboardOnLoad'
-import { appendPaneDraftReply, suggestPaneDraft } from '../../utils/chatPaneDrafts'
 import { sendCardReply } from './sendCardReply'
-import { revealComposer } from '../chat/composerFocus'
 import { sessionTitleRoster } from '../../utils/sessionRoster'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
@@ -74,6 +68,10 @@ import { lookupClosedSession, noLaterPick, openClosedSession } from '../../lib/o
 import type { ClosedSessionActions } from '../../components/markdown/contexts'
 import { hearConfirms } from '../../components/ConfirmDialog'
 import { useAppDispatch, type RootState } from '../../store'
+import { stageDashboardDraft } from './crewDashboardStage'
+import { useChatPins } from '../../hooks/useChatPins'
+import { composerRowFor, requestMessageJump } from '../../lib/pendingMessageJump'
+import { selectSlotMessages } from '../../store/chatSlice'
 
 /** The chat side panel's right-dock mount preset — module-pure, so one
  *  constant serves every render. */
@@ -343,7 +341,7 @@ export function useMembersPageSidePanel({
   useEffect(() => { setOpenThreadMid(null) }, [confirmedSlot, threadsOn])
   const threadsQuery = useQuery({
     queryKey: threadsQueryKey(confirmedSlot || ''),
-    queryFn: () => threadsApi.summary(confirmedSlot),
+    queryFn: ({ signal }) => threadsApi.summary(confirmedSlot, signal),
     enabled: threadsOn && !!confirmedSlot,
     staleTime: 30_000,
   })
@@ -426,6 +424,34 @@ export function useMembersPageSidePanel({
     if (besideRef.current) setDockedOpen(true)
     else setOverlayOpen(true)
   }, [closeReplyThread, setDockedOpen, setOverlayOpen])
+  // The Pins tab of the bot's chat, fed by the same pins query its messages
+  // pin through. A pin's jump lands in the thread (`useCrewmateMessageJump`).
+  const { pins, loading: pinsLoading, listFailed: pinsLoadFailed, unpinById, error: pinsError, clearError: clearPinsError } = useChatPins(confirmedSlot || undefined)
+  // A failed unpin from the tab shows in the thread's pin notices (`hostPinError`).
+  const hostPinError = useMemo(() => ({ error: pinsError, onDismiss: clearPinsError }), [pinsError, clearPinsError])
+  const openMemberPins = useCallback(() => {
+    if (!confirmedSlot) return
+    tabsCtl.openView('pins')
+    revealPanelAfterOpen()
+  }, [confirmedSlot, tabsCtl, revealPanelAfterOpen])
+  const jumpToPin = useCallback((messageTs: string, mid?: string) => {
+    if (!confirmedSlot) return
+    // As an overlay the panel covers the thread the jump lands in.
+    if (!besideRef.current) setOverlayOpen(false)
+    requestMessageJump({ slotKey: confirmedSlot, ts: messageTs, mid })
+  }, [confirmedSlot, setOverlayOpen])
+  // Put in composer on a pinned message the person wrote: the thread lands on
+  // it and its full text (pastes expanded) joins the thread's draft, never
+  // sent, once its row is loaded (`useCrewmateMessageJump`). True only when
+  // the row is loaded now, so the button claims nothing a page-in may fail.
+  const pinStore = useStore<RootState>()
+  const putPinInComposer = useCallback((messageTs: string, mid?: string): boolean => {
+    if (!confirmedSlot) return false
+    if (!besideRef.current) setOverlayOpen(false)
+    requestMessageJump({ slotKey: confirmedSlot, ts: messageTs, mid, fill: true })
+    return !!composerRowFor(selectSlotMessages(pinStore.getState(), confirmedSlot), messageTs, mid)
+  }, [confirmedSlot, pinStore, setOverlayOpen])
+  const unpin = useCallback((id: string) => { void unpinById(id).catch(() => {}) }, [unpinById])
   // A Sessions row's Live shows that worker's browser big in this panel's
   // Preview tab, as on the chat page. Expand or Replay on the Bot's own browser
   // card in its thread keeps the full-screen sheet that card hosts: the host
@@ -680,7 +706,8 @@ export function useMembersPageSidePanel({
   }, [activeMemberName, beside, closeOverlay, openProfile, navigate, schedAtStakeRef, schedGuardRef])
 
   return {
-    panelDefaultW, profileCardW, activeMemberKey, tabsCtl, projectDir, hiddenViews, openMemberSideChat,
+    panelDefaultW, profileCardW, activeMemberKey, tabsCtl, projectDir, hiddenViews, openMemberSideChat, openMemberPins, hostPinError,
+    pins, pinsLoading, pinsLoadFailed, jumpToPin, putPinInComposer, unpin,
     activeThreadRunning: activeLiveSlot?.running === true,
     openCrewWorkLog, openBotCapabilities, openCrewView, sessionRoster, retryThreadsFlag, threadsFlagFailed, threadsFlagRetrying,
     threadsOn, openThreadMid, threadsQuery, closeReplyThread, threadHooks, setShownTabId,
@@ -710,12 +737,13 @@ interface MembersPageSidePanelProps {
   active: MemberRosterRow
   activeSlug: string
   activeMemberName: string
+  appStartSlot: string
 }
 
 /** The side panel, docked beside the thread or as an overlay, with the open reply thread over its tabs. */
 export function MembersPageSidePanel({
   layout, profileCard, drawers, rosterView, thread, sidePanel, profileFlight, navigation, activeName, active,
-  activeSlug, activeMemberName,
+  activeSlug, activeMemberName, appStartSlot,
 }: MembersPageSidePanelProps) {
   const { t } = useTranslation()
   // Files is the mate's own directory here, which its profile card already
@@ -734,6 +762,7 @@ export function MembersPageSidePanel({
     requestCloseOverlay, drivingSessions, openPanelSession, setOpenPanelSession, openSessionGuarded, slotsLoaded,
     setPanelSessionFocused, historySearchOpen, historySearchOnScreen, setHistorySearchHost, openHistorySearch, closeHistorySearch,
     browserFollowKeys, browserFollowTitles, watchSessionBrowser, sessionLinkKey, settleSessionLink, openBotCapabilities,
+    pins, pinsLoading, pinsLoadFailed, jumpToPin, putPinInComposer, unpin,
   } = sidePanel
   const { reduceMotion } = profileFlight
   const { openArtifactInPanel } = navigation
@@ -782,9 +811,9 @@ export function MembersPageSidePanel({
           // box; the person sends it. The composer is revealed (focused on
           // desktop) so the result of the click is where the reader looks. A
           // suggested prompt replaces the one before it while untouched...
-          onAct={activeSlot ? (text: string) => { suggestPaneDraft(activeSlot, text); revealComposer() } : undefined}
+          onAct={activeSlot ? (text: string) => stageDashboardDraft(activeSlot, text, false) : undefined}
           // ...while a page's reply is added after the others, so several cards are answered in one message.
-          onActKeep={activeSlot ? (text: string) => { appendPaneDraftReply(activeSlot, text); revealComposer() } : undefined}
+          onActKeep={activeSlot ? (text: string) => stageDashboardDraft(activeSlot, text, true) : undefined}
           // One click sends it into THIS crewmate's thread, only when the person turned
           // "Send replies in one click" on for it (off, the default: no send is offered,
           // so a page's `send` fills the composer exactly as `act` does and nothing
@@ -902,6 +931,7 @@ export function MembersPageSidePanel({
     // its last good key through a refusal, and that key now belongs to
     // another session, whose remembered size a drag here must not take.
     persistSlot: confirmedSlot,
+    appStartSlot,
     // The width, though, is the page's own, whatever thread the bot is on: a
     // wake or a check-in starts a new thread, and a drag in a Sessions chat
     // must not resize this panel.
@@ -913,6 +943,12 @@ export function MembersPageSidePanel({
     onActiveTabChange: setShownTabId,
     // The + menu's Search: the bot chat's own history search.
     onOpenHistorySearch: openHistorySearch,
+    pins,
+    pinsLoading,
+    pinsLoadFailed,
+    onJumpToPin: jumpToPin,
+    onPutPinInComposer: putPinInComposer,
+    onUnpin: unpin,
     projectDir,
     onFileOpen: openFile,
     onOpenWorkingTreeDiff: openWorkingTreeDiff,

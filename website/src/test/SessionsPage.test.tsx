@@ -48,7 +48,7 @@ function storeWith(slots: ChatSlot[], unread: string[] = []) {
     // Seeded slots represent a store that has already received its first SSE
     // frame; slotsLoaded:true is what distinguishes "loaded, and empty" from
     // "still loading" (the skeleton branch is tested separately).
-    dashboard: { ...state.dashboard, slots, unreadSlots: unread, slotsLoaded: true },
+    dashboard: { ...state.dashboard, connected: true, slots, unreadSlots: unread, slotsLoaded: true },
   })
 }
 

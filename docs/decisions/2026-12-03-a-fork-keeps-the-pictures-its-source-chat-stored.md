@@ -1,5 +1,6 @@
 # A fork keeps its own copy of the pictures its source chat stored, so deleting the source leaves them
 
+Summary: A fork keeps its own copy of each picture a copied user message names in the attachments store of the chat the fork copies from, whoever wrote the reference, so deleting that chat leaves them; any other path, a picture stored for a different chat included, is left as written (supersedes, in part, the 2026-11-06 entry's "a path the user typed is never copied" for that one case).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-03
 Supersedes: 2026-11-06-a-channel-picture-is-kept-with-its-session.md (in part: "a path the user typed is never copied", for a fork's copy of a file already in its source chat's attachments store only)

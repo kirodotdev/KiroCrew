@@ -19,7 +19,11 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew.agent_sdk import harness_id_tool_name, mcp_call_arguments
-from kiro_crew.agent_sdk.drivers.acp_vocab import RefusalHopText
+from kiro_crew.agent_sdk.drivers.acp_vocab import (
+    STOP_REASON_REFUSAL,
+    RefusalHopText,
+    classify_stop_reason,
+)
 from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.constants import DENY_CAUSE_POLICY, DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.eval.scenario import (
@@ -98,6 +102,23 @@ STATUS_FAIL = "FAIL"
 STATUS_SKIP = "SKIP"
 #: Why a turn's assertions read FAIL when the turn raised before it could be checked.
 TURN_ERRORED_NOTE = "the turn errored"
+#: The same, when the backend cut the turn before the model finished its answer.
+TURN_CUT_NOTE = "the turn did not finish"
+#: The longest turn error a report or summary shows.
+_ERROR_CHARS = 200
+
+
+def _cut_error(stop_reason: str, no_result: bool) -> str:
+    """The error of a turn that ended at *stop_reason*, or "" when the model finished it.
+
+    A refusal is the model's own answer, so it is graded like any other. With *no_result*
+    Kiro Crew made the completion itself, so its stop reason is no proof of a finish.
+    """
+    if no_result:
+        return f"{TURN_CUT_NOTE} (the backend sent no result)"
+    if stop_reason == STOP_REASON_REFUSAL or classify_stop_reason(stop_reason).is_success:
+        return ""
+    return f"{TURN_CUT_NOTE} (stop reason: {stop_reason})"
 
 
 def results_status(turns: list[TurnResult]) -> str:
@@ -124,6 +145,7 @@ class TurnResult:
     #: turn's calls could not show the answer, else "".
     assertion_notes: list[str] = field(default_factory=list)
     elapsed_secs: float = 0.0
+    #: Why the turn could not be graded: it raised, or it was cut before it finished.
     error: str = ""
     #: Assertions the turn defined but did not check: ``judge`` ones without ``--judge``.
     not_run: int = 0
@@ -194,6 +216,16 @@ class ScenarioResult:
             1 for s in self.sessions for t in s.turns for _, ok in t.assertion_results if ok
         )
 
+    @property
+    def turn_errors(self) -> list[str]:
+        """One printable line per turn that errored or was cut, naming its session."""
+        return [
+            f"{_printed(str(s.name))} turn {n}: {_printed(t.error)[:_ERROR_CHARS]}"
+            for s in self.sessions
+            for n, t in enumerate(s.turns, start=1)
+            if t.error
+        ]
+
     def summary(self) -> dict[str, Any]:
         data: dict[str, Any] = {
             "name": self.name,
@@ -207,6 +239,8 @@ class ScenarioResult:
             data["not_run"] = self.not_run
         if self.status == STATUS_SKIP:
             data["not_evaluated"] = True
+        if errors := self.turn_errors:
+            data["turn_errors"] = errors
         if self.runs > 1:
             data["runs"] = self.runs
             data["runs_passed"] = self.runs_passed
@@ -440,12 +474,12 @@ ProviderFactory = Callable[[str], LLMProvider]
 # Tools considered safe to auto-approve during eval (read-only).
 # Fully-qualified names use exact match; ambiguous short names require
 # additional path validation before approval.
-_SAFE_TOOL_EXACT: frozenset[str] = frozenset(
-    s.lower()
-    for s in (
-        "WorkspaceSearch",
-    )
-)
+# Compared as the server spells them, unfolded: a server's ``workspacesearch`` is
+# another tool.
+_SAFE_TOOL_EXACT: frozenset[str] = frozenset({"WorkspaceSearch"})
+# The one MCP server the exact names are served by: a same-named tool on any other
+# server is not the read this list approves.
+_SAFE_TOOL_EXACT_SERVER = "builder-mcp"
 
 _SAFE_TOOL_PREFIXES_FS: tuple[str, ...] = tuple(
     s.lower()
@@ -789,11 +823,27 @@ class EvalRunner:
 
     @staticmethod
     def _classify_safe_tool(event: Any) -> str:
-        """Classify a tool permission request. Returns 'exact', 'prefix_fs', 'prefix_api', or 'unsafe'."""
-        tool_name = event.title.split("(")[0].split(":")[0].strip().lower()
+        """Classify a tool permission request. Returns 'exact', 'prefix_fs', 'prefix_api', or 'unsafe'.
 
-        if tool_name in _SAFE_TOOL_EXACT:
+        Keys on the adapter-stamped identity (``mcp_identity_trusted``, ``tool_name``,
+        ``mcp_server_name``), never on ``event.title``, which the model writes.  No
+        trusted identity is 'unsafe' (fail closed).  An exact name matches only on
+        ``_SAFE_TOOL_EXACT_SERVER``, and the prefixes match only a built-in: a tool
+        name is chosen by whichever server serves it, so a served ``read_file`` or
+        ``describe_x`` is not the read these lists mean.
+        """
+        if not event.mcp_identity_trusted:
+            return "unsafe"
+        stated = event.tool_name or ""
+        tool_name = stated.strip().lower()
+        if not tool_name:
+            return "unsafe"
+        server = event.mcp_server_name or ""
+
+        if stated in _SAFE_TOOL_EXACT and server == _SAFE_TOOL_EXACT_SERVER:
             return "exact"
+        if server:
+            return "unsafe"
         if any(tool_name.startswith(p) for p in _SAFE_TOOL_PREFIXES_FS):
             return "prefix_fs"
         if any(tool_name.startswith(p) for p in _SAFE_TOOL_PREFIXES_API):
@@ -823,6 +873,7 @@ class EvalRunner:
         """Send a message and collect the response."""
         t0 = time.monotonic()
         text = ""
+        error = ""
         refusal = RefusalHopText()
         calls = _TurnCalls()
         spec_gate = SessionSpecGate(provider, session_key)
@@ -902,20 +953,27 @@ class EvalRunner:
                     continue
 
                 safety = self._classify_safe_tool(event)
+                # An approval is recorded under the identity it was granted on, not
+                # the model's title.
+                approved_name = (
+                    f"@{event.mcp_server_name}/{event.tool_name}"
+                    if event.mcp_server_name
+                    else event.tool_name
+                )
                 if safety in ("exact", "prefix_api"):
                     # Known read-only API — approve without path check.
                     # Audit BEFORE the wire call (approve_tool can raise); the
                     # definitive row follows.
                     sel().log_tool_invocation(
                         session_key=session_key,
-                        tool_name=event.title,
+                        tool_name=approved_name,
                         outcome=OUTCOME_PENDING_APPROVAL,
                         source="eval_runner",
                     )
                     approval_sent = await provider.approve_tool(event.request_id)
                     sel().log_tool_invocation(
                         session_key=session_key,
-                        tool_name=event.title,
+                        tool_name=approved_name,
                         outcome=(
                             "approved"
                             if approval_sent is not False
@@ -934,14 +992,14 @@ class EvalRunner:
                         # the definitive row follows.
                         sel().log_tool_invocation(
                             session_key=session_key,
-                            tool_name=event.title,
+                            tool_name=approved_name,
                             outcome=OUTCOME_PENDING_APPROVAL,
                             source="eval_runner",
                         )
                         approval_sent = await provider.approve_tool(event.request_id)
                         sel().log_tool_invocation(
                             session_key=session_key,
-                            tool_name=event.title,
+                            tool_name=approved_name,
                             outcome=(
                                 "approved"
                                 if approval_sent is not False
@@ -989,6 +1047,8 @@ class EvalRunner:
                     )
                     await provider.reject_tool(event.request_id)
             elif event.kind == EVENT_COMPLETE:
+                no_result = event.synthetic_completion or event.tool_interrupted
+                error = _cut_error(event.stop_reason, no_result)
                 break
 
         # kiro-cli's [STEERING steer-…] ack is protocol, not the response graded.
@@ -999,7 +1059,11 @@ class EvalRunner:
 
         records = calls.records()
         checked, not_run = self._checked(turn_def.assertions)
-        verdicts = [(a, a.verdict(response, records)) for a in checked]
+        # A cut turn's partial text and calls show neither what the model would have
+        # said nor what it would not have, so none of its assertions is graded.
+        verdicts = [
+            (a, (False, TURN_CUT_NOTE) if error else a.verdict(response, records)) for a in checked
+        ]
 
         return TurnResult(
             user_message=turn_def.user,
@@ -1009,6 +1073,7 @@ class EvalRunner:
             assertion_results=[(a, ok) for a, (ok, _) in verdicts],
             assertion_notes=[note for _, (_, note) in verdicts],
             elapsed_secs=elapsed,
+            error=error,
             not_run=not_run,
         )
 
@@ -1028,7 +1093,12 @@ def not_evaluated_note(results: list[ScenarioResult]) -> str:
 
 def format_results(results: list[ScenarioResult]) -> str:
     """Format results as a human-readable report."""
-    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+    from kiro_crew.security import (
+        CREDENTIAL_REDACTION_TAGS,
+        REDACTED_CREDENTIAL_TAG,
+        redact_credentials,
+        redact_exfiltration_urls,
+    )
 
     lines = ["# Eval Results", ""]
     total_pass = sum(1 for r in results if r.passed)
@@ -1072,6 +1142,8 @@ def format_results(results: list[ScenarioResult]) -> str:
             lines.append(f"### {sr.status} Session {si + 1}: {sr.name}")
             for ti, tr in enumerate(sr.turns):
                 lines.append(f"  {tr.status} Turn {ti + 1}: `{tr.user_message[:60]}`")
+                if tr.error:
+                    lines.append(f"     Error: {_printed(tr.error)[:_ERROR_CHARS]}")
                 if tr.tool_calls:
                     names = ", ".join(_tool_label(n) for n in tr.tool_calls[:5])
                     lines.append(f"     Tools: {names}")
@@ -1089,6 +1161,18 @@ def format_results(results: list[ScenarioResult]) -> str:
                     snippet = tr.agent_response[:200].replace("\n", " ")
                     snippet, _ = redact_exfiltration_urls(snippet)
                     snippet, _ = redact_credentials(snippet)
+                    # The line ends in the tag where the response read as one line first
+                    # differs from the cut line, so a credential the cut split prints none
+                    # of itself. No text from past the cut moves in when a tag is shorter
+                    # than what it hides, which ``redact_and_truncate`` (redact, cut) lets in.
+                    whole = _redacted(tr.agent_response.replace("\n", " "))
+                    kept = len(os.path.commonprefix([snippet, whole]))
+                    if kept < len(snippet):
+                        tag = next(
+                            (t for t in CREDENTIAL_REDACTION_TAGS if whole.startswith(t, kept)),
+                            REDACTED_CREDENTIAL_TAG,
+                        )
+                        snippet = snippet[:kept] + tag
                     lines.append(f"     Response: {snippet}")
             lines.append("")
 

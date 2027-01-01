@@ -1316,13 +1316,14 @@ class LLMPool:
         # Kept visible so a concurrent shutdown() that cancels the reaper can
         # still drain any workers it abandoned.
         self._reaping_workers: Optional[list[Worker]] = None
-        # `_idle_ttl` / `_pool_size` are read from config in start(), so a config
-        # write reaches them only through reconfigure(). Held on self because the
-        # watcher keeps a bound method weakly.
+        # `_idle_ttl` / `_pool_size` / `_effort` are read from config in start(), so a
+        # config write reaches them only through reconfigure(). Held on self because
+        # the watcher keeps a bound method weakly.
         self._config_sub = live.subscribe(
             "knowledge.pool_idle_ttl_secs",
             "knowledge.extraction_pool_size",
             "knowledge.extraction_backend",
+            "knowledge.extraction_effort",
             callback=self._on_config_change,
             name="LLMPool",
         )
@@ -1334,7 +1335,7 @@ class LLMPool:
         await self.reconfigure(getattr(change, "new").to_dict())
 
     async def reconfigure(self, config: Optional[dict] = None) -> None:
-        """Adopt a new idle TTL and, at the next idle boundary, a new pool size or pick.
+        """Adopt a new idle TTL and, at the next idle boundary, a new size, pick or effort.
 
         *config* is the already-loaded document to adopt; without one the config
         is read off the loop, which is what a caller outside the watcher wants.
@@ -1354,9 +1355,9 @@ class LLMPool:
         with. Only a pool that TRACKS the config key follows it -- a pool given a
         fixed width by its caller (the URL-fetch pool) keeps that width.
 
-        A pool with NO idle TTL never reaches that boundary on its own, so a size
-        change on such a pool is applied by recycling the workers the moment the
-        pool is next fully idle (immediately, if it already is): the same
+        A pool with NO idle TTL never reaches that boundary on its own, so a size,
+        pick or effort change on such a pool is applied by recycling the workers
+        the moment the pool is next fully idle (immediately, if it already is): the same
         teardown the reaper performs, minus the age check, so the very next
         ``acquire`` respawns at the new width.
 
@@ -1385,6 +1386,9 @@ class LLMPool:
             # change that arrived while the TTL was positive (left to the reaper)
             # must still be applied when a later write drops the TTL to zero.
             moved = _extraction_pick.stored_pick(config, self._backend_key) != self._running_pick
+            if self._effort_key is not None:
+                effort = _get_workload_effort(config, self._effort_key, self._fallback_effort)
+                moved = moved or _normalize_effort(effort) != self._effort
             if self._idle_ttl <= 0 and (self._running_width != self._pool_size or moved):
                 self._resize_when_idle = True
         if self._resize_when_idle and self._in_use == 0:
@@ -1527,21 +1531,31 @@ class LLMPool:
                 if should_stop is not None and (refusal := should_stop()) is not None:
                     raise refusal
                 await self.start(should_stop=should_stop)
-            await self._semaphore.acquire()
-            async with self._start_lock:
-                if not self._started:
-                    # The idle reaper scaled the pool to zero while we were
-                    # blocked on the (now-discarded) semaphore. Do NOT release
-                    # the fresh semaphore that replaced it — just restart and
-                    # retry. The stale permit dies with the old semaphore.
-                    continue
-                # A held permit guarantees a matching index is already queued
-                # (release() enqueues before releasing the permit), so this
-                # never blocks.
-                idx = self._available.get_nowait()
-                self._in_use += 1
-                self._idle_since = None
-                worker = self._workers[idx]
+            semaphore = self._semaphore
+            await semaphore.acquire()
+            checked_out = False
+            try:
+                async with self._start_lock:
+                    # Not ours to use when the pool was scaled to zero while we
+                    # were blocked, even if another caller already restarted it:
+                    # the permit belongs to the semaphore that was discarded.
+                    if self._started and semaphore is self._semaphore:
+                        # A held permit guarantees a matching index is already
+                        # queued (release() enqueues before releasing the
+                        # permit), so this never blocks.
+                        idx = self._available.get_nowait()
+                        self._in_use += 1
+                        self._idle_since = None
+                        worker = self._workers[idx]
+                        checked_out = True
+            finally:
+                if not checked_out:
+                    # Hand the permit to the next waiter on the SAME semaphore.
+                    # Nothing else releases a discarded one, so keeping it would
+                    # park every other waiter there forever.
+                    semaphore.release()
+            if not checked_out:
+                continue
 
             if not worker.is_alive():
                 if should_stop is not None and (refusal := should_stop()) is not None:
@@ -1567,8 +1581,9 @@ class LLMPool:
                         replaced = False
                 if not replaced:
                     # Pool was shut down / scaled to zero while we respawned.
-                    # Discard the fresh worker and restart; the stale permit
-                    # dies with the old semaphore (as in the reaped path above).
+                    # Discard the fresh worker and restart; the stale permit goes
+                    # to the next waiter (as in the reaped path above).
+                    semaphore.release()
                     try:
                         await new_worker.shutdown()
                     except Exception:

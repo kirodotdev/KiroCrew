@@ -1,5 +1,6 @@
 ---
 title: Crewmate responsive send — answer the person first, schedule the work behind it
+summary: "Shipped in [#20240](https://github.com/kirodotdev/KiroCrew/pull/20240): `STEER_GRACE_SECONDS = 3.0` in `dashboard/responsive_chat.py`. Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: buluoray
 created: 2026-10-15
@@ -99,7 +100,9 @@ against 36–38 s with plain queueing.
 
 - **A long tool call can be cut.** A steer is read only between tool calls, so
   a tool that runs past 3 seconds is cancelled and re-run. kiro-cli stops the
-  tool when the turn is cancelled; its result is not recoverable. Whether a
+  tool when the turn is cancelled; its result is not recoverable. On KAS with
+  background jobs on, a shell command is moved to the background and keeps
+  running instead ([session](../system-specs/modules/session.md)). Whether a
   write is repeated rests on the turn guidance in §3.1 step 7, not on a runtime
   guarantee.
 - **A fast answer is likely, not guaranteed.** The cancel can time out, and the

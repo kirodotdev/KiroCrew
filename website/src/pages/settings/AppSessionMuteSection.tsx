@@ -83,7 +83,7 @@ export function AppSessionMuteSection() {
       : ''
 
   return (
-    <SettingsSection title={i18nT('pages.settings.appSessionMutes.title')} hint={i18nT('pages.settings.appSessionMutes.description')}>
+    <SettingsSection title={i18nT('pages.settings.appSessionMutes.title')}>
       {/* askAgent on: the Sources pane holds no draft, and a refused switch rolls back. */}
       <ErrorNotice
         variant="inline"

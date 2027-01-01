@@ -95,6 +95,27 @@ class TestBuildAllowedOrigins:
         assert "http://localhost:5476" in origins
         assert "http://kirocrew.localhost:5476" in origins
 
+    def test_the_pod_link_origin_is_floor_no_policy_refuses(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A pod serves the link the gateway hands out for it (``pod_link_origin``),
+        on its own port only, whatever a ``dashboard_origins`` policy says. A gateway
+        that is not a pod does not."""
+        from kiro_crew.dashboard import urls
+
+        monkeypatch.setattr(urls, "origin_permitted", lambda *_a, **_k: False)
+        monkeypatch.delenv("KIROCREW_POD", raising=False)
+        assert urls.pod_link_origin(18423) not in build_allowed_origins(18423, local_only=True)
+        assert urls.pod_link_origin(18423) not in urls.origin_floor(18423, "")
+        monkeypatch.setenv("KIROCREW_POD", "1")
+        origins = build_allowed_origins(18423, local_only=True)
+        assert urls.pod_link_origin(18423) == "http://kc-pod-18423.localhost:18423"
+        assert urls.pod_link_origin(18423) in origins
+        assert urls.pod_link_origin(18423) in urls.origin_floor(18423, "")
+        hosts = urls.build_allowed_hosts(origins)
+        assert "kc-pod-18423.localhost" in hosts
+        assert "kc-pod-18424.localhost" not in hosts
+
     def test_configured_host_adds_http_with_port(self) -> None:
         origins = build_allowed_origins(5476, local_only=True, configured_host="myhost")
         assert "http://myhost:5476" in origins
@@ -300,7 +321,11 @@ class TestFormatDashboardUrls:
         lines = format_dashboard_urls("http://localhost:5476?token=t", port=5476)
         # The ssh target is the address the client connected to (SSH_CONNECTION
         # server field), not the box's own gethostname() a laptop cannot resolve.
-        assert any("ssh -NL 5476:localhost:5476 5.6.7.8" in ln for ln in lines)
+        assert any(
+            'ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5476:127.0.0.1:5476 -L "[::1]:5476:127.0.0.1:5476" 5.6.7.8'
+            in ln
+            for ln in lines
+        )
         assert not any("myhost" in ln for ln in lines)
         assert any("http://localhost:5476?token=t" in ln for ln in lines)
         assert "Run 24/7:  kirocrew service install" in lines
@@ -312,7 +337,7 @@ class TestFormatDashboardUrls:
         self, _dns: object, _mh: object, _dp: object
     ) -> None:
         lines = format_dashboard_urls("http://localhost:5476", port=5476, local_only=True)
-        assert any("Remote" in ln and "ssh -NL" in ln for ln in lines)
+        assert any("Remote" in ln and "ssh -N " in ln for ln in lines)
 
     @patch(f"{_MOD}.devspaces_proxy_url", return_value=None)
     @patch(f"{_MOD}.machine_hostname", return_value="Mac-1234.local")
@@ -504,6 +529,11 @@ class TestIsSsmSession:
     # The kernel caps comm at 15 characters, so a real host reports this prefix.
     _TRUNC = "ssm-session-wor"
 
+    @pytest.fixture(autouse=True)
+    def _linux_process_table(self, _floor_monkeypatch) -> None:
+        """These tests fake ``/proc``, so the Windows walk must not run."""
+        _floor_monkeypatch.setattr(f"{self._PC}.IS_WINDOWS", False)
+
     def _patch_chain(self, monkeypatch, comm_by_pid, ppid_by_pid) -> None:
         import kiro_crew.dashboard.urls as urls_mod
 
@@ -574,9 +604,14 @@ class TestRemoteBootLines:
         assert "Dashboard:\n   http://localhost:5476?token=t" not in text
         # Points at BOTH forwarding paths and the guide.
         assert "AWS-StartPortForwardingSession" in text
-        assert "ssh -NL 5476:localhost:5476" in text
+        assert (
+            'ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5476:127.0.0.1:5476 -L "[::1]:5476:127.0.0.1:5476"'
+            in text
+        )
         assert "cloud-instance-ssm-vs-ssh.md" in text
-        assert any("http://localhost:5476?token=t" in ln for ln in lines)
+        # The Session Manager forward listens on 127.0.0.1 only.
+        assert any("http://127.0.0.1:5476?token=t" in ln for ln in lines)
+        assert "localhost:5476?token=t" not in text
 
     @patch(f"{_MOD}.devspaces_proxy_url", return_value=None)
     @patch(f"{_MOD}.is_ssm_session", return_value=True)
@@ -620,7 +655,10 @@ class TestRemoteBootLines:
     def test_ssh_wins_over_ssm_when_both_are_present(self, _ssm: object, _dp: object) -> None:
         """An SSH login from inside a Session Manager shell has an SSH path."""
         text = "\n".join(format_dashboard_urls("http://localhost:5476?token=t", port=5476))
-        assert "ssh -NL 5476:localhost:5476 54.1.2.3" in text
+        assert (
+            'ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5476:127.0.0.1:5476 -L "[::1]:5476:127.0.0.1:5476" 54.1.2.3'
+            in text
+        )
         assert "AWS-StartPortForwardingSession" not in text
 
     @patch.dict("os.environ", {"SSH_CONNECTION": "1.2.3.4 1234 54.1.2.3 22"})
@@ -632,7 +670,10 @@ class TestRemoteBootLines:
     ) -> None:
         lines = format_dashboard_urls("http://localhost:5476?token=t", port=5476)
         text = "\n".join(lines)
-        assert "ssh -NL 5476:localhost:5476 54.1.2.3" in text
+        assert (
+            'ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5476:127.0.0.1:5476 -L "[::1]:5476:127.0.0.1:5476" 54.1.2.3'
+            in text
+        )
         # The box's own private hostname is NOT offered as the ssh target.
         assert "ip-10-0-0-5.ec2.internal" not in text
 
@@ -649,7 +690,10 @@ class TestRemoteBootLines:
         lines = format_dashboard_urls("http://localhost:5476?token=t", port=5476)
         text = "\n".join(lines)
         # The placeholder is the ssh target, never the unreachable private address.
-        assert "ssh -NL 5476:localhost:5476 <the host you ssh to>" in text
+        assert (
+            'ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5476:127.0.0.1:5476 -L "[::1]:5476:127.0.0.1:5476" <the host you ssh to>'
+            in text
+        )
         assert "10.0.0.5" not in text
         # The machine's own name is shown as a hint, not as the ssh target.
         assert "(this machine calls itself box.corp.example)" in text
@@ -663,7 +707,10 @@ class TestRemoteBootLines:
     ) -> None:
         lines = format_dashboard_urls("http://localhost:5476?token=t", port=5476)
         text = "\n".join(lines)
-        assert "ssh -NL 5476:localhost:5476 <the host you ssh to>" in text
+        assert (
+            'ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5476:127.0.0.1:5476 -L "[::1]:5476:127.0.0.1:5476" <the host you ssh to>'
+            in text
+        )
         assert "(this machine calls itself box.corp.example)" in text
 
     @patch.dict("os.environ", {"SSH_CLIENT": "1.2.3.4 1234 22"})
@@ -676,7 +723,10 @@ class TestRemoteBootLines:
         """When machine_hostname() returns nothing, no extra hint line appears."""
         lines = format_dashboard_urls("http://localhost:5476?token=t", port=5476)
         text = "\n".join(lines)
-        assert "ssh -NL 5476:localhost:5476 <the host you ssh to>" in text
+        assert (
+            'ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5476:127.0.0.1:5476 -L "[::1]:5476:127.0.0.1:5476" <the host you ssh to>'
+            in text
+        )
         assert "this machine calls itself" not in text
 
 

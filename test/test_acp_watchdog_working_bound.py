@@ -196,8 +196,13 @@ async def test_opaque_mcp_working_defers_inside_the_hard_cap():
     # cap stays far away, so these are consults made inside the cap.
     oracle = _Oracle(_MCP_ACTIVE, hard_cap=0.0)
     handle = _handle(_settings(hard_cap=999.0), oracle, _opaque_tool())
+    assert handle.last_liveness_verdict == ""
 
     await _assert_deferred_past_cap(handle, oracle)
+    # Session health reads this: a long silent call that works is not stalled.
+    assert handle.last_liveness_verdict == VERDICT_WORKING
+    handle._working_seen_ts -= 61.0  # nothing asked the oracle since
+    assert handle.last_liveness_verdict == ""
 
 
 @pytest.mark.asyncio

@@ -176,6 +176,21 @@ def _fingerprint_mtime_and_size(fingerprint: str) -> tuple[float | None, int]:
         return None, 0
 
 
+def _fingerprint_ctime(fingerprint: str) -> float | None:
+    """Recover the change time from a row's fingerprint, or ``None``.
+
+    Reads a mapped row's fingerprint too, which carries its mapping root after
+    the five stat fields.
+    """
+    parts = fingerprint.split(":", 5)
+    if len(parts) < 5:
+        return None
+    try:
+        return int(parts[2]) / 1_000_000_000
+    except ValueError:
+        return None
+
+
 def list_skills(
     loader: SkillsLoader,
     project_dir: str | Path | None = None,
@@ -211,6 +226,7 @@ def list_skills(
     size and cache token come from bytes admitted by the no-link reader.
     """
     from kiro_crew import skills as sk  # circular import: the facade imports this module
+    from kiro_crew.frontmatter import user_only
 
     started = time.monotonic()
     cached_metadata = loader._search_index.metadata_snapshot() if loader._search_index else {}
@@ -386,6 +402,7 @@ def list_skills(
                 "path": str(skill_file),
                 "dir": str(skill_file.parent),
                 "always": always,
+                "user_only": user_only(meta),
                 # Carried so a caller assembling context can drop a
                 # repo-scoped skill from the INDEX, not just from the
                 # injected body: a summary line the agent is told to read

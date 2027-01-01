@@ -10,6 +10,7 @@ import pytest
 from aiohttp import web
 
 from kiro_crew.dashboard.handlers import webapp_preview as wp
+from kiro_crew.deploy import deployed_hosts
 
 
 @pytest.mark.asyncio
@@ -45,5 +46,5 @@ async def test_serve_artifact_app_file_rejects_trailing_newline_slug(monkeypatch
 
 
 def test_cloudfront_host_regex_rejects_trailing_newline() -> None:
-    assert wp._CF_HOST_RE.fullmatch("d111111abcdef8.cloudfront.net") is not None
-    assert wp._CF_HOST_RE.fullmatch("d111111abcdef8.cloudfront.net\n") is None
+    assert deployed_hosts.CLOUDFRONT_HOST_RE.fullmatch("d111111abcdef8.cloudfront.net") is not None
+    assert deployed_hosts.CLOUDFRONT_HOST_RE.fullmatch("d111111abcdef8.cloudfront.net\n") is None

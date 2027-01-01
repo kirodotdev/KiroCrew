@@ -11,6 +11,7 @@
  */
 
 import { i18nT } from '../i18n/t'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** The job zone that follows the computer Kiro Crew runs on, wherever it travels. */
 export const LOCAL_ZONE = 'local'
@@ -31,11 +32,47 @@ export function jobSourceZone(job: { timezone?: string | null; effective_tz?: st
 }
 
 /** The zone caption under a job's schedule: 'Local · Asia/Shanghai' for a job that
- *  follows the computer, its own zone otherwise, nothing for a job with none. */
-export function jobZoneCaption(job: { timezone?: string | null; effective_tz?: string | null }): string {
-  if (!job.timezone) return ''
+ *  follows the computer, its own zone otherwise. A cron job with no zone of its own
+ *  gets the server's name for the zone its clock is read in (`effective_tz`) when
+ *  that is not `renderTz`, the zone the week grid converts it to; otherwise nothing.
+ *  Two names of one zone count as the same: the server's zoneinfo says Asia/Kolkata
+ *  where Chrome says Asia/Calcutta. A name this browser's Intl refuses is shown as
+ *  sent, never as the grid's UTC fallback. */
+export function jobZoneCaption(
+  job: { timezone?: string | null; effective_tz?: string | null; cron_expr?: string | null },
+  renderTz?: string,
+): string {
+  if (!job.timezone) {
+    const zone = job.effective_tz
+    const render = renderTz ? intlZoneName(renderTz) : null
+    if (!zone || !job.cron_expr || !render || intlZoneName(zone) === render) return ''
+    return zone.replace(/_/g, ' ')
+  }
   if (!isLocalZone(job.timezone)) return job.timezone.replace(/_/g, ' ')
   return i18nT('utils.tz.local_zone_caption', { zone: jobSourceZone(job).replace(/_/g, ' ') })
+}
+
+/** Each zone name asked for, with the name this browser's Intl resolves it to (null
+ *  when Intl refuses it). The Schedule list asks for the same few zones for every
+ *  row on every render, and building a formatter each time costs far more than a
+ *  lookup. */
+const intlZoneNames = new Map<string, string | null>()
+
+export const __resetIntlZoneNamesForTests = (): void => { intlZoneNames.clear() }
+registerModuleStateReset(__resetIntlZoneNamesForTests)
+
+/** The name this browser's Intl resolves `tz` to, one per zone; null when it refuses `tz`. */
+function intlZoneName(tz: string): string | null {
+  let name = intlZoneNames.get(tz)
+  if (name === undefined) {
+    try {
+      name = new Intl.DateTimeFormat('en-US', { timeZone: tz }).resolvedOptions().timeZone
+    } catch {
+      name = null
+    }
+    intlZoneNames.set(tz, name)
+  }
+  return name
 }
 
 /** True when `tz` is a zone name this browser's Intl accepts. */

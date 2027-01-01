@@ -31,7 +31,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from aiohttp import web
 from slack_gateway_helpers import _restore_update_check_cache  # noqa: F401
-from slack_gateway_helpers import _make_orchestrator
+from slack_gateway_helpers import _make_orchestrator, stop_after_boot
 
 from kiro_crew.dashboard import server as dashboard_server
 from kiro_crew.dashboard import urls
@@ -316,8 +316,16 @@ class TestLoginLinkHost:
 
 
 _FORWARD_SPECS = [
-    pytest.param("127.0.0.1", "7811:127.0.0.1:7811", id="v4"),
-    pytest.param("::1", '"7811:[::1]:7811"', id="v6"),
+    pytest.param(
+        "127.0.0.1",
+        '-o ExitOnForwardFailure=yes -L 127.0.0.1:7811:127.0.0.1:7811 -L "[::1]:7811:127.0.0.1:7811"',
+        id="v4",
+    ),
+    pytest.param(
+        "::1",
+        '-o ExitOnForwardFailure=yes -L "127.0.0.1:7811:[::1]:7811" -L "[::1]:7811:[::1]:7811"',
+        id="v6",
+    ),
 ]
 
 
@@ -339,9 +347,9 @@ class TestTheForwardTarget:
     @pytest.mark.parametrize(
         ("ssh", "ssm", "line"),
         [
-            pytest.param(True, False, "Dashboard: ssh -NL {} box.example", id="ssh"),
-            pytest.param(False, True, "Forward:   ssh -NL {} <the host", id="ssm"),
-            pytest.param(False, False, "Remote:    ssh -NL {} box", id="remote-hint"),
+            pytest.param(True, False, "Dashboard: ssh -N {} box.example", id="ssh"),
+            pytest.param(False, True, "Forward:   ssh -N {} <the host", id="ssm"),
+            pytest.param(False, False, "Remote:    ssh -N {} box", id="remote-hint"),
         ],
     )
     # A bracketed target is double-quoted: zsh refuses an unquoted ``[::1]`` as
@@ -361,8 +369,10 @@ class TestTheForwardTarget:
         printed = self._lines(monkeypatch, ssh=ssh, ssm=ssm)
         assert line.format(spec) in printed, printed
         assert ":localhost:" not in printed
-        if ssh or ssm:
+        if ssh:
             assert f"http://localhost:7811?token={SESSION}" in printed
+        elif ssm:
+            assert f"http://127.0.0.1:7811?token={SESSION}" in printed
 
     @pytest.mark.parametrize(
         ("ssh", "ssm"),
@@ -376,7 +386,10 @@ class TestTheForwardTarget:
         self, home: Path, monkeypatch: pytest.MonkeyPatch, ssh: bool, ssm: bool
     ) -> None:
         printed = self._lines(monkeypatch, ssh=ssh, ssm=ssm)
-        assert "ssh -NL 7811:localhost:7811" in printed, printed
+        assert (
+            'ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:7811:127.0.0.1:7811 -L "[::1]:7811:127.0.0.1:7811"'
+            in printed
+        ), printed
 
     @pytest.mark.parametrize(("held", "spec"), _FORWARD_SPECS)
     def test_the_doctor_hint_forwards_to_the_held_literal(
@@ -395,7 +408,7 @@ class TestTheForwardTarget:
 
         services._doctor_remote_access_hint(7811)
 
-        assert f"ssh -NL {spec} box.example" in capsys.readouterr().out
+        assert f"ssh -N {spec} box.example" in capsys.readouterr().out
 
 
 class TestTheLinksFollowTheRecord:
@@ -549,20 +562,21 @@ class TestTheLinksFollowTheRecord:
             opened.set()
 
         orch._auto_open_dashboard = _open
-        monkeypatch.setenv("NoDefaultCurrentDirectoryInExePath", "1")
         monkeypatch.delenv("SSH_CONNECTION", raising=False)
         monkeypatch.delenv("SSH_CLIENT", raising=False)
         _record(6779, "127.0.0.1")
         stdout = io.StringIO()
-        fresh_event = asyncio.Event()
-        fresh_event.set()
+        fresh_event = stop_after_boot(orch)
         loop = asyncio.get_running_loop()
         with ExitStack() as stack:
             stack.enter_context(patch.object(loop, "add_signal_handler"))
             stack.enter_context(patch("kiro_crew.shutdown_event", fresh_event))
             stack.enter_context(patch("kiro_crew.slack.gateway.shutdown_event", fresh_event))
             stack.enter_context(
-                patch("kiro_crew.slack.gateway.resolve_dashboard_host", return_value="localhost")
+                patch(
+                    "kiro_crew.dashboard.start_announcement.resolve_dashboard_host",
+                    return_value="localhost",
+                )
             )
             stack.enter_context(
                 patch("kiro_crew.dashboard.urls.machine_hostname", return_value="localhost")
@@ -586,16 +600,26 @@ class TestTheLinksFollowTheRecord:
             )
             stack.enter_context(patch.object(stdout, "isatty", return_value=True))
             stack.enter_context(patch("sys.stdout", stdout))
-            browser = stack.enter_context(patch("webbrowser.open", side_effect=TimeoutError))
+            browser = stack.enter_context(
+                patch(
+                    "kiro_crew.platform_compat.browser_open_with_user_lookup",
+                    side_effect=TimeoutError,
+                )
+            )
             stack.enter_context(
                 patch("kiro_crew.slack.gateway.subprocess_executor", return_value=None)
+            )
+            stack.enter_context(
+                patch(
+                    "kiro_crew.dashboard.start_announcement.subprocess_executor", return_value=None
+                )
             )
             await finished(orch.run(), "the gateway boot")
             await await_until(opened, what="the browser auto-open")
 
         printed = stdout.getvalue()
         assert printed.count(f"   http://{link_host}:6779?token=") == 2, printed
-        assert browser.call_args.args[0].startswith(f"http://{link_host}:6779?token=")
+        assert browser.call_args.args[1].startswith(f"http://{link_host}:6779?token=")
 
 
 class TestTheHeldLiteralIsServedWhereItWasSent:

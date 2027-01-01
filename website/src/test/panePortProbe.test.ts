@@ -30,8 +30,19 @@ describe('canProbePanePort', () => {
 
 describe('sshForwardCommand', () => {
   it('forwards each port once, in the order given', () => {
-    expect(sshForwardCommand([5476, 7778, 7779, 7778])).toBe(
-      'ssh -L 5476:127.0.0.1:5476 -L 7778:127.0.0.1:7778 -L 7779:127.0.0.1:7779 <gateway-host>',
+    expect(sshForwardCommand([5476, 7778, 7779, 7778], 'localhost')).toBe(
+      'ssh -o ExitOnForwardFailure=yes' +
+        ' -L 127.0.0.1:5476:127.0.0.1:5476 -L "[::1]:5476:127.0.0.1:5476"' +
+        ' -L 127.0.0.1:7778:127.0.0.1:7778 -L "[::1]:7778:127.0.0.1:7778"' +
+        ' -L 127.0.0.1:7779:127.0.0.1:7779 -L "[::1]:7779:127.0.0.1:7779" <gateway-host>',
+    )
+  })
+})
+
+describe('sshForwardCommand for a pane on 127.0.0.1', () => {
+  it.each(['127.0.0.1', '0.0.0.0'])('binds IPv4 alone for %s', host => {
+    expect(sshForwardCommand([7778], host)).toBe(
+      'ssh -o ExitOnForwardFailure=yes -L 127.0.0.1:7778:127.0.0.1:7778 <gateway-host>',
     )
   })
 })

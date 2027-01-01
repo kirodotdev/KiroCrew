@@ -509,8 +509,12 @@ def _calls_named(path: Path, name: str) -> list[ast.Call]:
 
 @pytest.mark.parametrize(
     ("relpath", "coro"),
-    [("cli.py", "_gateway"), ("mcp_gateway/gatewayd.py", "_amain")],
-    ids=["gateway", "mcp-daemon"],
+    [
+        ("gateway_entry.py", "_gateway"),
+        ("gateway_entry.py", "run"),
+        ("mcp_gateway/gatewayd.py", "_amain"),
+    ],
+    ids=["gateway", "staged gateway", "mcp-daemon"],
 )
 def test_long_lived_loops_use_the_off_loop_factory(relpath: str, coro: str) -> None:
     runs = [

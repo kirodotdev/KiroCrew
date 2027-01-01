@@ -1184,8 +1184,9 @@ def test_eviction_drops_the_least_recently_read_first(repo: Path) -> None:
         ids.append(engine.compute(_req(f))["diff_id"])
     import os
 
+    # In 2023, two seconds apart: FAT stores two-second stamps and no date before 1980.
     for n, diff_id in enumerate(ids):
-        os.utime(cache.root() / diff_id, (1000 + n, 1000 + n))
+        os.utime(cache.root() / diff_id, (1_700_000_000 + 2 * n, 1_700_000_000 + 2 * n))
     one = sum(p.stat().st_size for p in (cache.root() / ids[2]).iterdir())
     cache.evict(keep=ids[2], budget=one * 2)
     assert cache.entry(ids[0]) is None

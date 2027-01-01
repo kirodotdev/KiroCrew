@@ -31,6 +31,7 @@ from aiohttp import web
 
 from kiro_crew import platform_compat
 from kiro_crew.config import KiroCrewConfig
+from kiro_crew.dashboard import tailnet_live
 from kiro_crew.dashboard.handlers_instances_gate import (
     _audit,
     _guard,
@@ -64,8 +65,9 @@ PANE_SLOT_MAX_CHARS = 512
 
 def _hash_capability(capability: str) -> str:
     """The store key for a capability: its SHA-256, so the plaintext is never a
-    key and a store dump never reveals a live capability."""
-    return hashlib.sha256(capability.encode("utf-8")).hexdigest()
+    key and a store dump never reveals a live capability. ``surrogatepass`` because
+    the renew body's JSON can hold a lone surrogate, which must miss, not raise."""
+    return hashlib.sha256(capability.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 @dataclass
@@ -254,7 +256,7 @@ async def _mint_peer_key(request: web.Request) -> str:
     otherwise it falls back to ``ip:127.0.0.1`` on the entry port, or
     ``ip:<remote>``, which behind a same-host tunnel is loopback and so does not
     separate clients (open question 2)."""
-    trust: TailnetTrust | None = request.app.get("tailnet_trust")
+    trust: TailnetTrust | None = tailnet_live.request_trust(request)
     if trust is not None and trust.enforces_identity:
         peer = await resolve_forwarded_peer(request, trust)
         if peer is not None:

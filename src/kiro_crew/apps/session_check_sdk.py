@@ -3,8 +3,9 @@
 The host's memory write gate (``dashboard.handlers.memory._memory_write_gate``) judges a
 request's session in two halves, in this order. ``_recognize_session`` first: a missing
 ``X-Session-Key``, a key no live slot, session, channel conversation or saved transcript
-owns, and a saved private mode are refused there, each with its own denial row, because
-the second half alone answers ``False`` for a key it does not know. Then
+owns, a saved private mode, and a session running a turn a webhook message opened are
+refused there, each with its own denial row, because the second half alone answers
+``False`` for a key it does not know. Then
 ``_is_restricted_session``: an incognito or guest session, one that inherited a memory
 mode other than persistent, a restricted slot, or a channel conversation marked private.
 
@@ -89,6 +90,7 @@ async def session_is_restricted(app_name: str, request: Any, logger: logging.Log
             session_key,
             operation,
             blocks_persisted_mode=is_incognito_transcript,
+            memory_write=True,
         )
         if refusal is not None:
             # The recognizer already wrote this refusal's denial row.

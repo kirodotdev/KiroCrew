@@ -65,11 +65,15 @@ from .store_parts.item_ownership import _DOC_STATE_TABLES  # noqa: F401
 from .store_parts.item_ownership import _OWNERSHIP_HASH_COL  # noqa: F401
 from .store_parts.item_ownership import LiveSourceHoldsNoItems  # noqa: F401
 from .store_parts.maintenance_sweeps import _RECLAIM_CHUNK  # noqa: F401
+from .store_parts.schema_migrations import has_own_text_writers  # noqa: F401
+from .store_parts.schema_migrations import mark_items_fts_rebuilt_from_rows  # noqa: F401
+from .store_parts.schema_migrations import own_counter_triggers  # noqa: F401
 from .store_parts.source_rows import _ACCOUNT_BOUND_SOURCE_TYPE  # noqa: F401
 from .store_parts.source_rows import _ACCOUNT_BOUND_URI_PREFIX  # noqa: F401
 from .store_parts.source_rows import _WALKING_SOURCE_TYPES  # noqa: F401
 from .store_parts.source_rows import AUTO_ADDED_PROP  # noqa: F401
 from .store_parts.source_rows import AUTO_REGISTRATION_RETIRED_PROP  # noqa: F401
+from .store_parts.source_rows import MOUNT_POINT_PROP  # noqa: F401
 from .store_parts.source_rows import PENDING_REASON_IMPORT_BUDGET  # noqa: F401
 from .store_parts.source_rows import PENDING_REASON_PROP  # noqa: F401
 from .store_parts.source_rows import _without_sync_status  # noqa: F401

@@ -816,9 +816,10 @@ def test_the_ack_file_lives_outside_config_json(tmp_path, monkeypatch):
     document would be dropped by the same materialization this module reports on."""
     _point_home(tmp_path, monkeypatch)
     _write_config(tmp_path, {"session": {"autocompact_pct": 90.0}})
+    cfg = KiroCrewConfig.load()  # first: a Windows load records an ack of its own
     SD.write_acked_superseded({"session.autocompact_pct": 90.0})
 
-    KiroCrewConfig().save()
+    cfg.save()
 
     assert SD.acked_superseded() == {"session.autocompact_pct": 90.0}
     assert "acked_superseded" not in json.dumps(_on_disk(tmp_path))
@@ -1099,6 +1100,9 @@ def test_only_unpinned_broken_budgets_adopt_themselves():
         # materialized, and holding it makes every recall read the whole store; an
         # off a 0.16+ build wrote or an acknowledged one is kept.
         "memory.index.mode",
+        # Every whole-config save wrote the 15, and holding it closes a chat's browser
+        # window with what a person typed in it; any other number is the owner's.
+        "browser.windows.idle_minutes",
     }
     # The other side as an exact set too, so an appended row has to be placed on
     # one side by name. Each of these keeps its old value because that value is a

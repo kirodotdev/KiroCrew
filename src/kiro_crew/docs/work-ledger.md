@@ -51,8 +51,8 @@ An item is the unit of dispatch. It holds:
 | `fails` | conductor | how many acceptance attempts came back `fail` |
 | `pending_wake_at` | conductor | on a `pending` verdict, when to recheck the acceptance: an ISO-8601 time with a zone, at most 24 hours ahead |
 | `state` | conductor | `open`, or terminal: `accepted` / `rejected` / `abandoned` |
-| `status` | worker | `progress` / `done` / `blocked` / `question`, and `reply` while `work_ledger.remote_dispatch` is on |
-| `reason` | worker | on `blocked` / `question`, when only a person can move it: `approval` / `needs_human` |
+| `status` | worker | `progress` / `done` / `blocked` / `question`, and `reply` while `work_ledger.remote_dispatch` is on. Binding the item to a new worker clears it and `reason`, so once the item has a new worker `accept_eval` does not judge an earlier worker's `done` |
+| `reason` | worker | on `blocked` / `question`, when only a person can move it: `approval` / `needs_human`. A bind to a new worker clears it with `status` |
 | `wake_at` | worker | on `progress`, when the worker will resume: an ISO-8601 time with a zone, at most 24 hours ahead |
 | `summary` | worker | the worker's own account, up to 500 chars |
 | `artifacts` | worker | pointers to what it produced |
@@ -64,7 +64,9 @@ The conductor writes its half with `work_ledger_record` (one action per call:
 ledger back with `work_ledger_read`. When it relays an item's question to the
 person, it records what the item needs, why, each option with what it leads to,
 and its pick with `work_ask_record`, a deferred tool it loads first; the
-person's welcome shows that record, and `decide` or `close` clears it. A
+person's welcome shows that record, and `decide` or `close` clears it. With
+Smart notification on, the bell lists it too, for a conductor and for a Bot, and
+an answer given there is sent to that chat. A
 person's hold ("wait for my next instruction") is not an answer: the conductor
 leaves the ask standing and the item open, records no `decide` and sends the
 worker nothing until the person gives that instruction. A patrol
@@ -184,6 +186,13 @@ first `work_brief` always finds its item; the other order leaves a running
 worker with no binding, which is neither visible in the ledger nor recoverable.
 A bound item with no seed is visible, and gets seeded on the next cycle.
 
+A binding alone does not make a session an item's worker: the item must name
+that session back. A bind that is cut off between its two writes can leave a
+binding to an item that later names another worker, a peer crew's session or
+nobody. Such a session gets `not_bound` from `work_brief` and `work_report`,
+as a session with no binding does, and nothing is written. A board whose cache
+is flagged dirty still answers `cache_dirty`.
+
 The seed is the worker's whole contract. A worker session inherits no context
 from the conductor beyond it.
 
@@ -300,7 +309,8 @@ does not, which is what makes a pause cheap: a worker that stops to wait reports
 having reported nothing wakes nobody, and neither does a worker's session
 closing. What covers a worker that crashed or went silent is the item's own
 `stale` and `orphaned` flags, which the patrol reads, and a `reason=stall`
-wake; those also cover a worker whose process died with its session still open.
+wake, about 15 minutes after the worker went quiet; those also cover a worker whose process died with its session still open.
+A person's Stop or close and a worker that never started are the exceptions, below.
 A wake names only the item it is about, so the conductor reads its whole open
 board in every turn it gets, and acts on each stale row and each report it has
 not answered in that turn.
@@ -318,6 +328,25 @@ ledger write: the next `work_brief` or `work_report` call that gets through
 clears it. A conductor that sees it checks the worker's session and pull request
 and tells you what it finds, rather than calling the worker stalled.
 
+**A worker that you stop or close is told at once.** When a person presses Stop on
+a worker, or closes it, the item reads `stale` without the wait and the conductor's
+watch is pulled forward with
+`[work-ledger wake] item=it_1a2b3c4d reason=stall last_status=(none yet) worker=idle stopped_by=person (ask that person before you send this work again)`,
+or `worker=closed closed_by=person` after a close. The conductor asks you first, because
+the same work done twice can push, send or pay twice. This lasts until the worker's
+next turn, and `work_ledger_read` shows it as `ended_by_person` (`stopped` or `closed`).
+A stop or close by an agent or an app does not do this, and after a gateway
+restart the item waits the usual time again.
+
+**A worker that never started is told at once.** When a worker's turn ends in an
+error before its prompt reached the agent (its agent file could not be read, its
+session could not start), the worker can report nothing. The gateway records it
+beside the item, the item reads `stale` without the wait, and the conductor's watch
+is pulled forward with
+`[work-ledger wake] item=it_1a2b3c4d reason=stall last_status=(none yet) worker=not_started`.
+The error itself is in the worker's chat. Each failed start wakes the conductor once,
+and the worker's next `work_brief` or `work_report` clears the record.
+
 **What still waits on the conductor comes back every turn.** Each report and
 each stall wakes the conductor once, so a conductor busy with other work when
 one landed hears of the item again while it waits. Every patrol turn on a dashboard thread, and
@@ -326,7 +355,8 @@ each open item that is `stale` or has a `blocked`, `question` or `done` report
 the conductor has not answered (no `decide` or person's steer after it, as on
 the Board; no verdict on a `done`;
 no `ask` relayed to you since that report), oldest first, eight rows at most:
-`- it_1a2b3c4d stale 3h status=progress worker=idle pr=#123`. The patrol's
+`- it_1a2b3c4d stale 3h status=progress worker=idle pr=#123`, with `stopped_by=person` or
+`closed_by=person` after the worker's state when you ended its work. The patrol's
 rows carry no titles; the heartbeat's do. A `done` whose worker still watches
 its pull request is the ordinary wait for the merge and is not listed; one whose
 worker's loop only holds for a person is listed. A thread whose loop skips its
@@ -409,7 +439,11 @@ The evaluator is the `accept_eval` tool on `kirocrew-work`. Called with no
 arguments it reads the stored condition of every item whose worker reported
 `done` from the conductor's own ledger, so the conductor reads nothing first and
 copies no document; an item that is not `done` is never evaluated, nor is one whose
-`done` the conductor ruled `fail` until its worker's next `done`. Each answer
+`done` the conductor ruled `fail` until its worker's next `done`. An item bound
+to a crew, or unbound with a last report a crew filed (`received_at`) and a crew
+as its newest retired binding, whose bar is `file` or `git_commit`, is listed
+under `skipped`, with a reason naming that crew, instead of judged: its path may
+be on the crew's machine, not this one. Each answer
 carries what the worker reported (`reported`: its summary and claimed `pr`), the
 `fails` so far and the worker's session key; an item that has read `pending` past
 its budget also carries `pending_overdue`, the conductor's last `decision` and its

@@ -1,5 +1,6 @@
 ---
 title: Update Architecture (install-shape capability contract)
+summary: "The capability contract (`platform/update_capability.py`, `derive_capability`), the managed-venv engine (`platform/wheel_engine.py`, `ManagedVenvLayout`) and the host-local approval step-up (`platform/update_stepup.py`) are on main, and the gateway's unattended apply runs through the engine ([#16202](https://github.com/kirodotdev/KiroCrew/pull/16202)). The rest of the plan, including hash-pinned dependency constraints, is open. Re-audited 2026-11-20 against `0c5d8bd5f3`."
 status: partial
 author: zezhexu
 created: 2026-07-31

@@ -1,5 +1,6 @@
 # A non-shell tool call has its own silence timer, and a call that outlives it is cancelled and handed back to the model as a timeout error
 
+Summary: Every non-shell tool call gets a silence timer from dispatch that only its own frames restart (built-ins and network MCP 5 min, stdio MCP 30 min, sub-agent calls 10 min from the sub-agent's frames, held while a native sub-agent has a call open); the timer runs only while the session can prove it would see the call's activity and otherwise leaves the call to the oracle and the hard cap; a built-in its harness never terminates (kiro-cli's `introspect`) gets none; on expiry the call is cancelled and, on the surfaces the entry names, handed back to the model as a timeout error to retry; Kiro Crew's long tools heartbeat about every 30 s, a wait on a person pauses it, shells keep the oracle rules and the hard cap stays the backstop. Supersedes the acp-client.md rule that untagged evidence keeps the full suspect window.
 Decided by: Bolin Chen (bolichen97), Kiro Crew maintainer
 Date: 2026-11-08
 Supersedes: the rule in [`acp-client.md`](../system-specs/modules/acp-client.md), "Session-handle watchdog", that an in-flight tool whose oracle evidence carries no narrowing tag keeps the full build-scale suspect window (`watchdog.tool_stall_suspect_secs`, 90 min, under the 2 h hard cap). No earlier entry recorded it.

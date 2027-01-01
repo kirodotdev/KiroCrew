@@ -1,7 +1,9 @@
-import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { shallowEqual } from 'react-redux'
 import { useAppSelector, useAppDispatch, type RootState } from '../../store'
-import { clearFocusToolCallId, crewItemsRows, isRefusedQuietEnd, mcpAppKey } from '../../store/chatSlice'
+import { clearFocusToolCallId, crewItemsRows, isRefusedQuietEnd, mcpAppKey, sseMcpAppRender } from '../../store/chatSlice'
+import { fetchRebuiltMcpApp, rebuildableAppSpool } from '../../lib/mcpAppRebuild'
+import { claimAppAutoOpen } from '../../hooks/usePanelTabs'
 import { useSimplifiedToolNames } from '../../hooks/useSimplifiedToolNames'
 import { useBackgroundTaskForToolCall } from './backgroundTasks/backgroundTasksData'
 import { MoveToBackgroundBtn, ToolJobLine, taskPillIcon } from './backgroundTasks/ToolJobState'
@@ -9,13 +11,15 @@ import { useLanguage } from '../../i18n/LanguageProvider'
 import { deriveShellSummary, pickToolLabel } from '../../utils/toolLabel'
 import { deriveToolCallTitle, relDisplayPath } from '../../utils/toolCallTitle'
 import { showInvisible } from '../../utils/invisibleText'
-import { LoaderCircle, CircleSlash, CircleAlert, CircleDot, Lock, PanelRight, ChevronDown, AppWindow } from 'lucide-react'
+import { LoaderCircle, CircleSlash, CircleAlert, CircleDot, Lock, ChevronDown } from 'lucide-react'
 import { SidePanelGlyph } from '../../components/SidePanelGlyph'
 import ErrorNotice from '../../components/ErrorNotice'
 import { lazyRetry } from '../../components/lazyRetry'
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion'
 import type { ChatMessage } from '../../types'
 import { ToolDetails } from './ToolDetails'
+import { ShellElapsedLabel, SLIDE_DURATION, SLIDE_EASE, StatusRow, WaitRemainingLabel } from './ToolStatusRow'
+import { QuietToolNotice, isSilentCall } from './QuietToolNotice'
 import { extractDenyDetail, extractDenyNotice } from '../../utils/denyReason'
 import { registerToolPill } from '../../store/toolPillRegistry'
 import { ROW_PILL_BUTTON_CLASS, ROW_PILL_WRAPPER_CLASS } from './rowPill'
@@ -28,14 +32,14 @@ import { isSafePath } from '../../utils/safePath'
 import { usePathKind } from '../../hooks/usePathKind'
 import { ChatProjectDirCtx } from '../../components/markdown/contexts'
 import { joinProjectRelative } from '../../components/markdown/pathReferences'
-import McpAppFrame from '../../components/McpAppFrame'
+import McpAppSlot from './McpAppSlot'
 import DiffBlock, { extractFilePath as extractDiffHeaderPath } from '../../components/DiffBlock'
 import { presentToolDiff } from './toolDiff'
 import { FileDiff, CircleCheck } from 'lucide-react'
 import { ASK_QUESTION_SERVER, isAskQuestionToolName } from '../../utils/askQuestionTool'
 import { isAskAnsweredOutput } from '../../utils/askQuestionAnswers'
 import { i18nT } from '../../i18n/t'
-import { fmtDateFields, fmtDuration as fmtDurationParts, fmtUnit } from '../../i18n/format'
+import { fmtDateFields } from '../../i18n/format'
 import { api } from '../../api/client'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { isApprovedDecision, isRejectedDecision } from '../../utils/approvalDecision'
@@ -51,6 +55,7 @@ import { useReportRowActive } from './rowActivity'
 import { toolRailColor } from '../../utils/toolRailColor'
 import { useSecondClock } from '../../hooks/useSecondClock'
 import { toolReturned } from '../../utils/toolReturned'
+import { computerCallFailed } from '../../utils/computerCallFailed'
 import { stripToolCallLead } from '../../lib/toolRowContract'
 import { ComputerUseSetupLink, computerUseSetupNeeded } from './ComputerUseSetupLink'
 import { CronForkHint } from './CronForkHint'
@@ -103,26 +108,9 @@ export function resetOpenedDiffCards(): void {
 }
 registerModuleStateReset(resetOpenedDiffCards)
 
-// ── Row slide (height easing) ──
-// The transcript is pinned to the bottom, and the virtualizer's pin is
-// deliberately INSTANT (a smooth pin chases the moving bottom while output
-// streams, so it never converges). Every height change therefore lands in a
-// single frame: a tool row mounting at its full height, or its status line
-// unmounting, teleports everything above it by that many pixels.
-//
-// Easing the ROW's height instead of the scroll leaves the pin instant and
-// spreads the same movement over ~13 frames, which reads as the content sliding.
-// It rides the path streaming growth already uses — the ResizeObserver reports
-// each frame's height and re-pins — so no new scroll machinery is involved.
-//
-// Kept short and cheap: this fires on every tool call, and each animated frame
-// costs one scrollTop write.
-const SLIDE_DURATION = 0.22
-const SLIDE_EASE = [0.4, 0, 0.2, 1] as const
-
-// ── Shell elapsed line threshold ──
-// The "Running · Ns" line under a shell pill exists so a reader can tell that a
-// LONG command is still going. Most shell calls (a grep, a git show) return well
+// ── Elapsed line threshold ──
+// The "Running · Ns" line under a tool pill exists so a reader can tell that a
+// LONG call is still going. Most tool calls (a grep, a git show) return well
 // under a second, and a line under every one of them is noise: the elapsed clock
 // only ticks once a second, so a call that finishes before its first tick reads
 // a meaningless "0s". The line therefore waits until the command has run this
@@ -153,68 +141,6 @@ const SHELL_ACTIVITY_MIN_SECS = 10
 // alignment the icon's centering depends on.
 const LABEL_COLLAPSED_CLASS = 'truncate'
 const LABEL_EXPANDED_CLASS = 'break-words'
-
-/**
- * A tool row's secondary status line (shell elapsed time, `wait` countdown).
- *
- * Appears and disappears by easing its own height rather than mounting at full
- * height, so the transcript above slides instead of stepping. The clip is only
- * needed while the height is mid-animation, but it is harmless at rest: the box
- * settles at its content height, so nothing is ever cut off.
- *
- * `children` are constructed by the caller even while hidden (ordinary JSX
- * evaluation) — they must therefore stay cheap and side-effect free, which the
- * two status lines are.
- *
- * `snap` disables the ease while the transcript is streaming at high
- * frequency (see the `transcriptHot` prop): each animated frame costs a
- * scrollTop re-pin, and during a hot stream those stack across rows. The ease
- * stays for quiet-transcript transitions.
- */
-function StatusRow({ show, snap = false, children }: { show: boolean; snap?: boolean; children: ReactNode }) {
-  const reduce = useReducedMotion()
-  return (
-    <AnimatePresence initial={false}>
-      {show && (
-        <motion.div
-          initial={{ height: 0, opacity: 0 }}
-          animate={{ height: 'auto', opacity: 1 }}
-          exit={{ height: 0, opacity: 0 }}
-          transition={reduce || snap
-            ? { duration: 0 }
-            : { height: { duration: SLIDE_DURATION, ease: SLIDE_EASE }, opacity: { duration: 0.15 } }}
-          style={{ overflow: 'hidden' }}
-        >
-          {children}
-        </motion.div>
-      )}
-    </AnimatePresence>
-  )
-}
-
-/** The live shell line's "Ns" figure. Its own component so the 1 Hz clock
- *  repaints this text, not the whole tool row. */
-function ShellElapsedLabel({ anchor }: { anchor: number }) {
-  const secs = useSecondClock(now => Math.max(0, Math.floor((now - anchor) / 1000)))
-  return <>{fmtDurationParts([[Math.floor(secs / 60), 'minute'], [secs % 60, 'second']], { dropZero: true })}</>
-}
-
-/** Remaining time on a sleeping `wait`, ticking in its own leaf.
- *
- *  Ceil so the label reads "1s" for the final fractional second instead of
- *  flashing "0s" while the tool is still asleep, and clamp at zero: the sleep
- *  can outlast its own deadline by up to one poll interval, and a negative
- *  countdown is worse than a parked "0s". Minutes are dropped below 60s but
- *  the seconds place is NEVER dropped above it, so the label steps 2m 1s →
- *  2m 0s → 59s instead of collapsing to a bare "2m" for one tick. Same
- *  reasoning as fmtTurnElapsed's "2m 0s" comment. */
-function WaitRemainingLabel({ deadlineTs }: { deadlineTs: number }) {
-  const secs = useSecondClock(now => Math.max(0, Math.ceil((deadlineTs * 1000 - now) / 1000)))
-  const label = secs < 60
-    ? fmtUnit(secs, 'second', { maximumFractionDigits: 0 })
-    : fmtDurationParts([[Math.floor(secs / 60), 'minute'], [secs % 60, 'second']])
-  return <>{i18nT('pages.chat.toolCallLine.wait_remaining', { time: label })}</>
-}
 
 type ToolCallLineProps = { message: ChatMessage; slot?: string; onFileOpen?: (path: string) => void; disclosure?: boolean; disclosureKey?: string; onDisclosureChange?: (key: string, expanded: boolean) => void; appInPanel?: boolean; onOpenApp?: (toolCallId: string) => void;
   /** The Crew API items overlay the host drew this row's transcript with, so the
@@ -299,6 +225,8 @@ function readToolEntry(s: RootState, slot: string | undefined, message: ChatMess
   // the fork it runs forks the active chat, not a split-view pane's. The paired
   // refusal belongs to this Tool: occurrence even when another call reuses its id.
   const cronForkOffer = !bg && refusedRow?.meta?.fork_offer === 'cron'
+  // Declined only because its approval card was still open: no rule refused it.
+  const waitedForApproval = refusedRow?.meta?.host_decline_cause === 'approval_deferred'
   const autoDenyReason = extractDenyDetail(denySibling)
   const autoDenyNotice = extractDenyNotice(denySibling)
 
@@ -318,6 +246,7 @@ function readToolEntry(s: RootState, slot: string | undefined, message: ChatMess
       isAutoDenied: !rejected && autoDenied,
       autoDenyReason,
       autoDenyNotice,
+      waitedForApproval,
       cronForkOffer,
       purpose: e.purpose || '',
       input: e.input || (typeof message.meta?.input === 'string' ? message.meta.input : ''),
@@ -331,6 +260,9 @@ function readToolEntry(s: RootState, slot: string | undefined, message: ChatMess
       auto: !!e.auto,
       ts: e.ts || 0,
       executionStartedAt: e.execution_started_at || 0,
+      // `ts` moves with each refinement of the call; `created_at` does not.
+      startedAt: e.created_at || e.ts || 0,
+      outputAt: e.output_at || 0,
       hasEntry: true,
       // Older ACP update frames may omit is_shell; execute is the stable
       // tool-kind value used by the transport and keeps those frames live.
@@ -368,6 +300,7 @@ function readToolEntry(s: RootState, slot: string | undefined, message: ChatMess
     isAutoDenied: !rejected && autoDenied,
     autoDenyReason,
     autoDenyNotice,
+    waitedForApproval,
     cronForkOffer,
     purpose: (message.meta?.purpose as string) || '',
     // Persisted meta is served whole by the server (_tool_meta caps at 1 MB,
@@ -377,7 +310,7 @@ function readToolEntry(s: RootState, slot: string | undefined, message: ChatMess
     // parse it for the meta-row time renderer. Falls to 0 if unparseable —
     // fmtTime hides the row when ts is 0.
     ts: typeof message.ts === 'number' ? message.ts : (message.ts ? Date.parse(String(message.ts)) || 0 : 0),
-    executionStartedAt: 0,
+    executionStartedAt: 0, startedAt: 0, outputAt: 0,
     // Treat the message as having an entry when persisted I/O is available,
     // so the empty-state copy only shows for truly bare historical messages.
     hasEntry: !!(metaInput || metaOutput),
@@ -458,10 +391,17 @@ function selectToolRowView(s: RootState, slot: string | undefined, message: Chat
   // A merged row is one row for several calls, so it reads as running until
   // the last of them has returned. Followers draw nothing of their own.
   const slotRunning = bg ? ((s.chat.slotRun[bg]?.state ?? 'idle') !== 'idle') : s.chat.slotRunning
-  const runMemberRunning = isRun && slotRunning && runMembers.slice(1).some(m => {
-    const e = index.logById.get(m.meta?.tool_call_id as string)
-    return !!e && !toolReturned(e) && !e.turn_ended && !e.rejected
+  const unfinished = !isRun || !slotRunning ? [] : runMembers.flatMap(m => {
+    const id = m.meta?.tool_call_id as string // no log entry: a reload restored the call, so its row times it
+    const e: ToolActivity | undefined = index.logById.get(id) ?? (isRestoredRowRunning(index, m, slotRunning) ? { type: 'tool', text: '', tool_call_id: id, ts: new Date(m.ts ?? '').getTime() || 0 } : undefined)
+    return e && isNewestOccurrence(index, e.tool_call_id, m) && !toolReturned(e) && !e.turn_ended && !e.rejected ? [{ ...e, output: e.output || (m.meta?.output as string | undefined) || '' }] : []
   })
+  const runMemberRunning = unfinished.length > 0
+  const idReused = !isNewestRow && !runMemberRunning && !!index.toolMsgsById.get(toolCallId ?? '')?.includes(message)
+  // A merged row times its running calls: from the oldest start, quiet since the newest start or output.
+  const executionStartedAt = runMemberRunning ? Math.min(...unfinished.map(e => e.execution_started_at || e.created_at || e.ts)) : entry.executionStartedAt
+  const outputAt = runMemberRunning ? Math.max(...unfinished.map(e => e.output_at || e.created_at || e.ts)) : entry.outputAt
+  const untimedOutput = runMemberRunning ? unfinished.map(e => e.output_at ? '' : e.output).join('') : entry.outputAt ? '' : entry.output
   // Every member's output, lead first: its newest tool-log entry's output when
   // the log has one, else the output persisted on the row (history). The
   // details panel lists them all, so a later member's result stays reachable.
@@ -474,7 +414,11 @@ function selectToolRowView(s: RootState, slot: string | undefined, message: Chat
   // Check if this specific tool has a pending (unresolved) permission matching its tool_call_id.
   // Only match when tool_call_id is present on both sides — prevents batched approvals from
   // incorrectly lighting up all pills as pending approval.
-  const hasPendingPerm = !isDone && !!toolCallId && index.pendingPermIds.has(toolCallId)
+  const hasOpenCard = !!toolCallId && index.pendingPermIds.has(toolCallId)
+  const hasPendingPerm = !isDone && hasOpenCard
+  // The turn went on without the answer, and the card can still be answered: not over yet.
+  const stillAwaitsApproval = entry.waitedForApproval && hasOpenCard
+  const silent = isSilentCall(entry.toolName, entry.toolKind, entry.mcpServer, entry.trustedToolName)
   const waitState = readWaitState(s, slot, waitSlotKey, toolCallId, isWaitToolTitle(entry.toolName), hasPendingPerm, entry.fromLog, isDone, overlay)
   // External focus signal (e.g. ChatInput's "Jump to tool" link) aimed at this pill.
   const focusId = s.chat.focusToolCallId
@@ -492,7 +436,7 @@ function selectToolRowView(s: RootState, slot: string | undefined, message: Chat
   // A waiting first-use AWS card: the row shows the card's text (the resolved
   // account and role), not the words the agent asked with.
   const input = hasPendingPerm && perm?.meta?.aws_first_use === '1' ? String(perm.meta.tool_input || '') : entry.input
-  return { ...entry, input, isDone, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir }
+  return { ...entry, executionStartedAt, outputAt, untimedOutput, idReused, silent, input, isDone, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, stillAwaitsApproval, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir }
 }
 
 type ToolRowView = ReturnType<typeof selectToolRowView>
@@ -577,8 +521,57 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   const noticeServer = (message.meta?.mcp_server as string | undefined) || ''
 
   // Every store fact this row draws, in ONE subscription (selectToolRowView).
-  const { effectiveId, isDone, isRejected, isAutoDenied, autoDenyReason, autoDenyNotice, cronForkOffer, purpose, input, output, inputCut, outputCut, auto, ts, executionStartedAt, hasEntry, isShell, toolKind, toolName, trustedToolName, mcpServer, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir } =
+  const { effectiveId, isDone, isRejected, isAutoDenied, autoDenyReason, autoDenyNotice, waitedForApproval, cronForkOffer, purpose, input, output, inputCut, outputCut, auto, ts, startedAt, executionStartedAt, outputAt, untimedOutput, idReused, silent, hasEntry, isShell, toolKind, toolName, trustedToolName, mcpServer, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, stillAwaitsApproval, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir } =
     useAppSelector(s => selectToolRowView(s, slot, message, toolCallId, label, crewItemsOverlay), sameToolRowView)
+
+  // Rebuild the app after a reload, a reopened chat or an unattended turn: the
+  // lead row names its spool record (`meta.mcp_app_ref`) and the payload is
+  // asked for once per mount. Once, not on every miss, because the store keeps a
+  // bounded number of payloads per slot and an evicted row asking again would
+  // evict another. shortcut: asks on mount, not when the row scrolls into view
+  // (RFC D4(a)); switch to an IntersectionObserver (D4(b)) when one opening of a
+  // chat, read from the browser's network log, sends more than 8 rebuild
+  // requests or receives more than 16 MiB of rebuilt payload in total.
+  const rebuildSpool = isFirstRowForCall && hadMcpApp ? rebuildableAppSpool(message) : ''
+  const rowMid = typeof message.meta?.mid === 'string' ? message.meta.mid : ''
+  const rowSubAgent = typeof message.meta?.sub_agent === 'string' ? message.meta.sub_agent : ''
+  const rebuildAsked = useRef(false)
+  const [rebuildAsking, setRebuildAsking] = useState(false)
+  const [rebuildFailed, setRebuildFailed] = useState(false)
+  const askRebuild = useCallback(() => {
+    if (!rebuildSpool || !rowMid || !toolCallId || !waitSlotKey) return
+    setRebuildFailed(false)
+    setRebuildAsking(true)
+    // No cancel on unmount: the ask is made once per mount (StrictMode's
+    // remount included), so a dropped answer would leave the row waiting for
+    // good. The store write is harmless after an unmount.
+    void fetchRebuiltMcpApp(waitSlotKey, toolCallId, rebuildSpool, rowMid, rowSubAgent).then((res) => {
+      if (res.kind === 'app') {
+        // A rebuilt app already ran: take its auto-open claim first, so the side
+        // panel build does not open (and focus) a tab for it the way it does for
+        // a live render. The row's own open control still reaches it.
+        claimAppAutoOpen(waitSlotKey, toolCallId)
+        dispatch(sseMcpAppRender(res.payload))
+      }
+      setRebuildFailed(res.kind === 'error')
+      setRebuildAsking(false)
+    })
+  }, [rebuildSpool, rowMid, rowSubAgent, toolCallId, waitSlotKey, dispatch])
+  useEffect(() => {
+    // A row that has held a payload (live or rebuilt) never asks: when the
+    // bounded cache later evicts it, the row shows the notice instead, so one
+    // eviction cannot start a chain of rebuilds that evict each other.
+    if (mcpApp) { rebuildAsked.current = true; return }
+    if (rebuildAsked.current || !rebuildSpool || !rowMid || !toolCallId || !waitSlotKey) return
+    rebuildAsked.current = true
+    askRebuild()
+  }, [mcpApp, rebuildSpool, rowMid, toolCallId, waitSlotKey, askRebuild])
+  // The notice waits only while the ask is in flight, so it does not flash
+  // before the frame arrives. Once the ask has finished it shows whenever there
+  // is no payload: the server said the app is gone, or the payload was later
+  // evicted from the bounded per-slot cache. A failed ask (transport, server or
+  // reply error) shows an error with a retry instead, never that notice.
+  const rebuildPending = rebuildAsking || rebuildFailed
 
   const isRun = runMembers.length > 1
 
@@ -607,7 +600,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
     || isAskQuestionToolName(askToolTitle)
     || askToolTitle === `${ASK_QUESTION_SERVER}/ask_question`
   )
-  const liveShellActivity = (isShell || isAskTool) && turnRunning && !hasPendingPerm
+  const liveShellActivity = turnRunning && !hasPendingPerm && !waitState && !idReused // a reused id's log entry is the newest row's call
 
   // ── `wait` countdown ──
   // Matched to this pill by tool NAME, not by id: the wait_id is minted inside
@@ -655,7 +648,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   // survives remount, and records when execution actually began after
   // approval, so it wins. Then the in-mount approval instant, then the tool
   // log ts (tool issuance time), then the mount for brand-new calls.
-  const activityStart = executionStartedAt || approvalResolvedAt || ts || mountedAt
+  const activityStart = executionStartedAt || approvalResolvedAt || startedAt || ts || mountedAt
   const [endingWait, setEndingWait] = useState(false)
   // The refused End-wait press. Previously the button only rolled back to its
   // idle label, so a transport failure looked like a press that did nothing.
@@ -929,17 +922,20 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
         output: typeof ownMeta?.output === 'string' ? ownMeta.output : '',
       }
   const quietEndRefused = !!isDone && !isRejected && !isAutoDenied && isRefusedQuietEnd(quietEndRow)
+  // Nor did a Computer Use call that failed or answered with an error, also one a person allowed.
+  const notCarriedOut = quietEndRefused || (!!isDone && !isRejected && !isAutoDenied
+    && computerCallFailed({ mcpServer: quietEndRow.mcpServer, trustedToolName: quietEndRow.toolName, output: quietEndRow.output, failed: message.meta?.tool_failed === true }))
   // A call that moved to the background: the pill's icon is the task's own
   // state, not the call's (which reads done as soon as it moved).
   const { task: bgTask, list: bgList } = useBackgroundTaskForToolCall(waitSlotKey, effectiveId)
   const jobIcon = bgTask && !isRejected && !isAutoDenied ? taskPillIcon(bgTask) : null
   const Icon = jobIcon ? jobIcon.Icon : isDone
-    ? (isRejected ? CircleSlash : isAutoDenied || quietEndRefused ? CircleAlert : CircleDot)
+    ? (isRejected ? CircleSlash : stillAwaitsApproval ? Lock : isAutoDenied || notCarriedOut ? CircleAlert : CircleDot)
     : hasPendingPerm ? Lock
     : LoaderCircle
   const iconClass = jobIcon ? jobIcon.className : isDone
-    // Auto-denied or a refused quiet end: amber (warn). User-rejected: red (danger). Completed: green (ok).
-    ? (isRejected ? 'text-danger' : isAutoDenied || quietEndRefused ? 'text-warn' : 'text-ok')
+    // Auto-denied or not carried out: amber (warn). User-rejected: red (danger). Completed: green (ok).
+    ? (isRejected ? 'text-danger' : isAutoDenied || notCarriedOut ? 'text-warn' : 'text-ok')
     : hasPendingPerm ? 'text-warn'
     : 'text-accent animate-spin'
   // Match the panel's left rail to the pill's status — keeps the visual chain
@@ -950,7 +946,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   // icon above, so it passes those flags gated on `isDone`.
   const barStyle = toolRailColor({
     isRejected: isDone && !!isRejected,
-    isAutoDenied: isDone && (!!isAutoDenied || quietEndRefused),
+    isAutoDenied: isDone && (!!isAutoDenied || notCarriedOut),
     isDone: !!isDone,
     hasPendingPerm: !!hasPendingPerm,
   })
@@ -970,7 +966,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   // renders through ErrorNotice below rather than as the details output.
   const denyOutput = autoDenyNotice
     ? ''
-    : [i18nT('pages.chat.toolCallLine.blocked_by_security_policy'), autoDenyReason]
+    : [i18nT(stillAwaitsApproval ? 'pages.chat.toolDetails.waiting_for_approval' : waitedForApproval ? 'pages.chat.toolCallLine.did_not_run_waiting_for_approval' : 'pages.chat.toolCallLine.blocked_by_security_policy'), autoDenyReason]
       .filter(Boolean)
       .join('\n')
 
@@ -1114,11 +1110,10 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   const pillLabelIsVerbatimCommand =
     derived.kind === 'execute' && !derived.derived && pillLabelText === derived.title && Boolean(derived.rawTitle)
   const pillLabelFaceClass = pillLabelIsVerbatimCommand ? 'font-mono text-[0.92em]' : ''
-  // Both running and pending-approval pills shimmer — the highlight color
-  // tracks the status so pending shimmers warn-yellow (matching the approval
-  // bar) and running shimmers accent.
-  const isShimmering = !isDone
-  const shimmerHighlight = hasPendingPerm ? 'var(--warn)' : 'var(--accent)'
+  // A running pill shimmers. One that waits for an approval does not work, so it
+  // stands still in the approval card's warn tone.
+  const isShimmering = !isDone && !hasPendingPerm
+  const shimmerHighlight = 'var(--accent)'
   const shimmerBase = 'var(--muted)'
 
   // Click-to-toggle handler — kept stable so memo() short-circuits work.
@@ -1325,7 +1320,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
             transition={{ duration: 2.4, repeat: Infinity, ease: 'linear' }}
           >{drawnLabel}</motion.span>
         ) : (
-          <span data-testid="tool-pill-label" dir="auto" className={`${labelWrapClass} ${pillLabelFaceClass} min-w-0 leading-5 text-muted hover:text-text transition-colors`}>{drawnLabel}</span>
+          <span data-testid="tool-pill-label" dir="auto" className={`${labelWrapClass} ${pillLabelFaceClass} min-w-0 leading-5 ${hasPendingPerm ? 'text-warn-text' : 'text-muted'} hover:text-text transition-colors`}>{drawnLabel}</span>
         )}
       </button>
       {pillTipText && (
@@ -1462,11 +1457,12 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
             this secondary line starts exactly where the pill's label text
             does. (The outer wrapper's gap-1 is between pill and file chip —
             not the icon-to-label gap.) */}
-        <div className="ml-5 mt-1 text-[12px] leading-5 text-muted" data-testid="shell-activity">
+        <div className="ml-5 mt-1 flex flex-wrap gap-x-3 text-[12px] leading-5 text-muted" data-testid="shell-activity">
           <span className="sr-only" aria-live="polite">{activityLabel}</span>
           <span aria-hidden="true" className="tabular-nums font-mono">
             {activityLabel} · <ShellElapsedLabel anchor={activityStart} />
           </span>
+          {!silent && <QuietToolNotice slot={waitSlotKey} start={activityStart} untimedOutput={untimedOutput} outputAt={outputAt} />}
         </div>
       </StatusRow>
       <StatusRow show={showWaitCountdown} snap={transcriptHot}>
@@ -1534,53 +1530,17 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
       {isDone && !denied && computerUseSetupNeeded({ mcpServer, trustedToolName, output }) && <ComputerUseSetupLink />}
       {cronForkOffer && <CronForkHint />}
 
-      {/* MCP App (SEP-1865): inline sandboxed render attached to this tool
-          call. Appears below the details panel; presence is driven by the
-          `mcp_app_render` WS event stored in chat.mcpApps. */}
-      {/* With dashboard.mcp_app_panel on, the app is hosted by its own side-panel
-          tab instead of here. The bubble keeps a compact affordance: a
-          historical transcript has no live panel, and an empty gap where a
-          diagram used to be reads as a broken render. Clicking it re-focuses —
-          or re-creates — the tab, which is the route back after the user closes
-          it, since auto-open does not re-open a tab they dismissed. */}
-      {mcpApp ? (appInPanel
-        ? (
-          <button
-            type="button"
-            onClick={() => { if (toolCallId) onOpenApp?.(toolCallId) }}
-            className="mt-1.5 flex items-center gap-2 px-1.5 py-0.5 -ml-1.5 rounded text-[12px] leading-5 text-muted hover:text-text hover:bg-bg-hover bg-transparent border-none cursor-pointer transition-colors focus-ring-accent"
-          >
-            <PanelRight size={13} aria-hidden />
-            <span>{i18nT('pages.chat.toolCallLine.opened_in_the_side_panel')}</span>
-          </button>
-        )
-        : <McpAppFrame payload={mcpApp} />)
-        /* The app this call produced is not on screen. Say so where the frame
-           would have been: the tool's own text survives a reload and can
-           describe a diagram the reader cannot see, and an unmarked gap gives
-           them no way to tell a degraded view from a turn that was only ever
-           text. The copy names the outcome and the way back rather than the
-           cause, because the causes differ (reload, eviction, a guest socket,
-           an unattended run) while the remedy is one: ask the agent again.
-           Plain content rather than an ErrorNotice -- nothing failed, and this
-           is the designed lifecycle. */
-        : hadMcpApp && isFirstRowForCall && (
-          <div className="mt-1.5 flex items-center gap-2 px-1.5 py-0.5 -ml-1.5 text-[12px] leading-5 text-muted">
-            <AppWindow size={13} aria-hidden />
-            {/* Name the app when the ROW knows which one it was -- `noticeServer`,
-                the row's own persisted `meta.mcp_server` (`_tool_identity_fields`),
-                never the log-preferring `mcpServer`, which a reused `tool_call_id`
-                can point at a newer call's server. It survives a reload for the
-                same reason, which matters because a reload is the main way this
-                notice is reached. The backend omits the field rather than sending
-                it empty when it has no identity, and the generic string covers
-                exactly that case. Two notices in one transcript then name two
-                different apps instead of reading as one app reported twice. */}
-            <span>{noticeServer
-              ? i18nT('pages.chat.toolCallLine.app_not_viewable_here_named', { server: noticeServer })
-              : i18nT('pages.chat.toolCallLine.app_not_viewable_here')}</span>
-          </div>
-        )}
+      {rebuildFailed && !mcpApp && (
+        // askAgent on: a transcript row holds no draft of its own, the composer
+        // draft is persisted per slot, and an in-chat hand-off opens a fresh slot.
+        <ErrorNotice
+          message={i18nT('pages.chat.toolCallLine.app_rebuild_failed')}
+          askAgent
+          testId="mcp-app-rebuild-error"
+          actions={<button type="button" onClick={askRebuild}>{i18nT('components.chatPane.retry')}</button>}
+        />
+      )}
+      <McpAppSlot payload={mcpApp} notice={hadMcpApp && isFirstRowForCall && !rebuildPending} server={noticeServer} toolCallId={toolCallId} appInPanel={appInPanel} onOpenApp={onOpenApp} />
     </motion.div>
   )
 }

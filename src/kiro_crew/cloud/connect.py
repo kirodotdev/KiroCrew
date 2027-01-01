@@ -524,7 +524,7 @@ def _open_browser(url: str) -> bool:
     if not _browser_open_supported():
         return False
     try:
-        return browser_open_with_user_lookup(webbrowser.open, url, new=2)
+        return browser_open_with_user_lookup(webbrowser.open, url, new=2, in_terminal=True)
     except Exception:  # pragma: no cover - headless
         # Log without the live token — the full URL is shown on the terminal
         # by the caller; the persisted log ring must not carry the JWT.

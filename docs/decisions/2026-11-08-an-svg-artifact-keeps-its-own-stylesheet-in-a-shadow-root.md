@@ -1,5 +1,6 @@
 # An SVG artifact keeps its own stylesheet, drawn in a shadow root of its own
 
+Summary: The SVG viewer and the library card draw an SVG artifact in a shadow root of its own and keep its `<style>` elements there, so it renders as authored and its stylesheet cannot restyle the dashboard.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-08
 

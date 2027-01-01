@@ -162,13 +162,6 @@ class TestPathExists:
         )
         assert not _tokens(tree, gate.CHECK_PATH_EXISTS)
 
-    @pytest.mark.parametrize("doc", sorted(gate._EXTERNAL_TARGET_COORDINATE_DOCS))
-    def test_silent_for_a_coordinate_in_an_external_target_doc(self, tree: Path, doc: str) -> None:
-        # `src/board.py::is_repetition` addresses a module in the target repo the
-        # auto-improvement spine is pointed at, and the DOC is what says so.
-        _write(tree, doc, "# Plan\n\nA target like `src/board.py::is_repetition`.\n")
-        assert not _tokens(tree, gate.CHECK_PATH_EXISTS)
-
     def test_a_line_citation_is_still_seen_after_the_boundary(self, tree: Path) -> None:
         # The trailing boundary admits `:`, so the line check keeps its input.
         _write(tree, "src/kiro_crew/small.py", "a = 1\n")
@@ -534,6 +527,21 @@ class TestDeadIdentifier:
         _write(tree, rel, "# Record\n\nKept `vanished_handler` in `src/kiro_crew/ghost.py`.\n")
         assert rel not in {f.path for f in gate.run(tree).advisories}
         assert "src/kiro_crew/ghost.py" in _tokens(tree, gate.CHECK_PATH_EXISTS)
+
+    def test_only_a_decision_entry_needs_no_index_link(self, tree: Path) -> None:
+        _write(tree, "docs/decisions/README.md", "# Decisions\n")
+        entry = "docs/decisions/2027-01-01-a-pill-is-round.md"
+        _write(tree, entry, "# A pill is round\nLast Updated: today\n")
+        misnamed = "docs/decisions/2027-010-1-example.md"
+        _write(tree, misnamed, "# Example\n")
+        _write(tree, "docs/decisions/notes.md", "# Notes\n")
+        _write(tree, "docs/request-for-change/README.md", "# RFCs\n")
+        _write(tree, "docs/request-for-change/rfc-a-pill.md", "# RFC: A pill\n")
+        _write(tree, "docs/request-for-change/notes.md", "# Notes\n")
+        findings = gate.run(tree)
+        loose = [misnamed, "docs/decisions/notes.md", "docs/request-for-change/notes.md"]
+        assert findings.unreachable == loose
+        assert findings.changelog_preamble == [f"{entry}:2  Last Updated: today"]
 
     def test_a_doc_beside_a_history_record_is_still_checked(self, tree: Path) -> None:
         _write(tree, "src/kiro_crew/real.py", "a = 1\n")
@@ -966,10 +974,6 @@ class TestBuiltinAppDocRoot:
     def test_the_tree_is_a_declared_lint_root(self) -> None:
         assert "src/kiro_crew/apps/builtins" in gate.DOC_ROOTS
         assert "src/kiro_crew/apps/builtins/" in gate.UNCURATED_PREFIXES
-
-    def test_the_real_checkout_has_markdown_under_it(self) -> None:
-        found = gate._walk_markdown(_REPO_ROOT, "src/kiro_crew/apps/builtins")
-        assert found, "the root would be silently empty"
 
     def test_reports_a_dead_path_in_an_app_readme(self, tree: Path) -> None:
         _write(

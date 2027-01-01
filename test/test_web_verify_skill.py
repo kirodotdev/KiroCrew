@@ -109,7 +109,7 @@ def test_web_verify_names_all_three_capture_backends() -> None:
     # offline captures, and a skill that blurs that oversells what the user saw.
     assert "not** appear in the chat's live view" in body
     # The tool refuses loopback unless listed, so the skill must say where to list it.
-    assert "Local preview origins" in body
+    assert "Settings → Browser → More → Local addresses" in body
 
 
 def test_browser_skills_say_when_listing_the_origin_will_not_help() -> None:
@@ -127,6 +127,17 @@ def test_browser_skills_say_when_listing_the_origin_will_not_help() -> None:
     for skill, places in ((WEB_VERIFY, 2), (WEB_BROWSE, 1)):
         found = _flat(skill).count("listing will not help")
         assert found >= places, f"{skill.name} asks for a listing that will not help"
+
+
+def test_a_local_page_is_tried_before_it_is_called_unlisted() -> None:
+    """A chat is not shown the user's list, so a page it never tried is not refused.
+
+    The prompt and the skill say the same, or a chat that opened the skill would stop
+    trying again.
+    """
+    for text in (PROMPT.read_text(encoding="utf-8"), _flat(WEB_BROWSE)):
+        assert "Do not guess whether" in text and "try `navigate`" in text
+    assert "unless the user told you" not in _flat(WEB_BROWSE)
 
 
 def test_web_verify_bounds_the_frame_count() -> None:

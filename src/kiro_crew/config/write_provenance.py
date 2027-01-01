@@ -35,12 +35,13 @@ nor removed does the config save itself fail, rather than leave an older file vo
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import secrets
 import stat
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from kiro_crew.atomic_write import atomic_write
@@ -55,14 +56,19 @@ RECORD_DIR_LEAF = "config-provenance"
 #: the first line is the nonce, each further line
 #: ``<leaf> <replaced dev> <replaced ino> <published dev> <published ino>``.
 RECORD_FILE = "published"
+#: The agents' state, which ``agent_state`` saves. Never recorded: see below.
+_RETRY_ONLY_LEAF = "agent_model_state.json"
 #: The leaves whose gateway writes are vouched for: the two sealed runtime-config files,
 #: the MCP page's server store, and the masked refresh-token chain state, which
 #: ``dashboard.refresh_tokens`` rewrites on every token rotation; all saved through a rename.
+#: :data:`_RETRY_ONLY_LEAF` is here for the second launch alone: no save of it is recorded, so
+#: the pin refuses each one, and ``sandbox.refused_by_config_save`` knows why.
 PUBLISHED_LEAVES: tuple[str, ...] = (
     "config.json",
     "config.local.json",
     "mcp.json",
     "refresh_chains.json",
+    _RETRY_ONLY_LEAF,
 )
 #: Fresh per gateway process. The launcher is told it in its plan and accepts only a
 #: record that carries it, so a record written by an earlier process, or planted by a
@@ -138,7 +144,9 @@ def staging_hook(name: Path) -> Callable[[int], None] | None:
     try:
         target = name.resolve()
         home = config_dir()
-        leaf = next((each for each in PUBLISHED_LEAVES if (home / each).resolve() == target), None)
+        # The retry-only name is never resolved: a link loop there must not fail another save.
+        recorded = (each for each in PUBLISHED_LEAVES if each != _RETRY_ONLY_LEAF)
+        leaf = next((each for each in recorded if (home / each).resolve() == target), None)
     except OSError:
         return None
     if leaf is None:
@@ -192,7 +200,7 @@ def _record_staged(leaf: str, fd: int, prev: int | None) -> None:
     else:
         pinfo = os.fstat(prev)
         replaced = (pinfo.st_dev, pinfo.st_ino)
-    held = (os.dup(fd),) if prev is None else (os.dup(fd), os.dup(prev))
+    held = (_hold(fd),) if prev is None else (_hold(fd), _hold(prev))
     entry_new = (replaced, ident, held)
     # The run continues only when this save replaces the file the previous one published.
     run = [*current, entry_new] if current and current[-1][1] == replaced else [entry_new]
@@ -218,6 +226,17 @@ def _record_staged(leaf: str, fd: int, prev: int | None) -> None:
             _close(dropped[2])
 
 
+def _hold(fd: int) -> int:
+    """Another descriptor on the file open at *fd*, to keep its inode allocated.
+
+    A path-only one where there is such a thing: it does not count as an open file, so a
+    later save in place (:mod:`kiro_crew.mcp_file_save`) can still get its write lease.
+    """
+    with contextlib.suppress(AttributeError, OSError):
+        return os.open(f"/proc/self/fd/{fd}", os.O_PATH | os.O_CLOEXEC)
+    return os.dup(fd)
+
+
 def _close(fds: tuple[int, ...]) -> None:
     for each in fds:
         os.close(each)
@@ -239,3 +258,30 @@ def _withdraw() -> None:
         for _replaced, _ident, held in run:
             _close(held)
     _PUBLISHED.clear()
+
+
+#: Per thread, not a context variable: a task or thread started inside must not inherit it.
+_upkeep = threading.local()
+
+
+@contextlib.contextmanager
+def upkeep(own: bool = True) -> Iterator[None]:
+    """Mark the ``config.json`` writes of this thread inside as Kiro Crew's own upkeep.
+
+    A load that brings an old or emptied file up to date, or the version stamp at a start, is
+    on the way to something else, which can be ``kirocrew config restore ID``: every command
+    loads first. Such a write keeps versions as any save does but deletes none, or the version
+    the owner named would be gone before the restore looks for it. The outermost mark counts:
+    the config watcher says ``False`` around its load, which ends a write by another program.
+    """
+    before = getattr(_upkeep, "own", None)
+    _upkeep.own = own if before is None else before
+    try:
+        yield
+    finally:
+        _upkeep.own = before
+
+
+def in_upkeep() -> bool:
+    """Whether what this thread writes now is such a write."""
+    return bool(getattr(_upkeep, "own", None))

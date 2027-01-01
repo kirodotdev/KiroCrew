@@ -187,6 +187,7 @@ class _Host:
             "SSH_CONNECTION",
             "SSH_CLIENT",
             "KIROCREW_PORT",
+            "KIROCREW_BIND",
             "LLAMA_CPP_LIB_PATH",
             "KIRO_CHAT_LOG_FILE",
         ):
@@ -357,8 +358,9 @@ class _Host:
             raise cli_doctor.gateway_lock.LockProbeError("probe could not answer")
         return SimpleNamespace(pid=self.gateway_pid)
 
-    def _model_pins(self, project_dir=None, provider="acp"):
-        self.calls.append(("_agent_spec_model_problems", (), {"project_dir": project_dir}))
+    def _model_pins(self, project_dir=None, provider="acp", cfg=None):
+        kwargs = {"project_dir": project_dir, "cfg": cfg}
+        self.calls.append(("_agent_spec_model_problems", (), kwargs))
         return self.pins
 
     def _run(self, argv, *args, **kwargs):
@@ -592,7 +594,8 @@ def test_a_ready_host_prints_every_section_in_order_and_passes(host, capsys) -> 
     assert args[0] is host.cfg and args[1] == {} and args[2] == 8765
     args, _ = host.called("_agent_spec_model_problems")
     assert host.called("_agent_spec_model_problems")[1] == {
-        "project_dir": str(host.tmp / "checkout")
+        "project_dir": str(host.tmp / "checkout"),
+        "cfg": host.cfg,
     }
     # One issues list threads through every section that reports into it.
     lists = {id(_issues_arg(n, a)) for n, a, _k in host.calls if n in _TAKES_ISSUES}
@@ -881,8 +884,8 @@ Runtime
   tz data:     ⚠️  out of date (older than IANA tzdb 2026b)
                It still moves America/Vancouver back to UTC-8 on
                2026-11-01, so a job in that zone runs an hour late.
-               Fix: update the operating system's timezone data
-               (the tzdata package), then restart the gateway.
+               Fix: install your operating system's updates (on Linux, its
+               tzdata package), then restart the gateway.
   <<_doctor_source_checkout>>
 
 Vector Memory (in-process embeddings)
@@ -935,8 +938,11 @@ Connectivity
                Fix: `kirocrew restart` (the gateway still runs the old code)
 
   💡 Remote access: Run on your LOCAL machine:
-     ssh -NL 9999:localhost:9999 <the host you ssh to>
+     ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:9999:127.0.0.1:9999 -L "[::1]:9999:127.0.0.1:9999" <the host you ssh to>
      (this machine calls itself devbox)
+     If ssh says a port is in use, do not open the link. Close your earlier ssh forward, or
+     remove its LocalForward line from your ssh config, and run it again.
+     No IPv6 on your computer? Leave out the -L that starts with [::1].
      Then run: kirocrew token
   auth check:  ❌ external access allowed without token!
 
@@ -1110,6 +1116,36 @@ def test_slack_and_cloud_transcription_rows(host, capsys) -> None:
     assert code == 1
     args, _ = host.called("_doctor_discord")
     assert args[1] == host.creds
+
+
+@pytest.mark.parametrize(
+    ("boot_error", "asked", "row"),
+    [
+        (
+            None,
+            ["0.0.0.0"],
+            "  bind:        0.0.0.0 (set by KIROCREW_BIND; --headless binds 127.0.0.1)",
+        ),
+        (
+            PlatformCompositionError("companion missing"),
+            [],
+            "  bind:        127.0.0.1 (local-only, SSH tunnel for remote)",
+        ),
+    ],
+)
+def test_the_bind_row_asks_the_policy_only_after_a_boot_that_composed(
+    host, capsys, boot_error, asked, row
+) -> None:
+    from kiro_crew.dashboard import urls
+
+    seen: list[str] = []
+    host.mp.setattr(urls, "bind_permitted", lambda address, **kw: seen.append(address) or not kw)
+    host.mp.setenv("KIROCREW_BIND", "0.0.0.0")
+
+    out, _code = host.run(capsys, platform_boot_error=boot_error)
+
+    assert [line for line in out.splitlines() if line.startswith("  bind:")] == [row]
+    assert seen == asked
 
 
 @pytest.mark.parametrize(

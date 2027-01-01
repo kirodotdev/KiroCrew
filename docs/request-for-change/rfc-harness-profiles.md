@@ -1,6 +1,7 @@
 ---
 title: Harness profiles, a second sign-in of a built-in harness
-status: draft
+summary: "Nothing built; it changes no code. Answers [#56790](https://github.com/kirodotdev/KiroCrew/issues/56790); Phase 1 accepted 2026-12-22 by maintainer iamwhatever in [the approving review of #56792](https://github.com/kirodotdev/KiroCrew/pull/56792#pullrequestreview-6464587663). Verified at `d4f30f3ffe`: a harness reads one sign-in directory (`claude_settings_sources.claude_config_dir` reads only the gateway's `CLAUDE_CONFIG_DIR`), `agent.env` refuses the variables that move it, and no config key names a second sign-in of a built-in harness. Proposes `agent.harness_profiles` (base `claude` only): a profile id accepted wherever a backend id is, translated to its base inside `resolve_selected_backend`, `CrewBackendPin.resolve` and `_requested_backend`, applied as one `extra_env` variable in `create_provider_factory`, with each profile directory anchored on the read and write floor (`security/paths_targets._resolve_root_anchors`)."
+status: accepted
 author: billygerhard, with Kiro Crew
 created: 2026-12-21
 last-audited: 2026-12-21
@@ -14,8 +15,10 @@ superseded-by: []
 
 # RFC: Harness profiles, a second sign-in of a built-in harness
 
-**Status:** draft. Nothing is built; this document changes no code. Every citation was checked on
-main at `d4f30f3ffe` (2026-12-21). Acceptance of Phase 1 is requested from a maintainer.
+**Status:** accepted. Phase 1 was accepted 2026-12-22 by maintainer iamwhatever in
+[the approving review of #56792](https://github.com/kirodotdev/KiroCrew/pull/56792#pullrequestreview-6464587663).
+Nothing is built yet; this document changes no code. Every citation was checked on main at
+`d4f30f3ffe` (2026-12-21).
 
 ## 1. Summary
 

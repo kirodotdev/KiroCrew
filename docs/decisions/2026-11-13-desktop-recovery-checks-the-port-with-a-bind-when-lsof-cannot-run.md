@@ -1,5 +1,6 @@
 # On macOS and Linux, when the desktop app cannot run its port check during crash recovery or a force retry, it checks with a bind that the port is free before starting the gateway again, and shows the restart-required dialog when the port stays in use
 
+Summary: On macOS and Linux, when the desktop app cannot run its port check during crash recovery or a force retry, it checks with a bind that the port is free before starting the gateway again, and shows the restart-required dialog when the port stays in use.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-13
 

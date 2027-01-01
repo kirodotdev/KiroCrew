@@ -116,12 +116,17 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.prompts_skill_edits import _SKILL_WRITE_LOCK  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_skill_edits import _match_package_row  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_skill_edits import _skill_detail_verbs  # noqa: F401
+    from kiro_crew.dashboard.handlers.prompts_skill_edits import _skill_folder_path  # noqa: F401
+    from kiro_crew.dashboard.handlers.prompts_skill_edits import _skill_not_utf8  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_skill_edits import api_skill_detail  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_skill_edits import api_skill_pin  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_skill_edits import api_skills_create  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_skill_edits import logger  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_skill_edits import (  # noqa: F401
         READONLY_SKILL_KEY_PREFIXES,
+        _card_folder,
+        _delete_as_carded,
+        _skill_folder_write_error,
         _under_skill_write_lock,
         api_skill_inject_on_trigger,
         api_skill_restore_builtin,
@@ -150,6 +155,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.agent_discovery import served_provider_label  # noqa: F401
     from kiro_crew.agent_discovery import session_skill_globs  # noqa: F401
     from kiro_crew.config.loader import KiroCrewConfig  # noqa: F401
+    from kiro_crew.config.memory_sections import memory_writes_off_key  # noqa: F401
     from kiro_crew.dashboard.body_numbers import body_int  # noqa: F401
     from kiro_crew.dashboard.chat_folders_paths import _share_as_drive  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import _capability_manager  # noqa: F401
@@ -160,6 +166,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard.handlers._shared import active_project_state  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import collect_skills_blocking  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import list_skill_tree  # noqa: F401
+    from kiro_crew.dashboard.handlers._shared import project_adds_no_skills  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import read_bounded_json  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import read_skill_file  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import requesting_slot_project  # noqa: F401
@@ -183,6 +190,8 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.platform_compat import is_link_or_junction  # noqa: F401
     from kiro_crew.security import redact_credentials  # noqa: F401
     from kiro_crew.security import redact_exfiltration_urls  # noqa: F401
+    from kiro_crew.skill_list_pool import skill_key_pool_off_loop  # noqa: F401
+    from kiro_crew.skill_list_pool import skill_list_pool_off_loop  # noqa: F401
     from kiro_crew.skill_trust import (  # noqa: F401
         ReviewedProjectChanged as _ReviewedProjectChanged,
     )
@@ -201,7 +210,10 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.skills import PendingDismissRefused  # noqa: F401
     from kiro_crew.skills import SkillHasNestedSkills  # noqa: F401
     from kiro_crew.skills import SkillReadRefusal  # noqa: F401
+    from kiro_crew.skills_drafting import drafting_state  # noqa: F401
+    from kiro_crew.skills_drafting import last_check  # noqa: F401
     from kiro_crew.skills_pending_busy import PendingCandidateBusy  # noqa: F401
     from kiro_crew.skills_uninstalled import UninstallNotRecorded  # noqa: F401
+    from kiro_crew.user_json import NOT_UTF8_REASON  # noqa: F401
     from kiro_crew.user_json import wide_bom_reason  # noqa: F401
     from kiro_crew.validation import MAX_SKILL_KEY_CHARS  # noqa: F401

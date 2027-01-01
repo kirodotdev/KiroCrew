@@ -1,5 +1,6 @@
 ---
 title: Local conductor dispatches sessions to a remote crew
+summary: "Accepted 2026-11-20 by the owner (maintainer iamwhatever) after a design review; waves 1 to 9 are on main behind the default-off `work_ledger.remote_dispatch` Feature Preview (`remote_dispatch.py`, `work_ledger_remote.py`, `dashboard/remote_dispatch_headroom.py`, `dashboard/handlers/remote_ingest.py`, `dashboard/handlers/remote_batch_pull.py`, `dashboard/handlers/remote_crew_list.py`, `reply` in `WORK_WAKE_STATUSES`), through the PRs in its `implementation-prs`; #25556 and #34782 carry maintainer iamwhatever's first-principles overrides for their own shape. Reports reach the hub only by the patrol-tick pull and `work_ledger_read`: the long-poll [#39528](https://github.com/kirodotdev/KiroCrew/pull/39528) was closed unmerged and worker write-back is not planned. The document lists two known gaps and points to two more in its section 5c. The shipped behaviour is owned by [session-control.md](../system-specs/modules/session-control.md). Re-audited 2026-11-20 against `c4078c90e5`."
 status: implemented
 author: zejiangg
 created: 2026-10-06
@@ -495,8 +496,8 @@ ones.
   person's own chats on that crew.
 - **The conductor's Trust reaches its worker.** A local child of a Trust chat
   works without asking; a remote worker does the same. When the conductor slot
-  is in Trust (a Trust a person set on it, `trust_carries`; a Crew Mode card
-  trust does not carry) or a YOLO grant reaches it at create time, the bound
+  is in Trust (`trust_carries`: a Crew Mode card trust carries as the picker's
+  does) or a YOLO grant reaches it at create time, the bound
   create's `work_item` carries `trust: true`. A Normal or Reads conductor sends
   nothing, and the worker runs under the peer's approval mode as before; its
   prompts show in the local crew window and are answered there

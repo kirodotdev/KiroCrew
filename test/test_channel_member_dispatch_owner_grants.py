@@ -480,6 +480,29 @@ def test_the_shared_pipeline_spawn_under_yolo_asks_only_for_a_member(
     assert _verdict(out) == expected, f"{channel} admission rows: {out['outcomes']}"
 
 
+@pytest.mark.parametrize("owner", [False, True], ids=["member", "owner"])
+def test_the_shared_pipeline_tells_its_driver_whose_turn_it_is(
+    owner: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No mode confirms an AWS account and role on a member's turn: the driver reads it
+    from ``owners_turn`` (``person_holds.left_to_person``)."""
+    from kiro_crew.messaging import dispatch
+
+    told: list[bool] = []
+
+    class _Driver(dispatch.TurnDriver):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            told.append(self.owners_turn)
+
+    async def _during(_key: str) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(dispatch, "TurnDriver", _Driver)
+    _discord_turn(owner, _during)
+    assert told == [owner]
+
+
 # ── P1: task_run, and the gateway approver its steps ask ────────────────────
 
 

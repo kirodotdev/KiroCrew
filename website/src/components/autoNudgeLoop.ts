@@ -91,6 +91,8 @@ export interface AutoNudgeLoop {
 export interface AutoNudgeListResponse {
   enabled: boolean
   loops: AutoNudgeLoop[]
+  /** The loop store is still loading: `loops` is not the whole list yet. */
+  starting?: boolean
 }
 
 /** React Query key for the whole loop registry (`GET /api/autonudge`). The

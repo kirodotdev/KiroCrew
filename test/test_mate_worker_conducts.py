@@ -629,20 +629,24 @@ class TestTheKitFollowsTheClientsMount:
         assert client._member_dispatch_mounted is False
         assert not _has_kit(client._session_agent_spec)
 
-    def test_a_narrowed_dashboard_server_on_pi_is_projected_again_without_the_kit(self, composer):
-        """pi has no per-tool deny, so its client withholds a dashboard server with a
-        tool switched off: a withhold only the composition makes, after the start's
-        answer said mount, so the spec it consumes is projected again with no kit."""
+    @pytest.mark.parametrize(("off", "mounted"), [("session_create", True), ("[ab]*", False)])
+    def test_a_narrowed_dashboard_server_on_pi_keeps_the_kit_it_can_mount(
+        self, composer, off, mounted
+    ):
+        """pi hides a switched-off tool in its handoff and keeps the server. One it has no
+        spelling to hide withholds the server: a withhold only the composition makes,
+        after the start's answer said mount, so the spec it consumes is projected again
+        with no kit."""
         from kiro_crew.mate_worker_conducts import start_mounts_session_control
         from kiro_crew.members import MEMBER_DISPATCH_SERVER
 
         compose, settings = composer
-        settings["mcpServers"] = {MEMBER_DISPATCH_SERVER: {"disabledTools": ["session_create"]}}
+        settings["mcpServers"] = {MEMBER_DISPATCH_SERVER: {"disabledTools": [off]}}
         client = compose(ACP_BACKEND_PI)
         agent_name = mate_worker.MATE_WORKER_AGENT
         assert start_mounts_session_control(WORKER, ACP_BACKEND_PI, agent_name, client._work_dir)
-        assert client._member_dispatch_mounted is False
-        assert not _has_kit(client._session_agent_spec)
+        assert client._member_dispatch_mounted is mounted
+        assert _has_kit(client._session_agent_spec) is mounted
 
 
 class TestTheMirrorsHandTheMountDown:
@@ -762,6 +766,25 @@ class TestTheKitAlone:
         assert again["allowedTools"] == spec["allowedTools"]
         # The piece is appended by each call; the projection calls it once.
         assert again["prompt"].count("You may conduct.") == 2
+
+    def test_it_teaches_one_call_dispatch_only_for_a_bot_in_trust(self, monkeypatch):
+        """Outside Trust ``work_dispatch`` waits for an approval, so a conducting
+        worker keeps the four calls there; an unreadable Bot record does too."""
+        from types import SimpleNamespace
+
+        from kiro_crew import mate_worker_conducts
+
+        one = " ".join(conducting_worker_kit(dict(BASE))["prompt"].split())
+        four = " ".join(conducting_worker_kit(dict(BASE), one_call=False)["prompt"].split())
+        assert "`work_dispatch` runs the four steps below in one call" in one
+        assert "use these four calls, not `work_dispatch`" in four
+        assert "`work_dispatch` runs the four steps below in one call" not in four
+        for mode, expected in (("", True), ("normal", False), ("trust_reads", False)):
+            record = SimpleNamespace(approval_mode=mode)
+            monkeypatch.setattr(mate_worker_conducts, "_bot_record", lambda _m, r=record: r)
+            assert mate_worker_conducts.bot_dispatches_in_one_call("cove") is expected
+        monkeypatch.setattr(mate_worker_conducts, "_bot_record", lambda _m: None)
+        assert mate_worker_conducts.bot_dispatches_in_one_call("cove") is False
 
     def test_the_piece_exists_and_names_only_shared_rules(self):
         assert CONDUCTS_PIECE in crewmate_prompts.keys()

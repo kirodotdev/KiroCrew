@@ -57,7 +57,6 @@ export function OptimizerInstructionsSetting() {
     <>
       <PromptInstructionsEditor
         label={i18nT('pages.settings.chatPanel.optimize_prompt_instructions')}
-        hint={i18nT('pages.settings.chatPanel.optimize_prompt_instructions_hint')}
         value={config.data?.agent?.optimizer_instructions ?? ''}
         defaultText={defaultInstructions}
         buildPreview={instructions => framing + instructions}

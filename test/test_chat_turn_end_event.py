@@ -82,6 +82,7 @@ class _Turn:
         self._crew_log_terminal = terminal
         self._crew_log_turn_open = opened
         self._stop_reason = stop_reason
+        self._terminal_synthetic = False
         self.turn_exit = _TurnExit()
 
 
@@ -514,7 +515,7 @@ async def _gate_refused(monkeypatch):
     from kiro_crew import crew_pause
 
     monkeypatch.setattr(crew_pause, "holds_slot", lambda _slot: True)
-    monkeypatch.setattr(crew_pause, "owe_turn", lambda _key: True)
+    monkeypatch.setattr(crew_pause, "owe_turn", lambda _key, **_: True)
     return await run_turn(TurnScript(events=[]))
 
 

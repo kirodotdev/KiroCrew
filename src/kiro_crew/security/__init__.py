@@ -492,8 +492,10 @@ _EXPORTS: dict[str, str] = {
     "_resolved_spellings": "paths",
     "_run_resolution_bounded": "paths",
     "_stall_prefix": "paths",
+    "as_written_refusal": "paths",
     "caller_canonicalised": "paths",
     "canonical_path_refusal": "paths",
+    "credential_rule_targets": "paths",
     "crew_home_prefixes": "paths",
     "gate_expands_spelling": "paths",
     "is_sensitive_bash_command": "paths",
@@ -503,6 +505,7 @@ _EXPORTS: dict[str, str] = {
     "is_sensitive_write_path": "paths",
     "is_unverifiable_path_refusal": "paths",
     "path_contains_sensitive": "paths",
+    "read_gate_disk_targets": "disk_targets",
     "sandbox_credential_targets": "paths",
     "sensitive_home_dirs": "paths",
     "sensitive_path_refusal": "paths",
@@ -1023,6 +1026,7 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         refusal_diagnostic,
         refusal_span_shape,
     )
+    from kiro_crew.security.disk_targets import read_gate_disk_targets  # noqa: F401
     from kiro_crew.security.display_safety import (  # noqa: F401
         _SANITIZED_OAUTH_HOST_MAX_LEN,
         _SANITIZED_OAUTH_PATH_MAX_LEN,
@@ -1191,8 +1195,10 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         _ResolvedRoots,
         _run_resolution_bounded,
         _stall_prefix,
+        as_written_refusal,
         caller_canonicalised,
         canonical_path_refusal,
+        credential_rule_targets,
         crew_home_prefixes,
         gate_expands_spelling,
         is_sensitive_bash_command,

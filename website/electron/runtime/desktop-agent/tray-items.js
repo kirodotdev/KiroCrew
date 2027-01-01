@@ -9,14 +9,21 @@
  * @param {string} o.accelerator the chord registered now, "" when none is
  * @param {boolean} o.live whether a run or a turn is in progress that this app
  *   can stop, its panel open or not
+ * @param {boolean} o.onScreen whether the panel is on screen now with
+ *   nothing live
  * @param {() => void} o.onAsk
+ * @param {() => void} o.onHide
  * @param {() => void} o.onStop
- * @returns {object[]} Ask while the agent is shown, and Stop while a run is
- *   live, shown or not: a run keeps its Stop until it ends
+ * @returns {object[]} Ask while the agent is shown, or Hide in its place while
+ *   *onScreen*, and Stop while a run is live, shown or not: a run keeps its
+ *   Stop until it ends
  */
-function desktopAgentTrayItems({ shown, accelerator, live, onAsk, onStop }) {
+function desktopAgentTrayItems({ shown, accelerator, live, onScreen, onAsk, onHide, onStop }) {
   const items = [];
-  if (shown === true) {
+  if (shown === true && onScreen === true) {
+    // No chord beside it: the shortcut listens, it does not hide.
+    items.push({ label: "Hide Ask Kiro Crew", click: () => onHide() });
+  } else if (shown === true) {
     const ask = { label: "Ask Kiro Crew", click: () => onAsk() };
     // Shown beside the item only: the global shortcut already holds the chord.
     if (accelerator) Object.assign(ask, { accelerator, registerAccelerator: false });

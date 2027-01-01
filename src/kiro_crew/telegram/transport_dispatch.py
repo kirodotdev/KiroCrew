@@ -55,6 +55,7 @@ from kiro_crew import runtime_death  # noqa: F401
 from kiro_crew.agent_discovery import AgentInfo, list_agents  # noqa: F401
 from kiro_crew.agent_sdk.drivers.acp_vocab import is_user_worded_failure
 from kiro_crew.agent_switch_command import ChannelAgentPicks, LiveDefaultAgent
+from kiro_crew.approval_mode_live import ApprovalModeSource, LiveApprovalMode
 from kiro_crew.config import live
 from kiro_crew.config.loader import ACTIVATION_MENTION, ACTIVATION_OFF  # noqa: F401
 from kiro_crew.config.sections import _clamp_pct
@@ -295,14 +296,21 @@ def _user_safe_failure_reason(exc: BaseException) -> str | None:
     bound, or a backend failure Kiro Crew worded for a person
     (``is_user_worded_failure``) yields a reason: its message is already
     user-facing and actionable (e.g. names the models the account does
-    include), and the generic "please try again" placeholder would be actively
-    wrong for it. Every other failure keeps the retry wording, including a
-    non-retryable ``AcpError`` whose text is the provider's own fallback
+    include, or says a throttle needs a wait), and the generic "please try
+    again" placeholder would hide it. Every other failure keeps the retry
+    wording, including an ``AcpError`` whose text is the provider's own fallback
     message — arbitrary internal errors must never leak into chat (CWE-209).
 
     The text is untrusted output: credentials/exfil URLs and local filesystem
     paths are redacted, newlines are collapsed, and the length is hard-capped.
+    A host that can start no agent gets its fixed text (``channel_text``).
     """
+    # Circular import: dashboard boot imports the channel transports.
+    from kiro_crew.dashboard.host_sandbox_refusal import channel_text
+
+    host_text = channel_text(exc)
+    if host_text is not None:
+        return host_text
     memory_refusal = isinstance(exc, (UnknownMemoryStore, EmbedAdmissionTimeout))
     if not memory_refusal and not is_user_worded_failure(exc):
         return None
@@ -338,6 +346,8 @@ class TelegramDispatcher:
     proven).
     """
 
+    approval_mode = LiveApprovalMode()
+
     def __init__(
         self,
         *,
@@ -347,7 +357,7 @@ class TelegramDispatcher:
         allowed_user_ids: set[int],
         agent: str | None = None,
         conv_log: "ConversationLog | None" = None,
-        approval_mode: str = APPROVAL_INTERACTIVE,
+        approval_mode: ApprovalModeSource = APPROVAL_INTERACTIVE,
         cron_service: "CronService | None" = None,
         subagent_manager: "SubagentManager | None" = None,
         task_runner: "TaskRunner | None" = None,
@@ -1034,6 +1044,9 @@ class TelegramDispatcher:
             from kiro_crew.shared_crew.admission import ReasonCode
             from kiro_crew.shared_crew.turn_gate import capacity_note, run_channel_turn
 
+            # A resumed session runs under its own key; this conversation drives it.
+            driven = self._session_key(route) if resumed_key else ""
+
             async def _refused(reason: Any) -> None:
                 nonlocal drain
                 drain = False
@@ -1041,32 +1054,35 @@ class TelegramDispatcher:
                 if reason is not ReasonCode.CANCELLED_BY_USER:
                     await self._notify(chat_id, capacity_note(reason), thread=reply_thread)
 
-            reached_drain = await run_channel_turn(
-                session_key=session_key,
-                text=text,
-                automation=False,
-                run=lambda: self._run_turn(
-                    msg,
-                    text,
+            from kiro_crew.messaging.link import driving
+
+            with driving(session_key, driven):
+                reached_drain = await run_channel_turn(
                     session_key=session_key,
-                    resumed_key=resumed_key,
-                    route=route,
-                    user_id=user_id,
-                    chat_id=chat_id,
-                    thread=thread,
-                    reply_thread=reply_thread,
-                    interpret_commands=interpret_commands,
-                    drain=False,
-                    agent=turn_agent,
-                    bot=turn_bot,
-                    gen=turn_gen,
-                    # Only an option press carries a tag; its label goes as written.
-                    quick_prompts=not origin_tag,
-                ),
-                refused=_refused,
-                # The token ``/stop`` and the queue name this sender by.
-                owner=_entry_owner(_inbound_origin(msg)),
-            )
+                    text=text,
+                    automation=False,
+                    run=lambda: self._run_turn(
+                        msg,
+                        text,
+                        session_key=session_key,
+                        resumed_key=resumed_key,
+                        route=route,
+                        user_id=user_id,
+                        chat_id=chat_id,
+                        thread=thread,
+                        reply_thread=reply_thread,
+                        interpret_commands=interpret_commands,
+                        drain=False,
+                        agent=turn_agent,
+                        bot=turn_bot,
+                        gen=turn_gen,
+                        # Only an option press carries a tag; its label goes as written.
+                        quick_prompts=not origin_tag,
+                    ),
+                    refused=_refused,
+                    # The token ``/stop`` and the queue name this sender by.
+                    owner=_entry_owner(_inbound_origin(msg)),
+                )
             if resumed_key is None:
                 self._conv.record_turn_end(route, time.time())
         finally:

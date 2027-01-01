@@ -7,7 +7,10 @@
 
 from __future__ import annotations
 
+import sys
+
 from kiro_crew import platform_compat as pc
+from kiro_crew import platform_compat_kill as pck
 
 
 def _fake_windows_bins(monkeypatch):
@@ -21,3 +24,6 @@ def _fake_windows_bins(monkeypatch):
     """
 
     monkeypatch.setattr(pc, "trusted_system_bin", lambda name: rf"C:\Windows\System32\{name}.exe")
+    if sys.platform != "win32":
+        # ``oem`` is a Windows-only codec; simulated Windows output on POSIX uses cp437.
+        monkeypatch.setattr(pck, "_taskkill_encoding", lambda: "cp437")

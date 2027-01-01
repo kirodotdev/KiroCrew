@@ -1,3 +1,4 @@
+import { GATEWAY_SPACE_CLASS, gatewayStrip } from './gatewayText'
 import { closedFenceSpans } from './keepVisibleMarker'
 
 // Canonical [OPTION(S):] follow-up-pill marker regex — the single source of truth
@@ -221,15 +222,37 @@ function labelsOf(match: RegExpMatchArray): string {
   return (match[2] ?? match[4]) ?? ''
 }
 
+/** Most words a comma-separated part may have and still be its own choice: the
+ *  option-label guidance's length cap. */
+const COMMA_CHOICE_MAX_WORDS = 8
+
+/** A run of whitespace as Python's `str.split()` reads it, so a word count agrees with the
+ *  gateway's `option_labels`. */
+const WORD_GAP_RE = new RegExp(`[${GATEWAY_SPACE_CLASS}]+`)
+
+/** Whether a comma-separated part reads as a label of its own: a capital first letter,
+ *  few words. */
+const commaChoice = (part: string): boolean =>
+  /^\p{Lu}/u.test(part) && part.split(WORD_GAP_RE).length <= COMMA_CHOICE_MAX_WORDS
+
 /** The choices a matched marker OFFERS, in the order the agent listed them.
  *
  * Exported so `parseOptions` and `stripMarkersForDisplay` cannot disagree about it: two
  * copies of this split are how an empty `[OPTIONS:]` counted as its own renderer while
- * offering nothing. `|` wins when present so a label may contain a comma. */
+ * offering nothing.
+ *
+ * `|` separates choices when present. Otherwise the text splits at its commas only when
+ * every part is a short label with a capital first letter (`Merge, Rebase, Hold`); a
+ * choice written as a sentence (`Updated it, check the install`) stays one pill.
+ * Mirrors `option_labels` in `option_marker_scan.py`; `test/fixtures/option_label_corpus.json`
+ * pins the two together. */
 export function optionsOf(match: RegExpMatchArray): string[] {
   const labels = labelsOf(match)
-  const sep = labels.includes('|') ? '|' : ','
-  return labels.split(sep).map(o => o.trim()).filter(Boolean)
+  // Python's `str.strip()`, not `trim()`: the two disagree on U+FEFF and U+001C-U+001F,
+  // and a part's first character decides whether the text splits.
+  if (labels.includes('|')) return labels.split('|').map(gatewayStrip).filter(Boolean)
+  const parts = labels.split(',').map(gatewayStrip).filter(Boolean)
+  return parts.every(commaChoice) ? parts : [gatewayStrip(labels)]
 }
 
 /** The marker heads, longest first so `[OPTIONS:` is not read as `[OPTION:` plus `S`.

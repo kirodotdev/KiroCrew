@@ -31,9 +31,10 @@ When the desktop app runs the gateway, `kirocrew restart` declines, because the
 app starts the gateway again when it goes away. Restart it from the app
 instead: **Settings → About → Restart gateway**.
 
-**Settings → Remote Crew** has the same toggle and then tells you a restart
-is still pending. With the flag off, that page shows an opt-in card and the
-instances API answers `403`. If the page says the feature is enabled but not
+**Settings → Remote Crew** has the same toggle (the **Use Remote Crew** switch at
+the top of its Settings section) and then tells you a restart is still pending.
+With the flag off, that page shows an off card, the switch stays in its Settings
+section, off, and the instances API answers `403`. If the page says the feature is enabled but not
 active, the flag was set after the gateway started — restart.
 
 ## SSH or SSM: which transport
@@ -259,6 +260,12 @@ not this one — owns the session:
 Only **live** sessions appear here. The other machine's closed ones are reachable
 through search.
 
+The same switch adds a connected machine's **Channels rooms** to the Channels
+page: one section per crew, under its name, below your own rooms. Open one to
+read it and post in it; it refreshes every few seconds while open. Everything
+else a room offers (closing it, adding or changing members, answering an
+approval, WhatsApp and Weixin setup) stays on that machine's own tab.
+
 ## Searching every machine's history
 
 With at least one machine connected, both search surfaces — the ⌘K palette's
@@ -384,7 +391,8 @@ does. The group appears once your relay list has at least one Crew, or when
 the gateway names the account the list was read for.
 
 With such an account and an empty list, the group still shows, with the empty
-text.
+text, unless Remote Crew is turned off (`instances.enabled` false): then an empty
+list shows no group, and no switcher when nothing else needs one.
 
 **Settings → Remote Crew** shows the same list in a **Shared with me** card, read
 from the same request, so the two can't disagree. Under its note the card shows
@@ -490,7 +498,8 @@ once and then pauses until you show it again.
   offline), renewal stops and the tab shows a notice saying which, in place of
   the Crew's page. The tab sends no token from then on. **Check again** (where
   the notice has it), reloading, or opening that Crew from its row again tries a
-  fresh token and reloads.
+  fresh token and reloads. When the Crew is offline, the tab also tries by
+  itself, about every half a minute, and reconnects once the Crew is back.
 - If your Kiro sign-in has ended, main stops every renewal and closes every relay
   Crew tab when a renewal or opening a Crew from its row gets the signed-out
   answer. Sign out and Switch account in any desktop dashboard window close every
@@ -512,9 +521,9 @@ turned off is noticed at the next renewal.
 ### What stays local
 
 The gateway routes behind this (`GET /api/relay-viewer/crews`,
-`POST /api/relay-viewer/crews/seen`, `POST /api/relay-viewer/token` and
-`POST /api/relay-viewer/browser-open`) answer 404 in an LTS build, and the relay
-refuses them, so nobody can reach them through it. Only the owner's dashboard reads
+`POST /api/relay-viewer/crews/seen`, `POST /api/relay-viewer/redact`,
+`POST /api/relay-viewer/token` and `POST /api/relay-viewer/browser-open`) answer 404 in
+an LTS build, and the relay refuses them, so nobody can reach them through it. Only the owner's dashboard reads
 the list. Only the desktop app's own main process can get a token, from this
 machine. No token, sign-in or credential is logged.
 
@@ -568,6 +577,12 @@ fault on the way, such as a lease service that times out or refuses the
 connection, still shows on the Tunnel tile, and so does a failure it can't recover from by itself, such as a relay that refuses this version. A Crew
 you turned on with `remote-control on` shows every reason on the Tunnel tile in
 Settings → About.
+
+While Remote Control is connected, the Remote Control card shows this Crew's relay
+**Endpoint ID** with a copy button. A relay admin maps a Slack channel to that id.
+The row is hidden while Remote Control is stopped or locked, and after any failed
+read of the card's status, since the id it last read may be stale.
+`/api/remote-control` carries it as `endpoint_id` only while connected.
 
 A Shared Crew on the Kiro relay leases with its crew API key. Store the key under
 **Settings → Secrets**, then name it:

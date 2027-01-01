@@ -151,7 +151,7 @@ async def test_another_harness_neither_holds_nor_releases_the_pool():
 
 
 def test_the_adopted_app_floor_wait_returns_at_once() -> None:
-    # The bundled ``auto_improvement`` copy calls it before every run; with no
+    # Releases of the Auto-Improvement app call it before every run; with no
     # kiro-cli floor it has nothing to wait for and must not block or raise.
     from kiro_crew.agent_sdk.kas_floor_wait import wait_kas_floor_verdict_blocking
 

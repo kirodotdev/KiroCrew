@@ -20,10 +20,11 @@
  * nothing either way and is `unknown`.
  *
  * The dashboard CSP admits this only for the IPv4 loopback hosts in its
- * `connect-src` (`_LOOPBACK_FRAME_SRC` in src/kiro_crew/dashboard/server.py). A
- * `*.localhost` host is framable but not connectable, so a probe there would be
+ * `connect-src` (`_LOOPBACK_FRAME_SRC` in
+ * src/kiro_crew/dashboard/server_response_headers.py). A `*.localhost` host is framable but not connectable, so a probe there would be
  * refused by CSP and read as unreachable; `canProbePanePort` says no for it.
  */
+import { i18nT } from '../i18n/t'
 
 export const PANE_PORT_PROBE_TIMEOUT_MS = 3_000
 
@@ -42,13 +43,35 @@ export function panePortUrl(host: string, port: number): string {
 }
 
 /**
- * One `ssh -L` line that forwards every port to the same port on the gateway
- * host, so a user who reaches the dashboard from another machine fixes every
- * pane with one paste. Duplicates are dropped; order is kept.
+ * One `ssh` line that forwards each given port to the same port on the gateway
+ * host. Duplicates are dropped; order is kept.
+ *
+ * ssh binds every loopback address the pane's *host* can reach, or exits: an
+ * address ssh did not get may be another program's, and that program would
+ * receive the pane's sign-in. An IPv4 literal reaches IPv4 alone.
  */
-export function sshForwardCommand(ports: number[]): string {
-  const forwards = [...new Set(ports)].map(p => `-L ${p}:127.0.0.1:${p}`).join(' ')
-  return `ssh ${forwards} <gateway-host>`
+export function sshForwardCommand(ports: number[], host: string): string {
+  const forwards = [...new Set(ports)]
+    .map(p => {
+      const ipv4 = `-L 127.0.0.1:${p}:127.0.0.1:${p}`
+      return host !== 'localhost' ? ipv4 : `${ipv4} -L "[::1]:${p}:127.0.0.1:${p}"`
+    })
+    .join(' ')
+  return `ssh -o ExitOnForwardFailure=yes ${forwards} <gateway-host>`
+}
+
+/**
+ * What the panel says when this browser cannot reach the pane's port. Worded as
+ * the likely cause next to the restart one, because a same-host forward whose
+ * far end is down fails the probe the same way. The command forwards this pane's
+ * port alone: ssh exits on a port it cannot bind, so naming one that already
+ * works would leave this pane unreachable.
+ */
+export function panePortUnreachableMessage(port: number, host: string): string {
+  return i18nT('components.instancesViewport.pane_port_unreachable', {
+    port,
+    command: sshForwardCommand([port], host),
+  })
 }
 
 /** Probe the URL once. See the module note for what each verdict can prove. */

@@ -28,7 +28,7 @@ import pytest
 from kiro_crew import atomic_write, platform_compat, session_map_store
 from kiro_crew.messaging.link import ChannelLink
 from kiro_crew.session_map import SessionMap
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import async_wait_until, default_timeout
 
 _SEED = {
     "dashboard:alice": {"sid": "sid-ALICE", "slack_thread_ts": None, "slack_channel_id": None},
@@ -81,6 +81,39 @@ def test_a_write_after_a_failed_read_raises_and_leaves_the_file(map_dir, unreada
 
     assert _raw(map_dir) == before
     _assert_bindings_intact(map_dir)
+
+
+def test_a_file_the_probe_cannot_see_is_not_taken_for_an_absent_one(
+    map_dir, unreadable_once, monkeypatch
+) -> None:
+    """``Path.exists`` answers False for any ``OSError`` on Python 3.14, so a data folder
+    that cannot be entered looks empty; only the read's own error says the file is absent."""
+    before = _raw(map_dir)
+    real = pathlib.Path.exists
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            pathlib.Path,
+            "exists",
+            lambda self, **kw: self.name != "session_map.json" and real(self, **kw),
+        )
+        sm = SessionMap()
+
+    assert sm.writes_refused()
+    with pytest.raises(OSError, match="not readable at load"):
+        sm.set_agent_override("dashboard:carol", "reviewer")
+    assert _raw(map_dir) == before
+    _assert_bindings_intact(map_dir)
+
+
+def test_an_absent_file_starts_an_empty_map_that_writes(map_dir) -> None:
+    (map_dir / "session_map.json").unlink()
+    sm = SessionMap()
+    assert sm._data == {}
+    assert not sm.writes_refused()
+
+    sm.set_agent_override("dashboard:carol", "reviewer")
+    sm.flush()
+    assert SessionMap().get_agent_override("dashboard:carol") == "reviewer"
 
 
 @pytest.mark.asyncio
@@ -230,8 +263,8 @@ def _corrupt_copies(map_dir: pathlib.Path) -> list[pathlib.Path]:
 
 @pytest.mark.parametrize(
     "content",
-    [b"{not json", b"[]", b"\xff\xfe not utf-8"],
-    ids=["not-json", "a-list", "not-utf8"],
+    [b"{not json", b"[]", b"\xff\xfe not utf-8", b'{"dashboard:alice": {"agent": "x"}}'],
+    ids=["not-json", "a-list", "not-utf8", "no-usable-row"],
 )
 def test_an_unparseable_file_is_kept_aside_before_the_first_write(map_dir, content) -> None:
     """Writes proceed from an empty map, and the old bytes survive in a ``.corrupt-`` copy."""
@@ -253,6 +286,15 @@ def test_an_unparseable_file_is_kept_aside_before_the_first_write(map_dir, conte
     sm.set_agent_override("dashboard:dave", "reviewer")
     sm.flush()
     assert len(_corrupt_copies(map_dir)) == 1
+
+
+@pytest.mark.parametrize("content", [None, b"{}"], ids=["absent", "empty-object"])
+def test_a_map_with_no_rows_to_lose_is_a_known_empty_map(map_dir, content) -> None:
+    if content is None:
+        (map_dir / "session_map.json").unlink(missing_ok=True)
+    else:
+        (map_dir / "session_map.json").write_bytes(content)
+    assert not SessionMap().bindings_unknown()
 
 
 def test_a_read_only_instance_never_moves_an_unparseable_file(map_dir) -> None:
@@ -381,16 +423,19 @@ def test_the_re_read_after_a_failed_load_rides_out_a_sharing_violation(
     assert entries["dashboard:alice"]["sid"] == "sid-ALICE"
 
 
-@pytest.mark.asyncio
-async def test_the_gateway_builds_its_map_off_the_loop_so_a_sharing_violation_is_retried(
-    map_dir, monkeypatch
-) -> None:
-    """On the loop the read gets one attempt; the gateway builds its map in a worker thread."""
-    import inspect
+def test_the_re_read_does_not_adopt_a_file_with_no_usable_row(map_dir) -> None:
+    """Adopting it would let the next write replace the file without keeping it aside."""
+    path = map_dir / "session_map.json"
+    path.write_bytes(b'{"dashboard:alice": {"agent": "x"}}')
+    with pytest.raises(ValueError, match="none is usable"):
+        session_map_store._read_map_file(path)
 
+
+@pytest.mark.asyncio
+async def test_a_map_built_off_the_loop_rides_out_a_sharing_violation(map_dir, monkeypatch) -> None:
+    """On the loop the read gets one attempt; in a worker thread it is retried."""
     from kiro_crew.config import KiroCrewConfig
     from kiro_crew.session import SessionManager
-    from kiro_crew.slack.gateway import GatewayOrchestrator
 
     calls = _sharing_violation(monkeypatch, times=1)
     assert SessionMap()._load_failed, "on the loop the read is not retried"
@@ -405,6 +450,41 @@ async def test_the_gateway_builds_its_map_off_the_loop_so_a_sharing_violation_is
     )
     assert manager._session_map is built
 
-    init_services = inspect.getsource(GatewayOrchestrator._init_services)
-    assert "await asyncio.to_thread(SessionMap)" in init_services
-    assert "session_map=session_map" in init_services
+
+def test_the_gateway_reads_its_map_off_the_loop_while_the_specs_are_rebuilt(tmp_path) -> None:
+    """The spec rebuild ends only once the map's read has begun, so a start that reads the
+    map after the rebuild waits that out; the map read is the one the manager is given."""
+    from unittest.mock import patch
+
+    from slack_gateway_helpers import _make_orchestrator
+    from test_gateway_extra_skill_paths_off_loop import _services_stubbed
+
+    from kiro_crew.slack import gateway
+
+    reading = threading.Event()
+    read_on_loop: list[bool] = []
+    overlapped: list[bool] = []
+    built = object()
+
+    def _read() -> object:
+        read_on_loop.append(atomic_write.on_event_loop())
+        reading.set()
+        return built
+
+    def _rebuild(**_kwargs: object) -> pathlib.Path:
+        overlapped.append(reading.wait(default_timeout()))
+        return tmp_path / "agent.json"
+
+    orch = _make_orchestrator()
+    with (
+        _services_stubbed(tmp_path),
+        patch.object(gateway, "SessionMap", _read),
+        patch("kiro_crew.agent.rebuild_agent_config", _rebuild),
+    ):
+        try:
+            asyncio.run(orch._init_services())
+        finally:
+            orch._stop_memory_startup()
+        assert gateway.SessionManager.call_args.kwargs["session_map"] is built
+    assert overlapped == [True]
+    assert read_on_loop == [False]

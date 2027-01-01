@@ -259,6 +259,30 @@ def test_the_context_offers_it_only_for_a_declared_command(tmp_path) -> None:
     assert isinstance(sdk, gh_sdk.GithubCliSDK) and sdk.app_name == APP
 
 
+def test_an_approval_reaches_a_context_built_while_the_command_waited(
+    granted, spawned, tmp_path
+) -> None:
+    """The hook context is built once: it carries the seam, and each call reads the approval."""
+    from kiro_crew.apps.manager_records import approved_manifest_permissions
+
+    granted["approved"] = set()
+    info = {"name": APP, "manifest": {"permissions": {"githubCli": [USER]}}}
+    sdk = build_app_context(
+        APP, tmp_path, permissions=approved_manifest_permissions(info)
+    ).github_cli
+    assert sdk is not None
+    assert sdk.commands() == ()
+    assert sdk.run(["api", "user"]).refused == gh_sdk.COMMAND_NOT_APPROVED
+    assert spawned == []
+    granted["approved"] = {USER}
+    assert sdk.commands() == (USER,)
+    assert sdk.run(["api", "user"]).refused == ""
+    assert len(spawned) == 1
+    granted["enabled"] = False
+    assert sdk.run(["api", "user"]).refused == gh_sdk.NOT_ENABLED
+    assert len(spawned) == 1
+
+
 @pytest.mark.parametrize(
     "change, refused",
     [

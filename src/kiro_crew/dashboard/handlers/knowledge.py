@@ -70,14 +70,17 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.dashboard.handlers.knowledge_agent_context import _estimate_tokens  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_agent_context import (  # noqa: F401
+        _AGENT_SEARCH_FIELDS,
         KNOWLEDGE_FETCH_MAX_TOKENS,
         KNOWLEDGE_FETCH_TOP_N,
         _build_context_card,
         _internal_only,
         _read_knowledge_config,
+        _session_keeps_nothing,
         add_agent_document_route,
         agent_remove_source,
         agent_scope,
+        agent_search,
         ranked_results,
         remote_search,
         search_for_context,
@@ -183,19 +186,25 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.knowledge_sources import _add_source_shape_error  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _adopt_source  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _create_source_audited  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_sources import _Estimate  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_sources import _estimate_in_turn  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _file_path_restricted  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _folder_file_rows  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _folder_source_row  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _folder_spellings  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _insert_bedrock_source  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _LocalUriProbe  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_sources import _Owed  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _pause_source_row  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _probe_local_uri  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _resolved_filter  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _run_folder_dialog  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_sources import _running_estimates  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _set_file_state  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _source_exists_response  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _source_rows  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_sources import _spend_estimates  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_sources import _wait_for_estimates  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _write_file_state  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import add_source  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import confirm_source  # noqa: F401
@@ -210,6 +219,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.knowledge_sources import retry_file  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import skip_file  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import (  # noqa: F401
+        _SPEND_ESTIMATE_WAIT_SECS,
         _bedrock_registration_identity,
         _folder_picker_available,
         _ignore_patterns_limit_error,
@@ -266,6 +276,11 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         grant_allows_knowledge_change,
         knowledge_document_refusal,
     )
+    from kiro_crew.dashboard.external_turns import (  # noqa: F401
+        EXTERNAL_TURN_CODE,
+        EXTERNAL_TURN_ERROR,
+        external_turn_active,
+    )
     from kiro_crew.dashboard.handlers._shared import next_part  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import open_multipart  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import read_bounded_json  # noqa: F401
@@ -276,6 +291,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.dashboard.handlers.files import _ZIP_CONTAINER_EXTS  # noqa: F401
     from kiro_crew.dashboard.handlers.files import _content_matches_ext  # noqa: F401
+    from kiro_crew.dashboard.handlers.files import _path_probe_stall_key  # noqa: F401
     from kiro_crew.dashboard.handlers.files import _PathProbeBusy  # noqa: F401
     from kiro_crew.dashboard.handlers.files import _probe_busy_response  # noqa: F401
     from kiro_crew.dashboard.handlers.files import _run_path_probe  # noqa: F401
@@ -285,6 +301,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard.upload_limits import bytes_to_mb_figure  # noqa: F401
     from kiro_crew.dashboard.upload_limits import knowledge_upload_max_bytes  # noqa: F401
     from kiro_crew.executors import run_in_embed_pool  # noqa: F401
+    from kiro_crew.knowledge import agent_search as agent_search_rows  # noqa: F401
     from kiro_crew.knowledge import audience  # noqa: F401
     from kiro_crew.knowledge.agent_source import AGENT_SOURCE_URI  # noqa: F401
     from kiro_crew.knowledge.agent_source import add_agent_document  # noqa: F401
@@ -305,6 +322,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.knowledge.folder_watcher import estimate_scan_cost  # noqa: F401
     from kiro_crew.knowledge.folder_watcher import folder_chunk_budget  # noqa: F401
     from kiro_crew.knowledge.folder_watcher import max_files_prop  # noqa: F401
+    from kiro_crew.knowledge.folder_watcher import scan_max_files  # noqa: F401
     from kiro_crew.knowledge.folder_watcher import walk_filters  # noqa: F401
     from kiro_crew.knowledge.ingestion import FileTooLargeError  # noqa: F401
     from kiro_crew.knowledge.ingestion import ImportChunkBudgetError  # noqa: F401
@@ -317,9 +335,12 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.knowledge.kiroignore import MAX_RULES  # noqa: F401
     from kiro_crew.knowledge.llm_pool import DEFAULT_EXTRACTION_EFFORT  # noqa: F401
     from kiro_crew.knowledge.llm_pool import LLMPool  # noqa: F401
+    from kiro_crew.knowledge.partial_index import partial_documents  # noqa: F401
+    from kiro_crew.knowledge.partial_index import partial_sources  # noqa: F401
     from kiro_crew.knowledge.readers import FileReader  # noqa: F401
     from kiro_crew.knowledge.retrieval import HybridRetriever  # noqa: F401
     from kiro_crew.knowledge.retrieval import vector_leg  # noqa: F401
+    from kiro_crew.knowledge.spend import source_progress  # noqa: F401
     from kiro_crew.knowledge.spend import source_spend  # noqa: F401
     from kiro_crew.knowledge.store import _ACCOUNT_BOUND_SOURCE_TYPE  # noqa: F401
     from kiro_crew.knowledge.store import AUTO_REGISTRATION_RETIRED_PROP  # noqa: F401
@@ -335,9 +356,15 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.knowledge.url_fetch import fetch_page  # noqa: F401
     from kiro_crew.knowledge.url_fetch import url_fetch_refusal  # noqa: F401
     from kiro_crew.knowledge.watcher import KnowledgeWatcher  # noqa: F401
+    from kiro_crew.security import as_written_refusal  # noqa: F401
     from kiro_crew.security import is_sensitive_path  # noqa: F401
     from kiro_crew.security import redact  # noqa: F401
     from kiro_crew.sel import sel  # noqa: F401
+    from kiro_crew.shared_crew.teammate_access import REQ_UNSCANNED_SOURCE_ONLY  # noqa: F401
+    from kiro_crew.shared_crew.teammate_access import source_awaits_first_scan  # noqa: F401
+    from kiro_crew.validation import LOCAL_KNOWLEDGE_SEARCH_SCHEMA  # noqa: F401
+    from kiro_crew.validation import ValidationError  # noqa: F401
     from kiro_crew.validation import clamp_query_offset  # noqa: F401
+    from kiro_crew.validation import validate_tool_args  # noqa: F401
     from kiro_crew.zip_vet import ZipInventoryRejected  # noqa: F401
     from kiro_crew.zip_vet import vet_zip_inventory  # noqa: F401

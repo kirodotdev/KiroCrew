@@ -9,7 +9,7 @@
  * showed an unrelated conversation and the composer sent into it.
  */
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
-import { render, waitFor } from '@testing-library/react'
+import { cleanup, render, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
@@ -122,6 +122,13 @@ describe('app SDK ChatPanel with a slot the slot list does not have yet', () => 
       expect(store.getState().dashboard.slots.map(s => s.key)).toContain(NEW_SLOT)
       expect(store.getState().chat.activeSlot).toBe(NEW_SLOT)
     })
+  })
+
+  it('leaves the chat page the chat it comes back to', async () => {
+    const store = renderPanel()
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW_SLOT))
+    cleanup()
+    expect(localStorage.getItem('mc-active-slot-chat')).toBe(LAST_USED)
   })
 
   it('takes the handed slot under a visible app host too', async () => {

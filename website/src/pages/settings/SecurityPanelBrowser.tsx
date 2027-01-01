@@ -17,6 +17,7 @@ import { SettingsCard, SettingsSection, SettingsToggle } from '../../components/
 import { api } from '../../api/client'
 import { i18nT } from '../../i18n/t'
 import ErrorNotice from '../../components/ErrorNotice'
+import OwnerOnly from '../../components/OwnerOnly'
 import { reportForError } from '../../utils/errorReport'
 
 export const LOCAL_NETWORK_KEY = 'browser.local_network_access'
@@ -62,6 +63,7 @@ function LocalNetworkCard() {
         />
       ) : (
         <>
+          <OwnerOnly action="config.security" askAgent>
           <div data-testid="browser-local-network-row">
             <SettingsToggle
               label={i18nT('pages.settings.securityPanel.browserSection.local_network_label')}
@@ -71,13 +73,13 @@ function LocalNetworkCard() {
                   <span className="block mt-0.5">{i18nT('pages.settings.securityPanel.browserSection.local_network_off')}</span>
                 </>
               }
-              hint={i18nT('pages.settings.securityPanel.browserSection.local_network_hint')}
               checked={checked}
               busy={set.isPending}
               configKey={LOCAL_NETWORK_KEY}
               onChange={enabled => set.mutate(enabled)}
             />
           </div>
+          </OwnerOnly>
           {set.isError && (
             <ErrorNotice
               variant="inline"

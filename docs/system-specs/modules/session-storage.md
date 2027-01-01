@@ -51,7 +51,7 @@ A conversation's bytes live in two places, owned by two programs:
 
 | Store | Path | Read by |
 |---|---|---|
-| Transcript | `<data home>/sessions/<stem>.jsonl` + `sessions/archive/<stem>__<stamp>.jsonl`, with its attachments directory `sessions/<stem>.attachments/` and its reply-thread sidecar `sessions/.threads/<stem>.json` | Dashboard history, search, memory consolidation |
+| Transcript | `<data home>/sessions/<stem>.jsonl` + `sessions/archive/<stem>__<stamp>.jsonl`, with its attachments directory `sessions/<stem>.attachments/`, its reply-thread sidecar `sessions/.threads/<stem>.json` and its turn state `sessions/.turn-state/<stem>.json` | Dashboard history, search, memory consolidation |
 | Replay log | `<kiro home>/sessions/cli/<sid>.json` + `<sid>.jsonl` | kiro-cli, to resume a session |
 
 A third store rides along when the session recorded one: its crew logs,
@@ -131,7 +131,7 @@ line under its totals when `claude_code.sessions` is above 0
 
 ### Halves are always reclaimed together
 
-`_unit_paths()` is the single answer to "what files does staging move", including replay sidecars, transcript archive segments, the transcript's attachment files and its reply-thread sidecar; the same set is what a session is sized by and what restore puts back. A link where `.threads` should be refuses the move rather than following it. Restore instead consumes one manifest entry at a time and either returns every listed file in that session or leaves the entry staged; emptying calls `_unlisted_files()` before deletion. Those distinct seams keep a move, undo, or deletion from producing a half-session. `TestMoveTakesBothHalves` and `TestRestoreIsAllOrNothing` fail if either half is dropped.
+`_unit_paths()` is the single answer to "what files does staging move", including replay sidecars, transcript archive segments, the transcript's attachment files and its reply-thread sidecar; the same set is what a session is sized by and what restore puts back. A link where `.threads` should be refuses the move rather than following it. The turn state is not in the set: the move deletes it once the session is in the batch. An earlier release refuses to restore a session whose entry lists a file it does not know, and without that file a restored chat only shows an older time. Restore instead consumes one manifest entry at a time and either returns every listed file in that session or leaves the entry staged; emptying calls `_unlisted_files()` before deletion. Those distinct seams keep a move, undo, or deletion from producing a half-session. `TestMoveTakesBothHalves` and `TestRestoreIsAllOrNothing` fail if either half is dropped.
 
 Restore is all-or-nothing per session for the same reason. A file whose original
 path is occupied again blocks its whole session from being restored — the occupant
@@ -213,6 +213,8 @@ the legacy stem fails instead of agreeing with itself.
 `cotenant_sids()` handles discoverable pod candidates differently. A pod with its own replay store cannot own files in this store. A candidate that claims sessions but has no own store, or whose map cannot be read or parsed, makes `move_to_trash()` refuse because it can resume a session after the pre-move snapshot. A dev gateway at an arbitrary data home is not discoverable and remains a Known Limitation.
 
 The freshness floor narrows the window but does not establish ownership, so the report exposes `reclaim_blocked_reason` for a client to explain rather than offering an action that `move_to_trash()` must refuse. Tests that inspect this host state isolate `KIROCREW_POD_ROOT` with the homes.
+
+A session map that cannot be read or parsed names no session, which is not the same as no session being mapped. The re-read below then raises (`_MapBackedRefresh`), and `move_to_trash()` starts no batch; a batch already moving keeps the last view read, as for any failed re-read. The report and a dry run still count from the empty map.
 
 ### The index is re-read after the scan, and again per session
 
@@ -1034,7 +1036,9 @@ and out-of-store cases.
 ## APIs
 
 Every route answers only the owner and an admitted Shared Crew teammate: any other
-dashboard session gets 403 `owner_only` (`require_owner_for_dashboard_caller`). All four
+dashboard session gets 403 `owner_only` (`require_owner_for_dashboard_caller`). Emptying
+the trash is the owner's alone (`teammate_rules`, `session_trash.empty`); a teammate moves
+sessions to the trash and restores them. All four
 mutations are also gated on `_is_restricted_session` and audited through the
 SEL. Every non-2xx body carries a machine-readable `code`.
 

@@ -41,11 +41,6 @@ REASON_DRIVER_CANNOT_CHECK = (
     "it matches an allowed-apps entry by name, but this driver cannot check an app's "
     "program file, so the entry does not cover it. To use this driver, " + EMPTY_LIST_REMEDY
 )
-REASON_DOWNLOADED_DRIVER = (
-    "the downloaded driver reports app names only, and on Windows an allowed-apps entry "
-    "needs the program file the built-in driver reads. Use the built-in driver, or "
-    + EMPTY_LIST_REMEDY
-)
 
 #: Answers "may this ref satisfy the allowed-apps list": ``None`` yes, else the reason.
 AnchorVerifier = Callable[[AppRef], "str | None"]
@@ -120,7 +115,6 @@ __all__ = [
     "ANCHOR_UNSET",
     "AnchorVerifier",
     "EMPTY_LIST_REMEDY",
-    "REASON_DOWNLOADED_DRIVER",
     "REASON_DRIVER_CANNOT_CHECK",
     "REASON_UNCHECKED",
     "anchored_names",

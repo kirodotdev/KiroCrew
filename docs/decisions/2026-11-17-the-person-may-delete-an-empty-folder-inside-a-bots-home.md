@@ -1,5 +1,6 @@
 # The person may delete an empty folder inside a Bot's home folder, and the empty-folder cleanup offers it
 
+Summary: The person's browser, and only it, may delete an empty sub-folder inside a Bot's home folder, and the empty-folder cleanup may offer such folders; the home folder itself stays the Bot's
 Decided by: Bolin Chen (maintainer)
 Date: 2026-11-17
 

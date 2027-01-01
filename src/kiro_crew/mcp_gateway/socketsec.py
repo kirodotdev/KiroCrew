@@ -23,9 +23,10 @@ Windows      owning-process token SID              ``GetNamedPipeClientProcessId
 macOS        ``LOCAL_PEERCRED`` xucred uid          ``LOCAL_PEERPID``
 ===========  ====================================  =========================
 
-A Windows client also checks the other direction before it writes
-(:func:`check_server_is_self`): the pipe server's token SID must be ours, and its
-integrity level must not be below both Medium and the client's own.
+A client also checks the other direction before it writes
+(:func:`check_server_is_self`). On POSIX the server's uid must be ours. On
+Windows the pipe server's token SID must be ours, and its integrity level must
+not be below both Medium and the client's own.
 
 All three platforms now fail closed: every one of them is in
 :data:`PEER_IDENTITY_SUPPORTED`, so an ``UNVERIFIABLE`` lookup is refused rather
@@ -492,12 +493,19 @@ def _windows_server_pid(pipe_handle: int) -> int | None:
 
 
 def check_server_is_self(transport_or_pipe: Any) -> PeerCredResult:
-    """Verify the pipe we just connected to is served by our own principal.
+    """Verify the endpoint we just connected to is served by our own principal.
 
-    The client-side counterpart of :func:`check_peer_is_self`, and Windows-only
-    by necessity rather than by choice. On POSIX the endpoint lives in a 0700
-    directory, so no other principal can create a socket at that path and the
-    question cannot arise. The Windows pipe namespace is machine-global. The
+    The client-side counterpart of :func:`check_peer_is_self`.
+
+    On POSIX it IS that check, read from the client end: ``SO_PEERCRED`` and
+    ``LOCAL_PEERCRED`` report the listening process's credentials to the
+    connecting socket. The default endpoint sits in a 0700 directory, but an
+    operator-set ``mcp_gateway.socket_path`` may name a directory others can
+    write (``/tmp``), and ``prepare_dir`` only warns when it cannot tighten one.
+    Another account that binds that path first would otherwise receive every
+    stub's register and claim frames.
+
+    On Windows the pipe namespace is machine-global. The
     name hashes an owner-only salt with the path (``transport.resolve_address``),
     so another principal should not know it, but one that learns it (a custom
     home others can read, a daemon of an older build on the path-only name) can
@@ -529,10 +537,19 @@ def check_server_is_self(transport_or_pipe: Any) -> PeerCredResult:
 
     Returns UNVERIFIABLE (never MATCH) when any step fails; the caller refuses
     the connection, which degrades to a per-session MCP server rather than
-    trusting an unattributable endpoint.
+    trusting an unattributable endpoint. That includes a POSIX platform
+    outside :data:`PEER_IDENTITY_SUPPORTED`, where the lookup never succeeds and
+    sessions therefore keep per-session MCP servers.
     """
     if not platform_compat.IS_WINDOWS:
-        return PeerCredResult.MATCH
+        if not (platform_compat.IS_LINUX or platform_compat.IS_MACOS):
+            # Only the Linux ucred and macOS xucred layouts are decoded here.
+            # Another POSIX system may define SO_PEERCRED with a different
+            # field order (OpenBSD puts the gid where Linux puts the uid), so
+            # its answer is not read as a uid.
+            logger.debug("check_server_is_self: no verified credential layout here")
+            return PeerCredResult.UNVERIFIABLE
+        return check_peer_is_self(transport_or_pipe)
 
     handle = _resolve_pipe_handle(transport_or_pipe)
     if handle is None:

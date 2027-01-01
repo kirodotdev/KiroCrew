@@ -6,6 +6,7 @@ import { useFileArtifactComments } from '../components/FileArtifactComments'
 import * as annotationHighlight from '../utils/annotationHighlight'
 import { api } from '../api/client'
 import type { ArtifactComment } from '../types'
+import { i18nT } from '../i18n/t'
 
 vi.mock('../api/client')
 
@@ -120,6 +121,67 @@ describe('useFileArtifactComments', () => {
     // The bridge answers with the anchor rect: the thread popover opens there.
     act(() => latest!.onIframeOpenThread('root', { x: 1, y: 2, w: 3, h: 4 }))
     expect(latest!.activeCommentId).toBe('root')
+  })
+
+  it('a close asks about the sidebar add box and the thread reply, with the host\'s own text, in one prompt', async () => {
+    const root = { ...mk('root'), body: 'anchored note', anchor: { quote: 'beta' } }
+    vi.mocked(api.artifactComments).mockResolvedValue({ comments: [root] } as CommentsResponse)
+    const confirmDiscardDraft = vi.fn(async () => false)
+    type Hook = ReturnType<typeof useFileArtifactComments>
+    let latest: Hook | null = null
+    function Probe() {
+      const h = useFileArtifactComments({ slug: 'doc', ...refs(), confirmDiscardDraft })
+      latest = h
+      return <>{h.sidebar}{h.popovers}</>
+    }
+    renderWithProviders(<Probe />)
+    await waitFor(() => expect(latest!.commentCount).toBe(1))
+    const close = async (other?: { unsaved: () => boolean; discard: () => void }) => {
+      const proceed = vi.fn()
+      await act(async () => { await latest!.guardCommentClose(proceed, other) })
+      return proceed
+    }
+
+    fireEvent.click(screen.getByRole('button', { name: /Add comment/ }))
+    fireEvent.change(screen.getByPlaceholderText('Add a comment on the whole artifact…'), { target: { value: 'a note' } })
+    expect(latest!.hasUnsavedDraft()).toBe(true)
+    expect(await close()).not.toHaveBeenCalled()
+    expect(confirmDiscardDraft).toHaveBeenCalledTimes(1)
+    expect(screen.getByPlaceholderText('Add a comment on the whole artifact…')).toHaveValue('a note')
+
+    fireEvent.click(screen.getByRole('button', { name: /anchored note/ }))
+    fireEvent.change(screen.getByRole('textbox', { name: i18nT('components.commentThreadPopover.reply_2') }), { target: { value: 'a reply' } })
+    let hostText = true
+    const hostDiscard = vi.fn(() => { hostText = false })
+    confirmDiscardDraft.mockResolvedValueOnce(true)
+    expect(await close({ unsaved: () => hostText, discard: hostDiscard })).toHaveBeenCalledTimes(1)
+    expect(confirmDiscardDraft).toHaveBeenCalledTimes(2)
+    expect(hostDiscard).toHaveBeenCalledTimes(1)
+    expect(screen.queryByPlaceholderText('Add a comment on the whole artifact…')).toBeNull()
+    expect(screen.queryByRole('textbox', { name: i18nT('components.commentThreadPopover.reply_2') })).toBeNull()
+    expect(latest!.hasUnsavedDraft()).toBe(false)
+    // Nothing left to lose: the next close does not ask.
+    expect(await close()).toHaveBeenCalledTimes(1)
+    expect(confirmDiscardDraft).toHaveBeenCalledTimes(2)
+  })
+
+  it('a batch close is told about the sidebar\'s unsent text, and drops it when told to', async () => {
+    vi.mocked(api.artifactComments).mockResolvedValue({ comments: [] } as CommentsResponse)
+    type Hook = ReturnType<typeof useFileArtifactComments>
+    let latest: Hook | null = null
+    function Probe() {
+      const h = useFileArtifactComments({ slug: 'doc', ...refs() })
+      latest = h
+      return <>{h.sidebar}{h.popovers}</>
+    }
+    renderWithProviders(<Probe />)
+    await waitFor(() => expect(latest!.sidebar).not.toBeNull())
+    fireEvent.click(screen.getByRole('button', { name: /Add comment/ }))
+    fireEvent.change(screen.getByPlaceholderText('Add a comment on the whole artifact…'), { target: { value: 'a note' } })
+    expect(latest!.hasUnsavedDraft()).toBe(true)
+    act(() => { latest!.discardDrafts() })
+    expect(screen.queryByPlaceholderText('Add a comment on the whole artifact…')).toBeNull()
+    expect(latest!.hasUnsavedDraft()).toBe(false)
   })
 
   it('marks the sidebar rows a host Submit would send, and none without one', async () => {

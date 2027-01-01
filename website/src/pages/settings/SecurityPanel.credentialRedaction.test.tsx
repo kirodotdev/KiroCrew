@@ -27,6 +27,9 @@ vi.mock('../../hooks/usePanelTabs', async () => ({
   purgeDocumentBodiesForRedactionChange: vi.fn((qc: { resetQueries: (f: { queryKey: unknown[] }) => unknown }) => { void qc.resetQueries({ queryKey: ['file-read'] }); void qc.resetQueries({ queryKey: ['file-diff'] }) }),
 }))
 
+const held = vi.hoisted(() => vi.fn(() => false))
+vi.mock('../../hooks/sharedCrew/useOwnerOnlyAction', () => ({ useOwnerOnlyAction: held }))
+
 vi.mock('../../api/client', async () => ({
   // The real class: the card's retry policy tells a 403 apart with `instanceof`.
   ApiError: (await vi.importActual<typeof import('../../api/apiError')>('../../api/apiError')).ApiError,
@@ -60,6 +63,7 @@ async function renderRedaction(state: CredentialRedactionState) {
 }
 
 const LABEL = 'Redact credentials'
+const LINE = 'Hides keys, tokens and passwords in chats, file previews and logs.'
 
 /** The one switch of the section, found by its accessible name. */
 function toggle(): HTMLElement {
@@ -108,12 +112,12 @@ describe('SecurityPanel - credential redaction toggle', () => {
     expect(screen.queryByTestId('credential-redaction-locked')).toBeNull()
   })
 
-  it('has a keyboard-reachable switch whose one sentence sits behind the info tip, as on Settings > Browser', async () => {
+  it('has a keyboard-reachable switch with one visible line and no info icon', async () => {
     await renderRedaction(OFF)
     expect(toggle().tabIndex).toBeGreaterThanOrEqual(0)
-    // No line of prose under the label: the sentence is the info tip's text.
-    expect(screen.queryByText(/keys, tokens and passwords/i)).toBeNull()
-    expect(screen.getByTitle(/^Hides keys, tokens and passwords in chat, messaging channels/)).toBeTruthy()
+    expect(screen.getByText(LINE)).toBeInTheDocument()
+    expect(toggle()).toHaveAccessibleDescription(LINE)
+    expect(screen.queryByRole('button', { name: /more information/i })).toBeNull()
   })
 
   it('says the edition keeps redaction on when no policy can lift the lock', async () => {
@@ -126,11 +130,11 @@ describe('SecurityPanel - credential redaction toggle', () => {
     await renderRedaction(LOCKED)
     expect(toggle()).toHaveAttribute('aria-checked', 'true')
     expect(toggle()).toHaveAttribute('aria-disabled', 'true')
-    // Out of the tab order, and the switch's description is the locked line.
+    // Out of the tab order, and the switch's description ends with the locked line.
     expect(toggle().tabIndex).toBe(-1)
     const line = screen.getByTestId('credential-redaction-locked')
     expect(line.textContent).toBe(LOCKED_LINE)
-    expect(toggle().getAttribute('aria-describedby')).toBe(line.id)
+    expect(toggle()).toHaveAccessibleDescription(`${LINE} ${LOCKED_LINE}`)
     // Neither the switch nor its row writes anything.
     fireEvent.click(toggle())
     fireEvent.click(screen.getByText(LABEL))
@@ -142,7 +146,7 @@ describe('SecurityPanel - credential redaction toggle', () => {
   it('is not locked when policy allows it', async () => {
     await renderRedaction(ON)
     expect(toggle().hasAttribute('aria-disabled')).toBe(false)
-    expect(toggle().hasAttribute('aria-describedby')).toBe(false)
+    expect(toggle()).toHaveAccessibleDescription(LINE)
     expect(screen.queryByTestId('credential-redaction-locked')).toBeNull()
   })
 
@@ -189,6 +193,19 @@ describe('SecurityPanel - credential redaction toggle', () => {
     expect(screen.queryByTestId('credential-redaction-read-failed')).toBeNull()
     expect(screen.queryByRole('switch')).toBeNull()
     expect(screen.getByText('Open a chat with the agent about this error')).toBeTruthy()
+  })
+
+  it('a teammate reads the same line as a calm notice, with no error to hand off', async () => {
+    held.mockReturnValue(true)
+    try {
+      renderWithProviders(<SecurityPanel />, { route: '/?section=redaction', queryDefaults: { retryDelay: 0 } })
+      await screen.findByTestId('credential-redaction-owner-only')
+      expect(api.credentialRedaction).not.toHaveBeenCalled()
+      expect(screen.queryByText('Open a chat with the agent about this error')).toBeNull()
+      expect(screen.queryByRole('switch')).toBeNull()
+    } finally {
+      held.mockReturnValue(false)
+    }
   })
 
   it('a stale pre-owner session (401 stale_session_reauth) is the same refusal: owner-only notice, read once', async () => {

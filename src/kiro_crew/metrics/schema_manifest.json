@@ -2,6 +2,57 @@
   "_comment": "The exported metric schema: every metric in PRODUCT_METRICS, its kind, unit, instrumentation scope, temporality, attribute keys and closed values. Rows, keys and values are only ever added; see docs/guides/telemetry-otlp-export.md (Metric schema contract). Regenerate with: python test/metrics_schema_helpers.py --write",
   "metrics": [
     {
+      "name": "kirocrew.app.active",
+      "kind": "counter",
+      "unit": "1",
+      "scope": "kiro.crew",
+      "temporality": "delta",
+      "status": "active",
+      "attributes": {
+        "Activity": {
+          "values": [
+            "active"
+          ]
+        },
+        "Entity": {},
+        "Feature": {
+          "values": [
+            "app"
+          ]
+        },
+        "entity_version": {},
+        "use": {
+          "values": [
+            "again",
+            "first",
+            "other"
+          ]
+        }
+      }
+    },
+    {
+      "name": "kirocrew.app.active_week",
+      "kind": "counter",
+      "unit": "1",
+      "scope": "kiro.crew",
+      "temporality": "delta",
+      "status": "active",
+      "attributes": {
+        "Activity": {
+          "values": [
+            "active_week"
+          ]
+        },
+        "Entity": {},
+        "Feature": {
+          "values": [
+            "app"
+          ]
+        },
+        "entity_version": {}
+      }
+    },
+    {
       "name": "kirocrew.app.credits",
       "kind": "counter",
       "unit": "credit",
@@ -249,6 +300,40 @@
       }
     },
     {
+      "name": "kirocrew.app.turns",
+      "kind": "counter",
+      "unit": "1",
+      "scope": "kiro.crew",
+      "temporality": "delta",
+      "status": "active",
+      "attributes": {
+        "Activity": {
+          "values": [
+            "turns"
+          ]
+        },
+        "Entity": {},
+        "Feature": {
+          "values": [
+            "app"
+          ]
+        },
+        "entity_version": {},
+        "outcome": {
+          "values": [
+            "cancelled",
+            "error",
+            "ok",
+            "stale_recover",
+            "stall_exhausted",
+            "timeout",
+            "tool_stall",
+            "unclassified"
+          ]
+        }
+      }
+    },
+    {
       "name": "kirocrew.app.uninstalled",
       "kind": "counter",
       "unit": "1",
@@ -303,6 +388,28 @@
             "store"
           ]
         }
+      }
+    },
+    {
+      "name": "kirocrew.app.viewer_active",
+      "kind": "counter",
+      "unit": "1",
+      "scope": "kiro.crew",
+      "temporality": "delta",
+      "status": "active",
+      "attributes": {
+        "Activity": {
+          "values": [
+            "viewer_active"
+          ]
+        },
+        "Entity": {},
+        "Feature": {
+          "values": [
+            "app"
+          ]
+        },
+        "entity_version": {}
       }
     },
     {
@@ -544,6 +651,7 @@
           "values": [
             "auto_permission_mode",
             "backend_not_chat_shareable",
+            "desktop_agent_chat",
             "harness_switched_off",
             "kas_engine_not_shareable",
             "mcp_registry_governed",
@@ -892,6 +1000,7 @@
           "values": [
             "agent",
             "command",
+            "hook",
             "script"
           ]
         },
@@ -958,16 +1067,17 @@
           "values": [
             "browser.step",
             "compaction.keep",
+            "computer.task",
             "memory.recall",
             "message.steer",
             "model.route",
             "nudge.wake",
             "other",
-            "skills.select",
-            "voice.addressed"
+            "skills.select"
           ],
           "deprecated_values": [
-            "tool.risk"
+            "tool.risk",
+            "voice.addressed"
           ]
         },
         "provider_kind": {
@@ -1853,6 +1963,7 @@
             "stt_codex_sandbox_unavailable",
             "stt_codex_voice_unavailable",
             "stt_consent_required",
+            "stt_custom_model_unusable",
             "stt_decode_failed",
             "stt_extra_missing",
             "stt_import_failed",
@@ -1861,6 +1972,7 @@
             "stt_model_missing",
             "stt_native_probe_crashed",
             "stt_no_wheel_for_platform",
+            "stt_provider_unavailable",
             "stt_session_failed",
             "stt_streaming_disabled",
             "stt_transcribe_sdk_outdated",

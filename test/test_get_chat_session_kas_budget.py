@@ -1,27 +1,19 @@
 """A ``get_chat_session`` read fits the tool-result cut of the engine its caller runs on.
 
 KAS saves a tool result of 30,000 characters or more to a file and shows the model
-only its first and last 500. The tool reads the transcript in its own process, and the
-one question it asks the gateway first (``POST /api/sessions/history-access``) names a
-smaller ``read_budget`` for a caller on KAS. The tool fits the reply to it as it fits
-any read past the cut, naming the newer messages it left out. A caller on another
-engine gets no budget, and its reply is unchanged.
+only its first and last 500. The tool's server is told that limit
+(``kiro_crew.mcp_reply_limit``) and fits the reply to it as it fits any read past the
+cut, naming the newer messages it left out. For another engine the reply is unchanged.
 """
 
 from __future__ import annotations
 
-import asyncio
-import json
 import re
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import make_mocked_request
 
 from kiro_crew import mcp_core
-from kiro_crew.acp.types import PROVIDER_LABEL_DEFAULT, PROVIDER_LABEL_KAS
 from kiro_crew.dashboard import shared_turn
 from kiro_crew.history import ConversationLog
 from kiro_crew.mcp_tools import sessions
@@ -48,28 +40,12 @@ def _messages(count: int) -> list[dict[str, str]]:
     ]
 
 
-def _answer(monkeypatch: pytest.MonkeyPatch, label: str | None) -> dict[str, Any]:
-    """The gateway's history-access answer for a caller whose engine is labelled *label*."""
-    asked: list[str] = []
-    monkeypatch.setattr("kiro_crew.agent_discovery.served_provider_label", lambda served: label)
-    app = web.Application()
-    app["state"] = SimpleNamespace(
-        sessions=SimpleNamespace(get_provider=lambda key: asked.append(key) or object())
-    )
-    request = make_mocked_request(
-        "POST", shared_turn.HISTORY_ACCESS_PATH, app=app, headers={"X-Session-Key": CALLER}
-    )
-    response = asyncio.run(shared_turn.api_history_access(request))
-    assert response.status == 200 and asked == [CALLER], "the caller's own engine"
-    return json.loads(response.text)
-
-
-def _read_all(monkeypatch: pytest.MonkeyPatch, answer: dict[str, Any], **args: Any) -> list[str]:
+def _read_all(monkeypatch: pytest.MonkeyPatch, **args: Any) -> list[str]:
     """Every reply the caller's model receives, following each note to the next read."""
     monkeypatch.setattr(
         mcp_core,
         "_post",
-        lambda path, *a, **k: answer if path == shared_turn.HISTORY_ACCESS_PATH else {},
+        lambda path, *a, **k: {"ok": True} if path == shared_turn.HISTORY_ACCESS_PATH else {},
     )
     sent: list[str] = []
     while True:
@@ -103,16 +79,12 @@ def test_a_default_read_on_kas_fits_its_cut_and_names_the_rest(
         )
         args = {"crew": "chick"}
 
-    on_kas = _answer(monkeypatch, PROVIDER_LABEL_KAS)
-    assert on_kas["read_budget"] < _KAS_CUT and on_kas["ok"] is True
-    elsewhere = _answer(monkeypatch, PROVIDER_LABEL_DEFAULT)
-    assert elsewhere == {"ok": True} == _answer(monkeypatch, None)
-
-    (whole,) = _read_all(monkeypatch, elsewhere, **args)
+    (whole,) = _read_all(monkeypatch, **args)
     assert len(whole) > _KAS_CUT, "50 messages of 1,000 characters pass KAS's cut"
     assert [int(m.group(1)) for m in _ROW.finditer(whole)] == list(range(50))
 
-    replies = _read_all(monkeypatch, on_kas, **args)
+    monkeypatch.setenv("KIROCREW_TOOL_REPLY_LIMIT", "29999")
+    replies = _read_all(monkeypatch, **args)
     assert len(replies) > 1, "the read did not fit under KAS's cut, so it names the rest"
     assert all(len(reply) < _KAS_CUT for reply in replies), [len(r) for r in replies]
     seen = [int(m.group(1)) for reply in replies for m in _ROW.finditer(reply)]

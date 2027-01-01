@@ -893,6 +893,19 @@ class TestCarrierFailures:
 
             assert (resp.status, (await _body(resp))["code"]) == expected
 
+    async def test_a_crew_that_still_loads_its_chats_is_restarting_not_refusing(self, monkeypatch):
+        """The crew holds the list until every saved chat is back, then answers 409. It can
+        have restarted by itself, so the hub's own restart window does not decide."""
+        from kiro_crew.dashboard import tab_waits
+
+        _enable_instances(monkeypatch)
+        loading = tab_waits.sessions_loading()
+        mgr = _manager(status=loading.status, body=loading.body)
+
+        resp = await hi.api_instances_chat_slots(_request(_state(mgr)))
+
+        assert (resp.status, (await _body(resp))["code"]) == (503, "proxy_peer_restarting")
+
     async def test_no_instances_manager_is_a_503(self, monkeypatch):
         """A gateway built without the feature answers "unavailable", not 500."""
         _enable_instances(monkeypatch)

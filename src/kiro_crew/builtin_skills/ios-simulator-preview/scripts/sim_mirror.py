@@ -6,8 +6,12 @@ does, adapted for KiroCrew:
 
   * launches serve-sim fully DETACHED (start_new_session) so it survives the
     agent turn ending (turn-end reaps normal child process groups),
-  * pins the public npm registry (local npm defaults to an authenticated
-    internal registry and 401s),
+  * runs every npm and npx call in the person's home directory, so the
+    registry comes from their own user or global config and never from a
+    project's .npmrc; when that registry serves the pinned serve-sim, npx
+    uses it with no --registry (their registry URL, which may hold a token,
+    never appears in any argv), else npx gets the public registry as an
+    explicit --registry (an authenticated internal registry 401s on it),
   * scoped cleanup only (per-UDID pidfiles + `serve-sim --kill <udid>`),
   * refuses non-loopback mirror URLs.
 
@@ -20,6 +24,7 @@ Commands:
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -75,11 +80,48 @@ STATE_DIR = _HOME / "workspace" / "sim-mirror"
 # broken or hijacked release would silently change behavior (or run arbitrary
 # code) with no diff. Bumping this is a reviewable one-line change.
 SERVE_SIM_VERSION = "0.1.45"
-NPX = [
-    "npx", "--yes",
-    "--registry=https://registry.npmjs.org",
-    f"serve-sim@{SERVE_SIM_VERSION}",
-]
+PUBLIC_REGISTRY = "https://registry.npmjs.org"
+REGISTRY_PROBE_TIMEOUT = 15
+
+
+def _own_registry_serving_serve_sim() -> str | None:
+    """The person's npm registry when they set one and it serves the pinned serve-sim.
+
+    Both npm calls run in the person's home directory, so the registry comes from
+    their own config and never from a project's .npmrc. The probe passes no
+    --registry: their URL can carry a token, and argv is visible in the process
+    list. No registry of their own: no probe. A registry that fails the probe for
+    any reason (a 401 from an authenticated internal registry that refuses public
+    packages, a mirror that is down) gives None too, so only a registry that
+    answers is used.
+    """
+    home = Path.home()
+    try:
+        got = subprocess.run(["npm", "config", "get", "registry"], capture_output=True, text=True, encoding="utf-8", cwd=home, timeout=REGISTRY_PROBE_TIMEOUT)
+        own = got.stdout.strip().rstrip("/")
+        if got.returncode != 0 or not own or own == PUBLIC_REGISTRY:
+            return None
+        probe = subprocess.run(["npm", "view", f"serve-sim@{SERVE_SIM_VERSION}", "version"], capture_output=True, text=True, encoding="utf-8", cwd=home, timeout=REGISTRY_PROBE_TIMEOUT)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        return None
+    # With json=true in the config, npm prints the version JSON-quoted.
+    served = probe.stdout.strip().strip('"')
+    return own if probe.returncode == 0 and served == SERVE_SIM_VERSION else None
+
+
+@functools.lru_cache(maxsize=None)
+def npx() -> list[str]:
+    """The serve-sim command, chosen once per run of this launcher.
+
+    Every caller runs it with cwd=Path.home(), so a project's .npmrc cannot
+    choose where serve-sim comes from. The person's own registry is used from
+    their config, never named in argv; only the public fallback is named.
+    """
+    if _own_registry_serving_serve_sim():
+        return ["npx", "--yes", f"serve-sim@{SERVE_SIM_VERSION}"]
+    return ["npx", "--yes", f"--registry={PUBLIC_REGISTRY}", f"serve-sim@{SERVE_SIM_VERSION}"]
+
+
 URL_RE = re.compile(r"https?://[^\s\"'<>]+")
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "[::1]", "::1"}
 # simctl UDIDs are canonical uppercase UUIDs. Anything else is rejected BEFORE
@@ -117,14 +159,14 @@ def sh(args: list[str], timeout: int = 120) -> subprocess.CompletedProcess:
         die(f"could not run {args[0]!r}: {exc}")
 
 
-def sh_best_effort(args: list[str], timeout: int = 120) -> None:
+def sh_best_effort(args: list[str], timeout: int = 120, cwd: Path | None = None) -> None:
     """Run *args* for its side effect only; never fail the caller.
 
     Used for cleanup paths where the tool has already decided what to report and
     a slow or absent helper must not turn a successful stop into an error.
     """
     try:
-        subprocess.run(args, capture_output=True, timeout=timeout)
+        subprocess.run(args, capture_output=True, timeout=timeout, cwd=cwd)
     except (subprocess.TimeoutExpired, OSError):
         pass
 
@@ -232,7 +274,7 @@ def mirror_url_from_log(log: Path) -> tuple[str | None, str | None]:
         if host in LOOPBACK_HOSTS:
             return m.group(0).rstrip(".,"), None
         if host and "registry" not in m.group(0):
-            warning = f"serve-sim printed non-loopback URL {m.group(0)} — not using it"
+            warning = f"serve-sim printed a non-loopback URL (host {host}) — not using it"
     return None, warning
 
 
@@ -247,7 +289,7 @@ def cmd_start(args: argparse.Namespace) -> None:
     # whose it is, so a weaker gate (pidfile merely present) would let a `start`
     # here tear down a live mirror another KIROCREW_HOME owns for the device.
     if _live_owned_pid(udid) is not None:
-        sh_best_effort(NPX + ["--kill", udid])
+        sh_best_effort(npx() + ["--kill", udid], cwd=Path.home())
     pidfile = STATE_DIR / f"{udid}.pid"
     if pidfile.exists():
         pidfile.unlink(missing_ok=True)
@@ -266,16 +308,17 @@ def cmd_start(args: argparse.Namespace) -> None:
     try:
         with open(log_fd, "w", closefd=True) as lf:
             proc = subprocess.Popen(
-                NPX + [udid],
+                npx() + [udid],
                 stdout=lf,
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
+                cwd=Path.home(),  # npm reads the person's config, not a project's .npmrc
                 start_new_session=True,  # survives agent turn-end process-group reap
             )
     except OSError as exc:
         # Popen bypasses sh()'s conversion, so a missing npx (Node not installed)
         # would surface as a traceback instead of the JSON error the caller parses.
-        die(f"could not start the mirror -- {NPX[0]!r} is not runnable ({exc}). "
+        die(f"could not start the mirror -- 'npx' is not runnable ({exc}). "
             "Install Node (which provides npx), then retry.")
     pidfile.write_text(str(proc.pid))
 
@@ -355,7 +398,7 @@ def stop_one(udid: str, shutdown_device: bool) -> dict:
         # here would have authorized tearing down another home's live mirror for
         # the same device. If our process is gone there is nothing of ours left
         # to clean up, so the correct action is to drop the pidfile and stop.
-        sh_best_effort(NPX + ["--kill", udid])
+        sh_best_effort(npx() + ["--kill", udid], cwd=Path.home())
     if tracked:
         pidfile.unlink(missing_ok=True)
     if shutdown_device:

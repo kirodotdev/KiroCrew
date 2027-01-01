@@ -1,5 +1,6 @@
 ---
 title: Agent self-rename — a core chat_rename directive for the calling session
+summary: "Shipped in [#33736](https://github.com/kirodotdev/KiroCrew/pull/33736): `chat_rename` in `mcp_tools/control_parts/directive.py`, applied by `_apply_chat_rename` in `dashboard/session_directive_apply_slot.py` and listed in `USER_SURFACE_DIRECTIVES`. A conductor session is still refused as `conductor_session` while Sign-off item 2 stays the owner's open decision. Re-audited 2026-11-20 against `0c5d8bd5f3`."
 status: implemented
 author: mohamed-youssef-bou
 created: 2026-11-04
@@ -298,7 +299,10 @@ conservative side.
    a disk write, so neither runs on the event loop.
 4. The slot checks run again, so a close, replacement, channel link, a
    person's rename, or a peer's, an app's or a channel's steer during the probe
-   is refused.
+   is refused. Then `_refuse_key_shaped_title(state, title, own=slot)`
+   refuses a title that is exactly another open session's key or transcript
+   name (`title_names_session`), as `rename_target` does after its gate; the
+   session's own key or stem is allowed.
    Nothing awaits between this
    check and the write. The allowed decision is audited here, before the
    write: closing the session cancels its turn, which can land during the

@@ -449,6 +449,7 @@ async def test_a_stop_landing_in_any_stage_bails_the_request_not_an_approval(nam
 #: A ceiling that only names a hang; every wait below ends on an event.
 _TRANSPORT_WAIT_SECS = 30.0
 
+_PAGE_PHRASES = Path(__file__).resolve().parents[1] / "website/src/lib/backendPhrases.json"
 _ALLOW_ONCE = {"outcome": {"outcome": "selected", "optionId": "allow_once"}}
 _REJECT_ONCE = {"outcome": {"outcome": "selected", "optionId": "reject_once"}}
 
@@ -1618,10 +1619,9 @@ async def test_the_subagent_ladder_asks_for_a_low_fidelity_child_under_an_unveri
     policy, _info, log = _subagent_ladder(callback=callback)
     event = _low_fidelity_event(identity_verified=False)
     settled = await settle(Ask(event, RecordingWire(log), "subagent:a1"), policy)
-    assert asked == [
-        "Warning: UNVERIFIED child request (security context missing — title is "
-        "agent-authored): Run: ls -la"
-    ]
+    # The page keeps this lead before its own words for the call (`computerCallTitle`).
+    lead = json.loads(_PAGE_PHRASES.read_text(encoding="utf-8"))["unverifiedChildPrefix"]
+    assert asked == [f"{lead}Run: ls -la"]
     assert settled == Settled("rejected", "child", "person")
     (row,) = [entry[1] for entry in log if entry[0] == "row"]
     assert row["error"] == "child_interactive_rejected" and row["tool_name"] == asked[0]
@@ -1889,8 +1889,8 @@ async def _ladder_rungs(policy: Policy, ask: Ask) -> tuple[set[str], set[str]]:
         responders.append(policy.child.responder)
     for responder in responders:
         assert responder.attended, f"responder {responder.name!r} is not attached"
-        # A yes is approved under its name, a no refused under it, an unanswered one as expired.
-        refusals |= {responder.name, "approval_expired"}
+        # A no is refused under its name; an unanswered prompt as expired, or as left open.
+        refusals |= {responder.name, "approval_expired", "approval_deferred"}
         approvals.add(responder.name)
     return refusals, approvals
 
@@ -1905,8 +1905,7 @@ async def test_every_rung_the_subagent_ladder_can_settle_on_has_its_row():
         consult=_alternating_gate(),
     )
     refusals, approvals = await _ladder_rungs(policy, Ask(_event(), RecordingWire([]), "k"))
-    # The run bails at its own limits.
-    refusals |= set(get_args(tool_permission.BailReason))
+    refusals |= set(get_args(tool_permission.BailReason))  # the run bails at its own limits
     assert refusals == set(tool_permission._SUBAGENT_REFUSALS)
     assert approvals == set(tool_permission._SUBAGENT_APPROVALS)
 

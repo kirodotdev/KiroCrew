@@ -22,6 +22,7 @@ import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { chatErrorDisplayText } from '../../lib/chatErrorRecovery'
 import { LimitContinueRow } from './LimitContinueRow'
 import { isStopEvent } from '../../lib/stopEvent'
+import { isGatewaySubagentCard } from '../../lib/subagentCompletion'
 import { isSystemNoticeKind } from '../../lib/systemNotice'
 import type { ChatMessage } from '../../types'
 import type { OpenMateSessionsState } from '../../lib/crewMode'
@@ -31,6 +32,8 @@ import { withOriginLink } from '../../components/withOriginLink'
 import { SessionTurnLimitButton } from '../../components/SessionTurnLimitMenu'
 import { AgentSpecChoiceCard, agentSpecAmbiguity } from './AgentSpecChoiceCard'
 import { injectOpensTurn } from './RecoveryCard'
+import { usePaneOnline } from '../../lib/offlineReading'
+import { offlineProps } from '../../utils/offline'
 import { HostSandboxUnavailableCard, isHostSandboxUnavailable } from './HostSandboxUnavailableCard'
 import { resumeProseFor, toolLimitsHarnessIds, toolLimitsNamedText } from './gatewayNotice'
 import { fmtMessageTime, fmtMessageTimeFull } from './messageTime'
@@ -147,25 +150,14 @@ export const limitResetTime = (meta: ChatMessage['meta']): string | undefined =>
 const limitResetIso = (meta: ChatMessage['meta']): string | undefined =>
   limitResetAt(meta) === undefined ? undefined : String((meta as { reset_at?: unknown }).reset_at)
 
-/** The reset line in the words of the row's `meta.window`, the Kiro window that ran
- *  out. The backend stamps it only while the `usage_limit_windows` preview is on;
- *  absent or unknown, the line is the one it always was. */
-function limitResetText(meta: ChatMessage['meta'], time: string): string {
-  switch ((meta as { window?: unknown } | undefined)?.window) {
-    case 'five_hour': return i18nT('pages.chat.errorCard.limit_resets_at_five_hour', { time })
-    case 'weekly': return i18nT('pages.chat.errorCard.limit_resets_at_weekly', { time })
-    case 'monthly': return i18nT('pages.chat.errorCard.limit_resets_at_monthly', { time })
-    default: return i18nT('pages.chat.errorCard.limit_resets_at', { time })
-  }
-}
-
-/** The one read-only line a usage-limit card adds under the provider's sentence. */
+/** The one read-only line a usage-limit card adds under the provider's sentence.
+ *  A Kiro 402 names no reset: the usage bars show its window's instead. */
 function LimitResetLine({ meta }: { meta: ChatMessage['meta'] }) {
   const time = limitResetTime(meta)
   if (!time) return null
   return (
     <div className="text-[12px] leading-5 text-muted mt-1" data-testid="error-card-limit-reset">
-      {limitResetText(meta, time)}
+      {i18nT('pages.chat.errorCard.limit_resets_at', { time })}
     </div>
   )
 }
@@ -285,7 +277,9 @@ export const SESSION_START_REPEAT_REFUSAL_AT = 2
  * different failure, not a third start), or a row that OPENS a turn of its own
  * -- a nudge, a sub-agent completion, or an `inject` that `injectOpensTurn`
  * classifies as new work -- since a failure before such a row belongs to a
- * different turn and must not cost this turn its first Resume.
+ * different turn and must not cost this turn its first Resume. A typed `/agent`
+ * switch line (`meta.announced`) stops it too, though the picker's switch
+ * notice is walked past: the next start runs on the agent just typed.
  */
 export function sessionStartFailureStreak(messages: readonly ChatMessage[]): number {
   let streak = 0
@@ -298,8 +292,11 @@ export function sessionStartFailureStreak(messages: readonly ChatMessage[]): num
     if (isStopEvent(m)) break
     if (m.role === 'nudge' || m.role === 'subagent') break
     if (injectOpensTurn(m as { role: string; meta?: Record<string, unknown> | null })) break
+    // A typed `/agent` switch line puts the next start on another agent.
+    if (m.role === 'assistant' && (m.meta as { announced?: unknown } | undefined)?.announced === true) break
     if ((m.role === 'user' || m.role === 'assistant') && m.content) {
       if (m.role === 'assistant' && isSystemNoticeKind(m.kind ?? (m.meta as { kind?: string } | undefined)?.kind)) continue
+      if (isGatewaySubagentCard(m)) continue
       break
     }
   }
@@ -807,6 +804,9 @@ function RestartGatewayCard({ displayText, onRestartGateway, installRemoved = fa
  * the account is served, and change the default the next session would start on.
  */
 export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
+  // Repair images and Start a fresh session ask the gateway, so an embedded
+  // pane offline holds them; reading the card and its links stays.
+  const paneOnline = usePaneOnline()
   const {
     content: wireContent,
     resumeContent,
@@ -1096,6 +1096,7 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
               type="button"
               onClick={onRepairImages}
               disabled={pending}
+              {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.continue')))}
               className={`${ACTION_BTN} bg-accent text-accent-fg hover:bg-accent-hover`}
               data-testid="error-card-repair-images"
             >
@@ -1142,6 +1143,7 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
                 type="button"
                 onClick={onFreshSession}
                 disabled={freshSession === 'pending'}
+                {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.create_sessions')))}
                 className={`${ACTION_BTN} bg-accent text-accent-fg hover:bg-accent-hover`}
                 data-testid="error-card-repair-images-fresh-session"
               >
@@ -1189,6 +1191,7 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
               type="button"
               onClick={onFreshSession}
               disabled={pending}
+              {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.create_sessions')))}
               className={`${ACTION_BTN} bg-accent text-accent-fg hover:bg-accent-hover`}
               data-testid="error-card-fresh-session"
             >

@@ -18,6 +18,8 @@ The verbs speak the vocabulary the cloud sign-in already reads from kiro-cli:
   over a live session, so switching accounts is ``logout`` then ``login``. A
   company sign-in that lists several Kiro profiles never prompts: it keeps the
   profile already signed in with when listed, else the first, and names it.
+  ``login --api-key-stdin`` (and the cloud launcher's ``--api-key-receive`` /
+  ``--api-key-sealed``) signs in with a Kiro API key instead: ``cli_kas_api_key.py``.
 - ``whoami`` exits 0 and prints the identity when signed in, exits 1 when not;
   the text names the vault's profile ARN when it holds one; ``--format json`` prints
   the ``kiro-cli whoami --format json`` keys
@@ -86,11 +88,34 @@ _PROVIDER_LABELS = {
 #: sign-in card says the same thing. Any other code is printed as is.
 _FAILURE_TEXT = {
     "no_kiro_profile": (
-        "This account has no Kiro profile, so it can't run chats. "
-        "Sign in with an account that has a Kiro subscription."
+        "Ask your administrator to give this sign-in a Kiro profile. Without one, it "
+        "can't run chats."
     ),
     "profile_lookup_failed": "The Kiro profile lookup failed. Run the command again.",
+    "device_code_sign_in_off": (
+        "Your organization turned off sign-in with a code. If Kiro Crew runs on a computer with "
+        "a browser, open its dashboard there and sign in. Otherwise, ask your admin to turn it on."
+    ),
 }
+
+#: The same where Kiro Crew takes only codes (a container, an SSH or Session Manager shell):
+#: a browser on that computer would not help. Read from this shell; the gateway may have been
+#: started in another one.
+_CODE_ONLY_FAILURE_TEXT = {
+    "device_code_sign_in_off": (
+        "Your organization turned off sign-in with a code. Ask your admin to turn it on."
+    ),
+}
+
+
+def _failure_text(code: str) -> str | None:
+    """The words for a coded sign-in failure on this computer, or None for a code with none."""
+    from kiro_crew.auth.shape import Transport, select_transport
+
+    if code in _CODE_ONLY_FAILURE_TEXT and select_transport() is Transport.DEVICE:
+        return _CODE_ONLY_FAILURE_TEXT[code]
+    return _FAILURE_TEXT.get(code)
+
 
 #: The whole line for a rate-limited profile lookup, with no "sign-in failed"
 #: around it: the browser approval worked and only a later step was refused.
@@ -118,6 +143,15 @@ _REFUSAL_LINE = {
         "could not be read ({detail})."
     ),
 }
+
+
+def _say_hidden(result: dict[str, Any]) -> None:
+    """Say how many Kiro profiles the answer *result* left out, and why."""
+    if hidden := result.get("hidden_profiles"):
+        print(
+            f"Kiro profiles that don't allow sign-in with a code are hidden ({hidden}).",
+            flush=True,
+        )
 
 
 def _refusal_detail(refusal: object) -> str:
@@ -166,6 +200,9 @@ def add_kas_login_parsers(sub: Any) -> None:
         default="",
         help="IAM Identity Center region (default: the Builder ID region)",
     )
+    from kiro_crew.cli_kas_api_key import add_api_key_flags
+
+    add_api_key_flags(login)
     whoami = sub.add_parser("whoami", help="Show which Kiro identity the vault is signed in as")
     whoami.add_argument("--format", default="text", choices=("text", "json"), help="Output format")
     sub.add_parser("logout", help="Remove every Kiro identity from Kiro Crew's vault")
@@ -258,6 +295,14 @@ def _whoami(args: argparse.Namespace) -> int:
         print(f"  start URL: {doc['startUrl']}")
     if token.profile_arn:
         print(f"  profile:   {token.profile_arn}")
+    from kiro_crew.agent_sdk.engine_sign_in import API_KEY, engine_sign_in
+
+    # agent.kas_api_key_first puts the key ahead of this sign-in: say what new chats use.
+    if engine_sign_in().kind == API_KEY:
+        print(
+            "  New Kiro Agent chats on this host sign in with KIRO_API_KEY "
+            "(agent.kas_api_key_first); the stored sign-in is kept."
+        )
     return 0
 
 
@@ -275,7 +320,7 @@ def _logout(_args: argparse.Namespace) -> int:
     # has to be refused.
     identity = token.identity if token is not None else KNOWN_IDENTITIES[0]
     try:
-        asyncio.run(KasLoginService(store).logout(identity))
+        asyncio.run(_sign_out(KasLoginService(store), identity))
     except TokenStoreError as exc:
         print(f"❌ sign-out did not complete: {exc}", file=sys.stderr)
         return 1
@@ -295,7 +340,21 @@ def _logout(_args: argparse.Namespace) -> int:
     return 0
 
 
+async def _sign_out(service: Any, identity: str) -> None:
+    """Sign out, then let the revoke call it started end before the command does."""
+    try:
+        await service.logout(identity)
+    finally:
+        await service.close()
+
+
 def _login(args: argparse.Namespace) -> int:
+    from kiro_crew.cli_kas_api_key import api_key_login
+
+    # A Kiro API key (``cli_kas_api_key``) needs no device code and no vault.
+    with_key = api_key_login(args)
+    if with_key is not None:
+        return with_key
     from kiro_crew.auth.bridge import default_token_store, describe_vault_identity
     from kiro_crew.auth.whoami import resolve_signed_in
 
@@ -366,16 +425,25 @@ def _unreachable(lead: str, exc: BaseException) -> str:
     The library's own text is the reason only when it is none of the causes
     :func:`kiro_crew.asset_downloader.network_failure_cause` names, or when the
     exception carries no host: aiohttp's connect timeout names it only in its
-    text (``Connection timeout to host <url>``).
+    text (``Connection timeout to host <url>``). A proxy set only by a setup script
+    is named instead of the network advice. That check can run a program, so the
+    async caller runs this in a thread.
     """
     # Local for the reason _run_device_login gives: `--help` must not pay for it.
     from kiro_crew.asset_downloader import network_failure_cause
+    from kiro_crew.http_proxy import ProxyUnavailable, pac_only_notice
+
+    if isinstance(exc, ProxyUnavailable):
+        return f"❌ {lead}: {exc}.\n   Nothing was stored. Then run the command again."
 
     host = getattr(exc, "host", "")
     if host:
         why = f" ({host}): {network_failure_cause(exc) or exc}"
     else:
         why = f": {str(exc) or network_failure_cause(exc)}"
+    notice = pac_only_notice("Kiro Crew")
+    if notice:
+        return f"❌ {lead}{why}.\n   Nothing was stored. {notice}. Then run the command again."
     return (
         f"❌ {lead}{why}.\n"
         "   Nothing was stored. Check your network connection, then run the command again."
@@ -391,8 +459,16 @@ async def _run_device_login(
     # ``cryptography`` wheel behind the vault) must not be the price of `--help`.
     import aiohttp
 
-    from kiro_crew.auth.login.builder_id import BuilderIdAuthError, StartUrlRejectedError
+    from kiro_crew.auth.login.builder_id import (
+        BuilderIdAuthError,
+        OrganizationBlockedError,
+        StartUrlRejectedError,
+    )
     from kiro_crew.auth.login.device import DeviceAuthError
+    from kiro_crew.auth.organization_block import (
+        ORGANIZATION_BLOCKED_CODE,
+        ORGANIZATION_BLOCKED_TEXT,
+    )
     from kiro_crew.auth.service import (
         InvalidRegionError,
         InvalidStartUrlError,
@@ -418,11 +494,15 @@ async def _run_device_login(
         except (InvalidRegionError, InvalidStartUrlError, StartUrlRejectedError) as exc:
             print(f"❌ {exc}", file=sys.stderr)
             return 2
+        except OrganizationBlockedError as exc:
+            print(f"❌ {exc}", file=sys.stderr)
+            return 1
         except (BuilderIdAuthError, DeviceAuthError) as exc:
             print(f"❌ the sign-in service refused to start a sign-in: {exc}", file=sys.stderr)
             return 1
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-            print(_unreachable("could not reach the sign-in service", exc), file=sys.stderr)
+            lead = "could not reach the sign-in service"
+            print(await asyncio.to_thread(_unreachable, lead, exc), file=sys.stderr)
             return 1
         # Line-buffered on purpose: the cloud sign-in reads these two lines out of
         # a log this process writes under nohup, where stdout is block-buffered.
@@ -439,12 +519,8 @@ async def _run_device_login(
             except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
                 # The service absorbs a few dropped polls itself; past its budget
                 # the outage is real, and the user gets a line, not a traceback.
-                print(
-                    _unreachable(
-                        "lost contact with the sign-in service while waiting for approval", exc
-                    ),
-                    file=sys.stderr,
-                )
+                lead = "lost contact with the sign-in service while waiting for approval"
+                print(await asyncio.to_thread(_unreachable, lead, exc), file=sys.stderr)
                 return 1
             except (UnknownLoginError, SignedOutDuringLoginError):
                 print(
@@ -459,6 +535,7 @@ async def _run_device_login(
             if status == "choose_profile":
                 # Never a prompt: the profile signed in with now when offered, else the first.
                 pick = result["selected"]
+                _say_hidden(result)
                 name = next(p["name"] for p in result["profiles"] if p["arn"] == pick)
                 print(
                     f"Using Kiro profile {name!r}. To choose another profile, sign out "
@@ -467,6 +544,7 @@ async def _run_device_login(
                 )
                 continue
             if status == "authorized":
+                _say_hidden(result)
                 stored = result.get("provider") or provider
                 method = _PROVIDER_LABELS.get(stored, stored)
                 if provider == "idc":
@@ -492,7 +570,9 @@ async def _run_device_login(
                 line = _throttled_line(result.get("refusal"))
             elif code == "profile_lookup_failed":
                 line = _refusal_line(result.get("refusal"))
-            plain = _FAILURE_TEXT.get(code)
+            plain = _failure_text(code)
+            if code == ORGANIZATION_BLOCKED_CODE:
+                plain = ORGANIZATION_BLOCKED_TEXT
             if line:
                 print(line, file=sys.stderr)
             elif plain:

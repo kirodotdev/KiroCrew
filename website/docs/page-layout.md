@@ -57,6 +57,8 @@ row. Put page-level buttons there rather than in the first `Card`.
 
 ### Settings groups: a heading over one box
 
+How much text a row may carry: [frontend-conventions § Settings pages](frontend-conventions.md#settings-pages-a-name-and-a-control).
+
 Every Settings group is a heading, an optional one-line description, then ONE
 rounded box whose direct children are rows split by hairlines. The page itself is
 never wrapped in a card. All groups share one content width
@@ -388,7 +390,9 @@ Every dock root carries two CSS variables, set by that same measurement, for a
 card in the dock that has to stay inside a short pane. `--chat-pane-h` is the
 pane's height: the smaller of the transcript scroller's box and the box the
 dock floats in. `--chat-dock-rest` is the height of everything in the dock
-other than the card that marks itself with `data-dock-card`. Such a card caps
+other than the card that marks itself with `data-dock-card`. With no such card
+in the dock nothing reads them, so a pane that changes height over some frames
+writes them once, when it has come to rest. Such a card caps
 itself with `DOCK_CARD_MAX_H` (`composerDockMetrics.ts`): the smaller of half
 the window and what the pane has left after the rest of the dock and a strip
 of conversation. Half the window binds in a pane as tall as the window, so the
@@ -566,6 +570,11 @@ Render through the shared notice instead of hand-rolling a banner:
 
 Enable `askAgent` only when navigating away cannot discard an unsaved draft; otherwise
 leave it off and document what must stay in place.
+
+Give the notice a `title` that names what failed ("Workflow request failed")
+and pass the failure's own text as `message`,
+never folded into a catalog sentence: `message` is the key the notice finds the
+failure's report by. With no reason to show, the title's sentence is the message.
 
 ## Animations
 

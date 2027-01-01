@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import ctypes
 import itertools
+from dataclasses import replace
 from typing import Callable
 
 import pytest
@@ -41,7 +42,10 @@ from kiro_crew.computer_use import (
     macos_driver,
     macos_ffi,
     macos_skylight,
+    point_guard_macos,
+    point_refusals_macos,
     pointer_toolkit_macos,
+    served_call,
     snapshot_macos,
 )
 from kiro_crew.computer_use import types as cu_types
@@ -63,7 +67,7 @@ pytestmark = pytest.mark.usefixtures("fresh_darwin_libc_handles")
 
 _DOWN_TYPES = frozenset(codes[1] for codes in macos_ffi.MOUSE_EVENT_TYPES.values())
 _UP_TYPES = frozenset(codes[2] for codes in macos_ffi.MOUSE_EVENT_TYPES.values())
-_POST_SYMBOLS = ("CGEventPost", "CGEventPostToPid")
+_POST_SYMBOLS = ("CGEventPost", "CGEventPostToPid", "SLEventPostToPid")
 _PID = _APP.pid
 
 #: One call of each mouse gesture the FFI posts, multi-event shapes on purpose.
@@ -105,6 +109,10 @@ def _the_point_belongs_to_the_app(_floor_monkeypatch: pytest.MonkeyPatch):
         apps_macos, "window_above_target", lambda *_: apps_macos.PointVerdict(True)
     )
     _floor_monkeypatch.setattr(pointer_toolkit_macos, "pointer_toolkit", lambda *_: None)
+    # And the keys and the title of that window.
+    elsewhere = apps_macos.other_space_macos
+    _floor_monkeypatch.setattr(elsewhere, "target_may_be_driven", lambda *_: True)
+    _floor_monkeypatch.setattr(elsewhere, "has_keys", lambda _app: True)
 
 
 def _refuse(fakes: _Fakes, symbol: str, refused: "Callable[[int, tuple], bool]") -> None:
@@ -663,6 +671,7 @@ class _FakeSkyLight:
     """
 
     capability = macos_skylight.SkyLightCapability()
+    get_front_process = None
 
     def __init__(self, fakes: _Fakes) -> None:
         self._calls = fakes.cg.calls
@@ -672,7 +681,7 @@ class _FakeSkyLight:
 
     def post_to_pid(self, pid, event) -> None:
         self.posted.append(_addr(event))
-        self._calls.append(("SLEventPostToPid", (_addr(event),)))
+        self._calls.append(("SLEventPostToPid", (pid, _addr(event))))
 
     def set_int_field(self, event, field, value) -> None:
         self.stamps += 1
@@ -689,11 +698,11 @@ class _FakeSkyLight:
         return 0
 
 
-def _post_sky_recipe(spi: _FakeSkyLight) -> None:
-    """Build and post a double-click recipe, as ``sky_click`` does, without the focus flip."""
+def _post_sky_recipe(spi: _FakeSkyLight, clicks: int = 2) -> None:
+    """Build and post a click's recipe, as ``sky_click`` does, without the focus flip."""
     with macos_skylight._built_recipe(
         spi,  # type: ignore[arg-type]
-        macos_skylight.click_recipe(2),
+        macos_skylight.click_recipe(clicks),
         pid=_PID,
         window_id=77,
         screen=(5.0, 5.0),
@@ -707,7 +716,7 @@ def _sky_click(monkeypatch: pytest.MonkeyPatch, spi: _FakeSkyLight) -> None:
     monkeypatch.setattr(macos_skylight, "_get_spi", lambda: spi)
     monkeypatch.setattr(macos_skylight, "_window_is_current", lambda window_id, pid: True)
     monkeypatch.setattr(apps_macos, "is_frontmost", lambda pid: False)
-    monkeypatch.setattr(apps_macos, "window_bounds", lambda window_id, pid: (4.0, 4.0, 10.0, 10.0))
+    monkeypatch.setattr(apps_macos, "window_changed", lambda *_: "")
     macos_skylight.sky_click(
         pid=_PID,
         window_id=77,
@@ -721,7 +730,22 @@ def _sky_click(monkeypatch: pytest.MonkeyPatch, spi: _FakeSkyLight) -> None:
     )
 
 
-def test_a_sky_click_with_any_missing_event_sends_nothing_on_either_channel(fakes: _Fakes):
+@pytest.mark.parametrize("clicks", [1, 2])
+@pytest.mark.parametrize("symbol", ["SLEventPostToPid", "CGEventPostToPid"])
+def test_a_sky_click_posts_each_of_its_events_once(fakes: _Fakes, symbol: str, clicks: int):
+    """By the public post only where macOS has no private one. An app hears both, so two posts
+    of one event are two presses."""
+    spi = _FakeSkyLight(fakes)
+    if symbol == "CGEventPostToPid":
+        spi.post_to_pid = None  # type: ignore[assignment, method-assign]
+    _post_sky_recipe(spi, clicks)
+    # The first pair is the primer, at no point of the window.
+    assert _posted_mouse(fakes) == ["motion", *["down", "up"] * (1 + clicks)]
+    posts = [(name, args[0]) for name, args in fakes.cg.calls if name in _POST_SYMBOLS]
+    assert set(posts) == {(symbol, _PID)}
+
+
+def test_a_sky_click_with_any_missing_event_sends_nothing(fakes: _Fakes):
     total = len(macos_skylight.click_recipe(2))
     for refused in range(total):
         fakes.cg.calls.clear()
@@ -794,7 +818,7 @@ def test_a_healthy_sky_click_builds_every_event_before_it_flips_focus(
     assert fakes.heap.live == []
 
 
-def test_a_stopped_sky_click_still_posts_its_last_release_on_both_channels(
+def test_a_stopped_sky_click_still_posts_its_last_release(
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, manual_clock
 ):
     """The second pacing sleep follows the primer down, so a press is out when it stops."""
@@ -803,8 +827,6 @@ def test_a_stopped_sky_click_still_posts_its_last_release_on_both_channels(
     with pytest.raises(_Stopped):
         _post_sky_recipe(spi)
     assert _posted_mouse(fakes) == ["motion", "down", "up"]
-    # The same events reached the private channel, in the same order.
-    assert spi.posted == [args[1] for (name, args) in fakes.cg.calls if name in _POST_SYMBOLS]
     assert fakes.heap.live == []
 
 
@@ -818,4 +840,161 @@ def test_a_sky_click_stopped_right_after_its_primer_up_posts_no_lone_release(
         _post_sky_recipe(spi)
     assert _posted_mouse(fakes) == ["motion", "down", "up"]
     assert len(spi.posted) == 3
+    assert fakes.heap.live == []
+
+
+_WHY_NOT = "what is there now was not judged."
+
+
+@pytest.mark.parametrize("presses", [0, 1])
+@pytest.mark.parametrize(
+    "gesture", [*_MOUSE_GESTURES, pytest.param("sky click", id="sky click with its primer")]
+)
+def test_a_call_is_asked_before_each_press_and_a_no_leaves_none_held(
+    fakes: _Fakes, gesture: str, presses: int
+):
+    """The first of two clicks can change what is at the point."""
+    sky = gesture == "sky click"
+    run = (lambda: _post_sky_recipe(_FakeSkyLight(fakes))) if sky else _MOUSE_GESTURES[gesture]
+    asked: "list[int]" = []
+
+    def press() -> "str | None":
+        asked.append(len(_posted_mouse(fakes)))
+        return _WHY_NOT if len(asked) > presses else None
+
+    with served_call.serving(served_call.ServedCall(press=press)):
+        if presses and "drag" in gesture:  # one press, and it was allowed
+            run()
+            assert len(asked) == 1
+            return
+        with pytest.raises(ComputerUseError) as refused:
+            run()
+    posted = _posted_mouse(fakes)
+    assert posted == ["motion"] * sky + ["down", "up"] * presses
+    assert asked[-1] == len(posted), "nothing went out between the question and the press"
+    assert str(refused.value) == _WHY_NOT + macos_ffi._PARTLY_SENT * bool(posted)
+    # A global click is at its point by then, and a global drag has not moved yet.
+    moved = isinstance(refused.value, cu_types.PartialPointerGesture)
+    assert moved is (gesture == "global click")
+    assert fakes.heap.live == []
+
+
+_AT = (700.0, 500.0)
+_TWO_CLICKS = ClickRequest(method=CLICK_METHOD_GLOBAL, point=_AT, count=2)
+_ONE_DRAG = DragRequest(start=_AT, end=(760.0, 560.0), method=CLICK_METHOD_GLOBAL)
+
+
+@pytest.mark.parametrize("method", [CLICK_METHOD_GLOBAL, CLICK_METHOD_APP_POST])
+@pytest.mark.parametrize(
+    ("request_", "clicks"),
+    [
+        pytest.param(_TWO_CLICKS, 0, id="first click"),
+        pytest.param(_TWO_CLICKS, 1, id="second click"),
+        pytest.param(_ONE_DRAG, 0, id="drag"),
+    ],
+)
+def test_no_press_goes_out_once_another_window_has_the_point(
+    fakes: _Fakes,
+    monkeypatch: pytest.MonkeyPatch,
+    request_: "ClickRequest | DragRequest",
+    clicks: int,
+    method: str,
+):
+    """For a call that asked nobody the look at the control waits for the app, and a window can come
+    up there meanwhile: another app's under the real pointer, or one of the app itself, which takes
+    what is posted."""
+    top = [apps_macos.PointVerdict(True)]
+    for guard in ("point_verdict", "window_above_target"):
+        monkeypatch.setattr(apps_macos, guard, lambda *_: top[-1])
+
+    def look() -> None:
+        if len(_posted_mouse(fakes)) == 2 * clicks:
+            top.append(apps_macos.PointVerdict(False, "another window is there", _AT))
+
+    driver, request_ = macos_driver.MacOSBackend(), replace(request_, method=method)
+    with served_call.serving(served_call.ServedCall(press=look)):
+        if isinstance(request_, ClickRequest):
+            result = driver.click(_APP, None, request_)
+        else:
+            result = driver.drag(_APP, request_)
+    assert _posted_mouse(fakes) == ["down", "up"] * clicks
+    at = {"app": _APP.name, "x": 700, "y": 500}
+    why = (
+        cu_types.ERR_POINT_NOT_OWNED.format(**at, winner="; another window is there")
+        if method == CLICK_METHOD_GLOBAL
+        else point_refusals_macos.ERR_POINT_UNDER_OWN_WINDOW.format(
+            **at, method=method, reason="another window is there"
+        )
+    )
+    assert (result.ok, result.text) == (False, why + macos_ffi._PARTLY_SENT * clicks)
+    assert fakes.heap.live == []
+
+
+def test_a_stop_while_the_owner_of_the_point_is_read_holds_the_press_back(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+):
+    reads: "list[object]" = []
+
+    def verdict(*args: object) -> "apps_macos.PointVerdict":
+        reads.append(args)
+        return apps_macos.PointVerdict(True)
+
+    monkeypatch.setattr(apps_macos, "point_verdict", verdict)
+    stopped = served_call.ServedCall(
+        refusal=lambda: "stopped" if len(reads) > 1 else None, press=lambda: None
+    )
+    with served_call.serving(stopped):
+        result = macos_driver.MacOSBackend().click(_APP, None, _TWO_CLICKS)
+    assert (result.ok, result.text, _posted_mouse(fakes)) == (False, "stopped", [])
+
+
+def _opens(name: str, pid: int, layer: int) -> macos_ffi.WindowInfo:
+    return macos_ffi.WindowInfo(99, pid, name, "", layer, (650.0, 450.0, 200.0, 200.0))
+
+
+_ITS_MENU = _opens(_APP.name, _PID, 101)
+_ITS_WINDOW = _opens(_APP.name, _PID, 0)
+_ANOTHER_APP = _opens("Mail", _PID + 1, 0)
+
+
+@pytest.mark.parametrize(
+    ("method", "opened", "follows"),
+    [
+        pytest.param(CLICK_METHOD_APP_POST, _ITS_MENU, True, id="posted, its menu"),
+        pytest.param(CLICK_METHOD_APP_POST, _ITS_WINDOW, True, id="posted, its window"),
+        pytest.param(CLICK_METHOD_APP_POST, _ANOTHER_APP, True, id="posted, another app"),
+        pytest.param(CLICK_METHOD_GLOBAL, _ITS_MENU, True, id="pointer, its menu"),
+        pytest.param(CLICK_METHOD_GLOBAL, _ITS_WINDOW, True, id="pointer, its window"),
+        pytest.param(CLICK_METHOD_GLOBAL, _ANOTHER_APP, False, id="pointer, another app"),
+    ],
+)
+def test_the_second_press_follows_the_first_unless_it_would_go_to_another_app(
+    fakes: _Fakes,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    opened: macos_ffi.WindowInfo,
+    follows: bool,
+):
+    """In every mode but for a call that asked nobody under Approve for me, and after an Allow."""
+    shown = macos_ffi.WindowInfo(_APP.window_id, _PID, _APP.name, "", 0, (0.0, 0.0, 4000.0, 4000.0))
+    asked: "list[str]" = []
+
+    def windows(**_how: object) -> "tuple[macos_ffi.WindowInfo, ...]":
+        return (opened, shown) if _posted_mouse(fakes) else (shown,)
+
+    def once(*_: object) -> "apps_macos.PointVerdict":
+        asked.append(method)
+        return apps_macos.PointVerdict(not _posted_mouse(fakes), "asked for a later press")
+
+    monkeypatch.setattr(point_guard_macos, "on_screen_windows", windows)
+    monkeypatch.setattr(macos_ffi, "display_bounds_at", lambda *_: (0.0, 0.0, 5000.0, 5000.0))
+    for guard in ("point_verdict", "window_above_target"):
+        monkeypatch.setattr(apps_macos, guard, once)
+    result = macos_driver.MacOSBackend().click(_APP, None, replace(_TWO_CLICKS, method=method))
+    assert _posted_mouse(fakes) == ["down", "up"] * (2 if follows else 1)
+    assert result.ok is follows, result.text
+    assert asked == [method], "the app's own windows are asked about before the first press alone"
+    if not follows:
+        assert "'Mail' (layer 0, 200x200)" in result.text
+        assert result.text.endswith(macos_ffi._PARTLY_SENT)
     assert fakes.heap.live == []

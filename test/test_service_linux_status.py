@@ -29,6 +29,7 @@ from service_helpers import (  # noqa: F401 -- fixtures are found by name
     _restart_settle_without_waiting,
 )
 
+from kiro_crew.platform.tree_liveness import TREE_MARKER
 from kiro_crew.platform_compat import IS_POSIX
 from kiro_crew.service.common import (
     RESTART_NOT_UP,
@@ -214,6 +215,31 @@ class TestLinuxControlPaths:
             with pytest.raises(svc_linux.ServiceInstallError) as exc_info:
                 svc_linux.install()
         assert "daemon-reload" in str(exc_info.value)
+
+    def test_a_systemd_failure_keeps_the_blocked_profile_warning(self, monkeypatch):
+        """The parser warning is still owed after the operator fixes systemd."""
+        from kiro_crew.service import apparmor
+        from kiro_crew.service import linux as svc_linux
+
+        monkeypatch.setenv("USER", "tester")
+        monkeypatch.setattr(
+            apparmor,
+            "should_install",
+            lambda: (False, apparmor.BlockedReason("apparmor_parser is not installed")),
+        )
+        reload_failed = MagicMock(returncode=1, stdout="", stderr="systemctl: bad config")
+        for step in ("daemon-reload", "install"):
+            responder = self._run_responder((step, reload_failed))
+            with (
+                patch(
+                    "kiro_crew.service.common.shutil.which",
+                    return_value="/usr/local/bin/kirocrew",
+                ),
+                patch("kiro_crew.service.linux.subprocess.run", side_effect=responder),
+            ):
+                with pytest.raises(svc_linux.ServiceInstallError) as exc_info:
+                    svc_linux.install()
+            assert "apparmor package" in str(exc_info.value), step
 
     def test_install_propagates_failure_at_enable(self, monkeypatch):
         from kiro_crew.service import linux as svc_linux
@@ -630,6 +656,63 @@ class TestLinuxServiceScopesStatus:
         assert failure.hint == "sudo journalctl -u kirocrew.service -n 50 --no-pager"
         assert "failed (failed)" in failure.reason
         assert "start-limit-hit" in failure.reason
+
+    @pytest.mark.parametrize("scope", ["system", "user"])
+    def test_planned_restarts_never_spend_the_start_limit(self, scope):
+        """The manager counts every start against ``StartLimitBurst``; each planned
+        restart clears that count first, in the scope it restarts."""
+        from kiro_crew.service import linux as svc_linux
+        from kiro_crew.service.linux_unit import START_LIMIT_BURST
+
+        limited = {"ActiveState": "failed", "SubState": "failed", "Result": "start-limit-hit"}
+        refused = subprocess.CompletedProcess(
+            [], 1, "", "Job for kirocrew.service failed: Start request repeated too quickly."
+        )
+        up = _fake_systemctl(**{scope: _RUNNING})
+        down = _fake_systemctl(**{scope: limited}, overrides={"restart": refused})
+        prefix = ["sudo", "systemctl"] if scope == "system" else ["systemctl", "--user"]
+        # The optional step must never wait at a sudo password prompt.
+        reset = ["sudo", "-n", "systemctl"] if scope == "system" else prefix
+        reset = [*reset, "reset-failed", _UNIT]
+        starts = 1  # the start that brought the unit up
+        hit = False
+        changes: list[list[str]] = []
+
+        def manager(argv, *args, **kwargs):
+            nonlocal starts, hit
+            if argv == reset:
+                changes.append(argv)
+                starts = 0
+            elif argv == [*prefix, "restart", _UNIT]:
+                changes.append(argv)
+                hit = starts >= START_LIMIT_BURST
+                starts += not hit
+            return (down if hit else up)(argv, *args, **kwargs)
+
+        with patch("kiro_crew.service.linux.subprocess.run", side_effect=manager):
+            reports = [svc_linux.restart() for _ in range(START_LIMIT_BURST + 1)]
+
+        assert [r.ok for r in reports] == [True] * (START_LIMIT_BURST + 1), reports
+        assert changes == [reset, [*prefix, "restart", _UNIT]] * (START_LIMIT_BURST + 1)
+
+    def test_a_refused_reset_failed_does_not_stop_the_restart(self):
+        """Clearing the start count is best-effort: the restart decides the outcome."""
+        from kiro_crew.service import linux as svc_linux
+
+        running = _fake_systemctl(system=_RUNNING, user=None)
+        verbs = []
+
+        def manager(argv, *args, **kwargs):
+            verbs.extend(v for v in ("reset-failed", "restart") if v in argv)
+            if "reset-failed" in argv:
+                return subprocess.CompletedProcess(argv, 1, "", "Access denied")
+            return running(argv, *args, **kwargs)
+
+        with patch("kiro_crew.service.linux.subprocess.run", side_effect=manager):
+            report = svc_linux.restart()
+
+        assert verbs == ["reset-failed", "restart"]
+        assert report.ok is True
 
     def test_restart_reports_a_manager_that_vanished_mid_window_as_unconfirmed(self):
         """The bus goes away between the restart and the re-read: the unit's
@@ -1131,6 +1214,7 @@ class TestLinuxStatusNamesAUnitStartingTheInstallerVenv:
         for tree in (legacy, update):
             (tree / "bin").mkdir(parents=True)
             (tree / "bin" / "kirocrew").write_text("", encoding="utf-8")
+        (update / TREE_MARKER).write_text(f"{legacy}\n", encoding="utf-8")
         link = tmp_path / "crew-venv-current"
         link.symlink_to(legacy)
         _floor_monkeypatch.setenv("KIROCREW_VENV", str(legacy))
@@ -1156,6 +1240,7 @@ class TestLinuxStatusNamesAUnitStartingTheInstallerVenv:
         for tree in (legacy, update):
             (tree / "bin").mkdir(parents=True)
             (tree / "bin" / "kirocrew").write_text("", encoding="utf-8")
+        (update / TREE_MARKER).write_text(f"{legacy}\n", encoding="utf-8")
         link = home / "crew-venv-current"
         link.symlink_to(update)
         _floor_monkeypatch.setenv("KIROCREW_VENV", str(legacy))
@@ -1176,6 +1261,7 @@ class TestLinuxStatusNamesAUnitStartingTheInstallerVenv:
         for tree in (legacy, update):
             (tree / "bin").mkdir(parents=True)
             (tree / "bin" / "kirocrew").write_text("", encoding="utf-8")
+        (update / TREE_MARKER).write_text(f"{legacy}\n", encoding="utf-8")
         link = home / "crew-venv-current"
         link.symlink_to(update)
         _floor_monkeypatch.setenv("KIROCREW_VENV", str(legacy))
