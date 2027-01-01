@@ -5,7 +5,6 @@ from __future__ import annotations
 import http.client
 import io
 import json
-import re
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
@@ -17,11 +16,16 @@ from kiro_crew.loopback_http import (
     deadline_expired,
     gateway_socket_kwargs,
     http_error_reason,
+    loopback_dial_host,
+    loopback_url_host,
     loopback_urlopen,
     unix_socket_urlopen,
 )
 
-_JOB_ID_RE = re.compile(r"[a-f0-9]{6,12}")
+# The cron tools' job-id grammar, read here so the trigger and the schemas cannot
+# disagree; ``mcp_cron`` reads it from this module.
+from kiro_crew.validation_parts.input_bounds import _JOB_ID_RE
+
 _TIMEOUT_SECS = 10  # endpoint returns immediately after starting execution
 
 
@@ -96,7 +100,7 @@ def trigger_cron_job_status(
     if not _JOB_ID_RE.fullmatch(job_id):
         return False, f"Invalid job ID format: {job_id}", None
 
-    url = f"http://127.0.0.1:{port}/api/crons/{job_id}/run"
+    url = f"http://{loopback_url_host(port)}:{port}/api/crons/{job_id}/run"
     headers: dict[str, str] = dict(identity_headers or {})
     # Credential for the LISTENER first: the shared file has one slot per data
     # home and a second gateway generation replaces it, so reading a home-wide
@@ -113,8 +117,8 @@ def trigger_cron_job_status(
     # caller does that; closing it means this parameter going away, not the order
     # flipping.
     #
-    # This dials the IPv4 loopback literal, so the credential is resolved for THAT
-    # listener first (``read_listener_secret``): a port names a SET of listeners,
+    # This dials a loopback literal (``loopback_dial_host(port)``), so the credential is
+    # resolved for THAT listener first (``read_listener_secret``): a port names a SET of listeners,
     # and the address-keyed read refuses to hand the credential to whatever else
     # holds the port. When the gateway published listener entries but none covers
     # the dialled family, that is the desync -- fail closed, do NOT fall back. When
@@ -127,7 +131,7 @@ def trigger_cron_job_status(
     # which is why this does its own resolution rather than delegating to
     # ``read_local_secret``: that helper's tail is the very home-wide file a
     # second generation replaces.
-    secret = run_marker.read_listener_secret(port, "127.0.0.1")
+    secret = run_marker.read_listener_secret(port, loopback_dial_host(port))
     if not secret and run_marker.has_listener_entries(port) is False:
         secret = run_marker.read_secret(port)
         if not secret:

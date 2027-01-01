@@ -36,7 +36,13 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.hook_output import bounded_hook_output, keep_post_tool_input, spec_hook_output
+from kiro_crew.hook_output import (
+    SPEC_HOOK_OUTPUT_CHAR_CAP,
+    bounded_hook_output,
+    join_dropped_output,
+    keep_post_tool_input,
+    spec_hook_output,
+)
 from kiro_crew.hooks import (
     HOOK_EVENT_POST_TOOL_USE,
     fire_tool_hooks,
@@ -62,6 +68,12 @@ logger = logging.getLogger(__name__)
 #: The ``spec_origin`` of a hook from the user's standalone ``~/.kiro/hooks``
 #: files (:func:`kiro_crew.agent_sdk.spec_hooks.user_hook_files`).
 _USER_FILE_ORIGIN = "user_file"
+
+
+#: How many calls' earlier output a channel turn keeps for a result dropped as oversize.
+_PRINTED_CALLS = 64
+#: The longest call or child session id whose printed output a channel turn keeps.
+_PRINTED_ID_CHARS = 1024
 
 
 def _title(event: Any) -> str:
@@ -95,6 +107,12 @@ class ChannelTurnHooks:
         self._identity: dict[str, tuple[str, str]] = {}
         # tool_call_id -> the call's PostToolUse ``tool_input`` (``keep_post_tool_input``).
         self._inputs: dict[str, dict | None] = {}
+        # (child session id, tool_call_id) -> the output a call printed before its
+        # terminal result, for the turn's newest ``_PRINTED_CALLS`` calls while a hook
+        # observes the turn.
+        self._printed: dict[tuple[str, str], str] = {}
+        # Whether the turn already logged that it let a call's printed output go.
+        self._printed_evicted = False
 
     @classmethod
     async def prepare(
@@ -174,18 +192,20 @@ class ChannelTurnHooks:
         elif not keep:
             self._named.pop(call_id, None)
 
-    async def on_tool_call(self, event: Any) -> None:
+    async def on_tool_call(self, event: Any, *, fire_pre: bool = True) -> None:
         """Note the call's names, and on an ungated turn fire the informational PreToolUse.
 
         That one is the Hooks page's, and cannot refuse the call, so it runs only
-        where the turn runs that page's hooks.
+        where the turn runs that page's hooks. *fire_pre* false is a caller that
+        fires it itself (``stream_and_collect``), so the call is only named here.
         """
         call_id = str(getattr(event, "tool_call_id", "") or "")
         if call_id:
             self._titles[call_id] = _title(event)
+            self._printed.pop((str(getattr(event, "sub_session_id", "") or ""), call_id), None)
             self._name(event, is_shell=bool(getattr(event, "is_shell", False)), keep=False)
             keep_post_tool_input(self._inputs, event)
-        if not self.spec.gated and self.turn.store_hooks:
+        if fire_pre and not self.spec.gated and self.turn.store_hooks:
             await fire_tool_hooks(
                 get_global_hook_store(),
                 str(getattr(event, "title", "") or ""),
@@ -279,8 +299,38 @@ class ChannelTurnHooks:
             getattr(event, "tool_status", None) in TERMINAL_TOOL_STATUSES
         )
         call_id = str(getattr(event, "tool_call_id", "") or "")
-        if not terminal or not call_id:
+        printed = str(getattr(event, "tool_output", "") or "")
+        # A native child's call can reuse its parent's id: the child's session tells them apart.
+        key = (str(getattr(event, "sub_session_id", "") or ""), call_id)
+        if not terminal:
+            if (
+                call_id
+                and printed
+                and max(map(len, key)) <= _PRINTED_ID_CHARS
+                and observer_store(self.turn, self.observed) is not None
+            ):
+                self._printed.pop(key, None)
+                kept, _ = redact_credentials(redact_exfiltration_urls(printed)[0])
+                self._printed[key] = kept[:SPEC_HOOK_OUTPUT_CHAR_CAP]
+                while len(self._printed) > _PRINTED_CALLS:
+                    del self._printed[next(iter(self._printed))]
+                    if not self._printed_evicted:
+                        self._printed_evicted = True
+                        logger.info(
+                            "channel turn %s: earlier output of calls past the newest %d "
+                            "is not kept for a result dropped as oversize",
+                            self.turn.session_key,
+                            _PRINTED_CALLS,
+                        )
             return
+        if not call_id:
+            return
+        dropped = bool(getattr(event, "tool_output_dropped", False))
+        earlier = self._printed.pop(key, "")
+        notice = printed if dropped else ""
+        if dropped:
+            # A result dropped as oversize keeps what the call already printed.
+            printed = join_dropped_output(earlier, printed, SPEC_HOOK_OUTPUT_CHAR_CAP)
         title = self._titles.pop(call_id, "")
         match_names, spec_names = self._match_names(call_id, title)
         named = self._named.pop(call_id, None)
@@ -289,7 +339,7 @@ class ChannelTurnHooks:
         store = observer_store(self.turn, self.observed)
         if store is None:
             return
-        output, _ = redact_exfiltration_urls(str(getattr(event, "tool_output", "") or ""))
+        output, _ = redact_exfiltration_urls(printed)
         output, _ = redact_credentials(output)
         # The spec's hooks get the longer copy of a result the ACP hold cut.
         spec_output = str(getattr(event, "hook_tool_output", "") or "")
@@ -301,7 +351,7 @@ class ChannelTurnHooks:
                 HOOK_EVENT_POST_TOOL_USE,
                 tool_name=title,
                 tool_input=tool_input,
-                tool_response=bounded_hook_output(output),
+                tool_response=bounded_hook_output(output, notice=notice),
                 extra_hooks_tool_response=spec_hook_output(
                     spec_output or output, bool(getattr(event, "hook_tool_output_cut", False))
                 ),

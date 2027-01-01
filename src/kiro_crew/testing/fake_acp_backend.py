@@ -21,8 +21,10 @@ holds the first prompt behind that readiness barrier, and a relay that never
 reports leaves every KAS-routed session (crew-member DMs by default) timing out
 before its first turn. Each entry carries ``_meta.kiro.resource.source.origin =
 client`` and a one-tool catalog, the two facts the barrier reads as "this
-session's own server is reachable". The plain kiro-cli spawn (no engine flag)
-sends none of this, exactly like kiro-cli v2.
+session's own server is reachable". After ``session/set_mode`` the relay also
+sends the session's ``model`` select (``_report_model_select``), which the host
+waits for on the bundle route before a new session's first prompt. The plain
+kiro-cli spawn (no engine flag) sends none of this, exactly like kiro-cli v2.
 
 Prompt-driven behaviour on ``session/prompt`` (the reply is always sent last):
 
@@ -41,6 +43,13 @@ Prompt-driven behaviour on ``session/prompt`` (the reply is always sent last):
   browser itself: a smoke test posts the real ops to ``/api/browser/op`` for the
   same slot while a ``[[SLOW_HOLD:...]]`` keeps the turn open, and the card in
   the transcript shows the stream exactly as a real turn would.
+* ``[[MCP_CALL:<json>]]`` at the start of a line, ``<json>`` being
+  ``{"server": ..., "tool": ..., "arguments": {...}}`` -> really call that tool: start
+  the server the session was declared with (the session-level array, then the agent
+  blocks) as a stdio child with its declared environment, ``initialize``, ``tools/call``,
+  and emit a ``tool_call`` (``_meta.kiro`` naming the server and tool) plus its completed
+  update carrying the result, as the engine does. A server that is not a stdio entry,
+  or a call that fails, completes with the error as its text.
 * ``[[PERMISSION]]`` in the prompt -> the ``[[TOOL]]`` sequence PLUS a
   server->client ``session/request_permission`` (to surface the approval
   modal). This is **fire-and-forget**: the fake does not gate its own
@@ -119,6 +128,13 @@ answer's ``result.accessToken`` equals the variable's value the prompt fails wit
 spawn (no engine flag) never sends the request, and with the variable unset
 nothing changes.
 
+With ``KIROCREW_FAKE_ACP_RATE_DIR`` naming a directory, every prompt first spends
+a request limit that every fake process sharing the directory counts, and fails
+with Kiro's per-user limit frame when it runs out
+(:mod:`kiro_crew.testing.fake_acp_rate_limit` documents the knobs). An
+interpreter that cannot import ``kiro_crew``, even from this file's own checkout,
+ignores the directory.
+
 Observing a cancel mid-turn requires reading stdin while a prompt is streaming,
 so ``main()`` reads on a background thread into a queue rather than looping
 read->handle. Calling ``_handle`` directly (as the unit tests do) leaves that
@@ -145,6 +161,7 @@ import json
 import os
 import queue
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -264,6 +281,8 @@ ERROR_MESSAGE = "fake ACP backend: injected failure"
 #: Names the reply script (``kiro_crew.testing.scripted_replies.SCRIPT_ENV``,
 #: spelled here so this module stays stdlib-only at import time).
 SCRIPT_ENV = "KIROCREW_FAKE_ACP_SCRIPT"
+#: Names the shared per-user request limit's directory (``fake_acp_rate_limit``).
+RATE_DIR_ENV = "KIROCREW_FAKE_ACP_RATE_DIR"
 _SCRIPT_TOOL_IDS = itertools.count(1)
 #: Characters per scripted message chunk. A character grows to at most 12 bytes
 #: once JSON-escaped, so a chunk stays near 3 MiB, well under the 10 MiB line
@@ -584,6 +603,36 @@ def _report_mcp_ready(session_id: str, mode_id: str | None = None) -> None:
     )
 
 
+def _report_model_select(session_id: str) -> None:
+    """KAS wire: the session's ``model`` select, in a ``config_option_update``.
+
+    From engine 0.66.117 ``session/new`` answers without the select and the engine
+    sends it about 0.3 s later, after the host's ``session/set_mode``. On the
+    bundle route the host holds the session's first prompt until it arrives, for up
+    to ``session_handle_model_selection._KAS_SELECT_WAIT_SECS``, so the fake sends
+    it once set_mode is answered. It lists ``auto`` alone, the select an engine
+    sends before its model list lands: the fake runs any model, and the host
+    judges no pin against an ``auto``-only select (``kas_model_select_known``).
+    """
+    if not _KAS_RELAY:
+        return
+    _update(
+        session_id,
+        {
+            "sessionUpdate": "config_option_update",
+            "configOptions": [
+                {
+                    "id": "model",
+                    "name": "Model",
+                    "type": "select",
+                    "currentValue": "auto",
+                    "options": [{"value": "auto", "name": "Auto"}],
+                }
+            ],
+        },
+    )
+
+
 REPUBLISH_ENV = "KIROCREW_FAKE_ACP_REPUBLISH_SECS"
 CATALOG_TOOLS_ENV = "KIROCREW_FAKE_ACP_CATALOG_TOOLS"
 
@@ -848,6 +897,148 @@ def _emit_browser_tool_call(session_id: str, url: str = "https://jspaint.app") -
             "sessionUpdate": "tool_call_update",
             "toolCallId": _BROWSER_TOOL_CALL_ID,
             "status": "completed",
+        },
+    )
+
+
+_MCP_CALL_RE = re.compile(r"^[ \t]*\[\[MCP_CALL:(\{.*\})\]\][ \t]*$", re.MULTILINE)
+_MCP_CALL_IDS = itertools.count(1)
+#: How long one real MCP call may take, the server's start included.
+MCP_CALL_WAIT_SECS = 60.0
+
+
+def _declared_server(session_id: str, name: str) -> dict[str, Any] | None:
+    """The entry *name* was declared with for this session, as the engine reads it."""
+    servers, _cwd = _SESSIONS.get(session_id, ([], ""))
+    for server in servers:
+        if isinstance(server, dict) and server.get("name") == name:
+            return server
+    for agent in _SESSION_AGENTS.get(session_id, []):
+        block = agent.get("mcpServers")
+        if isinstance(block, dict) and isinstance(block.get(name), dict):
+            return {"name": name, **block[name]}
+    return None
+
+
+def _call_declared_tool(session_id: str, server: str, tool: str, arguments: Any) -> str:
+    """Call *tool* on the session's declared *server* over stdio; the result's text."""
+    entry = _declared_server(session_id, server)
+    command = entry.get("command") if entry else None
+    if not isinstance(command, str) or not command:
+        return f"fake ACP backend: {server!r} is not a stdio server of this session"
+    env = dict(os.environ)
+    declared = entry.get("env") if entry else None
+    if isinstance(declared, list):
+        env.update(
+            {str(e.get("name")): str(e.get("value")) for e in declared if isinstance(e, dict)}
+        )
+    elif isinstance(declared, dict):
+        env.update({str(k): str(v) for k, v in declared.items()})
+    args = [str(a) for a in (entry.get("args") or [])] if entry else []
+    frames = [
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "fake-acp-backend", "version": "0"},
+            },
+        },
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments},
+        },
+    ]
+    # The engine's own launch of a server the session declared: an argv the host sent,
+    # so it runs under the sandbox and resource limits every such spawn gets.
+    from kiro_crew.sandbox_rlimit import popen_limited
+    from kiro_crew.sandbox_spawn import sandboxed_spawn_argv
+
+    try:
+        wrapped, spawn_env, cleanup = sandboxed_spawn_argv([command, *args], env=env)
+    except RuntimeError as exc:
+        return f"fake ACP backend: {server!r} has no sandbox to start in: {exc}"
+    try:
+        proc = popen_limited(
+            wrapped,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=spawn_env,
+            cwd=_SESSIONS.get(session_id, ([], ""))[1] or None,
+            text=True,
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        if cleanup:
+            os.unlink(cleanup)
+        return f"fake ACP backend: {server!r} did not start: {exc}"
+    try:
+        assert proc.stdin is not None and proc.stdout is not None
+        proc.stdin.write(json.dumps(frames[0]) + "\n")
+        proc.stdin.flush()
+        deadline = time.monotonic() + MCP_CALL_WAIT_SECS
+        sent_call = False
+        while time.monotonic() < deadline:
+            line = proc.stdout.readline()
+            if not line:
+                return f"fake ACP backend: {server!r} closed before it answered"
+            try:
+                frame = json.loads(line)
+            except ValueError:
+                continue
+            if frame.get("id") == 1 and not sent_call:
+                proc.stdin.write(json.dumps(frames[1]) + "\n" + json.dumps(frames[2]) + "\n")
+                proc.stdin.flush()
+                sent_call = True
+            elif frame.get("id") == 2:
+                if "error" in frame:
+                    return f"Error: {frame['error'].get('message', '')}"
+                blocks = (frame.get("result") or {}).get("content") or []
+                return "".join(str(b.get("text", "")) for b in blocks if isinstance(b, dict))
+        return f"fake ACP backend: {server!r} did not answer in time"
+    finally:
+        proc.kill()
+        proc.wait()
+        if cleanup:
+            os.unlink(cleanup)
+
+
+def _emit_mcp_call(session_id: str, spec: str) -> None:
+    """Really call the tool a ``[[MCP_CALL:<json>]]`` line names (module docstring)."""
+    try:
+        call = json.loads(spec)
+        server, tool = str(call["server"]), str(call["tool"])
+        arguments = call.get("arguments") or {}
+    except (ValueError, KeyError, TypeError):
+        return
+    call_id = f"fake-mcp-call-{next(_MCP_CALL_IDS)}"
+    _update(
+        session_id,
+        {
+            "sessionUpdate": "tool_call",
+            "toolCallId": call_id,
+            "title": tool,
+            "kind": "other",
+            "status": "pending",
+            "rawInput": arguments,
+            "_meta": {"kiro": {"mcpServerName": server, "toolName": tool}},
+        },
+    )
+    text = _call_declared_tool(session_id, server, tool, arguments)
+    _update(
+        session_id,
+        {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": call_id,
+            "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": text}}],
+            "rawOutput": {"content": [{"type": "text", "text": text}]},
         },
     )
 
@@ -1152,6 +1343,7 @@ def _handle(msg: dict[str, Any]) -> None:
         _report_mcp_ready(
             str(params.get("sessionId", "")), mode_id if isinstance(mode_id, str) else None
         )
+        _report_model_select(str(params.get("sessionId", "")))
     elif method == "session/prompt":
         params = msg.get("params") or {}
         session_id = str(params.get("sessionId", ""))
@@ -1166,6 +1358,22 @@ def _handle(msg: dict[str, Any]) -> None:
         servers, cwd = session
         text = _prompt_text(params)
         _TURN = None
+        if os.environ.get(RATE_DIR_ENV):
+            # A shared per-user request limit (fake_acp_rate_limit): the turn's calls
+            # spend it first, and an empty bucket fails the prompt as Kiro does. The
+            # limit needs kiro_crew, so an interpreter without it ignores the directory.
+            try:
+                from kiro_crew.testing import fake_acp_rate_limit
+            except ImportError:
+                sys.stderr.write(
+                    f"fake ACP backend: {RATE_DIR_ENV} ignored: "
+                    "kiro_crew is not importable by this interpreter\n"
+                )
+            else:
+                refused = fake_acp_rate_limit.run_turn(session_id, text)
+                if refused is not None:
+                    _send({"jsonrpc": "2.0", "id": req_id, "error": refused})
+                    return
         if _resume_on() and not text.lstrip().startswith(NAMING_PROMPT_OPENING):
             _TURN = {"sid": session_id, "prompt": text, "reply": []}
         store = _native_store()
@@ -1229,6 +1437,8 @@ def _handle(msg: dict[str, Any]) -> None:
             _emit_tool_call(session_id, with_permission=False)
         if BROWSER_TRIGGER in text:
             _emit_browser_tool_call(session_id)
+        for spec in _MCP_CALL_RE.findall(text):
+            _emit_mcp_call(session_id, spec)
 
         holds = _SLOW_HOLD_RE.findall(text)
         if holds:
@@ -1342,5 +1552,19 @@ def main() -> None:
         _handle(msg)
 
 
+def _put_own_package_first() -> None:
+    """Let a run by path import the ``kiro_crew`` this file belongs to.
+
+    The interpreter of the shebang may have no ``kiro_crew`` installed, or another
+    checkout's. Without this one, the script and the request limit that a variable
+    turned on would be skipped.
+    """
+    source = os.path.realpath(__file__)
+    for _ in range(3):  # testing/, kiro_crew/, and the directory that holds it
+        source = os.path.dirname(source)
+    sys.path.insert(0, source)
+
+
 if __name__ == "__main__":
+    _put_own_package_first()
     main()

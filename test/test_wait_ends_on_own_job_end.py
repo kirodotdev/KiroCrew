@@ -16,6 +16,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from kiro_crew import mcp_core
 from kiro_crew.acp import kas_background_jobs as jobs
 from kiro_crew.acp.types import JsonRpcMessage
 from kiro_crew.agent_sdk import background_settle as settle
@@ -321,6 +322,118 @@ def test_a_tabless_session_ends_on_its_job_alone(session):
     state.push_slots_update.assert_not_called()
 
 
+# ── a job that still runs ──
+
+
+@pytest.fixture
+def running(monkeypatch):
+    """How many jobs of :data:`SID` run, as the job store counts them."""
+    count = SimpleNamespace(n=1)
+    monkeypatch.setattr(bt, "provider_running_jobs", lambda _provider: count.n)
+    return count
+
+
+def _turn_start(**meta) -> JsonRpcMessage:
+    update = {"sessionUpdate": "session_info_update"}
+    update["_meta"] = {"kiro": {"kind": "turn_start", **meta}}
+    return _frame(update)
+
+
+@pytest.mark.parametrize("tab", [SLOT, ""])
+def test_a_turns_first_wait_beside_a_running_job_ends_at_once(session, running, tab):
+    """The job's end reaches the agent by itself, so a sleep for it only holds the turn."""
+    slot = _ChatSlot(SLOT) if tab else None
+    state = _state(slot)
+    reply = _ping(state, {"wait_id": "w1", "remaining": 600}, session, tab=tab)
+    assert reply == {"ok": True, "end_wait": "w1", "end_wait_reason": "job_running"}
+    # Its reply was lost, so the same sleep pings again: it is told again.
+    assert _ping(state, {"wait_id": "w1", "remaining": 595}, session, tab=tab) == reply
+    # Called again, for something no job watches: it sleeps.
+    again = _ping(state, {"wait_id": "w2", "remaining": 600}, session, tab=tab)
+    assert again == {"ok": True}
+    if slot is not None:
+        assert slot._wait_state["wait_id"] == "w2"
+
+
+@pytest.mark.parametrize("frame", [_turn_end(), _turn_start(userMessageTag="prompt_2")])
+def test_each_turn_is_told_of_a_running_job_once(session, running, frame):
+    state = _state(None)
+    _ping(state, {"wait_id": "w1", "remaining": 600}, session, tab="")
+    jobs.observe_frame(SID, frame)
+    reply = _ping(state, {"wait_id": "w2", "remaining": 600}, session, tab="")
+    assert reply["end_wait_reason"] == "job_running"
+
+
+def test_a_job_started_beside_the_wait_ends_it_at_its_next_ping(session, running):
+    """One step can hold both calls, so the wait may ping before the job runs."""
+    running.n = 0
+    slot = _ChatSlot(SLOT)
+    state = _state(slot)
+    assert _ping(state, {"wait_id": "w1", "remaining": 600}, session) == {"ok": True}
+    running.n = 1
+    reply = _ping(state, {"wait_id": "w1", "remaining": 595}, session)
+    assert reply["end_wait_reason"] == "job_running"
+    assert slot._wait_state is None
+
+
+def test_a_job_that_ended_is_named_before_one_that_runs(session, running):
+    jobs.observe_frame(SID, _notice_row())
+    state = _state(None)
+    reply = _ping(state, {"wait_id": "w1", "remaining": 600}, session, tab="")
+    assert reply["end_wait_reason"] == "job_end"
+    # The turn was not told of the running one yet.
+    later = _ping(state, {"wait_id": "w2", "remaining": 600}, session, tab="")
+    assert later["end_wait_reason"] == "job_running"
+
+
+@pytest.mark.parametrize("cap", ["WAKE_CAP", "GATEWAY_WAKE_CAP"])
+@pytest.mark.parametrize("tab, key", [(SLOT, "known"), ("", "slack:1700000000.000100")])
+def test_a_wait_goes_on_to_the_jobs_end_while_the_wake_cap_would_stop_its_turn(
+    session, running, monkeypatch, cap, tab, key
+):
+    """The turn the job's end starts would be stopped, so this turn reads the result."""
+    from kiro_crew.dashboard import background_tasks as dash_bt
+
+    monkeypatch.setattr(dash_bt, cap, 1)
+    monkeypatch.setattr(dash_bt, "_notice", lambda *_a, **_k: None)
+    state = _state(_ChatSlot(SLOT) if tab else None)
+    if tab:
+        assert dash_bt.wake_allowed(state, SLOT) is True
+    else:
+        dash_bt.count_thread_wake(state, key)
+
+    first = {"wait_id": "w1", "remaining": 600}
+    assert _ping(state, first, session, tab=tab, key=key) == {"ok": True}
+    jobs.observe_frame(SID, _notice_row())
+    reply = _ping(state, {"wait_id": "w1", "remaining": 595}, session, tab=tab, key=key)
+    assert reply["end_wait_reason"] == "job_end"
+    # Asking counted no wake, and the turn was not told of a running job: under the cap
+    # again, its next wait is.
+    monkeypatch.setattr(dash_bt, cap, 2)
+    later = _ping(state, {"wait_id": "w2", "remaining": 600}, session, tab=tab, key=key)
+    assert later["end_wait_reason"] == "job_running"
+
+
+def test_a_runs_wait_reads_no_chats_cap(session, running, monkeypatch):
+    """A cron run or a sub-agent reads its jobs' turns itself, with no hourly cap."""
+    from kiro_crew.dashboard import background_tasks as dash_bt
+
+    monkeypatch.setattr(dash_bt, "GATEWAY_WAKE_CAP", 0)
+    reply = _ping(_state(None), {"wait_id": "w1"}, session, tab="", key="subagent:a1")
+    assert reply["end_wait_reason"] == "job_running"
+
+
+def test_the_record_of_told_turns_is_bounded(monkeypatch):
+    from kiro_crew.agent_sdk import held_job_notices as held
+
+    monkeypatch.setattr(held, "SESSIONS_MAX", 2)
+    for n in range(3):
+        assert held.take_running_note(f"s{n}", "w") is True
+    assert list(held._TOLD) == ["s1", "s2"]
+    assert held.take_running_note("", "w") is False
+    assert held.take_running_note("s1", "") is False
+
+
 def test_another_sessions_job_does_not_end_the_wait(session):
     jobs.observe_frame("another-session", _notice_row())
     reply = _ping(_state(None), {"wait_id": "w1", "remaining": 600}, session, tab="")
@@ -362,6 +475,23 @@ async def test_a_runs_wait_ends_on_its_job_and_nothing_is_touched(session, monke
 
 
 @pytest.mark.asyncio
+async def test_a_runs_wait_ends_at_once_while_its_job_runs(session, running, monkeypatch):
+    state = _state(None)
+    state.sessions.get_provider = MagicMock(return_value=None)
+    monkeypatch.setattr(
+        settle, "run_jobs", lambda key: (session, []) if key == "subagent:a1" else (None, [])
+    )
+    with patch("kiro_crew.dashboard.chat_utils.dashboard_slot_key", return_value=""):
+        _, reply = await _post(state, "subagent:a1", {"wait_id": "w1", "remaining": 600})
+        # Told once in a turn: a later sleep is for something no job watches.
+        _, later = await _post(state, "subagent:a1", {"wait_id": "w2", "remaining": 600})
+
+    assert reply == {"ok": True, "end_wait": "w1", "end_wait_reason": "job_running"}
+    assert later == {"ok": True}
+    session.touch_activity.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_a_cron_runs_wait_leaves_its_jobs_tab_alone(session, monkeypatch):
     """A cron run's key folds to its job's tab: the tab's queue and countdown stay the
     tab's, and the run's sleep ends on its own job alone."""
@@ -390,12 +520,67 @@ async def test_a_cron_runs_wait_leaves_its_jobs_tab_alone(session, monkeypatch):
 # ── the tool ──
 
 
+# As the tool's description says: a message of the user ends a wait, not a schedule.
+_AGAIN = (
+    "For a time the user set, call `schedule`, and `wait` again only if it is missing or "
+    "refuses. Otherwise call `wait` again only for something no job of yours watches and no "
+    "command can check. "
+)
+
+
 def test_the_tool_says_the_jobs_result_comes_next():
     step = _WaitStep(seconds=300, reason_safe="CI run", identified=True)
     with patch.object(_WaitStep, "_retire_card"):
         text = step._finish(ended_early=True, ended_by="", end_reason="job_end")
     assert text.startswith("Wait ended early after ")
     assert text.endswith(
-        ": a background job of this session ended, and you read its result next. Wait "
-        "again only for something other than that job. Was waiting for: CI run"
+        ": a background job of this session ended, and you read its result next. "
+        f"{_AGAIN}Was waiting for: CI run"
     )
+
+
+def test_the_tool_says_to_go_on_while_the_job_runs():
+    step = _WaitStep(seconds=300, reason_safe="CI run", identified=True)
+    with patch.object(_WaitStep, "_retire_card"):
+        text = step._finish(ended_early=True, ended_by="", end_reason="job_running")
+    assert text.startswith("Wait ended at once, after ")
+    assert "its end reaches you by itself, in this turn or as a new one" in text
+    assert "Do not wait for it, and do not end the turn yet" in text
+    assert "With none left, end your turn and say what still runs" in text
+    assert text.endswith(f"{_AGAIN}Was waiting for: CI run")
+
+
+@pytest.mark.parametrize(("waited", "schedule_for", "wait_for"), [(120, 180, 180), (290, 15, 60)])
+def test_a_queued_message_leaves_the_rest_of_a_set_time_a_way_on(waited, schedule_for, wait_for):
+    """With schedules off, the remainder goes to ``wait``; neither tool gets a value it refuses."""
+    step = _WaitStep(seconds=300, reason_safe="CI run", identified=True)
+    with (
+        patch.object(_WaitStep, "_retire_card"),
+        patch.object(mcp_core, "time", SimpleNamespace(monotonic=lambda: step.started + waited)),
+    ):
+        text = step._finish(ended_early=True, ended_by="", end_reason="queued")
+    assert f"first call `schedule` for the {schedule_for}s left" in text
+    assert (
+        f"If `schedule` is missing or refuses, `wait` {wait_for}s more in the turn that "
+        "message starts. " in text
+    )
+
+
+def test_a_conductor_whose_pause_is_kept_is_told_to_end_the_turn(monkeypatch):
+    from kiro_crew.mcp_tools import control
+
+    def _reply(_path, body, **_kw):
+        if body.get("wait_done"):
+            return {"ok": True}
+        end = {"end_wait": body["wait_id"], "end_wait_reason": "queued"}
+        return {"ok": True, **end, "end_wait_kept": True}
+
+    now = [1000.0]
+    monkeypatch.setattr(control.mcp_core, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(control.mcp_core, "_post", _reply)
+    step = _WaitStep(seconds=300, reason_safe="the pump", identified=True)
+    now[0] += 20
+    text = step.step()
+    assert text is not None and "in 280s a new turn starts here by itself" in text
+    assert "do not wait, sleep or schedule for it again" in text
+    assert text.endswith("Was waiting for: the pump")

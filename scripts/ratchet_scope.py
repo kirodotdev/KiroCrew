@@ -219,7 +219,8 @@ def changed_paths() -> tuple[set[str] | None, str]:
     * ``diff HEAD^1 HEAD^2`` is equivalent but needs BOTH parents' trees, which a
       shallow clone may not have.
     * Locally HEAD is the branch tip -- or an unrecognised merge -- so the
-      three-dot diff against the base branch is the right question.
+      three-dot diff against the base branch is the right question, plus the edits
+      not committed yet.
 
     None means undeterminable, and the caller must then judge the whole tree
     rather than nothing: a scope that fails open disables the gate exactly when
@@ -246,8 +247,27 @@ def changed_paths() -> tuple[set[str] | None, str]:
     for label, args in attempts:
         code, out = _git(*args)
         if code == 0:
-            return {path for path in out.split("\0") if path.strip()}, label
+            paths = {path for path in out.split("\0") if path.strip()}
+            return paths | (_uncommitted_paths() if label.endswith("...HEAD") else set()), label
     return None, "undeterminable (judging the whole tree)"
+
+
+def _uncommitted_paths() -> set[str]:
+    """Paths with edits that are not committed yet, new files included.
+
+    The gates read the working tree, so a run before the commit has to judge these files
+    too: a new file nobody added yet would otherwise pass here and fail in CI. CI checks
+    out clean, so there this is empty.
+    """
+    paths: set[str] = set()
+    for args in (
+        ("diff", "--name-only", "--no-renames", "-z", "HEAD"),
+        ("ls-files", "--others", "--exclude-standard", "-z"),
+    ):
+        code, out = _git(*args)
+        if code == 0:
+            paths |= {path for path in out.split("\0") if path.strip()}
+    return paths
 
 
 def base_ref(scope_label: str, *, cwd: Path | None = None) -> str | None:
@@ -500,7 +520,17 @@ def added_lines_at(frm: str, path: str, *, anchor_deletions: bool = False) -> se
     ``te[s]t.py`` would also match ``test.py`` and add that file's hunks.
     """
     diff = _git_strict(
-        "--literal-pathspecs", "diff", "--unified=0", "--no-color", "--text", frm, "--", path
+        "--literal-pathspecs",
+        "diff",
+        # A developer's own diff tool prints no hunks, and no line would count as added.
+        "--no-ext-diff",
+        "--no-textconv",
+        "--unified=0",
+        "--no-color",
+        "--text",
+        frm,
+        "--",
+        path,
     )
     return parse_added_lines(diff, anchor_deletions=anchor_deletions)
 
@@ -542,6 +572,8 @@ def change_merge_base(
     * On CI, the merge commit's first parent for a pull request
       (``GITHUB_BASE_REF``) or a ``push``/``merge_group`` event
       (``GITHUB_EVENT_NAME``). A shallow clone with no parent object skips here.
+      Only a GitHub runner has that merge commit (``GITHUB_ACTIONS``): on a branch
+      that merged its base, the first parent is the change's own commit.
     * The NEWER merge-base of ``refs/remotes/upstream/<base>`` and
       ``refs/remotes/origin/<base>``: a fork's ``origin`` is the fork, which can
       lag the canonical base, so choosing by ancestry keeps the comparison
@@ -570,7 +602,7 @@ def change_merge_base(
     code, out = _git_result("rev-list", "--parents", "-n", "1", "HEAD", cwd=cwd)
     parents = out.split()[1:] if code == 0 else []
     if parents and _readable(parents[0], cwd=cwd):
-        if pr_base and len(parents) >= 2:
+        if pr_base and len(parents) >= 2 and environ.get("GITHUB_ACTIONS") == "true":
             return parents[0], "the pull request merge commit's first parent"
         if not pr_base and event in ("push", "merge_group"):
             return parents[0], f"the {event} commit's first parent"

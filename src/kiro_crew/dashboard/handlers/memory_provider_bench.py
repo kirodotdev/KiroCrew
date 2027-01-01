@@ -316,12 +316,13 @@ async def _execute(
     finally:
         provider_run.unreserve(run.id)
     results = await asyncio.to_thread(provider_run.read_results, run.id)
+    results = await asyncio.to_thread(provider_run.reclassify, results, corpus, suite)
     # An own-memory run's variant is its eval set, so runs over two different
     # copies of the owner's memory never compare as equal.
     own = run.options.suite.startswith("own:")
     variant = run.options.suite.removeprefix("own:") if own else corpus.variant
     built = await asyncio.to_thread(
-        report.build, done, results, suite={**suite.to_dict(), "variant": variant}
+        report.build, done, results, suite={**suite.to_dict(corpus.variant), "variant": variant}
     )
     await asyncio.to_thread(provider_run.save_report, run.id, built)
     _notify(app)(done)
@@ -455,6 +456,9 @@ async def _resume(
         return base._json_error(
             "The acknowledgement no longer matches the plan.", "egress_unacknowledged", 403
         )
+    # The report's n/a reasons follow the rules the rest of the run is scored under.
+    found.plan = current
+    await asyncio.to_thread(provider_run.save, found)
     reader = judge = None
     if found.options.mode in ("answer", "both"):
         reader = _llm(request, found.resolved_models.get("reader", "auto"))

@@ -34,11 +34,15 @@ HEALTHS = (HEALTH_OK, HEALTH_RETRYING, HEALTH_PAUSED, *HEALTHS_ENDED)
 SOURCE_RESOURCE = "resource"
 #: The events of a local MCP server (SEP-3415, ``rfc-mcp-events.md``).
 SOURCE_MCP = "mcp"
-SOURCE_KINDS = (SOURCE_RESOURCE, SOURCE_MCP)
+#: A pull request watch on ``kirocrew-watch``'s events (``events.pr_watch``). Its own
+#: kind, so a build that reads only ``mcp`` rows never loads one and never wakes on its
+#: raw events.
+SOURCE_WATCH = "watch"
+SOURCE_KINDS = (SOURCE_RESOURCE, SOURCE_MCP, SOURCE_WATCH)
 
 #: Rows one maker may hold per source kind (``rfc-mcp-events.md`` §4.7): event rows are
-#: counted apart from resource rows.
-ROWS_PER_MAKER = {SOURCE_RESOURCE: 20, SOURCE_MCP: 20}
+#: counted apart from resource rows. One live watch per session, as one monitor.
+ROWS_PER_MAKER = {SOURCE_RESOURCE: 20, SOURCE_MCP: 20, SOURCE_WATCH: 1}
 #: Rows in one page of ``LocalEvents.page``.
 PAGE_ROWS = 50
 #: The longest text kept for one row's note and health reason.

@@ -370,12 +370,26 @@ def leaf_pending(leaf: str) -> bool:
     Raises ``OSError`` when the endorsed copy exists but cannot be read, as
     :func:`endorsed_bytes` does.
     """
+    return _differs_from_endorsed(leaf) and adopt_known_writer(leaf) is None
+
+
+def _differs_from_endorsed(leaf: str) -> bool:
     if not enforcement_active():
         return False
     endorsed = endorsed_bytes(leaf)
-    if endorsed is None or endorsed == _disk_bytes(leaf):
+    return endorsed is not None and endorsed != _disk_bytes(leaf)
+
+
+def edit_waits(leaf: str) -> bool:
+    """:func:`leaf_pending` for a read that writes nothing: it adopts no file.
+
+    A ``config.json`` the next save would adopt (an older release wrote it) does not wait,
+    and neither does one a save of Kiro Crew's own is about to rename.
+    """
+    if not _differs_from_endorsed(leaf) or _own_save_underway(leaf):
         return False
-    return adopt_known_writer(leaf) is None
+    disk = _disk_bytes(leaf)
+    return leaf != LEAF_CONFIG or disk is None or _known_writer(leaf, disk) is None
 
 
 def refuse_save_if_pending(leaf: str | None) -> None:
@@ -646,8 +660,30 @@ def reconcile(leaf: str, disk_bytes: bytes) -> bytes:
         return disk_bytes
     if adopt_known_writer(leaf) == disk_bytes:
         return disk_bytes
-    _report_once(leaf, "is not the gateway's own write", held=True)
+    if not _own_save_underway(leaf):
+        _report_once(leaf, "is not the gateway's own write", held=True)
     return endorsed
+
+
+def _own_save_underway(leaf: str) -> bool:
+    """Whether *leaf* differed from its endorsed copy only because Kiro Crew was saving it.
+
+    A save endorses its bytes and then renames the file (:func:`endorsing`), so a read
+    beside it can pair the old file with the new copy. Then either the two match when
+    read again, or the note of the save (:func:`_mark_inflight`, in the directory no
+    sandbox can write) names the bytes still on disk. An edit made outside Kiro Crew
+    matches neither. For the log line only: the endorsed copy is served either way.
+    """
+    for _ in range(3):  # a save may start or end between these reads
+        note = _inflight_note(leaf)
+        disk = _disk_bytes(leaf)
+        if note is not None and note[1] == _signature_of(disk):
+            return True
+        if disk is not None and disk == endorsed_bytes(leaf):
+            return True
+        if _disk_bytes(leaf) == disk and _inflight_note(leaf) == note:
+            return False
+    return False
 
 
 #: The security-event-log operation a known-writer adoption is recorded under, beside

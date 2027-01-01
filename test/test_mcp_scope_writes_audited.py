@@ -210,12 +210,9 @@ async def test_a_server_that_cannot_reach_its_new_file_stays_in_the_old_one(
 
     monkeypatch.setattr(mcp_mod, "_set_scope_entry", set_scope_entry)
     request = _request({"changes": [{"name": "a", "kiroGlobal": False, "ccGlobal": True}]})
-    if answer == "raises":
-        with pytest.raises(OSError, match="read-only"):
-            await mcp_mod.api_mcp_apply(request)
-    else:
-        resp = await mcp_mod.api_mcp_apply(request)
-        assert resp.status == (500 if answer == "corrupt" else 409), _payload(resp)
+    resp = await mcp_mod.api_mcp_apply(request)
+    assert resp.status == (500 if answer in ("raises", "corrupt") else 409), _payload(resp)
+    assert (_payload(resp)["code"] == "config_write_failed") == (answer == "raises")
     assert _read_global(sandbox) == {"a": pointer}
 
 
@@ -396,12 +393,11 @@ async def test_a_shared_entry_stays_when_the_store_cannot_take_over_what_it_says
     request = _request({"changes": [{"name": "a", "kiroGlobal": False}]})
     if answer == "raises":
         monkeypatch.setattr(mcp_mod, "_atomic_write", cannot_write)
-        with pytest.raises(OSError, match="read-only"):
-            await mcp_mod.api_mcp_apply(request)
     else:
         monkeypatch.setattr(mcp_mod, "_keep_what_leaves", lambda *_args: answer)
-        resp = await mcp_mod.api_mcp_apply(request)
-        assert resp.status == (409 if answer == "ambiguous" else 500), _payload(resp)
+    resp = await mcp_mod.api_mcp_apply(request)
+    assert resp.status == (409 if answer == "ambiguous" else 500), _payload(resp)
+    assert (_payload(resp)["code"] == "config_write_failed") == (answer == "raises")
     assert _read_global(sandbox) == {"a": entry}
     assert _read_store(store) == {"a": {"command": "a"}}
 

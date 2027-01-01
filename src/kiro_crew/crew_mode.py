@@ -390,6 +390,30 @@ def persisted_tree_slots() -> frozenset[str] | None:
         return None
 
 
+def persisted_parent(slot: str) -> str | None:
+    """*slot*'s creator in the crew log's session tree: ``""`` for a node with none, and
+    ``None`` when the tree holds no node for it or is not read.
+
+    One keyed reading of what :func:`persisted_tree_slots` and :func:`persisted_parents`
+    say of every slot, so its cost does not grow with the sessions kept. In memory;
+    never raises.
+    """
+    try:
+        from kiro_crew.crew_log import emit as crew_log_emit
+
+        if not crew_log_emit.enabled():
+            return None
+        from kiro_crew.crew_log.session_tree_projection import projection
+
+        tree = projection()
+        node = tree.nodes().get(slot) if tree.seeded_for_current_store else None
+    except Exception:
+        return None
+    if node is None:
+        return None
+    return "" if node.cycle else node.parent_slot or ""
+
+
 def _creator_edge(row: Mapping[str, Any]) -> Mapping[str, Any] | None:
     """*row*'s frame ``parent`` when it is a CREATOR edge, else ``None``.
 

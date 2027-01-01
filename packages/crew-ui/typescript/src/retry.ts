@@ -2,7 +2,10 @@ import { CrewApiError } from '@aws/kiro-crew';
 
 /**
  * Guards a stalled response keeping a recovery or follow loop waiting forever.
- * shortcut: 30 seconds is a proposal with no measured basis; revisit with real data.
+ * The kit chose 30 seconds; no gateway setting asks for it. A gateway on the same machine
+ * answered 200 reads of one turn in 5 ms (median) and 24 ms (slowest), so only a stalled
+ * connection should reach it.
+ * shortcut: no slow network was measured; revisit with real response times.
  */
 export const REQUEST_TIMEOUT_MS = 30_000;
 

@@ -1,4 +1,5 @@
 import type { NavigateFunction, NavigationType, Location } from 'react-router-dom'
+import type { ChatAddress } from '../useChatAddress'
 import { openingHidesSessionList } from '../../../lib/crewMode'
 import { safeAreaSideX } from '../../../lib/safeAreaSideX'
 import { useState, useRef, useCallback, useEffect, useMemo, type MutableRefObject, type Dispatch, type SetStateAction } from 'react'
@@ -21,6 +22,7 @@ import { PREVIEW_EXPAND_EVENT } from '../../../components/WebPreviewPanel'
 import { useHoverIntent } from '../../../hooks/useHoverIntent'
 import { shouldMountSidePanel, isSidePanelHidden } from '../sidePanelMount'
 import { foldersForListedKey, listedFoldersKey } from '../../../utils/mateFolders'
+import { useRestedHeight } from '../../../hooks/useRestedHeight'
 
 /**
  * Strip of screen the mobile sessions drawer deliberately leaves uncovered, so a
@@ -48,6 +50,7 @@ interface SessionsDrawerOptions {
   /** True once a slot list has landed; before that an empty `filteredSlots` is not "no sessions". */
   slotsLoaded: boolean
   activeSlot: string | null
+  address: ChatAddress
   splitMode: boolean
   crewWindow: { instanceId: string; key: string; } | null
   activityOpen: boolean
@@ -98,7 +101,7 @@ export function workerHideRestore(prior: boolean | null, pinnedNow: boolean): bo
 }
 
 export function useSessionsDrawer({
-  embedded, embedMode, dispatch, navigate, navigationType, location, isMobile, filteredSlots, personSlots, slotsLoaded, activeSlot, splitMode, crewWindow, activityOpen, showActionError, githubSourceHostsRef, hasBrowserTab,
+  embedded, embedMode, dispatch, navigate, navigationType, location, isMobile, filteredSlots, personSlots, slotsLoaded, activeSlot, address: { ownsAddress, writeAddress, addressReturnTick }, splitMode, crewWindow, activityOpen, showActionError, githubSourceHostsRef, hasBrowserTab,
   hasLiveAppTab, jiraSourceHostsRef, bitbucketServerSourceHostsRef, gerritSourceHostsRef, selectSource, setRevealedSources, setSourceDismissed, sourceHostsRef, tabsCtl, drawerPopRef, chatFolders, setSidebarPinned, sidebarPinned, sidebarPinnedRef, sidebarAutoHidden,
   toggleAct, openingSince,
 }: SessionsDrawerOptions) {
@@ -218,6 +221,8 @@ export function useSessionsDrawer({
    * marker would have the page consume an entry it never pushed.
    */
   const drawerEntryRef = useRef(false)
+  /** The drawer closed while the person was leaving, so its entry is unspent. */
+  const drawerPopOwedRef = useRef(false)
   const locationRef = useRef(location)
   locationRef.current = location
   const pushDrawerEntry = useCallback(() => {
@@ -225,17 +230,19 @@ export function useSessionsDrawer({
     // over the content, and Back there already means "leave the route".
     if (!isMobile || drawerEntryRef.current) return
     const loc = locationRef.current
-    drawerEntryRef.current = true
-    navigate({ pathname: loc.pathname, search: loc.search, hash: loc.hash })
-  }, [isMobile, navigate])
+    drawerEntryRef.current = writeAddress({ pathname: loc.pathname, search: loc.search, hash: loc.hash })
+  }, [isMobile, writeAddress])
   /** Spend the entry, if we still hold one. `drawerPopRef` is what tells the sid
    *  effect this POP is bookkeeping rather than a session the user asked for. */
   const consumeDrawerEntry = useCallback(() => {
     if (!drawerEntryRef.current) return
     drawerEntryRef.current = false
+    // The person is leaving for another page, whose entry is on top now: this pop
+    // would take that one and bring them back. Spent once Back returns here.
+    if (!ownsAddress()) { drawerPopOwedRef.current = true; return }
     drawerPopRef.current = true
     navigate(-1)
-  }, [navigate, drawerPopRef])
+  }, [navigate, ownsAddress, drawerPopRef])
   const openSidebar = useCallback(() => {
     if (drawerPhaseRef.current === 'open') return
     // Seat it offscreen before the mount so the first painted frame is the
@@ -341,6 +348,18 @@ export function useSessionsDrawer({
     runDrawerClose()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.key, navigationType])
+  useEffect(() => { drawerPopOwedRef.current = false }, [location.key])
+  // Back returned before the other page rendered: settle the entry of a drawer
+  // that opened or closed meanwhile.
+  useEffect(() => {
+    if (!addressReturnTick) return
+    // The unspent entry is still the one on top, so it is this drawer's again.
+    if (drawerPopOwedRef.current) drawerEntryRef.current = true
+    drawerPopOwedRef.current = false
+    if (drawerPhaseRef.current === 'open') pushDrawerEntry()
+    else consumeDrawerEntry()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [addressReturnTick])
   // Close the drawer when a session is selected. Routed through closeSidebar so
   // it slides out — flipping straight to 'closed' would unmount it on the spot.
   //
@@ -394,17 +413,8 @@ export function useSessionsDrawer({
   const chatContainerRef = useRef<HTMLDivElement>(null)
   // Measured container height — sizes the sidebar border-box morph (the panel
   // rect the box shrinks from on collapse and grows back to on expand).
-  const [containerH, setContainerH] = useState(0)
-  useEffect(() => {
-    const el = chatContainerRef.current
-    if (!el) return
-    const measure = () => setContainerH(el.clientHeight)
-    // The observer's first delivery measures it; reading here as well forced a
-    // layout of the page inside the task that mounts the chat page.
-    const ro = new ResizeObserver(measure)
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
+  // The morph and the flyout need only where it ends up, so it is the height at rest.
+  const containerH = useRestedHeight(chatContainerRef)
   // Full-height activity bar slot in the App shell grid (desktop dashboard
   // only): the Activity panel portals into it so it spans the window
   // top-to-bottom. The header row ends at the slot's left edge,

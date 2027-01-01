@@ -187,6 +187,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _sync_app_tool_refs,
         _write_mcp_json_unlocked,
         one_agent_config_write,
+        write_owner_only,
     )
     from kiro_crew.apps.bridges_register import (  # noqa: F401
         RegistrationResult,
@@ -371,6 +372,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         mcp_entry_installs_server,
         mcp_entry_is_muted,
     )
+    from kiro_crew.mcp_file_save import read_mcp_text  # noqa: F401
     from kiro_crew.mcp_provenance import (  # noqa: F401
         COPIED_KEY,
         DERIVED_KEY,

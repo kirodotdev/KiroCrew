@@ -652,6 +652,23 @@ def test_an_archive_the_owners_delete_cannot_remove_is_kept_on_the_job(
     assert uri in state.cloud_launch_store.get(job.id).source_left
 
 
+def test_an_archive_left_by_a_crew_with_no_launch_job_is_told_in_the_bell(
+    state, cloud, monkeypatch  # noqa: F811
+) -> None:
+    """`kirocrew cloud launch` writes no job, so there is no record to keep it on."""
+    job = _owners_crew(state, cloud)
+    uri = f"s3://bucket/{job.tag}/kirocrew-src.tar.gz"
+    monkeypatch.setattr(
+        hc.source_mod,
+        "delete_source",
+        lambda *a: {"removed": False, "uri": uri, "error": "AccessDenied"},
+    )
+    told: list[str] = []
+    state.notify = lambda kind, title, body, **kw: told.append(body)
+    destroy_crew(state, [], job.tag, PROFILE, REGION, BUILTIN_PROVISIONER_ID, sync_teardown=True)
+    assert len(told) == 1 and f"aws s3 rm {uri}" in told[0]
+
+
 def test_the_owners_delete_of_an_app_host_is_checked_and_never_sent_again(
     granted, rows, limits, state, cloud  # noqa: F811
 ) -> None:

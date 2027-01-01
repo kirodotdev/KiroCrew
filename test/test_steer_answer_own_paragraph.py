@@ -161,6 +161,23 @@ async def test_no_break_when_the_cut_already_separates_the_answers():
 
 
 @pytest.mark.asyncio
+async def test_a_hook_note_the_turn_takes_in_starts_a_new_row():
+    # A note Kiro Crew steers for a PreToolUse hook is in no pending list.
+    answers = ["Output: 47 / Code: NONE", "Output: 47 / Code: 5521"]
+    note = AcpEvent(kind=EVENT_STEER_CONSUMED, text="The code is 5521.")
+    saved, live = await _run(_text(answers[0]), note, _text(answers[1]))
+    assert saved == answers
+    assert f"|{answers[1]}" in live
+
+
+@pytest.mark.asyncio
+async def test_no_break_for_an_echo_another_session_may_own():
+    note = AcpEvent(kind=EVENT_STEER_CONSUMED, text="Theirs.", runtime_global=True)
+    saved, _live = await _run(_text(_OLD), note, _text(_OLD_END))
+    assert saved == [_OLD + _OLD_END]
+
+
+@pytest.mark.asyncio
 async def test_no_break_for_an_echo_that_settles_no_steer():
     saved, _live = await _run(_text(_OLD), _SEND, _echo(""), _text(_OLD_END))
     assert saved[0] == _OLD + _OLD_END

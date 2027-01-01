@@ -12,7 +12,7 @@ import { i18nT } from '../../../i18n/t'
 import { selectContinuable, selectResumeInterrupted, selectTrailingSendUnconfirmed } from '../../../store/chatSlice'
 import type { ChatMessage } from '../../../types'
 import { KIRO_SIGN_IN_PATH } from '../../developer/kiroSignInLink'
-import { memberCapabilitiesLink, type CapabilityFix, type FreshSessionState, type RepairImagesState } from '../ErrorCard'
+import { memberCapabilitiesLink, type CapabilityFix, type FreshSessionState, type RepairImagesState } from '../errorCardKinds'
 import { authRequiredIsNewest, newestErrorOwnsRecovery } from '../transcriptRenderers'
 
 /** A slot's repair-images state and the error row it was pressed for. */

@@ -11,7 +11,8 @@ start steps that need its result:
    (``_install_agent_specs``);
 2. last run's MCP overlays set aside, after the rebuild has read which servers they
    route;
-3. the app crons reconciled, after first-run setup has seeded the admission policy;
+3. the app crons reconciled, after first-run setup has seeded the admission policy, and
+   after an app whose update was killed half-way has its old version back;
 4. the session manager's provider factory, whose fallback model is the rebuilt spec's.
 
 ``_agent_specs_ready`` is the one wait for all of it. ``start_dashboard`` awaits it
@@ -128,7 +129,9 @@ async def _install_agent_specs(self: GatewayOrchestrator, rebuilt: asyncio.Futur
         # ``except Exception`` would itself absorb a PlatformCompositionError
         # raised here — which is why boot, not this call site, is where that
         # invariant is enforced.)
-        safe_context_call(
+        # In a thread: its MCP cleanup waits for the lock the MCP page's saves hold.
+        await asyncio.to_thread(
+            safe_context_call,
             lambda: current_context().agent_runtime.run_first_run_setup(),
             fallback=None,
             log_message="agent_runtime.run_first_run_setup failed",
@@ -198,6 +201,11 @@ async def _settle_agent_specs(self: GatewayOrchestrator) -> None:
     await asyncio.to_thread(
         set_aside_overlays, resolve_overlay_dir(self._cfg.mcp_gateway.overlay_dir)
     )
+    # Before the reconcile, which removes the jobs of an app it finds no record of, and
+    # before the apps are vetted. One listing of an empty folder when no update was cut.
+    from kiro_crew.apps.interrupted_updates import recover_all
+
+    await recover_all()
     await self._reconcile_app_crons()
     if self.sessions is not None:
         self.sessions.install_provider_factory(build_provider_factory(self._cfg))

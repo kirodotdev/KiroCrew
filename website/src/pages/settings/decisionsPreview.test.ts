@@ -29,6 +29,7 @@ const OFF = {
   supported: false,
   enabled: false,
   configuredEndpoint: '',
+  consentedEndpoint: '',
   loopback: null,
   serving: null,
   endpointMoved: false,
@@ -43,7 +44,6 @@ const OFF = {
   // And the wake-evidence scope.
   nudgeEvidence: false,
   // And what is heard near the desktop agent.
-  desktopText: false,
   desktopAppText: false,
   browser: false,
   browserImages: false,
@@ -68,6 +68,7 @@ describe('readConsent', () => {
         supported: true,
         enabled: true,
         configuredEndpoint: ENDPOINT,
+        consentedEndpoint: '',
         loopback: null,
         serving: null,
         endpointMoved: false,
@@ -83,7 +84,6 @@ describe('readConsent', () => {
         // sessions and so is not covered by any yes about this one.
         nudgeEvidence: false,
         // Nor what is heard near the desktop agent, which can be other people.
-        desktopText: false,
         desktopAppText: false,
         browser: false,
         browserImages: false,
@@ -115,21 +115,11 @@ describe('readConsent', () => {
     expect(readConsent({ ...base, nudge_evidence: true }).compaction).toBe(false)
     expect(readConsent({ ...base, compaction: true }).nudgeEvidence).toBe(false)
     expect(readConsent({ ...base, tool_args: true }).nudgeEvidence).toBe(false)
-    // What is heard near the desktop agent reads on the same strict terms, and no
-    // other scope's yes stands for it.
-    expect(readConsent({ ...base, desktop_text: true }).desktopText).toBe(true)
-    expect(readConsent({ ...base, desktop_text: true }).nudgeEvidence).toBe(false)
-    expect(readConsent({ ...base, memory_text: true }).desktopText).toBe(false)
     expect(readConsent({ ...base, desktop_app_text: true }).desktopAppText).toBe(true)
-    // A yes to what is heard is not a yes to what an app shows, and the other way round.
-    expect(readConsent({ ...base, desktop_text: true }).desktopAppText).toBe(false)
-    expect(readConsent({ ...base, desktop_app_text: true }).desktopText).toBe(false)
-    expect(readConsent({ ...base, compaction: true }).desktopText).toBe(false)
     for (const sloppy of [undefined, false, 'true', 1, 0, null, [], {}]) {
       expect(readConsent({ ...base, tool_args: sloppy }).toolArgs).toBe(false)
       expect(readConsent({ ...base, memory_text: sloppy }).memoryText).toBe(false)
       expect(readConsent({ ...base, nudge_evidence: sloppy }).nudgeEvidence).toBe(false)
-      expect(readConsent({ ...base, desktop_text: sloppy }).desktopText).toBe(false)
     }
   })
 
@@ -217,13 +207,14 @@ describe('readDecisions', () => {
   })
 
   it('combines the keystone and the config bucket', () => {
-    const on = { enabled: true, configured_endpoint: ENDPOINT, permits: true }
+    const on = { enabled: true, endpoint: ENDPOINT, configured_endpoint: ENDPOINT, permits: true }
     const off = { enabled: false, configured_endpoint: ENDPOINT, permits: false }
     expect(readDecisions(on, { decisions: { bucket: 25 } }))
       .toEqual({
         supported: true,
         enabled: true,
         configuredEndpoint: ENDPOINT,
+        consentedEndpoint: ENDPOINT,
         loopback: null,
         serving: null,
         endpointMoved: false,
@@ -233,7 +224,6 @@ describe('readDecisions', () => {
         compaction: false,
         memoryText: false,
         nudgeEvidence: false,
-        desktopText: false,
         desktopAppText: false,
         browser: false,
         browserImages: false,

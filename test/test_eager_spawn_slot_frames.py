@@ -155,6 +155,84 @@ class TestSlotFocusedFrame:
         with pytest.raises(asyncio.CancelledError):
             await first
 
+    def test_a_chat_a_message_is_about_to_come_in_starts_without_the_wait(self):
+        """The wait absorbs tab flipping; the chat a page opens on, or one a person
+        types in, is no flip."""
+        from kiro_crew.dashboard.ws import _handle_slot_focused
+
+        slot = _ChatSlot("t1")
+        state = self._state(slot)
+        with patch.object(chat_runner, "schedule_eager_spawn") as schedule:
+            _handle_slot_focused(state, "t1", None, owner=True, at_once=True)
+        schedule.assert_called_once_with(
+            state, slot, allow_resume=True, focus_resume=True, debounce=0.0
+        )
+
+    def test_a_staggered_start_keeps_the_wait(self, monkeypatch):
+        """After a wedge the gateway spreads its start out, so no chat's start comes sooner."""
+        from kiro_crew.dashboard import cautious_boot, start_debounce
+        from kiro_crew.dashboard.ws import _handle_slot_focused
+
+        monkeypatch.setattr(
+            cautious_boot, "_decision", cautious_boot.CautiousBootDecision(True, 2.0, "wedged")
+        )
+        slot = _ChatSlot("t1")
+        state = self._state(slot)
+        pending = MagicMock(done=lambda: False)
+        with (
+            patch.object(chat_runner, "schedule_eager_spawn", return_value=pending) as schedule,
+            patch.object(start_debounce, "start_now") as start_now,
+        ):
+            _handle_slot_focused(state, "t1", None, owner=True, at_once=True)
+            slot._eager_spawn_task = pending
+            assert _handle_slot_focused(state, "t1", pending, owner=True, at_once=True) is pending
+        schedule.assert_called_once_with(state, slot, allow_resume=True, focus_resume=True)
+        start_now.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_typed_key_ends_the_wait_of_the_pending_prefetch(self, monkeypatch):
+        """The load that is already pending goes on at once; it is not armed again."""
+        from kiro_crew.dashboard import start_debounce
+        from kiro_crew.dashboard.ws import _handle_slot_focused
+        from kiro_crew.mcp_gateway import live_manager
+
+        # The start stops at the boot's MCP hold, so it is seen past its wait and no further.
+        monkeypatch.setattr(live_manager, "_BOOT_APPLY", asyncio.Event())
+        monkeypatch.setattr(live_manager, "_BOOT_APPLY_DEADLINE", float("inf"))
+        # Longer than the limit of the wait below, so only the key can end it.
+        far = 10 * FALLBACK_TIMEOUT_SECS
+        monkeypatch.setattr(chat_runner, "_EAGER_SPAWN_DEBOUNCE_SECS", far)  # flake-ok: never slept
+        slot = _ChatSlot("t1")
+        state = self._state(slot)
+        _prime(True)
+        first = _handle_slot_focused(state, "t1", None, owner=True)
+        await async_wait_until(lambda: first in start_debounce._waiting)
+        assert _handle_slot_focused(state, "t1", first, owner=True) is first
+        await asyncio.sleep(0)
+        assert first in start_debounce._waiting, "a repeated look keeps the wait"
+
+        assert _handle_slot_focused(state, "t1", first, owner=True, at_once=True) is first
+        await async_wait_until(lambda: first not in start_debounce._waiting)
+        # Past its wait there is nothing left to end, and the load is kept.
+        assert _handle_slot_focused(state, "t1", first, owner=True, at_once=True) is first
+        assert not first.done() and not first.cancelling()
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+
+    @pytest.mark.asyncio
+    async def test_a_key_read_before_the_start_took_a_step_ends_its_wait(self):
+        """Both frames can lie in the socket's buffer, so the key comes before the wait."""
+        from kiro_crew.dashboard import start_debounce
+
+        async def _start() -> str:
+            await start_debounce.wait_before_start(10 * FALLBACK_TIMEOUT_SECS)
+            return "started"
+
+        start = asyncio.create_task(_start())
+        start_debounce.start_now(start)
+        assert await await_until(start, what="the start") == "started"
+
     @pytest.mark.asyncio
     async def test_same_slot_reannounce_after_prefetch_done_rearms(self):
         """Reaped while focused: the earlier prefetch finished, a repeat frame re-arms."""
@@ -848,7 +926,8 @@ class TestSlotFocusedFrame:
 
 class TestSocketCloseKeepsStartingPrefetch:
     @staticmethod
-    async def _serve_one_focus(state, slot, monkeypatch, *, close_when):
+    async def _serve_one_focus(state, slot, monkeypatch, *, close_when, frames=({},)):
+        """One socket that sends *frames*, each on top of a focus on *slot*."""
         from aiohttp import WSMessage, WSMsgType
 
         from kiro_crew.dashboard import ws as dashboard_ws
@@ -860,7 +939,7 @@ class TestSocketCloseKeepsStartingPrefetch:
                 self.app = {"state": state}
 
         monkeypatch.setattr(state, "owner_id", "socket-owner")
-        focus = json.dumps({"type": "slot_focused", "slot": slot.key})
+        sent = [json.dumps({"type": "slot_focused", "slot": slot.key, **f}) for f in frames]
 
         class FakeWebSocket(dict):
             closed = False
@@ -868,7 +947,7 @@ class TestSocketCloseKeepsStartingPrefetch:
 
             def __init__(self) -> None:
                 super().__init__()
-                self.frames = [WSMessage(WSMsgType.TEXT, focus, None)]
+                self.frames = [WSMessage(WSMsgType.TEXT, text, None) for text in sent]
 
             async def prepare(self, request) -> None:
                 return None
@@ -953,6 +1032,38 @@ class TestSocketCloseKeepsStartingPrefetch:
                 await asyncio.wait_for(task, timeout=30.0)
             assert task.cancelled()
             load.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "frames,at_once",
+        [
+            # A page connects before it knows its chat, then names it.
+            ([{"slot": None, "announce": True}, {}], [True]),
+            # A look at another chat, or back at this one, waits.
+            ([{}, {}], [True, False]),
+            ([{}, {"announce": True}], [True, True]),
+            ([{}, {"typing": True}], [True, True]),
+            # Only a JSON true counts, as for every other mark on a frame.
+            ([{}, {"typing": 1}], [True, False]),
+        ],
+    )
+    async def test_which_frames_start_the_session_without_the_wait(
+        self, echo_state, monkeypatch, frames, at_once  # noqa: F811
+    ):
+        state = echo_state
+        slot = state.get_slot(_ECHO_SLOT)
+        self._resumable(state, monkeypatch, AsyncMock())
+        schedule = MagicMock(return_value=None)
+        monkeypatch.setattr(chat_runner, "schedule_eager_spawn", schedule)
+
+        async def close_when_armed():
+            await async_wait_until(lambda: schedule.call_count == len(at_once))
+
+        await self._serve_one_focus(
+            state, slot, monkeypatch, close_when=close_when_armed, frames=frames
+        )
+        waits = [c.kwargs.get("debounce") for c in schedule.call_args_list]
+        assert waits == [0.0 if now else None for now in at_once]
 
 
 class TestSlotReadFrame:

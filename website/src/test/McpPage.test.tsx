@@ -48,6 +48,20 @@ beforeEach(() => {
 })
 
 describe('the MCP Servers page', () => {
+  it.each(['/mcp', '/mcp?view=browse'])('says on %s, before a change, that open chats can restart', async route => {
+    show(route)
+    const note = await screen.findByText(/can restart your open chats/)
+    expect(note).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Add' })).toHaveAccessibleDescription(note.textContent!)
+  })
+
+  it('leaves the line out of Sharing, whose switches have their own', async () => {
+    show('/mcp?view=sharing')
+    expect(await screen.findByTestId('sharing')).toBeVisible()
+    expect(screen.queryByText(/can restart your open chats/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Add' })).not.toHaveAccessibleDescription()
+  })
+
   it('goes from the Add menu to Browse, and back to a plain address', async () => {
     show()
     await screen.findByTestId('mcp-server-row')

@@ -105,6 +105,15 @@ describe('standaloneLastRoute', () => {
     expect(sanitizeStandaloneRoute('/chat\n/x')).toBeNull()
   })
 
+  it('never keeps a connect page: its one-time link is gone once opened', () => {
+    setStandalone(true)
+    optIn()
+    expect(sanitizeStandaloneRoute('/connect/notes-app')).toBeNull()
+    expect(sanitizeStandaloneRoute('/connect/notes-app?n=aaaaaaaaaaaaaaaa')).toBeNull()
+    recordStandaloneRoute('/connect/notes-app')
+    expect(localStorage.getItem(STANDALONE_LAST_ROUTE_KEY)).toBeNull()
+  })
+
   it.each(['/popout/chat/a', '/desktop-agent'])('does not record while the document is the %s window', path => {
     setStandalone(true)
     optIn()

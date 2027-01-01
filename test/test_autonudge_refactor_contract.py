@@ -242,7 +242,7 @@ _BASE_SERVICE_MEMBERS: dict[str, tuple[str, str]] = {
     "_timer": ("method+async", "e290ef84f151"),
     "_unpublish": ("method", "35d06f40fb45"),
     "_update_locked": ("method+async", "426a50e84b7e"),
-    "_update_monitor_admitted": ("method+async", "36817a5b72b8"),
+    "_update_monitor_admitted": ("method+async", "169bcd0b173d"),
     "_update_unserialized": ("method+async", "426a50e84b7e"),
     "_waits_for_terminal_completion": ("method", "3a33d55b099b"),
     "_withdraw_judge_suppression": ("method", "fa9fb3019298"),
@@ -276,8 +276,9 @@ _BASE_SERVICE_MEMBERS: dict[str, tuple[str, str]] = {
     # which is how several worker reports arriving together share one conductor turn.
     "fire_now": ("method+async", "db9a43f4541c"),
     "get_by_id": ("method", "c7cdaf3c2920"),
-    "get_by_slot": ("method", "1a9a46af4d72"),
-    "list_all": ("method", "6672df12a725"),
+    # ``events`` adds the watches on MCP events, which hold no place (``event_bridge``).
+    "get_by_slot": ("method", "f177e9e366c8"),
+    "list_all": ("method", "2bb27628344a"),
     "load_for_maintenance": ("class+async", "63a85476ed4b"),
     "maintenance_service": ("class+acm", "f67271c49616"),
     "mark_monitor_action_in_flight": ("method+async", "c576214c1411"),
@@ -314,7 +315,7 @@ _BASE_SERVICE_MEMBERS: dict[str, tuple[str, str]] = {
     "stop_monitor_if_budget_exhausted": ("method+async", "7ab50d99dd32"),
     "subscribe": ("method", "7a1b8e1c52f1"),
     "update": ("method+async", "db9765212236"),
-    "update_monitor": ("method+async", "9901ed7bb7ff"),
+    "update_monitor": ("method+async", "3e9dad0d7f93"),
 }
 
 #: The same, for the maintenance view.
@@ -1248,6 +1249,8 @@ _BOUND_AS = {"_serialize_loop": "LoopStore.serialize_loop"}
 _OWNER_ORDER = (
     "boot_pacer",
     "model",
+    "schedule_bridge",
+    "event_bridge",
     "memory_hold",
     "subject",
     "store",

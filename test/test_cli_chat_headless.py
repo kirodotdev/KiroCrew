@@ -8,7 +8,9 @@ backend is in ``test_e2e_smoke.py``.
 from __future__ import annotations
 
 import argparse
+import errno
 import json
+import os
 import sys
 import time
 from types import SimpleNamespace
@@ -1918,3 +1920,42 @@ def test_main_detach_prints_the_slot_and_exits_0(monkeypatch, capsys):
     out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert code == 0 and seen["detach"] is True
     assert (out["status"], out["exit_code"], out["slot"]) == ("detached", 0, ROOT)
+
+
+def _failing_stream(err, tty):
+    class Stream:
+        def isatty(self):
+            return tty
+
+        def write(self, text):
+            raise OSError(err, os.strerror(err))
+
+        def flush(self):
+            pass
+
+    return Stream()
+
+
+def test_main_keeps_the_exit_code_when_the_terminal_is_gone(monkeypatch):
+    monkeypatch.setattr(h, "run", lambda opts, client, cfg: h.Result(status="interrupted"))
+    monkeypatch.setattr("kiro_crew.port_resolution.resolve_client_port", lambda port=None: 1)
+    monkeypatch.setattr(sys, "stdout", sys.stdout)
+    monkeypatch.setattr(sys, "stderr", _failing_stream(errno.EIO, tty=True))
+    try:
+        code = h.main(_parse(["--headless", "-m", "go"]))
+    except OSError as exc:
+        code = exc  # the failed result write escaped main
+    assert code == h.EXIT_INTERRUPTED
+    sys.stderr.write("x")  # a working stream for the interpreter's exit flush
+    sys.stderr.close()
+
+
+@pytest.mark.parametrize(
+    "err, tty", [(errno.ENOSPC, True), (errno.EPIPE, True), (errno.EIO, False)]
+)
+def test_main_raises_a_result_write_failure_other_than_a_closed_terminal(monkeypatch, err, tty):
+    monkeypatch.setattr(h, "run", lambda opts, client, cfg: h.Result(status="done"))
+    monkeypatch.setattr("kiro_crew.port_resolution.resolve_client_port", lambda port=None: 1)
+    monkeypatch.setattr(sys, "stdout", _failing_stream(err, tty))
+    with pytest.raises(OSError):
+        h.main(_parse(["--headless", "-m", "go", "--json"]))

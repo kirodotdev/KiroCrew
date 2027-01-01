@@ -131,6 +131,7 @@ from kiro_crew.mcp_gateway import read_limits
 from kiro_crew.mcp_gateway.breaker import CircuitBreaker
 from kiro_crew.mcp_gateway.hashing import format_pool_label
 from kiro_crew.mcp_gateway.resident_slot import ResidentSlot
+from kiro_crew.mcp_utils import mcp_server_alias
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_gateway.backend import Backend
@@ -467,6 +468,12 @@ class BackendPool:
         if max_backends < 1:
             raise ValueError(f"max_backends must be >= 1, got {max_backends}")
         self._max_backends = max_backends
+        #: Servers whose idle backend the sweeper keeps (:meth:`evict_idle`). A
+        #: ``replace-targets`` frame may change it while the daemon runs.
+        self.keep_alive_servers: frozenset[str] = frozenset()
+        #: Aliases of the servers taken off this daemon while it ran (``replace-targets``).
+        #: Their backends finish the calls they run and get no new one.
+        self.dropped_servers: frozenset[str] = frozenset()
         # Optional shared circuit breaker keyed by ``server_name``. ``None``
         # disables breaking entirely (the default, so existing call sites and
         # tests keep their behavior); ``run_gatewayd`` injects a live breaker.
@@ -939,7 +946,8 @@ class BackendPool:
         two connections to the same server under an identical PoolKey do NOT
         share a digest. That is what preserves the exact-match guarantee here:
         without it an app callback could resolve onto another session's private
-        backend for the same server.
+        backend for the same server. A backend of a dropped server is not returned:
+        it only finishes the calls it runs (:attr:`dropped_servers`).
         """
         async with self._lock:
             backend = self._backends.get(digest)
@@ -948,7 +956,11 @@ class BackendPool:
                     (b for b in self._exclusive.values() if b.storage_digest == digest),
                     None,
                 )
-        if backend is not None and backend.is_alive:
+        if (
+            backend is not None
+            and backend.is_alive
+            and mcp_server_alias(backend.pool_key.server_name) not in self.dropped_servers
+        ):
             return backend
         return None
 
@@ -1416,6 +1428,8 @@ class BackendPool:
         self,
         server_name: str,
         deadline_secs: float = DRAIN_DEADLINE_SECS,
+        *,
+        wait: bool = True,
     ) -> ServerDrain:
         """Recycle every pooled backend of one server so the next acquire boots fresh.
 
@@ -1435,6 +1449,9 @@ class BackendPool:
         respawned, while spawns of other servers are untouched.
         Connection-private backends are counted and left alone (see
         :class:`ServerDrain`).
+
+        ``wait=False`` returns before the idle ones are down, for a caller whose peer
+        waits less than a backend may take to end: their reaps are tracked all the same.
         """
         deadline = time.monotonic() + deadline_secs
         idle: list["Backend"] = []
@@ -1466,7 +1483,7 @@ class BackendPool:
         # they already left _backends, so if teardown cancels this handler
         # mid-drain, shutdown_all still finds and joins their reaps.
         reaps = [self.spawn_shutdown(backend) for backend in idle]
-        if reaps:
+        if reaps and wait:
             await asyncio.shield(asyncio.gather(*reaps))
         return ServerDrain(evicted=len(idle), draining=moved, private=private)
 

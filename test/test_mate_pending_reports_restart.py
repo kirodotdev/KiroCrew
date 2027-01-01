@@ -16,6 +16,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from mate_wake_helpers import wakes_reach_the_model
+from off_loop_helpers import off_loop
 
 from kiro_crew import crew_pause, mate_worker
 from kiro_crew import members as members_mod
@@ -38,17 +40,24 @@ from kiro_crew.testing.wait import (
 THREAD = "member-alpha"
 
 
+class _Thread(SimpleNamespace):
+    """A stand-in chat that, like a real one, can be the key of a weak map."""
+
+    __hash__ = object.__hash__
+
+
 class _State:
     """One gateway process's dashboard state: one crewmate thread, no other slots."""
 
     def __init__(self, *, running: bool = False, present: bool = True):
-        self.thread = SimpleNamespace(
+        self.thread = _Thread(
             key=THREAD,
             agent="alpha",
             mode=members_mod.DM_SLOT_MODE,
             executor="",
             running=running,
             _queue=[],
+            messages=[],
             task=None,
         )
         self._slots = {THREAD: self.thread} if present else {}
@@ -77,9 +86,12 @@ def woken(monkeypatch):
     )
 
     def _dispatch(state, slot, prompt, *, human_seen, sound_automation=None):
-        turns.append((slot.key, prompt, store.load(store.record_path())))
+        # Read off the loop, as the writer does: a read on the loop gets one attempt, which
+        # on Windows can lose to the rename of another thread's removal write.
+        turns.append((slot.key, prompt, off_loop(_kept)))
 
     monkeypatch.setattr(mate_welcome, "dispatch_hidden_turn", _dispatch)
+    wakes_reach_the_model(monkeypatch)
     monkeypatch.setattr(wakes, "page_line", lambda slug: "")
     monkeypatch.setattr(wakes, "board_line", lambda member, mounted=None: "")
     return turns
@@ -139,8 +151,10 @@ async def test_a_report_held_for_a_busy_bot_is_delivered_once_after_a_restart(wo
     assert key == THREAD and "PR #12 is green" in prompt
     # Recorded with no thread to name, as while a restart brings it back.
     assert "/members?member=alpha&session=chat-w1" in prompt
-    # The kept copy was gone before the wake started, so no restart repeats it.
-    assert kept_at_dispatch == {}
+    # The kept copy outlasts the start of the wake and is gone once its prompt goes out
+    # (test_worker_report_before_the_send), so no restart repeats it.
+    assert list(kept_at_dispatch[THREAD]) == ["chat-w1"]
+    assert _kept() == {}
 
     await _restart()
     assert len(woken) == 1
@@ -413,7 +427,7 @@ async def test_a_failed_removal_write_starts_no_wake_until_a_write_lands(woken, 
     real_save = writer._save
     attempted = asyncio.Event()
 
-    def fail_save(snapshot):
+    def fail_save(snapshot, *fenced):
         attempted_loop.call_soon_threadsafe(attempted.set)
         raise OSError(28, "No space left on device")
 
@@ -429,7 +443,8 @@ async def test_a_failed_removal_write_starts_no_wake_until_a_write_lands(woken, 
     await _settle()
     wakes.schedule_flush(state, THREAD)
     await _settle()
-    assert len(woken) == 1 and woken[0][2] == {}
+    assert len(woken) == 1
+    assert _kept() == {}
 
 
 @pytest.mark.asyncio
@@ -484,9 +499,9 @@ async def test_an_over_cap_removal_after_a_post_replace_failure_lands_before_its
     wakes.schedule_flush(state, THREAD)
     await _settle()
 
-    # The writer reads the file back after the failed sync, so the over-cap removal
-    # lands and the report is off disk when its wake starts.
-    assert [(key, THREAD in on_disk) for key, _, on_disk in woken] == [(THREAD, False)]
+    # A record at its cap still takes the write that starts a wake, and the one that
+    # removes its report.
+    assert [key for key, _, _ in woken] == [THREAD]
     assert THREAD not in wakes._pending(state)
     assert "member-beta" in wakes._pending(state)
     assert THREAD not in _kept()
@@ -516,7 +531,7 @@ async def test_a_failed_first_write_of_a_new_report_is_tried_again(woken, monkey
 
 @pytest.mark.asyncio
 async def test_failed_writes_of_several_reports_arm_one_retry(woken, monkeypatch):
-    def fail_save(snapshot):
+    def fail_save(snapshot, *fenced):
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(writer, "_save", fail_save)
@@ -548,12 +563,12 @@ async def test_an_unreadable_record_is_never_replaced_before_it_is_read(woken, m
     _report(before, "chat-w1", "kept from before")
     await _settle()
 
-    real_load = store.load
-    monkeypatch.setattr(store, "load", lambda path: (_ for _ in ()).throw(OSError(5, "EIO")))
+    real_load = store.load_record
+    monkeypatch.setattr(store, "load_record", lambda path: (_ for _ in ()).throw(OSError(5, "EIO")))
     fresh = _State(running=True)
     _report(fresh, "chat-w2", "arrived while unreadable")
     await _settle()
-    monkeypatch.setattr(store, "load", real_load)
+    monkeypatch.setattr(store, "load_record", real_load)
 
     assert list(_kept()[THREAD]) == ["chat-w1"]
 
@@ -793,11 +808,11 @@ async def test_cancelling_a_cron_write_still_delivers_once_when_idle(woken, monk
     entered, release = asyncio.Event(), Event()
     real_save = store.save
 
-    def held_save(path, pending):
+    def held_save(path, pending, *fenced):
         if "cron:hourly" in pending.get(THREAD, {}):
             loop.call_soon_threadsafe(entered.set)
             wait_until(release.is_set)
-        return real_save(path, pending)
+        return real_save(path, pending, *fenced)
 
     def hold_flush_read(slug):
         wait_until(entered.is_set)
@@ -841,11 +856,11 @@ async def test_shutdown_drain_waits_for_the_in_flight_writer(monkeypatch):
     entered, release = asyncio.Event(), Event()
     real_save = store.save
 
-    def held_save(path, pending):
+    def held_save(path, pending, *fenced):
         if THREAD in pending:
             loop.call_soon_threadsafe(entered.set)
             wait_until(release.is_set)
-        return real_save(path, pending)
+        return real_save(path, pending, *fenced)
 
     monkeypatch.setattr(store, "save", held_save)
     state = _State(running=True)
@@ -911,11 +926,11 @@ async def test_timed_out_drain_keeps_the_last_good_file(monkeypatch):
     entered, release = asyncio.Event(), Event()
     real_save = writer._save
 
-    def hold_newer_write(snapshot):
+    def hold_newer_write(snapshot, *fenced):
         if "chat-w2" in snapshot.get(THREAD, {}):
             loop.call_soon_threadsafe(entered.set)
             wait_until(release.is_set)
-        return real_save(snapshot)
+        return real_save(snapshot, *fenced)
 
     monkeypatch.setattr(writer, "_save", hold_newer_write)
     _report(state, "chat-w2", "newer report")
@@ -977,19 +992,20 @@ async def test_two_threads_flushing_together_never_write_a_delivered_report_back
         },
     )
     fresh = _State()
-    fresh._slots[other] = SimpleNamespace(**{**vars(fresh.thread), "key": other, "agent": "beta"})
+    fresh._slots[other] = _Thread(**{**vars(fresh.thread), "key": other, "agent": "beta"})
 
     await wakes.restore_pending_reports(fresh)
     await _settle()
 
     assert sorted(key for key, _, _ in woken) == [THREAD, other]
-    assert [kept_at_dispatch.get(key) for key, _, kept_at_dispatch in woken] == [None, None]
     assert _kept() == {}
+    await _restart()
+    assert len(woken) == 2
 
 
 @pytest.mark.asyncio
 async def test_a_cron_report_with_a_failed_write_stays_claimed_for_one_retry(monkeypatch):
-    def fail_save(snapshot):
+    def fail_save(snapshot, *fenced):
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(writer, "_save", fail_save)
@@ -1060,11 +1076,11 @@ async def test_shutdown_saves_a_report_queued_behind_an_in_flight_write(monkeypa
     release_writer = Event()
     real_save = store.save
 
-    def held_save(path, pending):
+    def held_save(path, pending, *fenced):
         if THREAD in pending:
             loop.call_soon_threadsafe(entered.set)
             wait_until(release.is_set)
-        return real_save(path, pending)
+        return real_save(path, pending, *fenced)
 
     monkeypatch.setattr(store, "save", held_save)
     state = _State(running=True)
@@ -1321,7 +1337,7 @@ async def test_a_newer_same_worker_report_does_not_keep_the_delivered_reply_on_d
     await _settle()
 
     assert woken and "PR #12 is green" in woken[0][1]
-    assert THREAD not in woken[0][2]
+    assert THREAD not in _kept()
 
 
 @pytest.mark.asyncio
@@ -1356,7 +1372,7 @@ async def test_a_failed_write_cannot_acknowledge_an_unchanged_stale_read_back(wo
     await _settle()
 
     assert woken and "PR #12 is green" in woken[0][1]
-    assert THREAD not in woken[0][2]
+    assert THREAD not in _kept()
     if len(woken) == 1:
         assert wakes._pending(state)[THREAD]["chat-w1"]["reply"] == "x" * 3000
     else:

@@ -114,6 +114,7 @@ _DECLARED_FOR_OTHER_OWNERS = frozenset(
         "_cron_quarantine",
         "_force_exit_claimed",
         "_ctrl_c_marking",
+        "_overnight_yeses",
         "_shutdown_step",
     }
 )

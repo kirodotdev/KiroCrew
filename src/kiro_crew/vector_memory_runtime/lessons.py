@@ -714,7 +714,13 @@ _NO_BLOB_SQL = "".join(
 )
 
 
-def get_lessons(store: VectorMemoryStore, limit: int | None = None, offset: int = 0) -> list[dict]:
+def get_lessons(
+    store: VectorMemoryStore,
+    limit: int | None = None,
+    offset: int = 0,
+    *,
+    after_key: str | None = None,
+) -> list[dict]:
     """Return lesson.* entries ordered by most recently updated.
 
     ``offset`` skips that many of the NEWEST rows and is honoured only with
@@ -725,10 +731,18 @@ def get_lessons(store: VectorMemoryStore, limit: int | None = None, offset: int 
 
     Rows sharing one ``updated_at`` (routine on a coarse Windows clock) are ordered
     by ``key``, so :func:`rank_lessons` ties and a paged ``LIMIT/OFFSET`` walk run
-    over a total order and never skip or repeat a row. ``key`` is unique in both
-    lineages (``rowid`` is not readable through the crew view); its md5 order gives
-    the same order on every read, not recency.
+    over a total order and never skip or repeat a row while no lesson is written.
+    ``key`` is unique in both lineages (``rowid`` is not readable through the crew
+    view); its md5 order gives the same order on every read, not recency.
+
+    ``after_key`` reads in ``key`` order instead, only the rows whose key sorts after
+    it (``""`` reads from the first): a keyset page for a reader that resumes between
+    pages (a memory move), since an edit moves a lesson's ``updated_at``, never its key.
     """
+    if after_key is not None:
+        sql = _lesson_rows_sql(store, _LESSON_COLUMNS) + " AND key > ? ORDER BY key LIMIT ?"
+        rows = store._fetch_all_locked(sql, (after_key, -1 if limit is None else limit))
+        return [dict(r) for r in rows]
     sql = _lesson_rows_sql(store, _LESSON_COLUMNS) + " ORDER BY updated_at DESC, key"
     # On the same concurrent context-injection path as get_semantic_context
     # (get_lessons_context runs on executor threads while lesson writes are
@@ -1032,7 +1046,7 @@ def get_lessons_context(
     ``rank_lessons``), then emitted until *cap* characters are used. Ranking is
     relevance-only — neither ``source`` nor ``confidence`` contributes — so an
     unrelated user-taught rule cannot displace a relevant inferred one, unless
-    *authority_order* is ``enforce``.
+    *authority_order* is ``enforce`` or ``newest_first``.
 
     Args:
         query_text: Request to rank against. Empty keeps recency order for
@@ -1059,7 +1073,9 @@ def get_lessons_context(
         authority_order: ``memory.rule_authority_order`` for a background
             read (:mod:`kiro_crew.memory_rule_authority`). ``off`` keeps the
             rule block's order; ``enforce`` orders the rule block by authority level, keeping the
-            authored-before-untagged split and request relevance inside a level.
+            authored-before-untagged split and request relevance inside a level;
+            ``newest_first`` does the same and then puts the newest user-taught
+            rules at the head (``memory_rule_authority.newest_taught_first``).
         lesson_fold: ``memory.lesson_fold`` for a background read
             (:mod:`kiro_crew.memory_lesson_fold`). ``off`` keeps the rule block;
             ``enforce`` leaves folded rows out of the rule block and says how
@@ -1152,11 +1168,11 @@ def get_lessons_context(
             else:
                 authored.append(entry)
         order_mode = rule_authority_order_mode_from(authority_order)
-        # ``enforce`` puts the authority level ahead of the authored-first split,
-        # which still holds inside a level, as does request relevance. Same rows,
-        # so the room below is the same under every mode.
+        # Every mode but ``off`` puts the authority level ahead of the authored-first
+        # split, which still holds inside a level, as does request relevance. Same
+        # rows, so the room below is the same under every mode.
         directives = authored + untagged
-        if order_mode == _rule_authority.MODE_ENFORCE:
+        if order_mode != _rule_authority.MODE_OFF:
             directives = _rule_authority.by_authority(directives)
         fold_header = ""
         if fold_space is not None:
@@ -1176,6 +1192,9 @@ def get_lessons_context(
                 would_drop=sorted(folded),
                 pairs=pairs,
             )
+        if order_mode == _rule_authority.MODE_NEWEST_FIRST:
+            # The fold keeps every user-taught rule, so each rule that leads is in *directives*.
+            directives = _rule_authority.newest_taught_first(directives, entries)
         unclassified = len(untagged)
         # Scrubbed for the block only: ranking, the fold and the topic index read
         # the stored text.
@@ -1209,7 +1228,7 @@ def get_lessons_context(
                 if not hard_cap or len(whole) <= hard_cap
                 else tighter_lesson_budget(cap, hard_cap)
             )
-        if order_mode == _rule_authority.MODE_ENFORCE:
+        if order_mode != _rule_authority.MODE_OFF:
             injection_receipts.record_stage(
                 injection_receipts.RULE_AUTHORITY_ORDER,
                 mode=order_mode,

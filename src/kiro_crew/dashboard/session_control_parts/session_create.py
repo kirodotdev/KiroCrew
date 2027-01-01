@@ -26,6 +26,7 @@ from kiro_crew.config.sections import (
     worker_session_defaults,
 )
 from kiro_crew.crew_log import emit as crew_log_emit
+from kiro_crew.dashboard import yolo_lineage
 from kiro_crew.dashboard.approval_inheritance import inherit_posture
 from kiro_crew.dashboard.chat_delivery import sanitize_outbound
 from kiro_crew.dashboard.chat_folders import (
@@ -73,7 +74,10 @@ from kiro_crew.dashboard.session_control_parts.session_create_pins import (  # n
     _inherited_pin_foreign_to_child,
     _model_pin_refusal,
 )
-from kiro_crew.dashboard.session_control_parts.session_titles import _clean_new_session_title
+from kiro_crew.dashboard.session_control_parts.session_titles import (
+    _clean_new_session_title,
+    _refuse_key_shaped_title,
+)
 from kiro_crew.dashboard.session_control_parts.target_authorization import (
     _refuse_ineligible_creator,
     _refuse_moved_caller_identity,
@@ -1189,6 +1193,9 @@ async def create_session(
     # Ahead of the rate guard: a conductor mode crew the person paused starts no new
     # member until Resume all, from its root or from any member of its crew.
     _refuse_if_crew_paused(caller_key, live_caller)
+    # A title that is another live session's key would make that key ambiguous.
+    # Checked after every caller gate, so a refused caller cannot probe keys.
+    _refuse_key_shaped_title(state, clean_title)
     admitted = (
         has_create_budget(SESSION_CREATE, caller_key)
         if dry_run
@@ -1654,6 +1661,9 @@ async def create_session(
 
     await create_guards.say_create_line(guard_line, caller_session_key, state, slot)
     schedule_eager_spawn(state, slot)
+    # The slot this create allocated, for its ask; a ready worker's create keeps it
+    # for ``take`` and links nothing (``ready_worker``).
+    yolo_lineage.opened(slot)
     lineage_recorded = not edge_waits_for_take() and await _record_spawn(caller_key, slot)
     _audit(
         caller_session_key=caller_key,

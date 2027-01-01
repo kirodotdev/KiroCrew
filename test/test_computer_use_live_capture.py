@@ -183,7 +183,7 @@ def _tick(svc: ComputerUseService) -> ls.LiveFrame:
 class TestOneTick:
     def test_the_walk_comes_before_the_capture_and_the_capture_between_two_reads(self, live, desk):
         result = MacOSBackend().live_frame(_APP, _REQ)
-        assert desk.events == ["lock", "walk", "read", "encode", "read", "walk"]
+        assert desk.events == ["lock", "walk", "read", "encode", "read", "walk", "lock"]
         assert result.ok and result.snapshot is not None
         assert result.snapshot.image_jpeg == _JPEG
         assert (result.snapshot.image_width, result.snapshot.image_height) == (960, 640)
@@ -348,7 +348,7 @@ class TestTheWalkBetweenFrames:
         backend.live_frame(_APP, _REQ)
         desk.events.clear()
         result = backend.live_frame(_APP, _REQ)
-        assert desk.events == ["lock", "read", "encode", "read", "walk"]
+        assert desk.events == ["lock", "read", "encode", "read", "walk", "lock"]
         assert result.snapshot is not None and result.snapshot.image_jpeg == _JPEG
 
     def test_a_new_walk_budget_walks_afresh_and_a_new_rung_does_not(self, live, desk):
@@ -532,6 +532,13 @@ class TestTheSession:
         assert desk.events == ["lock"]
         assert _tick(_service()).reason == ls.REASON_SCREEN_LOCKED
 
+    def test_a_screen_that_locks_during_the_tick_drops_its_frame(self, live, desk, monkeypatch):
+        answers = iter([False, True])
+        monkeypatch.setattr(session_macos, "screen_locked", lambda: next(answers))
+        result = MacOSBackend().live_frame(_APP, _REQ)
+        assert len(desk.encoded) == 1
+        assert (result.ok, result.text, result.snapshot) == (False, ls.REASON_SCREEN_LOCKED, None)
+
     def test_no_desktop_session_holds_the_frame_before_any_read(self, live, desk, monkeypatch):
         monkeypatch.setattr(
             session_macos, "dispatch_cause", lambda: session_macos.CAUSE_OUTSIDE_WINDOW_SERVER
@@ -712,6 +719,7 @@ class TestOneWindowsTick:
             "encode",
             "read",
             "walk",
+            "desktop",
         ]
         assert result.ok and result.snapshot is not None
         assert result.snapshot.image_jpeg == _JPEG
@@ -1024,6 +1032,13 @@ class TestTheWindowsSession:
         assert (result.ok, result.text) == (False, ls.REASON_SCREEN_LOCKED)
         assert win.events == ["desktop"]
         assert _win_tick().reason == ls.REASON_SCREEN_LOCKED
+
+    def test_a_session_that_locks_during_the_tick_drops_its_frame(self, live_win, win, monkeypatch):
+        answers = iter([True, False])
+        monkeypatch.setattr(windows_desktop, "input_desktop_reachable", lambda: next(answers))
+        result = WindowsBackend().live_frame(_WIN_APP, _REQ)
+        assert len(win.encoded) == 1
+        assert (result.ok, result.text, result.snapshot) == (False, ls.REASON_SCREEN_LOCKED, None)
 
     def test_an_unreadable_input_desktop_refuses_nothing(self, live_win, win):
         win.reachable = None

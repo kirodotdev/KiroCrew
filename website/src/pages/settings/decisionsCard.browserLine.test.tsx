@@ -33,6 +33,10 @@ import './DecisionsProviderPicker'
 const CARD_DRAWS = namedCeiling('CARD_DRAWS', 5000)
 
 const COPY = en.pages.developer.featurePreviewsTab as Record<string, string>
+/** The moved warning's whole text where it names both addresses. */
+const movedText = (agreed: string, current: string) => COPY.decisions_endpoint_moved
+  + COPY.decisions_endpoint_moved_agreed.replace('{{address}}', agreed)
+  + COPY.decisions_endpoint_moved_current.replace('{{address}}', current)
 const HOSTED = 'https://api.typesafe.ai/v1/systemone'
 const LOCAL = 'http://127.0.0.1:8102/v1/systemone'
 const SAGEMAKER = 'sagemaker://decisions?region=us-west-2'
@@ -234,9 +238,9 @@ describe('each sentence says what the gate does (test_decisions_gate_table.py wr
   const ELSEWHERE: Record<string, readonly string[]> = {
     'what a switch, a limit or an option does': [
       'egress', 'egress_local', 'egress_others', 'tool_args', 'tool_args_desc', 'compaction', 'compaction_desc', 'memory_text', 'memory_text_desc', 'history_desc', 'history_desc_summary',
-      'history_pointer', 'what_skills_select', 'what_message_steer', 'provider_jev_detail', 'provider_sagemaker_detail',
+      'history_pointer', 'provider_jev_detail', 'provider_sagemaker_detail',
       'nudge_evidence', 'nudge_evidence_desc', 'nudge_evidence_desc_small', 'nudge_evidence_hint', 'judge_provider_auto_desc',
-      'browser', 'browser_desc', 'browser_desc_fast', 'browser_desc_limits', 'browser_images', 'browser_images_desc', 'desktop_text', 'desktop_text_desc', 'desktop_app_text_desc', 'desktop_app_text_hint', 'desktop_app_text_guard', 'desktop_app_text_hint_password', 'text_keys', 'text_limits',
+      'browser', 'browser_desc', 'browser_desc_fast', 'browser_desc_limits', 'browser_images', 'browser_images_desc', 'desktop_app_text_desc', 'desktop_app_text_hint', 'desktop_app_text_guard', 'desktop_app_text_hint_password', 'text_keys', 'text_limits',
     ],
     'held to the table by SAYS above': ['egress_start_both', 'egress_start_outlines', 'egress_agree_both', 'egress_agree_outlines', 'egress_on_both', 'egress_on_outlines', 'egress_on_no_images'],
     'held to the table by the rule above': ['judge_lane_note', 'judge_lane_note_auto_on', 'judge_lane_note_every_loop', 'nudge_evidence_own_small', 'endpoint_moved', 'provider_none_detail', 'point_refused', 'points_refused'],
@@ -434,8 +438,9 @@ describe('the card draws that line under the note', () => {
     stubHostedProvider({ configured_endpoint: data.configured_endpoint, loopback: data.configured_endpoint === LOCAL })
     renderSection()
     const moved = await screen.findByTestId('decisions-endpoint-moved', {}, CARD_DRAWS)
-    expect(moved.textContent).toBe(COPY.decisions_endpoint_moved)
-    expect(screen.getAllByText(COPY.decisions_endpoint_moved)).toHaveLength(1)
+    expect(moved.textContent).toBe(
+      movedText('https://other.example/v1/systemone', data.configured_endpoint),
+    )
     // The warning, then what agreeing starts, then the note, now with its condition.
     const note = moved.nextElementSibling
     expect(note?.id).toBe('decisions-egress-note')
@@ -449,6 +454,26 @@ describe('the card draws that line under the note', () => {
     expect(COPY.decisions_endpoint_moved).toContain('Turn this off and on again to agree to the new address.')
     expect(line).not.toContain('off and on again')
     expect(line).toContain('gree')
+  })
+
+  it.each([
+    ['a user name, a password, a query and a fragment', 'https://reader:hunter2@old.example:8443/v1/systemone?key=hunter2#hunter2', 'https://old.example:8443/v1/systemone'],
+    ['a SageMaker address', 'sagemaker://old?region=eu-west-1&key=hunter2', 'sagemaker://old?region=eu-west-1'],
+    ["an edition's entry", 'edition://house', 'House model'],
+    ['none recorded', '', null],
+    ['no address', 'reader:hunter2@old.example', null],
+    ['one that differs only in what is not shown', `${HOSTED}?key=hunter2`, null],
+  ])('names the address agreed to earlier without what may be secret: %s', async (_name, endpoint, shown) => {
+    cleanup()
+    stubGateway({ ...answer(true, true, null, HOSTED, true, true), endpoint })
+    stubHostedProvider({ configured_endpoint: HOSTED, entries: [{ id: 'house', label: 'House model' }] })
+    renderSection()
+    const moved = await screen.findByTestId('decisions-endpoint-moved', {}, CARD_DRAWS)
+    const text = shown === null
+      ? COPY.decisions_endpoint_moved
+      : movedText(shown, HOSTED)
+    await waitFor(() => expect(moved.textContent).toBe(text), CARD_DRAWS)
+    expect(document.body.innerHTML).not.toContain('hunter2')
   })
 
   it.each([
@@ -565,6 +590,34 @@ describe('a switch whose earlier grant lapsed says why it is off', () => {
     const other = scope === 'memory_text' ? 'nudge_evidence' : 'memory_text'
     await openSwitch(PANEL[other], other)
     expect(screen.queryByTestId('decisions-scope-lapsed')).toBeNull()
+  })
+
+  /** What a screen reader hears of a point's row, after its name. */
+  const described = (scope: string) =>
+    document.getElementById(pointRow(PANEL[scope]).getAttribute('aria-describedby') ?? '')?.textContent ?? ''
+
+  it.each(Object.keys(PANEL))('%s, on its row in the list, in words and to a screen reader', async scope => {
+    cleanup()
+    stubGateway(consentOf(true, { lapsed_scopes: [scope] }))
+    renderSection()
+    const mark = await screen.findByTestId('decisions-row-lapsed', {}, CARD_DRAWS)
+    expect(pointRow(PANEL[scope]).contains(mark)).toBe(true)
+    expect(mark.textContent).toBe(COPY.decisions_point_ok_lapsed)
+    expect(described(scope)).toMatch(new RegExp(` ${COPY.decisions_point_ok_lapsed}$`))
+  })
+
+  it.each([
+    ['never on', consentOf(true)],
+    ['on again', consentOf(true, { memory_text: true, lapsed_scopes: ['memory_text'] })],
+    ['Decisions off', consentOf(false, { lapsed_scopes: ['memory_text'] })],
+    ['the address moved', consentOf(true, { permits: false, lapsed_scopes: ['memory_text'] })],
+  ])('its row says nothing where its panel says nothing: %s', async (_name, data) => {
+    cleanup()
+    stubGateway(data)
+    renderSection()
+    await waitFor(() => expect(pointRow(PANEL.memory_text)).toBeInTheDocument(), CARD_DRAWS)
+    expect(screen.queryByTestId('decisions-row-lapsed')).toBeNull()
+    expect(described('memory_text')).not.toContain(COPY.decisions_point_ok_lapsed)
   })
 
   it('says nothing to an owner who never turned it on, or who has turned it on again', async () => {

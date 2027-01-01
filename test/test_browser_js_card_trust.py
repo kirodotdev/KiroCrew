@@ -12,14 +12,16 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from browser_upload_helpers import sent
 from test_browser_ops_route import _install, _no_stream, _Supervisor
 from test_browser_upload_site_grant import _labels, _no_sites, _on_page, _person, _ran_ok
 
 from kiro_crew import browser_host_trust as bht
 from kiro_crew.browser_harness import live_hub as hub_mod
+from kiro_crew.browser_harness.relay import RelayClosed
 from kiro_crew.dashboard.handlers import browser_card_ask as card
 from kiro_crew.dashboard.handlers import browser_ops as mod
 from kiro_crew.validation import validate_ask_user_question
@@ -32,6 +34,8 @@ _JS = {"expression": "document.title"}
 
 @pytest.fixture(autouse=True)
 def _quiet(_floor_monkeypatch: pytest.MonkeyPatch) -> Any:
+    # The synthetic app slot belongs to an installed app with an acting browser.
+    _floor_monkeypatch.setattr(mod.browser_sites, "app_browser_mode", lambda app: "act")
     _floor_monkeypatch.setattr(mod, "_sel", lambda: MagicMock())
     _floor_monkeypatch.setattr(bht, "_pending", {})
     hub_mod.reset_live_hub()
@@ -63,6 +67,11 @@ def test_every_browser_step_card_is_answered_by_a_choice_alone(
 ) -> None:
     (question,) = card.card_questions(op, args, shown="x", trust_host=_HOST)
     assert question[card.CHOICES_ONLY] is True
+    # What the panel's small window shows says nothing of how else it is answered.
+    allow, trust, deny = question["options"]
+    assert allow[card.SHORT] == f"This step {card.OPS[op]}."
+    assert len(allow[card.SHORT]) < 90 and trust[card.SHORT] == ""
+    assert card.SHORT not in deny
 
 
 def test_an_agent_s_own_question_cannot_hide_the_box() -> None:
@@ -159,6 +168,119 @@ async def test_a_tab_that_moved_while_the_js_trust_card_waited_runs_nothing(
     done, _ = await mod.run_browser_op(_SESSION, "js", _JS, state=state, approval=first["ask_id"])
     assert done["code"] == bht.SCOPE_CHANGED_CODE and ran == []
     assert state._slots["chat-1"]._trusted_patterns == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("op", "args"), [("js", _JS), ("cdp", {"method": "Runtime.evaluate", "params": {}})]
+)
+@pytest.mark.parametrize("moved", [True, False])
+async def test_a_plain_allow_runs_only_on_the_site_the_tab_was_on(
+    monkeypatch: pytest.MonkeyPatch, op: str, args: dict[str, Any], moved: bool
+) -> None:
+    sup = _on_site(monkeypatch)
+    ran: list[str] = []
+
+    async def _op(op: str, args: dict, ctx: Any, supervisor: Any, *_caller: Any) -> dict:
+        ran.append(op)
+        return {"ok": True}
+
+    monkeypatch.setattr(mod.browser_sign_in, "run_op", _op)
+    rows: list[str] = []
+    monkeypatch.setattr(mod, "_audit", lambda _req, outcome, *_code: rows.append(outcome))
+    state = _person()
+    first, _ = await mod.run_browser_op(_SESSION, op, args, state=state)
+    # Another page of the same site is still the site the person said yes on.
+    url = "https://evil.example/" if moved else f"https://{_HOST}/other"
+    sup.tab = {"targetId": "T1", "url": url, "title": "t"}
+    state.answer(first["ask_id"], card.ALLOW)
+    done, _ = await mod.run_browser_op(_SESSION, op, args, state=state, approval=first["ask_id"])
+    if moved:
+        assert done["code"] == bht.SCOPE_CHANGED_CODE and ran == []
+        assert _HOST in done["error"] and "did not run" in done["error"]
+    else:
+        assert done.get("ok") is True and ran == [op]
+    assert rows == ["pending", "denied" if moved else "allowed"]
+    # An Allow is for one step: it never becomes a site grant.
+    assert state._slots["chat-1"]._trusted_patterns == set()
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_call_from_another_site_gets_its_own_card(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _on_site(monkeypatch)
+    state, call = _person(), {"method": "Page.reload"}
+    first, _ = await mod.run_browser_op(_SESSION, "cdp", call, state=state)
+    again, _ = await mod.run_browser_op(_SESSION, "cdp", call, state=state)
+    _on_page("https://other.example/")
+    moved, _ = await mod.run_browser_op(_SESSION, "cdp", call, state=state)
+    assert first["ask_id"] == again["ask_id"] != moved["ask_id"]
+
+
+@pytest.mark.parametrize(
+    ("op", "args", "bound"),
+    [
+        ("js", {"expression": "1"}, True),
+        ("js", {"expression": "1", "target_id": "T2"}, False),
+        ("cdp", {"method": "Page.reload"}, True),
+        # ``cdp`` and ``upload`` read no ``target_id``, so it changes nothing for them.
+        ("cdp", {"method": "Page.reload", "target_id": "T2"}, True),
+        ("upload", {"paths": ["a.txt"], "target_id": "T2"}, True),
+        # Nor does a page method read ``params.targetId``; a ``Target`` one does.
+        ("cdp", {"method": "Page.reload", "params": {"targetId": "T2"}}, True),
+        ("cdp", {"method": "Target.getTargetInfo", "params": {"targetId": "T2"}}, False),
+        ("cdp", {"method": "Target.getTargetInfo"}, True),
+        ("cdp", {"method": "Target.getTargets"}, False),
+        ("cdp", {"method": "Browser.getVersion"}, False),
+        ("http_get", {"url": "https://example.com/"}, False),
+    ],
+)
+def test_the_card_keeps_the_site_only_for_a_step_on_the_page(
+    op: str, args: dict[str, Any], bound: bool
+) -> None:
+    assert card._acts_on_current_tab(op, args) is bound
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answers", [True, False], ids=["browser-answers", "browser-silent"])
+@pytest.mark.parametrize(
+    ("op", "args"), [("js", _JS), ("cdp", {"method": "Page.reload"}), ("upload", None)]
+)
+async def test_a_page_that_moved_before_the_card_opened_is_the_card_s_site(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    op: str,
+    args: dict[str, Any] | None,
+    answers: bool,
+) -> None:
+    """A sign-in that redirects once its op has ended: the hub still holds the old page."""
+    sup = _on_site(monkeypatch)
+    hub_mod.get_live_hub().bind_target(bht.browser_session_key(_SESSION), "T1")
+    landed = "https://home.example/"
+    sup.tab = {"targetId": "T1", "url": landed, "title": "t"}
+    info = {"targetInfo": {"targetId": "T1", "url": landed}}
+    sup.relay.send = AsyncMock(
+        **({"return_value": info} if answers else {"side_effect": RelayClosed("gone")})
+    )
+    monkeypatch.setattr(mod.browser_sign_in, "run_op", _ran_ok)
+    if args is None:
+        monkeypatch.setenv("HOME", str(tmp_path))
+        (tmp_path / "a.pdf").write_bytes(b"pdf")
+        args = sent({"ref": "e4", "path": str(tmp_path / "a.pdf")})
+    state = _person()
+    first, _ = await mod.run_browser_op(_SESSION, op, args, state=state)
+    sup.relay.send.assert_awaited_once_with("Target.getTargetInfo", {"targetId": "T1"})
+    site = "home.example" if answers else _HOST
+    if op != "cdp":
+        assert _labels(state) == [card.ALLOW, card.trust_label(site), card.DENY]
+    state.answer(first["ask_id"], card.ALLOW)
+    done, _ = await mod.run_browser_op(_SESSION, op, args, state=state, approval=first["ask_id"])
+    if answers:
+        assert done.get("ok") is True
+    else:
+        # Unknown where the page is: the step waits for a look, it never runs unseen.
+        assert done["code"] == bht.SCOPE_CHANGED_CODE
 
 
 @pytest.mark.asyncio

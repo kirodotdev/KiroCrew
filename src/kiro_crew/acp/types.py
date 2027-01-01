@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.acp.cost_last_seen import evicted_count, last_seen_cost, note_cost_reading
 from kiro_crew.acp.provider_labels import (  # noqa: F401 - re-exported for existing importers
     PROVIDER_LABEL_ANTIGRAVITY,
     PROVIDER_LABEL_BY_BACKEND,
@@ -530,6 +531,9 @@ KIRO_CLI_CLIENT_APPLICATION = "kirocrew"
 # ``tools`` list, which the engine applies, and Crew's own gate still answers
 # each call.
 #
+# ``settings.knowledge`` creates the ``knowledge`` tool; the spawn sends kiro-cli's
+# ``chat.enableKnowledge`` in its place (acp-client.md, KAS knowledge).
+#
 # ``hooks`` stays undeclared although ``acp/kas_wire.py`` serves all three of its
 # methods. Kiro Crew's own turn loop already fires every hook event this surface
 # can serve for a KAS session, and its PreToolUse can BLOCK a tool on exit 2;
@@ -566,7 +570,7 @@ KAS_CLIENT_CAPABILITIES: dict = {
     **ACP_CLIENT_CAPABILITIES,
     "_meta": {
         "kiro": {
-            "settings": {"codeIntelligence": {"enabled": True}},
+            "settings": {"codeIntelligence": {"enabled": True}, "knowledge": {"enabled": True}},
             "openExternalUrl": True,
             "userInput": True,
             "approveForMeOption": True,
@@ -740,6 +744,8 @@ class JsonRpcMessage:
     #: itself (``live_source.wake_began``); 0 once a queue asked and it starts none. Not part
     #: of the wire format.
     live_turn: int | None = field(default=None, compare=False, repr=False)
+    #: Set on the stand-in for a tool result the reader dropped as oversize. Not wire.
+    output_dropped: bool = field(default=False, compare=False, repr=False)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "JsonRpcMessage":
@@ -833,38 +839,18 @@ class TurnUsage:
     unbilled_answers: int = 0
 
 
-#: Bounds on the request ids one turn carries (``kas_wire.turn_request_ids``).
-MAX_TURN_REQUEST_IDS = 256
-
-
-def merge_request_ids(left: object, right: object) -> tuple[tuple[str, ...], int]:
-    """*left*'s request ids, then *right*'s new ones, capped, and how many the cap cut.
-
-    The union two attempts of one turn report: each attempt's frame lists only
-    the requests it made, and a frame replayed into a later attempt repeats ids
-    already counted. A side that is not a tuple of strings adds nothing. The
-    count is the distinct ids left out at ``MAX_TURN_REQUEST_IDS``. Never raises.
-    """
-    out: list[str] = []
-    cut: set[str] = set()
-    for side in (left, right):
-        if not isinstance(side, tuple):
-            continue
-        for rid in side:
-            if not isinstance(rid, str) or rid in out:
-                continue
-            if len(out) < MAX_TURN_REQUEST_IDS:
-                out.append(rid)
-            else:
-                cut.add(rid)
-    return tuple(out), len(cut)
-
-
 # The command a shell tool's params stand for lives in its own module by size; both names
 # stay importable from here.
 from kiro_crew.acp.types_command import (  # noqa: E402,F401 - re-exported for importers
     _command_from_tool_params,
     _normalize_to_kebab,
+)
+
+# The request-id cap and merge live in their own module by size; both names stay
+# importable from here.
+from kiro_crew.acp.types_request_ids import (  # noqa: E402,F401 - re-exported for importers
+    MAX_TURN_REQUEST_IDS,
+    merge_request_ids,
 )
 
 
@@ -908,8 +894,9 @@ class AcpEvent:
     #: Set on ``EVENT_MODEL_FALLBACK``: the engine's fallback decision, an
     #: ``engine_fallback.ModelFallbackNotice``. ``None`` on every other event.
     model_fallback: Any = None
-    #: A ``HarnessNotice``, or a ``raw_sdk_tasks`` ``TaskEndNotice`` / ``RetryNotice``,
-    #: on ``EVENT_HARNESS_NOTICE``; a ``HarnessNotice`` on the chunk an adapter notice rides.
+    #: A ``HarnessNotice``, a ``raw_sdk_tasks`` ``TaskEndNotice`` / ``RetryNotice`` or a
+    #: ``kas_wait_notices`` ``WaitNotice`` on ``EVENT_HARNESS_NOTICE``; a ``HarnessNotice``
+    #: on the chunk an adapter notice rides.
     harness_notice: Any = None
     #: True when Kiro Crew fabricated this terminal event because the provider
     #: omitted its result frame. Consumers must not treat it as raw completion
@@ -960,6 +947,8 @@ class AcpEvent:
     hook_tool_output: str = ""
     #: True when ``hook_tool_output`` holds only part of the redacted result.
     hook_tool_output_cut: bool = False
+    #: True when the result was dropped as oversize and ``tool_output`` is the notice.
+    tool_output_dropped: bool = False
     #: ``(fingerprint, section)`` for every credential redacted from the result,
     #: from ``security.credential_sources.tool_output_fingerprints``. Keyed
     #: digests only: the dashboard uses them to name where a credential in a
@@ -1013,6 +1002,12 @@ class AcpEvent:
     #: layer: a consumer that re-parsed the text would be re-deciding a protocol
     #: question it does not own.
     control_notice: bool = False
+    notice_proven: bool = False  #: The frame proves the adapter wrote it (``TextNotice.proven``).
+    #: On ``EVENT_STEER_CONSUMED``: the steer is a background job's notice, not a message.
+    job_notice: bool = False
+    #: On ``EVENT_STEER_CONSUMED``: the engine's notice about work that runs beside the turn (a
+    #: job, a workflow's step or end). It is read only once the text before it is complete.
+    side_notice: bool = False
     #: True when this ``agent_message_chunk`` named no ``messageId``. Provenance
     #: only, and only meaningful for a harness in
     #: ``ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR``: there model text always names
@@ -1045,7 +1040,7 @@ class AcpEvent:
     #: echoes when their frame was fanned out, and by the MCP registration
     #: notifications when the frame did not name this session -- a registration
     #: frame MAY carry a ``params.sessionId``, and one that does is owned by the
-    #: session it names. A ``session/update`` names its session by protocol and is
+    #: session it names. An engine wait (``kas_wait_notices``) always sets it. A ``session/update`` names its session by protocol and is
     #: routed to it, so its events leave the flag clear.
     #: The same event kind reached through a routed ``session/update`` (the KAS
     #: sub-agent lifecycle path) leaves it False, because that frame belongs to
@@ -1244,6 +1239,8 @@ class AcpEvent:
     child_calls_marked: bool = False
     #: KAS ``_meta.kiro.autoApproval.by`` (``classifier``/``preset``) on a request, else ``""``.
     kas_auto_approval: str = ""
+    #: KAS's line on a call it found unsafe and left to a person (``flagged_reason``), else ``""``.
+    kas_flagged: str = ""
     #: True when the shell this request's command would run in on Windows is KNOWN
     #: to start without loading a profile (``kas_engine_features.engine_shell_loads_no_profile``).
     #: False keeps the name-grant profile refusal.
@@ -1270,6 +1267,8 @@ class AcpEvent:
     #: ``administration`` (``permission_requests.kas_managed_ask``). Engine-written,
     #: like ``harness_tool_id``; False on every other harness.
     kas_managed_ask: bool = False
+    #: KAS's folder round of a shell call, read as a listing (``kas_folder_round``).
+    folder_round: bool = False
     #: The kiro-cli read built-in (``fs_read``, ``web_fetch``, ...) a claude
     #: permission request is for, mapped from the ``_meta.claudeCode.toolName``
     #: claude-agent-acp stamped on the preceding ``tool_call`` frame. Set only on
@@ -1398,6 +1397,7 @@ class AcpEvent:
             and self.mcp_identity_trusted
             and self.shell_classified
             and not self.is_shell
+            and not self.folder_round
             and not self.mcp_server_name
             and isinstance(self.raw_tool_params, dict)
         )
@@ -1613,6 +1613,10 @@ class AcpPromptStats:
     request_ids_dropped: int = 0
     # See ``TurnUsage.unbilled_answers``. PER-TURN.
     unbilled_answers: int = 0
+    # The model Claude Code's last answer came from, ``""`` when it gave no usable name and
+    # None when it said nothing of one (``parse_usage_model``). PER-TURN.
+    answered_by: str | None = None
+    thinking_chunks: int = 0  # PER-TURN
 
     def carry_over(self) -> "AcpPromptStats":
         """Return fresh per-turn stats carrying this turn's context state.
@@ -1708,16 +1712,18 @@ class AcpPromptStats:
         own transcript, so the counter does NOT restart at zero: it carries the
         session's whole lifetime spend. A baseline measured on this same session
         (the adapter process restarted under a live client) still describes
-        that ledger and is kept. Any other baseline -- a fresh client after a
-        gateway restart, or one measured on a different session -- cannot, so
-        the next reading is adopted as the baseline instead of billed.
+        that ledger and is kept. A fresh handle in the same process starts from
+        the last reading this process saw (``cost_last_seen``). A session never
+        measured here -- after a gateway restart, or on a different session --
+        has no baseline, so the next reading is adopted instead of billed.
         """
         sid = session_id or ""
         if sid and sid == self.cost_baseline_sid and not self.cost_baseline_unknown:
             return
-        self.cost_session_usd = 0.0
+        seen = last_seen_cost(sid)
+        self.cost_session_usd = seen or 0.0
         self.cost_baseline_sid = sid
-        self.cost_baseline_unknown = True
+        self.cost_baseline_unknown = seen is None
 
     def apply_cost_cumulative(self, cumulative: float) -> None:
         """Fold a session-cumulative cost reading into the per-turn delta.
@@ -1739,12 +1745,15 @@ class AcpPromptStats:
         if self.cost_baseline_unknown:
             logger.warning(
                 "cost baseline unknown for restored session %s: adopting "
-                "cumulative $%.6f as the baseline; this reading bills $0",
+                "cumulative $%.6f as the baseline; this reading bills $0 "
+                "(%d measured sessions dropped at the cache cap so far)",
                 self.cost_baseline_sid or "(unknown)",
                 cumulative,
+                evicted_count(),
             )
             self.cost_baseline_unknown = False
             self.cost_session_usd = cumulative
+            note_cost_reading(self.cost_baseline_sid, cumulative)
             return
         delta = cumulative - self.cost_session_usd
         if delta < 0:
@@ -1758,6 +1767,7 @@ class AcpPromptStats:
             delta = 0.0
         self.cost_usd += delta
         self.cost_session_usd = cumulative
+        note_cost_reading(self.cost_baseline_sid, cumulative)
 
     def apply_prompt_token_usage(
         self,

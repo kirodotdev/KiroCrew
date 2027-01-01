@@ -115,10 +115,12 @@ def _cold_start_admission() -> _ColdStartAdmission:
     The width is ``agent.runtime_spawn_concurrency`` as the process's session
     manager published it (``cold_start_sizing.configured_runtime_spawn_width``),
     else :data:`_COLD_START_MAX_CONCURRENT` for a caller that built none. The
-    published width can grow once the gateway's post-bind host reading lands, so
-    every lookup widens an existing admission to it (an int compare; it never
-    shrinks). A spawn that ran before the manager published is therefore not
-    stuck at the default for the loop's lifetime.
+    published width grows once the gateway's post-bind host reading lands and
+    moves either way when the setting changes, so every lookup resizes an
+    existing admission to it (an int compare; ``PrioritySemaphore.resize``, so a
+    narrower one cancels no spawn already in). A spawn that ran before the
+    manager published is therefore not stuck at the default for the loop's
+    lifetime.
     """
     from kiro_crew.acp.runtime import weakref
     from kiro_crew.cold_start_sizing import configured_runtime_spawn_width
@@ -132,8 +134,8 @@ def _cold_start_admission() -> _ColdStartAdmission:
         if admission is None:
             admission = _ColdStartAdmission(width)
             _cold_start_admissions[loop] = weakref.ref(admission)
-        elif width > admission.semaphore.limit:
-            admission.semaphore.widen_to(width)
+        elif published is not None and width != admission.semaphore.limit:
+            admission.semaphore.resize(width)
         return admission
 
 
@@ -245,12 +247,13 @@ class SessionStartGate:
     checkable: ``releases`` counts real releases.
     """
 
-    def __init__(self, limit: int, *, auto: bool = False) -> None:
+    def __init__(self, limit: int, *, auto: bool = False, configured: object = None) -> None:
         self.limit = max(_SESSION_START_CONCURRENCY_FLOOR, int(limit))
-        # Whether the setting this gate was sized from was ``auto``. Fixed here,
-        # as the width's source is: the setting is ``restart=True``, so a later
-        # edit of it neither starts nor stops this gate's widening.
+        # Whether the setting this gate is sized from is ``auto``, and that
+        # setting as read. ``configured`` is ``None`` for a gate built without
+        # one (the ``_bg`` gate, a test's): such a gate never follows the setting.
         self.auto = auto
+        self.configured = configured
         self.semaphore = PrioritySemaphore(self.limit)
         self.releases = 0
         # Permits currently held by a StartCollector rather than by a live
@@ -281,8 +284,19 @@ class SessionStartGate:
         Call on the loop that owns the gate.
         """
         if limit > self.limit:
-            self.limit = int(limit)
-            self.semaphore.widen_to(self.limit)
+            self.resize(limit)
+
+    def resize(self, limit: int) -> None:
+        """Make *limit* the gate's width, wider or narrower.
+
+        ``PrioritySemaphore.resize``: a narrower gate admits no new start until
+        fewer than *limit* hold a permit, and no start is cancelled. The
+        collector ceiling follows the limit; a collector already holding past a
+        lower ceiling keeps its permit until it lets go. Call on the loop that
+        owns the gate.
+        """
+        self.limit = max(_SESSION_START_CONCURRENCY_FLOOR, int(limit))
+        self.semaphore.resize(self.limit)
 
     async def acquire(self, priority: StartPriority = StartPriority.BACKGROUND) -> "StartPermit":
         from kiro_crew.acp.runtime import time
@@ -358,15 +372,48 @@ _session_start_gates: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Sessi
 _session_start_gates_lock = threading.Lock()
 
 
+#: ``SessionStartGate.configured`` of a gate sized while the live snapshot was not
+#: armed: it takes the setting from the first armed lookup on.
+_SIZED_BEFORE_THE_SNAPSHOT = object()
+
+
+def _follow_live_setting(gate: SessionStartGate) -> None:
+    """Resize *gate* when the armed live snapshot's setting differs from its own.
+
+    No I/O: an explicit integer is used as is, and ``auto`` is sized from the
+    cached host reading (``cached_session_start_concurrency``), the reading
+    :func:`_widen_auto_gate` then keeps following. A gate built without a
+    setting (``configured`` is ``None``), or a snapshot that is not armed or not
+    readable, changes nothing.
+    """
+    if gate.configured is None:
+        return
+    agent = live.section_in_force("agent", None)
+    if agent is None:
+        return
+    try:
+        raw = agent.session_start_concurrency
+    except Exception:
+        return
+    if raw == gate.configured and type(raw) is type(gate.configured):
+        return
+    if is_auto(raw):
+        gate.auto, gate.configured = True, raw
+        gate.resize(cached_session_start_concurrency(AUTO))
+    elif isinstance(raw, int) and not isinstance(raw, bool):
+        gate.auto, gate.configured = False, raw
+        gate.resize(raw)
+
+
 def _widen_auto_gate(gate: SessionStartGate) -> None:
     """Grow an ``auto`` *gate* to the width the cached host reading gives now.
 
     That reading's memory figure can rise after boot
     (``session_start_sizing.refresh_host_capacity``), so a gate built while
     memory was short is not held at that width. Never shrinks. Decided by the
-    mode the gate was built with (``SessionStartGate.auto``), not by the setting
-    as it reads now, so a gate built from an explicit integer is left alone until
-    a restart. No I/O: the cached reading only.
+    gate's mode (``SessionStartGate.auto``), which :func:`_follow_live_setting`
+    keeps in step with the setting, so a gate on an explicit integer is left
+    alone. No I/O: the cached reading only.
     """
     if gate.auto:
         gate.widen_to(cached_session_start_concurrency(AUTO))
@@ -376,29 +423,33 @@ async def session_start_gate() -> SessionStartGate:
     """The current loop's gate, sized from config the first time it is asked for.
 
     Config is resolved off-loop (``KiroCrewConfig.load`` is disk I/O) unless the
-    live watcher's snapshot is armed. An explicit size is fixed for the loop's
-    lifetime (``agent.session_start_concurrency`` is ``restart=True``); an
-    ``auto`` gate is widened on lookup to what the cached host reading gives now
-    (:func:`_widen_auto_gate`). The gate is a strong value keyed weakly by loop,
-    so it lives exactly as long as its loop.
+    live watcher's snapshot is armed. Each later lookup follows the setting as
+    the armed snapshot reads it (:func:`_follow_live_setting`), so a saved change
+    resizes the gate in place; an ``auto`` gate is also widened to what the
+    cached host reading gives now (:func:`_widen_auto_gate`). The gate is a
+    strong value keyed weakly by loop, so it lives exactly as long as its loop.
     """
     loop = asyncio.get_running_loop()
     with _session_start_gates_lock:
         gate = _session_start_gates.get(loop)
     if gate is not None:
+        _follow_live_setting(gate)
         _widen_auto_gate(gate)
         return gate
-    snap = live.snapshot()
+    agent = live.section_in_force("agent", None)
     limit: int | None = None
-    # Only a gate the armed snapshot says is ``auto`` widens later; one built
-    # with no snapshot keeps the width it resolves here.
+    # Only a gate the armed snapshot says is ``auto`` widens on a host reading;
+    # one built with no snapshot keeps the width it resolves here until the
+    # snapshot arms.
     auto = False
-    if snap is not None:
+    configured: object = _SIZED_BEFORE_THE_SNAPSHOT
+    if agent is not None:
         # An explicit integer is used as is; "auto" needs the host probe (disk
         # I/O), so it falls through to the off-loop resolver below.
         try:
-            raw = snap.agent.session_start_concurrency
+            raw = agent.session_start_concurrency
             auto = is_auto(raw)
+            configured = raw
             limit = None if isinstance(raw, str) else int(raw)
         except Exception:
             limit = None
@@ -407,7 +458,7 @@ async def session_start_gate() -> SessionStartGate:
     with _session_start_gates_lock:
         gate = _session_start_gates.get(loop)
         if gate is None:
-            gate = SessionStartGate(limit, auto=auto)
+            gate = SessionStartGate(limit, auto=auto, configured=configured)
             _session_start_gates[loop] = gate
     return gate
 

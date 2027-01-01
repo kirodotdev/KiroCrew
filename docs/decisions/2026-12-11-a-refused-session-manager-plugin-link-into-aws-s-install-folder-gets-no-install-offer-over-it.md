@@ -1,5 +1,6 @@
 # A refused Session Manager plugin link into AWS's install folder is the copy reported and gets no offer to install AWS's package over it
 
+Summary: When the provenance check refuses `/usr/local/bin/session-manager-plugin` and it links into AWS's install folder, it is the copy reported unless another refused copy has the `chown` fix, every other path the check refuses is named with its reason, and `kirocrew cloud connect` and `kirocrew cloud launch` offer no install of AWS's package over it, whatever the reason and also when it is the only refused copy.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-11
 

@@ -69,7 +69,7 @@ def restart_in_place(port: int, *, headless: bool | None) -> bool:
     """
     if not platform_compat.IS_POSIX:
         return False
-    secret = _restart_cli.read_local_secret(port, dial_host=_restart_cli._CLI_LOOPBACK)
+    secret = _restart_cli.read_local_secret(port, dial_host=_restart_cli.loopback_dial_host(port))
     if not secret:
         return False
     prior_pid = _restart_cli.run_marker.read_pid(port)
@@ -131,7 +131,7 @@ def _ask_restart(port: int, secret: str) -> bool:
     :data:`HELD_OFF_CODES` is the one exception: it exits :data:`EXIT_HELD_OFF`
     with the gateway's sentence and stops nothing.
     """
-    url = f"http://{_restart_cli._CLI_LOOPBACK}:{port}/api/restart/when-idle"
+    url = f"http://{_restart_cli.loopback_url_host(port)}:{port}/api/restart/when-idle"
     headers = {"Content-Type": "application/json", "X-Internal-Secret": secret}
     req = urllib.request.Request(url, data=_RESTART_BODY, headers=headers, method="POST")
     try:
@@ -201,7 +201,7 @@ def _new_generation_serves(port: int, old_secret: str) -> bool:
     process the run marker names must hold the port, the check the stop-and-spawn
     path makes (:func:`kiro_crew.cli_server_restart._replacement_is_serving`).
     """
-    secret = _restart_cli.read_local_secret(port, dial_host=_restart_cli._CLI_LOOPBACK)
+    secret = _restart_cli.read_local_secret(port, dial_host=_restart_cli.loopback_dial_host(port))
     if not secret or secret == old_secret:
         return False
     if _restart_cli._probe_gateway_ready(port) != 200:

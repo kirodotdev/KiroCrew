@@ -545,7 +545,7 @@ def test_skill_wires_the_check_at_every_body_write_and_gates_both_checks() -> No
     # The one body path, named once where the body is written.
     assert "$(git rev-parse --absolute-git-dir)/prepare-pr-body.md" in flat
     # The contract says both checks stop the loop, and why the cap is safe.
-    assert "### Two checks, two strengths" in flat
+    assert "### Two checks, and CI's own" in flat
     assert "**exit 20** — stop, fix the body or the diff" in flat
     assert "**exit 21** — stop, compress the prose" in flat
     assert "**WARN**, exit 0" not in flat

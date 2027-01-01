@@ -23,6 +23,7 @@ from kiro_crew._facade_bindings import own_methods as _own_methods
 from kiro_crew.acp.types import PROVIDER_LABEL_DEFAULT
 from kiro_crew.atomic_write import replace_with_retry  # noqa: F401
 from kiro_crew.config.paths import config_dir, kiro_sessions_dir
+from kiro_crew.history_files import path_present
 from kiro_crew.messaging.link import (  # noqa: F401
     SLACK_NAMESPACE,
     UNBIND_REASON_ENTRY_DELETED,
@@ -147,6 +148,13 @@ BG_COMPACTION_AFTER_RESET_FLAG = "bg_compaction_after_reset"
 #: the compaction took. Cleared once the turn that consumed it lands, and when a
 #: claim starts fresh.
 COMPACTED_FLAG = "compacted_since_reinjection"
+
+#: A context-cap trim made while the chat was idle still owes its seed to the next
+#: cold start (``dashboard/chat_turn/context_cap.py``), which a restart can come
+#: before. Written before the trim's teardown clears the session, so a restart keeps
+#: it; cleared once a turn's provider keeps the seed, or a reset that replays nothing
+#: drops it.
+CONTEXT_CAP_SEED_FLAG = "context_cap_seed_owed"
 
 #: The sid of a fresh native session that still owes its Kiro Crew history: the
 #: session was mapped at creation, but no turn has delivered the history to it yet
@@ -614,6 +622,10 @@ class SessionMap:
         self._flush_task: asyncio.Task[None] | None = None
         self._snapshot_seq = 0
         self._written_seq = 0
+        # The newest ticket whose bytes were synced; behind _written_seq after an inline write.
+        self._synced_seq = 0
+        # The ticket of the last write made under _MAP_LOCK, which skips the disk sync.
+        self._inline_seq = 0
         self._io_lock = threading.Lock()
         # Set by ``_load`` when the file exists but could not be read; while set
         # ``_write_payload`` raises, so the unread map on disk is never replaced.
@@ -743,12 +755,18 @@ class SessionMap:
                 return None
             return sid
         sessions_dir = _kiro_sessions_dir()
-        if sid and (sessions_dir / f"{sid}.json").exists():
-            if not _jsonl_holds_a_turn(sessions_dir, sid):
-                logger.info("Session %s has empty JSONL — pruning stale entry for %s", sid, key)
-                self._repair_or_remove_stale(matched_key)
-                return None
+        try:
+            present = bool(sid) and path_present(sessions_dir / f"{sid}.json")
+            holds_a_turn = present and _jsonl_holds_a_turn(sessions_dir, sid)
+        except (OSError, ValueError):
+            # Not known to be gone, so the row stays. The sid is handed out, because
+            # ``None`` starts a new session whose sid then replaces this one.
+            logger.warning("Could not check session %s; keeping it for %s", sid, key, exc_info=True)
             return sid
+        if holds_a_turn:
+            return sid
+        if present:
+            logger.info("Session %s has empty JSONL — pruning stale entry for %s", sid, key)
         if sid:
             self._repair_or_remove_stale(matched_key)
         return None
@@ -1209,6 +1227,9 @@ class SessionMap:
     def prune(self) -> int:
         """Remove entries whose session files no longer exist.
 
+        A file that cannot be checked is not known to be gone, so its entry stays
+        as it is.
+
         An entry carrying a DURABLE flag or a channel binding is never deleted,
         and when its ``sid`` has gone stale the ``sid`` is cleared instead —
         :func:`_keeps_entry` is the single predicate both stale branches ask,
@@ -1251,6 +1272,7 @@ class SessionMap:
         sessions_dir = _kiro_sessions_dir()
         stale: list[str] = []
         repaired = False
+        unchecked, first_error = 0, ""
         for key, entry in self._data.items():
             # Only kiro-cli's transcripts are stat-able here; other backends
             # own their own storage. An absent label means kiro-cli.
@@ -1258,7 +1280,13 @@ class SessionMap:
                 continue
             sid = entry.get("sid")
             survives = _keeps_entry(entry)
-            if sid and not (sessions_dir / f"{sid}.json").exists():
+            try:
+                gone = bool(sid) and not path_present(sessions_dir / f"{sid}.json")
+            except (OSError, ValueError) as exc:
+                unchecked += 1
+                first_error = first_error or str(exc)
+                continue
+            if gone:
                 if survives:
                     _stash_and_clear_sid(entry)
                     repaired = True
@@ -1266,6 +1294,12 @@ class SessionMap:
                     stale.append(key)
             elif not sid and not survives:
                 stale.append(key)
+        if unchecked:
+            logger.warning(
+                "Kept %d session map entries whose session file could not be checked: %s",
+                unchecked,
+                first_error,
+            )
         if stale:
             for k in stale:
                 self._remove_entry(k, reason=UNBIND_REASON_PRUNED_STALE)
@@ -1594,6 +1628,7 @@ class SessionMap:
     _write = _store._write
     _write_payload = _store._write_payload
     writes_refused = _store.writes_refused
+    bindings_unknown = _store.bindings_unknown
 
     # A session's channel links: ``kiro_crew.session_map_links``.
     _rebuild_thread_index = _links._rebuild_thread_index

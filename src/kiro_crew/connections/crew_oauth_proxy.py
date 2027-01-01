@@ -429,17 +429,52 @@ def _calls_tool(msg: Any) -> bool:
     return any(isinstance(m, dict) and m.get("method") == "tools/call" for m in items)
 
 
+def _harness_step() -> str:
+    """The step to a harness Crew's sign-in serves, among those this deployment offers.
+
+    All of them, since which one runs on this host and is set up is for the page to say.
+    """
+    from kiro_crew.agent_sdk import backends
+    from kiro_crew.agent_sdk.tool_gate import label_for
+
+    names = {backends.ACP_BACKEND_KAS: "Kiro Agent", backends.ACP_BACKEND_CLAUDE: "Claude Code"}
+    offered = backends.selectable_backends() & backends.ACP_BACKENDS_CREW_OAUTH_BRIDGE
+    if not offered:
+        return "ask an administrator to allow a harness that Kiro Crew's sign-in serves"
+    labels = [names[b] for b in names if b in offered]
+    labels += [label_for(b) for b in sorted(offered - names.keys())]
+    picks = ", ".join(labels)
+    return f"in Settings > Agent Harness pick whichever of these it lets you use: {picks}"
+
+
 def _renew_step(slug: str, refused: bool) -> str:
-    """What renews *slug*'s sign-in, as its page offers it.
+    """What renews *slug*'s sign-in, as its page offers it. Blocking.
 
     An owner-added server's row offers Sign in, or Sign in again once the proxy
     found its stored grant refused (*refused*, ``connect_card_raise.grant_needs_auth``).
+    With ``connections_ui`` off there are no cards, and a row, a card's own included,
+    offers only Sign in again. Neither page signs in through Crew while ordinary chats
+    run on a harness Crew's sign-in does not serve, so that is changed first.
     """
+    from kiro_crew.config import KiroCrewConfig
     from kiro_crew.connections import crew_oauth
 
-    if crew_oauth.is_custom_key(slug):
-        return f"sign in{' again' if refused else ''} on the MCP Servers page"
-    return "reconnect it on the Connections page"
+    steps = []
+    backend = crew_oauth._chat_backend()
+    if backend is not None and not crew_oauth.serves_backend(backend):
+        steps.append(_harness_step())
+    custom = crew_oauth.is_custom_key(slug)
+    cards_off = KiroCrewConfig.load().connections_ui is False
+    if refused and (custom or cards_off):
+        steps.append("sign in again on the MCP Servers page")
+    else:
+        if cards_off:
+            steps.append("turn connections_ui on in Kiro Crew's config")
+        page = (
+            "sign in on the MCP Servers page" if custom else "reconnect it on the Connections page"
+        )
+        steps.append(page)
+    return ", then ".join(steps)
 
 
 async def _needs_auth_refusal(
@@ -450,10 +485,10 @@ async def _needs_auth_refusal(
     Only *revision*, the grant the refused request used or could not renew, is
     marked refused: one the owner stored since is never marked by this answer.
     """
-    from kiro_crew.dashboard.connect_card_raise import note_dead_grant, refusal_text
+    from kiro_crew.dashboard.connect_card_raise import mark_dead_grant, refusal_text
 
-    dead = await asyncio.to_thread(note_dead_grant, bridge.slug, revision)
-    error = f"{reason}: {_renew_step(bridge.slug, dead)}"
+    dead = await mark_dead_grant(bridge.slug, revision)
+    error = f"{reason}: {await asyncio.to_thread(_renew_step, bridge.slug, dead)}"
     text = await refusal_text(
         request.app, bridge.session_key, bridge.slug, error, calls_tool, dead=dead
     )
@@ -594,6 +629,9 @@ async def _relay_tool_events(request: Any, upstream: Any, relayed: dict, slug: s
 
 #: Marks an answer as the proxy's own refusal, not a status relayed from the vendor.
 REFUSAL_HEADER = "X-Crew-Proxy-Refusal"
+#: Marks an answer as the provider's, relayed. The provider cannot set it: only
+#: :data:`_RELAYED_RESPONSE_HEADERS` pass from its answer.
+PROVIDER_HEADER = "X-Crew-Proxy-Provider"
 
 
 def _refuse(status: int, error: str, code: str) -> Any:
@@ -606,22 +644,40 @@ def _refuse(status: int, error: str, code: str) -> Any:
 
 def _refresh_refusal(code: str) -> Any:
     """A failed refresh, worded by what can fix it. *code* is coarse and value-free."""
-    if code == "token_unreachable":
-        # The stored sign-in may be fine: the provider did not answer.
+    from kiro_crew.connections.crew_oauth import renewal_end, safe_error_code
+
+    end = renewal_end(code)
+    if code == "gateway_restarting":
+        # No request was sent: renewals are closed while the gateway stops.
         return _refuse(
             502,
-            "could not refresh the sign-in (the provider was unreachable); try again",
+            "could not refresh the sign-in (Kiro Crew is stopping or restarting); "
+            "try again in a moment",
             "refresh_unavailable",
         )
-    if code == "client_not_configured":
+    if end == "transient":
+        # The stored sign-in may be fine: the provider gave no verdict on it.
+        if code == "token_unreachable":
+            why = "the provider was unreachable; try again"
+        elif code in ("token_http_429", "slow_down"):
+            why = "the provider is limiting requests; wait a minute and try again"
+        else:
+            why = "the provider had a temporary problem; try again"
+        return _refuse(502, f"could not refresh the sign-in: {why}", "refresh_unavailable")
+    if end == "unreadable":
+        return _refuse(
+            502,
+            "the stored sign-in could not be read or saved; try again, and if it persists "
+            "disconnect and connect again under Settings → Connections",
+            "grant_unreadable",
+        )
+    if end == "not_configured":
         return _refuse(
             409,
             "the OAuth app for this Connection is not configured: "
             "set it under Settings → Connections & MCP",
             "client_not_configured",
         )
-    from kiro_crew.connections.crew_oauth import safe_error_code
-
     shown = safe_error_code(code, "rejected")
     # The provider answered and refused: a retry will not help.
     return _refuse(
@@ -799,6 +855,8 @@ async def handle(request: Any) -> Any:
             n: upstream.headers[n] for n in _RELAYED_RESPONSE_HEADERS if upstream.headers.get(n)
         }
         ctype = relayed.get("Content-Type", "")
+        # Every relayed answer carries the marker; the proxy's own refusals never do.
+        relayed[PROVIDER_HEADER] = "1"
         if lists_tools and upstream.status == 200 and "text/event-stream" in ctype.lower():
             # A stream may stay open after its answer (keep-alives), so each event is
             # rewritten and sent as it completes rather than at EOF.
@@ -822,9 +880,7 @@ async def handle(request: Any) -> Any:
                     502, "the provider's tool list could not be read", "tools_unreadable"
                 )
             return web.Response(status=200, body=rewritten, headers=relayed)
-        out = web.StreamResponse(status=upstream.status)
-        for name, value in relayed.items():
-            out.headers[name] = value
+        out = web.StreamResponse(status=upstream.status, headers=relayed)
         try:
             await out.prepare(request)
             async for chunk in upstream.content.iter_any():

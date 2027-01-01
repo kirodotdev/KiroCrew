@@ -642,8 +642,8 @@ async def test_each_new_name_writes_its_own_first_row_up_to_the_bound(
     assert (await _exchange(app=last)).status == 403
     assert len(_rows(recorder)) == len(names), "the repeat of the 1,025th name was written"
     assert _rows(recorder)[-1]["caller"] == last
-    assert (last, "invalid secret", None) not in denials._streaks
-    assert denials._streaks[(denials._Bucket.TABLE_FULL, "invalid secret", None)].count == 1
+    assert (last, "invalid secret", None, None) not in denials._streaks
+    assert denials._streaks[(denials._Bucket.TABLE_FULL, "invalid secret", None, None)].count == 1
 
     denials.write_pending()
     [summary] = _summaries(recorder)
@@ -682,7 +682,7 @@ async def test_the_request_audit_writes_no_row_for_a_counted_new_name(
     ]
     exchange_rows = [r for r in _rows(recorder) if r["operation"] == "app_token_exchange"]
     assert [r["caller"] for r in exchange_rows] == ["new-a", "new-b", "new-c"]
-    assert denials._streaks[(denials._Bucket.TABLE_FULL, "invalid secret", None)].count == 2
+    assert denials._streaks[(denials._Bucket.TABLE_FULL, "invalid secret", None, None)].count == 2
 
 
 @pytest.mark.asyncio
@@ -856,7 +856,7 @@ def test_a_dropped_summary_counts_every_refusal_it_records(tmp_path, monkeypatch
     monkeypatch.setattr(log, "log", lambda event, critical=False: queued.append(event))
     monkeypatch.setattr("kiro_crew.sel.sel", lambda: log)
     streak = denials._Streak(0.0, 0.0, count=7, first_at="a", last_at="b")
-    denials._write_summary((_APP, "invalid secret", None), streak)
+    denials._write_summary((_APP, "invalid secret", None, None), streak)
     log.log_api_access(caller=_APP, operation="app_token_exchange", outcome="denied")
 
     def _disk_full(*_args, **_kwargs):

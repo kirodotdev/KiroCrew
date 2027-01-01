@@ -239,6 +239,38 @@ def _scan_bare_secret_runs(text: str, origin: str) -> list[Leak]:
     return found
 
 
+#: An ``args`` value that says where a secret lives and does not hold it: an environment
+#: variable (``env:GITHUB_TOKEN``), a keychain item, a secret file, a CI secrets
+#: expression. The whole value must match, so nothing can follow the name.
+_SECRET_REFERENCE_RE = re.compile(
+    r"env:[A-Z_][A-Z0-9_]*"
+    r"|keychain:[A-Za-z0-9][A-Za-z0-9._@/-]*"
+    r"|file:(?:/|~/|\./|\.\./)[A-Za-z0-9._/~-]*"
+    r"|\$\{\{[ \t]*secrets\.[A-Za-z_][A-Za-z0-9_]*[ \t]*\}\}"
+)
+#: A run of letters and digits this long reads as a generated value, not as a name. By
+#: form the two cannot be told apart, so such a value is not taken for a reference.
+_GENERATED_RUN_RE = re.compile(r"[A-Za-z0-9]{15,}")
+
+
+def _is_secret_reference(value: str) -> bool:
+    """Whether an ``args`` value names where a secret lives, in one of the forms above.
+
+    The refusal for a credential in ``args`` tells the owner to pass a reference. With a
+    label in front, the detectors take any value of some length for the secret itself,
+    so an option whose value is a reference is not read as ``--flag=value``. The value
+    is still scanned as written, in the JSON text of the list.
+
+    A value with more than two digits is not taken for a reference either: a key cut
+    into short parts (a UUID, ``sk-`` segments) holds many, and a name holds few.
+    """
+    return (
+        _SECRET_REFERENCE_RE.fullmatch(value) is not None
+        and _GENERATED_RUN_RE.search(value) is None
+        and sum(char.isdigit() for char in value) <= 2
+    )
+
+
 def scan_text(text: str, origin: str) -> list[Leak]:
     """Hard credential findings in *text*. A finding aborts the build."""
     leaks: list[Leak] = []

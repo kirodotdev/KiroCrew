@@ -1,8 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { useQuery } from '@tanstack/react-query'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { renderWithProviders } from './helpers'
 import OnboardingFlow from '../components/OnboardingFlow'
+import Modal from '../components/Modal'
+import { NavigationLeaveGuardProvider, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { api } from '../api/client'
 import { ApiError, CONFIG_UNREADABLE_URL, FILE_PENDING_REVIEW_URL, filePendingReviewMessage } from '../api/apiError'
@@ -607,7 +610,7 @@ describe('OnboardingFlow — About You step', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     const notice = await screen.findByTestId('onboarding-profile-save-error')
     expect(notice.querySelector('span.whitespace-pre-wrap')?.textContent).toBe(
-      "config.json can't be read, so your answers weren't saved. Press Continue to retry, or Skip all to continue without saving. Open the note in Notifications",
+      "config.json can't be read. Fix it, then press Continue, or press Skip all to go on without saving. Open the note in Notifications",
     )
     expect(screen.getByRole('link', { name: 'Open the note in Notifications' })).toHaveAttribute('href', CONFIG_UNREADABLE_URL)
     expect(screen.getByRole('link', { name: 'Open the note in Notifications' })).toHaveAttribute('target', '_blank')
@@ -1085,6 +1088,67 @@ describe('OnboardingFlow — end of the tour', () => {
     expect(await screen.findByText('Start your first session')).toBeInTheDocument()
   }
 
+  it('leaves the user on a page they open while a popover is up, and Next goes on with the tour', async () => {
+    const Page = () => {
+      const navigate = useNavigate()
+      return <button onClick={() => navigate('/settings')}>{useLocation().pathname}</button>
+    }
+    renderWithProviders(<><Page /><OnboardingFlow initialOpen onComplete={vi.fn()} /></>)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.click(await screen.findByRole('button', { name: '/schedule' }))
+    expect(screen.getByRole('button', { name: '/settings' })).toBeInTheDocument()
+    expect(screen.getByText('Work that runs on time')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    expect(screen.getByRole('button', { name: '/apps' })).toBeInTheDocument()
+  })
+
+  it('Next adds no second history entry when its page is already open', async () => {
+    const Page = () => {
+      const navigate = useNavigate()
+      return <><button onClick={() => navigate('/apps')}>{useLocation().pathname}</button><button onClick={() => navigate(-1)}>Back</button></>
+    }
+    renderWithProviders(<><Page /><OnboardingFlow initialOpen onComplete={vi.fn()} /></>)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.click(await screen.findByRole('button', { name: '/schedule' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    expect(screen.queryByText('Work that runs on time')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '/apps' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(screen.getByRole('button', { name: '/schedule' })).toBeInTheDocument()
+  })
+
+  it('stacks the popover below a dialog the page opens', async () => {
+    renderWithProviders(<><Modal open onClose={vi.fn()} title="Discard?">{null}</Modal><OnboardingFlow initialOpen onComplete={vi.fn()} /></>)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await screen.findByText('Work that runs on time')
+    // The test DOM applies no stylesheet, so the layer is read from the class.
+    const layer = (el: Element) => Number(/z-\[(\d+)\]/.exec(el.className)?.[1])
+    const backdrop = document.querySelector('[class~="bg-bg/60"]')!
+    expect(layer(screen.getByTestId('onboarding-pop'))).toBeLessThan(layer(backdrop))
+  })
+
+  it('Next keeps the page and the popover while the page holds a draft, and goes on once it is discarded', async () => {
+    let discard: (() => void) | undefined
+    const DraftPage = () => {
+      useRegisterNavigationLeaveGuard(resume => { discard = resume; return false })
+      return <p>{useLocation().pathname}</p>
+    }
+    renderWithProviders(
+      <NavigationLeaveGuardProvider><DraftPage /><OnboardingFlow initialOpen onComplete={vi.fn()} /></NavigationLeaveGuardProvider>,
+    )
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('/schedule')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    expect(screen.getByText('/schedule')).toBeInTheDocument()
+    expect(screen.getByText('Work that runs on time')).toBeInTheDocument()
+    act(() => discard?.())
+    expect(screen.getByText('/apps')).toBeInTheDocument()
+  })
+
   it('ends the tour with Done and no Skip on the last popover', async () => {
     renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
     advanceToStep2()
@@ -1102,6 +1166,219 @@ describe('OnboardingFlow — end of the tour', () => {
     expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Next' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Skip' })).not.toBeInTheDocument()
+  })
+
+  // On a short screen (Zoom Level 200% on a phone) each popover's text box is
+  // capped and scrolls, and its scrollbar hides at rest. A fade at the bottom
+  // edge is the only sign more text is below. happy-dom does no layout, so the
+  // text box's heights are stubbed: 300px of text in a 120px box, or text that
+  // fits.
+  const stubPopTextHeights = (scroll: number, client: number) => {
+    const isPopText = (el: HTMLElement) => el.dataset.testid === 'onboarding-pop-text'
+    const real = (name: 'scrollHeight' | 'clientHeight') =>
+      Object.getOwnPropertyDescriptor(Element.prototype, name)?.get
+    const realScroll = real('scrollHeight')
+    const realClient = real('clientHeight')
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return isPopText(this) ? scroll : (realScroll?.call(this) ?? 0)
+    })
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return isPopText(this) ? client : (realClient?.call(this) ?? 0)
+    })
+  }
+
+  it.each([
+    { card: 'Schedule', title: 'Work that runs on time', nexts: 0 },
+    { card: 'Apps', title: /^Extend what you can do with/, nexts: 1 },
+    { card: 'Sessions', title: 'Start your first session', nexts: 2 },
+  ])('the $card card fades its text edge when the text runs below the fold', async ({ title, nexts }) => {
+    stubPopTextHeights(300, 120)
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    for (let i = 0; i < nexts; i++) fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    expect(await screen.findByText(title)).toBeInTheDocument()
+
+    await waitFor(() => expect(screen.getByTestId('onboarding-pop-text').className).toContain('mask-image'))
+  })
+
+  it('a short text box still shows that it scrolls: its fade stays, held to 40% of the box', async () => {
+    stubPopTextHeights(300, 48)
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Work that runs on time' })).toHaveAttribute('tabindex', '0'))
+    const cls = screen.getByTestId('onboarding-pop-text').className
+    expect(cls).toContain('mask-image')
+    expect(cls).toContain('min(32px,40%)')
+  })
+
+  it('sizes the text box from the card, not a flat allowance', async () => {
+    // The card is 200px tall with a 120px text box, so its padding and action row take 80.
+    const isCard = (el: HTMLElement) => !!el.querySelector?.(':scope > div > [data-testid="onboarding-pop-text"]')
+    const isText = (el: HTMLElement) => el.dataset.testid === 'onboarding-pop-text'
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return isCard(this) ? 200 : isText(this) ? 120 : 0
+    })
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    const box = screen.getByTestId('onboarding-pop-text')
+    const top = parseFloat((box.closest('.fixed') as HTMLElement).style.top)
+    await waitFor(() => expect(box.style.maxHeight).toBe(`${Math.max(48, window.innerHeight - top - 12 - 80)}px`))
+  })
+
+  // Heights for the card (200), its text box (120) and heading (60): the padding
+  // and action row take 80. jsdom gives the body no scrollHeight, so it counts as
+  // longer than three 21px lines: the heading, three lines and the fade need 155.
+  const stubPopCardHeights = (cardHeight: (card: HTMLElement) => number = () => 200) => {
+    const isText = (el: HTMLElement) => el.dataset.testid === 'onboarding-pop-text'
+    const isCard = (el: HTMLElement) => !!el.querySelector?.(':scope > div > [data-testid="onboarding-pop-text"]')
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return isCard(this) ? cardHeight(this) : isText(this) ? 120 : this.id === 'onboarding-pop-title' ? 60 : 0
+    })
+  }
+  const withInnerHeight = async (h: number, run: () => Promise<void>) => {
+    const real = window.innerHeight
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: h })
+    try { await run() } finally { Object.defineProperty(window, 'innerHeight', { configurable: true, value: real }) }
+  }
+
+  it('takes the full visible height when beside its target the body cannot show three lines', async () => {
+    stubPopCardHeights()
+    await withInnerHeight(300, async () => {
+      renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+      advanceToStep2()
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+      const pop = screen.getByTestId('onboarding-pop')
+      await waitFor(() => expect(pop).toHaveAttribute('data-layout', 'full'))
+      // From the top margin, so the text box gets the page's height less the card's padding and buttons.
+      expect(pop.style.top).toBe('12px')
+      expect(screen.getByTestId('onboarding-pop-text').style.maxHeight).toBe(`${300 - 12 - 12 - 80}px`)
+      // The buttons stay in the card.
+      expect(screen.getByRole('button', { name: 'Next' })).toBeInTheDocument()
+    })
+  })
+
+  it('decides again on the next step from that step\'s own buttons, not the last one\'s', async () => {
+    // The card sits 120px down. Step 3's padding and buttons take 140 (a wrapped
+    // row), leaving 128 of the 155 it needs, so it goes full. Step 4's take 80,
+    // leaving 188: room for three lines beside its target.
+    stubPopCardHeights(card => (card.textContent?.includes('Work that runs on time') ? 260 : 200))
+    await withInnerHeight(400, async () => {
+      renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+      advanceToStep2()
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+      await waitFor(() => expect(screen.getByTestId('onboarding-pop')).toHaveAttribute('data-layout', 'full'))
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+      expect(await screen.findByText(/^Extend what you can do with/)).toBeInTheDocument()
+      await waitFor(() => expect(screen.getByTestId('onboarding-pop')).toHaveAttribute('data-layout', 'anchored'))
+    })
+  })
+
+  it('stays beside its target when there is room for three body lines', async () => {
+    stubPopCardHeights()
+    await withInnerHeight(900, async () => {
+      renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+      advanceToStep2()
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+      await waitFor(() => expect(screen.getByTestId('onboarding-pop-text').style.maxHeight).not.toBe(''))
+      expect(screen.getByTestId('onboarding-pop')).toHaveAttribute('data-layout', 'anchored')
+    })
+  })
+
+  it('Skip and Next sit in one row, each kept whole', async () => {
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    const skip = screen.getByRole('button', { name: 'Skip' })
+    const next = screen.getByRole('button', { name: 'Next' })
+    expect(skip.parentElement).toBe(next.parentElement)
+    expect(skip.parentElement!.className).toContain('whitespace-nowrap')
+    // The dots are not in the buttons' row, so on a narrow card they wrap above it.
+    expect(skip.parentElement!.querySelector('.rounded-full')).toBeNull()
+  })
+
+  it('Next opens the next card with its text scrolled to the top', async () => {
+    stubPopTextHeights(300, 120)
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    const first = screen.getByTestId('onboarding-pop-text')
+    first.scrollTop = 200
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    expect(await screen.findByText(/^Extend what you can do with/)).toBeInTheDocument()
+
+    const second = screen.getByTestId('onboarding-pop-text')
+    expect(second).not.toBe(first)
+    expect(second.scrollTop).toBe(0)
+  })
+
+  it('overflowing text is a Tab stop named by the card heading', async () => {
+    stubPopTextHeights(300, 120)
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Work that runs on time' })).toHaveAttribute('tabindex', '0'))
+  })
+
+  it('text that fits is not in the Tab order', async () => {
+    stubPopTextHeights(120, 120)
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+
+    const box = screen.getByTestId('onboarding-pop-text')
+    expect(box).toHaveAttribute('tabindex', '-1')
+    expect(box).not.toHaveAttribute('role')
+  })
+
+  it('focus stays on the text box when it stops overflowing', async () => {
+    stubPopTextHeights(300, 120)
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    const box = screen.getByTestId('onboarding-pop-text')
+    await waitFor(() => expect(box).toHaveAttribute('tabindex', '0'))
+    box.focus()
+    expect(document.activeElement).toBe(box)
+
+    vi.restoreAllMocks()
+    stubPopTextHeights(120, 120)
+    fireEvent.scroll(box)
+
+    await waitFor(() => expect(box).toHaveAttribute('tabindex', '-1'))
+    expect(document.activeElement).toBe(box)
+  })
+
+  it('the fade clears once the text fits', async () => {
+    stubPopTextHeights(300, 120)
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    const box = screen.getByTestId('onboarding-pop-text')
+    await waitFor(() => expect(box.className).toContain('mask-image'))
+
+    vi.restoreAllMocks()
+    stubPopTextHeights(120, 120)
+    fireEvent.scroll(box)
+
+    await waitFor(() => expect(box.className).not.toContain('mask-image'))
   })
 
   // The gateway's `chat_needs_sign_in` (`GET /api/kas-bundle`, the field the chat's

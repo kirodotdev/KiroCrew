@@ -72,6 +72,13 @@ describe('NotificationDetailPanel approval decisions', () => {
     expect(screen.getByTestId('high-risk-line')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Approve/ })).toBeNull()
   })
+  it('warns on a cloud command that cannot be undone outside Trust too', () => {
+    const n: Notification = { ...approvalNote, soft_confirm: 'aws-s3-rb' }
+    const store = createTestStore({ notifications: { items: [n] } as RootState['notifications'] })
+    renderWithProviders(<NotificationDetailPanel n={n} onClose={vi.fn()} />, { store })
+    expect(screen.getByRole('button', { name: 'Allow once' })).not.toHaveClass('bg-ok')
+    expect(screen.getByTestId('high-risk-line')).toBeInTheDocument()
+  })
   it('a decision that lands removes the row and closes the panel', async () => {
     vi.mocked(api.decideApproval).mockResolvedValue({})
     const { store, onClose } = renderPanel()

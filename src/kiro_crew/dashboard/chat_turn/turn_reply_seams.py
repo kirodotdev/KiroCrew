@@ -45,6 +45,8 @@ if TYPE_CHECKING:
         _reset_segment_text,
         _segment_row_meta,
     )
+    from kiro_crew.dashboard.chat_turn.stream_chunks import _settle_held_notices
+    from kiro_crew.dashboard.chat_turn.turn_entry import _stop_pressed
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_marker import _gateway_shutdown_requested
     from kiro_crew.dashboard.chat_turn.turn_stats import (
@@ -104,6 +106,16 @@ async def _persist_partial_reply(turn, reason: str = "") -> None:
     """
     slot = turn.slot
     state = turn.state
+    # A turn that ends here never reached the completion event's metric emit. Its
+    # app's turn result is only noted: whether the arm replays the turn is known
+    # after this returns, so ``_turn_release_handles`` counts it.
+    if not getattr(turn, "_app_turn_pending", ""):
+        from kiro_crew.metrics.turns import turn_outcome
+
+        turn._app_turn_pending = turn_outcome(reason)
+    # A compaction with no end when the turn dies keeps one line of its
+    # notices, held or dropped (``stream_chunks._settle_held_notices``).
+    await _settle_held_notices(turn, keep=1)
     # Save the interrupted text FIRST, then write the usage row. The text
     # save is synchronous (append + crew-log emit); the usage write awaits a
     # provider call that can be cancelled by a shutdown mid-await. Doing the
@@ -518,10 +530,15 @@ def _cut_segment(turn, *, broadcast: bool = True) -> None:
     ends here as it does at the reply's end. Nor is a run held when it is one
     plain word ending a sentence (_ends_plain_sentence) and no earlier cut
     holds a run for it to join: no later text can make it part of a credential,
-    and holding it hid the row's last word until the model wrote again."""
+    and holding it hid the row's last word until the model wrote again.
+
+    A segment a notice about side work followed is marked as an answer
+    (``segment_flush.ANSWER_BEFORE_NOTICE_META_KEY``)."""
     _wsred = turn._wsred
     slot = turn.slot
     state = turn.state
+    answered = turn._answer_before_notice
+    turn._answer_before_notice = False
     # The detectors' fixed tail hold ends here: what only it held goes out now,
     # redacted, so the row's last words show at the cut as they do with the
     # detectors off. A run the passes or an undecided unit hold stays held, and
@@ -548,9 +565,9 @@ def _cut_segment(turn, *, broadcast: bool = True) -> None:
     if kept is None:
         if not _wsred.discarding:
             _flush_text_stream(turn)
-        _flush_segment(state, slot, turn.assistant_text, broadcast=broadcast)
+        _flush_segment(state, slot, turn.assistant_text, broadcast=broadcast, answered=answered)
     else:
-        row = _flush_segment(state, slot, kept, broadcast=broadcast)
+        row = _flush_segment(state, slot, kept, broadcast=broadcast, answered=answered)
         turn._held_runs.append((row, own, row.get("variant_idx"), turn._crew_log_step))
     # This cut saved the segment an earlier cut was deferred over, so the
     # deferral ends here: a compaction terminal finalizes the pending text only
@@ -915,16 +932,29 @@ _TURN_DIED_BODIES: dict[_TurnDiedNote, str] = {
 }
 
 
-def _notify_turn_limit(state, slot, turn_exit) -> None:
-    """Ring the bell for a turn its time limit stopped, from the turn's tail.
+def _notify_turn_tail(state, slot, turn_exit, turn) -> None:
+    """Ring the bell, from the turn's tail, for the two stops known only after the turn.
 
-    No arm sets ``died_notice`` for it: the limit cancels a turn as a Stop does. Silent when the
-    turn rang or a person stopped it (``bell_settled``), or a close took the chat away."""
-    if not turn_limit_fired(turn_exit.runner) or turn_exit.bell_settled:
+    Its time limit, for which no arm sets ``died_notice`` (the limit cancels a turn as a Stop
+    does), and a retry or continuation it queued that the hand-off then dropped. Silent when
+    the turn rang (``bell_settled``), a person stopped it, during the hand-off included, or a
+    close took the chat away."""
+    from kiro_crew.dashboard.slot_queue_repository import ADMISSION_DROPPED_KEY
+
+    if turn_exit.bell_settled or state._slots.get(slot.key) is not slot:
         return
-    if state._slots.get(slot.key) is slot:
-        ended = SimpleNamespace(state=state, slot=slot, session_key=turn_exit.session_key)
-        _notify_turn_died(ended, "chat_stopped_time_limit")
+    if turn is not None and _stop_pressed(turn):
+        return
+    dropped = turn._queued_recovery if turn is not None else None
+    note: _TurnDiedNote
+    if turn_limit_fired(turn_exit.runner):
+        note = "chat_stopped_time_limit"
+    elif dropped is not None and dropped[1] and dropped[0].get(ADMISSION_DROPPED_KEY):
+        note = dropped[1]
+    else:
+        return
+    ended = SimpleNamespace(state=state, slot=slot, session_key=turn_exit.session_key)
+    _notify_turn_died(ended, note)
 
 
 def _turn_chat_is_private(turn) -> bool:

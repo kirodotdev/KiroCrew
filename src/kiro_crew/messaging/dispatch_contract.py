@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Awaitable, Callable, Literal, Optional
+from typing import Any, Awaitable, Callable, Literal, Optional, Sequence
 
 from kiro_crew.messaging.driver import DirectiveConsumer
 from kiro_crew.messaging.inbound_spool import InboundRoute
@@ -139,6 +139,15 @@ class ChannelTurn:
     a backend whose routing is not ``Routing.AGENT_SPEC``, since only a harness
     that mounts what the spec names honours ``tools: []``. Defaults False, so
     every existing adopter is byte-identical."""
+
+    staged_paths: Sequence[str] = ()
+    """The paths this channel's own ingest saved for THIS message (its
+    ``IngestResult.temp_paths``), never anything read out of the text.
+
+    Read only on a ``deny_all_tools`` turn: such a sender may not name a file of
+    the host, so the prompt builder reads a file only from a line that is one of
+    these, and their own words go out as written. A channel that ingests media and
+    sets ``deny_all_tools`` must pass it, or that sender's attachment stays a path."""
 
     unprompted: bool = False
     """The turn was not addressed to the agent (a rules-mode group message the
@@ -367,7 +376,12 @@ class Asker:
     ends silently (the turn-ceiling and member-memory refusals still render).
     ``model`` reaches a session only at creation. ``agent`` is this
     conversation's own ``/agent`` pick; ``None`` runs the pipeline's agent.
-    ``still_admitted`` is :attr:`ChannelTurn.still_admitted`.
+    ``still_admitted`` is :attr:`ChannelTurn.still_admitted`. ``admitted`` runs once
+    the turn is accepted: inside the pre-stream gate, after the channel's own check
+    and the turn ceiling admit it, after the stopped turn was restored and the prompt
+    built, before the prompt is registered. It must not raise or await. A wake's gate
+    never runs it, and a prompt sent again for the same turn does not run it again.
+    ``staged_paths`` is :attr:`ChannelTurn.staged_paths`.
     """
 
     session_key: str
@@ -385,6 +399,8 @@ class Asker:
     model: str | None = None
     agent: str | None = None
     still_admitted: Callable[[], bool] | None = None
+    admitted: Callable[[], None] | None = None
+    staged_paths: Sequence[str] = ()
 
     @property
     def can_prompt(self) -> bool:
@@ -395,6 +411,14 @@ class Asker:
 def PROCESS_GRANT(_session_key: str, _decider: Any) -> bool:
     """The operator's process-wide YOLO grant, read per permission request."""
     return safety_override().is_active()
+
+
+def _channel_yolo() -> bool:
+    """Whether YOLO answers a channel turn's approvals: the process-wide grant, as
+    ``PROCESS_GRANT`` reads it."""
+    from kiro_crew.safety_override import safety_override as _override
+
+    return _override().is_active()
 
 
 @dataclass(frozen=True)
@@ -507,6 +531,9 @@ class TurnOutcome:
     is_new: bool = False
     stop_reason: str | None = None
     monitor: MonitorDispatchResult | None = None
+    #: For a SHUTTING_DOWN refusal, whether its durable spool entry was written;
+    #: None when no spool write was attempted (a wake, a restricted session).
+    spooled: bool | None = None
 
 
 #: A renderer, or ``async (muted) -> Renderer`` called once the mute is decided.

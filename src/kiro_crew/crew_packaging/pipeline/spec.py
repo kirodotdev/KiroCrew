@@ -60,7 +60,9 @@ def _clean_mcp_server(name: str, server: dict, notes: list[str]) -> dict:
     further. A value that holds a space is also read as ``--flag 'value'``,
     shell-quoted, because the detectors end a value at a space unless it is quoted.
     Only such a pair is joined: a whole joined line would put a finished value next
-    to the following word and read the two as one thing.
+    to the following word and read the two as one thing. One kind of value is not
+    read with its option at all: a reference to where the secret lives
+    (``scan._is_secret_reference``), which is what this refusal asks the owner for.
     """
     out = dict(server)
     for field_name in ("env", "headers"):
@@ -92,6 +94,8 @@ def _clean_mcp_server(name: str, server: dict, notes: list[str]) -> dict:
         if field_name == "args" and isinstance(value, list):
             words = [str(element) for element in value]
             for flag, word in zip(words, words[1:]):
+                if _scan._is_secret_reference(word):
+                    continue
                 if flag.startswith("-") and "=" not in flag:
                     views.append(json.dumps(f"{flag}={word}", ensure_ascii=False))
                     if any(char.isspace() for char in word):

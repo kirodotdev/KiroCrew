@@ -538,6 +538,26 @@ def test_a_moved_dcr_redirect_stages_the_new_client_and_keeps_the_grant(vendor, 
     assert TokenStore().read(key)[0].access == "at"
 
 
+def test_scopes_added_to_an_owner_entry_register_again(vendor):
+    """The first client was registered for what discovery said, which nothing recorded."""
+    register = "https://acme.example/register"
+    doc = vendor.docs[f"{ISS}/.well-known/oauth-authorization-server"]
+    doc["registration_endpoint"] = register
+    doc["token_endpoint_auth_methods_supported"] = ["none"]
+    vendor.posts[register] = [(201, {"client_id": "old"}, ""), (201, {"client_id": "new"}, "")]
+    key = crew_oauth.custom_key("x", MCP)
+    first = asyncio.run(crew_oauth_dcr.prepare_custom(key, MCP, {})).client
+    crew_oauth_dcr.keep_client(key, first, crew_oauth.Tokens("at", "rt", None, "", client="old"))
+    assert asyncio.run(crew_oauth_dcr.prepare_custom(key, MCP, {})).client == first
+    plan = asyncio.run(crew_oauth_dcr.prepare_custom(key, MCP, {}, scopes=["write"]))
+    assert plan.client.client_id == "new" and plan.client.scope == "write"
+    assert ClientStore().read(key)[0] == first
+    # What the old one may ask for is not known, so a refused registration still uses it.
+    vendor.posts[register] = [(403, {}, "")]
+    plan = asyncio.run(crew_oauth_dcr.prepare_custom(key, MCP, {}, scopes=["write"]))
+    assert plan.client == first and plan.scope == "write"
+
+
 def test_an_entry_at_an_unowned_registry_url_takes_the_owner_server_path(owner, monkeypatch):
     """Sentry's card has no Crew sign-in, so a hand-added Sentry is not left with neither."""
     import kiro_crew.config.loader as loader
@@ -714,3 +734,41 @@ def test_declining_the_owners_own_client_keeps_the_mark_of_the_stored_one(vendor
 
     asyncio.run(_decline())
     assert crew_oauth_dcr._unanswered == {key: "old"}
+
+
+@pytest.mark.parametrize(
+    ("dropped_url", "cancelled"), [(MCP, True), (MCP + "/other", False)], ids=["same", "other-url"]
+)
+def test_a_waiting_sign_in_for_a_dropped_owner_server_is_cancelled(
+    vendor, monkeypatch, dropped_url, cancelled
+):
+    """Only the row signing in to that exact name and url goes, before any consent lands."""
+    from kiro_crew.connections import mint
+
+    monkeypatch.setattr(crew_oauth_dcr, "DCR_CALLBACK_PORT", 0)
+    monkeypatch.setattr(mint, "_mints", {})
+    custom = {"slug": "acme", "mcp_url": MCP, "entry": {"url": MCP, "oauth": {"clientId": "c1"}}}
+
+    async def _run():
+        await crew_oauth.start_mint_row(crew_oauth.custom_key("acme", MCP), (), custom)
+        row = mint._mints["acme"]
+        assert row["state"] == "waiting", row.get("reason")
+        await crew_oauth.cancel_owner_sign_ins({"acme": dropped_url})
+        left = mint._mints.get("acme")
+        if left is not None:
+            left["watcher"].cancel()
+            await left["client"].shutdown()
+        return left is None
+
+    assert asyncio.run(_run()) is cancelled
+
+
+def test_a_card_row_under_the_same_name_is_left_alone(monkeypatch):
+    from kiro_crew.connections import mint
+
+    row = {"state": "waiting", "token": "t", "client": object()}
+    monkeypatch.setattr(mint, "_mints", {"acme": row})
+
+    asyncio.run(crew_oauth.cancel_owner_sign_ins({"acme": MCP}))
+
+    assert mint._mints == {"acme": row}

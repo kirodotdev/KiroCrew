@@ -18,7 +18,7 @@ import pytest
 from governance_chokepoints_helpers import _isolate  # noqa: F401
 from governance_chokepoints_helpers import _install
 
-from kiro_crew.channel_host import inbox_worker
+from kiro_crew.channel_host import inbox_worker, wake_receiver
 from kiro_crew.platform import governance_profiles as gp
 from kiro_crew.scheduling import chat_wakes, default_store
 from kiro_crew.scheduling.chat_wakes import Conversation
@@ -64,7 +64,7 @@ async def _started() -> Any:
     orch = SimpleNamespace(
         dashboard_state=SimpleNamespace(get_slot=lambda _key: None, notify=lambda *a, **k: None)
     )
-    await chat_wakes.start_chat_wakes(orch, dict(ENTRY), lazy=True)
+    await wake_receiver.start_chat_wakes(orch, dict(ENTRY), lazy=True)
     return orch._wakes
 
 

@@ -11,8 +11,8 @@ reads what to do from the element's env):
   (``ACP_BACKENDS_MCP_SSE_RELAY``). One that has it but must be told gets the element
   typed instead, with no relay (``ACP_BACKENDS_MCP_SSE_BY_TYPE``);
 * a server that does not come up costs its own tools and not the whole chat, on a harness
-  that otherwise fails or waits for it (``ACP_BACKENDS_MCP_FAILURE_ENDS_START`` and
-  ``ACP_BACKENDS_MCP_SILENCE_HOLDS_START``).
+  that otherwise fails or waits for it (``ACP_BACKENDS_MCP_FAILURE_ENDS_START``,
+  ``ACP_BACKENDS_MCP_FAILURE_ENDS_TURN`` and ``ACP_BACKENDS_MCP_SILENCE_HOLDS_START``).
 
 An element that needs none of them is left exactly as it was: the relay is one more
 process per server. :func:`relay_elements` runs last, on the array as it is sent, so
@@ -33,6 +33,7 @@ from kiro_crew.acp.mcp_tool_relay import RELAY_MODULE, RELAY_OPTIONS_ENV
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CODEX,
     ACP_BACKENDS_MCP_FAILURE_ENDS_START,
+    ACP_BACKENDS_MCP_FAILURE_ENDS_TURN,
     ACP_BACKENDS_MCP_SILENCE_HOLDS_START,
     ACP_BACKENDS_MCP_SSE_BY_TYPE,
     ACP_BACKENDS_MCP_SSE_RELAY,
@@ -110,12 +111,13 @@ def _stand_in_secs(name: str, backend: str, *, remote: bool) -> int:
     0 for one that needs no stand-in.
     """
     every = backend in ACP_BACKENDS_MCP_FAILURE_ENDS_START
+    failed_only = backend in ACP_BACKENDS_MCP_FAILURE_ENDS_TURN
     if name in KIROCREW_BIN_MCP_SERVERS:
         # The policy file is hidden from an enforced harness's processes, and Crew's own
         # servers do not start without reading it. With no policy a stand-in would only
         # hide that the session cannot report back.
         return CHECKED_START_SECS if every and _policy_in_force() else 0
-    if not (every or backend in ACP_BACKENDS_MCP_SILENCE_HOLDS_START):
+    if not (every or failed_only or backend in ACP_BACKENDS_MCP_SILENCE_HOLDS_START):
         return 0
     from kiro_crew.mcp_discovery_probe_state import probe_metadata
 
@@ -123,8 +125,9 @@ def _stand_in_secs(name: str, backend: str, *, remote: bool) -> int:
     if checked is None:
         # Just added, or the gateway just started. The check of a silent local server
         # takes a minute, and a chat can start before it ends. A remote one is left to
-        # the harness, whose own sign-in a relay would hide.
-        return UNPROVEN_START_SECS if every or not remote else 0
+        # the harness, whose own sign-in a relay would hide. A harness that ends only
+        # its turns on a failed server waits for none.
+        return UNPROVEN_START_SECS if every or not (remote or failed_only) else 0
     if checked.status == "error":
         return UNPROVEN_START_SECS
     # A relay in front of every server would cost its memory in every chat.

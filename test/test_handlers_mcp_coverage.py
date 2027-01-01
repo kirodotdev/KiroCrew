@@ -739,6 +739,33 @@ class TestRemove:
         assert sandbox.synced == [("weather", False, True)]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("writer", ["_write_mcp_json", "_remove_kirocrew_entry"])
+    async def test_a_file_that_cannot_be_written_is_named(
+        self,
+        sandbox: SimpleNamespace,
+        no_capability_manager: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        writer: str,
+    ) -> None:
+        """Red before: the OSError left the handler, and the page got a bare 500."""
+        _write_global(sandbox, {"srv": {"command": "x"}})
+
+        def refuse(*_args: object, **_kwargs: object) -> None:
+            temp, store = str(tmp_path / "a.tmp"), str(tmp_path / "mcp.json")
+            raise PermissionError(1, "Operation not permitted", temp, None, store)
+
+        monkeypatch.setattr(mcp_mod, writer, refuse)
+        with pytest.raises(mcp_mod.McpConfigWriteFailed) as failed:
+            await mcp_mod.api_mcp_remove(_request({"name": "srv"}))
+        assert failed.value.status == 500
+        assert "mcp.json (Operation" in json.loads(failed.value.text or "")["error"]
+        refused = PermissionError(13, "denied", str(tmp_path / "a.tmp"))
+        folder = mcp_mod.McpConfigWriteFailed(refused)
+        assert "a.tmp" not in folder.reason_text and tmp_path.name in folder.reason_text
+        assert sandbox.synced == []
+
+    @pytest.mark.asyncio
     async def test_global_entry_still_removes_as_before(
         self, sandbox: SimpleNamespace, no_capability_manager: MagicMock
     ) -> None:

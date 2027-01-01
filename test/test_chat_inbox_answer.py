@@ -16,10 +16,11 @@ from typing import Any
 
 import pytest
 
+from kiro_crew.channel_host import wake_receiver
 from kiro_crew.dashboard import mcp_event_sink
 from kiro_crew.dashboard import resource_event_sink as resource_sink
 from kiro_crew.mcp_tools.catalog import automation as catalog
-from kiro_crew.scheduling import chat_wakes, default_store
+from kiro_crew.scheduling import default_store
 
 USABLE = {"path": "wakes.db", "account": "crew"}
 UNUSABLE = {"path": "wakes.db"}
@@ -78,7 +79,7 @@ async def test_the_gateway_start_asks_it(
     async def start(orch: Any, given: Any, *, lazy: bool = False) -> None:
         seen.append((given, lazy))
 
-    monkeypatch.setattr(chat_wakes, "start_chat_wakes", start)
+    monkeypatch.setattr(wake_receiver, "start_chat_wakes", start)
     orch = _make_orchestrator(no_crons=no_crons)
     orch.sessions = _mock_sessions()
     orch._cfg.channel_servers.wakes = dict(ENTRIES[entry])

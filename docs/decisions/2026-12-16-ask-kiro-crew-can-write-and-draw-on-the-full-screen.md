@@ -1,5 +1,6 @@
 # Ask Kiro Crew can write and draw on the full screen
 
+Summary: Ask Kiro Crew can show text and draw marks on the full screen, over any app, without those drawings blocking a click or appearing in its own screenshots.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-16
 

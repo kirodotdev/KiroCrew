@@ -64,7 +64,6 @@ if TYPE_CHECKING:
         consume_reinjection,
         context_meter_reading,
         cron_tab_name,
-        current_job,
         declared_mcp_not_ready_note,
         declared_mcp_note_change,
         engine_attributed_model,
@@ -80,7 +79,6 @@ if TYPE_CHECKING:
         read_context_tokens,
         read_effective_agent,
         read_turn_model,
-        reads_job_holds,
         rearm_reinjection,
         record_interaction_event,
         reinjection_landed,
@@ -196,6 +194,8 @@ async def _cron_run_single(
     _deny_hits: list[tuple[str, str, bool]] = []
     # KAS background jobs: this run reads its own (``agent_sdk.background_settle``).
     from kiro_crew.agent_sdk import background_settle as _jobs_settle
+    from kiro_crew.agent_sdk import background_tasks as bt
+    from kiro_crew.agent_sdk import held_job_notices
     from kiro_crew.cron_service import held_fires as _held_fires
 
     _jobs_admitted = False
@@ -541,6 +541,7 @@ async def _cron_run_single(
         _prompt_dispatched = True
         # This run's session reads the turns its jobs start once its turn ends.
         _jobs_on = _jobs_settle.track(session_key, client)
+        _jobs_note = ""  # what became of the run's jobs, when it ended before them
 
         # Read from the scheduler's current record of the job, so a switch off Trust
         # asks at the next call, here and in what this run starts.
@@ -568,6 +569,8 @@ async def _cron_run_single(
                 if _single_mode == "auto"
                 else ToolApprovalPolicy.HOOK_BASED
             ),
+            # A grant that ends mid-turn leaves the job's own mode: the hook gate.
+            auto_holds=lambda: _run_mode_now() == "auto",
             hooks=self.ctx_builder.hooks,
             # The job names the call it waits on, so its deadline can say so.
             # The job name ends the requester line, as on the sequence site.
@@ -598,11 +601,9 @@ async def _cron_run_single(
             on_tool_gate=_gate.note,
             # The job's own Reads as the prompt was taken (``cap.reads_at_capture``),
             # which a later change or a policy deny can withdraw per request but
-            # never add (``reads_job_holds`` on the scheduler's current record).
+            # never add (``run_mode.JobMode``).
             trust_reads=(
-                (lambda: reads_job_holds(current_job(self.cron_svc, job)))
-                if cap.reads_at_capture
-                else None
+                (lambda: _run_mode_now() == "trust_reads") if cap.reads_at_capture else None
             ),
             on_complete=_note_complete,
             on_compaction=_note_compaction,
@@ -652,13 +653,14 @@ async def _cron_run_single(
             settle_turn(self.sessions, session_key)
             await _hook_turn.stop(result_text)
             _stop_hook_fired = True
-            # The text a failed wake turn streamed: the run's verdict is the failure,
-            # and its text stays in the result.
-            _failed_wake: list[str] = []
+            # What each turn after the prompt streamed, in order. A failed one's text stays
+            # in the result too, also where the failure is the run's verdict.
+            _wake_said: list[str] = []
             # Each landed wake's reply, empty ones too: its Stop hook fires after the wait.
             _landed_wakes: list[str] = []
 
-            async def _read_wake() -> str:
+            async def _wake_turn(prompt: str = "") -> None:
+                """Read the pending turn a job's end started, or send *prompt* and read its."""
                 nonlocal _carried_credits, _jobs_usage, _jobs_stats
                 from kiro_crew.llm_helpers_parts.turn_usage import _billing_stats, _sum_usage
 
@@ -671,28 +673,44 @@ async def _cron_run_single(
                 _turn_stop["reason"] = _jobs_settle.WAKE_UNFINISHED
                 try:
                     text, more = await _cron_stream_with_posttoken_resume(
-                        client, "", agent_started=True, **_turn_kwargs
+                        client, prompt, agent_started=not prompt, in_wait=True, **_turn_kwargs
                     )
                 except (Exception, asyncio.CancelledError) as _wake_exc:
                     # What a timed-out or cut turn streamed first stays in the result,
                     # and a cut continuation's earlier prompts stay billed.
-                    _failed_wake.append(str(getattr(_wake_exc, "partial_output", "") or ""))
+                    _wake_said.append(str(getattr(_wake_exc, "partial_output", "") or ""))
                     _cut_credits = getattr(_wake_exc, "carried_credits", None)
                     if isinstance(_cut_credits, (int, float)) and _cut_credits:
                         _carried_credits = (_carried_credits or 0.0) + _cut_credits
                     raise
                 if more:
                     _carried_credits = (_carried_credits or 0.0) + more
+                _wake_said.append(text)
+                if stop_reason_landed(_turn_stop["reason"]):
+                    # A landed wake keeps what it received inline; the next is its own.
+                    # Its Stop hook fires once the wait is over, outside its cutoff.
+                    _landed_wakes.append(text)
+                    note_turn_landed(self.sessions, session_key)
+                    settle_turn(self.sessions, session_key)
+
+            async def _read_wake() -> str:
+                """One wake, gone on from when it failed; its text is in ``_wake_said``."""
+                await _wake_turn()
+                _ended = _turn_stop["reason"]
+                if held_job_notices.news_lost(
+                    bt.provider_session(client)[0], _ended, landed=stop_reason_landed(_ended)
+                ):
+                    # KAS starts nothing again for that end: a prompt in the same session
+                    # goes on from it, its failures retried as any cron prompt's.
+                    settle_turn(self.sessions, session_key)
+                    await asyncio.sleep(_jobs_settle.FAILED_WAKE_SETTLE_SECS)
+                    if _jobs_settle.turn_pending(client):
+                        return ""  # another job's turn came first: its end decides
+                    await _wake_turn(_jobs_settle.FAILED_WAKE_PROMPT)
                 if not stop_reason_landed(_turn_stop["reason"]):
                     # This failure is the run's verdict: no later turn reads over it.
-                    _failed_wake.append(text)
                     raise RuntimeError(f"the turn ended {_turn_stop['reason'] or 'early'}")
-                # A landed wake keeps what it received inline; the next is its own.
-                # Its Stop hook fires once the wait is over, outside its cutoff.
-                _landed_wakes.append(text)
-                note_turn_landed(self.sessions, session_key)
-                settle_turn(self.sessions, session_key)
-                return text
+                return ""
 
             def _unsettled() -> None:
                 # Jobs stopped or a turn left unread: the run did not finish. A wake's
@@ -705,7 +723,7 @@ async def _cron_run_single(
                     _turn_stop["reason"] = _jobs_settle.WAKE_UNFINISHED
 
             _until, _margin = _held_fires.background_jobs_until(job)
-            _wake_texts, _jobs_stopped = await _jobs_settle.read_wakes(
+            _, _jobs_stopped = await _jobs_settle.read_wakes(
                 session_key,
                 client,
                 _until,
@@ -728,13 +746,12 @@ async def _cron_run_single(
                     )
             except asyncio.TimeoutError:
                 logger.warning("Cron '%s': a wake turn's Stop hook ran out of time", job.name)
-            result_text = "\n\n".join(
-                part for part in (result_text, *_wake_texts, *_failed_wake, _jobs_stopped) if part
-            )
+            _jobs_note = _jobs_stopped
+            result_text = "\n\n".join(part for part in (result_text, *_wake_said) if part)
         elif _jobs_on:
             # Nothing to wait for; a job whose engine stopped is still named, and the
             # run, its outcome unknown, did not finish (a failure already known stays).
-            _lost = _jobs_settle.lost_note(session_key, client)
+            _lost = _jobs_note = _jobs_settle.lost_note(session_key, client)
             if _lost and stop_reason_landed(_turn_stop["reason"]):
                 # The prompt itself landed: its Stop hook fires for its reply, and it
                 # keeps what it received inline.
@@ -742,7 +759,6 @@ async def _cron_run_single(
                 await _hook_turn.stop(result_text)
                 _stop_hook_fired = True
                 _turn_stop["reason"] = _jobs_settle.WAKE_UNFINISHED
-            result_text = "\n\n".join(p for p in (result_text, _lost) if p)
         _turn_returned = True
 
         # The prompt reached the model and the turn completed, so the
@@ -754,7 +770,11 @@ async def _cron_run_single(
         _stopped_early = _cron_stopped_early(
             _turn_stop["reason"],
             teardown=self.cron_svc.run_teardown(job.id) if self.cron_svc is not None else "",
+            jobs_note=_jobs_note,
         )
+        if _jobs_note and _jobs_note not in _stopped_early:
+            # The run's reason is another one, so its result says this at its end.
+            result_text = "\n\n".join(p for p in (result_text, _jobs_note) if p)
         if _turn_landed:
             # This turn's release confirms what it received inline; a turn the
             # deadline, a stop or a reap ends first never gets here.
@@ -768,7 +788,8 @@ async def _cron_run_single(
         # swaps the placeholder for its count-free twin only when the
         # placeholder was substituted here, never over model prose.
         _empty_reply = not result_text
-        if _empty_reply:
+        if _empty_reply and not _jobs_note:
+            # A run cut before its jobs did not complete: its reason below is the result.
             result_text = _gate.empty_reply_placeholder()
 
         if _model_downgraded:
@@ -784,7 +805,7 @@ async def _cron_run_single(
         # one that did not.
         result_text = _annotate_partial_block(result_text, _gate)
         if _stopped_early:
-            result_text = f"{_stopped_early}\n\n{result_text}"
+            result_text = f"{_stopped_early}\n\n{result_text}".rstrip()
         # The spec notices for this run's session, as a dashboard chat says them.
         # The same notices lead every run, so the dedup key is taken without them.
         # The MCP warning prints only when its set changes, so the key carries

@@ -29,8 +29,8 @@ stored for it, which is the session's own agent, so that agent's servers queue
 first again. It does take the definition re-sent with the load over the one it
 kept, though. A re-open a person is waiting on
 (``mcp_start_wait.person_waits``) therefore first loads the session with
-:func:`parking_load`, in which the own agent declares no server and the session
-sends none, so nothing starts; switches it to the start agent, which makes that
+:func:`parking_load`, in which the own agent declares no server and no tool and the
+session sends no server, so nothing starts; switches it to the start agent, which makes that
 the stored mode; and frees it again (``runtime_session_load._park_in_start_agent``).
 The load that follows then runs as a new session's start does: the engine
 resumes in the start agent and queues the array alone, and ``set_mode`` queues
@@ -50,6 +50,7 @@ from typing import Any
 
 from kiro_crew.acp.kas_agents import KAS_MAX_CUSTOM_AGENTS
 from kiro_crew.acp.kas_subagent_targets import mounts_subagent_tool
+from kiro_crew.acp_backends import ACP_BACKEND_KAS
 
 #: The wire id of the start agent. Lower-case and hyphenated, the shape measured
 #: to register as a client agent (``agent_files.KAS_WIRE_ID_SUFFIX``).
@@ -74,6 +75,15 @@ def _start_agent() -> dict[str, Any]:
         "tools": [],
         "includeMcpJson": False,
     }
+
+
+def is_start_agent(entry: Any) -> bool:
+    """Whether *entry* is the start agent this module appends.
+
+    By its whole content: an entry that only carries the id (a sub-agent target the
+    user named that way) declares what its author gave it, servers included.
+    """
+    return bool(entry == _start_agent())
 
 
 def with_start_agent(batch: list[Any]) -> list[Any] | None:
@@ -109,13 +119,23 @@ def with_start_agent(batch: list[Any]) -> list[Any] | None:
     return [*batch, _start_agent()]
 
 
+def in_start_agent(backend: str, params: dict[str, Any]) -> dict[str, Any]:
+    """A bare ``session/new``. On KAS it starts here, not in the mode that starts every
+    ``mcp.json`` server. A chat with servers of its own starts here too, and the model
+    list that a probe asks for comes from the account, not from the agent."""
+    if backend == ACP_BACKEND_KAS:
+        kiro = {"customAgents": [_start_agent()], "modeId": START_AGENT_ID}
+        return {**params, "_meta": {"kiro": kiro}}
+    return params
+
+
 def parking_load(params: dict[str, Any]) -> dict[str, Any] | None:
     """The ``session/load`` that brings a stored session back with nothing to start.
 
     *params* is the load as it will be sent, its batch already carrying the
     start agent (:func:`with_start_agent`). The answer differs in two places:
-    the session's own agent, the batch's first entry, declares no server and
-    reads no ``mcp.json``, and the session-level array is empty. ``None`` when
+    the session's own agent, the batch's first entry, declares no server and no tool
+    and reads no ``mcp.json``, and the session-level array is empty. ``None`` when
     the batch does not end in the start agent this module appends, since there
     is then nothing to park the session in: an entry that only carries the id
     (a sub-agent target the user named that way) declares what its author gave
@@ -130,10 +150,13 @@ def parking_load(params: dict[str, Any]) -> dict[str, Any] | None:
     batch = kiro.get("customAgents")
     if not isinstance(batch, list) or len(batch) < 2 or not isinstance(batch[0], dict):
         return None
-    if batch[-1] != _start_agent():
+    if not is_start_agent(batch[-1]):
         return None
     own = {key: value for key, value in batch[0].items() if key != "mcpServers"}
     own["includeMcpJson"] = False
+    # KAS itself starts an ``mcp.json`` server that ``tools`` names. No turn runs in this
+    # load, and the load after it sends the agent whole.
+    own["tools"] = []
     return {
         **params,
         "mcpServers": [],

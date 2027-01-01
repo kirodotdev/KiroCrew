@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { act, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '../test/helpers'
 import { i18nT } from '../i18n/t'
 import { fmtDate } from '../i18n/format'
@@ -224,6 +224,84 @@ describe('AwsConsentGate', () => {
     expect(button.hasAttribute('disabled')).toBe(true)
     // The reason is on the row, not only in the disabled state.
     expect(screen.getByTestId('aws-consent-identity-error')).toHaveTextContent('creds did not resolve')
+  })
+
+  it.each([true, false])('asks AWS again on Retry while the account is unresolved, compact: %s', async compact => {
+    vi.mocked(api.awsConsent)
+      .mockResolvedValueOnce(status({ identityResolved: false, account: '', identityDetail: 'the sign-in ran out' }))
+      .mockResolvedValue(status())
+    renderWithProviders(<AwsConsentGate service="polly" compact={compact} />)
+
+    fireEvent.click(await screen.findByTestId('aws-consent-polly-recheck'))
+    await waitFor(() => expect(screen.getByRole('button', { name: /confirm and enable/i })).toBeEnabled())
+    // Not the gateway's answer of a moment ago.
+    expect(api.awsConsent).toHaveBeenCalledWith('polly', undefined, true)
+    expect(screen.queryByTestId('aws-consent-polly-recheck')).toBeNull()
+  })
+
+  it('keeps the warning that the account changed, which only the first answer has', async () => {
+    vi.mocked(api.awsConsent)
+      .mockResolvedValueOnce(status({ identityResolved: false, account: '', identityDetail: 'the sign-in ran out' }))
+      .mockResolvedValueOnce(status({ revokedOnAccountChange: true }))
+      .mockResolvedValue(status())
+    renderWithProviders(<AwsConsentGate service="polly" compact />)
+    fireEvent.click(await screen.findByTestId('aws-consent-polly-recheck'))
+    expect(await screen.findByTestId('aws-consent-account-changed')).toBeVisible()
+    expect(api.awsConsent).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows no error of the target before', async () => {
+    vi.mocked(api.awsConsent).mockImplementation(async (_service, target, fresh) => {
+      if (fresh) throw new Error('gateway busy')
+      return status({ identityResolved: false, account: '', profile: target?.profile, identityDetail: `no keys for ${target?.profile}` })
+    })
+    const gate = (profile: string) => <AwsConsentGate service="bedrock-voice" compact target={{ profile, region: 'us-east-1' }} />
+    const { rerender } = renderWithProviders(gate('one'))
+    fireEvent.click(await screen.findByTestId('aws-consent-bedrock-voice-recheck'))
+    expect(await screen.findByText(/gateway busy/)).toBeVisible()
+    rerender(gate('two'))
+    expect(await screen.findByText(/no keys for two/)).toBeVisible()
+    expect(screen.queryByText(/gateway busy/)).toBeNull()
+  })
+
+  it('keeps a late answer with the target it was asked for', async () => {
+    let answer = (_: AwsConsentStatus) => {}
+    vi.mocked(api.awsConsent).mockImplementation((_service, target, fresh) => fresh
+      ? new Promise(done => { answer = done })
+      : Promise.resolve(target?.profile === 'two' ? status({ account: '222222222222' }) : status({ identityResolved: false, account: '', identityDetail: 'the sign-in ran out' })))
+    const gate = (profile: string) => <AwsConsentGate service="bedrock-voice" compact target={{ profile, region: 'us-east-1' }} />
+    const { rerender } = renderWithProviders(gate('one'))
+    fireEvent.click(await screen.findByTestId('aws-consent-bedrock-voice-recheck'))
+    rerender(gate('two'))
+    expect(await screen.findByText('222222222222')).toBeVisible()
+    answer(status({ account: '111111111111' }))
+    rerender(gate('one'))
+    expect(await screen.findByText('111111111111')).toBeVisible()
+    rerender(gate('two'))
+    expect(await screen.findByText('222222222222')).toBeVisible()
+  })
+
+  it('drops a late answer about the profile the settings named before', async () => {
+    let answer = (_: AwsConsentStatus) => {}
+    let now = status({ profile: 'one', identityResolved: false, account: '', identityDetail: 'the sign-in ran out' })
+    vi.mocked(api.awsConsent).mockImplementation((_service, _target, fresh) => fresh ? new Promise(done => { answer = done }) : Promise.resolve(now))
+    const { queryClient } = renderWithProviders(<AwsConsentGate service="polly" />)
+    fireEvent.click(await screen.findByTestId('aws-consent-polly-recheck'))
+    now = status({ profile: 'two', account: '222222222222' })
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: ['awsConsent', 'polly'] }) })
+    expect(await screen.findByText('222222222222')).toBeVisible()
+    await act(async () => answer(status({ profile: 'one', account: '111111111111' })))
+    expect(screen.getByText('222222222222')).toBeVisible()
+  })
+
+  it('says that asking again failed', async () => {
+    vi.mocked(api.awsConsent)
+      .mockResolvedValueOnce(status({ identityResolved: false, account: '', identityDetail: 'the sign-in ran out' }))
+      .mockRejectedValue(new Error('gateway busy'))
+    renderWithProviders(<AwsConsentGate service="polly" compact />)
+    fireEvent.click(await screen.findByTestId('aws-consent-polly-recheck'))
+    expect(await screen.findByText(/gateway busy/)).toBeVisible()
+    expect(screen.getByTestId('aws-consent-polly-recheck')).toBeEnabled()
   })
 
   it('a failed status read is still one row in compact mode, with its retry', async () => {

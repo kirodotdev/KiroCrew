@@ -60,6 +60,10 @@ _lock = threading.Lock()
 #: current window. Deliberately not refreshed by later stops; see the docstring.
 _windows: dict[tuple[str, str], float] = {}
 
+#: On a request that this process made (``live_voice_tasks``): a Stop that is never the second
+#: press, so it forces nothing and drops no queue, however often it comes.
+ONCE_KEY = "stop_once"
+
 
 def allow_escalation(caller_key: str, target_key: str, *, now: float | None = None) -> bool:
     """Record a stop of *target_key* by *caller_key*; say whether it may escalate.

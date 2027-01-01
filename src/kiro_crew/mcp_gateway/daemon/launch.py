@@ -30,7 +30,7 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.env import _SPEC_ENV_DENIED_PREFIXES
 from kiro_crew.mcp_gateway import agent_socket
 from kiro_crew.mcp_gateway import backend as _backend
-from kiro_crew.mcp_gateway import launch_approval
+from kiro_crew.mcp_gateway import launch_approval, owned_targets
 from kiro_crew.mcp_gateway.admission import (
     QUEUED_KEEPALIVE_SECS,
     Admission,
@@ -86,6 +86,11 @@ _LAUNCH_APPROVAL_SNAPSHOT: ContextVar[Optional[launch_approval.LaunchApprovals]]
 class _TargetUnknown(RuntimeError):
     """Resolver returned no mapping — treated as a clean Register rejection
     rather than an internal error."""
+
+
+class _RunsPerChat(_TargetUnknown):
+    """The edition runs the server in each chat now (``mcp_share_now``): a fall-back
+    like a missing target, but the target is there."""
 
 
 def _declared_non_secret_env(pool_key: PoolKey) -> dict[str, str]:
@@ -431,10 +436,15 @@ def resolvable_target_stems(env: Optional[dict[str, str]] = None) -> list[str]:
     that collision). Both sides comparing stems needs no such guess.
     """
     source = os.environ if env is None else env
+    # An emptied entry is a dropped server's (``control._apply_replace_targets``).
     # ``target_env_stem`` strips the prefix (canonical or the legacy
     # ``MC_MCP_TARGET_``) and the args-disambiguated suffix, so a hashed-only
     # entry still reports the server it serves.
-    stems = {stem for key in source if (stem := launch_approval.target_env_stem(key))}
+    stems = {
+        stem
+        for key, spec in source.items()
+        if spec and (stem := launch_approval.target_env_stem(key))
+    }
     return sorted(stems)
 
 
@@ -849,9 +859,29 @@ CHAT_IDENTITY_ENV: tuple[str, ...] = (
 )
 
 
+def _owned_target(pool_key: PoolKey) -> tuple[str, list[str], dict[str, str], str]:
+    """The spawn tuple of a server the gateway owns (``owned_targets``).
+
+    Its launch is a code constant, so there is no operator launch to approve. The env is
+    the daemon's, scrubbed as for any backend and with no chat's identity, plus what
+    ``owned_targets.owned_env`` adds for this server alone (the validated ``gh``
+    handoff). The daemon's Python settings are kept, as for Kiro Crew's own servers: the
+    server is Kiro Crew's code and must import the same build as the gateway.
+    """
+    command, args = owned_targets.owned_launch(pool_key.server_name)
+    env = _scrub_sensitive_env(dict(os.environ))
+    env.pop(BACKEND_WORK_DIR_ENV, None)
+    for key in CHAT_IDENTITY_ENV:
+        env.pop(key, None)
+    env = owned_targets.owned_env(pool_key.server_name, env)
+    work_dir = _backend_work_dir() or os.getcwd()
+    return command, args, env, work_dir
+
+
 def env_target_resolver(pool_key: PoolKey) -> Optional[tuple[str, list[str], dict[str, str], str]]:
     """Look up ``KIROCREW_MCP_TARGET_<SERVER>`` in the process env and return the
     spawn tuple, or ``None`` if no mapping is set or its launch is not approved.
+    Raises :class:`_TargetUnknown` for an edited launch that has an env.
 
     Wire format: ``KIROCREW_MCP_TARGET_SLACK_MCP="slack-mcp --stdio"``.
     The server name is upper-cased with ``-`` replaced by ``_``. Env is
@@ -862,6 +892,8 @@ def env_target_resolver(pool_key: PoolKey) -> Optional[tuple[str, list[str], dic
     :func:`kiro_crew.mcp_gateway.manager._scrub_sensitive_env` so even if
     the gateway process somehow inherited credential vars, backends won't.
     """
+    if owned_targets.is_owned_pool_key(pool_key):
+        return _owned_target(pool_key)
     spec = _target_spec(pool_key)
     if not spec:
         return None
@@ -884,6 +916,21 @@ def env_target_resolver(pool_key: PoolKey) -> Optional[tuple[str, list[str], dic
             pool_key.server_name,
         )
         return None
+    # :func:`_target_spec` found another launch than the one registered, by the server's
+    # name alone: the command or args were edited. Its env cannot be told from this frame
+    # and would be left out, so only a server without one starts. A new chat registers
+    # the edited launch itself.
+    found_hash = hash_command(command, args)
+    if found_hash != pool_key.command_args_hash and not launch_approval.edited_launch_has_no_env(
+        pool_key.server_name,
+        found_hash,
+        pool_key.effective_env_hash,
+        _LAUNCH_APPROVAL_SNAPSHOT.get(),
+    ):
+        raise _TargetUnknown(
+            f"no target mapping for server {pool_key.server_name!r}: its command or "
+            "arguments changed after this chat started; a new chat uses the new ones"
+        )
     # The cwd is the daemon's own when it can be named: see
     # ``_backend_work_dir``. A frame naming another directory still gets its
     # backend, in the gateway's directory, and the mismatch is logged because no
@@ -937,7 +984,7 @@ def _resolve_once_home() -> str:
     the store agree on where it lives.
     """
     home = os.environ.get("KIROCREW_HOME")
-    return str(Path(home) if home else facade._config_dir())
+    return str(Path(home).expanduser() if home else facade._config_dir())
 
 
 def resolve_once_resolver(inner: TargetResolver) -> TargetResolver:

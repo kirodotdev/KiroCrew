@@ -7,14 +7,16 @@ its own key and an object is keyed by :func:`object_resource_key`. The row's val
 is the object itself, so a change to it reads as a changed row and goes through
 the same review as any other ``resources`` change.
 
-Imports nothing from Kiro Crew: ``agent_state`` validates saved rows with it, and
-sits below the resolver in the import graph.
+Imports only ``user_json``, a stdlib-only leaf: ``agent_state`` validates saved rows
+with this module, and sits below the resolver in the import graph.
 """
 
 from __future__ import annotations
 
 import copy
 from typing import Any
+
+from kiro_crew.user_json import copy_json_document
 
 
 def object_resource_key(entry: dict) -> str:
@@ -56,7 +58,7 @@ def resource_rows(entries: Any, skills: dict[str, str]) -> tuple[dict, dict] | N
         if isinstance(entry, str) and entry in skills:
             skill_rows[skills[entry]] = entry
         else:
-            rows[key] = copy.deepcopy(entry)
+            rows[key] = copy_json_document(entry)
     return skill_rows, rows
 
 

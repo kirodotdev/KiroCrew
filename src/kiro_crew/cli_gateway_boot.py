@@ -6,7 +6,8 @@ keyword arguments (the ``--test-mode`` bundle, the ``--port`` check and the
 on its own data home its own Kiro home; ``_install_child_watcher`` replaces the thread-per-child asyncio
 watcher; ``_diagnostic_port`` and ``_diagnostic_bind_address`` name the port and address a
 refused gateway lock reports; ``_refuse_unpersistable_data_home`` stops a start whose data home
-cannot hold files or, on Windows, belongs to another account. ``_node_ok`` and
+cannot hold files or, on Windows, belongs to another account, and
+``_refuse_uncreatable_data_home`` stops any command whose data home cannot be created. ``_node_ok`` and
 ``_ensure_node`` find or install the Node a gateway and a frontend build run on.
 
 Split out of ``kiro_crew.cli``, which stays the import path and the patch target: every name
@@ -27,6 +28,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from typing import NoReturn
 
 from kiro_crew import platform_compat
 from kiro_crew.config import KiroCrewConfig
@@ -390,6 +392,34 @@ def _diagnostic_bind_address() -> str | None:
         return None
 
 
+def _data_home_source_note() -> str:
+    """Name the variable a default data home comes from, so a bad ``HOME`` shows.
+
+    Empty when a valid ``KIROCREW_HOME`` chose the home: the path already says it.
+    """
+    from kiro_crew.config.paths import _valid_override_home
+
+    if _valid_override_home() is not None:
+        return ""
+    var = "USERPROFILE" if os.name == "nt" else "HOME"
+    value = os.environ.get(var)
+    source = f"from {var}={value}; " if value is not None else ""
+    return f" ({source}set KIROCREW_HOME to use another folder)"
+
+
+def _refuse_uncreatable_data_home(exc: OSError) -> NoReturn:
+    """Exit 1 with one line naming the data home *exc* stopped from being created."""
+    from kiro_crew.data_home_owner import print_if_data_home_not_owned
+
+    print(
+        f"❌ Cannot persist state: cannot create files in {peek_data_home()}: {exc}"
+        f"{_data_home_source_note()}",
+        file=sys.stderr,
+    )
+    print_if_data_home_not_owned(peek_data_home())
+    raise SystemExit(1)
+
+
 def _refuse_unpersistable_data_home() -> None:
     """Exit 1 with the reason when the data home cannot hold files, or is another account's.
 
@@ -409,9 +439,9 @@ def _refuse_unpersistable_data_home() -> None:
     try:
         error = platform_compat.probe_file_persistence(config_dir())
     except OSError as exc:
-        error = f"cannot create files in {peek_data_home()}: {exc}"
+        _refuse_uncreatable_data_home(exc)
     if error is not None:
-        print(f"❌ Cannot persist state: {error}", file=sys.stderr)
+        print(f"❌ Cannot persist state: {error}{_data_home_source_note()}", file=sys.stderr)
         print_if_data_home_not_owned(peek_data_home())
         raise SystemExit(1)
     refusal = foreign_owner_refusal(peek_data_home()) or locked_cron_store_refusal(peek_data_home())

@@ -13,6 +13,7 @@ from __future__ import annotations
 import importlib
 import json
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,7 @@ from kiro_crew.agent_sdk.tool_search import (
     JOB_TOOLS,
     job_tool_ids,
     kas_never_defer_ids,
+    session_server_job_ids,
     spec_grants_tool_search,
 )
 from kiro_crew.kiro_cli import SPEC_PERMISSIONS_MIN_VERSION
@@ -68,11 +70,16 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # cut by the prompt diet (2026-12, -296 tokens: 3,373 -> 3,077), set to that plus
     # 5%, the next 50 up.
     "kirocrew-worker": 3_250,
-    "kirocrew-mate-worker": 1_200,
+    # The same row as ``kirocrew-worker``: a Bot's worker carries the same rule to hand
+    # the independent parts of its item to sub-agents (``split_line``).
+    "kirocrew-mate-worker": 3_250,
     # ``nothing_to_do`` alone, 257 measured with :func:`_engine_tokens`; plus 5%, the
     # next 50 up; then cut by the prompt diet (2026-12, -16 tokens: 257 -> 241), and
-    # that plus 5%, the next 50 up, is still 300.
-    "kirocrew-mate-conductor": 300,
+    # that plus 5%, the next 50 up, is still 300; then +6,050 for the conductor's
+    # dispatch row less ``wait``, ``session_status``, ``work_brief`` and
+    # ``monitor_start`` (5,767 measured: 241 -> 6,008, plus 5%, the next 50 up), so a
+    # Bot's first dispatch, ledger write and patrol read each skip a load step.
+    "kirocrew-mate-conductor": 6_350,
     # 7,653 with ``mcp_server_wait`` (63 tokens, on every row): the next 50 up; then
     # +50 for the ``git_commit`` acceptance shape in ``work_ledger_record``; then +100
     # for the reach sentence on the session_send, session_read_message and
@@ -95,9 +102,11 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # for ``guidance`` on ``work_dispatch``, served in every build but LTS since worker
     # guidance left Feature previews (88 measured: 9,089 -> 9,177, the next 50 up);
     # then cut by the prompt diet (2026-12, -202 tokens: 9,177 -> 8,975, the next 50
-    # up), from ``resource_status``, ``session_status`` and ``wait``.
-    "kirocrew-pipeline-conductor": 9_000,
-    "kirocrew-security-conductor": 9_000,
+    # up), from ``resource_status``, ``session_status`` and ``wait``; then +50 for
+    # ``deliver`` on ``monitor_start``, its one-line description cut to the minimum (38
+    # measured: 8,990 -> 9,028, the next 50 up).
+    "kirocrew-pipeline-conductor": 9_050,
+    "kirocrew-security-conductor": 9_050,
     # 7,808 with it: the next 50 up; then +50 for the ``git_commit`` shape; then +100
     # for the same reach sentence (7,888 -> 7,996, the next 50 up); then +150 for
     # ``skills`` (7,996 -> 8,133, the next 50 up); then +100 for ``pending_wake_at``
@@ -107,10 +116,11 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # and ``session_status`` (8,379 -> 9,194, the next 50 up); then +50 for the same
     # served limits (45 measured: 9,196 -> 9,241, the next 50 up); then +100 for the
     # same ``guidance`` field (88 measured: 9,249 -> 9,337, the next 50 up); then cut
-    # by the prompt diet (2026-12, -202 tokens: 9,337 -> 9,135, the next 50 up).
-    "kirocrew-conductor": 9_150,
-    "kirocrew-ledger-conductor": 9_150,
-    "kirocrew-team-lead": 9_150,
+    # by the prompt diet (2026-12, -202 tokens: 9,337 -> 9,135, the next 50 up); then
+    # +50 for the same ``deliver`` argument (38 measured: 9,150 -> 9,188, the next 50 up).
+    "kirocrew-conductor": 9_200,
+    "kirocrew-ledger-conductor": 9_200,
+    "kirocrew-team-lead": 9_200,
 }
 
 
@@ -120,8 +130,18 @@ def _served_tools(server: str) -> dict[str, dict[str, Any]]:
     return {tool["name"]: tool for tool in module._list_tools()}
 
 
-def _engine_tokens(tool_id: str) -> int:
-    """One listed tool's cost, computed the way the engine reports it.
+def _listed(tool_ids: Iterable[str]) -> dict[str, dict[str, dict[str, Any]]]:
+    """One ``tools/list`` answer for each server *tool_ids* name.
+
+    An answer builds every descriptor, so asking once per tool multiplies that
+    cost by the tool count.
+    """
+    servers = sorted({tool_id.partition("::")[0] for tool_id in tool_ids})
+    return {server: _served_tools(server) for server in servers}
+
+
+def _engine_tokens(listed: dict[str, dict[str, dict[str, Any]]], tool_ids: Iterable[str]) -> int:
+    """The listed tools' cost, computed the way the engine reports it.
 
     KAS's context breakdown counts a tool on the model's tool list as
     ``ceil(len(id + description + schema) / 4)``: the id it lists the tool under
@@ -130,12 +150,15 @@ def _engine_tokens(tool_id: str) -> int:
     live session reports to within six tokens on every row measured, with no
     engine running.
     """
-    server, _, name = tool_id.partition("::")
-    return _schema_tokens(tool_id, _served_tools(server)[name])
+    cost = 0
+    for tool_id in tool_ids:
+        server, _, name = tool_id.partition("::")
+        cost += _schema_tokens(tool_id, listed[server][name])
+    return cost
 
 
 def _schema_tokens(tool_id: str, tool: dict[str, Any]) -> int:
-    """:func:`_engine_tokens` of a tool whose descriptor is at hand."""
+    """:func:`_engine_tokens` of one tool whose descriptor is at hand."""
     server, _, name = tool_id.partition("::")
     listed_as = "mcp_" + server.replace("-", "_") + "_" + name
     schema = json.dumps(tool.get("inputSchema", {}), ensure_ascii=False, separators=(",", ":"))
@@ -151,10 +174,11 @@ def test_every_row_is_a_shipped_agent():
 
 @pytest.mark.parametrize("agent_name", sorted(JOB_TOOLS))
 def test_every_declared_tool_is_served_by_its_server(agent_name):
+    listed = _listed(JOB_TOOLS[agent_name])
     for tool_id in JOB_TOOLS[agent_name]:
         server, sep, name = tool_id.partition("::")
         assert sep and name, tool_id
-        assert name in _served_tools(server), f"{tool_id} is not a tool {server} serves"
+        assert name in listed[server], f"{tool_id} is not a tool {server} serves"
 
 
 @pytest.mark.parametrize("agent_name", sorted(JOB_TOOLS))
@@ -175,7 +199,7 @@ def test_every_row_has_a_budget_and_no_budget_is_orphaned():
 def test_each_row_fits_its_budget(agent_name):
     """A row's tools ride in every request of that agent, so a tool may join one
     (or a description may grow) only while the row still fits its budget."""
-    cost = sum(_engine_tokens(tool_id) for tool_id in JOB_TOOLS[agent_name])
+    cost = _engine_tokens(_listed(JOB_TOOLS[agent_name]), JOB_TOOLS[agent_name])
     assert cost <= JOB_TOOL_BUDGETS[agent_name], (
         f"{agent_name}: its job tools cost {cost} schema tokens per request, "
         f"over its budget of {JOB_TOOL_BUDGETS[agent_name]}"
@@ -195,21 +219,44 @@ CUSTOM_AGENT_JOB_TOOL_BUDGET = 3_050
 
 
 def test_the_custom_agent_row_fits_its_budget():
+    listed = _listed(CUSTOM_AGENT_JOB_TOOLS)
     for tool_id in CUSTOM_AGENT_JOB_TOOLS:
         server, _, name = tool_id.partition("::")
-        assert name in _served_tools(server), f"{tool_id} is not a tool {server} serves"
-    cost = sum(_engine_tokens(tool_id) for tool_id in CUSTOM_AGENT_JOB_TOOLS)
+        assert name in listed[server], f"{tool_id} is not a tool {server} serves"
+    cost = _engine_tokens(listed, CUSTOM_AGENT_JOB_TOOLS)
     assert cost <= CUSTOM_AGENT_JOB_TOOL_BUDGET, (
         f"a custom agent's job tools cost {cost} schema tokens per request, "
         f"over its budget of {CUSTOM_AGENT_JOB_TOOL_BUDGET}"
     )
 
 
+#: The same bound for :data:`BOT_CONDUCTING_WORKER_JOB_TOOLS`, in every request of a
+#: Bot's conducting worker in place of its agent's row: the Bot's chat's row
+#: (``kirocrew-mate-conductor``) plus the plain worker's ``work_brief``, ``work_report``
+#: and ``spawn_run``. 9,009 measured with :func:`_engine_tokens`; plus 5%, the next 50 up.
+BOT_CONDUCTING_WORKER_JOB_TOOL_BUDGET = 9_500
+
+
+def test_the_bot_conducting_worker_row_fits_its_budget():
+    from kiro_crew.agent_sdk.tool_search import BOT_CONDUCTING_WORKER_JOB_TOOLS
+
+    listed = _listed(BOT_CONDUCTING_WORKER_JOB_TOOLS)
+    for tool_id in BOT_CONDUCTING_WORKER_JOB_TOOLS:
+        server, _, name = tool_id.partition("::")
+        assert name in listed[server], f"{tool_id} is not a tool {server} serves"
+    assert len(set(BOT_CONDUCTING_WORKER_JOB_TOOLS)) == len(BOT_CONDUCTING_WORKER_JOB_TOOLS)
+    cost = _engine_tokens(listed, BOT_CONDUCTING_WORKER_JOB_TOOLS)
+    assert cost <= BOT_CONDUCTING_WORKER_JOB_TOOL_BUDGET, (
+        f"a Bot's conducting worker's job tools cost {cost} schema tokens per request, "
+        f"over its budget of {BOT_CONDUCTING_WORKER_JOB_TOOL_BUDGET}"
+    )
+
+
 #: The same bound for :data:`DESKTOP_CHAT_TOOLS`, in every request of a desktop agent chat
-#: beside its agent's row: 4,643 measured with :func:`_schema_tokens` (3,137 for the eleven
-#: Computer Use tools, 1,506 for the five the chat is given; ``computer_click`` 660,
-#: ``computer_drag`` 624, ``screen_draw`` 830), plus 5%, the next 50 up.
-DESKTOP_CHAT_TOOL_BUDGET = 4_900
+#: beside its agent's row: 4,928 measured with :func:`_schema_tokens` (3,166 for the eleven
+#: Computer Use tools, 1,762 for the five the chat is given; ``computer_click`` 660,
+#: ``computer_drag`` 624, ``screen_draw`` 903), plus 5%, the next 50 up.
+DESKTOP_CHAT_TOOL_BUDGET = 5_200
 
 
 def test_the_desktop_chats_tools_are_the_real_ones_and_fit_their_budget():
@@ -260,7 +307,10 @@ def test_every_conductor_lists_monitor_start(agent_name):
 def test_no_budget_is_wide_enough_to_hold_a_whole_server():
     """The budget is what stops a row from becoming "defer nothing"."""
     smallest_server = min(
-        sum(_engine_tokens(f"{server}::{name}") for name in _served_tools(server))
+        sum(
+            _schema_tokens(f"{server}::{name}", tool)
+            for name, tool in _served_tools(server).items()
+        )
         for server in ("kirocrew-core", "kirocrew-dashboard")
     )
     assert max(JOB_TOOL_BUDGETS.values()) < smallest_server
@@ -295,22 +345,90 @@ class TestJobToolIds:
         }
         assert job_tool_ids("kirocrew-worker", own_spec) == ["kirocrew-work::work_brief"]
 
-    def test_a_dispatched_worker_keeps_spawn_run_direct_and_a_bots_worker_does_not(self):
+    def test_both_workers_keep_spawn_run_direct(self):
         """The worker prompt tells a dispatched worker to hand the independent parts
         of its item to sub-agents, and ``spawn_run`` is the tool that does it when the
         engine mounts no sub-agent tool of its own, so the call is on its first turn's
-        tool list; a Bot's worker shares the item calls but not that row."""
+        tool list. A Bot's worker is told the same (``split_line``)."""
         worker = job_tool_ids("kirocrew-worker", {"tools": _ALL_SERVERS})
         mate_worker = job_tool_ids("kirocrew-mate-worker", {"tools": _ALL_SERVERS})
         assert "kirocrew-core::spawn_run" in worker
-        assert "kirocrew-core::spawn_run" not in mate_worker
-        assert set(worker) - set(mate_worker) == {"kirocrew-core::spawn_run"}
+        assert "kirocrew-core::spawn_run" in mate_worker
+        assert worker == mate_worker
 
-    def test_a_bots_chat_keeps_only_its_quiet_end_direct(self):
-        """A Bot's heartbeat wake ends on ``nothing_to_do``; deferred, every quiet
-        wake would pay a load first. Nothing else the Bot's chat mounts joins it."""
-        assert job_tool_ids("kirocrew-mate-conductor", {"tools": _ALL_SERVERS}) == [
+    def test_a_bots_conducting_worker_keeps_the_bots_dispatch_tools_direct(self):
+        """A Bot's worker that holds the conducting kit dispatches and patrols as the
+        Bot's chat does, so it takes the Bot's dispatch row plus its own item calls.
+        Its ``kirocrew-dashboard`` arrives at session level, as the chat's does; a
+        plain Bot's worker keeps its plain row."""
+        from kiro_crew.agent_sdk.tool_search import BOT_CONDUCTING_WORKER_JOB_TOOLS
+        from kiro_crew.mate_worker_conducts import conducting_worker_kit
+
+        plain = {
+            "tools": ["tool_search", "@kirocrew-core", "@kirocrew-work"],
+            "allowedTools": ["@kirocrew-work/work_brief", "@kirocrew-work/work_report"],
+            "prompt": "Worker.",
+        }
+        conducting = conducting_worker_kit(json.loads(json.dumps(plain)), one_call=True)
+        assert job_tool_ids("kirocrew-mate-worker", plain) == sorted(
+            JOB_TOOLS["kirocrew-mate-worker"]
+        )
+        assert job_tool_ids("kirocrew-mate-worker", conducting) == sorted(
+            BOT_CONDUCTING_WORKER_JOB_TOOLS
+        )
+        # The Bot chat's row plus everything the plain worker keeps direct.
+        assert set(BOT_CONDUCTING_WORKER_JOB_TOOLS) == set(
+            JOB_TOOLS["kirocrew-mate-conductor"]
+        ) | set(JOB_TOOLS["kirocrew-mate-worker"])
+        # Tool Search off: the spec-only list misses the session-level dashboard.
+        assert session_server_job_ids("kirocrew-mate-worker", plain) == []
+        assert session_server_job_ids("kirocrew-mate-worker", conducting) == sorted(
+            BOT_CONDUCTING_WORKER_JOB_TOOLS
+        )
+        # Revoking one kit grant is an approval change, not a switch-off: the row stays.
+        revoked = {
+            **conducting,
+            "allowedTools": [
+                r for r in conducting["allowedTools"] if r != "@kirocrew-work/work_ledger_record"
+            ],
+        }
+        assert job_tool_ids("kirocrew-mate-worker", revoked) == sorted(
+            BOT_CONDUCTING_WORKER_JOB_TOOLS
+        )
+        # The kit grant on another agent picks no other row.
+        assert job_tool_ids("kirocrew-worker", conducting) == sorted(
+            t for t in JOB_TOOLS["kirocrew-worker"] if not t.startswith("kirocrew-dashboard")
+        )
+
+    def test_a_bots_chat_keeps_its_dispatch_tools_and_quiet_end_direct(self):
+        """A Bot's chat dispatches as a conductor does, so its dispatch and patrol
+        tools ride with ``nothing_to_do``, the call a quiet heartbeat wake ends on.
+        Its spec file never names ``@kirocrew-dashboard``: that server arrives at
+        session level, and the row's dashboard tools are listed anyway."""
+        bot_spec = {"tools": ["tool_search", "@kirocrew-core", "@kirocrew-work"]}
+        left_out = {
+            "kirocrew-core::wait",
+            "kirocrew-core::monitor_start",
+            "kirocrew-dashboard::session_status",
+            "kirocrew-work::work_brief",
+        }
+        expected = (set(JOB_TOOLS["kirocrew-conductor"]) - left_out) | {
             "kirocrew-core::nothing_to_do"
+        }
+        assert job_tool_ids("kirocrew-mate-conductor", bot_spec) == sorted(expected)
+        assert "kirocrew-dashboard::work_dispatch" in expected
+
+    def test_only_a_bots_chat_counts_the_session_level_dashboard(self):
+        """Another agent whose spec does not mount ``@kirocrew-dashboard`` gets none
+        of its row's dashboard tools."""
+        spec = {"tools": ["tool_search", "@kirocrew-core", "@kirocrew-work"]}
+        assert not [
+            t for t in job_tool_ids("kirocrew-conductor", spec) if t.startswith("kirocrew-dash")
+        ]
+        assert not [
+            t
+            for t in job_tool_ids("kirocrew-mate-conductor", spec, custom=True)
+            if t.startswith("kirocrew-dash")
         ]
 
     def test_a_spec_under_a_shipped_name_that_mounts_no_row_tool_lists_nothing(self):

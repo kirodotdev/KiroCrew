@@ -696,6 +696,12 @@ describe('MembersPage identity pill and Profile entry', () => {
     expect(line).toHaveAttribute('data-activity', 'idle')
   })
 
+  it('the pill of a paused mate reads Paused, not Idle', async () => {
+    await renderPage([row({ bound: true, slot_key: 'member-oncall', last_active_ts: 1_798_000_000, paused: true })])
+    fireEvent.click(await rosterRow('oncall'))
+    expect((await screen.findByTestId('member-pill-activity')).textContent).toBe('Paused')
+  })
+
   it('the pill prioritizes an approval on the second concurrent wake', async () => {
     const { store } = await renderPage([row({ bound: true, slot_key: 'member-oncall' })])
     fireEvent.click(await rosterRow('oncall'))

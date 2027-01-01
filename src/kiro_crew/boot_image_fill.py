@@ -38,7 +38,7 @@ import warnings
 from pathlib import Path
 from typing import Any, Iterator
 
-from kiro_crew import boot_image, docstring_drop, opt2_fill
+from kiro_crew import boot_image, docstring_drop, opt2_fill, packed_modules
 from kiro_crew.background_compile import create_exclusive
 
 #: More stored codegen results than this, and those no start used are dropped.
@@ -79,8 +79,17 @@ class _Folders:
                 relative = folder
             if os.path.normpath(os.path.join(self._parent, relative)) != folder:
                 relative = folder
-            self.rows.append((relative, os.stat(folder).st_mtime_ns))
+            self.rows.append((relative, self._time(folder)))
         return at
+
+    @staticmethod
+    def _time(folder: str) -> int:
+        try:
+            return os.stat(folder).st_mtime_ns
+        except FileNotFoundError:
+            if any(packed_modules.packed_in(folder)):
+                return 0  # every module of it is packed; a sealed image never compares it
+            raise
 
 
 def _real_roots() -> list[tuple[str, str]]:
@@ -131,6 +140,11 @@ def _module_row(
     at = folders.index(folder)
     if "." in name and not _still_names(name, path, folder):
         return None
+    packed = None if os.path.lexists(path) else packed_modules.source(path)
+    if packed is not None:  # a desktop build's archive, final when this runs
+        sources[name] = boot_image.source_digest(packed)
+        leaf = os.path.relpath(path, folder)
+        return (*blobs.add(_compiled(name, path, packed)), at, leaf, is_package, 0, len(packed))
     st = os.lstat(path)
     entry = previous.entry(name) if previous is not None else None
     if (

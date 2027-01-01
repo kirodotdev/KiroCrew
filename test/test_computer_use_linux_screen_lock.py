@@ -3,7 +3,7 @@
 Every probe runs against :class:`FakeSessionBus`, which answers ``NameHasOwner``, each
 screen saver's ``GetActive`` and the login manager through the real wire encoding, on one
 manual clock. The rule under test fails closed: everyone who may know is asked, one of
-them saying locked is enough, and an error or a bad reply is a lock too.
+them saying locked is enough, and an error or a bad reply holds the frame too.
 """
 
 from __future__ import annotations
@@ -35,6 +35,7 @@ from computer_use_session_bus_fake import (
 
 from kiro_crew import dbus_client, dbus_wire, platform_compat
 from kiro_crew.computer_use import linux_screen_lock as lock
+from kiro_crew.computer_use import live_source as ls
 from kiro_crew.computer_use import x11_wire as xw
 from kiro_crew.dbus_client import (
     BUS_INTERFACE,
@@ -76,6 +77,11 @@ def _hosts_uids(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     _floor_monkeypatch.setattr(platform_compat, "_read_uid_map", lambda _which: host)
 
 
+def _locked(*args: Any, **kwargs: Any) -> bool:
+    """Whether a probe holds the frame, for either reason."""
+    return lock.lock_reason(*args, **kwargs) != ""
+
+
 def _probe(
     savers: Any,
     *,
@@ -88,7 +94,7 @@ def _probe(
     clock = clock or ManualClock(monotonic_start=START)
     buses = FakeSessionBuses({BUS: savers, **(buses or {})}, clock=clock)
     kwargs.setdefault("display", FakeDisplay(None))
-    locked = lock.screen_locked(
+    locked = _locked(
         ENV if env is None else env,
         uid=1000,
         deadline=FALLBACK_TIMEOUT_SECS,
@@ -247,7 +253,7 @@ class TestTheBus:
         clock = ManualClock(monotonic_start=START)
         buses = FakeSessionBuses({}, clock=clock)
         env = {"DBUS_SESSION_BUS_ADDRESS": BUS, "XDG_RUNTIME_DIR": "/run/kc"}
-        locked = lock.screen_locked(
+        locked = _locked(
             env,
             display=FakeDisplay(None),
             uid=1000,
@@ -292,7 +298,7 @@ class TestTheBus:
             buses = FakeSessionBuses({**named, SECOND_BUS: {GNOME: locked_here}}, clock=clock)
             for own_bus_only in (True, False):
                 assert (
-                    lock.screen_locked(
+                    _locked(
                         env,
                         display=FakeDisplay(None),
                         uid=1000,
@@ -431,7 +437,7 @@ class TestTheBus:
             raise failure
 
         assert (
-            lock.screen_locked(
+            _locked(
                 ENV,
                 display=FakeDisplay(None),
                 uid=None,
@@ -449,7 +455,7 @@ class TestTheBus:
             clock=clock,
         )
         env = {"DBUS_SESSION_BUS_ADDRESS": BUS, "XDG_RUNTIME_DIR": "/tmp/kc-lock"}
-        locked = lock.screen_locked(
+        locked = _locked(
             env,
             display=FakeDisplay(None),
             uid=1000,
@@ -465,7 +471,7 @@ class TestTheBus:
     def test_own_bus_only_asks_the_bus_the_environment_names(self) -> None:
         clock = ManualClock(monotonic_start=START)
         buses = FakeSessionBuses({BUS: {}}, clock=clock)
-        locked = lock.screen_locked(
+        locked = _locked(
             ENV,
             display=FakeDisplay(None),
             uid=1000,
@@ -484,7 +490,7 @@ class TestTheBus:
 
     def test_own_bus_only_with_no_bus_named_reads_as_locked(self) -> None:
         buses = FakeSessionBuses({"unix:path=/run/user/1000/bus": {}})
-        locked = lock.screen_locked(
+        locked = _locked(
             {},
             display=FakeDisplay(None),
             uid=1000,
@@ -498,7 +504,7 @@ class TestTheBus:
     def test_no_address_at_all_reads_as_locked(self) -> None:
         buses = FakeSessionBuses({})
         assert (
-            lock.screen_locked(
+            _locked(
                 {},
                 display=FakeDisplay(None),
                 uid=None,
@@ -578,7 +584,7 @@ class TestXscreensaver:
     def test_the_display_is_never_left_out(self) -> None:
         # A probe that cannot read the property cannot say that there is none.
         with pytest.raises(TypeError):
-            lock.screen_locked(ENV, uid=1000, deadline=0.0, connect=FakeSessionBuses({BUS: {}}))
+            _locked(ENV, uid=1000, deadline=0.0, connect=FakeSessionBuses({BUS: {}}))
 
     def test_a_display_without_it_says_nothing(self) -> None:
         assert _probe({}, display=FakeDisplay(None))[0] is False
@@ -706,24 +712,83 @@ class TestTheLoginManager:
         assert [a for a, _d in buses.connects] == [BUS]
 
 
+class TestTheReason:
+    """A lock somebody reports, and one that nobody could be asked about, both hold the
+    frame; only the first may be called a lock."""
+
+    def _reason(self, savers: Any, *, env: Any = ENV, **kwargs: Any) -> str:
+        clock = ManualClock(monotonic_start=START)
+        kwargs.setdefault("display", FakeDisplay(None))
+        return lock.lock_reason(
+            env,
+            uid=1000,
+            deadline=FALLBACK_TIMEOUT_SECS,
+            clock=clock.monotonic,
+            connect=FakeSessionBuses({} if savers is None else {BUS: savers}, clock=clock),
+            **kwargs,
+        )
+
+    def test_a_reported_lock_is_a_locked_screen(self) -> None:
+        assert self._reason({GNOME: True}) == ls.REASON_SCREEN_LOCKED
+        assert self._reason({}, display=_status(1)) == ls.REASON_SCREEN_LOCKED
+        assert self._reason({GNOME: False}) == ""
+
+    @pytest.mark.parametrize(
+        "savers",
+        [None, {GNOME: HANG}, {GNOME: ACCESS_DENIED}, {GNOME: UNKNOWN_METHOD}],
+        ids=["no bus", "no answer", "refused", "no lock question"],
+    )
+    def test_a_lock_nobody_could_tell_is_unreadable(self, savers: Any) -> None:
+        assert self._reason(savers) == ls.REASON_LOCK_UNREADABLE
+
+    @pytest.mark.parametrize(
+        ("hint", "reason"),
+        [
+            (True, ls.REASON_SCREEN_LOCKED),
+            (("v", (Variant("s", "no"),)), ls.REASON_LOCK_UNREADABLE),
+        ],
+    )
+    def test_a_login_hint_that_is_no_bool_is_unreadable(self, hint: Any, reason: str) -> None:
+        clock = ManualClock(monotonic_start=START)
+        buses = {BUS: {}, SYSTEM_BUS: {LOGIN: [(1000, hint)]}}
+        said = lock.lock_reason(
+            ENV,
+            uid=1000,
+            deadline=FALLBACK_TIMEOUT_SECS,
+            clock=clock.monotonic,
+            connect=FakeSessionBuses(buses, clock=clock),
+            display=FakeDisplay(None),
+        )
+        assert said == reason
+
+
 class TestOneAnswerATick:
+    def _reads(self, *answers: str) -> tuple[lock.LiveLockReads, ManualClock, Any, list[float]]:
+        clock = ManualClock(monotonic_start=START)
+        left, probes = iter(answers), []
+
+        def probe() -> str:
+            probes.append(clock.monotonic())
+            return next(left)
+
+        return lock.LiveLockReads(clock.monotonic), clock, probe, probes
+
     def test_an_answer_serves_one_tick_at_the_highest_rate(self) -> None:
         assert lock.LIVE_LOCK_REUSE_SECS == pytest.approx(1 / 5)
-        clock = ManualClock(monotonic_start=START)
-        reads = lock.LiveLockReads(clock.monotonic)
-        answers = iter([False, True])
-        probes: list[float] = []
-
-        def probe() -> bool:
-            probes.append(clock.monotonic())
-            return next(answers)
-
-        assert reads.locked(probe) is False
+        reads, clock, probe, probes = self._reads("", ls.REASON_SCREEN_LOCKED)
+        assert reads.reason(probe) == ""
         clock.advance(lock.LIVE_LOCK_REUSE_SECS * 0.9)
-        assert reads.locked(probe) is False
+        assert reads.reason(probe) == ""
         assert probes == [START]
         clock.advance(lock.LIVE_LOCK_REUSE_SECS * 0.2)
-        assert reads.locked(probe) is True
+        assert reads.reason(probe) == ls.REASON_SCREEN_LOCKED
+        assert len(probes) == 2
+
+    def test_a_fresh_read_never_serves_the_kept_answer_and_replaces_it(self) -> None:
+        reads, _clock, probe, probes = self._reads("", ls.REASON_SCREEN_LOCKED)
+        assert reads.reason(probe) == ""
+        assert reads.reason(probe, fresh=True) == ls.REASON_SCREEN_LOCKED
+        assert reads.reason(probe) == ls.REASON_SCREEN_LOCKED
         assert len(probes) == 2
 
 
@@ -752,7 +817,7 @@ class TestOnTheWire:
         with bus_pair(clock=clock.monotonic, deadline=FALLBACK_TIMEOUT_SECS) as (peer, conn):
             peer.handle(BUS_INTERFACE, "NameHasOwner", name_has_owner)
             peer.answer("org.gnome.ScreenSaver", "GetActive", "b", False)
-            locked = lock.screen_locked(
+            locked = _locked(
                 ENV,
                 display=FakeDisplay(None),
                 uid=1000,
@@ -788,7 +853,7 @@ class TestOnTheWire:
         with bus_pair(clock=clock.monotonic, deadline=FALLBACK_TIMEOUT_SECS) as (peer, conn):
             peer.handle(BUS_INTERFACE, "NameHasOwner", name_has_owner)
             peer.answer(XFCE, "GetActive", "b", active)
-            locked = lock.screen_locked(
+            locked = _locked(
                 ENV,
                 display=FakeDisplay(None),
                 uid=1000,

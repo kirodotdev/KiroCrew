@@ -109,11 +109,11 @@ def owner_port_state(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
 def approved_launch(monkeypatch: pytest.MonkeyPatch) -> None:
     """Treat the resolved target as operator-approved, for the binding tests only.
 
-    Both readers: a direct resolver call loads the store itself, and an acquisition
-    hands the resolver its own snapshot.
+    A direct resolver call loads the store itself; an acquisition hands it a snapshot.
     """
     monkeypatch.setattr(launch_approval, "launch_approved", lambda *_a, **_k: True)
     monkeypatch.setattr(launch_approval.LaunchApprovals, "admits_launch", lambda *_a, **_k: True)
+    monkeypatch.setattr(launch_approval, "edited_launch_has_no_env", lambda *_a, **_k: True)
 
 
 @pytest.fixture

@@ -87,9 +87,9 @@ _SYNC_TIMEOUT_SECS = 2.0
 _NEXT_SYNC_ATTR = "_config_pending_next_sync"
 _SYNC_TASK_ATTR = "_config_pending_sync_task"
 _PUBLISHED_ATTR = "_config_pending_published"
-#: Set while a new note's record or a ``resolved`` mark is only in memory: its log rewrite
-#: failed, so the next sync writes again rather than leave a restart to read the old record.
-_UNSAVED_ATTR = "_config_pending_unsaved"
+#: The ``ts`` of each note whose version stopped being pending while the log does not say so
+#: yet: its write is tried again at each sync, and until then it answers for no version.
+_ENDED_ATTR = "_config_pending_ended"
 _LAST_SCAN_ATTR = "_config_pending_last_scan"
 
 
@@ -371,33 +371,61 @@ def _note_text(entry: dict) -> tuple[str, str]:
     )
 
 
+def _unresolved(state: Any) -> set[tuple[Any, Any]]:
+    """The versions that a note in the log still answers for.
+
+    A resolved note (applied, discarded or put back by hand) answers for a version that
+    STOPPED being pending, and so does one whose version ended but whose log write has not
+    landed: the same bytes going pending again later -- a file removed twice, a script
+    re-applying one edit -- is a new event and is notified.
+    """
+    ended = getattr(state, _ENDED_ATTR, ())
+    return {
+        (record.get("leaf"), record.get("signature"))
+        for note, record in _notes(state)
+        if not record.get("resolved") and note.get("ts") not in ended
+    }
+
+
 async def _publish(state: Any, pending: list[dict]) -> None:
-    """Notify each newly pending version once; acknowledge resolved ones; push a change."""
-    from kiro_crew.notifications.bus import NotificationPayload
+    """Notify each newly pending version once; acknowledge resolved ones; push a change.
+
+    The heartbeat and an apply or discard can run this side by side. So what to ring is
+    worked out, rung and noted down before the first await: the other run then sees it.
+    """
+    from kiro_crew.notifications import settings_notes
 
     entries = {p["leaf"]: p for p in pending}
     current = {leaf: p["signature"] for leaf, p in entries.items()}
     notes = _notes(state)
-    # A resolved note (applied, discarded or put back by hand) answers for a version
-    # that STOPPED being pending: the same bytes going pending again later -- a file
-    # removed twice, a script re-applying one edit -- is a new event and is notified.
-    seen = {(r.get("leaf"), r.get("signature")) for _, r in notes if not r.get("resolved")}
+    ended: set[Any] = getattr(state, _ENDED_ATTR, set())
+    setattr(state, _ENDED_ATTR, ended)
+    ended &= {note.get("ts") for note, _ in notes}
+    unresolved = [(note.get("ts"), record) for note, record in notes if not record.get("resolved")]
+    # One note answers for a version. An older one ended before the same edit was made again,
+    # and a restart can come before that is written.
+    newest = {record.get("leaf"): ts for ts, record in unresolved}
+    # Also a note the owner already read, so its version can be notified again.
+    ended |= {
+        ts
+        for ts, record in unresolved
+        if current.get(record.get("leaf")) != record.get("signature")
+        or newest[record.get("leaf")] != ts
+    }
+    seen = _unresolved(state)
     # Versions this process already announced: the owner can delete a note and the log
     # cap can drop one, and neither may bring the same version's note back.
     published = getattr(state, _PUBLISHED_ATTR, None) or {}
-    added = False
+    rung = []
     for leaf, signature in current.items():
         if (leaf, signature) in seen or published.get(leaf) == signature:
             continue
         title, body = _note_text(entries[leaf])
-        note = state.notification_bus.push(
-            NotificationPayload(
-                source="system",
-                channel=CHANNEL,
-                # Not the channel's critical default: the edit blocks no agent turn.
-                # A user override on the channel can still raise it.
-                priority="default",
-                kind="agent",
+        rung.append(
+            settings_notes.ring(
+                state,
+                "held-edit",
+                {NOTE_KEY: {"leaf": leaf, "signature": signature}},
                 title=title,
                 body=body,
                 url=SETTINGS_URL,
@@ -406,38 +434,23 @@ async def _publish(state: Any, pending: list[dict]) -> None:
                 waits_on_person=True,
             )
         )
-        note[NOTE_KEY] = {"leaf": leaf, "signature": signature}
-        added = True
-    if added:
-        # The delivery already queued its row; persist the record so a restart
-        # does not notify the same version again.
-        await _save(state)
-    resolved = False
-    for note, record in notes:
-        if current.get(record.get("leaf")) == record.get("signature"):
-            continue
-        if not record.get("resolved"):
-            # Marked even on a note the owner already read, so its version can be
-            # notified again if it goes pending again.
-            record["resolved"] = True
-            resolved = True
-        if note.get("acked"):
-            continue
-        ts = note.get("ts")
-        if isinstance(ts, str):
-            await state.ack_notification(ts)
-    if resolved or getattr(state, _UNSAVED_ATTR, False):
-        await _save(state)
     if getattr(state, _PUBLISHED_ATTR, None) != current:
         setattr(state, _PUBLISHED_ATTR, current)
         state.broadcast_ws_owners(WS_EVENT, {"count": len(current)})
-
-
-async def _save(state: Any) -> None:
-    # Unsaved until the rewrite says otherwise, so one that raises is written again too.
-    setattr(state, _UNSAVED_ATTR, True)
-    saved = await state._rewrite_notifications_async()
-    setattr(state, _UNSAVED_ATTR, saved is False)
+    await asyncio.gather(*rung)
+    await settings_notes.save_again(state, "held-edit")
+    for note, record in notes:
+        ts = note.get("ts")
+        if not isinstance(ts, str):
+            continue
+        if ts in ended:
+            # Read and resolved in one row, set in memory once it is written. A failed
+            # write leaves the note open, so the next sync tries again.
+            if await state.ack_notification(ts, fields={NOTE_KEY: {**record, "resolved": True}}):
+                ended.discard(ts)
+        elif record.get("resolved") and not note.get("acked"):
+            # A release that wrote the two apart stored it so, or the owner marked it unread.
+            await state.ack_notification(ts)
 
 
 def _settled(state: Any, pending: list[dict]) -> list[dict]:
@@ -454,15 +467,20 @@ def _settled(state: Any, pending: list[dict]) -> list[dict]:
     before: set[str] = getattr(state, _LAST_SCAN_ATTR, set())
     setattr(state, _LAST_SCAN_ATTR, {p["leaf"] for p in pending})
     counted = before | set(getattr(state, _PUBLISHED_ATTR, None) or {})
-    noted = {(r.get("leaf"), r.get("signature")) for _, r in _notes(state) if not r.get("resolved")}
+    noted = _unresolved(state)
     return [p for p in pending if p["leaf"] in counted or (p["leaf"], p["signature"]) in noted]
 
 
 async def _sync(state: Any) -> None:
-    from kiro_crew.notifications import config_history_note, config_loss_notes
+    from kiro_crew.notifications import (
+        agent_overrides_note,
+        config_history_note,
+        config_loss_notes,
+    )
 
     await config_history_note.publish(state)
     await config_loss_notes.publish(state)
+    await agent_overrides_note.publish(state)
     await _publish(state, _settled(state, await asyncio.to_thread(lp.pending_changes)))
 
 

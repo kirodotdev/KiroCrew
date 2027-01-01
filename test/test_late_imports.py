@@ -114,9 +114,11 @@ _FUNCTIONS = {
 }
 #: In a file that registers a stop for the restart, the functions that stop something.
 _STOPS = re.compile(r"(^|_)(stop|shutdown|end|close|before_exec)(_|$)")
-#: Asked for only by a gateway whose own start has loaded it: the Slack relay, and the
-#: resource subscriptions of a running MCP broker.
+#: Asked for only by a gateway whose own start has loaded it: the Slack relay, the
+#: resource subscriptions of a running MCP broker, and the decision cards' store, which
+#: the start loads with their preview on, and the switch when it goes on later.
 _LOADED_BY_ITS_START = {
+    "kiro_crew.dashboard.decision_cards",
     "kiro_crew.mcp_gateway.resource_subscriptions",
     "kiro_crew.slack.relay_inbound",
 }

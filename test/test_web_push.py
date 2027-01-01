@@ -392,8 +392,9 @@ def test_fanout_skips_silenced_and_passive(monkeypatch, tmp_path):
 
 
 def test_fanout_skips_an_owner_only_note(monkeypatch, tmp_path):
-    """A push subscription records no reader and a Shared Crew teammate may subscribe,
-    so a note only the machine owner may read (``OWNER_ONLY_CHANNELS``) is never pushed."""
+    """A push subscription records no reader, and the store can hold a row a Shared Crew
+    teammate stored on a gateway that let a teammate subscribe, so a note only the
+    machine owner may read (``OWNER_ONLY_CHANNELS``) is never pushed."""
     state = _make_state(monkeypatch, tmp_path)
     state.broadcast_ws = MagicMock()
     scheduled: list[dict] = []

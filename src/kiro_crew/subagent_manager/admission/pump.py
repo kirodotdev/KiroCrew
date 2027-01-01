@@ -238,7 +238,7 @@ class _PumpMixin(ManagerComponent):
         # Read before the entry is taken, so a cancel during the read leaves the
         # claim retained. The teardown mark that also says the parent ended ages
         # out, and a retry can come after it has.
-        parent_end_recorded = await self._parent_end_recorded(agent_id)
+        parent_end_recorded = await self._read_before_retry(agent_id)
         entry = retained.pop(agent_id, None)
         if entry is None:
             # A stop settled the claim while the record was read.
@@ -469,13 +469,13 @@ class _PumpMixin(ManagerComponent):
                 str(params.get("parent_session_key") or ""),
                 params.get("_parent_project_dirs"),
             )
-            from kiro_crew.subagent_backend_guards import spawn_holds
+            from kiro_crew.subagent_manager.turn_session import holds_at_start
 
             # The parent Bot's held sub-agent limits (the live agent, else the row's)
             # and the guards its backend may run without, read off the loop the same way.
             parent = str(params.get("parent_session_key") or "")
             agent = str(params.get("_parent_live_agent") or "")
-            held = await asyncio.to_thread(spawn_holds, self._manager, parent, agent, params)
+            held = await holds_at_start(self._manager, parent, agent, params)
             from kiro_crew.session_work_dir import first_run_key
 
             # A follow-up's first-run key (``conversation_run_dir``), read off the loop too.
@@ -978,6 +978,7 @@ class _PumpMixin(ManagerComponent):
     # The claimer's half of a parent-end teardown: ``pump_parent_end``.
     _parent_ended = _pump_parent_end._parent_ended
     _parent_end_recorded = _pump_parent_end._parent_end_recorded
+    _read_before_retry = _pump_parent_end._read_before_retry
     _record_parent_end = _pump_parent_end._record_parent_end
     _cancel_torn_down_claim = _pump_parent_end._cancel_torn_down_claim
 
@@ -1279,6 +1280,7 @@ class _PumpMixin(ManagerComponent):
                 hold takes a person each time, and that approval is recorded on the run.
         """
         from kiro_crew import subagent_backend_guards as guards
+        from kiro_crew import subagent_ending
 
         assert self._manager._on_spawn_approval is not None
         request_id: str = f"spawn:{info.id}"
@@ -1309,11 +1311,9 @@ class _PumpMixin(ManagerComponent):
 
         try:
             try:
-                from kiro_crew.subagent_manager.admission.spawn_preview import (
-                    spawn_approval_reason,
-                )
+                from kiro_crew.subagent_manager.admission import spawn_preview
 
-                spawn_reason = spawn_approval_reason(info.task)
+                spawn_reason = spawn_preview.spawn_approval_reason(info.task)
                 # Mark the pre-execution spawn gate as a human-wait so the reaper
                 # does not misreport it. This is the SAME lifecycle the mid-run TOOL
                 # approvals use in run.py: set before the await, cleared in a
@@ -1354,7 +1354,8 @@ class _PumpMixin(ManagerComponent):
                 prompt = guards.with_hold_sentence(spawn_reason, held)
                 try:
                     # The prompt alone is marked held, never the run it starts.
-                    with mate_held_rules.held_call(list(held)) if held else nullcontext():
+                    held_mark = mate_held_rules.held_call(list(held)) if held else nullcontext()
+                    with held_mark, spawn_preview.whole_text_of(info.task):
                         answer = await self._manager._on_spawn_approval(
                             request_id, prompt, info.parent_session_key
                         )
@@ -1445,14 +1446,13 @@ class _PumpMixin(ManagerComponent):
             # below is gone then, so a re-arm here would never be released.
             _was_done = info.done
             info.done = True
-            # Prose only, deliberately no ``error_code``. The one reader of
-            # that field (``POST /api/spawn``) runs BEFORE this task does, so a
-            # code minted here would reach no caller — and an unread code is
-            # contract surface bought for nothing (see ``error_code``'s own
-            # note in ``subagent_parts/run_record.py``). The audit ``reason`` below is what
-            # separates this from a decline for a machine; the prose is what
-            # separates it for the agent that receives the completion event.
-            info.error = no_surface_error or "spawn rejected"
+            # Prose only, deliberately no ``error_code``: its one reader (``POST
+            # /api/spawn``) runs BEFORE this task does. The audit ``reason`` below
+            # separates the host's refusals for a machine.
+            if _log_by:
+                info.error = no_surface_error or "spawn rejected"
+            elif not _was_done:  # a person said no: their decision, not a failure
+                subagent_ending.mark_start_rejected(info)
             # Registered terminal flip whose announce is awaited below after a
             # claim/slot/drain hop -- arm with the flip so no sibling
             # completion can observe this member as done-but-unarmed.

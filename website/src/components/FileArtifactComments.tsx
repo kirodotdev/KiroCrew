@@ -1,5 +1,5 @@
 import { safeSetItem } from '../utils/safeStorage'
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query'
 import { api } from '../api/client'
 import type { ArtifactComment, CommentAnchor } from '../types'
@@ -10,7 +10,7 @@ import type { SelectionComposer } from './SelectionToolbar'
 import { containedSelectionRange } from '../utils/selectionContainment'
 import { anchorFromRange } from '../utils/selectionAnchor'
 import { paintAnnotationHighlight } from '../utils/annotationHighlight'
-import { useSelectionComposerAnchor } from '../hooks/useSelectionComposerAnchor'
+import { useSelectionComposerAnchor, type OtherDrafts } from '../hooks/useSelectionComposerAnchor'
 import ErrorNotice from './ErrorNotice'
 import { errMessage } from '../utils/thunkError'
 import { i18nT } from '../i18n/t'
@@ -95,8 +95,9 @@ export function useFileArtifactComments({
   guardCommentDraft: (proceed: () => void) => Promise<void>
   /** The host's close of the artifact: `guardCommentDraft` over every draft
    *  this artifact has stored, not only the open box's (see
-   *  `useSelectionComposerAnchor`). */
-  guardCommentClose: (proceed: () => void) => Promise<void>
+   *  `useSelectionComposerAnchor`), the sidebar's and the thread popover's
+   *  unsent text, and the host's `other`, in one prompt. */
+  guardCommentClose: (proceed: () => void, other?: OtherDrafts) => Promise<void>
   /** Whether closing the artifact would leave a comment draft behind, for a
    *  host that asks once for many (a batch close). */
   hasUnsavedDraft: () => boolean
@@ -311,11 +312,43 @@ export function useFileArtifactComments({
   // chat-slot switch replaces the whole side panel. Per artifact, per passage.
   const {
     selectionComposer, iframeSelection, stageIframeSelection, isComposerOpen, guardCommentDraft,
-    guardCommentClose, hasUnsavedDraft, discardDrafts,
+    guardCommentClose: guardComposerClose, hasUnsavedDraft: hasUnsavedComposerDraft, discardDrafts: discardComposerDrafts,
   } = useSelectionComposerAnchor<PendingAnchor>({
     resolveDomAnchor: resolveSelectionAnchor, quoteOf, quoteOnly, submit: submitAnchored,
     draftKey: `mc-artifact-composer-draft:${slug ?? ''}`, confirmDiscard: confirmDiscardDraft, onRefusedAfterClose,
   })
+  // The sidebar's add, reply and edit boxes and the thread popover's reply
+  // hold text the composer's store never sees. A close asks about them in the
+  // composer's prompt, as the artifact detail page does.
+  const sidebarDraftDirtyRef = useRef(false)
+  const threadDraftDirtyRef = useRef(false)
+  const onSidebarDraftDirtyChange = useCallback((dirty: boolean) => { sidebarDraftDirtyRef.current = dirty }, [])
+  const onThreadDraftDirtyChange = useCallback((dirty: boolean) => { threadDraftDirtyRef.current = dirty }, [])
+  const [sidebarDiscardSignal, setSidebarDiscardSignal] = useState(0)
+  const hasUnsavedLayerDraft = useCallback(() => sidebarDraftDirtyRef.current || threadDraftDirtyRef.current, [])
+  const discardLayerDrafts = useCallback(() => {
+    if (sidebarDraftDirtyRef.current) {
+      sidebarDraftDirtyRef.current = false
+      setSidebarDiscardSignal(n => n + 1)
+    }
+    if (threadDraftDirtyRef.current) {
+      threadDraftDirtyRef.current = false
+      setOpenThread(null)
+    }
+  }, [])
+  const guardCommentClose = useCallback((proceed: () => void, other?: OtherDrafts) => guardComposerClose(proceed, {
+    unsaved: () => hasUnsavedLayerDraft() || !!other?.unsaved(),
+    discard: () => { discardLayerDrafts(); other?.discard() },
+  }), [guardComposerClose, hasUnsavedLayerDraft, discardLayerDrafts])
+  const hasUnsavedDraft = useCallback(() => {
+    // Called first, always: it records the stored drafts `discardDrafts` drops.
+    const composer = hasUnsavedComposerDraft()
+    return composer || hasUnsavedLayerDraft()
+  }, [hasUnsavedComposerDraft, hasUnsavedLayerDraft])
+  const discardDrafts = useCallback(() => {
+    discardComposerDrafts()
+    discardLayerDrafts()
+  }, [discardComposerDrafts, discardLayerDrafts])
   // In-iframe text selection (widget/html via the bridge): stage the
   // iframe-derived anchor, then ask the toolbar to open the composer at the
   // supplied viewport rect. Offsets are deliberately dropped — they are in the
@@ -381,6 +414,7 @@ export function useFileArtifactComments({
           onReopen={reopen}
           onDelete={remove}
           onEditComment={editComment}
+          onDraftDirtyChange={onThreadDraftDirtyChange}
         />
       )}
     </>
@@ -408,6 +442,8 @@ export function useFileArtifactComments({
       containerClassName={sidebarClassName}
       containerStyle={sidebarStyle}
       pendingSubmitIds={pendingSubmitIds}
+      onDraftDirtyChange={onSidebarDraftDirtyChange}
+      discardSignal={sidebarDiscardSignal}
     />
   ) : null
 

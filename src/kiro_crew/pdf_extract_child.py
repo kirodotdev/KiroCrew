@@ -89,8 +89,15 @@ def _parse_args(argv: list[str]) -> dict[str, int]:
     return values
 
 
+#: How a refused allocation reads when the C library under a parser reports it in
+#: its own words, not as ``MemoryError``: expat's error 1 (an ElementTree
+#: ``ParseError``), an expat parser that could not be made, zlib's ``Z_MEM_ERROR``.
+#: The text decides, not ``code == 1``, which on an lxml error is another failure.
+_NO_MEMORY_TEXT = ("out of memory", "XML_ParserCreate failed", "Error -4 ")
+
+
 def _is_memory_failure(exc: BaseException) -> bool:
-    """Whether *exc* is, or wraps, a ``MemoryError``.
+    """Whether *exc* is, or wraps, a ``MemoryError`` or one of :data:`_NO_MEMORY_TEXT`.
 
     ``pdfplumber`` re-raises whatever ``pdfminer`` threw as ``PdfminerException(e)``
     from inside an ``except`` block, so the ``MemoryError`` from a refused
@@ -101,7 +108,7 @@ def _is_memory_failure(exc: BaseException) -> bool:
     seen = 0
     current: BaseException | None = exc
     while current is not None and seen < 16:
-        if isinstance(current, MemoryError):
+        if isinstance(current, MemoryError) or str(current).startswith(_NO_MEMORY_TEXT):
             return True
         current = current.__cause__ or current.__context__
         seen += 1

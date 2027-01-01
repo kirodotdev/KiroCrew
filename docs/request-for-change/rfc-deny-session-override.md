@@ -1,5 +1,6 @@
 ---
 title: A person can override a command deny rule for one call or one session
+summary: "Built by [#27574](https://github.com/kirodotdev/KiroCrew/pull/27574) (the override card for one call or the session), [#29427](https://github.com/kirodotdev/KiroCrew/pull/29427) and [#33626](https://github.com/kirodotdev/KiroCrew/pull/33626) (the `agent.deny_override` switch). Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: Bolin Chen
 created: 2026-11-01

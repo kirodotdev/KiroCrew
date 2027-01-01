@@ -523,7 +523,7 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     chatSlotPage: (slot: string, limit: number, before?: number, identity?: string): Promise<ChatSlotDetailResponse> => plainSlotDetail(slot, limit, before, undefined, identity),
     /** Create a chat slot on this machine. A session on a connected crew is
      *  created on that crew and opened through its window, never here. */
-    createChatSlot: async (name?: string, agent?: string, model?: string, mode?: string, memory_mode?: string, title?: string, artifact?: string, folder_id?: string, agent_kind?: 'member' | 'template', no_session_folder?: boolean, app_agent_owner?: string, default_folder?: boolean, project_from_slot?: string, start_mode_default?: boolean, project?: string, previous_slot?: string, session_create_item?: { app: string; id: string }) => {
+    createChatSlot: async (name?: string, agent?: string, model?: string, mode?: string, memory_mode?: string, title?: string, artifact?: string, folder_id?: string, agent_kind?: 'member' | 'template', no_session_folder?: boolean, app_agent_owner?: string, default_folder?: boolean, project_from_slot?: string, start_mode_default?: boolean, project?: string, previous_slot?: string, session_create_item?: { app: string; id: string }, reasoning_effort?: string) => {
       const resolvedMemoryMode = memory_mode ?? await resolveDefaultMemoryMode(
         () => fetch('/api/dashboard/config').then(j),
       )
@@ -564,6 +564,9 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
         // The Sessions New row the person picked: the server may record it so the
         // app hears the session's first automatic title (`on_session_title_ready`).
         ...(session_create_item ? { session_create_item } : {}),
+        // The level the first turn runs at (a favorite's effort); the server
+        // refuses one that is not a canonical level before creating anything.
+        ...(reasoning_effort ? { reasoning_effort } : {}),
       }).then(j).then(takeDefaultModeRefused).then(takeSessionFolderNotice) as Promise<ChatSlot>
     },
     /** Create, or reopen, the person's chat a built-in app's page launches inside
@@ -582,10 +585,11 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
      * message. Used by the artifact companion chat to name the bound artifact so
      * the user's first message needs no slug boilerplate. */
     chatSlotContext: (slot: string, content: string, opts?: { source?: string; ephemeral?: boolean; maxAge?: number }) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/context', { content, ...(opts?.source ? { source: opts.source } : {}), ...(opts?.ephemeral !== undefined ? { ephemeral: opts.ephemeral } : {}), ...(opts?.maxAge !== undefined ? { maxAge: opts.maxAge } : {}) }).then(j),
-    /** How many open sessions closing `slot` would close with it now: the server's
-     *  own selection, read before the close prompt asks. */
+    /** How many open sessions closing `slot` would close with it now, and their
+     *  keys: the server's own selection, read before the close prompt asks.
+     *  An older gateway answers no `worker_keys`. */
     chatSlotClosePreview: (slot: string) =>
-      fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/close-preview').then(j) as Promise<{ workers: number }>,
+      fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/close-preview').then(j) as Promise<{ workers: number; worker_keys?: string[]; workers_busy?: boolean }>,
     /** Close a slot. `incarnation` NAMES the instance the caller meant: a key is
      * reusable, so a key-only close cannot tell the row the user dismissed from a
      * replacement that took the key before the request arrived. Optional on the
@@ -619,12 +623,13 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     /** `key` is the transcript to load, `slot` the tab to open it as when that is not the same name.
      *  With `slot`, an empty `title` is sent as it is: a chat with no saved title stays untitled. */
     resumeChatSlot: (key: string, title?: string, slot?: string) => post('/api/chat/slots/' + encodeURIComponent(slot ?? key) + '/resume', { name: slot ?? key, key, title: slot === undefined ? title || key : title }).then(j),
-    forkChatSlot: (slot: string, atIndex?: number, prompt?: string, mode?: string, direction?: string, messageId?: string, memoryMode?: string) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/fork', { ...(atIndex !== undefined ? { at_message_index: atIndex } : {}), ...(messageId ? { at_message_id: messageId } : {}), ...(prompt ? { prompt } : {}), ...(mode ? { mode } : {}), ...(direction ? { direction } : {}), ...(memoryMode ? { memory_mode: memoryMode } : {}) }).then(j),
+    /** `worktree` opens the new chat in its own git worktree of this chat's project. */
+    forkChatSlot: (slot: string, atIndex?: number, prompt?: string, mode?: string, direction?: string, messageId?: string, memoryMode?: string, worktree?: boolean) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/fork', { ...(atIndex !== undefined ? { at_message_index: atIndex } : {}), ...(messageId ? { at_message_id: messageId } : {}), ...(prompt ? { prompt } : {}), ...(mode ? { mode } : {}), ...(direction ? { direction } : {}), ...(memoryMode ? { memory_mode: memoryMode } : {}), ...(worktree ? { worktree: true } : {}) }).then(j).then(takeDefaultModeRefused),
     sideTools: () => fetch('/api/chat/side/tools').then(j) as Promise<{ read_only_tools: boolean; claude_adapter_outdated: boolean; claude_adapter_min_version: string; claude_adapter_update_command: string; config_unavailable: boolean }>,
     sideState: (slot: string) => fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/side').then(j) as Promise<SideSnapshot>,
     // No body: promotion always copies the WHOLE transcript with no prompt/mode
     // override (see chat_fork.api_chat_slot_promote), so there is nothing to narrow.
-    promoteChatSlot: (slot: string) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/promote', {}).then(j),
+    promoteChatSlot: (slot: string) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/promote', {}).then(j).then(takeDefaultModeRefused),
     sideOpen: async (slot: string) => {
       await waitForSideClose(slot)
       return post('/api/chat/slots/' + encodeURIComponent(slot) + '/side/open', {}).then(j) as Promise<{ ok: boolean; open: boolean; messages: number; last_run_id: string; created_at: string }>
@@ -697,10 +702,11 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
   }
 
   const send = {
-    sendChat: (message: string, slot?: string, colorTheme?: string, signal?: AbortSignal, meta?: Record<string, unknown>, steer?: boolean | 'auto', responsive?: boolean, race?: SendRaceFields, origin?: 'dashboard_card', launchOrigin?: LaunchOrigin) => {
+    sendChat: (message: string, slot?: string, colorTheme?: string, signal?: AbortSignal, meta?: Record<string, unknown>, steer?: boolean | 'auto', responsive?: boolean, race?: SendRaceFields, origin?: 'dashboard_card', launchOrigin?: LaunchOrigin, typed?: string) => {
       // `origin: 'dashboard_card'` is sent only by a Dashboard-tab button's one-click reply
       // (`pages/members/sendCardReply`); the gateway re-checks it and refuses what a card may not do.
       // `launch_origin` (see `LaunchOrigin`) can only make the text context, never the person's.
+      // `typed` is the person's own text of it, sent when it may name a local address (`sendTurn`).
       // theme_consent_sha is the WIRE TOKEN (two-tier consent). The client just
       // TRANSMITS the raw stored grant (see themeConsentSha) — the server verifies
       // content-binding, injecting the persona only when this token equals sha256
@@ -744,7 +750,7 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
       // gateway never steers it), and the per-send Idempotency-Key a retry
       // reuses so the host answers it once.
       const raceHeaders: Record<string, string> = race?.idempotencyKey ? { 'Idempotency-Key': race.idempotencyKey } : {}
-      return fetch('/api/chat?ws=1', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Guide-Tab': TAB_ID, 'X-UI-Lang': activeLocale(), ..._sk, ...raceHeaders }, body: JSON.stringify({ message, slot, ...(colorTheme ? { color_theme: colorTheme } : {}), ...(themeConsent ? { theme_consent_sha: themeConsent } : {}), ...(meta ? { meta } : {}), ...(steer && !race?.sendNow ? { steer: steer === 'auto' ? 'auto' : true } : {}), ...(responsive ? { responsive: true } : {}), ...(race?.baseRevision !== undefined ? { base_revision: race.baseRevision } : {}), ...(race?.sendNow ? { send_now: true } : {}), ...(race?.answers ? { answers: race.answers } : {}), ...(origin ? { origin } : {}), ...(launchOrigin ? { launch_origin: launchOrigin } : {}) }), signal }).then(sendResponseAuthRecovery)
+      return fetch('/api/chat?ws=1', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Guide-Tab': TAB_ID, 'X-UI-Lang': activeLocale(), ..._sk, ...raceHeaders }, body: JSON.stringify({ message, slot, ...(colorTheme ? { color_theme: colorTheme } : {}), ...(themeConsent ? { theme_consent_sha: themeConsent } : {}), ...(meta ? { meta } : {}), ...(steer && !race?.sendNow ? { steer: steer === 'auto' ? 'auto' : true } : {}), ...(responsive ? { responsive: true } : {}), ...(race?.baseRevision !== undefined ? { base_revision: race.baseRevision } : {}), ...(race?.sendNow ? { send_now: true } : {}), ...(race?.answers ? { answers: race.answers } : {}), ...(origin ? { origin } : {}), ...(launchOrigin ? { launch_origin: launchOrigin } : {}), ...(typed ? { typed } : {}) }), signal }).then(sendResponseAuthRecovery)
     },
   }
 

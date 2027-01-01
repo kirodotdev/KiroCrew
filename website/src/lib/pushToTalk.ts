@@ -297,23 +297,6 @@ export const BARE_CODE_LABEL_KEY: Record<string, string> = {
  * Alt and Win. `bareCap` was already platform-aware; the spelled-out names were
  * not.
  */
-/**
- * The panel's own prose is platform-specific: the mac default is a BARE right
- * Option, the non-mac default is the Alt+Shift+Space chord, and neither
- * sentence is true on the other platform. Rendering the mac copy everywhere
- * put a false claim ("Right Option works out of the box") directly above a
- * test strip that says "Press Alt + Shift + Space" — the same class of defect
- * already fixed for the key NAMES via BARE_CODE_LABEL_KEY_OTHER. Kept as a
- * module-level const because the i18n dynamic-key gate only resolves direct
- * indexing of one of these at the i18nT() call site.
- */
-export const PTT_COPY_KEY = {
-  headingDescMac: 'pages.settings.sttSettings.ptt_heading_desc',
-  headingDescOther: 'pages.settings.sttSettings.ptt_heading_desc_other',
-  keyDescMac: 'pages.settings.sttSettings.ptt_key_desc',
-  keyDescOther: 'pages.settings.sttSettings.ptt_key_desc_other',
-} as const
-
 export const BARE_CODE_LABEL_KEY_OTHER: Record<string, string> = {
   AltRight: 'pages.settings.sttSettings.ptt_key_right_alt',
   AltLeft: 'pages.settings.sttSettings.ptt_key_left_alt',

@@ -1,5 +1,6 @@
 ---
 title: Guide links -- one link form that takes a person to a registered place
+summary: "Phase 1 is open in [#47580](https://github.com/kirodotdev/KiroCrew/pull/47580), not on main. Accepted on buluoray's decisions of 2026-12-04, recorded in its section 11. Verified at `63aa18de6e7`: a guide starts only from an agent's `guide_start` in a dashboard turn and a Start press (`api_guide_agent_start` in `dashboard/handlers/guide.py`), the client API has no create call, and chat markdown drops unknown link schemes (`ALLOWED_PROTOCOLS` in `website/src/utils/urlTransform.ts`). Proposes one link form, `/go/setting/<id>` and `/go/place/<id>`, that starts the guide for a registered place in one press, falls back to the registry route, resolves only `settings.show` and `ui.show`, and never links to the agent's ceiling or a removal."
 status: in-progress
 author: buluoray
 created: 2026-12-04

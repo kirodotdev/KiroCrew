@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from knowledge_agent_search_helpers import gateway_post
 
 from kiro_crew.dashboard.handlers.knowledge import list_items
 from kiro_crew.knowledge import retrieval
@@ -130,7 +131,7 @@ def test_the_agent_search_tool_leaves_an_archived_item_out(tmp_path, monkeypatch
     store = opened(KnowledgeStore(str(db_dir / "knowledge.db")))
     _runbooks(store)
     monkeypatch.setattr(mcp_core, "config_dir", lambda: tmp_path)
-    monkeypatch.setattr(mcp_core, "_get_knowledge_search", lambda _db, _cfg: (store, None))
+    monkeypatch.setattr(mcp_core, "_post", gateway_post(store))
     result = mcp_core._call_tool_inner("local_knowledge_search", {"query": "zebrafish"})
     assert "Runbook A" in result
     assert "Runbook B" not in result

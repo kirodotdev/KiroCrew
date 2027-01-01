@@ -84,6 +84,7 @@ def held(monkeypatch: pytest.MonkeyPatch, idle: "dict[str, float]") -> Iterator[
     monkeypatch.setattr(fresh, "_start_poller_locked", lambda: None)
     monkeypatch.setattr(hold, "_HOLD", fresh)
     monkeypatch.setattr(panel, "preview_on", lambda: True)
+    monkeypatch.setattr(panel, "_allowed_now", lambda _front: True)
     yield fresh
     fresh.reset()
     identity.clear_lookups()
@@ -191,6 +192,17 @@ async def test_the_persons_ask_runs_and_no_agent_session_starts(held, armed, run
 
 
 @pytest.mark.asyncio
+async def test_an_app_the_settings_refuse_by_now_goes_to_no_fast_run_and_no_prompt(
+    held, armed, runs, monkeypatch
+) -> None:
+    monkeypatch.setattr(panel, "_allowed_now", lambda _front: False)
+    record = await _turn(setup=_asked(also=_builds_prompts))
+    assert runs.given == []
+    prompt = str(record.provider_calls)
+    assert panel.DESKTOP_AGENT_NO_LONGER_ALLOWED in prompt and "Mail" not in prompt
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "kwargs",
     [
@@ -284,7 +296,7 @@ async def test_an_ask_is_only_for_the_owners_own_words(held, armed, runs, words:
     assert slots[0]._desktop_ask.send_id == SEND
 
 
-def test_an_ask_is_found_in_its_own_chat_only_and_once() -> None:
+def test_an_ask_is_found_in_its_own_chat_only() -> None:
     mine, other = _ChatSlot("desk-1"), _ChatSlot("desk-2")
     mine._desktop_ask = desktop_run.Ask(None, SEND, (0, 0), 0.0)
     row = {"meta": {"sendId": SEND}}
@@ -294,7 +306,28 @@ def test_an_ask_is_found_in_its_own_chat_only_and_once() -> None:
 
     assert desktop_run._asked(words(other)) is None
     assert desktop_run._asked(words(mine)) is not None
-    assert desktop_run._asked(words(mine)) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("newer", [False, True])
+async def test_an_ask_stays_on_its_chat_until_its_run_has_started(
+    held, armed, runs, monkeypatch: pytest.MonkeyPatch, newer: bool
+) -> None:
+    """Who looks meanwhile sees that a request is about to work. A newer ask stays."""
+    slots: "list[Any]" = []
+    seen: "list[Any]" = []
+    judged = panel.DesktopAgent.judged
+
+    async def looks(agent: Any, ask: Any) -> Any:
+        seen.append(slots[0]._desktop_ask)
+        if newer:
+            slots[0]._desktop_ask = desktop_run.Ask(None, "desktop-2", (0, 0), 0.0)
+        return await judged(agent, ask)
+
+    monkeypatch.setattr(panel.DesktopAgent, "judged", looks)
+    await _turn(setup=_asked(also=lambda ctx: slots.append(ctx.slot)))
+    assert seen[0].send_id == SEND and held.snapshot().run_id == 1
+    assert (slots[0]._desktop_ask is not None) is newer
 
 
 @pytest.mark.asyncio

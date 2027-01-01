@@ -387,7 +387,7 @@ class Probe:
 
 def _state_dir() -> Path:
     home = os.environ.get("KIROCREW_HOME")
-    base = Path(home) if home else Path.home() / ".kiro" / "crew"
+    base = Path(home).expanduser() if home else Path.home() / ".kiro" / "crew"
     return base / "watch"
 
 

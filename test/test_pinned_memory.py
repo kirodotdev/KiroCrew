@@ -111,6 +111,11 @@ def world(tmp_path, monkeypatch, _floor_monkeypatch):
         )
 
     monkeypatch.setattr("kiro_crew.execution_context.read_session_execution", _execution)
+    # The binding takes the record from the line it read, through this reader.
+    monkeypatch.setattr(
+        "kiro_crew.execution_context.read_session_execution_from",
+        lambda key, _line: _execution(key),
+    )
     monkeypatch.setattr(
         "kiro_crew.memory_provider.chokepoints.session_route",
         lambda store, key: _REPLACED_ROUTE if key in replaced else BUILTIN_ROUTE,
@@ -1483,10 +1488,10 @@ class TestScope:
         assert refused.value.reason == "no_transcript"
 
     def test_an_unreadable_execution_record_is_refused_never_global(self, world, monkeypatch):
-        def _fail(key):
+        def _fail(key, _line):
             raise ValueError("unreadable")
 
-        monkeypatch.setattr("kiro_crew.execution_context.read_session_execution", _fail)
+        monkeypatch.setattr("kiro_crew.execution_context.read_session_execution_from", _fail)
         with pytest.raises(pm.Refused) as refused:
             pm.chat_binding(_KEY)
         assert refused.value.reason == "binding_unknown"

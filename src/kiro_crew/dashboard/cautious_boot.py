@@ -84,6 +84,9 @@ class CautiousBootDecision:
 # instead of sharing one, which would launch them together.
 _window_ends: float = 0.0
 
+# Whether everything the pauses spread out has been started (:func:`battery_started`).
+_battery_started: bool = False
+
 # Boot-scoped cache. Written exactly once by ``initialize()`` (awaited on the
 # gateway loop before any pause site runs) and only read by ``pause_before``.
 # ``None`` means "never initialized" and is treated as inactive — deterministic
@@ -235,8 +238,25 @@ async def pauses_over() -> None:
         await asyncio.sleep(left)
 
 
+def battery_started() -> None:
+    """The whole startup battery is away: the staggered start is over."""
+    global _battery_started
+    _battery_started = True
+
+
+def start_is_staggered() -> bool:
+    """Whether this start is spread out after a crash and is not over yet.
+
+    For work that only makes something quicker for a person who may never ask for it:
+    while this answers True the host is given nothing more to do. False on every
+    ordinary start.
+    """
+    return _decision is not None and _decision.active and not _battery_started
+
+
 def _reset_for_tests() -> None:
     """Clear the boot-scoped cache (test isolation only)."""
-    global _decision, _window_ends
+    global _decision, _window_ends, _battery_started
     _decision = None
     _window_ends = 0.0
+    _battery_started = False

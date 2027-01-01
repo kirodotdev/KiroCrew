@@ -182,6 +182,18 @@ export const CONFIRM_OPERAND_KEY_EXEMPTIONS: Record<string, string> = {
   'pages.membersPage.dashboard_download_confirm_body':
     'kind-word form: the {{name}} operand is the bot\'s display name, joined to its kind '
     + 'word ("{{name}}\'s Dashboard"), in a confirm for a download, which removes nothing',
+  'components.toolUseConfirm.title':
+    'the {{name}} operand is a harness\'s product name from the catalog (Claude Code), never typed by a user',
+  'components.toolUseConfirm.claude_body':
+    'the {{name}} operand is a harness\'s product name from the catalog (Claude Code), never typed by a user',
+  'components.toolUseConfirm.unverified_body':
+    'the {{name}} operand is a harness\'s product name from the catalog (Claude Code), never typed by a user',
+  'components.toolUseConfirm.applies_to_default':
+    'the {{name}} operand is a harness\'s product name from the catalog (Claude Code), never typed by a user',
+  'components.toolUseConfirm.applies_to_bot':
+    'the {{name}} operand is a harness\'s product name; {{bot}} is the bot\'s display name, alone at '
+    + 'the end of its own last sentence ("This applies to {{bot}}."), after the whole warning, so '
+    + 'it cannot reword what is being accepted',
   'components.redaction.link_open_confirm_title':
     'the {{host}} operand is a hostname the blocked-link record already passed through a '
     + 'strict host shape (letters, digits, dots, hyphens, underscores, or a bracketed IPv6 '

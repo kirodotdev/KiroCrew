@@ -23,7 +23,8 @@ const { createGatewayArm } = require("./runtime/update/gateway-arm");
 const { sessionFetch } = require("./gateway-request");
 const overnight = require("./runtime/update/overnight");
 const installRetry = require("./runtime/update/install-retry");
-const { isRelaunching } = require("./relaunch-intent");
+const { restartKind } = require("./relaunch-intent");
+const { noteWithoutUpdate } = require("./opened-behind");
 const { detectWsl2 } = require("./wsl-detection");
 const { crashNoticeSummary } = require("./crash-collector");
 const { PREFIX: PANE_ASSETS_PREFIX, purgeableOrigin } = require("./pane-asset-journal");
@@ -535,7 +536,8 @@ function createIpcRegistrar({
         getAutoDownloadPreference: (version) => preferenceGate.allowed()
           || installRetry.waitsForQuit(store, app.getVersion(), version),
         // A relaunch after the install is a restart: the cut chats resume on any build.
-        stopGateway: () => gateway.stopForUpdate({ restart: isRelaunching() }),
+        // The overnight update's also keeps the session yeses (restartKind).
+        stopGateway: () => gateway.stopForUpdate({ restart: restartKind() }),
         // WHY this hook precedes stopGateway: it closes the watchdog race before
         // the intentional shutdown and disarms probing throughout bundle swap.
         // auto-update invokes onInstallDispatched before awaiting stopGateway;
@@ -557,6 +559,7 @@ function createIpcRegistrar({
         },
         onUpdateState: broadcastUpdateState,
         isOsSessionEnding,
+        waitsForQuit: (version) => installRetry.waitsForQuit(store, app.getVersion(), version),
         // macOS: an install that did not land is tried again at the next start.
         onInstallStarting: (install) => installRetry.noteInstall(store, install),
         // Only when no dashboard window is in front of the person: an open one
@@ -567,7 +570,7 @@ function createIpcRegistrar({
         },
         log: makeUpdaterLogger(log),
       });
-      installRetry.forgetSettled(store, app.getVersion());
+      if (installRetry.forgetSettled(store, app.getVersion())) noteWithoutUpdate();
     } catch (error) {
       log(
         "auto-update init failed — continuing WITHOUT auto-update: "

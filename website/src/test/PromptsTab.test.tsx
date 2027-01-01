@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter } from 'react-router-dom'
+import { BrowserRouter, MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom'
 
 /* ── Mocks: must run before importing the component ── */
 const mockApi = vi.hoisted(() => ({
@@ -37,6 +37,9 @@ vi.mock('../store', () => ({
 }))
 
 import PromptsTab from '../pages/overview/PromptsTab'
+import SidePanelLayout from '../components/SidePanelLayout'
+import { NavigationBackGuard, NavigationLeaveGuardProvider } from '../components/NavigationLeaveGuard'
+import { isTrapEntry, routerEntry } from '../lib/routeHistoryPosition'
 import { parsePromptContent, assemblePromptContent } from '../components/PromptForm'
 import { parse as parseYaml } from 'yaml'
 
@@ -658,7 +661,7 @@ describe('PromptsTab feedback', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'This project' }))
     fireEvent.click(screen.getByText('Create'))
 
-    expect(await screen.findByText(/nowhere to save/)).toBeInTheDocument()
+    expect(await screen.findByText(/needs an open project/)).toBeInTheDocument()
     expect(screen.queryByText(/local scope/)).not.toBeInTheDocument()
   })
 
@@ -1165,6 +1168,74 @@ describe('PromptsTab list-load failure', () => {
     // After the successful refetch the list renders and the error clears.
     await screen.findByRole('option', { name: /my-prompt/ })
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+})
+
+describe('PromptsTab create dialog and browser Back', () => {
+  /** What the browser is told on a reload or a tab close. */
+  const reloadWarns = () => {
+    const event = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(event)
+    return event.defaultPrevented
+  }
+
+  function OpenCustomize() {
+    const navigate = useNavigate()
+    return <button onClick={() => navigate('/capabilities')}>Open Customize</button>
+  }
+
+  it('asks before it drops a typed prompt, and not after a discard', async () => {
+    // The real pane under the app's own Back guard, over jsdom's history: a
+    // memory router fires no popstate.
+    sessionStorage.clear()
+    window.history.replaceState(null, '', '/chat')
+    mockApi.prompts.mockResolvedValue([USER_PROMPT])
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <NavigationLeaveGuardProvider>
+          <BrowserRouter>
+            <NavigationBackGuard />
+            <OpenCustomize />
+            <Routes>
+              <Route path="/capabilities" element={
+                <SidePanelLayout title="Customize" tabs={[{ key: 'prompts', label: 'Prompts', icon: null }]}>
+                  {() => <PromptsTab />}
+                </SidePanelLayout>
+              } />
+              <Route path="/chat" element={<div>chat page</div>} />
+            </Routes>
+          </BrowserRouter>
+        </NavigationLeaveGuardProvider>
+      </QueryClientProvider>,
+    )
+    fireEvent.click(screen.getByText('Open Customize'))
+    // Chain: the route mounts the pane, then its prompt list read answers.
+    await screen.findByRole('option', { name: /my-prompt/ }, { timeout: 5000 })
+    fireEvent.click(screen.getByText('Create New Prompt'))
+    const body = screen.getByPlaceholderText(/markdown the agent receives/)
+    expect(reloadWarns()).toBe(false)
+    fireEvent.change(body, { target: { value: 'typed body' } })
+    expect(reloadWarns()).toBe(true)
+
+    // Declined: the dialog stays with its text, and Back is guarded again.
+    // Chain: jsdom's history task, its popstate, then the guard's new entry.
+    await act(async () => { window.history.back() })
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1), { timeout: 5000 })
+    await waitFor(() => expect(isTrapEntry(routerEntry().state)).toBe(true), { timeout: 5000 })
+    expect(body).toBeInTheDocument()
+    expect(body).toHaveValue('typed body')
+
+    // Discarded with Cancel: the closed form still holds the text, and nothing asks.
+    confirmSpy.mockReturnValue(true)
+    fireEvent.click(screen.getByText('Cancel'))
+    expect(confirmSpy).toHaveBeenCalledTimes(2)
+    expect(reloadWarns()).toBe(false)
+    // Chain: Back lands under the guard's entry, which then goes back once more.
+    await act(async () => { window.history.back() })
+    await screen.findByText('chat page', undefined, { timeout: 5000 })
+    expect(confirmSpy).toHaveBeenCalledTimes(2)
   })
 })
 

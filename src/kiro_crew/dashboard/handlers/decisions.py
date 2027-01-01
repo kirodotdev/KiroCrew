@@ -185,7 +185,7 @@ _POINT_ACTIVE = "active"
 #: panel and ``off`` would send the reader to the main switch that is already on.
 _POINT_NEEDS_SCOPE = "needs_scope"
 #: Everything is granted, but the selected provider answers slower than the point's
-#: realtime wait, so the point never asks it (``addressed.qualifies``). Its own value
+#: realtime wait, so the point never asks it (``desktop_agent.decide.qualifies``). Its own value
 #: rather than ``active``, which would name a point that answers none every time.
 _POINT_TOO_SLOW = "too_slow"
 _POINT_OFF = "off"
@@ -310,7 +310,6 @@ def _points(
     owner's sessions use, not to the configured decision model
     (``gate._judge_authority``). ``None`` reads it as *denied*.
     """
-    from kiro_crew.computer_use.desktop_agent import addressed as _addressed
     from kiro_crew.computer_use.desktop_agent import decide as _desktop_run
     from kiro_crew.decisions import consent
     from kiro_crew.decisions import gate as _gate
@@ -398,10 +397,8 @@ def _points(
             status = _POINT_OFF
         elif scope is not None and not granted.get(scope, False):
             status = _POINT_NEEDS_SCOPE
-        elif name in (_addressed.POINT, _desktop_run.POINT) and not _addressed.qualifies(
-            _gate.capabilities(config)
-        ):
-            # The rule both points ask by, so the row and the point cannot
+        elif name == _desktop_run.POINT and not _desktop_run.qualifies(_gate.capabilities(config)):
+            # The rule the point asks by, so the row and the point cannot
             # disagree about a provider slower than the realtime wait.
             status = _POINT_TOO_SLOW
         else:
@@ -528,9 +525,7 @@ def _payload(
         # it rather than inferring the scope from ``enabled``.
         "memory_text": consent.consented_memory_text(state),
         "nudge_evidence": consent.consented_nudge_evidence(state),
-        # What ``voice.addressed`` needs: strict, so absent reads false.
-        "desktop_text": consent.consented_desktop_text(state),
-        # What ``computer.task`` needs, on the same terms.
+        # What ``computer.task`` needs: strict, so absent reads false.
         "desktop_app_text": consent.consented_desktop_app_text(state),
         # The two ``browser.step`` scopes. Both read TRUE when absent: they are the
         # two scopes on by default once consent stands. ``browser_images`` reads
@@ -813,7 +808,6 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
         "compaction",
         "memory_text",
         "nudge_evidence",
-        "desktop_text",
         "desktop_app_text",
         "browser",
         "browser_images",
@@ -883,7 +877,6 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
         ("compaction", consent.KEEP_COMPACTION),
         ("memory_text", consent.KEEP_MEMORY_TEXT),
         ("nudge_evidence", consent.KEEP_NUDGE_EVIDENCE),
-        ("desktop_text", consent.KEEP_DESKTOP_TEXT),
         ("desktop_app_text", consent.KEEP_DESKTOP_APP_TEXT),
         ("browser", consent.KEEP_BROWSER),
         ("browser_images", consent.KEEP_BROWSER_IMAGES),
@@ -1122,7 +1115,6 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
             f"compaction={consent.consented_compaction(state)} "
             f"memory_text={consent.consented_memory_text(state)} "
             f"nudge_evidence={consent.consented_nudge_evidence(state)} "
-            f"desktop_text={consent.consented_desktop_text(state)} "
             f"desktop_app_text={consent.consented_desktop_app_text(state)} "
             f"browser={consent.consented_browser(state)} "
             f"browser_images={consent.consented_browser_images(state)}"

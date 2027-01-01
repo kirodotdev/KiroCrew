@@ -35,6 +35,7 @@ type Counts = { launch: number; person: number; reason: string }
 
 const PINNED: Record<string, Counts> = {
   'src/api/client/chat.ts': { launch: 1, person: 0, reason: 'the dashboard wire under `api.sendChat`: forwards `launch_origin` when its caller passes one' },
+  'src/api/decisionCards.ts': { launch: 0, person: 1, reason: 'a decision card’s answer: the person presses the answer the card labels, and the gateway takes the words from the stored card and marks the turn card-origin, never a person’s turn' },
   'src/app-sdk/ChatEmbed.tsx': { launch: 0, person: 1, reason: 'the embed’s own composer: the person types and presses Send' },
   'src/app-sdk/appSendWire.ts': { launch: 1, person: 0, reason: 'the app-sdk wire: forwards `launch_origin` when its caller passes one, and the embed composer passes none' },
   'src/app-sdk/hostSessions.ts': { launch: 1, person: 0, reason: '`send` posts text no person typed into a listed session' },
@@ -54,6 +55,7 @@ const PINNED: Record<string, Counts> = {
   'src/pages/chat/SideChat.tsx': { launch: 0, person: 1, reason: 'Side Chat’s composer; its wire posts to the side endpoint' },
   'src/pages/chat/command-center/AttentionCard.tsx': { launch: 0, person: 1, reason: 'the person’s answer to a question card' },
   'src/pages/chat/crew-window/CrewChatWindow.tsx': { launch: 0, person: 1, reason: 'a crew window’s composer' },
+  'src/pages/chat/page/ComposerDockView.tsx': { launch: 0, person: 1, reason: 'the context popover’s Compact now: the person presses the button that names what it does, which sends the chat’s own `/compact`' },
   'src/pages/chat/page/composerSend.ts': { launch: 1, person: 0, reason: 'the composer’s send: forwards `launchOrigin` only on an isolated send whose caller passes it, and a typed send passes none' },
   'src/pages/chat/page/launchIntake.ts': { launch: 1, person: 0, reason: 'the armed launch the routed chat sends, staged here or forwarded from a pop-out' },
   'src/pages/chat/page/turnActions.ts': { launch: 0, person: 1, reason: 'the composer’s steer' },

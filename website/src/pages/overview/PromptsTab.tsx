@@ -71,7 +71,7 @@ function SlotPicker({ prompt, onClose, host }: { prompt: Prompt; onClose: () => 
   }
 
   return (
-    <div ref={ref} className="absolute right-0 top-full mt-1 z-50 bg-bg-elevated border border-border rounded-lg shadow-lg min-w-[220px] max-h-[240px] overflow-y-auto py-1 animate-slide-in-left">
+    <div ref={ref} className="absolute right-0 top-full mt-1 z-50 bg-bg-elevated border border-border rounded-lg shadow-lg min-w-[min(220px,calc(100vw-16px))] max-h-[240px] overflow-y-auto py-1 animate-slide-in-left">
       <div className="px-3 py-1.5 text-[11px] text-muted uppercase tracking-wider font-semibold">{i18nT('pages.overview.promptsTab.send_to')}</div>
       <div role="button" tabIndex={0} className="px-2 py-1 mx-1 rounded-md cursor-pointer text-[13px] text-accent font-medium hover:bg-bg-hover transition-colors" onClick={() => send()} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); send() } }}>{i18nT('pages.overview.promptsTab.new_chat')}</div>
       {slots.map(s => {
@@ -241,10 +241,10 @@ export default function PromptsTab() {
 
   const sf = useCallback(
     (p: Prompt) =>
-      !filter ||
+      !filter.trim() ||
       (p.name + ' ' + p.fullName + ' ' + p.description + ' ' + p.package)
         .toLowerCase()
-        .includes(filter.toLowerCase()),
+        .includes(filter.trim().toLowerCase()),
     [filter],
   )
 
@@ -345,9 +345,8 @@ export default function PromptsTab() {
    *  after the fence, the spacing of the description field), so a prompt whose
    *  on-disk shape differs from that would read as dirty with zero edits and
    *  pop a discard-confirm the user never earned. */
-  const editDirty = useCallback(() =>
-    detailEditing && assemblePromptContent(editForm) !== editBaselineRef.current,
-  [detailEditing, editForm])
+  const editDirty = () =>
+    detailEditing && assemblePromptContent(editForm) !== editBaselineRef.current
 
   /** True when the create form holds anything typed. Unlike editDirty there is
    *  no baseline to compare against — the form always opens empty, so any
@@ -364,24 +363,25 @@ export default function PromptsTab() {
   // until it consults this guard it was the one exit that discarded a draft in
   // silence. Same copy as those confirms, because it is the same question.
   //
-  // Deliberately `editDirty()` alone, NOT the create form: the create modal
-  // renders a full-viewport backdrop above the rail, so while a create draft is
-  // open no rail tab (and no mobile back bar) can be clicked at all — measured,
-  // not assumed: a capture run driving the rail with the modal open cannot reach
-  // the button, the backdrop takes the click. Adding `createDirty()` here would
-  // guard an unreachable path, and unqualified it would be actively wrong, since
-  // discarding a create leaves `createForm` holding the abandoned text (only
-  // OPENING the modal resets it) and every later tab switch would ask about a
-  // draft the user already threw away. If the modal ever stops covering the
-  // rail, the create form needs this same guard.
-  //
+  // The create form counts too, but only while its modal is open. The modal's
+  // backdrop takes every click meant for the rail, yet browser Back clicks
+  // nothing in the page and unmounts the modal with its text. `creating` has to
+  // be part of it: discarding a create leaves `createForm` holding the abandoned
+  // text (only OPENING the modal resets it), so every later exit would ask about
+  // a draft the user already threw away.
+  const unsaved = editDirty() || (creating && createDirty())
+
   // The second argument is the same dirtiness as a value, which is what arms the
   // browser Back guard: that gesture reaches no component, so it has to be armed
   // before the press rather than asked at it. Same predicate as the guard above,
   // so the two cannot disagree about whether there is a draft.
   useSidePanelLeaveGuard(
-    () => !editDirty() || confirm(i18nT('pages.overview.promptsTab.discard_unsaved_changes')),
-    editDirty(),
+    () => !unsaved || confirm(i18nT('pages.overview.promptsTab.discard_unsaved_changes')),
+    // On purpose no exception for the first page of a tab. With another site
+    // before it, a confirmed Back also unloads the document, so the browser adds
+    // its own warning, for this dialog as for the editor of a saved prompt. A
+    // stake that says less than the question knows makes other exits ask twice.
+    unsaved,
   )
 
   // The guard above is consulted by every exit that has been wired to ask: this
@@ -398,15 +398,11 @@ export default function PromptsTab() {
   // structural retirement of that model (a data router so `useBlocker` becomes
   // available, or lifting the draft so no exit destroys it) is tracked in #8010.
   useEffect(() => {
-    if (!editDirty()) return
+    if (!unsaved) return
     const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = '' }
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
-    // `editDirty` is a useCallback over detailEditing + editForm, which is what
-    // it reads; the baseline is a ref, so it cannot be a dependency and does not
-    // need to be — it is only written when the editor OPENS, which flips
-    // detailEditing in the same commit.
-  }, [editDirty])
+  }, [unsaved])
 
   const select = (p: Prompt) => {
     // A write in flight owns the panes it is about to update. Switching now

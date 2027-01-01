@@ -218,7 +218,8 @@ def _fake_slot(key: str, *, queued: int = 0) -> Any:
         running=False,
         linked_turn_running=False,
         queue_depth=queued,
-        _queue=[{"id": "q"}] * queued,
+        # What the person typed while it was held.
+        _queue=[{"id": "q", "_directive_user_origin": True}] * queued,
         _lock=asyncio.Lock(),
         _turn_admission_reserved=False,
         is_closing=False,
@@ -242,6 +243,7 @@ def _state(rows: list[dict[str, Any]], slots: dict[str, Any] | None = None) -> A
         serialize_slots_yielding=_yielding(serialize_slots),
         get_slot=slots.get,
         push_slots_update=lambda: None,
+        _background_tasks=set(),
     )
 
 
@@ -819,11 +821,13 @@ async def test_a_turn_started_during_the_pause_write_is_stopped_too(routes, monk
     real = crew_pause.pause
     calls: list[list[str]] = []
 
-    def _pause_while_w4_wakes(root: str, tree: list[str], stopped: list[str]) -> Any:
+    def _pause_while_w4_wakes(
+        root: str, tree: list[str], stopped: list[str], ended: Any = ()
+    ) -> Any:
         calls.append(list(stopped))
         if len(calls) == 1:
             rows[4]["running"] = True  # w4's patrol wake starts during the write
-        return real(root, tree, stopped)
+        return real(root, tree, stopped, ended)
 
     monkeypatch.setattr(crew_pause, "pause", _pause_while_w4_wakes)
     resp = await routes.handler.api_crew_pause(_req(_state(rows)))
@@ -844,9 +848,11 @@ async def test_a_refused_second_pause_write_still_stops_what_the_first_one_holds
     def _refused(*_a: Any, **_k: Any) -> None:
         raise PermissionError("[WinError 5] Access is denied")
 
-    def _pause_while_w4_wakes(root: str, tree: list[str], stopped: list[str]) -> Any:
+    def _pause_while_w4_wakes(
+        root: str, tree: list[str], stopped: list[str], ended: Any = ()
+    ) -> Any:
         calls.append(list(stopped))
-        out = real(root, tree, stopped)
+        out = real(root, tree, stopped, ended)
         if len(calls) == 1:
             rows[4]["running"] = True  # w4's patrol wake starts during the write
             if cause == "size_cap":  # the file is at the cap, so adding w4 would pass it

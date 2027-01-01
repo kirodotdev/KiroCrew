@@ -5,7 +5,7 @@ Kiro runs the hooks, agent specs and MCP servers it loads from ``~/.kiro`` (or
 read-only. These tests pin which folders the plan names, that a project or a folder
 the harness writes that is, or sits in, one of them, or is a Kiro home, is refused
 before any label is written, that a folder which only holds one of them starts, and
-that the configured hooks folder in such a folder is labelled read-only.
+that each of them in such a folder, the configured hooks folder too, is labelled read-only.
 The keeper stand-in is ``test_sandbox_windows_mask``'s.
 """
 
@@ -55,7 +55,8 @@ def test_the_plan_names_the_kiro_cli_folders_the_other_platforms_seal(
     folders = [os.path.realpath(str(kiro / name)) for name in ("agents", "hooks", "settings")]
     assert plan["kiro_cli"] == folders
     assert plan["kiro_home"] == [os.path.realpath(str(kiro))]
-    # Only the configured folder is one a write folder labels read-only.
+    # No hooks setting, so no configured hooks folder; a write folder still labels
+    # the kiro_cli folders above read-only.
     assert plan["kiro_hooks"] == []
     rules = {"kiro_cli": plan["kiro_cli"], "kiro_home": plan["kiro_home"]}
     data = str(tmp_path / "data")
@@ -313,7 +314,8 @@ def test_an_absent_hooks_folder_is_not_made_through_a_link_in_a_missing_parent(
     monkeypatch, tmp_path
 ) -> None:
     """A missing parent of the configured hooks folder that became a link after the plan
-    was written is not followed: nothing is created where it leads."""
+    was written is not followed: nothing is created where it leads, and the session is
+    refused, since the folder the project holds was not made."""
     repo, elsewhere = tmp_path / "home" / "repo", tmp_path / "home" / "elsewhere"
     repo.mkdir(parents=True)
     elsewhere.mkdir()
@@ -328,7 +330,8 @@ def test_an_absent_hooks_folder_is_not_made_through_a_link_in_a_missing_parent(
         kiro_cli=[real],
         kiro_hooks=[real],
     )
-    mask.apply(b"user")
+    with pytest.raises(launcher.Refusal, match="could not be prepared"):
+        mask.apply(b"user")
     assert not (elsewhere / "hooks").exists()
 
 
@@ -364,17 +367,107 @@ def test_a_hooks_folder_outside_the_write_folders_is_labelled_read_only(
     assert written.wanted["home/other"] == launcher.WRITABLE
 
 
-def test_a_project_holding_only_the_default_hooks_folder_starts(monkeypatch, tmp_path) -> None:
-    """With no hooks setting, a repository holding its ``KIRO_HOME`` (and so Kiro's
-    default hooks folder) starts as on main, and the default folder is labelled
-    writable with the rest of it."""
+def test_a_project_holding_its_kiro_home_starts_and_labels_its_kiro_folders_read_only(
+    monkeypatch, tmp_path
+) -> None:
+    """With no hooks setting, a repository holding its ``KIRO_HOME`` starts as on main.
+    Its hooks, agents and settings folders, with what is in them, keep Low out, so the
+    harness can read what Kiro loads and cannot write it; the rest of the repository,
+    the Kiro home's other folders included, is labelled writable."""
     repo = tmp_path / "home" / "repo"
-    (repo / ".kiro" / "hooks").mkdir(parents=True)
-    hooks = os.path.realpath(str(repo / ".kiro" / "hooks"))
-    plan = {"project": str(repo), "write": [str(repo)], "kiro_cli": [hooks], "kiro_hooks": []}
+    kiro = repo / ".kiro"
+    for name in ("hooks", "agents", "settings", "skills"):
+        (kiro / name).mkdir(parents=True)
+    (kiro / "hooks" / "guard.json").write_text("{}", encoding="utf-8")
+    (kiro / "agents" / "dev.json").write_text("{}", encoding="utf-8")
+    (kiro / "settings" / "mcp.json").write_text("{}", encoding="utf-8")
+    kiro_cli = [os.path.realpath(str(kiro / name)) for name in ("agents", "hooks", "settings")]
+    plan = {
+        "project": str(repo),
+        "write": [str(repo)],
+        "kiro_cli": kiro_cli,
+        "kiro_hooks": [],
+        "kiro_home": [os.path.realpath(str(kiro))],
+    }
     mask, written, _home = _keeper(monkeypatch, tmp_path, refuse=set(), **plan)
     mask.apply(b"user")
-    assert written.wanted["home/repo/.kiro/hooks"] == launcher.WRITABLE
+    for name in ("hooks", "hooks/guard.json", "agents", "agents/dev.json", "settings"):
+        assert written.wanted[f"home/repo/.kiro/{name}"] == launcher.EXPOSE
+    assert written.wanted["home/repo/.kiro/settings/mcp.json"] == launcher.EXPOSE
+    for name in ("home/repo", "home/repo/.kiro", "home/repo/.kiro/skills"):
+        assert written.wanted[name] == launcher.WRITABLE
+
+
+def test_an_absent_kiro_folder_a_write_folder_holds_is_made_and_labelled_read_only(
+    monkeypatch, tmp_path
+) -> None:
+    """A Kiro home in the project with no hooks, agents or settings folder yet gets
+    them before the labels are written, so the harness cannot create one later with
+    the project's writable label. An absent one no write folder holds is not made."""
+    repo = tmp_path / "home" / "repo"
+    kiro = repo / ".kiro"
+    kiro.mkdir(parents=True)
+    outside = tmp_path / "home" / ".kiro"
+    kiro_cli = [os.path.realpath(str(kiro / name)) for name in ("agents", "hooks", "settings")]
+    plan = {
+        "project": str(repo),
+        "write": [str(repo)],
+        "kiro_cli": [
+            *kiro_cli,
+            os.path.join(os.path.realpath(str(tmp_path / "home")), ".kiro", "hooks"),
+        ],
+        "kiro_hooks": [],
+        "kiro_home": [os.path.realpath(str(kiro))],
+    }
+    mask, written, _home = _keeper(monkeypatch, tmp_path, refuse=set(), **plan)
+    mask.apply(b"user")
+    for name in ("hooks", "agents", "settings"):
+        assert (kiro / name).is_dir()
+        assert written.wanted[f"home/repo/.kiro/{name}"] == launcher.EXPOSE
+    assert written.wanted["home/repo/.kiro"] == launcher.WRITABLE
+    assert not outside.exists()
+
+
+def _project_kiro_plan(tmp_path) -> tuple[dict, object]:
+    """A plan whose project holds its Kiro home, and the home's path."""
+    repo = tmp_path / "home" / "repo"
+    kiro = repo / ".kiro"
+    kiro.mkdir(parents=True)
+    names = ("agents", "hooks", "settings")
+    plan = {
+        "project": str(repo),
+        "write": [str(repo)],
+        "kiro_cli": [os.path.realpath(str(kiro / name)) for name in names],
+        "kiro_hooks": [],
+        "kiro_home": [os.path.realpath(str(kiro))],
+    }
+    return plan, kiro
+
+
+@pytest.mark.parametrize("fails", ["raises", "returns"])
+def test_a_kiro_folder_a_write_folder_holds_that_cannot_be_made_refuses_the_session(
+    monkeypatch, tmp_path, fails
+) -> None:
+    """When an absent Kiro folder in the project cannot be made, by an error or by a
+    no-follow check that stops before making it, the session is refused before any
+    label is written: the harness could otherwise create it with the project's
+    writable label."""
+    plan, kiro = _project_kiro_plan(tmp_path)
+    mask, written, _home = _keeper(monkeypatch, tmp_path, refuse=set(), **plan)
+    real_make = launcher.Mask._make_folder
+
+    def make_folder(self, path):
+        if os.path.basename(path) != "settings":
+            return real_make(self, path)
+        if fails == "raises":
+            raise OSError(32, "sharing violation")
+        return None
+
+    monkeypatch.setattr(launcher.Mask, "_make_folder", make_folder)
+    with pytest.raises(launcher.Refusal, match="could not be prepared"):
+        mask.apply(b"user")
+    assert not (kiro / "settings").exists()
+    assert written == []
 
 
 def test_a_kiro_folder_link_is_judged_where_it_leads(monkeypatch, tmp_path) -> None:

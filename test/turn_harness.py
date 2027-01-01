@@ -651,6 +651,8 @@ _SESSION_ANSWERS: dict[str, Any] = {
     "is_busy": False,
     "is_mirror_paused": False,
     "is_slack_paused": False,
+    # A chat still open: a Stop on it stays recordable through a teardown.
+    "keep_stops_recordable": None,
     "mapped_sid": "",
     "mark_agent_spawn_context_owed": None,
     "mark_first_turn_history_owed": False,
@@ -680,6 +682,8 @@ _SESSION_ANSWERS: dict[str, Any] = {
     # The link stores below are not a real ``SessionMap``, so there is no
     # generation to key the slots projection's link memo on: it recomputes.
     "session_map_generation": None,
+    # One task holds the healthy session for its whole turn.
+    "turn_holder": object(),
 }
 #: The real in-memory link stores ``chat_test_helpers._make_state`` builds,
 #: carried onto the specced manager.

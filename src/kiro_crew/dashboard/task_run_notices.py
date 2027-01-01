@@ -29,12 +29,14 @@ _ORIGIN_TITLE_ENDINGS = (
 
 #: How the titles (lower case) of the notices about a run that stays paused until the
 #: person acts end: a step that asked them something, a step they were asked to approve
-#: and that was refused, and a run a gateway restart left paused. A step waiting for its
-#: approval is not one: that approval is listed on its own.
+#: and that was refused, a run a gateway restart left paused, and a step that passed but
+#: could not be saved. A step waiting for its approval is not one: that approval is listed
+#: on its own.
 _PAUSED_TITLE_ENDINGS = (
     "needs input",
     "denied",
     "not auto-resumed",
+    "task not saved",
 )
 
 

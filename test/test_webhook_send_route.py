@@ -460,6 +460,41 @@ async def test_a_rotated_token_stops_and_the_new_one_works(desk):
     await desk.quiet(slot)
 
 
+async def _addresses(desk, **headers: str) -> set[str]:
+    """Every address the owner's page and the rotate dialog show for a call with *headers*."""
+    made = await desk.connect()
+    page = await (await desk.client.get("/api/webhooks", headers=headers)).json()
+    rotate = f"/api/webhooks/tokens/{made['entry']['id']}/rotate"
+    fresh = await (await desk.client.post(rotate, headers=headers)).json()
+    assert page["url"].endswith("/api/hooks/agent")
+    assert page["send_url"].endswith(SEND)
+    return {url.partition("/api/")[0] for url in (page["url"], page["send_url"], fresh["url"])}
+
+
+async def test_behind_an_https_proxy_the_address_is_https(desk):
+    desk.open_chat()
+    headers = {"Host": "crew.example.com:8443", "X-Forwarded-Proto": "https"}
+    assert await _addresses(desk, **headers) == {"https://crew.example.com:8443"}
+
+
+async def test_with_no_proxy_the_address_is_the_one_the_browser_used(desk):
+    desk.open_chat()
+    assert await _addresses(desk) == {str(desk.client.make_url("/")).rstrip("/")}
+
+
+async def test_a_proxy_that_rewrites_the_host_leaves_the_address_that_works_here(desk):
+    desk.open_chat()
+    here = str(desk.client.make_url("/")).rstrip("/")
+    assert await _addresses(desk, **{"X-Forwarded-Proto": "https"}) == {here}
+
+
+async def test_another_computer_cannot_choose_the_scheme(desk, monkeypatch):
+    desk.open_chat()
+    monkeypatch.setattr(web.Request, "remote", "203.0.113.7")
+    headers = {"Host": "crew.example.com", "X-Forwarded-Proto": "https"}
+    assert await _addresses(desk, **headers) == {"http://crew.example.com"}
+
+
 async def test_an_overlap_keeps_the_old_token_beside_the_new_one(desk):
     slot = desk.open_chat()
     made = await desk.connect()

@@ -1,6 +1,6 @@
 """The chat context-injection search (ranked cards within a token budget, used by the
-dashboard's knowledge picker and command palette), and the route an agent calls to
-add a document to the agent source.
+dashboard's knowledge picker and command palette), and the routes the agent's knowledge
+tools call: the search, adding a document, removing a bot's own source.
 
 Served through :mod:`kiro_crew.dashboard.handlers.knowledge`, which callers and tests import
 and patch; this module never imports it.
@@ -41,10 +41,12 @@ from kiro_crew.dashboard.handlers.knowledge_access import (
     refusal,
 )
 from kiro_crew.executors import run_in_embed_pool
+from kiro_crew.knowledge import agent_search as agent_search_rows
 from kiro_crew.knowledge import audience
 from kiro_crew.knowledge.agent_source import add_agent_document
 from kiro_crew.knowledge.ingestion import _redact
 from kiro_crew.knowledge.retrieval import HybridRetriever, vector_leg
+from kiro_crew.validation import LOCAL_KNOWLEDGE_SEARCH_SCHEMA, ValidationError, validate_tool_args
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.knowledge")
 
@@ -223,9 +225,14 @@ async def _session_keeps_nothing(request: web.Request) -> bool:
 
     Read from the session's attested execution record (a worker or a sub-agent
     carries the mode of the chat that started it), then from the live session
-    the dashboard tracks, the test every memory write takes.
+    the dashboard tracks, the test every memory write takes, then from the saved
+    transcript of a dashboard chat whose tab closed while its upload ran.
     """
-    from kiro_crew.dashboard.handlers._shared import _is_restricted_session, member_request_scope
+    from kiro_crew.dashboard.handlers._shared import (
+        _is_restricted_session,
+        closed_dashboard_session_keeps_nothing,
+        member_request_scope,
+    )
 
     scope = await member_request_scope(request)
     execution = scope.execution if scope.verified else None
@@ -235,7 +242,9 @@ async def _session_keeps_nothing(request: web.Request) -> bool:
     if state is None:
         return False
     # On the loop, as every other caller runs it: it walks maps the loop changes.
-    return _is_restricted_session(state, request)
+    if _is_restricted_session(state, request):
+        return True
+    return await closed_dashboard_session_keeps_nothing(state, request)
 
 
 async def add_agent_document_route(request: web.Request) -> web.Response:
@@ -268,13 +277,19 @@ async def add_agent_document_route(request: web.Request) -> web.Response:
         return refusal("agent_document.add", EXTERNAL_TURN_CODE, EXTERNAL_TURN_ERROR)
     # Decided after the body is in, so a grant lost or a chat turned incognito
     # during the upload stops the write.
+    # A caller that names no session cannot show it is not a private chat, so it
+    # adds nothing, as every memory write refuses it.
+    if not request.headers.get("X-Session-Key", "").strip():
+        return refusal(
+            "agent_document.add", "missing_session_key", "missing X-Session-Key", status=400
+        )
     # A bot's document goes to that bot's own source, read from its session.
     member_id, unproven = await knowledge_writer(request)
     if unproven is not None:
         return unproven
-    # A bot's incognito or temporary chat, and a worker or child it started, adds
-    # nothing to the bot's memory, so it adds no document either.
-    if member_id is not None and await _session_keeps_nothing(request):
+    # An incognito or temporary chat, and a worker or child it started, adds
+    # nothing to memory, so it adds no document to any library either.
+    if await _session_keeps_nothing(request):
         return refusal(
             "agent_document.add",
             "restricted_session",
@@ -329,8 +344,9 @@ def _internal_only(request: web.Request) -> web.Response | None:
 async def agent_scope(request: web.Request) -> web.Response:
     """GET /api/knowledge/agent-scope -- which sources the calling tool may read (INTERNAL).
 
-    The knowledge tools search the library where they run, in the MCP server,
-    so every reader shares one vector cache. Who the reader is is decided
+    ``knowledge_list_sources`` and ``knowledge_dedup`` read the library where
+    they run, in the MCP server; ``local_knowledge_search`` asks
+    ``agent_search`` instead. Who the reader is is decided
     HERE, from the caller's own session (``knowledge_reader``): ``member`` is
     the calling bot, or ``null`` for any other caller, which reads Global only.
     The tool's search reads the hidden sources inside each statement
@@ -351,6 +367,47 @@ async def agent_scope(request: web.Request) -> web.Response:
         request
     )
     return web.json_response({"member": reader.member_id, "may_change": may_change})
+
+
+#: The body fields an agent search reads. Anything else, a member or an audience
+#: included, is dropped: who reads comes from the caller's session alone.
+_AGENT_SEARCH_FIELDS = ("query", "limit", "source_id", "namespace")
+
+
+async def agent_search(request: web.Request) -> web.Response:
+    """POST /api/knowledge/agent-search -- ``local_knowledge_search`` (INTERNAL).
+
+    The search runs here, on the gateway's store and its one embedding model, so
+    no MCP server process loads a model for it. Who reads is ``knowledge_reader``,
+    from the caller's signed session, as ``agent-scope`` decides it: a bot's
+    session reads Global and that bot's own sources, any other reads Global. The
+    body is validated against the tool's own schema; the search itself is
+    :func:`kiro_crew.knowledge.agent_search.answer`.
+    """
+    if (refused := _internal_only(request)) is not None:
+        return refused
+    body, body_err = await read_bounded_json(request)
+    if body_err is not None:
+        return body_err
+    assert body is not None
+    try:
+        args = validate_tool_args(
+            {k: body[k] for k in _AGENT_SEARCH_FIELDS if k in body},
+            LOCAL_KNOWLEDGE_SEARCH_SCHEMA,
+        )
+    except ValidationError as exc:
+        return web.json_response({"error": str(exc), "code": "invalid_arguments"}, status=400)
+    scope = audience.scope_for(await knowledge_reader(request))
+    answer = await agent_search_rows.answer(
+        _store(request),
+        request.app.get("knowledge_embedder"),
+        args["query"],
+        args.get("limit", 3),
+        source_id=args.get("source_id") or None,
+        namespace=args.get("namespace") or None,
+        scope=scope,
+    )
+    return web.json_response(answer)
 
 
 async def agent_remove_source(request: web.Request) -> web.Response:
@@ -431,7 +488,8 @@ async def agent_remove_source(request: web.Request) -> web.Response:
 async def remote_search(request: web.Request) -> web.Response:
     """POST /api/knowledge/remote-search — raw bedrock_kb results (INTERNAL).
 
-    Exists for exactly one caller: the sandboxed MCP server's remote leg.
+    Its one caller was the sandboxed MCP server's remote leg; that leg now runs
+    inside ``agent_search`` in this process, so no in-tree caller remains.
     The sandbox seals ``aws_service_consent.json`` with a file-level
     self-bind, which PINS THE INODE — a host-side withdrawal replaces the
     file by atomic rename, so a sandboxed process keeps reading the old,

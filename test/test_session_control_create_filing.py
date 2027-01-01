@@ -773,6 +773,9 @@ def test_the_empty_window_merge_mirrors_the_full_saves_slot_owned_fields(tmp_pat
         # would drop the binding and silently return that session to the global
         # store.
         "memory_store",
+        # A running turn's anchor lives in ``history_turn_state``; no save puts it
+        # on the line, and no turn runs here.
+        "turn_in_flight_anchor",
     }
     for key in sorted(SLOT_OWNED_META_KEYS - excluded):
         assert key in meta, f"slot-owned field {key!r} missing after an empty-window forced save"

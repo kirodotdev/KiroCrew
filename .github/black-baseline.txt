@@ -21,7 +21,6 @@ src/kiro_crew/builtin_skills/browser-recording/scripts/record_browser.py
 src/kiro_crew/builtin_skills/ios-simulator-preview/scripts/sim_mirror.py
 src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts/local_review.py
 src/kiro_crew/changelog.py
-src/kiro_crew/config/schema.py
 src/kiro_crew/connections/alias_record.py
 src/kiro_crew/connections/l0_record.py
 src/kiro_crew/connections/tool_aliases.py
@@ -84,7 +83,6 @@ src/kiro_crew/mcp_gateway/socketsec.py
 src/kiro_crew/mcp_gateway/spill.py
 src/kiro_crew/mcp_gateway/stub.py
 src/kiro_crew/mcp_gateway/transport.py
-src/kiro_crew/mcp_tools/artifacts.py
 src/kiro_crew/metrics/http_metrics.py
 src/kiro_crew/perf_sampler.py
 src/kiro_crew/sel.py
@@ -301,7 +299,6 @@ test/test_hooks_json_shared_file.py
 test/test_host_service_guard.py
 test/test_image_artifacts.py
 test/test_interactions_shortcut.py
-test/test_ios_simulator_preview_skill.py
 test/test_is_interrupted.py
 test/test_issue_summary_workflow.py
 test/test_kas_display_mapping.py
@@ -467,7 +464,6 @@ test/test_tailnet_e2e.py
 test/test_tailnet_origin.py
 test/test_tailnet_serve.py
 test/test_tailnet_session_url.py
-test/test_taskrunner_atomic_persistence.py
 test/test_taskrunner_autoapprove.py
 test/test_teams_config.py
 test/test_teams_gateway.py

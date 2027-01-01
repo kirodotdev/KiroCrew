@@ -73,7 +73,7 @@ from kiro_crew.validation import (
     validate_tool_args,
 )
 from kiro_crew.work_ledger import WorkLedgerError
-from kiro_crew.work_vocab import merge_deliverables
+from kiro_crew.work_vocab import APPROVAL_ANSWERED_TEXT, merge_deliverables
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.work_ledger")
 
@@ -381,6 +381,7 @@ async def _work_report(request: web.Request) -> web.Response:
         or None,
         pr=work_ledger.MAX_PR,
         last_report_at=_WIDEST_STAMP,
+        last_report_status=cleaned.get("status"),
         event=_WIDEST_EVENT_TEXT,
         event_kind="report",
         event_id=_WIDEST_HEX_ID,
@@ -646,6 +647,7 @@ _WORKER_REPORT_FIELDS: tuple[str, ...] = (
     "pr",
     "round",
     "last_report_at",
+    "last_report_status",
 )
 
 
@@ -889,12 +891,6 @@ async def record_person_steer_result(
 
 
 # ── the person's answer to a worker's approval ask ───────────────────────
-
-
-#: The ``steer`` text written when a person answers a tool approval in the chat of a
-#: worker whose last report waits on an approval. Fixed words, never the tool's title
-#: or command, so nothing from the tool call reaches the ledger.
-APPROVAL_ANSWERED_TEXT = "The person answered a tool approval in this crew member's chat."
 
 
 def _last_report_id(events: list[dict[str, Any]]) -> str:

@@ -84,6 +84,18 @@ async def test_a_cold_claude_thread_offers_effort_for_the_model_its_crew_runs(mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["", "kas"])
+async def test_a_cold_ergo_thread_offers_no_effort(monkeypatch, backend):
+    """Ergo reasons at one fixed effort, so its picker has no control before a session either."""
+    _config(monkeypatch, member=backend, resolves_to="amazon-ergo")
+
+    data = await _caps(_state(_ChatSlot("member-helper")), "member-helper")
+
+    assert data["effort_supported"] is False
+    assert data["effort_levels"] == []
+
+
+@pytest.mark.asyncio
 async def test_a_cold_member_thread_resolves_its_model_on_the_routed_harness(monkeypatch):
     """The crew's pin is scoped to the member route's harness, not the configured one:
     unscoped, a claude pin is dropped under a kiro default and ``auto`` is judged."""

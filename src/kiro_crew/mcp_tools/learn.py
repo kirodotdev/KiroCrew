@@ -975,6 +975,7 @@ def learn_update(name: str, args: dict[str, Any]) -> str:
 _PIN_REFUSALS = {
     "off": "Pinned memory is off (memory.pinned_memory).",
     "restricted_session": "Pinned memory cannot be changed in this session mode.",
+    "shared_conversation": "{detail}",
     "external_message_turn": (
         "A message from outside Kiro Crew started this turn, and nothing from such a turn is "
         "saved to memory."

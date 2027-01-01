@@ -30,7 +30,7 @@ from typing import Callable, cast
 
 from kiro_crew import pinned_fs, platform_compat
 from kiro_crew.atomic_write import replace_with_retry
-from kiro_crew.config import loosening_provenance
+from kiro_crew.config import bots_missing, loosening_provenance
 from kiro_crew.member_memory_backup import StoresInUse
 from kiro_crew.memory_stores import (
     MEMBER_BACKUPS_DIR_NAME,
@@ -1359,6 +1359,8 @@ def _do_replace(
     finally:
         barrier.close()
 
+    if "config.json" in installed:
+        bots_missing.owner_restored(snap / "config.json")
     try:
         backup.rmdir()
     except OSError:

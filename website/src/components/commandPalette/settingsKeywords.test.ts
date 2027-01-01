@@ -1,6 +1,7 @@
-import { describe, it, expect, vi } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import { i18next } from '../../i18n/all'
 import { SETTINGS_REGISTRY } from './settingsRegistry.gen'
-import { SETTINGS_KEYWORDS } from './settingsKeywords'
+import { FORMER_NAME_KEYS, SETTINGS_KEYWORDS } from './settingsKeywords'
 import { createSettingsProvider } from './providers/settingsProvider'
 import { GATEWAY_AUTO_UPDATE_SETTING_ID, scoreSettingEntry } from './settingsSearchCore'
 import { settingRowMatch } from '../commandBar/commandBarOverlayModel'
@@ -76,6 +77,62 @@ describe('the About update switches are found by the words people use', () => {
 
   it('does not offer it for update notifications, which it does not control', () => {
     expect(hits('update notifications')).not.toContain(GATEWAY_AUTO_UPDATE_SETTING_ID)
+  })
+})
+
+describe('a renamed row is found by its earlier name, in the reader\'s language too', () => {
+  afterEach(async () => { await i18next.changeLanguage('en') })
+
+  it.each([
+    ['en', 'Enable computer use', 'computer-use.enable-computer-use'],
+    ['en', 'Let Kiro Crew click and type in your apps', 'computer-use.enable-computer-use'],
+    ['zh-CN', '允许 Kiro Crew 在应用中点击和输入', 'computer-use.enable-computer-use'],
+    ['zh-CN', '附带截图', 'computer-use.automatic-screenshots-in-chats'],
+    ['zh-CN', '流式', 'voice.show-words-while-i-speak'],
+    ['zh-CN', '听写面板', 'voice.animation-while-recording'],
+    ['de', 'Nach oben rechts wischen', 'voice.slide-to-send-on-the-phone'],
+    ['ja', 'リモートクルー管理を有効化', 'instances.enable-remote-crew-management'],
+  ])('%s: finds %j', async (lang, query, id) => {
+    await i18next.changeLanguage(lang)
+    expect(SETTINGS_REGISTRY.filter(e => scoreSettingEntry(query, e) !== null).map(e => e.id)).toContain(id)
+  })
+
+  it('names only rows that exist', () => {
+    const ids = new Set(SETTINGS_REGISTRY.map(e => e.id))
+    expect(Object.keys(FORMER_NAME_KEYS).filter(id => !ids.has(id))).toEqual([])
+  })
+})
+
+describe('a row whose help text left the page is still found by what that text said', () => {
+  it.each([
+    ['favicon', 'chat.link-previews'],
+    ['IP address', 'chat.link-previews'],
+    ['xoxb-', 'channels.slack-bot-token-slack'],
+    ['OAuth & Permissions', 'channels.slack-bot-token-slack'],
+    ['system notification', 'notifications.notify-when-a-background-chat-finishes'],
+    ['Apple Account email', 'channels.allowed-handles-imessage'],
+    ['/kirocrew channels', 'channels.tracked-channels-slack'],
+    ['run in terminal', 'display.reuse-the-current-terminal'],
+    ['search palette', 'general.use-command-bar'],
+    ['xapp-', 'channels.slack-app-token-slack'],
+    ['clipboard', 'chat.copy-on-select'],
+    ['Mochi', 'general.hide-pets-from-screen-capture'],
+    ['Crew Companion', 'general.hide-pets-from-screen-capture'],
+    ['Firefox', 'general.reverse-trackpad-swipe'],
+    ['merge requests', 'chat.pr-and-issue-chips-on-session-cards'],
+    ['clipboard', 'display.copy-on-select'],
+    ['Modern Standby', 'chat.prevent-sleep-while-running'],
+    ['two-finger swipe', 'general.reverse-trackpad-swipe'],
+    ['powerline', 'display.font'],
+    ['~/.ssh/config', 'display.ssh-host'],
+    ['$SHELL', 'display.default-shell'],
+    ['Ctrl+K', 'general.use-command-bar'],
+    ['!conductor', 'channels.always-use-conductor-mode-slack'],
+    ['excalidraw', 'chat.mcp-apps-in-side-panel'],
+    ['rate-limited', 'chat.fallback-model'],
+    ['screen saver', 'computer-use.keep-the-screen-awake-while-computer-use-runs'],
+  ])('finds %j', (query, id) => {
+    expect(SETTINGS_REGISTRY.filter(e => scoreSettingEntry(query, e) !== null).map(e => e.id)).toContain(id)
   })
 })
 

@@ -21,6 +21,16 @@ _REASONS = {
     "changed": "Held back: its command changed since you allowed it here.",
     "settings": "Held back: its settings changed since you allowed it here.",
 }
+#: Follows the reason in the chat of a Bot's worker on Claude Code, which runs with
+#: ``strictMcpConfig`` and so reads no ``.mcp.json``, whatever is allowed.
+#: It names Abilities in few words on purpose: a card's reason only points to the two ways
+#: there are. Add abilities copies the agent's other abilities too, and its preview lists
+#: each of them, and any directions it replaces, before the person confirms.
+_WORKER_NOTE = (
+    " Allowing it loads nothing in this chat: a bot's worker doesn't use this file. "
+    "To give the worker a server, ask its bot, or copy another agent's servers "
+    "in the bot's Abilities."
+)
 #: How much of a server name too long for a card its notice shows.
 _NAME_SHOWN_CHARS = 40
 
@@ -43,9 +53,10 @@ async def offer_project_mcp_cards(
 
     *agent* is the agent the session runs, which can differ from the slot's own.
     """
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKENDS_SEED_LOCAL_SETTINGS
     from kiro_crew.agent_sdk.capabilities import UNKNOWN_BACKEND_CAPABILITIES, capabilities_of
     from kiro_crew.agent_sdk.spec_hooks import session_agent
+    from kiro_crew.members import is_crewmate_worker_session
 
     folder = getattr(client, "cwd", "") or getattr(slot, "project", "") or ""
     caps = capabilities_of(client)
@@ -58,9 +69,10 @@ async def offer_project_mcp_cards(
         if backend == ACP_BACKEND_KAS
         else {}
     )
-    await _offer(
-        state, slot, session_key, backend, session_agent(client, agent), folder, registered
-    )
+    runs = session_agent(client, agent)
+    strict = backend in ACP_BACKENDS_SEED_LOCAL_SETTINGS and is_crewmate_worker_session(session_key)
+    note = _WORKER_NOTE if strict else ""
+    await _offer(state, slot, session_key, backend, runs, folder, registered, note)
 
 
 async def offer_cards_for_refused_start(
@@ -141,6 +153,7 @@ async def _offer(
     runs: str,
     folder: str,
     registered: dict[str, Any],
+    note: str = "",
 ) -> tuple[int, int]:
     """Raise the cards; return how many held servers have one in the chat, of how many."""
     from kiro_crew.agent_sdk.project_mcp_holds import (
@@ -191,7 +204,7 @@ async def _offer(
                 session_key,
                 kind=KIND_PROJECT_MCP_SERVER,
                 params=params,
-                reason=_reason(server),
+                reason=_reason(server) + note,
             )
             shown += 1
         except (CardError, CardCatalogError) as exc:

@@ -19,7 +19,7 @@ def schemas() -> list[dict[str, Any]]:
         {
             "name": "session_ledger_read",
             "description": (
-                "Read THIS session's durable work ledger: the state record "
+                "Read THIS session's durable ledger: the state record "
                 "(goal, phase, next step, tried/rejected approaches, artifact "
                 "pointers) plus the recent event tail. The ledger lives on "
                 "disk and survives context compaction — treat it as "

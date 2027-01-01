@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 
 import pytest
 from test_slack_renderer import _RecSlack
@@ -27,6 +28,7 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CLAUDE,
+    ACP_BACKEND_PI,
     ACP_BACKENDS_KNOWN,
     ACP_BACKENDS_TOOL_TITLE_REFINEMENT,
 )
@@ -213,3 +215,39 @@ def test_a_card_that_does_not_show_the_stub_keeps_its_title(stream, titles):
     for card_id, title, _ in _cards(rec):
         shown.setdefault(card_id, set()).add(title.split("  ⏱")[0])
     assert shown == titles
+
+
+_PI_PERMISSION_CAPTURE = (
+    Path(__file__).resolve().parent
+    / "fixtures"
+    / "acp_frames"
+    / "pi"
+    / "permission-request-live.jsonl"
+)
+
+
+def _pi_bash_calls() -> list[AcpEvent]:
+    """The two ``bash`` calls of pi-acp 0.0.36's live capture, through the real parser.
+
+    0.0.36 opens each call as ``bash`` and sends the command as the ``title`` of the
+    ``pending`` ``tool_call_update`` after it.
+    """
+    caches = {"tool_input_cache": {}, "shell_cache": {}, "raw_params_cache": {}}
+    events: list[AcpEvent] = []
+    for line in _PI_PERMISSION_CAPTURE.read_text(encoding="utf-8").splitlines()[1:]:
+        update = (json.loads(line).get("params") or {}).get("update") or {}
+        if update.get("sessionUpdate") in ("tool_call", "tool_call_update"):
+            events += parse_session_update(update, **caches)
+    return events
+
+
+def test_a_pi_bash_card_takes_the_command_its_live_update_names():
+    events = _drive(ACP_BACKEND_PI, _pi_bash_calls() + [COMPLETE]).events
+    calls = [e for e in events if e[0] == "tool_call"]
+    titles = [e for e in events if e[0] == "tool_title"]
+    assert [title for _kind, _id, title in calls] == ["bash", "bash"]
+    # Each card is renamed once, from the command the update names, before its result.
+    assert [e[1] for e in titles] == [calls[0][1], calls[1][1]]
+    assert all(e[2] and e[2] != "bash" for e in titles)
+    for title in titles:
+        assert events.index(title) < events.index(("tool_result", title[1], "completed"))

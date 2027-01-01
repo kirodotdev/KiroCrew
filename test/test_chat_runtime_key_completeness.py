@@ -188,6 +188,12 @@ _HANDSHAKE_NOT_KEYED = {
         "file follows work_dir, which is keyed, and Crew's gate still answers "
         "every code call a joiner's session makes."
     ),
+    "kiro_cli_knowledge_enabled": (
+        "A feature setting, not a privacy opt-out: read when the KAS process "
+        "starts, so a changed value applies to the next process. Its workspace "
+        "file follows work_dir, which is keyed. Only an add of an existing path "
+        "and an update ask Crew's gate; search and the other calls do not."
+    ),
 }
 _HANDSHAKE_MODULE = "src/kiro_crew/acp/runtime_spawn_launch.py"
 _HANDSHAKE_FUNCTION = "_handshake_client_capabilities"

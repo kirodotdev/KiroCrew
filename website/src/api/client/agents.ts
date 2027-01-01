@@ -93,7 +93,7 @@ export interface BotChannelConnection {
   taken_over?: boolean
   /** WeCom: WeCom refused the saved Bot ID or Secret; a save with the right ones fixes it. */
   credentials_rejected?: boolean
-  /** WeCom: the server has failed to reach WeCom for about a minute and keeps trying. */
+  /** WeCom or Slack: the server has failed to reach its chat app for about a minute and keeps trying. */
   unreachable?: boolean
   /** WeCom: started, and WeCom has not answered its first sign-in yet. */
   connecting?: boolean
@@ -142,6 +142,8 @@ export interface BotChannelsRead {
   preview: boolean
   /** A channel host runs: a save, a remove and a connection restart apply at once. */
   live?: boolean
+  /** The host can ask a channel server to prove a message live. */
+  proves_live?: boolean
   channel_types: string[]
   connections: BotChannelConnection[]
   /** `slack.transport`: over `relay` a Slack connection takes no token and needs a channel id. */
@@ -170,6 +172,10 @@ export interface BotChannelSave {
   entry?: string
   /** Empty is every conversation; left out keeps the stored list. */
   allow_conversations?: string[]
+  /** Ids the gateway appends to the stored conversation list under its config lock. */
+  add_conversations?: string[]
+  /** Ids the gateway takes out of it; taking out the last one is refused. */
+  remove_conversations?: string[]
   /** The owner's own member id on the chat app; empty clears it, left out keeps it. */
   owner_id?: string
 }
@@ -663,6 +669,9 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
         crew_mode_agent?: string
         /** Every conductor template; a normal chat's picker leaves these out. */
         conductor_agents?: string[]
+        /** The owner's or a teammate's read of a chat only: that chat's agent, its kind and its
+         *  project as its slot held them when these rows were listed ('' none). */
+        session_source?: { agent?: string; agent_kind?: string; project?: string }
       }>,
     /** `extra` carries per-request headers (a guided create's `X-Guide-*`);
      *  it rides THIS request only, never the shared transport. */

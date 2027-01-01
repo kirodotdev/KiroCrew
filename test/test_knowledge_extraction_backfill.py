@@ -472,7 +472,7 @@ async def test_backfill_duplicate_gate_keeps_an_edit_since_selection(
     trigger.write_text("# Trigger\n\nTRIGGER-OUTAGE-TEXT is here.\n", encoding="utf-8")
     copy.write_text(text, encoding="utf-8")
     os.utime(target, (1_700_000_000, 1_700_000_000))
-    os.utime(trigger, (1_700_000_001, 1_700_000_001))
+    os.utime(trigger, (1_700_000_002, 1_700_000_002))
     source_id = kstore.add_source("docs", "local_folder", str(folder))
     copy_id = kstore.add_source("copy", "local_folder", str(copy_folder))
     extracting, release = asyncio.Event(), asyncio.Event()

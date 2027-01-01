@@ -184,7 +184,7 @@ def denied_rule_for(app: AppRef, bot_name: str = "") -> DeniedApp | None:
     symmetric. Refusing an unrelated window is visible and recoverable (the
     refusal names the target); failing to refuse our own dashboard silently hands the
     agent its own security settings. A title is also the only signal available — the
-    driver has no page URL, and ``AXURL`` is not read anywhere in this package.
+    driver has no page URL: ``AXURL`` is read only for what a desktop agent's request names.
 
     *bot_name* is the operator's ``dashboard.bot_name`` (:func:`_shows_bot_name`).
 
@@ -216,6 +216,12 @@ def denied_rule_for(app: AppRef, bot_name: str = "") -> DeniedApp | None:
         if rule.category == CATEGORY_KIROCREW_SELF and _shows_bot_name(title, bot_name):
             return rule
     return None
+
+
+def is_ours(app: AppRef, bot_name: str = "") -> bool:
+    """Is *app* Kiro Crew itself, or a window that shows its dashboard?"""
+    rule = denied_rule_for(app, bot_name)
+    return rule is not None and rule.category == CATEGORY_KIROCREW_SELF
 
 
 def _deny_subjects(app: AppRef) -> tuple[tuple[str, ...], tuple[str, ...], str]:
@@ -450,8 +456,9 @@ def check_input_target(
        the same generic matchers the bash gate uses. This is explicitly a
        SECOND layer, not the primary control: the maintainers' own position
        (recorded in ``security.py``) is that chasing shell-parser completeness
-       in a text matcher is a losing game, which is why terminals are refused
-       wholesale by :func:`check_app`. The residual false-positive risk (prose
+       in a text matcher is a losing game. No rule here or in :func:`check_app`
+       refuses a terminal, so what is typed into one reaches a shell with this
+       scan alone. The residual false-positive risk (prose
        that happens to look like a destructive command) is accepted: these
        patterns are command-shaped, and refusing to type is recoverable while
        typing ``rm -rf`` into a shell is not.

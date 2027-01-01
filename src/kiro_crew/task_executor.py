@@ -58,6 +58,7 @@ from kiro_crew.hooks import (
 )
 from kiro_crew.late_approvals import LateApprovals
 from kiro_crew.llm_helpers import (
+    acp_error_needs_sign_in,
     provider_last_turn_usage,
     record_interaction_event,
     stream_and_collect_json,
@@ -92,8 +93,10 @@ from kiro_crew.sandbox import (
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 from kiro_crew.session_allocation_parts.errors import TaskSessionModelError
+from kiro_crew.session_compaction_kept_session import task_compaction_outcome
 from kiro_crew.session_directive import strip_quoted_markers
 from kiro_crew.task_error_fingerprint import _error_fingerprint
+from kiro_crew.task_model_retry import passes_with_time, retried_when_throttled
 from kiro_crew.task_models import (
     MAX_RECOVERIES,
     MAX_RETRIES,
@@ -105,8 +108,12 @@ from kiro_crew.task_models import (
     TaskStatus,
     VerificationStatus,
 )
-from kiro_crew.task_planner import group_parallel_tasks
-from kiro_crew.task_review_verdict import read_review_verdict
+from kiro_crew.task_prompt import build_task_prompt, checkout_note, task_trigger_text
+from kiro_crew.task_review_verdict import (
+    read_review_verdict,
+    rejected_step_hint,
+    step_review_prompt,
+)
 from kiro_crew.task_status_file import fail_on_declared_failure
 from kiro_crew.task_test_program import _test_command_start_problem
 from kiro_crew.task_unattended import (
@@ -119,7 +126,9 @@ from kiro_crew.windows_programs import windows_batch_argv
 from kiro_crew.wrapper_chain import effective_agent
 
 if TYPE_CHECKING:
+    from kiro_crew.context import ContextBuilder
     from kiro_crew.name_grant import Refusal as NameRefusal
+    from kiro_crew.session import SessionManager
     from kiro_crew.taskq.adapters.runner import Admitted
 
 _MID_STREAM_COMPACT_PCT = 90.0
@@ -164,10 +173,6 @@ async def _recovery_delay(secs: float) -> None:
     if secs > 0:
         await asyncio.sleep(secs)
 
-
-if TYPE_CHECKING:
-    from kiro_crew.context import ContextBuilder
-    from kiro_crew.session import SessionManager
 
 logger = logging.getLogger(__name__)
 
@@ -301,13 +306,15 @@ async def execute_single_task(
     taskq: "Admitted | None" = None,
     require_verification: bool = False,
     stopping: Callable[[], bool] | None = None,
+    save_passed: Callable[[], Awaitable[bool]] | None = None,
 ) -> bool:
     """Execute one task with approval gate, self-review, and memory update.
 
     ``taskq`` is the step's admitted task-queue row (``taskq.adapters.runner``)
     when the runner has one attached; it carries the stop-reason recovery and
     the dependency / input waits through the shared store. ``None`` is the
-    legacy path. ``stopping`` is the runner's ``_stopping``.
+    legacy path. ``stopping`` is the runner's ``_stopping``. ``save_passed`` saves that the
+    step passed; when it cannot, the step stays PASSED, nobody is told and this is False.
     """
     if not session_key:
         session_key = f"{SESSION_PREFIX}:{run.task_id}:task{task.index}"
@@ -426,6 +433,11 @@ async def execute_single_task(
 
     review_unverified = False
     if success:
+        # Before the first await: another step's save must not record this one as passed.
+        task.status = TaskStatus.REVIEWING
+        if await git_coord.left_run_branch(run, task, stopping):
+            success, review_unverified = False, True
+    if success:
         committed = commit_failed = False
         if run.branch_name:
             try:
@@ -435,7 +447,6 @@ async def execute_single_task(
                 commit_failed = True
                 logger.debug("Git commit failed for task %d", task.index, exc_info=True)
 
-        task.status = TaskStatus.REVIEWING
         # Passed only when set, so the common call keeps its existing shape.
         _review_kw = {"commit_failed": True} if commit_failed else {}
         review_ok = await self_review(
@@ -447,12 +458,16 @@ async def execute_single_task(
             task.status = TaskStatus.FAILED
             success = False
             review_unverified = True
+        elif not review_ok and await git_coord.left_run_branch(run, task, stopping):
+            success, review_unverified = False, True  # the review's own commands did it
         elif not review_ok:
+            undone = False
             if committed and run.branch_name:
                 try:
-                    await git_coord.revert_step(run, task)
+                    undone = await git_coord.revert_step(run, task)
                 except Exception:
                     logger.debug("Git revert before retry failed", exc_info=True)
+            hint = task.resume_hint = rejected_step_hint(task.error, undone=undone)
             task.status = TaskStatus.FAILED
             success = await execute_task(
                 run,
@@ -469,13 +484,41 @@ async def execute_single_task(
                 **_exec_kw,
             )
             if success and run.branch_name:
-                try:
-                    await git_coord.commit_step(run, task)
-                except Exception:
-                    pass
+                task.status = TaskStatus.REVIEWING
+                if await git_coord.left_run_branch(run, task, stopping):
+                    success, review_unverified = False, True
+            if success:
+                again = ""
+                _review_kw = {}
+                if run.branch_name:
+                    try:
+                        again = await git_coord.commit_step(run, task)
+                    except Exception:
+                        _review_kw = {"commit_failed": True}  # no diff will show its files
+                # Rejected once, so it passes only on a clear verdict. Changed files do not
+                # show that the re-run succeeded: its report can still say that it failed.
+                task.status = TaskStatus.REVIEWING
+                success = await self_review(
+                    run,
+                    task,
+                    sessions,
+                    agent,
+                    session_key,
+                    ctx=ctx,
+                    need_verdict=True,
+                    **_review_kw,
+                )
+                if not success:
+                    if again or not run.branch_name:  # its changes are not gone
+                        hint = rejected_step_hint(task.error)
+                    task.status, task.resume_hint = TaskStatus.FAILED, hint
+                    review_unverified = task.error.startswith(_REVIEW_UNVERIFIED)
 
     if success:
         task.status = TaskStatus.PASSED
+        task.finished_at = _time.time()
+        if save_passed is not None and not await save_passed():
+            return False
         log_task_fn(history_key, run, task)
         result_preview = (task.result or "")[:500]
         await on_notify(
@@ -497,7 +540,7 @@ async def execute_single_task(
         if not review_unverified:  # nothing was judged, so nothing to learn
             await extract_lesson_fn(task, run)
 
-    if task.status != TaskStatus.PENDING:
+    if not success and task.status != TaskStatus.PENDING:
         task.finished_at = _time.time()
     return success
 
@@ -1064,9 +1107,6 @@ async def execute_task(
             # retry ladder, and the finally re-arms.
             _turn_landed = True
             note_turn_landed(sessions, session_key)
-            # The ONE place the resume hint is cleared: an attempt completed
-            # normally, so nothing it steered is left undone. See Task.resume_hint.
-            task.resume_hint = ""
             # A landed turn proves recovery worked, so the next shared death
             # starts its own count instead of inheriting one -- the same reason
             # the chat runner clears it on a landed turn.
@@ -1159,7 +1199,7 @@ async def execute_task(
                 # task.error renders only at attempt > 1. Set before the reset's
                 # await, so a cancel landing there cannot drop it. See
                 # Task.resume_hint.
-                task.resume_hint = RESUME_HINT
+                task.resume_hint = task.resume_hint or RESUME_HINT
             await sessions.reset(session_key)
 
             if _death_attempts > MAX_RECOVERIES:
@@ -1196,7 +1236,7 @@ async def execute_task(
                 # The compaction can end in a session reset, after which the step
                 # prompt is restated on a fresh session: the same hazard as a
                 # death after output or a tool call.
-                task.resume_hint = RESUME_HINT
+                task.resume_hint = task.resume_hint or RESUME_HINT
             compactions += 1
             pct = cof.args[0] if cof.args else 0
             logger.warning("Task %d: context at %.0f%%, compacting mid-stream", task.index, pct)
@@ -1225,13 +1265,14 @@ async def execute_task(
                     compact_result = await client.wait_for_compaction(
                         timeout=sessions.compact_wait_budget_secs()
                     )
-                    if compact_result.get("type") == "completed":
+                    ended = task_compaction_outcome(client, compact_result, _MID_STREAM_COMPACT_PCT)
+                    if ended == "completed":
                         logger.info("Task %d: compaction succeeded", task.index)
                     else:
                         logger.warning(
                             "Task %d: compaction %s, resetting session",
                             task.index,
-                            compact_result.get("type", "unknown"),
+                            ended,
                         )
                         await sessions.reset(session_key)
                 except Exception:
@@ -1384,6 +1425,17 @@ async def execute_task(
             task.error = str(exc)
             logger.warning("Task %d attempt %d failed: %s", task.index, attempt, exc)
             await sessions.record_failure(session_key)
+            if acp_error_needs_sign_in(exc):
+                # Only a sign-in fixes it, so neither a re-prompt nor a re-plan (a
+                # turn on the same harness) can: the step and the run end on the
+                # sign-in message.
+                task.status = TaskStatus.FAILED
+                if run.status == "running":
+                    clean_err, _ = redact_exfiltration_urls(task.error)
+                    clean_err, _ = redact_credentials(clean_err)
+                    run.status = "failed"
+                    run.error = f"Task {task.index} failed: {clean_err}"
+                return False
 
             # A dependency error (a 429 with Retry-After, a 5xx, an auth
             # failure) is not a logic failure: the step parks in
@@ -1566,130 +1618,16 @@ async def execute_task(
                 task.status = TaskStatus.FAILED
                 return False
 
-        task.status = TaskStatus.PASSED
         task.error = ""
+        # The ONE place the resume hint is cleared: a question to the person or a failed
+        # test ends an attempt, not the step. See Task.resume_hint.
+        task.resume_hint = ""
         await _consume_applied_answers()
+        task.status = TaskStatus.PASSED
         return True
 
     task.status = TaskStatus.FAILED
     return False
-
-
-def task_trigger_text(task: Task) -> str:
-    """The text a step's skill triggers match: its own title and description."""
-    if task.description and task.description != task.title:
-        return f"{task.title}\n\n{task.description}"
-    return task.title
-
-
-async def build_task_prompt(run: Project, task: Task, attempt: int, work_dir: Path) -> str:
-    """Build the prompt for executing a task."""
-    parts: list[str] = []
-
-    role = (
-        "You are an autonomous execution agent in a multi-task pipeline.\n"
-        "Execute the current task precisely. Do not describe what you will do — just do it.\n"
-    )
-    if run.branch_name:
-        role += (
-            f"Your changes are tracked on git branch `{run.branch_name}`.\n"
-            "A fresh session of this run's agent will review your work against the actual diff.\n"
-            "Check what already exists before creating files — prior tasks may have created them.\n"
-        )
-    if attempt > 1:
-        role += f"This is retry attempt {attempt}. Fix the previous error, don't start over.\n"
-    parts.append(role)
-
-    if run.branch_name:
-        try:
-            git_ctx = await git_coord.get_state_summary(run)
-            if git_ctx:
-                parts.append(git_ctx + "\n")
-        except Exception:
-            # The prompt is built without git context when it cannot be read.
-            pass
-
-    memory_text = run.memory.summary()
-    if memory_text:
-        parts.append(memory_text + "\n")
-
-    # Full execution plan with grouping
-    completed_indices = {t.index for t in run.tasks if t.status == TaskStatus.PASSED}
-    # A step a revised plan replaced (Task.superseded) never runs again, so it is
-    # not listed as work to do.
-    live_tasks = [t for t in run.tasks if not t.superseded]
-    groups = group_parallel_tasks(live_tasks, completed_indices)
-    parts.append("## Full Execution Plan (follow strictly)\n")
-    parts.append(
-        "Execute ONLY what the current task describes. Do not skip ahead or combine tasks.\n"
-    )
-    for gi, group in enumerate(groups, 1):
-        parallel = len(group) > 1
-        label = f"### Group {gi}" + (" (parallel)" if parallel else "")
-        parts.append(label)
-        for t in group:
-            if t.status == TaskStatus.PASSED:
-                icon = "[done]"
-            elif t.index == task.index:
-                icon = "[now]"
-            else:
-                icon = "[todo]"
-            dep_str = (
-                f" (depends on: {', '.join(str(d) for d in t.depends_on)})" if t.depends_on else ""
-            )
-            line = f"{icon} {t.index}. {t.title}{dep_str}"
-            if t.index == task.index:
-                line += " ← YOU ARE HERE"
-            parts.append(line)
-            if t.description and t.description != t.title:
-                parts.append(f"   {t.description[:200]}")
-        parts.append("")
-
-    if run.original_input:
-        parts.append("## Original Context\n")
-        parts.append(run.original_input[:2000])
-        parts.append("")
-    elif run.spec_content:
-        parts.append("## Original Spec\n")
-        parts.append(run.spec_content[:2000])
-        parts.append("")
-
-    parts.append(f"## Current Task ({task.index}/{len(run.tasks)})\n")
-    parts.append(f"**{task.title}**\n\n{task.description}\n")
-
-    if attempt > 1 and task.error:
-        parts.append(
-            f"\n## Previous Attempt Failed (attempt {attempt - 1})\n"
-            f"Error: {task.error}\n\nFix the error and try again.\n"
-        )
-
-    # Rendered regardless of attempt count: a process death keeps the attempt
-    # number, so this cannot ride on the attempt > 1 guard above. Never cleared
-    # here; see Task.resume_hint for the one rule.
-    if task.resume_hint:
-        parts.append(f"\n## Resume (do not restart)\n{task.resume_hint}\n")
-
-    wd = run.work_dir or str(work_dir)
-    if run.branch_name:
-        parts.append(
-            "\n## Instructions\n"
-            f"**CRITICAL: All files MUST be created in `{wd}`.**\n"
-            "Do NOT create files in ~/Downloads, ~/Desktop, or any other directory.\n"
-            f"Use absolute paths starting with `{wd}/` for every file operation.\n"
-            "Changes outside this directory will NOT be committed to git.\n"
-            "Execute this task. Make the required code changes or run commands.\n"
-            "Be precise and complete.\n"
-        )
-    else:
-        parts.append(
-            "\n## Instructions\n"
-            f"Working directory: `{wd}`\n"
-            "Create all files in this directory.\n"
-            "Execute this task. Make the required code changes or run commands.\n"
-            "Be precise and complete.\n"
-        )
-
-    return "\n".join(parts)
 
 
 async def check_context(session_key: str, sessions: "SessionManager") -> None:
@@ -1713,6 +1651,7 @@ async def check_context(session_key: str, sessions: "SessionManager") -> None:
 
 
 @trace_surfaces.rooted(trace_surfaces.TRIGGER_TASK)
+@retried_when_throttled
 async def self_review(
     run: Project,
     task: Task,
@@ -1722,13 +1661,16 @@ async def self_review(
     *,
     ctx: "ContextBuilder | None" = None,
     commit_failed: bool = False,
+    need_verdict: bool = False,
+    retry_left: bool = False,
 ) -> bool:
     """Review task using a separate session that reads the actual git diff.
 
     Fails closed: a review error, a verdict whose ``ok`` cannot be read, or a git
     run whose step has no diff to show, returns False with ``task.error`` starting
-    ``_REVIEW_UNVERIFIED``. A step whose commit failed (non-fatal by design) has no
-    diff for that reason, so it keeps the generic review instead.
+    ``_REVIEW_UNVERIFIED``. Two steps have no diff for a known reason and get the
+    generic review instead: one whose commit failed (non-fatal by design), and one
+    that provably changed nothing, such as a step that only reads or runs a command.
     """
     review_key = f"{SESSION_PREFIX}:{run.task_id}:review"
     from kiro_crew.context import inherit_session_memory
@@ -1742,34 +1684,15 @@ async def self_review(
             except Exception:
                 pass
 
-        if run.branch_name and not commit_failed and not diff.strip():
+        unexplained = run.branch_name and not commit_failed and not diff.strip()
+        if unexplained and not await git_coord.step_changed_nothing(run, task):
             task.error = f"{_REVIEW_UNVERIFIED}: the step left no diff to review"
             logger.warning("Task %d unverified: no diff on a git run", task.index)
             return False
-        if diff.strip():
-            prompt = (
-                "You are an independent review agent. You did NOT write this code.\n"
-                "A separate execution agent made these changes. Your job: verify the diff\n"
-                "matches the task intent. Flag real issues only — do not nitpick style.\n\n"
-                f"Review this diff for task '{task.title}'.\n\n"
-                f"## Task Description\n{task.description}\n\n"
-                f"## Actual Diff\n```diff\n{diff[:8000]}\n```\n\n"
-                "Check:\n"
-                "1. Does the diff match the task description?\n"
-                "2. Any obvious bugs, typos, or missing pieces?\n"
-                "3. Any files that should have been changed but weren't?\n\n"
-                'Respond with ONLY JSON: {"ok": true} or {"ok": false, "issue": "..."}\n'
-            )
-        else:
-            prompt = (
-                "You are a review agent verifying the execution agent's work.\n"
-                f"Task {task.index}: {task.title}\n\n"
-                "Review the changes. Check:\n"
-                "1. Did it modify the correct files?\n"
-                "2. Any obvious bugs or typos?\n"
-                "3. Anything missing from the task description?\n\n"
-                'Respond with ONLY JSON: {"ok": true} or {"ok": false, "issue": "..."}\n'
-            )
+        ignored = await git_coord.ignored_paths(run)
+        # Ignored paths, or an unreadable list: the reviewer must say that nothing is lost.
+        need_verdict = bool(need_verdict or unexplained or ignored or ignored is None)
+        prompt = step_review_prompt(task, diff, ignored, checkout_note(run))
 
         client, *_ = await sessions.open_task_session(
             f"{SESSION_PREFIX}:{run.task_id}:runtime",
@@ -1777,9 +1700,7 @@ async def self_review(
             agent=agent or None,
             cwd=str(run.work_dir) if run.work_dir else None,
         )
-        # Wall clock for the review turn (see execute_task): the acp provider
-        # reports no duration, so this local measurement is the fallback. Bracket
-        # ONLY the model stream, not open_task_session / diff fetch / prompt build.
+        # Wall clock of the model stream ONLY (see execute_task).
         _review_t0 = _time.monotonic()
         # Not a person's turn: a person-only directive is refused and audited;
         # the JSON text is left as it is, so the refusal lives in its SEL row.
@@ -1795,10 +1716,10 @@ async def self_review(
                 on_event=person_only_directive_refuser(review_key, []),
                 spec_hooks=SessionSpecGate(client, review_key),
                 parse=read_review_verdict,
+                retry_transient=False,  # retried_when_throttled asks again
             )
         except AcpTimeoutError as exc:
-            # A review cut before it finished gives no verdict, but it was billed:
-            # raised once its usage row is written.
+            # No verdict, but it was billed: raised once its usage row is written.
             unfinished = exc
 
         # ── Per-turn usage row: self-review is a separate model turn. ──
@@ -1835,6 +1756,8 @@ async def self_review(
         if unfinished is not None:
             raise unfinished
         verdict = result or {}
+        if need_verdict and "ok" not in verdict:
+            raise ValueError("no verdict on a step that may lack its work")
         ok = verdict.get("ok", True)
         # The reviewer can quote a secret from the diff, and task.error is shown and saved.
         issue = redact_via_context(str(verdict.get("issue", "Review found issues")))
@@ -1857,7 +1780,9 @@ async def self_review(
         task.error = f"{_REVIEW_UNVERIFIED}: {exc}"
         logger.warning("Self-review could not configure Codex for task %d: %s", task.index, exc)
         return False
-    except Exception:
+    except Exception as exc:
+        if retry_left and passes_with_time(exc):
+            raise
         logger.warning("Self-review errored for task %d", task.index, exc_info=True)
         task.error = f"{_REVIEW_UNVERIFIED}: the review itself failed"
         return False
@@ -1995,4 +1920,4 @@ async def run_tests(test_cmd: list[str], work_dir: Path) -> tuple[bool | None, s
             await _reap_process_group(proc)
             _close_proc_pipes(proc)
         if cleanup:
-            Path(cleanup).unlink(missing_ok=True)
+            await git_coord.remove_files(cleanup)

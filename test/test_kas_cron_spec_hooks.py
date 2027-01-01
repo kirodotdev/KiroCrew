@@ -391,34 +391,9 @@ def test_a_cron_turn_names_the_lost_keys_as_the_dashboard_does(monkeypatch, ran)
     assert hooks.notices() == _spec_keys_notice("a1", ["permissions"])
 
 
-def test_a_hooks_page_pre_tool_hook_stays_informational_on_a_cron_turn(monkeypatch, ran):
-    """Only the spec's PreToolUse hooks gate; a failing Hooks-page one does not refuse."""
-    from kiro_crew.hooks import ScriptHookStore
-
-    page = ScriptHookStore(load=False)
-    page._hooks = {"audit": ScriptHook(id="audit", event=HOOK_EVENT_PRE_TOOL_USE, command="audit")}
-    ran["exit"]["audit"] = 1
-    monkeypatch.setattr(hooks_mod, "get_global_hook_store", lambda: page)
-    # A spec with only a Stop hook does not gate the turn at all.
-    _spec(monkeypatch, [_hook(HOOK_EVENT_STOP, "stop.sh")])
-    provider = _Provider()
-    hooks = _prepare(provider)
-    assert hooks.gated is False
-    _collect(provider, hooks)
-    assert provider.approved == ["rq1"] and provider.rejected == []
-    # With a spec PreToolUse hook that allows, the failing page hook still does not refuse.
-    _spec(monkeypatch, [_hook(HOOK_EVENT_PRE_TOOL_USE, "guard.sh", "*")])
-    hooks = _prepare(provider)
-    event = AcpEvent(kind=EVENT_PERMISSION_REQUEST, request_id="rq2", title="Running: ls")
-    before = len(ran["runs"])
-    assert hooks.gated is True and asyncio.run(hooks.refusal(event)) is None
-    # The gate ran the spec's hook alone, never the Hooks-page one.
-    assert [r[1] for r in ran["runs"][before:]] == ["guard.sh"]
-
-
-def test_a_hooks_page_pre_tool_hook_leaves_a_cron_turns_batch_fresh(tmp_path, monkeypatch):
+def test_a_hooks_page_pre_tool_hook_leaves_a_batch_fresh_without_the_store(tmp_path, monkeypatch):
     """A built-in mode's batch that auto-approves what only a Hooks-page hook covers is
-    stale for a chat turn, and fresh for the check cron asks (``store_hooks=False``)."""
+    stale, and fresh for a check that leaves the store out (``store_hooks=False``)."""
     from kiro_crew.acp import kas_agents
     from kiro_crew.config import paths as paths_mod
     from kiro_crew.hooks import ScriptHookStore
@@ -442,8 +417,8 @@ def test_a_hooks_page_pre_tool_hook_leaves_a_cron_turns_batch_fresh(tmp_path, mo
 
 
 def test_a_cron_turn_asks_the_stale_check_for_only_what_it_applies(monkeypatch, ran):
-    # Folder hooks and the Hooks page's store never refuse on a cron turn, so
-    # the cron stale check leaves both out.
+    # Folder hooks never refuse on a cron turn, so the cron stale check leaves
+    # them out; the Hooks page's store gates there, so it counts.
     _spec(monkeypatch, [_hook(HOOK_EVENT_PRE_TOOL_USE, "guard.sh", "*")])
     asked: list[dict] = []
 
@@ -453,7 +428,7 @@ def test_a_cron_turn_asks_the_stale_check_for_only_what_it_applies(monkeypatch, 
 
     monkeypatch.setattr(spec_hooks, "hook_projection_stale", record)
     _prepare(_Provider())
-    assert asked == [{"project_hooks": False, "store_hooks": False}]
+    assert asked == [{"project_hooks": False}]
 
 
 def test_a_cron_stale_check_reads_a_target_without_the_folder_hooks_it_never_applies(

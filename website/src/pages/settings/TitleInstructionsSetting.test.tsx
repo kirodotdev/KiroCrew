@@ -86,10 +86,10 @@ describe('TitleInstructionsSetting', () => {
     )
   })
 
-  it('shows the reply limits between the label and the box', async () => {
+  it('shows the length limit between the label and the box', async () => {
     renderSetting()
     const input = await box()
-    const limits = screen.getByText(/past 12 words.*40 in Slack and Telegram.*cut at 80 characters/)
+    const limits = screen.getByText('A title over 12 words is not used.')
     expect(limits.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 

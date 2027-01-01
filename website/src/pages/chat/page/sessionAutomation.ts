@@ -2,7 +2,11 @@ import { useState } from 'react'
 import { useQuery, type QueryClient } from '@tanstack/react-query'
 
 import { type AutomationRecord } from '../../../monitoring/automation'
-import { readSessionAutomationSnapshot } from '../../../monitoring/sessionAutomationSnapshot'
+import {
+  isAutomationServiceStarting,
+  readSessionAutomationSnapshot,
+  sessionAutomationQueryRetry,
+} from '../../../monitoring/sessionAutomationSnapshot'
 import { useAppSelector, type AppDispatch } from '../../../store'
 import { selectAutomationForSlot, sseAutomation } from '../../../store/chatSlice'
 
@@ -26,6 +30,7 @@ export function useSessionAutomation({ activeSlot, queryClient, dispatch }: {
     enabled: !!activeSlot,
     queryFn: () => readSessionAutomationSnapshot(activeSlot!),
     staleTime: 0,
+    ...sessionAutomationQueryRetry(queryClient),
   })
   // Redux is the live/list projection; this query is the authoritative cold
   // read for the active slot, including retained terminal evidence that the
@@ -38,6 +43,11 @@ export function useSessionAutomation({ activeSlot, queryClient, dispatch }: {
   const automationCreationReady = !!automation
     || (automationSnapshot.isSuccess && !automationSnapshot.isFetching)
   const automationSnapshotFailed = automationSnapshot.isError
+  // Absence is unproven until a read has succeeded, and again while the loop
+  // store is still loading (a cached `null` from before a restart proves
+  // nothing). An ordinary background re-read of a proven answer does not count.
+  const automationAbsenceUnproven = !automation && !automationSnapshot.isError
+    && (!automationSnapshot.isSuccess || isAutomationServiceStarting(automationSnapshot.failureReason))
   /** The automation popover's change (ChatInput `onAutomationChange`). */
   const applyAutomationChange = (next: AutomationRecord | null) => {
     if (next) {
@@ -51,6 +61,6 @@ export function useSessionAutomation({ activeSlot, queryClient, dispatch }: {
   }
   return {
     automationOpen, setAutomationOpen, automation, automationId, automationCreationReady, automationSnapshotFailed,
-    applyAutomationChange,
+    automationAbsenceUnproven, applyAutomationChange,
   }
 }

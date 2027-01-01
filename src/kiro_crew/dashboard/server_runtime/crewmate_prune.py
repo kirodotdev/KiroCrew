@@ -109,7 +109,7 @@ def _register_crewmate_prune_gate(app: web.Application, state: DashboardState) -
                 message = "Bots are being tidied; retry shortly."
                 from kiro_crew.dashboard import crew_api_errors
 
-                if crew_api_errors.answers_refusals_in_contract_shape(request.path):
+                if crew_api_errors.is_crew_api_path(request.path):
                     return crew_api_errors.contract_error(
                         503,
                         "prune_in_progress",

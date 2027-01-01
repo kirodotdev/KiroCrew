@@ -6,6 +6,7 @@ import BrowserLiveCard from '../pages/chat/BrowserLiveCard'
 import { browserLiveStore } from '../hooks/useBrowserLive'
 import { readRecording } from '../hooks/useBrowserLive.replay'
 import { askUi } from '../pages/chat/quickAsk/askUi'
+import { QuickAskLapsedRow } from '../pages/chat/quickAsk/QuickAskLapsedRow'
 import { readQuickAsk } from '../pages/chat/quickAsk/types'
 import contract from './fixtures/quickAskContract.json'
 
@@ -147,5 +148,51 @@ describe('quick ask contract: the replay person event', () => {
     const rec = readRecording({ turn_id: 't1', events: [event] }, S)!
     expect(rec.events[0].op).toBe('person')
     expect(rec.events[0].person).toEqual({ kind, action, outcome, origin: event.url })
+  })
+})
+
+describe('an ask that ran out', () => {
+  const ended = (over: Record<string, unknown> = {}) => browserLiveStore.applyEvent({
+    session_key: S, turn_id: 't1', state: 'done', url: 'https://example.com/', title: '', browser: 'kiro_chromium',
+    headless: true, steps: [], ask: null, ...over,
+  } as never)
+
+  it('stays on the finished card, and one press asks for it again', async () => {
+    render(<QuickAskLapsedRow lapsed={{ id: 'a1', kind: 'credentials' }} sessionKey={S} />)
+    fireEvent.click(screen.getByTestId('quick-ask-again'))
+    await waitFor(() => expect(writes.answer).toHaveBeenCalledWith({ session_key: S, ask_id: 'a1', action: 'reopen' }))
+    expect(screen.queryByTestId('quick-ask-again-error')).toBeNull()
+  })
+
+  it.each([['credentials', 'Sign-in'], ['otp', 'Code'], ['upload', 'Approval']])('names what ran out: %s', (kind, what) => {
+    render(<QuickAskLapsedRow lapsed={{ id: 'a1', kind }} sessionKey={S} />)
+    expect(screen.getByTestId('quick-ask-lapsed')).toHaveTextContent(`${what}: no answer in time.`)
+  })
+
+  it('says that a usage limit holds the turn', async () => {
+    writes.answer.mockResolvedValueOnce({ ok: false, error: 'usage_limit' } as never)
+    render(<QuickAskLapsedRow lapsed={{ id: 'a1', kind: 'otp' }} sessionKey={S} />)
+    fireEvent.click(screen.getByTestId('quick-ask-again'))
+    expect(await screen.findByTestId('quick-ask-again-error')).toHaveTextContent('Your usage limit is reached')
+  })
+
+  it('says when the press did not arrive, and can be pressed again', async () => {
+    writes.answer.mockRejectedValueOnce(new Error('offline'))
+    render(<QuickAskLapsedRow lapsed={{ id: 'a1', kind: 'otp' }} sessionKey={S} />)
+    fireEvent.click(screen.getByTestId('quick-ask-again'))
+    expect(await screen.findByTestId('quick-ask-again-error')).toBeInTheDocument()
+    expect(screen.getByTestId('quick-ask-again')).toBeEnabled()
+  })
+
+  it('goes with an event that no longer names it, and is absent where a gateway never sent it', () => {
+    act(() => { browserLiveStore.applyEvent({
+      session_key: S, turn_id: 't1', state: 'live', url: '', title: '', browser: 'kiro_chromium', headless: true, steps: [],
+    } as never) })
+    render(<BrowserLiveCard sessionKey={S} anchorKey="call:c1" anchorTs={null} running />)
+    expect(screen.queryByTestId('quick-ask-lapsed')).toBeNull()
+    act(() => ended({ ask_lapsed: { id: 'a1', kind: 'credentials' } }))
+    expect(screen.getByTestId('quick-ask-lapsed')).toBeInTheDocument()
+    act(() => ended())
+    expect(screen.queryByTestId('quick-ask-lapsed')).toBeNull()
   })
 })

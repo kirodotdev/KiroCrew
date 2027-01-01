@@ -20,11 +20,11 @@ from pathlib import Path
 import pytest
 
 from kiro_crew.cron_service import schedule
-from kiro_crew.dashboard.handlers.config_all_settings import _TEXT_CHECKS
+from kiro_crew.dashboard.config_all_settings import _TEXT_CHECKS
 from kiro_crew.testing.wait import default_timeout
 
 #: What setting a zone must not load.
-_NOT_LOADED = ("kiro_crew.dashboard.handlers", "kiro_crew.dashboard.handlers.config_all_settings")
+_NOT_LOADED = ("kiro_crew.dashboard.handlers", "kiro_crew.dashboard.config_all_settings")
 
 REFUSAL = "must be an IANA timezone name such as America/Los_Angeles, or local"
 

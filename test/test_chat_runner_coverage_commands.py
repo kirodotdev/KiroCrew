@@ -1218,7 +1218,7 @@ class TestRunChatRecoveryLadders:
         saved: list[list[str]] = []
         persisted: list[str] = []
 
-        async def _spy(_state, saved_slot):
+        async def _spy(_state, saved_slot, **_kwargs):
             saved.append([m.get("role") for m in saved_slot.messages])
 
         def _persist_spy(_log, _slot_arg, key):
@@ -1279,7 +1279,7 @@ class TestRunChatRecoveryLadders:
         saved: list[list[str]] = []
         saved_text: list[list[str]] = []
 
-        async def _spy(_state, saved_slot):
+        async def _spy(_state, saved_slot, **_kwargs):
             saved.append([m.get("role") for m in saved_slot.messages])
             saved_text.append([m.get("content") or "" for m in saved_slot.messages])
 
@@ -1328,7 +1328,7 @@ class TestRunChatRecoveryLadders:
         saved: list[list[str]] = []
         persisted: list[str] = []
 
-        async def _spy(_state, saved_slot):
+        async def _spy(_state, saved_slot, **_kwargs):
             saved.append([m.get("role") for m in saved_slot.messages])
 
         def _persist_spy(_log, _slot_arg, key):

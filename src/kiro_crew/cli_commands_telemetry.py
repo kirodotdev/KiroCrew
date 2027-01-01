@@ -238,11 +238,64 @@ def _telemetry(args: argparse.Namespace) -> None:
                 flush=True,
             )
         print("   Run 'kirocrew telemetry status' to see exactly what is sent.")
-    else:
+    elif not _print_recording_stays_on(loaded_cfg):
         print("Usage data DISABLED: local metric recording and the anonymous beacon")
         print("   are off. Nothing will be recorded or sent.")
         print(f"   You can also delete {beacon.INSTALL_ID_FILE} from the data home.")
     _report_env_pin(want)
+
+
+def _print_recording_stays_on(cfg: object) -> bool:
+    """Say what ``telemetry disable`` did while the environment pins recording on.
+
+    ``False``, printing nothing, when nothing pins it on. The variable can come from
+    the person's shell, a service unit or the installed build, so the text names it
+    and not where it was set. What did not take effect goes to stderr, so a
+    redirected stdout does not hide it.
+    """
+    from kiro_crew.metrics.provider import env_pin, pin_env_var
+
+    if env_pin() is not True:
+        return False
+    print("Anonymous usage beacon DISABLED.")
+    lines = [
+        "Warning: local metric recording stays ON.",
+        f"   {pin_env_var()} is set in this command's environment. It overrides "
+        "telemetry.enabled, which is now false.",
+    ]
+    if not isinstance(cfg, KiroCrewConfig) or _export_posture(cfg, True)[1]:
+        lines.append(
+            "   Metrics are still sent to the destinations 'kirocrew telemetry status' lists."
+        )
+    lines.append(
+        f"   To stop recording, set {beacon.DO_NOT_TRACK_ENV}=1 in the environment "
+        "Kiro Crew starts with."
+    )
+    print("\n".join(lines), file=sys.stderr)
+    return True
+
+
+def _export_posture(cfg: KiroCrewConfig, effective: "bool | None") -> "tuple[bool, bool]":
+    """``(a destination exists, metrics are sent while recording is on)`` for *cfg*.
+
+    Same resolver as the dashboard's disclosure. An unknown posture counts as
+    exporting: this is a privacy statement, so it must not promise local-only.
+    A destination also means neither `telemetry enable` nor Settings will write
+    telemetry.enabled (both refuse it), and export waits for that written opt-in.
+    """
+    try:
+        from kiro_crew.metrics import kiro_export
+        from kiro_crew.metrics.provider import otlp_egress_active, outbound_consented
+
+        # Unknown consent: a running gateway may still export to a destination this
+        # (fallback) load cannot see, so never promise local-only.
+        egress_host = effective is None or otlp_egress_active(cfg.telemetry)
+        builtin = bool(kiro_export.destinations())
+        return egress_host, egress_host and (
+            effective is None or outbound_consented(cfg) or builtin
+        )
+    except Exception:  # noqa: BLE001 - unknown posture is treated as egress
+        return True, True
 
 
 def _kiro_telemetry_listed() -> bool:
@@ -263,22 +316,7 @@ def _format_recording_status(cfg: KiroCrewConfig) -> str:
     # An unparseable config file holds consent as unknown (None): a new recorder is
     # not built, but one a running gateway already holds keeps going until restart.
     effective = _held_consent(cfg, bool(cfg.telemetry.enabled)) if pin is None else pin
-    # Same resolver as the dashboard's disclosure. An unknown posture counts as
-    # exporting: this is a privacy statement, so it must not promise local-only.
-    # A destination also means neither `telemetry enable` nor Settings will write
-    # telemetry.enabled (both refuse it), and export waits for that written opt-in.
-    try:
-        from kiro_crew.metrics.provider import otlp_egress_active, outbound_consented
-
-        # Unknown consent: a running gateway may still export to a destination this
-        # (fallback) load cannot see, so never promise local-only.
-        egress_host = effective is None or otlp_egress_active(cfg.telemetry)
-        from kiro_crew.metrics import kiro_export
-
-        builtin = bool(kiro_export.destinations())
-        exports = egress_host and (effective is None or outbound_consented(cfg) or builtin)
-    except Exception:  # noqa: BLE001 - unknown posture is treated as egress
-        egress_host = exports = True
+    egress_host, exports = _export_posture(cfg, effective)
     # Names only, never an endpoint (it can carry credentials). A build's own
     # destination is marked so, since config cannot remove it.
     sends_to = ""
@@ -334,14 +372,17 @@ def _report_env_pin(want: bool) -> None:
     """Say so when an env var keeps either switch from following the write."""
     from kiro_crew.metrics.provider import env_pin, pin_env_var
 
-    pin = env_pin()
-    if pin is not None and pin != want:
+    # A pin that keeps recording ON is what `disable` itself reports
+    # (_print_recording_stays_on).
+    if want and env_pin() is False:
         print(
-            f"Warning: {pin_env_var()} is set in this shell and overrides telemetry.enabled.",
+            f"Warning: {pin_env_var()} is set in this command's environment and overrides "
+            "telemetry.enabled.",
             file=sys.stderr,
         )
     if want and beacon.is_env_opted_out():
         print(
-            f"Warning: {beacon.opt_out_env_var()} is set in this shell, so the beacon stays off.",
+            f"Warning: {beacon.opt_out_env_var()} is set in this command's environment, so the "
+            "beacon stays off.",
             file=sys.stderr,
         )

@@ -194,9 +194,10 @@ export function useMembersPageRosterView({
   // change. A starter is one line, so a line break is a safe separator.
   const startersKey = (activeView?.starters ?? []).join('\n')
   const crewmateStarters = useMemo(() => (startersKey ? startersKey.split('\n') : undefined), [startersKey])
+  const crewmatePaused = activeView?.paused === true
   const crewmateIdentity = useMemo<CrewmateIdentity | undefined>(
-    () => (crewmateName ? { name: crewmateName, avatar: crewmateAvatar, label: crewmateLabel, starters: crewmateStarters } : undefined),
-    [crewmateName, crewmateAvatar, crewmateLabel, crewmateStarters],
+    () => (crewmateName ? { name: crewmateName, avatar: crewmateAvatar, label: crewmateLabel, starters: crewmateStarters, paused: crewmatePaused } : undefined),
+    [crewmateName, crewmateAvatar, crewmateLabel, crewmateStarters, crewmatePaused],
   )
   // Most-recently-active first (like any IM member list); never-talked
   // members fall to the bottom alphabetically. Sorted from the cached roster,

@@ -291,27 +291,139 @@ def build_pull_request_probe_result(
     ended_at: str = "",
 ) -> PullRequestProbeResult:
     """Build the shared canonical snapshot, fingerprint, and classification."""
-    canonical = canonical_pull_request_facts(facts)
+    status, reason_code = classify_pull_request_facts(facts)
+    canonical, observation = _observe(
+        canonical_pull_request_facts(facts),
+        previous_observation,
+        settled=_board_settled(facts),
+        status=status,
+        reason_code=reason_code,
+        supplemental_provider_error=supplemental_provider_error,
+        # The fingerprint leaves pending checks out, so the stall fold needs this
+        # to tell a blocked board that still runs from one that finished.
+        in_flight=status is MonitorObservationStatus.ACTIONABLE
+        and any(check.state == "pending" for check in facts.checks),
+    )
+    return PullRequestProbeResult(
+        response=facts if response is None else response,
+        canonical=canonical,
+        observation=observation,
+        ended_at=ended_at if facts.state in ("merged", "closed") else "",
+    )
+
+
+def with_previous_reading(
+    result: PullRequestProbeResult, previous_observation: Mapping[str, object] | None
+) -> PullRequestProbeResult:
+    """*result* as :func:`build_pull_request_probe_result` would have built it against
+    *previous_observation*, for a *result* that was built with none.
+
+    The parts a previous reading decides are the head change, the two one-tick edges
+    (``checks_settled``, ``person_comment``) and the ``checks_settled_head`` latch,
+    with the fingerprint that hashes it. They are worked out here by the same
+    :func:`_observe` step, so one read shared by watches with different previous
+    readings gives each the observation its own read would have given. Read from
+    the canonical facts: with no previous reading the latch is set only for a
+    settled board whose passed list the canonical cut, so the board's settled
+    answer comes back from the canonical and that latch.
+    """
+    base = dict(result.canonical)
+    latch = base.pop("checks_settled_head", "")
+    head = base.get("head_revision")
+    settled = _checks_settled(base) or (bool(latch) and latch == head)
+    observation = result.observation
+    canonical, rederived = _observe(
+        base,
+        previous_observation,
+        settled=settled,
+        status=observation.status,
+        reason_code=observation.reason_code,
+        supplemental_provider_error=observation.supplemental_provider_error,
+        in_flight=observation.in_flight,
+    )
+    return PullRequestProbeResult(
+        response=result.response,
+        canonical=canonical,
+        observation=rederived,
+        ended_at=result.ended_at,
+    )
+
+
+def previous_reading_view(canonical: Mapping[str, object]) -> dict[str, object]:
+    """The few facts of a reading that the next one is compared with, in short keys:
+    the head, draft, whether the board read settled, the latch and the person digest.
+    What a client keeps in place of the whole reading; :func:`previous_reading` turns
+    it back into a previous reading the comparisons above give the same answers for.
+    """
+    view: dict[str, object] = {
+        "h": canonical.get("head_revision", ""),
+        "r": canonical.get("draft"),
+        "g": _checks_settled(canonical),
+    }
+    for short, name in (("l", "checks_settled_head"), ("c", "person_comment_digest")):
+        value = canonical.get(name)
+        if isinstance(value, str) and value:
+            view[short] = value
+    return view
+
+
+def previous_reading(view: object) -> dict[str, object]:
+    """The previous reading :func:`previous_reading_view` stood for; {} (no previous
+    reading) for anything else. Its board is a stand-in that reads settled exactly
+    when the kept one did."""
+    if not isinstance(view, Mapping) or not isinstance(view.get("h"), str):
+        return {}
+    settled = view.get("g") is True
+    reading: dict[str, object] = {
+        "head_revision": view["h"],
+        "draft": view.get("r"),
+        "checks": {
+            "failed": [],
+            "passed": ["settled"] if settled else [],
+            "pending": [],
+            "unknown": [],
+        },
+        "checks_complete": settled,
+    }
+    for short, name in (("l", "checks_settled_head"), ("c", "person_comment_digest")):
+        value = view.get(short)
+        if isinstance(value, str) and value:
+            reading[name] = value
+    return reading
+
+
+def _observe(
+    canonical: dict[str, object],
+    previous_observation: Mapping[str, object] | None,
+    *,
+    settled: bool,
+    status: MonitorObservationStatus,
+    reason_code: str,
+    supplemental_provider_error: ProviderErrorKind | None,
+    in_flight: bool,
+) -> tuple[dict[str, object], MonitorObservation]:
+    """The latch, the fingerprint and the observation of one canonical reading
+    against the previous one. *canonical* is changed in place and returned."""
     previous: Mapping[str, object] = (
         previous_observation if isinstance(previous_observation, Mapping) else {}
     )
-    settled = _board_settled(facts)
     settled_head = _checks_settled_head(canonical, previous, settled=settled)
     if settled_head:
         canonical["checks_settled_head"] = settled_head
-    status, reason_code = classify_pull_request_facts(facts)
     fingerprint_facts = (
         actionable_fingerprint_facts(canonical)
         if status is MonitorObservationStatus.ACTIONABLE
         else canonical
     )
+    head = canonical.get("head_revision")
     previous_head = previous.get("head_revision")
     head_changed = (
-        facts.state == "open"
+        canonical.get("state") == "open"
         and isinstance(previous_head, str)
         and bool(previous_head)
-        and bool(facts.head_revision)
-        and previous_head != facts.head_revision
+        and isinstance(head, str)
+        and bool(head)
+        and previous_head != head
     )
     # An ACTIONABLE subject carries its blockers, which the coalescing window
     # reads. A PENDING one carries only the edges that happened on this tick,
@@ -322,23 +434,14 @@ def build_pull_request_probe_result(
         conditions = pull_request_waiting_conditions(canonical, previous, settled=settled)
     else:
         conditions = ()
-    return PullRequestProbeResult(
-        response=facts if response is None else response,
-        canonical=canonical,
-        observation=MonitorObservation(
-            fingerprint_pull_request_facts(fingerprint_facts),
-            status,
-            supplemental_provider_error=supplemental_provider_error,
-            reason_code=reason_code,
-            head_changed=head_changed,
-            conditions=conditions,
-            # The fingerprint above leaves pending checks out, so the stall
-            # fold needs this to tell a blocked board that still runs from one
-            # that finished.
-            in_flight=status is MonitorObservationStatus.ACTIONABLE
-            and any(check.state == "pending" for check in facts.checks),
-        ),
-        ended_at=ended_at if facts.state in ("merged", "closed") else "",
+    return canonical, MonitorObservation(
+        fingerprint_pull_request_facts(fingerprint_facts),
+        status,
+        supplemental_provider_error=supplemental_provider_error,
+        reason_code=reason_code,
+        head_changed=head_changed,
+        conditions=conditions,
+        in_flight=in_flight,
     )
 
 

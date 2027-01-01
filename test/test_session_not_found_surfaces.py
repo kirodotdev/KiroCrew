@@ -65,6 +65,19 @@ def _credential_dead() -> AcpError:
     raise AssertionError("_raise_acp_error did not raise")
 
 
+def _raise(exc: Exception) -> None:
+    raise exc
+
+
+def _refused_sign_in() -> AcpError:
+    """Kiro refused the prompt and Crew renewed the sign-in: one run on a fresh process."""
+    from kiro_crew.credential_errors import KIRO_REFUSED_TEXT
+
+    err = AcpError(KIRO_REFUSED_TEXT, transient=False)
+    err.signed_in_refused = err.credential_reload = True
+    return err
+
+
 # ── Slack thread ────────────────────────────────────────────────────────────
 
 
@@ -194,8 +207,10 @@ async def test_slack_stale_credential_error_recycles_and_replays_once():
 
     assert provider.turns == 2
     assert "reset:thread1" in sessions.removed, "the stuck process's binding is dropped"
+    from kiro_crew.llm_helpers import CREDENTIAL_RELOAD_RETRY_NOTICE
+
     texts = _visible_texts(slack)
-    assert any(SESSION_NOT_FOUND_RETRY_NOTICE in t for t in texts), texts
+    assert any(CREDENTIAL_RELOAD_RETRY_NOTICE in t for t in texts), texts
     assert any("The answer is 42" in t for t in texts), texts
     assert sessions.replay_gaps == [("open", "thread1"), ("close", "thread1")]
 
@@ -218,6 +233,25 @@ async def test_slack_stale_credential_error_second_failure_is_not_a_loop():
     texts = _visible_texts(slack)
     assert any("Check or refresh your AWS credentials" in t for t in texts), texts
     assert not any(SESSION_NOT_FOUND_GIVE_UP_TEXT in t for t in texts), texts
+
+
+@pytest.mark.asyncio
+async def test_slack_refused_sign_in_says_it_was_renewed_not_that_a_session_was_lost():
+    from test_slack_handler import FakeSessionManager, MockSlackClient, _visible_texts
+
+    from kiro_crew.llm_helpers import SIGN_IN_RENEWED_RETRY_NOTICE
+    from kiro_crew.slack.handler import handle_message
+
+    slack = MockSlackClient()
+    provider = _ScriptedSlackProvider([[_refused_sign_in()], _answer()])
+    sessions = FakeSessionManager(provider)
+
+    await handle_message(slack, sessions, "C1", "hello", "thread1", "msg1", "U1")
+
+    assert provider.turns == 2
+    texts = _visible_texts(slack)
+    assert any(SIGN_IN_RENEWED_RETRY_NOTICE in t for t in texts), texts
+    assert not any(SESSION_NOT_FOUND_RETRY_NOTICE in t for t in texts), texts
 
 
 # ── channel agent ───────────────────────────────────────────────────────────
@@ -323,6 +357,20 @@ async def test_channel_broken_credential_helper_ends_on_the_providers_remedy():
     assert SESSION_NOT_FOUND_RETRY_NOTICE not in posted
     assert any("Check or refresh your AWS credentials" in p for p in posted)
     assert not any(SESSION_NOT_FOUND_GIVE_UP_TEXT in p for p in posted)
+
+
+@pytest.mark.asyncio
+async def test_channel_says_the_person_is_signed_in_when_the_retry_is_refused_too():
+    from test_channel_prompt_busy import _make_agent, _make_channel, _raising_client
+
+    from kiro_crew import channel as channel_mod
+    from kiro_crew.credential_errors import KIRO_REFUSED_TEXT
+
+    ch = _make_channel()
+    final = _refused_sign_in()
+    final.credential_reload = False
+    await channel_mod._stream_task(_make_agent(), ch, _raising_client(final), "hi")
+    assert [c.args[1] for c in ch.post.await_args_list] == [KIRO_REFUSED_TEXT]
 
 
 # ── cron (single agent and sequence) ────────────────────────────────────────
@@ -765,6 +813,23 @@ async def test_subagent_second_loss_names_the_give_up(healthy_host_memory):
     assert attempts == 2
     assert info.done is True
     assert SESSION_NOT_FOUND_GIVE_UP_TEXT in info.error
+
+
+@pytest.mark.asyncio
+async def test_subagent_refused_twice_does_not_say_a_session_was_lost(healthy_host_memory):
+    from test_subagent_turn_resilience import _manager, _mock_sessions
+
+    from kiro_crew.credential_errors import KIRO_REFUSED_TEXT
+
+    mgr = _manager(_mock_sessions(lambda _m: None))
+    mgr._run_inner = AsyncMock(side_effect=lambda info, _key: _raise(_refused_sign_in()))
+    with patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):
+        info = mgr.spawn("work")
+        assert info is not None
+        await _settle(mgr, info)
+
+    assert mgr._run_inner.await_count == 2
+    assert info.error == KIRO_REFUSED_TEXT
 
 
 # ── subagent completion injected into a parent session ──────────────────────

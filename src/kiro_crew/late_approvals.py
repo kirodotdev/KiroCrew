@@ -19,14 +19,16 @@ The chat's own cards have their own flow (``dashboard/chat_turn/approval_defer.p
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import logging
 import time
-from collections.abc import Awaitable, Callable, Coroutine, Hashable
+from collections.abc import Awaitable, Callable, Coroutine, Hashable, Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from kiro_crew import platform_compat
+from kiro_crew.constants import DENY_CAUSE_APPROVAL_UNDELIVERABLE, DENY_CAUSE_SURFACE_POLICY
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.deferred_approvals import YesHolds
@@ -41,6 +43,11 @@ _Key = tuple[str, str, Hashable]
 #: Where the approver being waited on says that its card was not what a person answered.
 _answered_by_mode: contextvars.ContextVar[list[bool] | None] = contextvars.ContextVar(
     "late_approval_answered_by_mode", default=None
+)
+
+#: Where it says that a person's own answer approved the call.
+_persons_yes: contextvars.ContextVar[list[bool] | None] = contextvars.ContextVar(
+    "approval_persons_yes", default=None
 )
 
 #: Where it leaves what a later use of the yes depends on.
@@ -81,6 +88,29 @@ def answered_by_mode_note() -> Callable[[], None]:
 def note_answered_by_mode() -> None:
     """Make :func:`answered_by_mode_note`'s mark on the approval being waited on here."""
     answered_by_mode_note()()
+
+
+def note_persons_yes() -> None:
+    """Say that a person, asked for the approval being waited on here, approved it."""
+    holder = _persons_yes.get()
+    if holder is not None:
+        holder.append(True)
+
+
+@contextlib.contextmanager
+def persons_yes_watch() -> Iterator[Callable[[], bool]]:
+    """Watch one approver wait: what it yields says whether a person's own yes ended it
+    (:func:`note_persons_yes`), and no mode or yes on another card did."""
+    pressed: list[bool] = []
+    by_mode = _answered_by_mode.get()
+    if by_mode is None:
+        by_mode = []
+    tokens = (_persons_yes.set(pressed), _answered_by_mode.set(by_mode))
+    try:
+        yield lambda: bool(pressed) and not by_mode
+    finally:
+        _answered_by_mode.reset(tokens[1])
+        _persons_yes.reset(tokens[0])
 
 
 def note_yes_holds(holds: YesHolds) -> None:
@@ -137,6 +167,11 @@ class _Card:
     #: with its own deadline, and end with it on any other answer.
     earlier: dict[_Key, _Yes]
     holds: list[YesHolds]
+    #: The files the call creates that were made before the answer.
+    made: list[str]
+    #: The card said that Kiro Agent flagged the call. A yes counts for no more than its card
+    #: said, as on the chat's own card (``deferred_approvals._covers``).
+    flagged: bool = False
 
 
 @dataclass(eq=False)
@@ -146,6 +181,14 @@ class _Yes:
     answer: Any
     expires_at: float
     holds: YesHolds | None = None
+    #: The agent is still to hear that a file was made where the call makes one.
+    unheard: bool = False
+    #: As :attr:`_Card.flagged`.
+    flagged: bool = False
+
+
+#: See :attr:`LateApprovals.heading`.
+UPDATE_HEADING = "Update after the approval card closed (the text above is from before):"
 
 
 @dataclass(eq=False)
@@ -156,6 +199,14 @@ class _News:
     key: _Key
     yes: _Yes | None
     told: bool = False
+
+
+def _by_host(answer: Any) -> str:
+    """The cause of a no the host gave for a person, or ""."""
+    cause = getattr(answer, "cause", "")
+    if isinstance(cause, str) and cause:
+        return cause
+    return DENY_CAUSE_SURFACE_POLICY if getattr(answer, "by_host", False) is True else ""
 
 
 class LateApprovals:
@@ -183,6 +234,11 @@ class LateApprovals:
         self._window = window
         self._yields = yields
         self._before_wait = before_wait
+        #: Opens what the run says once a card closed, below what it said while the card was
+        #: open. Whoever gets the run's result reads both as one text, and the first part
+        #: says that the call has not run. ``""`` where the first part was shown already: a
+        #: person reads each part as it comes.
+        self.heading = "" if before_wait is not None else UPDATE_HEADING
         #: Whether the person stopped the run while it waited between two prompts.
         self.stopped = False
         #: How many seconds the run waited at the ends of its turns, which no turn took.
@@ -212,12 +268,16 @@ class LateApprovals:
         kind: str,
         start: Callable[[], Awaitable[T]],
         persons_yes: Callable[[T], bool],
+        flagged: bool = False,
     ) -> T:
         """*start*'s answer to *event*'s card, or a yes kept for the same call.
 
         *kind* is what the card asks for beside the call itself (a held limit, a deny
-        rule), and *persons_yes* whether an answer is a yes a person gave. Raises
-        :class:`ApprovalDeferred` when the turn goes on without the answer.
+        rule), *persons_yes* whether an answer is a yes a person gave, and *flagged* whether
+        the card says that Kiro Agent flagged the call: it then takes the place of the call's
+        cards that did not say so, and of the yes such a card got. A no ends every yes kept
+        for the call. Raises :class:`ApprovalDeferred` when the turn goes on without the
+        answer.
         """
         from kiro_crew.dashboard import deferred_approvals
 
@@ -227,10 +287,18 @@ class LateApprovals:
         key = (call, kind, (self._authority(), self._directed))
         call_id = str(getattr(event, "tool_call_id", "") or "")
         had = self._had.get(call_id, [])
+        if flagged and call:
+            # First, so that it holds on every path below: the window may have changed since.
+            self._forget(call, but_flagged=True)
+            self._drop([one for one in self._cards if one.key[0] == call and not one.flagged])
         # A second question under the key of one this call already had cannot be told from it.
         if not call or window == float("inf") or any(key == said for said, _ in had):
-            return await start()
-        kept = self._yeses.pop(key, None)
+            return self._heard(call, await start())
+        kept = self._yeses.get(key)
+        if kept is not None and kept.unheard:
+            # As while its card was open: the agent hears first what changed since.
+            raise ApprovalDeferred
+        self._yeses.pop(key, None)
         if (
             kept is not None
             and platform_compat.deadline_now() < kept.expires_at
@@ -243,20 +311,22 @@ class LateApprovals:
             self._note_had(call_id, key, kept)
             return kept.answer
         for card in self._cards:
-            if card.key == key or key in card.earlier:
+            if card.key == key or key in card.earlier or self._answers_flagged(card, key):
                 card.earlier.update(self._had.pop(call_id, []))
                 raise ApprovalDeferred
         if self._full(deferred_approvals.LATE_ANSWERS_MAX):
-            return await start()
+            return self._heard(call, await start())
+        creates = deferred_approvals.look_for_new_files(event, client)
         by_mode: list[bool] = []
         token = _answered_by_mode.set(by_mode)
         holds: list[YesHolds] = []
+        made: list[str] = []
         held = _yes_holds.set(holds)
         secs = _card_secs.set(None if self._window is None else self._window())
         yields = _card_yields.set(self._yields)
         try:
             # The task copies this context, so the approver reads what its caller set.
-            task = asyncio.ensure_future(_answered(start))
+            task = asyncio.ensure_future(_answered(start, creates, made))
         finally:
             _card_yields.reset(yields)
             _card_secs.reset(secs)
@@ -270,18 +340,69 @@ class LateApprovals:
         if done:
             answer = task.result()
             if persons_yes(answer) and not by_mode:
-                self._note_had(call_id, key, _yes(answer, holds))
-            return answer
+                self._note_had(call_id, key, _yes(answer, holds, flagged))
+            return self._heard(call, answer)
         self.held_at = None
         self._waiting(False)
         counted_at = self._asked.get(call_id, call)
         earlier = dict(self._had.pop(call_id, []))
         card = _Card(
-            key, task, _named(event), client, persons_yes, by_mode, counted_at, earlier, holds
+            key,
+            task,
+            _named(event),
+            client,
+            persons_yes,
+            by_mode,
+            counted_at,
+            earlier,
+            holds,
+            made,
+            flagged,
         )
         self._cards.append(card)
         task.add_done_callback(lambda _task: self._on_answer(card))
         raise ApprovalDeferred
+
+    def _heard(self, call: str, answer: T) -> T:
+        """*answer*, to a card of *call*: a no ends the yeses kept for it. A card nobody
+        answered in time said nothing, nor did one the host declined."""
+        if not answer and not _by_host(answer) and getattr(answer, "expired", False) is not True:
+            self._forget(call)
+            # Nor does the agent hear any more that one of them was given.
+            self._news = [one for one in self._news if one.yes is None or one.key[0] != call]
+        return answer
+
+    def _forget(self, call: str, *, but_flagged: bool = False) -> None:
+        """Drop every yes kept for *call*, those an open card would bring back too;
+        *but_flagged* leaves the ones given on a flagged card."""
+
+        def _left(yeses: dict[_Key, _Yes]) -> dict[_Key, _Yes]:
+            return {
+                key: yes
+                for key, yes in yeses.items()
+                if key[0] != call or (but_flagged and yes.flagged)
+            }
+
+        self._yeses = _left(self._yeses)
+        for card in self._cards:
+            card.earlier = _left(card.earlier)
+
+    @staticmethod
+    def _answers_flagged(card: _Card, key: _Key) -> bool:
+        """Whether *card* said that the call of *key* is flagged: it then answers that call
+        however it comes again, whatever else it is held under."""
+        return card.flagged and (card.key[0], card.key[2]) == (key[0], key[2])
+
+    def flagged_card_waits(self, event: Any, client: Any) -> bool:
+        """Whether the person is still to answer a card that said *event*'s call is flagged.
+        The same call can come again unflagged: no rule and no verdict says yes to it
+        meanwhile, as in the chat (``deferred_approvals.flagged_card_waits``)."""
+        if not any(card.flagged for card in self._cards):
+            return False
+        from kiro_crew.dashboard.deferred_approvals import agents_call_key
+
+        key = (agents_call_key(event, client), "", (self._authority(), self._directed))
+        return any(self._answers_flagged(card, key) for card in self._cards)
 
     def _full(self, most: int) -> bool:
         """Whether the run keeps as much as it may: a new card is then waited out."""
@@ -311,7 +432,7 @@ class LateApprovals:
         error = card.task.exception()
         if error is not None:
             logger.warning("An open approval card failed", exc_info=error)
-        answer = None if error is not None else card.task.result()
+        answer = None if error is not None else self._heard(card.key[0], card.task.result())
         approved = bool(answer)
         if approved:
             self._counted.add(card.counted_at)
@@ -319,14 +440,32 @@ class LateApprovals:
         by_person = approved and card.persons_yes(answer) and not card.by_mode
         yes = None
         if by_person:
-            yes = self._yeses[card.key] = _yes(answer, card.holds)
+            yes = self._yeses[card.key] = _yes(answer, card.holds, card.flagged)
+            yes.unheard = bool(card.made)
         from kiro_crew.dashboard.deferred_approvals import answer_text
 
-        expired = error is not None or getattr(answer, "expired", False) is True
-        told = answer_text(card.named, approved, expired=expired, by_person=by_person)
+        expired = getattr(answer, "expired", False) is True
+        host_cause = "" if approved else _by_host(answer)
+        if error is not None:
+            host_cause = DENY_CAUSE_APPROVAL_UNDELIVERABLE
+        if expired and host_cause != DENY_CAUSE_APPROVAL_UNDELIVERABLE:
+            host_cause = ""  # nobody answered a card that was there to answer
+        # What the person typed with their no, which this call's reject could not carry.
+        written = "" if approved else _shown(str(getattr(answer, "reason", "") or ""))
+        told = answer_text(
+            card.named,
+            approved,
+            written=written,
+            expired=expired,
+            host_cause=host_cause,
+            by_person=by_person,
+            made=card.made,
+        )
         news = _News(told, card.key, yes)
         self._news.append(news)
-        if self.prompt_runs:
+        # A prompt can take a steer and end without reading it: what the agent must hear
+        # before it uses the yes is told by the next prompt alone.
+        if self.prompt_runs and not card.made:
             steer = asyncio.ensure_future(self._tell(card.client, news))
             self._steers.add(steer)
             steer.add_done_callback(self._steers.discard)
@@ -367,9 +506,7 @@ class LateApprovals:
         call = agents_call_key(event, client)
         if not call:
             return
-        self._yeses = {key: yes for key, yes in self._yeses.items() if key[0] != call}
-        for card in self._cards:
-            card.earlier = {key: yes for key, yes in card.earlier.items() if key[0] != call}
+        self._forget(call)
         self._drop([card for card in self._cards if card.key[0] == call])
 
     async def next_prompt(self) -> str | None:
@@ -388,6 +525,9 @@ class LateApprovals:
         finally:
             self.waited += time.monotonic() - began
         texts = self._to_tell()
+        for news in self._news:
+            if news.yes is not None:
+                news.yes.unheard = False
         self._news.clear()
         return "\n\n".join(texts) or None
 
@@ -451,29 +591,39 @@ class LateApprovals:
             card.task.cancel()
 
 
-async def _answered(start: Callable[[], Awaitable[T]]) -> T:
-    return await start()
+async def _answered(start: Callable[[], Awaitable[T]], creates: list[str], made: list[str]) -> T:
+    """*start*'s answer. A yes to a call that *creates* files leaves in *made* those that were
+    made while its card was open."""
+    answer = await start()
+    if answer and creates:
+        from kiro_crew.dashboard import deferred_approvals
+
+        made += await asyncio.to_thread(deferred_approvals.files_made_since, creates)
+    return answer
 
 
-def _yes(answer: Any, holds: list[YesHolds]) -> _Yes:
+def _yes(answer: Any, holds: list[YesHolds], flagged: bool) -> _Yes:
     from kiro_crew.dashboard.deferred_approvals import late_answer_deadline
 
-    return _Yes(answer, late_answer_deadline(), holds[-1] if holds else None)
+    return _Yes(answer, late_answer_deadline(), holds[-1] if holds else None, flagged=flagged)
+
+
+def _shown(text: str) -> str:
+    """*text* as the agent may read it: credentials and exfiltration links redacted."""
+    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+
+    return redact_credentials(redact_exfiltration_urls(text)[0])[0]
 
 
 def _named(event: Any) -> str:
     """How the agent is told which call an answer is for."""
     from kiro_crew.dashboard.deferred_approvals import call_text
-    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-
-    def shown(text: str) -> str:
-        return redact_credentials(redact_exfiltration_urls(text)[0])[0]
 
     return call_text(
         event,
-        shown(getattr(event, "title", "") or ""),
-        shown(getattr(event, "tool_input", "") or ""),
-        shown,
+        _shown(getattr(event, "title", "") or ""),
+        _shown(getattr(event, "tool_input", "") or ""),
+        _shown,
     )
 
 
@@ -483,4 +633,6 @@ __all__ = [
     "card_answer",
     "card_secs",
     "note_answered_by_mode",
+    "note_persons_yes",
+    "persons_yes_watch",
 ]

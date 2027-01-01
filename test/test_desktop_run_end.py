@@ -25,7 +25,10 @@ from kiro_crew.computer_use.desktop_agent.hold import (
 )
 from kiro_crew.constants import SUBAGENT_COMPLETION_PREFIX
 from kiro_crew.dashboard import desktop_run_end, stop_report_hold
-from kiro_crew.dashboard.chat_utils_injected_rows import SUBAGENT_COMPLETION_KIND
+from kiro_crew.dashboard.chat_utils_injected_rows import (
+    APPROVAL_ANSWERED_PROMPT_KIND,
+    SUBAGENT_COMPLETION_KIND,
+)
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
 from kiro_crew.dashboard.state_parts.slot_directory import SlotOrigin
@@ -180,13 +183,22 @@ async def test_the_run_goes_on_while_a_helper_has_work_and_then_ends(desk, round
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "left",
-    ["delivering", "queued report", "summary under way", "summary owed", "summary asked again"],
+    [
+        "delivering",
+        "queued report",
+        "queued answer",
+        "summary under way",
+        "summary owed",
+        "summary asked again",
+    ],
 )
 async def test_the_report_of_the_helpers_is_work_of_the_run(desk, rounds, left: str) -> None:
     if left == "delivering":
         desk.slot._subagent_deliveries_inflight = 1
     elif left == "queued report":
         desk.slot.queue_append("done", kind=SUBAGENT_COMPLETION_KIND)
+    elif left == "queued answer":
+        desk.slot.queue_append("approved", kind=APPROVAL_ANSWERED_PROMPT_KIND)
     elif left == "summary under way":
         desk.slot._synthesis_inflight = True
     elif left == "summary asked again":
@@ -208,6 +220,68 @@ async def test_the_report_of_the_helpers_is_work_of_the_run(desk, rounds, left: 
     turn.cancel()
     await desktop_run_end.turn_over(desk.state, desk.slot)
     await _over(desk)
+
+
+@pytest.mark.asyncio
+async def test_a_card_the_turn_went_on_without_is_work_of_the_run(desk, rounds) -> None:
+    """The answer can come long after the turn: until then the run has its desktop and its
+    Stop, and the call the person approves finds a run to act in."""
+    desk.slot._deferred_approvals["r1"] = object()  # type: ignore[assignment]
+    await desktop_run_end.turn_over(desk.state, desk.slot)
+    run = desk.hold.snapshot()
+    assert run.helpers and run.state == RUN_RUNNING
+    await _watched(desk)
+    # Answered: the agent is still to be told.
+    desk.slot._deferred_approvals.clear()
+    desk.slot._card_answers_out = 1
+    await _watched(desk)
+    assert desk.hold.snapshot().turn_open
+    # In the queue, where a sign-in can hold it: the approved call still needs its run.
+    desk.slot._card_answers_out = 0
+    desk.slot.queue_append("approved", kind=APPROVAL_ANSWERED_PROMPT_KIND)
+    await _watched(desk)
+    assert desk.hold.snapshot().turn_open
+    # Told, or a plain no that starts no turn. The yes that is kept for its hour is no work.
+    desk.slot._queue.clear()
+    desk.slot._late_answers["call"] = object()  # type: ignore[assignment]
+    await _over(desk)
+
+
+@pytest.mark.asyncio
+async def test_a_run_set_aside_at_its_card_ends_once_nothing_of_it_is_left(desk, rounds) -> None:
+    desk.slot._deferred_approvals["r1"] = object()  # type: ignore[assignment]
+    await desktop_run_end.turn_over(desk.state, desk.slot)
+    mine = desk.hold.snapshot().run_id
+    other = desk.hold.start_run("dashboard:desk-2", past=mine)
+    await _watched(desk)
+    assert desk.hold.is_aside(desk.key)
+    desk.slot._deferred_approvals.clear()  # a plain no, which starts no turn
+    await async_wait_until(lambda: not desk.hold.is_open(mine), describe=lambda: "its end")
+    assert desk.hold.snapshot() == other, "and the other one goes on"
+    await async_wait_until(lambda: not desk.state._background_tasks, describe=lambda: "no watch")
+
+
+@pytest.mark.asyncio
+async def test_another_may_go_before_a_running_run_at_its_card_alone(desk) -> None:
+    agent = SimpleNamespace(state=desk.state, hold=desk.hold, run_slot=lambda _run: desk.slot)
+    assert await desktop_run_end.run_at_card(agent) == 0
+    desk.slot._deferred_approvals["r1"] = SimpleNamespace(future=asyncio.Future())
+    waits = desk.hold.turn_left_helpers(desk.hold.snapshot().run_id).run_id
+    assert await desktop_run_end.run_at_card(agent) == waits
+    desk.hold.pause()
+    assert await desktop_run_end.run_at_card(agent) == 0
+    desk.hold.resume()
+    assert await desktop_run_end.run_at_card(agent) == waits
+    desk.hold.stop(ending=True)
+    assert await desktop_run_end.run_at_card(agent) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_stop_on_the_chat_page_ends_the_run_with_a_card_open(desk) -> None:
+    desk.slot._deferred_approvals["r1"] = object()  # type: ignore[assignment]
+    await desktop_run_end.turn_over(desk.state, desk.slot)
+    stop_report_hold.hold(desk.state, desk.slot)
+    assert not desk.hold.snapshot().turn_open
 
 
 @pytest.mark.asyncio
@@ -233,6 +307,14 @@ async def test_helpers_nobody_can_read_end_the_run_and_it_says_so(desk, when: st
     desk.tree.broken = True
     await _over(desk, REASON_UNREADABLE)
     assert desk.hold.refusal_for("computer_click", desk.key) == hold_mod.REFUSAL_NOT_RUNNING
+
+
+def test_only_the_last_runs_that_lost_their_helpers_are_told_apart() -> None:
+    hold, ids = hold_mod.Hold(), []
+    for _ in range(hold_mod.LOST_KEPT + 1):
+        ids.append(hold.start_run("dashboard:desk").run_id)
+        hold.turn_ended("dashboard:desk", reason=REASON_UNREADABLE, run_id=ids[-1])
+    assert [hold.was_lost(run_id) for run_id in ids] == [False] + [True] * hold_mod.LOST_KEPT
 
 
 @pytest.mark.asyncio

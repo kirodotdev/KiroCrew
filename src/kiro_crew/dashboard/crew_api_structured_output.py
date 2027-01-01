@@ -26,19 +26,25 @@ always checked.
 from __future__ import annotations
 
 import copy
+import inspect
 import json
+import math
 import re
+import threading
+import time
 import weakref
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Final
 
 from kiro_crew.dashboard.crew_api_response_records import MAX_REPLY_BYTES
 from kiro_crew.dashboard.openai_compat import _redact
 from kiro_crew.mcp_tools.catalog.result import RESULT_TOOL, descriptor
+from kiro_crew.permission_floor import ApprovalWithdrawn
 from kiro_crew.validation import (
     _JSON_SCHEMA_TYPES,
+    _MCP_ARGS_MAX_STRING,
     _PATTERN_MAX_LEN,
-    _PATTERN_VALUE_MAX_LEN,
     ValidationError,
     _reject_malformed_keyword_shapes,
     _reject_unsupported_keywords,
@@ -73,9 +79,6 @@ class ResultFormat:
     schema: dict[str, Any]
     validation_schema: dict[str, Any]
     description: str = ""
-    #: Whether a subschema holds a ``pattern``: each string checked against one costs a
-    #: child process (:func:`submit`).
-    patterned: bool = False
 
 
 @dataclass
@@ -91,6 +94,20 @@ class ResultTurn:
     #: shortcut: without a cap every turn on the session may write it, as before; telling
     #: the request's own turns apart there needs the continuation marks a cap keeps.
     writer_is_request: bool = True
+    #: Whether the request can still start its one more attempt: a Stop pressed between
+    #: the two then stops something, though no turn runs (:func:`claim_stop`).
+    may_ask_again: bool = True
+    #: Whether such a Stop was taken: no attempt starts and no result is kept after it.
+    stopped: bool = False
+    #: The number of the call :attr:`result` came with (:func:`submit`).
+    kept_call: int = 0
+    #: Held while :attr:`result` or :attr:`stopped` is written: two calls can be checked
+    #: at once, and one while a Stop is pressed.
+    lock: Any = field(default_factory=threading.Lock, repr=False, compare=False)
+    #: What the request came in on: its ``crew_api_grant_turn.GrantTurn``, the credential
+    #: of an ``owner_remote`` grant, or ``None`` for the owner's own. The turn's result
+    #: call is approved only while that lets it run (:func:`approve_result_call`).
+    grant: Any = None
 
 
 _Turns = weakref.WeakKeyDictionary[Any, ResultTurn]
@@ -387,11 +404,11 @@ def _validation_schema(schema: Any, *, max_depth: int, max_properties: int) -> d
             if len(pattern) > _PATTERN_MAX_LEN:
                 raise ValidationError(path, f"pattern is longer than {_PATTERN_MAX_LEN} characters")
             min_length = node.get("minLength")
-            if isinstance(min_length, int) and min_length > _PATTERN_VALUE_MAX_LEN:
+            if isinstance(min_length, int) and min_length > _MCP_ARGS_MAX_STRING:
                 raise ValidationError(
                     path,
-                    f"pattern is checked only on strings of at most {_PATTERN_VALUE_MAX_LEN} "
-                    f"characters, and minLength asks for more",
+                    f"minLength asks for more than the {_MCP_ARGS_MAX_STRING} characters a "
+                    "string of a result may hold",
                 )
             # shortcut: an allowlisted subset of ECMAScript (no `u` flag), rewritten for
             # Python re (`_as_ecmascript`), not a full ECMAScript engine; a pattern
@@ -459,44 +476,23 @@ def _nests_deeper_than(value: Any, limit: int) -> bool:
     return False
 
 
-def _has_pattern(schema: dict[str, Any]) -> bool:
-    """Whether a subschema of *schema*, a checked schema, holds a ``pattern``."""
-    stack: list[Any] = [schema]
-    while stack:
-        node = stack.pop()
-        if not isinstance(node, dict):
-            continue
-        if isinstance(node.get("pattern"), str):
-            return True
-        properties = node.get("properties")
-        if isinstance(properties, dict):
-            stack.extend(properties.values())
-        stack.extend(node.get(keyword) for keyword in _SUBSCHEMA_KEYWORDS)
-    return False
-
-
-#: The most strings one result may hold when its schema has a ``pattern``: each string
-#: a pattern reaches is matched in a child process of its own.
+#: The most pattern checks of one result: each different string under a ``pattern`` is
+#: matched in a child process of its own.
 #: shortcut: 200 bounds the subprocess pattern checks of one call, chosen without a
 #: measured need; raise it with a measured cost.
-MAX_PATTERNED_STRINGS: Final = 200
+MAX_PATTERN_CHECKS: Final = 200
 
+#: How long one call's checks may take, from its arrival at the gateway, the wait for a
+#: worker included. The tool waits 30 seconds for its answer (``mcp_tools.result.WAIT_SECS``),
+#: so the agent is told what became of its result.
+CHECK_SECS: Final = 20.0
 
-def _more_strings_than(value: Any, limit: int) -> bool:
-    """Whether *value* holds more than *limit* strings as values. Iterative."""
-    count = 0
-    stack: list[Any] = [value]
-    while stack:
-        node = stack.pop()
-        if isinstance(node, str):
-            count += 1
-            if count > limit:
-                return True
-        elif isinstance(node, dict):
-            stack.extend(node.values())
-        elif isinstance(node, list):
-            stack.extend(node)
-    return False
+_OUT_OF_TIME: Final = (
+    f"the result was not checked within {CHECK_SECS:g} seconds, so it was not kept. Call "
+    f"{RESULT_TOOL} again, with fewer or shorter strings where the schema has a pattern"
+)
+
+_now = time.monotonic
 
 
 def parse_format(given: dict[str, Any]) -> ResultFormat:
@@ -539,7 +535,6 @@ def parse_format(given: dict[str, Any]) -> ResultFormat:
         copy.deepcopy(schema),
         copy.deepcopy(checked),
         description,
-        patterned=_has_pattern(checked),
     )
 
 
@@ -553,6 +548,20 @@ def instruction(result_format: ResultFormat) -> str:
     )
 
 
+_INSTRUCTION_END_RE: Final = re.compile(
+    r"\n\n"
+    + re.escape(instruction(ResultFormat("NAME", {}, {}))).replace("NAME", _NAME_RE.pattern)
+    + r"\Z"
+)
+
+
+def without_instruction(prompt: str) -> str:
+    """*prompt*, a kept row's text, without the :func:`instruction` that ends it.
+
+    A regenerated turn is not given the tool that line names."""
+    return _INSTRUCTION_END_RE.sub("", prompt)
+
+
 #: The prompt of the one more turn a turn that ended without a result is given.
 NUDGE: Final = (
     f"You ended the turn without calling {RESULT_TOOL}. The app needs the answer as "
@@ -561,9 +570,10 @@ NUDGE: Final = (
 )
 
 
-def attach(slot: Any, result_format: ResultFormat) -> ResultTurn:
-    """Keep *result_format* on the turn's *slot*, before the turn starts."""
-    turn = _TURNS[slot] = ResultTurn(result_format)
+def attach(slot: Any, result_format: ResultFormat, grant: Any = None) -> ResultTurn:
+    """Keep *result_format* on the turn's *slot*, before the turn starts. *grant* is
+    :attr:`ResultTurn.grant`."""
+    turn = _TURNS[slot] = ResultTurn(result_format, grant=grant)
     return turn
 
 
@@ -581,6 +591,19 @@ def turn_of(slot: Any) -> ResultTurn | None:
         return _TURNS.get(slot)
     except TypeError:  # an object no weak reference can name runs no result turn
         return None
+
+
+def claim_stop(slot: Any) -> bool:
+    """Take a Stop pressed while no turn of *slot* runs, when its request would still start
+    one more attempt: that attempt then never starts. True for the first such press only."""
+    turn = turn_of(slot)
+    if turn is None:
+        return False
+    with turn.lock:
+        if not turn.may_ask_again or turn.stopped or turn.result is not None:
+            return False
+        turn.stopped = True
+    return True
 
 
 def with_result_tool(policy: dict[str, Any] | None, slot: Any) -> dict[str, Any] | None:
@@ -622,41 +645,83 @@ def _redacted(value: Any) -> Any:
     return value
 
 
-def submit(turn: ResultTurn, arguments: Any) -> str | None:
+class _BoundReached(ValidationError):
+    """A result's check ended at one of its bounds, so it gives no verdict."""
+
+
+def _bounds(deadline: float) -> Callable[[str, int], None]:
+    """What the checks of one call ask before each pattern: their bounds, on time and on
+    number, which counts the pattern verdicts those checks share."""
+
+    def before(path: str, ran: int) -> None:
+        if ran >= MAX_PATTERN_CHECKS:
+            raise _BoundReached(
+                path,
+                f"a result may take at most {MAX_PATTERN_CHECKS} pattern checks, one for each "
+                "different string under a pattern",
+            )
+        if _now() >= deadline:
+            raise _BoundReached(path, _OUT_OF_TIME)
+
+    return before
+
+
+def submit(
+    turn: ResultTurn, arguments: Any, *, call: int = 0, deadline: float = math.inf
+) -> str | None:
     """Keep *arguments* as *turn*'s result; what is wrong with them, or ``None``.
 
-    The result kept is the one that leaves the gateway: each string in it redacted
-    as reply text is, and checked against the schema after that, so the answer
-    always matches the schema. Blocking: a schema ``pattern`` is matched in a child
-    process."""
+    What the agent sent is checked against the schema first. The result kept is the one
+    that leaves the gateway, each string in it redacted as reply text is; when that
+    changes it, it is checked too, so the answer always matches the schema. Blocking:
+    a schema ``pattern`` is matched in a child process.
+
+    *call* numbers the calls in the order they came: one never replaces the result of
+    a later one, however long its own check took. Past *deadline*, a time of
+    ``time.monotonic``, nothing is kept."""
     if not turn.writer_is_request:
         return "this turn asked for no result"
     # The copy and the check below both recurse, so the depth is bounded here first,
     # without recursion.
     if _nests_deeper_than(arguments, _MAX_JSON_DEPTH):
         return f"arguments: nests deeper than {_MAX_JSON_DEPTH} levels"
-    if turn.format.patterned and _more_strings_than(arguments, MAX_PATTERNED_STRINGS):
-        return (
-            f"arguments: the schema has a pattern, and a result for it may hold at most "
-            f"{MAX_PATTERNED_STRINGS} strings"
-        )
-    # Each check runs on a copy: the validator turns an integral float in an
-    # ``integer`` slot into an int in place, and ``int(1e23)`` is not the number the
-    # agent sent. The result kept is the agent's own decoded value.
-    try:
-        validate_mcp_tool_arguments(copy.deepcopy(arguments), turn.format.validation_schema)
-    except ValidationError as wrong:
+
+    bounds = _bounds(deadline)
+    # Both checks below share the verdicts, so a string that masking leaves alone is
+    # matched, and counted toward the limit, once.
+    matched: dict[tuple[str, str], bool | None] = {}
+
+    def problem(value: Any) -> ValidationError | None:
+        # On a copy: the validator turns an integral float in an ``integer`` slot into
+        # an int in place, and ``int(1e23)`` is not the number the agent sent. The
+        # result kept is the agent's own decoded value.
+        try:
+            validate_mcp_tool_arguments(
+                copy.deepcopy(value),
+                turn.format.validation_schema,
+                pattern_value_len=_MCP_ARGS_MAX_STRING,
+                before_pattern=bounds,
+                matched=matched,
+            )
+        except ValidationError as wrong:
+            return wrong
+        return None
+
+    # What the agent sent goes first: masking can hide what is wrong with it, and is to
+    # blame for a mismatch only when what was sent matches.
+    wrong = problem(arguments)
+    if wrong is not None:
         return f"{wrong.field}: {wrong.message}"
     try:
         masked = _redacted(arguments)
     except _KeyMasked:
         return _MASKED.format(what="would change a property name")
-    # A result redaction left as it was is the one already checked.
-    try:
-        if masked != arguments:
-            validate_mcp_tool_arguments(copy.deepcopy(masked), turn.format.validation_schema)
-    except ValidationError as wrong:
-        return _MASKED.format(what=f"no longer matches the schema ({wrong.field}: {wrong.message})")
+    wrong = problem(masked) if masked != arguments else None
+    if wrong is not None:
+        said = f"{wrong.field}: {wrong.message}"
+        if isinstance(wrong, _BoundReached):
+            return said
+        return _MASKED.format(what=f"no longer matches the schema ({said})")
     try:
         text = output_text(masked)
     except ValueError:
@@ -671,7 +736,14 @@ def submit(turn: ResultTurn, arguments: Any) -> str | None:
     # are read together: a result that would change there is not kept.
     if _redact(text) != text:
         return _MASKED.format(what="would change when it is read back")
-    turn.result = masked
+    with turn.lock:
+        if _now() >= deadline:
+            return _OUT_OF_TIME
+        if turn.stopped:
+            return "the turn was stopped, so no result is kept. End your turn now"
+        if call < turn.kept_call:
+            return "a later call already handed a result in, and that one is kept"
+        turn.result, turn.kept_call = masked, call
     return None
 
 
@@ -710,6 +782,44 @@ def _is_result_call(slot: Any, event: Any) -> bool:
     )
 
 
+def _standing(grant: Any) -> Callable[[], bool] | None:
+    """``None`` when *grant* (:attr:`ResultTurn.grant`) does not let its turn run now, else
+    a check that answers from memory alone whether it still does. Blocking; raises when
+    that cannot be read."""
+    from kiro_crew.dashboard import crew_api_grant_turn, crew_api_owner_remote
+    from kiro_crew.dashboard import local_authorization as la
+
+    if isinstance(grant, crew_api_grant_turn.GrantTurn):
+        return crew_api_grant_turn.standing(grant)
+    return crew_api_owner_remote.turn_standing(grant, la.gateway_local_authorization())
+
+
+async def _withdraw_if(slot: Any, result_turn: ResultTurn) -> Callable[[], bool] | None:
+    """What takes back an approval of *result_turn*'s result call (:func:`_standing`, asked
+    off the loop now), or ``None`` when nothing may approve it now. For a turn of a grant."""
+    import asyncio
+
+    try:
+        stands = await asyncio.to_thread(_standing, result_turn.grant)
+    except Exception:  # noqa: BLE001 - a grant that cannot be read approves nothing
+        return None
+    if stands is None or turn_of(slot) is not result_turn:
+        return None
+
+    def withdrawn() -> bool:
+        try:
+            return turn_of(slot) is not result_turn or not stands()
+        except Exception:  # noqa: BLE001 - what cannot be judged goes to the owner
+            return True
+
+    return withdrawn
+
+
+#: How often a grant's approval is sent: once more after a write to the grant or the App
+#: took it back, when the grant, read again, still lets the turn run.
+_APPROVAL_TRIES: Final = 2
+
+
 async def approve_result_call(turn: Any, event: Any, person_needed: bool, waivers: Any) -> str:
     """Approve *event* when it is the call that hands *turn*'s result to the gateway.
 
@@ -719,24 +829,40 @@ async def approve_result_call(turn: Any, event: Any, person_needed: bool, waiver
     turn waits for the owner, ``crew_api_app_turn``). It is the one tool this
     approves, on the one session its turn was given it; a call only a person may
     approve (*person_needed*, an operator confirm pattern, an ask rule) still asks.
+    A grant that stops letting the turn run before the approval is written takes it back:
+    it is read before the audit row, again after it, and once more from memory as the
+    approval is written (``withdraw_if``, :func:`_standing`).
     ``"approved"`` or ``"refused"`` when this answered the request, ``""`` to leave
     it to the rungs after it.
     """
     if person_needed or not _is_result_call(turn.slot, event):
         return ""
+    result_turn = turn_of(turn.slot)
     # The gate judged this call with no card behind it (``gate_fails_closed``), so a
     # governance check it could not run refused the call rather than passing it.
     if getattr(turn, "_gate_failed_closed", False) is not True:
         return ""
+    import asyncio
+
     from kiro_crew import person_ask
     from kiro_crew.dashboard import chat_runner
 
-    if chat_runner._operator_confirms_call(turn.state, event):
+    # Off the loop: after a degraded config load it reads the config files on every call.
+    if await asyncio.to_thread(chat_runner._operator_confirms_call, turn.state, event):
         return ""
     if await person_ask.needs_person(event, soft_confirm=True):
         return ""
-    import asyncio
-
+    checks = dict(waivers)
+    granted = result_turn if result_turn is not None and result_turn.grant is not None else None
+    if granted is not None:
+        # A transport that cannot take an approval back leaves the call to the owner.
+        if "withdraw_if" not in inspect.signature(turn.client.approve_tool).parameters:
+            return ""
+        # Asked here too, so a call nothing may approve writes no approval row.
+        if await _withdraw_if(turn.slot, granted) is None:
+            return ""
+    if turn_of(turn.slot) is not result_turn:  # the request was answered meanwhile
+        return ""
     from kiro_crew.sel import sel
 
     row = {
@@ -774,20 +900,39 @@ async def approve_result_call(turn: Any, event: Any, person_needed: bool, waiver
         raise
     except Exception:  # noqa: BLE001 - an approval that cannot be recorded asks the owner
         return ""
+    if turn_of(turn.slot) is not result_turn:  # answered while the row was written
+        await asyncio.shield(_declined(row, {**meta, "withdrawn": True}))
+        return ""
+    sent, answered = None, False
     try:
-        sent = await turn.client.approve_tool(event.request_id, **waivers)
+        for _ in range(_APPROVAL_TRIES if granted is not None else 1):
+            if granted is not None:
+                # After the row: writing it can take as long as the disk does.
+                withdraw = await _withdraw_if(turn.slot, granted)
+                if withdraw is None:
+                    break
+                checks["withdraw_if"] = withdraw
+            try:
+                sent = await turn.client.approve_tool(event.request_id, **checks)
+                answered = True
+                break
+            except ApprovalWithdrawn:
+                continue
     except BaseException:
         # A stop or an error between the row and the answer: the row must not stand
         # alone as the record of an approval that was never sent.
         await asyncio.shield(_declined(row, meta))
         raise
+    if not answered:
+        await asyncio.shield(_declined(row, {**meta, "withdrawn": True}))
+        return ""
     if sent is not False:
         return "approved"
     await _declined(row, meta)
     return "refused"
 
 
-async def _declined(row: dict[str, Any], meta: dict[str, str]) -> None:
+async def _declined(row: dict[str, Any], meta: dict[str, Any]) -> None:
     """The audit row of a result-call approval that was not sent. Never raises."""
     import asyncio
 

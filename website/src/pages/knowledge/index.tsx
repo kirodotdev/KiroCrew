@@ -89,7 +89,7 @@ const TAB_ICON: Record<Tab, React.ReactNode> = {
 function EntityAutocomplete({ query, onSelect }: { query: string; onSelect: (name: string) => void }) {
   const [debouncedQuery, setDebouncedQuery] = useState('')
   useEffect(() => {
-    const t = setTimeout(() => setDebouncedQuery(query), 250)
+    const t = setTimeout(() => setDebouncedQuery(query.trim()), 250)
     return () => clearTimeout(t)
   }, [query])
 
@@ -101,7 +101,7 @@ function EntityAutocomplete({ query, onSelect }: { query: string; onSelect: (nam
     placeholderData: (prev: Entity[] | undefined) => prev,
   })
 
-  if (!entities.length || query.length < 2) return null
+  if (!entities.length || query.trim().length < 2) return null
 
   return (
     <div className="absolute top-full left-0 right-0 mt-1 border border-border rounded-md bg-bg-elevated shadow-lg z-20 overflow-hidden">

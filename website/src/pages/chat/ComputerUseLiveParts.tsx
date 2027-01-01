@@ -91,7 +91,8 @@ export function DesktopPicture({ canvasRef, canvasTestId, canvas, relayFrame, on
  *  was taken while it is not live, and, for a view that is off or stopped because a
  *  switch went off, a link to that switch in Settings, flashed as a search hit is. The link
  *  names Computer Use when that is the switch, since it allows more than a live view, and
- *  screenshots when it is that one, which only the desktop agent's Mac app shows. The chat
+ *  screenshots when it is that one, which only the desktop agent's Mac app shows: anywhere
+ *  else the line names that app. The chat
  *  never turns the setting on itself. In a narrow card the row wraps, so the line keeps
  *  its words and the link and the time move under it. */
 export function CaptionLine({ caption }: { caption: CardCaption }) {
@@ -109,6 +110,9 @@ export function CaptionLine({ caption }: { caption: CardCaption }) {
               : i18nT('components.computerUseLive.turn_on_in_settings')}
         </SettingsLink>
       )}
+      {caption.link === SCREENSHOTS_SETTING_ID && !desktopAgent && (
+        <span className="min-w-0" data-testid="cu-live-where">{i18nT('components.computerUseLive.allow_screenshots_in_mac_app')}</span>
+      )}
       {caption.taken !== null && (
         <span className={caption.line === null ? undefined : 'ml-auto shrink-0 whitespace-nowrap'} data-testid="cu-live-time">
           {caption.taken}
@@ -123,7 +127,7 @@ export function CaptionLine({ caption }: { caption: CardCaption }) {
  *  own canvas takes the last frame back when it closes. A Radix dialog: it owns the
  *  focus trap and Escape. Its focus restore would aim at the button that opened it,
  *  which left the card meanwhile, so the sheet hands focus to `returnFocus`. */
-export function ComputerUseLiveSheet({ onClose, returnFocus, canvasRef, caption, relayFrame, live, oneLine, agent }: {
+export function ComputerUseLiveSheet({ onClose, returnFocus, canvasRef, caption, relayFrame, live, oneLine, emptyLine, agent }: {
   onClose: () => void
   /** The card's button that takes keyboard focus once the sheet is closed. */
   returnFocus: RefObject<HTMLButtonElement>
@@ -132,8 +136,10 @@ export function ComputerUseLiveSheet({ onClose, returnFocus, canvasRef, caption,
   relayFrame: string | null
   live: boolean
   /** No picture yet and the caption's line says all there is: it takes the
-   *  picture's place and the caption line goes (`EmptyPicture`'s `line`). */
+   *  picture's place and the caption line goes. */
   oneLine: boolean
+  /** What the empty picture says instead of its own words (`EmptyPicture`'s `line`). */
+  emptyLine?: string
   /** The sub-agent that drives the window, for a card of one. */
   agent?: string
 }) {
@@ -174,7 +180,7 @@ export function ComputerUseLiveSheet({ onClose, returnFocus, canvasRef, caption,
             canvas={caption.canvas}
             relayFrame={relayFrame}
             fit="contain"
-            empty={<EmptyPicture line={oneLine ? caption.line ?? undefined : undefined} />}
+            empty={<EmptyPicture line={emptyLine} />}
           />
         </div>
         {!oneLine && <CaptionLine caption={caption} />}
@@ -186,7 +192,7 @@ export function ComputerUseLiveSheet({ onClose, returnFocus, canvasRef, caption,
 /** No picture yet: say so, with an info tip beside it that a window with a password
  *  field is never shown, so the line reads as waiting and not as blocked. `line` says
  *  something else in its place, with no tip, such as when a stream another chat holds
- *  lets this one start. */
+ *  lets this one start, or that no picture can come. */
 export function EmptyPicture({ line }: { line?: string } = {}) {
   return (
     <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-4 text-center text-[13px] text-muted" data-testid="cu-live-empty">

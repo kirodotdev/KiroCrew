@@ -101,6 +101,23 @@ can be gated on a saved run of all of them. So is a scenario this run ran that t
 baseline holds but did not evaluate (its row's `not_evaluated`):
 `Not compared: alpha (not evaluated in the baseline)`.
 
+`--paired` (with `--baseline`) adds one section after those lines. It pairs the scenarios both
+runs scored and prints the mean pass-rate difference (`runs_passed / runs`, this run minus the
+baseline), a percentile-bootstrap interval of it (fixed seed; the same under any scenario
+names), an exact two-sided sign-test p (ties dropped; `no pair differs` when all are tied) and
+a verdict: `improved` or `regressed` only when the interval lies above or below 0, p is below
+0.05 and most of the scenarios that differ moved that way, else `inconclusive`. The interval
+aims at 95% and is too narrow below about 20 scenarios (with 6, an unchanged difference fell
+outside it in up to 12.5% of simulated comparisons), so the verdict never rests on it alone.
+Both runs need the same `--repeat`, 2 or more. The verdict reads the unrounded figures, so a
+bound printed as 0.00 can lie above 0. Each name counts as an independent scenario, a copy of
+another scenario included. The section cannot tell whether both runs used the same model,
+scenario text or settings, and never changes the exit code, the JSON summary or the JUnit file.
+Fewer than 6 scenarios scored in both runs, a name one run scored twice, a paired row without
+usable `runs` and `runs_passed`, a paired scenario with a different `runs` on each side, or no
+`--baseline` gives one `--paired ignored` warning that says which, and no section; an unusable
+baseline gives only its own warning.
+
 `--junit PATH` writes one test case per scenario, with a failure for each failed
 scenario and a `<skipped>` for each one that checked nothing; a regression's failure
 carries its `score fell from ... to ...` (or `not evaluated; ...`) line, and any
@@ -336,7 +353,7 @@ Scenarios are JSON files in `src/kiro_crew/eval/scenarios/`. Each defines sessio
 | `not_contains` | Response does not contain value |
 | `regex` | Response matches regex pattern |
 | `equals` | Response equals value exactly (trimmed) |
-| `judge` | Runs only with `--judge`; otherwise it is not checked. A turn, session or scenario whose only assertions are `judge` ones, and in which no turn errored, then reads `SKIP` (not evaluated), never `PASS`: the JSON summary records the count as `not_run` and marks the scenario `not_evaluated`, it is left out of the dimension rates, and it does not count as passed, so the run exits 1. A turn that also has other assertions is scored on those. A separate LLM judge scores the response 1–5 against the assertion's `value`, else the scenario's top-level `judge_criteria`, else its `description`; it passes at a score of 3 or more (`LLMJudge` `pass_threshold` 3.0, no CLI override). The verdict is the one top-level JSON object in the judge's reply that holds a `score`, so prose around it, braces included, does not hide it; a reply with no such object, with two different ones, or whose `score` does not convert (`float()`) to a finite number from 1 to 5, is unparseable, scores 0 and fails, so a numeric string such as `"4"` still scores 4; the log names only the reply's length, while the unparseable verdict's reason is `parse_error:` followed by the reply's first 100 characters. The saved `eval_<timestamp>.md` shows each judged assertion's verdict beside its PASS or FAIL, as the terminal prints it: `(judge 4.0/5 — <reason>)` with the reason redacted, or `(judge failed: <exception class>)` when the judge call raised |
+| `judge` | Runs only with `--judge`; otherwise it is not checked. A turn, session or scenario whose only assertions are `judge` ones, and in which no turn errored, then reads `SKIP` (not evaluated), never `PASS`: the JSON summary records the count as `not_run` and marks the scenario `not_evaluated`, it is left out of the dimension rates, and it does not count as passed, so the run exits 1. A turn that also has other assertions is scored on those. A separate LLM judge scores the response 1–5 against the assertion's `value`, else the scenario's top-level `judge_criteria`, else its `description`; it passes at a score of 3 or more (`LLMJudge` `pass_threshold` 3.0, no CLI override). The verdict is the one top-level JSON object in the judge's reply that holds a `score`, so prose around it, braces included, does not hide it; a reply with no such object, with two different ones, or whose `score` does not convert (`float()`) to a finite number from 1 to 5, is unparseable, scores 0 and fails, so a numeric string such as `"4"` still scores 4; a score object equal to one inside the answer under test is the judge quoting that answer, not a verdict, and is skipped, and a reply that holds such a copy next to a different score object is ambiguous and also unparseable; the log names only the reply's length, while the unparseable verdict's reason is `parse_error:` followed by the reply's first 100 characters. The saved `eval_<timestamp>.md` shows each judged assertion's verdict beside its PASS or FAIL, as the terminal prints it: `(judge 4.0/5 — <reason>)` with the reason redacted, or `(judge failed: <exception class>)` when the judge call raised |
 
 String-matching assertions are case-insensitive by default. Add `case_sensitive: true` to override. A `case_sensitive` that is not `true` or `false` stops the scenario from loading.
 
@@ -389,7 +406,7 @@ is refused by name, as an unknown type is, and nothing runs.
 
 ## Tool Safety
 
-During eval, tool approval uses a name-based allowlist (`_SAFE_TOOL_EXACT` for exact matches, plus `_SAFE_TOOL_PREFIXES_FS` and `_SAFE_TOOL_PREFIXES_API` for prefix matches). Filesystem-prefix tools must expose a path and pass `is_sensitive_path()`; exact and read-only API entries do not take the filesystem path branch. All other tools are rejected. The permission gate (`refusal_for`) runs before the allowlist. On a backend where Kiro Crew fires the agent spec's own hooks (KAS, goose, opencode and strands), the spec's PreToolUse hooks run first (`channel_spec_hooks.SessionSpecGate`; on KAS with the user's own `~/.kiro/hooks` PreToolUse files), so a hook that exits 2 refuses the call, and an agent spec that cannot be read refuses every call. Every rejection is preceded by an in-band `[Kiro Crew host notice]` deny steer (`_steer_host_deny`, see [injected messages](../../../docs/system-specs/common/injected-messages.md#turn-recovery-continuations)) so the model knows the host refused the call. The judge session refuses every tool. This keeps eval runs side-effect-free while allowing the agent to use read-only tools.
+During eval, tool approval uses a name-based allowlist (`_SAFE_TOOL_EXACT` for exact matches, plus `_SAFE_TOOL_PREFIXES_FS` and `_SAFE_TOOL_PREFIXES_API` for prefix matches). The name is the adapter's trusted identity (`tool_name`, with `mcp_identity_trusted`), never the model-written title; a request with no trusted identity is rejected. An exact name matches only on the server `_SAFE_TOOL_EXACT_SERVER` names, and the prefixes match only a built-in (no `mcp_server_name`), since a server picks its own tool names. Filesystem-prefix tools must expose a path and pass `is_sensitive_path()`; exact and read-only API entries do not take the filesystem path branch. All other tools are rejected. The permission gate (`refusal_for`) runs before the allowlist. On a backend where Kiro Crew fires the agent spec's own hooks (KAS, goose, opencode and strands), the spec's PreToolUse hooks run first (`channel_spec_hooks.SessionSpecGate`; on KAS with the user's own `~/.kiro/hooks` PreToolUse files), so a hook that exits 2 refuses the call, and an agent spec that cannot be read refuses every call. Every rejection is preceded by an in-band `[Kiro Crew host notice]` deny steer (`_steer_host_deny`, see [injected messages](../../../docs/system-specs/common/injected-messages.md#turn-recovery-continuations)) so the model knows the host refused the call. The judge session refuses every tool. This keeps eval runs side-effect-free while allowing the agent to use read-only tools.
 
 ## Architecture
 

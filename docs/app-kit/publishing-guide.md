@@ -710,6 +710,9 @@ installed one.
   request from a terminal through a running gateway; it is not available on
   native Windows, which has no dashboard Unix socket, so use the Update button
   there.
+- A version that gains something the moment it lands (a `permissions` entry that no
+  approval on the app's page holds back, or a `desktop` window or shortcut) is listed
+  to the user, who is asked once before the update.
 - A user can let installed apps update themselves (Settings → About → Installed
   app updates, or per app on its page). The gateway checks every 6 hours. An
   automatic update takes the same steps once your app is idle: no session it

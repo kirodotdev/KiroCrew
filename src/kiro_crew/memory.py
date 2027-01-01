@@ -42,7 +42,7 @@ from kiro_crew._sqlite_compat import (
 from kiro_crew.config.loader import config_dir
 from kiro_crew.context_assembly.budget import _MEMORY_PROJECTS_CAP
 from kiro_crew.memory_history_stamps import is_history_day_header, is_history_stamp
-from kiro_crew.memory_recall import recall_spellings, recall_terms
+from kiro_crew.memory_recall import recall_spellings, recall_terms, rows_with_text
 from kiro_crew.memory_startup import require_memory_ready
 from kiro_crew.memory_stores import named_store_operation
 from kiro_crew.messaging.split import cut_head_fence_safe
@@ -167,18 +167,20 @@ def legacy_memory_present() -> bool:
 
     Shared by the /api/memory/stats handler and the gateway's boot-time
     auto-migration so both agree on what "there is something to migrate" means:
-    any ``- `` bullet in preferences.md/projects.md (read ``utf-8-sig``, so a BOM
-    hides no bullet), either file when it is not UTF-8 text (a UTF-16 save: the
+    any ``- `` bullet in preferences.md/projects.md (read as the migration reads
+    them, so a BOM hides no bullet), either file when it is not UTF-8 text (a UTF-16 save: the
     migration skips it with a warning naming it), any ``history/*.md`` file, or a
     non-trivial ``lessons.jsonl``.
     """
+    from kiro_crew.memory_files import without_leading_marks
+
     md = memory_dir()
     for name in (PREFERENCES_FILE, PROJECTS_FILE):
         f = md / name
         if not f.is_file():
             continue
         try:
-            text = f.read_bytes().decode("utf-8-sig")
+            text = without_leading_marks(f.read_bytes().decode("utf-8"))
         except UnicodeDecodeError:
             return True
         if any(line.strip().startswith("- ") for line in text.splitlines()):
@@ -1831,8 +1833,9 @@ class MemoryStore:
     ) -> list[dict]:
         """Search memory for the literal words in ``query``.
 
-        By default every literal token must match. ``match_any`` uses meaningful
-        task terms and a majority-coverage query over document content, including
+        By default every literal token must match; where none does, a question with
+        a letter or digit that is not ASCII is looked for inside the text. ``match_any`` uses
+        meaningful task terms and a majority-coverage query over document content, including
         CJK pairs. It does not change the default search or store binding.
         ``strict`` propagates query errors so agent callers distinguish an
         unavailable index from a genuine miss.
@@ -1977,7 +1980,7 @@ class MemoryStore:
                 )
                 results = [
                     {"path": row[0], "snippet": row[1], "rank": row[2]} for row in cursor.fetchall()
-                ]
+                ] or rows_with_text(conn, query, limit)
             return results
         except Exception:
             logger.debug("FTS search failed", exc_info=True)

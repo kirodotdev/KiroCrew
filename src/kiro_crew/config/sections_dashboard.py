@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import overload
 
 from kiro_crew.config.fields import _meta
+from kiro_crew.config.sections_dashboard_favorites import SESSION_FAVORITES_MAX, SessionFavorite
 from kiro_crew.config.sections_limits import (
     CHAT_ENTRY_CACHE_BYTES_DEFAULT,
     CHAT_ENTRY_CACHE_ENTRIES_DEFAULT,
@@ -164,6 +165,10 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # Has server behavior: dashboard.handlers.automations answers GET /api/automations
     # (the read-only Automations tab of Customize) only while it is on.
     "automations",
+    # Has server behavior: dashboard.handlers.bot_channels lets a connection's save
+    # list no sender (it then hears nobody) only while it is on. The rest is the
+    # Bot card's Channels tab (website/src/pages/members/BotChannelsTab.tsx).
+    "bot_channels_tab",
     "bot_chat_app_tools",
     # Has server behavior: kiro_crew.channel_host.bot_messaging.preview_on gates bot
     # messaging whole: its server's start, its /v1/crew/bot-messaging routes and its tools.
@@ -179,6 +184,10 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "crew_client",
     "crew_oauth",
     "crew_reply_status",
+    # Has server behavior: kiro_crew.dashboard.decision_cards.enabled gates the
+    # decision-card routes, the decision_card answer origin, the settle task and
+    # every read and write of decision_cards.json.
+    "decision_cards",
     "explore",
     # Has server behavior: kiro_crew.suggestions answers GET /api/suggestions with an
     # empty list, and asks no model, while it is on and no message was sent yet.
@@ -191,6 +200,9 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # Has server behavior: kiro_crew.acp.kas_engine_subagents.kas_subagents_preview_on
     # mounts the engine's sub-agent tool on a KAS chat's default agent.
     "kas_subagents",
+    # Browser-only: a chat link to a local file peeks at the lines around its
+    # line reference on hover (website/src/components/markdown/filePeek.tsx).
+    "link_peeks",
     # Has server behavior: the base of every native MCP integration. At gateway
     # start, kiro_crew.channel_host.auto_boot runs an events shim for a Bot whose
     # harness has no MCP events; the previews FEATURE_PREVIEW_REQUIRES names run
@@ -408,7 +420,6 @@ class DashboardConfig:
             "Fair admission, per-person limits and the direct tailnet link for a "
             "shared Crew. Read only while Shared Crew is turned on in Feature "
             "Previews; otherwise every value reads as its default.",
-            restart=True,
         ),
     )
     restore_sessions: bool = field(
@@ -569,8 +580,8 @@ class DashboardConfig:
         metadata=_meta(
             "Restore Window Minutes",
             "Time window (minutes) for session restoration, and for surfacing "
-            "channel conversations in the chat list (0-1440). 0 = no limit.",
-            restart=True,
+            "channel conversations in the chat list (0-1440). 0 = no limit. The chat "
+            "list takes a change at its next pass; session restoration at the next start.",
         ),
     )
     idle_slot_sweep_days: int = field(
@@ -581,8 +592,7 @@ class DashboardConfig:
             "days to history, hourly, and post a notification. Pinned sessions, app "
             "sessions, the open session, sessions with a running turn, a pending "
             "approval or sub-agents, crew worker sessions and sessions an auto-nudge "
-            "loop drives are kept. 0 = never.",
-            restart=True,
+            "loop drives are kept. 0 = never. A change applies at the next hourly pass.",
         ),
     )
     surface_channel_sessions: bool = field(
@@ -591,8 +601,8 @@ class DashboardConfig:
             "Show Channel Conversations In Chat List",
             "Show recently active Slack/Discord/Teams (etc.) conversations in the "
             "dashboard's chat list instead of only under History. Uses the same "
-            "recency window as session restoration.",
-            restart=True,
+            "recency window as session restoration. Turning it off leaves the "
+            "conversations already listed until they are closed.",
         ),
     )
     bot_name: str = field(
@@ -837,16 +847,20 @@ class DashboardConfig:
             "Local Preview Origins",
             "Loopback origins the browser tool and the side panel's Preview tab may open, "
             "each written host:port with host localhost, 127.0.0.1 or [::1] "
-            "(e.g. localhost:5173 for a Vite dev server). The tab is for previewing "
+            "(e.g. localhost:5173 for a Vite dev server). For the browser tool only, an "
+            "entry may also name a dev host (myapp.test:80) or a private-network IPv4 "
+            "address (10.0.0.1:80). The tab is for previewing "
             "your own dev server; the agent never drives it, and an outside address "
             "is answered with 'Open this in your Chrome, or ask Kiro'. Empty (the "
-            "default) keeps every loopback, private and link-local address refused. "
+            "default) leaves the browser tool only the loopback and private IPv4 "
+            "addresses the owner names in a chat, such as 'open localhost:5173', "
+            "for that chat. "
             "The port is required and matched exactly, so one entry opens one dev "
             "server and never the rest of the machine; the gateway's own port is "
             "refused even when listed. Entries in any other shape are dropped; at "
-            "most 32 are kept. Edited on Settings -> Browser -> Local preview, or by "
-            "the Preview tab's own Allow button. The agent cannot set this while its "
-            "sandbox is on: config.json is read-only inside the sandbox.",
+            "most 32 are kept. Edited on Settings -> Browser -> More -> Local "
+            "addresses, or by the Preview tab's own Allow button. The agent cannot set this "
+            "while its sandbox is on: config.json is read-only inside the sandbox.",
         ),
     )
     verbosity: str = field(
@@ -1549,6 +1563,15 @@ class DashboardConfig:
             "below the minimum version) is shown either way.",
         ),
     )
+    note_feedback: bool = field(
+        default=False,
+        metadata=_meta(
+            "Let me choose how bots notify me",
+            "Offer Alert me, Show quietly and Hide on most notifications from your bots. When "
+            "you choose the same one twice in a row, it applies to notifications like this "
+            "from then on.",
+        ),
+    )
     translucent_panels: str = field(
         default="",
         metadata=_meta(
@@ -1583,34 +1606,31 @@ class DashboardConfig:
         default=False,
         metadata=_meta(
             "Privacy Acknowledged",
-            "Whether the user has seen the mandatory first-run Privacy chapter, which "
-            "discloses the anonymous heartbeat and offers the opt-out. Server-backed "
-            "rather than browser-local because the gateway gates the very FIRST "
-            "heartbeat on it: until this is true the user has not yet been shown the "
-            "opt-out, and a ping sent before the offer makes the offer meaningless.",
+            "Legacy marker from builds that showed a first-run privacy screen. It "
+            "still loads but decides nothing: the heartbeat and metrics wait for no "
+            "acknowledgement. telemetry.enabled stops metric recording; "
+            "telemetry.beacon_enabled stops the heartbeat; kirocrew telemetry "
+            "disable or DO_NOT_TRACK=1 stops both.",
         ),
     )
     privacy_ack_version: int = field(
         default=0,
         metadata=_meta(
             "Privacy Notice Version Acknowledged",
-            "The version of the Privacy chapter text, the one saying local metric "
-            "recording is on, that the user last acknowledged (0 = none). When the "
-            "dashboard's notice version is higher, the chapter is shown once more "
-            "at the next dashboard load, but only while local recording is on. "
-            "Written by the Privacy chapter and by kirocrew telemetry enable.",
+            "Legacy marker: the privacy notice version an older build's privacy "
+            "screen recorded (0 = none). It gates nothing that is sent. Its one use: "
+            "at or above the current notice version, the one-line start-up notice "
+            "about local metric recording is not printed.",
         ),
     )
     kiro_telemetry_ack_version: int = field(
         default=0,
         metadata=_meta(
             "Kiro Telemetry Notice Version Acknowledged",
-            "The privacy notice version the user acknowledged while its text named "
-            "the built-in Kiro telemetry destination (0 = none). Product usage "
-            "metrics go to that destination only once this is at least the version "
-            "that names it, or a start with no dashboard printed the line naming it "
-            "on a terminal. Written by the Privacy chapter and by kirocrew telemetry "
-            "enable.",
+            "Legacy marker: the privacy notice version an older build recorded "
+            "while its text named the built-in Kiro telemetry destination "
+            "(0 = none). It still loads but decides nothing: it does not enable or "
+            "block export to Kiro.",
         ),
     )
     crewmates_onboarded: bool = field(
@@ -1899,5 +1919,15 @@ class DashboardConfig:
             "text, percent-encoded. Rendering-only: stored messages never change. Text "
             "inside code blocks, existing links, and raw HTML is not rewritten; "
             "an inline code span whose whole text matches becomes a link chip.",
+        ),
+    )
+    session_favorites: list[SessionFavorite] = field(
+        default_factory=list,
+        metadata=_meta(
+            "Favorite Sessions",
+            "Saved ways to start a chat, listed under New chat with favorite in the "
+            "Sessions create menu: an agent template or Bot, a model, a reasoning "
+            "effort and a memory mode. At most %d; the order is the menu order."
+            % SESSION_FAVORITES_MAX,
         ),
     )

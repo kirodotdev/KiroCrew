@@ -516,6 +516,11 @@ def _usage_without_credits(usage: dict, windows: list[str]) -> tuple[str, str]:
             "Kiro Crew is running on a KIRO_API_KEY, so its credits are spent on that "
             "key's account. No balance is shown here."
         ), "api_key"
+    if usage.get("reason") == "api_key_no_credits":
+        return (
+            "Kiro Crew is running on a KIRO_API_KEY, so its credits are spent on that "
+            "key's account. Credits aren't available for this key."
+        ), "api_key_no_credits"
     return "No credit reading yet. Try `/usage` again in a few minutes.", "no_reading"
 
 

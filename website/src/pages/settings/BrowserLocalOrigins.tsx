@@ -14,7 +14,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { SettingsField } from '../../components/settings'
 import { Btn, Input } from '../../components/ui'
 import { i18nT } from '../../i18n/t'
-import { normalizeListedOrigin } from '../../utils/localPreviewOrigins'
+import { normalizeListedOrigin, normalizeLocalOrigin } from '../../utils/localPreviewOrigins'
 
 /** Mirrors the gateway's `BROWSER_LOCAL_ORIGINS_MAX`. */
 export const LOCAL_ORIGINS_MAX = 32
@@ -35,6 +35,8 @@ export function BrowserLocalOrigins({ origins, disabled, onChange }: {
   const focusAddAfterRemove = useRef(false)
   const invalidId = useId()
   const full = origins.length >= LOCAL_ORIGINS_MAX
+  const agentOnlyId = useId()
+  const agentOnly = !!normalizeListedOrigin(draft) && !normalizeLocalOrigin(draft)
 
   const add = () => {
     const origin = normalizeListedOrigin(draft)
@@ -62,7 +64,6 @@ export function BrowserLocalOrigins({ origins, disabled, onChange }: {
     <div>
       <SettingsField
         label={i18nT('pages.settings.browserPanel.origins_label')}
-        hint={i18nT('pages.settings.browserPanel.origins_desc')}
         configKey="dashboard.browser_local_origins"
         controlId={inputId}
       >
@@ -98,7 +99,7 @@ export function BrowserLocalOrigins({ origins, disabled, onChange }: {
             autoCorrect="off"
             autoCapitalize="off"
             aria-invalid={invalid || undefined}
-            aria-describedby={invalid ? invalidId : undefined}
+            aria-describedby={invalid ? invalidId : agentOnly ? agentOnlyId : undefined}
             className="font-mono text-[12px] max-w-[260px]"
           />
           <Btn type="submit" disabled={disabled || full || !draft.trim()} data-testid="browser-origin-add">
@@ -106,6 +107,12 @@ export function BrowserLocalOrigins({ origins, disabled, onChange }: {
             {i18nT('pages.settings.browserPanel.add_origin')}
           </Btn>
         </form>
+        {/* Before it is added: the Preview tab, the reason to list one, cannot open it. */}
+        {agentOnly && (
+          <p id={agentOnlyId} className="text-[12px] text-muted m-0" data-testid="browser-origin-agent-only">
+            {i18nT('pages.settings.browserPanel.origin_agent_only')}
+          </p>
+        )}
         {/* A validation hint, not an error: nothing was sent. Plain text,
             no alert role. */}
         {invalid && (

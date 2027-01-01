@@ -265,6 +265,27 @@ async def test_a_tab_that_could_not_be_read_is_loading_not_gone(tmp_path, monkey
 
 
 @pytest.mark.asyncio
+async def test_a_tab_with_a_damaged_first_line_does_not_load_for_ever(tmp_path, monkeypatch):
+    """That line never becomes readable, so the request goes on and gives its own answer."""
+    state = _home(tmp_path, monkeypatch)
+    path = state.conversation_log._path(slot_transcript_key("chat-2-b"))
+    first, rest = path.read_bytes().split(b"\n", 1)
+    path.write_bytes(first[:20] + b"\n" + rest)
+    async with (
+        _client(state) as client,
+        _Restore(state, monkeypatch, parked_on=NAMES[0]) as restore,
+    ):
+        await restore.go()
+        owed_tabs.end(state)
+        assert owed_tabs.unread(state, "chat-2-b")
+        for _ in range(2):
+            answer = await _answer(await client.get("/api/chat/slots/chat-2-b"))
+            assert answer == (404, "slot_not_found")
+        # Its file still holds the person's messages: "delete all closed" leaves it.
+        assert owed_tabs.unread(state, "chat-2-b")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["get", "delete"])
 async def test_a_wait_that_runs_out_is_loading(tmp_path, monkeypatch, method):
     for name in ("OPEN_WAIT_SECONDS", "CHANGE_WAIT_SECONDS"):
@@ -626,8 +647,11 @@ async def test_a_focus_on_an_owed_tab_is_handled_once_it_is_built(tmp_path, monk
     state.owed_slot_keys_known.set()
     handled: list[tuple[object, bool]] = []
 
-    def _focused(st, key, prev, *, owner):
+    at_once_of: list[bool] = []
+
+    def _focused(st, key, prev, *, owner, at_once):
         handled.append((key, st.get_slot(key) is not None if key else False))
+        at_once_of.append(at_once)
         return prev
 
     monkeypatch.setattr(ws_mod, "_handle_slot_focused", _focused)
@@ -654,8 +678,9 @@ async def test_a_focus_on_an_owed_tab_is_handled_once_it_is_built(tmp_path, monk
         app["allowed_origins"].add(origin)
         client.session.headers["Origin"] = origin
         sock = await client.ws_connect("/api/ws")
-        for key in ("chat-2-b", "chat-3-c", "chat-3-c"):
-            await sock.send_json({"type": "slot_focused", "slot": key})
+        # The look comes first and then the key, which leaves the start no wait once it is built.
+        for key, typed in (("chat-2-b", False), ("chat-3-c", False), ("chat-3-c", True)):
+            await sock.send_json({"type": "slot_focused", "slot": key, "typing": typed})
         await async_wait_until(lambda: len(handled) == 3, describe=lambda: handled)
         assert state.restore_front_keys == ["chat-3-c", "chat-2-b"]
         # Built in that order. Only the one still on screen is handled again, once.
@@ -671,6 +696,7 @@ async def test_a_focus_on_an_owed_tab_is_handled_once_it_is_built(tmp_path, monk
         ("chat-3-c", True),
     ]
     assert skills_read == handled[:4]
+    assert at_once_of[:4] == [True, False, True, True]
 
 
 # ── Older Sessions while the tabs come back ──

@@ -7,6 +7,10 @@ import { clearAnnotationHighlight } from '../utils/annotationHighlight'
 /** The in-iframe selection handed to the toolbar as `externalSelection`. */
 export interface ExternalSelectionState { text: string; x: number; y: number; start?: number }
 
+/** Unsent text a host holds outside the composer's store, which a close of
+ *  the document asks about together with the composer's drafts. */
+export interface OtherDrafts { unsaved: () => boolean; discard: () => void }
+
 /**
  * The one composer wiring every artifact host shares, parameterized by what
  * actually differs between them: how the live DOM selection becomes an anchor,
@@ -95,8 +99,10 @@ export function useSelectionComposerAnchor<A>({
    *  confirmation. A held draft stays for its flight. */
   discardDrafts: () => void
   /** `guardCommentDraft` for a close of the whole document: asks about every
-   *  draft `hasUnsavedDraft` reports, and a confirmed discard drops them all. */
-  guardCommentClose: (proceed: () => void) => Promise<void>
+   *  draft `hasUnsavedDraft` reports, and a confirmed discard drops them all.
+   *  `other` is the host's own unsent text (a sidebar box, a thread reply),
+   *  asked about in the same single prompt. */
+  guardCommentClose: (proceed: () => void, other?: OtherDrafts) => Promise<void>
 } {
   const pendingAnchorRef = useRef<A | null>(null)
   const stagedIframeAnchorRef = useRef<A | null>(null)
@@ -211,13 +217,17 @@ export function useSelectionComposerAnchor<A>({
     composerDraftRef.current = false
     composerDraftPassageRef.current = null
   }, [composerDraftStore])
-  const guardCommentClose = useCallback(async (proceed: () => void) => {
+  const guardCommentClose = useCallback(async (proceed: () => void, other?: OtherDrafts) => {
     const snapshot = composerDraftStore.snapshotUnheld()
-    if ((inFlightRef.current === 0 && composerDraftRef.current) || Object.keys(snapshot).length > 0) {
+    const composer = (inFlightRef.current === 0 && composerDraftRef.current) || Object.keys(snapshot).length > 0
+    if (composer || other?.unsaved()) {
       if (confirmDiscard && !(await confirmDiscard())) return
-      composerDraftStore.clearAll(snapshot)
-      composerDraftRef.current = false
-      composerDraftPassageRef.current = null
+      if (composer) {
+        composerDraftStore.clearAll(snapshot)
+        composerDraftRef.current = false
+        composerDraftPassageRef.current = null
+      }
+      other?.discard()
     }
     proceed()
   }, [confirmDiscard, composerDraftStore])

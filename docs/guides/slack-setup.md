@@ -677,11 +677,17 @@ a save with no channel ID, or only direct-message IDs (`D…`), is refused and t
 says why. Invite the relay's app to each channel you list, and map the channel to this
 Crew on the relay, as for the built-in Slack.
 
+With `socket` on the default Python server, a connection that goes a minute without
+an answer from Slack reads **Can't reach Slack. Trying again.** on the Bots page until
+Slack answers again. A short drop, or a reconnect Slack asks for, changes nothing there.
+The Rust server does not report this outage on the Bots page.
+
 If you switch `slack.transport` back to `socket`, a connection saved over the relay has
 no tokens to run on: the gateway does not start it and logs
 `not starting slack-<bot>: no Slack bot and app token`, and the Bots page shows
 **Needs a bot token and an app token for Socket Mode**. Open the connection, paste
-both tokens and save, then restart.
+both tokens and save: if the channel host is already running in Socket Mode, the
+save applies at once; otherwise restart Kiro Crew.
 
 ---
 
@@ -938,6 +944,7 @@ to end just one browser's session, sign out in that browser
 | Slash command fails with `invalid_service` and DMs get no reply either | No gateway holds the Socket Mode connection. Start exactly one `kirocrew gateway` and check `kirocrew doctor` |
 | Install needs approval | Your workspace restricts app installs, so a workspace admin must approve, or use a workspace you own |
 | Dashboard shows 403 | Token expired, IP changed, or the link was opened more than 5 minutes after it was issued. Run `!dashboard` for a new link |
+| Which job or chat posted a message | Run `kirocrew slack-posts --channel <id>`, which lists locally recorded posts, with the sender when known. A Bot's direct Socket Mode replies are not recorded there |
 
 ---
 

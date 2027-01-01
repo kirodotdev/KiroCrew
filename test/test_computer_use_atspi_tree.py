@@ -699,13 +699,13 @@ def test_walk_reads_states_names_and_extents(clock: ManualClock) -> None:
 def test_names_are_clipped(clock: ManualClock) -> None:
     """As far as a credential may reach past the longest text a reply shows."""
     objects = calculator()
-    objects["/a1"].name = "x" * (at.NAME_LIMIT + 50)
-    objects["/a2"].name = "y" * (at.NAME_LIMIT + 90_000)
+    objects["/a1"].name = "x" * (atspi_text.NAME_LIMIT + 50)
+    objects["/a2"].name = "y" * (atspi_text.NAME_LIMIT + 90_000)
     _, client = setup(clock, objects)
     nodes = by_path(walk(client))
     # The two parts kept of it meet, so nothing stands between them.
     assert nodes["/a1"].name == objects["/a1"].name
-    ends = "y" * at.NAME_LIMIT, "y" * atspi_text.READ_END
+    ends = "y" * atspi_text.NAME_LIMIT, "y" * atspi_text.READ_END
     assert nodes["/a2"].name == atspi_text.GAP.join(ends)
 
 
@@ -906,9 +906,82 @@ def test_the_end_of_a_text_does_not_stand_for_its_start(clock: ManualClock) -> N
     assert atspi_text.joined("start", 9_000, "the end", 5) == f"start{atspi_text.GAP}the end"
 
 
+@pytest.mark.parametrize(
+    "fails, answer",
+    [
+        ("Get:CharacterCount", FAILED),
+        ("GetText", FAILED),
+        ("GetText", ("s", ("",))),  # cleared between its count and its text
+        ("GetInterfaces", FAILED),
+        ("", None),
+    ],
+)
+def test_a_text_that_did_not_answer_is_told_from_an_empty_one(
+    clock: ManualClock, fails: str, answer: object
+) -> None:
+    objects = calculator()
+    objects["/b1"].text = "hello" if fails else ""
+    if fails:
+        objects["/b1"].overrides = {fails: answer}
+    _bus, client = setup(clock, objects)
+    node = by_path(walk(client))["/b1"]
+    assert (node.text, node.text_unread) == ("", bool(fails))
+    if fails:
+        objects["/b1"].overrides = {}
+        node = by_path(walk(client))["/b1"]
+        assert (node.text, node.text_unread) == ("hello", False)
+
+
+@pytest.mark.parametrize(
+    "text, names, own",
+    [
+        ("see you", ("Message", "Message"), True),
+        ("", ("Message", "Message"), True),
+        ("see you", ("see you", "see you"), True),  # the reader of the two tells that it is
+        ("", ("see you", ""), False),  # it gives its text as its name, and was cleared
+        ("see you soon", ("see you", "see you soon"), False),
+        ("see you", ("Message", None), False),
+    ],
+)
+def test_a_field_whose_name_changed_while_it_was_read_says_so(
+    clock: ManualClock,
+    monkeypatch: pytest.MonkeyPatch,
+    text: str,
+    names: tuple[str, str | None],
+    own: bool,
+) -> None:
+    objects = calculator()
+    objects["/b1"] = field = entry(text, name=names[0])
+    objects["/b"].children.append("/b2")
+    objects["/b2"] = entry(text, role=at.ROLE_LABEL, name=names[0], interfaces=[ACC, COMP, TEXT])
+    bus, client = setup(clock, objects)
+    answer = bus._property
+
+    def then_renamed(app: object, path: str, obj: object, call: object) -> object:
+        result = answer(app, path, obj, call)  # type: ignore[arg-type]
+        if path == "/b1" and call.args[1] == "CharacterCount":  # type: ignore[attr-defined]
+            field.name = names[1] or ""
+            field.overrides = {"Get:Name": FAILED} if names[1] is None else {}
+        return result
+
+    monkeypatch.setattr(bus, "_property", then_renamed)
+    nodes = by_path(walk(client))
+    assert (nodes["/b1"].name, nodes["/b1"].text_unread) == (names[0], not own)
+    # A label's name is its own, and is read once.
+    assert [bus.calls_to(path).count("Get:Name") for path in ("/b1", "/b2")] == [2, 1]
+
+
+def test_a_field_that_offers_no_text_says_so(clock: ManualClock) -> None:
+    objects = calculator()
+    objects["/b1"] = entry(name="see you", interfaces=[ACC, COMP])
+    _bus, client = setup(clock, objects)
+    assert by_path(walk(client))["/b1"].text_unread
+
+
 def test_a_zero_text_limit_reads_no_text(clock: ManualClock) -> None:
     bus, client = setup(clock, calculator())
-    assert by_path(walk(client, text_limit=0))["/b1"].text == ""
+    node = by_path(walk(client, text_limit=0))["/b1"]
+    assert node.text == "" and node.text_unread
     assert "Get:CharacterCount" not in bus.calls_to("/b1")
 
 

@@ -52,7 +52,7 @@ from typing import (
 from kiro_crew import _facade_mirror
 from kiro_crew.mcp_gateway.backend_leases import RESOURCE_URI_MAX_LEN
 from kiro_crew.mcp_gateway.backend_wire import _log_safe_identifier, _tool_call_error_text
-from kiro_crew.mcp_gateway.pool import PoolKey
+from kiro_crew.mcp_gateway.pool import PoolKey  # noqa: F401 - facade surface
 from kiro_crew.mcp_gateway.resource_holder import (
     HANDSHAKE_TIMEOUT_SECS,
     PAUSED_NOT_SUBSCRIBABLE,
@@ -66,6 +66,11 @@ from kiro_crew.mcp_gateway.resource_holder import (
     hold_text,
 )
 from kiro_crew.mcp_gateway.resource_holder_http import RemoteEntry
+from kiro_crew.mcp_gateway.resource_subscription_records import (  # noqa: F401 - facade re-exports
+    _copy_record,
+    _unshared,
+    pin_id,
+)
 from kiro_crew.mcp_gateway.resource_subscription_store import (
     STORE_DIR_LEAF,
     STORE_LEAF,
@@ -198,6 +203,8 @@ class SubscribeRefused(Exception):
         self.code = code
 
 
+_NO_BROKER = "no MCP server is routed through the gateway now; it resumes when the gateway starts"
+
 #: §4.11: a session's url entry for a server, ``None`` when that server is not one.
 RemoteEntryLookup = Callable[[str, str], Awaitable[Optional[RemoteEntry]]]
 
@@ -245,68 +252,10 @@ def _refusal_for_pause(code: str) -> str:
     return code or REFUSED_GATEWAY_UNAVAILABLE
 
 
-def _sign_in_or_retry(entry: RemoteEntry, server: str) -> str:
-    """*entry*'s sign-in key; a provider lookup that fails is a retry, never the helper."""
-    from kiro_crew.mcp_gateway.resource_holder_http import entry_sign_in
-    from kiro_crew.platform.context import PlatformCompositionError
-
-    try:
-        return entry_sign_in(entry)
-    except PlatformCompositionError:
-        raise
-    except Exception as exc:  # noqa: BLE001 - an edition provider that cannot be read now
-        raise SubscribeRefused(
-            f"{server!r}'s sign-in provider cannot be read right now; subscribe again shortly",
-            REFUSED_GATEWAY_UNAVAILABLE,
-        ) from exc
-
-
-def pin_id(record: HolderRecord) -> str:
-    """The backend a holder for *record* keeps resident (§4.6).
-
-    Holders on one pool key share one backend, so they pin it once. A stub the
-    daemon served privately -- no ``poolable``, or a hazard retreat -- means the
-    holder gets a backend of its own as well. Remote holders on one url share
-    one upstream session (§4.11.3), which counts once.
-    """
-    if record.remote:
-        from kiro_crew.mcp_gateway.resource_holder_http import link_key
-
-        return "remote:" + link_key(record.url, record.sign_in)
-    if not record.private_backend and record.register.get("poolable") is True:
-        try:
-            return "pool:" + PoolKey.from_register(record.register).stable_hash()
-        except ValueError:
-            pass
-    return f"private:{record.session_key}\x00{record.server}"
-
-
-def _unshared(record: HolderRecord) -> HolderRecord:
-    """*record* registering for a backend of its own, as it must while sharing is off.
-
-    A stored register keeps the ``poolable`` its stub carried at subscribe time,
-    and the daemon pools whatever register asks for it, so replaying it would
-    share a backend the operator has since stopped sharing.
-    """
-    if record.remote or "poolable" not in record.register:
-        return record
-    unshared = _copy_record(record)
-    unshared.register.pop("poolable", None)
-    return unshared
-
-
 def default_store() -> ResourceSubscriptionStore:
     from kiro_crew.config.paths import data_home  # config imports stay call-time
 
     return ResourceSubscriptionStore(data_home() / STORE_DIR_LEAF / STORE_LEAF)
-
-
-def _copy_record(record: HolderRecord) -> HolderRecord:
-    copied = HolderRecord.from_json(record.to_json())
-    if copied is None:  # pragma: no cover - HolderRecord always serializes to its own schema
-        raise ValueError("could not copy a resource subscription record")
-    copied.dormant_reason = record.dormant_reason
-    return copied
 
 
 _MutationResult = TypeVar("_MutationResult")
@@ -393,10 +342,16 @@ class ResourceSubscriptionService:
         remote_connector: Optional[Callable[[str], Awaitable[Any]]] = None,
         remote_still_admitted: Optional[Callable[[HolderRecord], Awaitable["bool | str"]]] = None,
         revive_interval_secs: float = REVIVE_INTERVAL_SECS,
+        remote_only: bool = False,
+        pending_stdio: "frozenset[str] | set[str]" = frozenset(),
     ) -> None:
         self._store = store
         #: The one close of this service's holders, once :meth:`close` took them.
         self._closing: Optional[asyncio.Future[None]] = None
+        #: No broker runs: stored stdio records are kept unstarted, taking no pin.
+        self._remote_only = remote_only
+        #: Routed stdio servers whose broker has not started: a name here is retryable.
+        self._pending_stdio = pending_stdio
         #: How often dormant remote records are asked again (:meth:`revive_dormant`).
         self._revive_interval = revive_interval_secs
         #: ``remote_enabled`` as it read when this service started: a switch turned
@@ -443,9 +398,9 @@ class ResourceSubscriptionService:
         #: True only after the startup snapshot has been loaded and published.
         self._started = False
         #: The daily wake budget the sink enforces (0 = no limit), set by whoever
-        #: builds the sink; None while unknown, and then the listing infers no
-        #: budget pause. The config key is restart-scoped, so this, not the live
-        #: config, is the budget in force.
+        #: builds the sink and again when the config changes it; None while unknown,
+        #: and then the listing infers no budget pause. This, not the config, is the
+        #: budget in force.
         self.wakes_per_day: Optional[int] = None
         #: (session, server, uri) of a subscribe the server accepted and this
         #: service has not saved yet, and the event kind that arrived for it
@@ -532,6 +487,8 @@ class ResourceSubscriptionService:
             # its session still has the entry (§4.11): otherwise it is kept, takes
             # no pin, and nothing dials out until the session subscribes again.
             dormant = await self._dormant_remote_keys(records, settings)
+            if self._remote_only:  # no broker: a stdio record is kept, pinless
+                dormant.update({r.key: _NO_BROKER for r in records if not r.remote})
             for loaded in records:
                 record = loaded if shared else _unshared(loaded)
                 if (
@@ -725,6 +682,9 @@ class ResourceSubscriptionService:
             if uri in record.uris or uri in record.paused_uris
         ]
 
+    def dormant_reasons(self) -> dict[tuple[str, str], str]:
+        return {k: r.dormant_reason for k, r in list(self._records.items()) if r.dormant_reason}
+
     def paused(self, session_key: str, server: str, uri: str) -> bool:
         """Whether the holder or this URI is paused, excluding the daily wake budget."""
         record = self._records.get((session_key, server))
@@ -874,13 +834,15 @@ class ResourceSubscriptionService:
         uri: str,
         *,
         instruction: str = "",
+        steer: bool | None = None,
         bind_for: Optional[Callable[[str], Awaitable[tuple[str, str]]]] = None,
     ) -> dict[str, Any]:
         """Subscribe *session_key* to *uri* on *server*; the server's answer.
 
         *instruction* is what the subscription's wakes carry (§4.9.2). The same
         (session, server, URI) again keeps its id and wake count and replaces
-        the instruction (§4.9.3).
+        the instruction (§4.9.3). *steer* None keeps that subscription's saved
+        choice, and a new subscription starts with it off.
 
         *bind_for* answers, for the subscription id, the inbox address of the
         conversation it wakes and the setter's signed right; it is awaited
@@ -1158,6 +1120,9 @@ class ResourceSubscriptionService:
                                 wakes=kept.wakes if kept is not None else 0,
                                 budget_reported_day=(
                                     kept.budget_reported_day if kept is not None else ""
+                                ),
+                                steer=(
+                                    steer if steer is not None else kept is not None and kept.steer
                                 ),
                                 charged_window=kept.charged_window if kept is not None else "",
                             )
@@ -1599,6 +1564,16 @@ class ResourceSubscriptionService:
             return remote
         path = self._socket_path()
         if path is None:
+            if self._remote_only:  # no broker: only url entries and routed-later servers match
+                if server in self._pending_stdio:
+                    msg = "its MCP gateway is still starting; subscribe again shortly"
+                    code = REFUSED_GATEWAY_UNAVAILABLE
+                else:
+                    msg, code = (
+                        "is not a remote server of this session",
+                        REFUSED_SERVER_NOT_ATTACHED,
+                    )
+                raise SubscribeRefused(f"{server!r} {msg}", code)
             raise SubscribeRefused("the MCP gateway is not running", REFUSED_GATEWAY_UNAVAILABLE)
         try:
             reply = await describe_session(path, session_key, server)
@@ -1681,6 +1656,8 @@ class ResourceSubscriptionService:
                 f"this session no longer has the remote server {server!r} it subscribed on",
                 REFUSED_SERVER_NOT_ATTACHED,
             )
+        from kiro_crew.mcp_gateway.resource_remote_admission import _sign_in_or_retry
+
         if _sign_in_or_retry(entry, server) != current.sign_in:
             self._cut_remote(session_key, server)
             raise SubscribeRefused(

@@ -22,6 +22,7 @@ from restore_window_helpers import (
     close_tab,
     next_start,
     no_pause_between_tries,
+    no_search_after_the_restore,
     open_also,
     registry_keys,
     restore,
@@ -30,7 +31,14 @@ from restore_window_helpers import (
     write_chat,
 )
 
-from kiro_crew import channel_transcript_migration, history, history_patience
+from kiro_crew import (
+    channel_transcript_migration,
+    history,
+    history_index,
+    history_patience,
+    history_vectors,
+    sqlite_wal,
+)
 from kiro_crew.dashboard import (
     boot_tabs,
     chat_persistence,
@@ -323,7 +331,18 @@ def _slack_chat_with_a_copy(home, key: str) -> None:
 
 
 @pytest.fixture
-def slack(home):
+def slack(home, monkeypatch):
+    # The late merges delete their copies at once, and each delete truncates the WAL of the
+    # search stores. SQLite answers a checkpoint beside another one with busy at once, so here
+    # they take turns: these tests are about which copies a start merges and when.
+    one_at_a_time = threading.Lock()
+
+    def _in_turn(conn, **kwargs) -> bool:
+        with one_at_a_time:
+            return sqlite_wal.wal_truncated(conn, **kwargs)
+
+    for store in (history_index, history_vectors):
+        monkeypatch.setattr(store, "wal_truncated", _in_turn)
     for key in SLACK:
         _slack_chat_with_a_copy(home, key)
     return home
@@ -372,8 +391,11 @@ async def test_a_file_that_answers_late_is_merged(slack, silent, prefix):
 
 
 @pytest.mark.asyncio
-async def test_a_copy_that_stops_half_way_costs_its_chat_the_merge_and_not_the_lock(slack, silent):
+async def test_a_copy_that_stops_half_way_costs_its_chat_the_merge_and_not_the_lock(
+    slack, silent, monkeypatch
+):
     """The chat is read, and later written, under the lock the merge would wait in."""
+    no_search_after_the_restore(monkeypatch)
     silent.stops_half_way(f"dashboard_{SLACK[1]}.jsonl")
     state = await _start_after_the_merge(slack)
     assert set(SLACK) <= set(state._slots)

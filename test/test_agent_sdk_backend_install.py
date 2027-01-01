@@ -105,7 +105,7 @@ def _stub_resolvers(
     # ``present_components`` a property of the machine.
     from kiro_crew.acp.harness import codex as codex_harness
 
-    monkeypatch.setattr(codex_harness, "_resolve_host_codex", lambda: codex)
+    monkeypatch.setattr(codex_harness, "_find_host_codex", lambda: codex)
     monkeypatch.setattr(
         probe.acp_driver,
         "antigravity_components_resolve",
@@ -122,12 +122,14 @@ def _stub_resolvers(
     answers.update(self_served or {})
     monkeypatch.setattr(client, "_resolve_self_served_bin", lambda backend: answers[backend])
     monkeypatch.setattr(client, "_self_served_bin_caches", {})
-    # The Strands probe also reads its Python environment and its release, each a
-    # host fact, so both answer "ready" here like the binaries above.
+    # The Strands probe also reads its Python environment and its release, and the pi
+    # probe the found pi's release, each a host fact, so all answer "ready" here like the
+    # binaries above.
     from kiro_crew.agent_sdk.drivers import acp as acp_driver
 
     monkeypatch.setattr(acp_driver, "strands_python_env_missing", lambda: ("", ""))
     monkeypatch.setattr(acp_driver, "strands_wrong_version", lambda: "")
+    monkeypatch.setattr(acp_driver, "pi_too_old", lambda adapter=True: ("", "", "", ""))
 
 
 # ── The opencode driver seams ──
@@ -440,6 +442,21 @@ class TestPiVerdicts:
         state = probe.probe_backend(ACP_BACKEND_PI)
         assert state.installed == probe.INSTALLED
         assert state.restart_required is True
+
+    def test_windows_checks_the_release_floor_without_a_rescan(self, monkeypatch):
+        from kiro_crew.agent_sdk.drivers import acp as driver
+
+        _stub_resolvers(monkeypatch)
+        monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", True)
+        monkeypatch.setattr(probe.env, "checking_rescanned_node_dirs", lambda: False)
+        monkeypatch.setattr(
+            driver, "pi_too_old", lambda adapter=True: ("1.0.9", "1.1.0", "npm i -g pi", "steps")
+        )
+        state = probe.probe_backend(ACP_BACKEND_PI)
+        assert state.installed == probe.MISSING
+        assert state.missing_components == (f"{probe.COMPONENT_PI_CLI} 1.1.0",)
+        assert state.found_version == "1.0.9"
+        assert (state.install_command, state.install_instructions) == ("", "")
 
 
 # ── The codex driver seams ──
@@ -1043,6 +1060,8 @@ class TestEndpointPayloadShape:
                 "install_instructions",
                 # Non-empty only on a wrong-release MISSING verdict (Copilot's pin).
                 "found_version",
+                # Non-empty only on an INSTALLED OpenCode whose release is unreadable.
+                "required_version",
                 # The harness's own CLI beside a missing ACP adapter; MISSING-only.
                 "present_components",
                 "restart_required",
@@ -1074,7 +1093,11 @@ class TestEndpointPayloadShape:
             # Sign-in is the harness's own third fact, so every row carries it --
             # including a row whose harness this build cannot serve, which is the
             # one an operator is most likely to be asking about.
-            assert set(row["auth"]) == {"sign_in_remedy", "signs_in_separately"}
+            assert set(row["auth"]) == {
+                "sign_in_remedy",
+                "signs_in_separately",
+                "sign_in_steps",
+            }
             # Every row carries the WHOLE card, including a harness this build
             # cannot serve: an operator comparing two harnesses is reading the
             # same questionnaire for each, and a row short of a line would make
@@ -1105,6 +1128,7 @@ class TestEndpointPayloadShape:
             "install_tool_missing": "",
             "install_instructions": "",
             "found_version": "",
+            "required_version": "",
             "present_components": [],
             "restart_required": False,
             # Compared against the declaration rather than a literal copy of the
@@ -1114,6 +1138,7 @@ class TestEndpointPayloadShape:
             "auth": {
                 "sign_in_remedy": host_auth.declaration_for("kas").sign_in_remedy,
                 "signs_in_separately": False,
+                "sign_in_steps": [],
             },
             # Compared against the projection for the same reason: the card is
             # DERIVED from capability membership, so a literal copy here would

@@ -549,3 +549,83 @@ def test_a_reason_names_the_session_s_own_server_on_a_shared_link():
     holder = SimpleNamespace(_link_server="files", target=SimpleNamespace(server="docs"))
     own = rh.RemoteResourceHolder._own(holder, "'files' refused the subscribe")  # type: ignore[arg-type]
     assert own == "'docs' refused the subscribe"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("remote_only", "code"),
+    [(True, rs.REFUSED_SERVER_NOT_ATTACHED), (False, rs.REFUSED_GATEWAY_UNAVAILABLE)],
+)
+async def test_with_no_broker_a_name_matching_no_url_entry_is_not_attached(
+    tmp_path, remote_only, code
+):
+    service = _service(tmp_path, RecordingSink(), _Vault(), None)
+    service._remote_only = remote_only
+    await service.start()
+    try:
+        with pytest.raises(SubscribeRefused) as refused:
+            await service.subscribe(SESSION, "local-docs", URI, instruction="read it")
+        assert refused.value.code == code
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("pending", "code"),
+    [
+        (frozenset({"local-docs"}), rs.REFUSED_GATEWAY_UNAVAILABLE),  # a broker may still serve it
+        (frozenset({"other"}), rs.REFUSED_SERVER_NOT_ATTACHED),  # routed, but not this name
+        (frozenset(), rs.REFUSED_SERVER_NOT_ATTACHED),  # no stdio server routed at all
+    ],
+)
+async def test_remote_only_refuses_a_routed_stdio_server_as_retryable(tmp_path, pending, code):
+    service = _service(tmp_path, RecordingSink(), _Vault(), None)
+    service._remote_only, service._pending_stdio = True, pending
+    await service.start()
+    try:
+        with pytest.raises(SubscribeRefused) as refused:
+            await service.subscribe(SESSION, "local-docs", URI, instruction="read it")
+        assert refused.value.code == code
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remote_only", [True, False])
+async def test_a_session_not_live_is_retryable_not_a_missing_server(tmp_path, remote_only):
+    service = _service(tmp_path, RecordingSink(), _Vault(), None)
+
+    async def idle(_session_key: str, _server: str):
+        raise rh.SessionNotLive(SESSION)
+
+    service._remote_entry = idle
+    service._remote_only = remote_only
+    await service.start()
+    try:
+        with pytest.raises(SubscribeRefused) as refused:
+            await service.subscribe(SESSION, SERVER, URI, instruction="read it")
+        assert refused.value.code == rs.REFUSED_GATEWAY_UNAVAILABLE
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_a_remote_only_service_reports_its_unstarted_stdio_records(tmp_path):
+    service = _service(tmp_path, RecordingSink(), _Vault(), None)
+    service._remote_only = True
+    service._store.put(
+        HolderRecord(
+            session_key=SESSION,
+            channel_id="c",
+            server="local-docs",
+            register={},
+            initialize={},
+            uris=[URI],
+        )
+    )
+    await service.start()
+    try:
+        assert list(service.dormant_reasons()) == [(SESSION, "local-docs")]
+    finally:
+        await service.close()

@@ -1,5 +1,6 @@
 # Automatic consolidation can wait for a message from you, as an opt-in setting
 
+Summary: `memory.defer_unattended_consolidation` (off by default) lets an automatic consolidation pass over turns with no message from a person wait for one, running anyway at 120 waiting rows or once the oldest is 24 hours old; a manual consolidate and messaging-channel sessions never wait.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-01
 

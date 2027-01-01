@@ -1,5 +1,6 @@
 # A deny rule on one tool keeps a built-in server's other tools granted after a restart
 
+Summary: A `hooks.auto_deny_tools` rule naming one tool of a built-in server the spec grants whole leaves each of its other tools its own grant at boot, from the tools the server declares; a third-party server whose whole grant only the spec holds, or a built-in one under another name, keeps asking after a restart, and granting its tools one by one is the workaround.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-29
 

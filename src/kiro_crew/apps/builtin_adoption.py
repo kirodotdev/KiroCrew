@@ -285,10 +285,45 @@ async def apply_builtin_adoptions() -> dict[str, str]:
     from kiro_crew.apps.builtin_adoption_apply import apply_all
     from kiro_crew.apps.manager import sweep_interrupted_updates
 
+    # Before the apply pass or the reap can end a backend and drop its row.
+    recorded = await asyncio.to_thread(_recorded_backends)
     held = await asyncio.to_thread(_held_by_an_update_marker)
     if held:
         await sweep_interrupted_updates(held)
-    return await apply_all()
+    outcomes = await apply_all()
+    await asyncio.to_thread(_take_boot_snapshot, recorded)
+    return outcomes
+
+
+def _recorded_backends() -> frozenset[str] | None:
+    """The apps the backend pidfile names, or None when it cannot be read. Blocking."""
+    try:
+        from kiro_crew.apps.backend_runtime.pidfile import _pidfile_lock, _read_pidfile_for_update
+
+        with _pidfile_lock:
+            rows = _read_pidfile_for_update()
+            if rows is None:
+                # A damaged file is set aside, so that the next start reads a clean one.
+                _read_pidfile_for_update(set_aside_corrupt=True)
+    except Exception:  # noqa: BLE001 - a start must not fail; unread means nothing is healed
+        logger.warning("Could not read the app backend pidfile", exc_info=True)
+        return None
+    return None if rows is None else frozenset(rows)
+
+
+def _take_boot_snapshot(recorded: frozenset[str] | None) -> None:
+    """Write down which adopted apps cannot run, before the gateway reads its strict paths
+    and before any app starts (``boot_latch``)."""
+    try:
+        from kiro_crew.apps import boot_latch
+        from kiro_crew.apps.builtin_adoption_gate import adopted_record, may_run_now
+        from kiro_crew.apps.builtin_adoption_pins import load_adoption_pins
+
+        boot_latch.hold(
+            (n for n in load_adoption_pins() if adopted_record(n) and not may_run_now(n)), recorded
+        )
+    except Exception:  # noqa: BLE001 - a start must not fail; no list means nothing is healed
+        logger.warning("Could not list the adopted apps that cannot run", exc_info=True)
 
 
 async def run_staging_pass(*, now: Callable[[], datetime]) -> dict[str, str]:

@@ -124,6 +124,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.prompts_skill_edits import logger  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_skill_edits import (  # noqa: F401
         READONLY_SKILL_KEY_PREFIXES,
+        _card_folder,
+        _delete_as_carded,
         _skill_folder_write_error,
         _under_skill_write_lock,
         api_skill_inject_on_trigger,
@@ -164,6 +166,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard.handlers._shared import active_project_state  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import collect_skills_blocking  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import list_skill_tree  # noqa: F401
+    from kiro_crew.dashboard.handlers._shared import project_adds_no_skills  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import read_bounded_json  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import read_skill_file  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import requesting_slot_project  # noqa: F401
@@ -187,6 +190,8 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.platform_compat import is_link_or_junction  # noqa: F401
     from kiro_crew.security import redact_credentials  # noqa: F401
     from kiro_crew.security import redact_exfiltration_urls  # noqa: F401
+    from kiro_crew.skill_list_pool import skill_key_pool_off_loop  # noqa: F401
+    from kiro_crew.skill_list_pool import skill_list_pool_off_loop  # noqa: F401
     from kiro_crew.skill_trust import (  # noqa: F401
         ReviewedProjectChanged as _ReviewedProjectChanged,
     )

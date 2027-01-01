@@ -71,6 +71,9 @@ on the gateway boot path, where a label must add no work.
 A new route is `unstable` unless a reviewed contract says otherwise. A `stable` or
 `preview` route has a contract test for its request and response. A `/v1` route's
 tier must agree with what the Crew API RFC and its OpenAPI file say about that route.
+An owner route the OpenAPI file marks `x-crew-stability: experimental` is `PREVIEW`
+here, as every one of them is today: there is no `experimental` constant. This names the
+tier only; what an owner's client is promised stays what the RFC says.
 
 ## A Crew API route
 

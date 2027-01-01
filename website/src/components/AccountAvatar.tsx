@@ -1,5 +1,5 @@
 import { UserRound } from 'lucide-react'
-import { accountIdentityName, type KiroAccountUsage } from './KiroAccountModal'
+import { accountIdentityName, type KiroAccountUsage } from './kiroAccountUsage'
 import { emailInitials } from '../lib/emailInitials'
 import { principalInitials, principalName } from '../api/sharedCrewUi'
 import { useTeammatePrincipal, useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'

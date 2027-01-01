@@ -26,6 +26,8 @@ from kiro_crew.events.local import LocalEvents, source_key
 from kiro_crew.events.resource_source import ResourceSource
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from kiro_crew.channel_host.bot_inbox import BotInbox
+    from kiro_crew.channel_host.wake_rights import Follows
     from kiro_crew.dashboard.state import DashboardState
     from kiro_crew.mcp_gateway.resource_subscriptions import EventSink, ResourceSubscriptionService
     from kiro_crew.scheduling.chat_wakes import ChatWakes
@@ -50,14 +52,21 @@ class ChatInbox:
     through the chat wakes, so a reader takes it. Awaited on the loop, so a send holds no
     worker thread while the inbox works (:meth:`ResourceSource._deliver`)."""
 
-    def __init__(self, wakes: Callable[[], "ChatWakes | None"]):
+    def __init__(
+        self, wakes: Callable[[], "ChatWakes | None"], bots: Optional["BotInbox"] = None
+    ) -> None:
         self._wakes = wakes
+        #: The Bot handler, which takes a Bot's address (``channel_host.bot_inbox``).
+        self._bots = bots
 
     async def __call__(self, address: str, event: dict[str, Any]) -> dict[str, Any]:
         from kiro_crew.portable_events.api import Fault
         from kiro_crew.scheduling.chat_wakes import conversation_in
 
         chat = conversation_in(address)
+        if chat is None and self._bots is not None:
+            await asyncio.wait_for(self._bots.send(address, event), SEND_TIMEOUT_SECS)
+            return {"delivery_id": ""}
         if chat is None:
             raise Fault("forbidden")
         wakes = self._wakes()
@@ -104,7 +113,7 @@ def signed_event(
     said = _said(source["server"], row["id"], source["uri"], instruction)
     # The whole text is the setter's own only when it is one of the texts the grant signed.
     own = not payload.get("server_text") and text in said[-1]
-    follows = own and wake_rights.grant_follows(row["grant"], row["to"], row["id"], said)
+    follows = wake_rights.grant_follows(row["grant"], row["to"], row["id"], said) if own else False
     extra: dict[str, Any] = {
         "v": 1,
         "source": source_key(source["kind"], source["server"]),
@@ -211,7 +220,7 @@ def build_source(
     )
 
 
-def calling_turn(state: Any, session_key: str) -> "tuple[Any, Any, bool] | None":
+def calling_turn(state: Any, session_key: str) -> "tuple[Any, Any, Follows] | None":
     """The tab whose running turn calls now, that turn, and the setter's right as it is at
     the moment of this call (a wake never has more). Read before anything is awaited.
     None when no tab runs the session; a tab of None when two do, so the caller is not
@@ -228,11 +237,13 @@ def calling_turn(state: Any, session_key: str) -> "tuple[Any, Any, bool] | None"
 
 async def bind_for_call(
     state: Any,
-    turn: "tuple[Any, Any, bool] | None",
+    turn: "tuple[Any, Any, Follows] | None",
     session_key: str,
     server: str,
     uri: str,
     instruction: str,
+    steer: bool | None = None,
+    request_id: object = "",
 ) -> "tuple[Callable[[str], Awaitable[tuple[str, str]]] | None, str]":
     """What the calling *turn*'s subscribe stores with the subscription, and a refusal.
 
@@ -240,7 +251,8 @@ async def bind_for_call(
     the session run, is told which chat to use. Every subscribe stores the own chat's
     address, saving the chat first; with no running turn it has no right. Refused only
     when no address can be made. The binder answers that address and the signed right;
-    it is awaited inside the holder's commit, under its lock."""
+    it is awaited inside the holder's commit, under its lock. *request_id* is the
+    harness id the call came under, which a claude call's frame must have."""
     from kiro_crew.channel_host import wake_rights
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
     from kiro_crew.dashboard.handlers.automation import (
@@ -251,6 +263,7 @@ async def bind_for_call(
     from kiro_crew.dashboard.resource_wakes import own_tab
 
     own = own_tab(session_key)
+    follows: Follows
     if turn is not None and (turn[0] is None or turn[0].key != own):
         return None, (
             f"resource subscriptions of this session belong to its own chat {own!r}; "
@@ -281,22 +294,31 @@ async def bind_for_call(
     inbox = chat.inbox
     # The open call must be this turn's own call, all of it: the arguments the grant
     # signs. Its frame may come a moment after the request, and only while it runs.
-    asked = {"server": server, "uri": uri, "instruction": instruction}
-    follows = follows and await _is_its_call(state, session_key, _CALL, asked, alive=alone)
+    asked: dict[str, Any] = {"server": server, "uri": uri, "instruction": instruction}
+    if steer is not None:
+        asked["steer"] = steer
+    if follows and not await _is_its_call(
+        state, session_key, _CALL, asked, alive=alone, request_id=request_id
+    ):
+        follows = False
 
     async def bind(sub_id: str) -> tuple[str, str]:
-        # Under the holder's lock: a turn stopped before the commit lends no right.
-        if not follows or not running():
+        # Under the holder's lock: a turn stopped before the commit lends no right, and one
+        # that text of someone else entered meanwhile lends none either.
+        def lends() -> bool:
+            return bool(follows) and running() and wake_rights.setter_follows(slot) == follows
+
+        if not lends():
             return inbox, ""
         said = _said(server, sub_id, uri, instruction)
         try:
             grant = await asyncio.to_thread(
-                wake_rights.sign_grant, inbox, sub_id, said, follows=True
+                wake_rights.sign_grant, inbox, sub_id, said, follows=follows
             )
         except Exception:  # noqa: BLE001 - the subscribe stands, with no right
             logger.warning("events: could not sign the grant of %s", sub_id, exc_info=True)
             return inbox, ""
-        return inbox, grant if running() else ""
+        return inbox, grant if lends() else ""
 
     return bind, ""
 

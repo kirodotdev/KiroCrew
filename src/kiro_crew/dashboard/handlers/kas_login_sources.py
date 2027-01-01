@@ -4,8 +4,9 @@
 ``GET /api/kas-login``: whether kiro-cli is signed in beside Kiro Crew's own
 sign-in, and which of the two sessions use.
 
-A KAS session uses Kiro Crew's stored sign-in when there is one and kiro-cli's
-only when there is none (:func:`kiro_crew.lts_sign_in.select`). The Kiro CLI
+A KAS session uses Kiro Crew's stored sign-in, never kiro-cli's: with none it
+asks for a sign-in (``KIRO_API_KEY`` under ``agent.kas_api_key_sign_in`` aside,
+:func:`kiro_crew.agent_sdk.kas_bundle.relay_runs_on_kiro_cli_sign_in`). The Kiro CLI
 harness (a main ``agent.acp_backend`` that loads as ``kiro``: kiro-cli's v2
 launch) never asks Kiro Crew for a credential, so there kiro-cli's sign-in is the
 one in use whatever the vault holds (``kiro_cli_harness`` in the answer). This

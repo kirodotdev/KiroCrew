@@ -1,5 +1,6 @@
 ---
 title: Recall process pool -- answer a turn's memory reads in child processes so concurrent sessions use more than one core
+summary: "Its single phase merged with the document in [#26868](https://github.com/kirodotdev/KiroCrew/pull/26868): `memory.recall_pool_processes` (default 0) in `src/kiro_crew/config/memory_sections.py`. Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: chenmingwei23, with kirocrew-worker
 created: 2026-11-01

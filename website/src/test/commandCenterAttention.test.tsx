@@ -83,6 +83,12 @@ describe('task dashboard input routing', () => {
     await waitFor(() => expect(decide).toHaveBeenCalledWith(expect.objectContaining({ scope: 'session' }), 'approve'))
   })
 
+  it('warns on a cloud command that cannot be undone outside Trust too', () => {
+    renderWithProviders(<AttentionCard item={{ ...approval, approval: { ...approval.approval!, soft_confirm: 'aws-s3-rb' } }} title="Worker" />)
+    expect(screen.getByRole('button', { name: 'Allow once' })).not.toHaveClass('bg-accent')
+    expect(screen.getByTestId('high-risk-line')).toBeInTheDocument()
+  })
+
   it.each([true, false])('rejects only this request without changing permission mode (native=%s)', async (native) => {
     const decide = vi.spyOn(api, 'decideApproval').mockResolvedValue({ ok: true })
     renderWithProviders(<AttentionCard item={{ ...approval, native }} title="Worker" />)
@@ -220,6 +226,16 @@ describe('task dashboard input routing', () => {
     expect(decide).not.toHaveBeenCalled()
   })
 
+  it.each([['1', 1], [undefined, 0]] as const)('says of a request that only its session answers whether the safety check flagged it (%s)', (safety_flagged, shown) => {
+    const [item] = buildCommandCenter({ root: 'child',
+      slots: [{ key: 'child', messages: 0, running: true, pending_approval: true, pending_approval_info: { origin: 'native', request_id: 'same', request_mid: 'row', deny_override: '1', safety_flagged, tool: 'shell', tool_input: 'command', tool_kind: 'execute' } }],
+      subagents: {}, workflows: [], questions: [], approvals: [],
+    }).attention
+    renderWithProviders(<AttentionCard item={item} title="Worker" />)
+    expect(screen.queryByRole('button', { name: 'Approve once' })).toBeNull()
+    expect(screen.queryAllByText("Kiro's safety check flagged this step.")).toHaveLength(shown)
+  })
+
   it('keeps the complete approval command verbatim in a focusable scrolling preview', () => {
     const command = JSON.stringify({ command: `git show --format=%H ${'very-long-ref-'.repeat(30)}\\n` })
     const { container } = renderWithProviders(<AttentionCard item={{ ...approval, approval: { ...approval.approval!, tool_input: command } }} title="Worker" />)
@@ -284,7 +300,7 @@ describe('task dashboard input routing', () => {
     // The submission was rejected, so it surfaces as an error (ErrorNotice), with
     // no agent hand-off: the restored answer now sits in that session's composer.
     // Names the session (the card's title) and the question, so it reads as its own ask.
-    expect(screen.getByRole('alert')).toHaveTextContent('The agent in "Worker" stopped waiting for "Which scope?", so your answers weren\'t sent. They\'re in that session\'s composer')
+    expect(screen.getByRole('alert')).toHaveTextContent('The agent in "Worker" stopped waiting for "Which scope?". Your answers are in that session\'s composer')
     expect(screen.queryByRole('button', { name: /Ask the agent/i })).toBeNull()
     expect(store.getState().chat.slotMessages?.child?.some(m => m.role === 'notice')).not.toBe(true)
     expect(store.getState().chat.slotMessages?.child?.some(m => m.role === 'error' && /^The agent in "Worker" stopped waiting for "Which scope\?"/.test(m.content))).toBe(true)

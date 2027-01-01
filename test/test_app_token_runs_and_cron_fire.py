@@ -1007,6 +1007,37 @@ async def test_an_apps_job_that_captured_a_bots_execution_is_refused(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "kind",
+    [{}, {"agent_sequence": ["plain"]}, {"command": "true"}, {"script": "job.py:run"}],
+    ids=["message", "sequence", "command", "script"],
+)
+@pytest.mark.parametrize("claim", ["local-grant:grt_0123456789abcdef", "local-grant:gone"])
+async def test_a_job_a_grants_session_left_never_fires(monkeypatch, tmp_path, kind, claim):
+    """The grant's own schedules are fired elsewhere (``crew_api_schedule_runs``)."""
+    from kiro_crew.slack import gateway
+
+    captured = ExecutionContext(
+        "beta", MemoryStoreRef("member-beta", "beta"), "member", "beta-mode", app=claim
+    )
+    gw, job, _tree = await _fire(
+        monkeypatch,
+        tmp_path,
+        created_by="",
+        member_id="beta",
+        execution_context=captured.to_record(),
+        **kind,
+    )
+
+    gw.sessions.get_or_create.assert_not_awaited()
+    assert (job.last_status, job.last_error) == ("error", gateway.GRANT_JOB_REFUSAL)
+    assert job.fire_time_denied is True
+    gw._alert_cron_failure.assert_awaited_once_with(
+        job, gateway.GRANT_JOB_REFUSAL, denied=True, once=True
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "named",
     [{"agent_id": "beta"}, {"agent_sequence": ["plain", "beta"]}],
     ids=["agent_id", "agent_sequence"],

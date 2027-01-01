@@ -223,6 +223,7 @@ def _with_restored_context(saved_context: str, message: str) -> str:
 
 def _load_hook_execution(session_key: str) -> ExecutionContext:
     """Capture a registration's identity without consulting current member labels."""
+    from kiro_crew.dashboard.crew_api_app_turn import is_grants
     from kiro_crew.execution_context import capture_session_execution, execution_from_record
     from kiro_crew.user_json import loads_user_json
 
@@ -240,6 +241,8 @@ def _load_hook_execution(session_key: str) -> ExecutionContext:
         execution = capture_session_execution(session_key)
     if execution.memory_mode != "persistent":
         raise ValueError("Hook registration is disabled for this session mode")
+    if is_grants(execution.app):
+        raise ValueError("Hook registration belongs to a session of an app's grant")
     return execution
 
 

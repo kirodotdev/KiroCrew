@@ -12,7 +12,7 @@ import subprocess
 import sys
 import threading
 import time
-from pathlib import Path
+from pathlib import Path, PurePath
 
 import pytest
 from test_agent_scratch import _GIT, _git, _no_git_for_the_sweep
@@ -1608,6 +1608,63 @@ def test_tool_temp_files_at_the_top_do_not_keep_the_tree(home: Path, upstream: P
     assert _sweep() == 1
     assert not path.exists()
     assert len(_entries(home)) == 1
+
+
+def test_the_loose_file_scan_does_not_grow_with_the_tool_spools(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # A real tree held over a million files and hundreds of spools: comparing each file
+    # with each spool kept one gateway thread at full CPU.
+    tree = tmp_path / "tree"
+    for folder in ("work/deep", "clone/.git", "clone/src", "toolbox-telemetry-emf1/a", "kiro-log"):
+        (tree / folder).mkdir(parents=True)
+        (tree / folder / "f.txt").write_text("x")
+    for index in range(20):
+        (tree / "work" / "deep" / f"{index}.txt").write_text("x")
+    reads: list[PurePath] = []
+    parents = PurePath.parents.fget
+    scanner = threading.get_ident()
+
+    def counted(path: PurePath):
+        if threading.get_ident() == scanner:
+            reads.append(path)
+        return parents(path)
+
+    def scan(spools: int) -> int:
+        for index in range(spools):
+            (tree / f"mcs-telemetry-l1-{index}.log").write_text("{}")
+        reads.clear()
+        loose: list[Path] = []
+        with monkeypatch.context() as patched:
+            patched.setattr(PurePath, "parents", property(counted))
+            assert sc._repositories(tree, loose) == [(tree / "clone", False)]
+        assert {f.parent for f in loose} == {tree / "work" / "deep"}
+        assert len(loose) == 21
+        return len(reads)
+
+    assert scan(spools=5) == scan(spools=50)
+
+
+def test_a_loose_file_whose_path_equals_a_checkout_is_still_listed(tmp_path: Path) -> None:
+    # `_` and `-` stand in for the two cases of a letter: on Windows such paths are equal,
+    # yet a case-sensitive folder holds both.
+    class Tree(type(Path())):
+        def __eq__(self, other: object) -> bool:
+            return str(self).replace("_", "-") == str(other).replace("_", "-")
+
+        def __hash__(self) -> int:
+            return hash(str(self).replace("_", "-"))
+
+    tree = Tree(tmp_path / "tree")
+    (tree / "my-repo" / ".git").mkdir(parents=True)
+    (tree / "my-repo" / ".git" / "HEAD").write_text("x")
+    (tree / "my_repo").write_text("x")
+    assert tree / "my-repo" == tree / "my_repo"
+
+    loose: list[Path] = []
+    sc._repositories(tree, loose)
+
+    assert [f.name for f in loose] == ["my_repo"]
 
 
 def test_a_checkout_named_like_a_tool_spool_is_still_saved(home: Path, upstream: Path) -> None:

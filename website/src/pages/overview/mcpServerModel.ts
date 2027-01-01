@@ -10,6 +10,10 @@ import { fmtNumber, joinSentences } from '../../i18n/format'
 import type { McpScopePresence, McpServer, McpTempRefusal } from '../../types'
 import { timeAgo } from '../../utils/timeAgo'
 
+/** The page's line on what adding, changing or removing a server does to open chats.
+ *  It also describes the Add and Apply buttons. */
+export const MCP_CHANGE_NOTE_ID = 'mcp-change-restarts-chats'
+
 /** The codes a refused add gives when it is about the name. The oldest answer has none. */
 const NAME_TAKEN: ReadonlySet<string> = new Set(['', 'mcp_server_name_in_use', 'mcp_server_name_ambiguous'])
 
@@ -162,12 +166,12 @@ export type McpAuthState = 'sign_in_required' | 'signed_in' | 'unknown'
  * into "no grant", telling the owner of a working server to sign in again.
  */
 export function mcpAuthState(s: McpServer): McpAuthState {
-  // A server that answers an anonymous handshake can still ask for OAuth on tool
-  // calls, and refuse the grant Crew holds there.
-  if (s.status === 'ok' && s.authCrewHeld && s.authGrantRefused) return 'sign_in_required'
+  // A grant Crew holds that the provider refused is stored but signs nothing in,
+  // whatever an anonymous check says and however old it is. A failed check keeps its
+  // own words, with the sign-in as its fix (`signInMayFix`).
+  if (s.authCrewHeld && s.authGrantRefused && s.enabled !== false && !failedLast(s)) return 'sign_in_required'
   if (!asksForSignIn(s) || !s.authChallenge) return 'unknown'
-  // A grant Crew holds that the provider refused is stored but signs nothing in.
-  if (s.authGrantPresent === true) return s.authCrewHeld && s.authGrantRefused ? 'sign_in_required' : 'signed_in'
+  if (s.authGrantPresent === true) return 'signed_in'
   if (s.authGrantPresent === false) return 'sign_in_required'
   return 'unknown'
 }

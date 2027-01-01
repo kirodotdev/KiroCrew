@@ -23,6 +23,7 @@ from aiohttp import web
 from kiro_crew import model_registry
 from kiro_crew.config.fields import _coerce_bool
 from kiro_crew.cron import (
+    CronPendingMismatch,
     CronStoreBusy,
     CronStoreUnreadable,
     is_valid_timezone,
@@ -41,6 +42,7 @@ from kiro_crew.dashboard.cron_inject import (
     move_cron_job_tab,
 )
 from kiro_crew.dashboard.cron_timeout_field import timeout_secs_from_body
+from kiro_crew.dashboard.handlers import undo_identity_guard as undo_guard
 from kiro_crew.dashboard.handlers._shared import (
     _owner_denial_response,
     require_owner_dashboard_request,
@@ -52,11 +54,13 @@ from kiro_crew.dashboard.handlers.cron_app_agent import (
 from kiro_crew.dashboard.handlers.cron_shared import (
     _CRON_BUSY_BODY,
     _CRON_BUSY_STATUS,
+    ROUTINE_OWNER_ONLY,
     _app_caller,
     _audit_app_cron,
     _cron_unreadable_response,
     _invalid_path_id_response,
     _refuse_foreign_app_job,
+    _refuse_teammate_routine,
     _sel,
 )
 from kiro_crew.dashboard.state import DashboardState
@@ -245,6 +249,22 @@ def _resolve_one_shot_at(
     return at_ts, None
 
 
+def _slack_channel_of(state: DashboardState, session_key: str) -> str:
+    """The channel of the Slack thread *session_key* names, by its live session, else ``""``.
+
+    An engine that starts Crew's MCP servers itself hands them the session key alone, so
+    the ``cron_add`` they forward can name no channel, and only this process knows it.
+    """
+    from kiro_crew.messaging.link import legacy_key
+
+    if legacy_key(session_key) is None:
+        return ""
+    provider = state.sessions.get_provider(session_key)
+    owning_channel = getattr(provider, "_owning_channel_id", None)
+    channel = owning_channel() if callable(owning_channel) else ""
+    return channel if isinstance(channel, str) else ""
+
+
 async def api_cron_tools(request: web.Request) -> web.Response:
     """Run cron tools with ordinary authenticated session routing."""
     if request.get("internal_auth") is not True:
@@ -370,6 +390,12 @@ async def api_cron_tools(request: web.Request) -> web.Response:
             _audit_app_cron(schedule_app, "cron.tools", "denied", APP_JOB_NEEDS_AGENT)
             return web.json_response({"result": f"Error: {APP_JOB_NEEDS_AGENT}"})
 
+    from kiro_crew.dashboard import desktop_routine
+
+    in_apps = name == "cron_add" and arguments.get("works_in_apps") is True
+    not_in_apps = desktop_routine.refusal(state, actual, arguments) if in_apps else ""
+    if in_apps:
+        arguments = desktop_routine.own_fields(arguments)
     presented_token = request.headers.get("X-Session-Token", "")
     # Read while the verified caller's tab is open; cron_add records the answer. A
     # Bot's helper that runs as that Bot records the Bot's thread as the owner, so
@@ -378,13 +404,29 @@ async def api_cron_tools(request: web.Request) -> web.Response:
     if bot_thread and not await asyncio.to_thread(runs_as_bot_of, actual, bot_thread):
         bot_thread = ""
     caller_is_person_tab = name == "cron_add" and is_person_tab(state, bot_thread or actual)
+    caller_channel = _slack_channel_of(state, actual) if name == "cron_add" else ""
+    from kiro_crew.dashboard.cron_creator_agents import creating_agents, recorded_agents
+
+    # Read on the loop, where the run registry is changed.
+    agents = creating_agents(state, actual) if name == "cron_add" else ()
+    if name == "cron_add" and not agents:
+        agents = await asyncio.to_thread(recorded_agents, actual)
     loop = asyncio.get_running_loop()
     # An unreadable store loads as an EMPTY list, which the tools would answer as
     # "No cron jobs." or "job not found". Refresh first, then probe, so the probe
     # reads the latch that this same refresh set or cleared. cron_add already
     # refuses an unreadable store itself, after its channel-agent containment and
     # capability gate, so it keeps that order.
-    store_refusal = ""
+    store_refusal = not_in_apps
+    if name == "cron_resume":
+        try:  # the id the tool will use
+            arguments = mcp_cron._validate_args(name, arguments)
+        except ValidationError:
+            arguments = {}  # the tool says what is missing
+        owners = await _refuse_teammate_routine(request, str(arguments.get("job_id") or ""))
+        if owners is not None:
+            busy = _CRON_BUSY_BODY["error"]  # nobody could look whose job it is
+            store_refusal = f"Error: {ROUTINE_OWNER_ONLY if owners.status == 403 else busy}"
     crons = getattr(state, "crons", None)
     if crons is not None and name != "cron_add":
         await crons.list_jobs_async(True)
@@ -393,7 +435,11 @@ async def api_cron_tools(request: web.Request) -> web.Response:
         except CronStoreUnreadable as exc:
             store_refusal = f"Error: {exc}"
 
+    started = False
+
     def dispatch(refusal: str = "") -> str:
+        nonlocal started
+        started = True
         # A tool that calls back into the gateway (cron_add creating a missing
         # folder through POST /api/cron-folders) must name the same session
         # behind an attestation, or that route answers it as a caller it cannot
@@ -412,10 +458,13 @@ async def api_cron_tools(request: web.Request) -> web.Response:
             CallerContext(
                 session_key=actual,
                 session_type=actual.partition(":")[0],
+                channel_id=caller_channel,
                 from_gateway=True,
                 session_token=token,
                 person_tab=caller_is_person_tab,
                 bot_thread_key=bot_thread,
+                works_in_apps=in_apps,
+                agents=agents,
             )
         )
         # The chat folder a cron_add/cron_update names is checked, held and its
@@ -445,18 +494,22 @@ async def api_cron_tools(request: web.Request) -> web.Response:
     try:
         result = await run_cron_tool_call(dispatch)
     except Exception as exc:
+        not_run = ""
         if isinstance(exc, CronQueueTimeout):
-            # The call never started, so record it here as this caller's failed
-            # invocation, off the loop because the audit row is a write.
             not_run = (
                 f"Error: the cron tool got no worker within {exc.waited:.0f}s and was not run."
             )
+        else:
+            logger.exception("Cron tool dispatch failed")
+            if not started:  # the host refused the pool's threads, say
+                not_run = "Error: the cron tool could not be given to a worker and was not run."
+        if not_run:
+            # The call never started, so record it here as this caller's failed
+            # invocation, off the loop because the audit row is a write.
             try:
                 await asyncio.to_thread(dispatch, not_run)
             except Exception:
                 logger.exception("Recording a cron tool call that was not run failed")
-        else:
-            logger.exception("Cron tool dispatch failed")
         return web.json_response(
             {
                 "error": "The cron tool did not finish. Check cron_list before retrying a mutation.",
@@ -468,6 +521,8 @@ async def api_cron_tools(request: web.Request) -> web.Response:
     # gateway's runs, so the runs of the jobs it reports removed end here.
     if crons is not None:
         await end_removed_runs(crons, request.get(mcp_cron.REMOVED_JOB_IDS, ()))
+    if in_apps and not result.startswith("Error"):
+        result += desktop_routine.MADE
     state.push_refresh("crons")
     return web.json_response({"result": result})
 
@@ -916,6 +971,14 @@ async def api_crons_create(request: web.Request) -> web.Response:
     if body_err is not None:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
+    if "hook" in body:
+        # A hook job runs an app's own backend hook; only that app makes one, through
+        # ctx.cron or its app.json (``cron_service.fields.check_hook_job``).
+        from kiro_crew.cron_service.fields import HOOK_JOB_APP_ONLY
+
+        return web.json_response(
+            {"error": HOOK_JOB_APP_ONLY, "code": "hook_job_app_only"}, status=400
+        )
     # Type-validate every string field BEFORE calling string methods on it.
     # A JSON array/dict/int in these fields would otherwise raise AttributeError
     # (.strip() on a non-str) -> HTTP 500. validate_string_field enforces
@@ -1569,6 +1632,12 @@ async def api_cron_update(request: web.Request) -> web.Response:
     refused = _refuse_app_auto_approval(request, kwargs.get("approval_mode"), "crons.update")
     if refused is not None:
         return refused
+    from kiro_crew.cron_service.approval_modes import requests_grant
+
+    if requests_grant(kwargs.get("approval_mode")):
+        refused = await _refuse_teammate_routine(request, job_id)
+        if refused is not None:
+            return refused
     # Same lenient read as create for the four side-effect-free bool flags PATCH
     # passes through to a later bool(): "false" is read as False, and a string or
     # odd value adds a warning instead of being rejected. persistent_session is
@@ -1831,12 +1900,24 @@ async def api_cron_update(request: web.Request) -> web.Response:
     # job does turns it off in the same write, as the MCP ``cron_update`` tool does.
     if request.get("app") and _APP_AUTO_RESETTING_FIELDS.intersection(kwargs):
         kwargs["approval_mode"] = ""
+    from kiro_crew.dashboard.handlers.change_cards import is_admitted_card_step
+    from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
+    from kiro_crew.dashboard.owner_identity import is_host_owner_dashboard_request
+
+    # The owner's own edit of a routine's words or time leaves it their routine. An update card
+    # is an agent's edit, which the owner only allowed.
+    own_hand = not (relayed_by_pane(request) or is_admitted_card_step(request))
+    if own_hand and is_host_owner_dashboard_request(request):
+        kwargs["by_owner"] = True
+    undo_guard.arm_cron_update(request, kwargs)
     try:
         job = await _persist_holding_folder(
             state,
             str(kwargs.get("chat_folder_id") or ""),
             lambda: state.crons.update_job_async(job_id, **kwargs),
         )
+    except CronPendingMismatch as exc:
+        return undo_guard.cron_mismatch_answer(kwargs, exc)
     except _ChatFolderGone:
         return _unknown_chat_folder_response()
     except CronStoreBusy:
@@ -1893,6 +1974,8 @@ async def api_cron_enable(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "enabled must be a boolean", "code": "invalid_enabled"}, status=400
         )
+    if enabled and (owners := await _refuse_teammate_routine(request, job_id)) is not None:
+        return owners
     from kiro_crew.cron import CronTurnOnRefused
 
     try:

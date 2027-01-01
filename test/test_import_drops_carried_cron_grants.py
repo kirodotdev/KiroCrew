@@ -77,6 +77,13 @@ def test_an_imported_job_loses_the_person_tab_mark(tmp_path):
     assert not restored.get("person_owner_key")
 
 
+def test_an_imported_routine_loses_its_mark_and_arrives_paused(tmp_path):
+    restored = _import(tmp_path, _message_job(works_in_apps=True))
+
+    assert "works_in_apps" not in restored
+    assert restored["enabled"] is False and restored["user_paused"] is True
+
+
 def test_an_imported_job_loses_its_own_auto_approval(tmp_path):
     restored = _import(tmp_path, _message_job(approval_mode="auto", owner_approval_mode="trust"))
 

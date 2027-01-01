@@ -319,14 +319,15 @@ async def _turn_backend(sessions: Any, key: str) -> str | None:
     return await app_agent_turn_backend(sessions, key)
 
 
-async def _start_on_auto(provider: Any, key: str) -> None:
-    """Move a Bot turn's KAS session that started on a concrete model onto its Auto pin.
+async def start_on_auto(provider: Any, key: str) -> None:
+    """Move a KAS session that started on a concrete model onto its Auto pin.
 
     A start sends nothing for ``auto`` (``acp_effective_model`` reads it as nothing
     pinned), so a KAS start inherits kiro-cli's ``chat.defaultModel``; a hand-off's slot
     moves it back before its first prompt (``model_fallback._reassert_explicit_auto``).
     Here too, only when the ids that judge the pick list ``auto`` (``session_lists_auto``).
-    Best effort: a failed switch leaves the turn on the model it has.
+    Best effort: a failed switch leaves the turn on the model it has. A Side Chat turn and
+    a thread reply call it too (``dashboard.side_model_pick``).
     """
     from kiro_crew.agent_sdk.capabilities import capabilities_of
     from kiro_crew.agent_sdk.kas_model_catalog import session_lists_auto
@@ -343,7 +344,7 @@ async def _start_on_auto(provider: Any, key: str) -> None:
         await provider.set_model("auto")
     except Exception as exc:  # noqa: BLE001 - the turn runs on the model it has
         logger.warning(
-            "Bot turn %s is pinned to auto but stays on %s: %s",
+            "Session %s is pinned to auto but stays on %s: %s",
             key,
             running,
             redact_log_via_context(str(exc)),
@@ -377,6 +378,9 @@ def _claim_refusal(app: str, provider: Any, launch: str) -> str | None:
 
 async def _refuse_unsettled(_event: Any) -> bool:
     """The approver of a turn with no gateway prompt: a call nobody can ask about is refused."""
+    from kiro_crew.llm_helpers import note_host_declined
+
+    note_host_declined()
     return False
 
 
@@ -896,7 +900,7 @@ class AgentTurnSDK:
                 raise self._refuse(running, "the session does not run the Bot's worker")
             await verify_open(sessions)
             if model == "auto":
-                await _start_on_auto(provider, key)
+                await start_on_auto(provider, key)
         except BaseException:
             await self._end(sessions, key)
             raise

@@ -90,10 +90,13 @@ class _State:
     async def _rewrite_notifications_async(self) -> None:
         self.rewrites += 1
 
-    async def ack_notification(self, ts: str) -> bool:
+    async def ack_notification(self, ts: str, *, fields: dict | None = None) -> bool:
+        # As the coordinator: the log is written first, and memory changes once that lands.
+        if await self._rewrite_notifications_async() is False:
+            return False
         for note in self._notification_log:
             if note.get("ts") == ts:
-                note["acked"] = True
+                note.update({**(fields or {}), "acked": True})
                 return True
         return False
 

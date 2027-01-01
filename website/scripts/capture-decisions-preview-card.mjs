@@ -32,9 +32,6 @@
  *   decisions-detail-compaction-needs-ok-light.png
  *                                           the whole-transcript switch, off.
  *   decisions-detail-message-steer-light.png a panel for a point needing no scope.
- *   decisions-detail-voice-addressed-{light,dark}.png
- *                                           voice.addressed's panel with its
- *                                           desktop-speech switch off.
  *   decisions-global-open-light.png          the shared block: address, credential,
  *                                           sampled share and the history ceiling.
  *   decisions-off-light.png                  a keystone reading `enabled: false`.
@@ -123,7 +120,6 @@ const POINTS = [
   // reports it active on that provider whatever the keystone says, exactly as
   // `_points` does.
   { id: 'nudge.wake', needs_scope: null, config_keys: [] },
-  { id: 'voice.addressed', needs_scope: 'desktop_text', config_keys: [] },
 ]
 
 // Status is resolved PER SCOPE, as the gateway resolves it: a row says whether ITS
@@ -142,8 +138,8 @@ const JUDGE_POINT = 'nudge.wake'
  */
 const judgeLane = judgeProvider => (judgeProvider === 'jev' ? 'jev' : 'llm')
 
-const pointRows = ({ enabled, permits, compaction, memoryText, desktopText, judgeProvider }) => {
-  const granted = { compaction, memory_text: memoryText, desktop_text: desktopText }
+const pointRows = ({ enabled, permits, compaction, memoryText, judgeProvider }) => {
+  const granted = { compaction, memory_text: memoryText }
   return POINTS.map(p => {
     if (p.id !== JUDGE_POINT) {
       return {
@@ -182,7 +178,6 @@ const POINT_NAMES = {
   'compaction.keep': 'Which tool calls a compaction would keep',
   'memory.recall': 'Which recalled memories reach the prompt',
   'nudge.wake': 'Quiet check-ins: wake or skip',
-  'voice.addressed': 'Voice: speech meant for Kiro Crew',
 }
 
 const STATUS_WORDS = { active: 'Switched on', needs_scope: 'Needs your OK', off: 'Off' }
@@ -209,7 +204,6 @@ const consentPayload = ({
   permits,
   tool_args = false,
   compaction = false,
-  desktop_text = false,
   history_budget_chars = 0,
   points,
   judgeProvider = 'auto',
@@ -224,7 +218,6 @@ const consentPayload = ({
     // The whole-transcript scope, cleared with the switch exactly as the keystone
     // clears it.
     compaction: enabled ? compaction : false,
-    desktop_text: enabled ? desktop_text : false,
     // The reviewed ceiling, which is what the card draws and writes. Cleared with the
     // switch, exactly as the keystone clears it, so an off frame shows 0.
     history_budget_chars: enabled ? history_budget_chars : 0,
@@ -237,7 +230,6 @@ const consentPayload = ({
           enabled,
           permits: allowed,
           compaction,
-          desktopText: desktop_text,
           judgeProvider,
         }),
       }),
@@ -351,7 +343,7 @@ async function main() {
               // `if` per name, so a scope this build adds is carried here too.
               if (typeof state === 'object') {
                 if ('enabled' in sent) state.enabled = sent.enabled === true
-                for (const scope of ['tool_args', 'compaction', 'desktop_text']) {
+                for (const scope of ['tool_args', 'compaction']) {
                   if (scope in sent) state[scope] = sent[scope] === true
                 }
                 if ('history_budget_chars' in sent) {
@@ -761,34 +753,6 @@ async function main() {
     await page.context().close()
   }
 
-  /* ── DETAIL: voice.addressed, its desktop-speech switch off, both themes ── */
-  for (const theme of ['light', 'dark']) {
-    const page = await openPage({
-      theme,
-      config: withDecisions(),
-      consent: { enabled: true, tool_args: true, desktop_text: false },
-      secrets: ['TYPESAFE_API_KEY'],
-    })
-    await page.goto(base + '/settings/developer', { waitUntil: 'domcontentloaded' })
-    await settled(page, { enabled: true })
-    await requirePointList(page, ALL_RUNNING)
-    const voice = await openPoint(page, 'Voice: speech meant for Kiro Crew')
-    // Off until the owner turns it on: what is heard on the desktop may be other
-    // people, so this scope is never granted by the main switch alone.
-    const heard = voice.getByRole('switch', { name: /hears on the desktop/i })
-    await heard.waitFor({ state: 'visible', timeout: 5000 })
-    if ((await heard.getAttribute('aria-checked')) !== 'false') {
-      throw new Error('the desktop-speech switch is showing a grant the keystone does not record')
-    }
-    await voice.getByText(/the OK this needs/i).waitFor({ state: 'visible', timeout: 5000 })
-    // What leaves the machine is on the row; what is kept and the off state are in its tip.
-    await voice.getByText(/other people talking/i).first().waitFor({ state: 'visible', timeout: 5000 })
-    await voice.getByTitle(/never kept/i).first().waitFor({ state: 'visible', timeout: 5000 })
-    await requireFramed(page, voice, "voice.addressed's panel, awaiting its OK")
-    await save(page, `decisions-detail-voice-addressed-${theme}`)
-    await page.context().close()
-  }
-
   /* ── DETAIL: compaction.keep, needing its OK and then granted ───────────── */
   {
     // The WIDEST consent this card governs, and the panel a reader has to be able to
@@ -1035,10 +999,12 @@ async function main() {
         `the card does not state the address config names now; mono values: ${JSON.stringify(movedMono)}`,
       )
     }
-    if (statesEndpoint(movedMono, JEV_ENDPOINT)) {
+    // The warning names the consented address; the "Sent to" line, the one in force, does not.
+    const sentTo = page.getByTestId('decisions-sent-to')
+    if (statesEndpoint(await sentTo.locator('span.font-mono').allTextContents(), JEV_ENDPOINT)) {
       throw new Error('the card is still showing the consented address as the one in force')
     }
-    await requireFramed(page, page.getByText(MOVED_ENDPOINT, { exact: true }), 'the sent-to line')
+    await requireFramed(page, sentTo, 'the sent-to line')
     await save(page, 'decisions-endpoint-moved-light')
     await page.context().close()
   }

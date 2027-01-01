@@ -30,6 +30,10 @@ from kiro_crew.mcp_tools.spawn import _SubAgentsStep, spawn_sub_agents
 from kiro_crew.subagent import SubagentInfo
 from kiro_crew.subagent_ending import STOPPED_AS_IT_FINISHED, STOPPED_BEFORE_COMPLETING
 
+PERSON_SAID_NO = (
+    "The person rejected the start of this sub-agent. It did not run. Do not start it, "
+    "or another sub-agent for the same work, again unless the person asks for it."
+)
 PARTIAL = "Looked at 3 of 40 modules so far: a.py, b.py, c.py"
 FINISHED = "Audited all 40 modules: no findings."
 PARENT = "dashboard:chat-1"
@@ -161,3 +165,45 @@ def test_a_finished_run_still_reads_as_finished(monkeypatch):
     assert "abc123  [done]" in listing
     record = _wave_record(_manager_with(stopped=False), monkeypatch)
     assert record["status"] == "completed" and record["text"] == FINISHED
+
+
+def test_a_rejected_start_is_told_as_the_persons_no_on_every_read(monkeypatch):
+    """``spawn_status``, ``spawn_list`` and ``spawn_sub_agents`` say who said no and what follows."""
+    from kiro_crew.subagent_ending import mark_start_rejected
+
+    def rejected():
+        mgr = _manager_with(stopped=False)
+        info = mgr._agents["abc123"]
+        info.result = ""
+        mark_start_rejected(info)
+        return mgr
+
+    data = _route(mod.api_spawn_status, rejected(), match_info={"agent_id": "abc123"})
+    assert (data["outcome"], data["start_rejected"], data["error"]) == ("stopped", True, "")
+    status = _read("spawn_status", {"agent_id": "abc123"}, rejected())
+    assert status.startswith(f"[STOPPED · {PERSON_SAID_NO}]\n")
+    listed = _read("spawn_list", {}, rejected())
+    assert "abc123  [stopped: the person rejected its start]" in listed
+    assert PERSON_SAID_NO in listed
+    record = _wave_record(rejected(), monkeypatch)
+    assert (record["status"], record["note"]) == ("stopped", PERSON_SAID_NO)
+    row = mcp_core.sel().log_tool_invocation.call_args.kwargs
+    assert (row["outcome"], row["metadata"]["completed"], row["metadata"]["stopped"]) == (
+        "partial",
+        0,
+        1,
+    )
+
+
+def test_a_plain_stop_carries_no_start_rejected_field():
+    data = _route(
+        mod.api_spawn_status, _manager_with(stopped=True), match_info={"agent_id": "abc123"}
+    )
+    assert "start_rejected" not in data
+
+
+def test_the_cli_list_says_the_start_was_rejected():
+    from kiro_crew.cli_commands_gateway_api import _spawn_done_status
+
+    row = {"outcome": "stopped", "error": "", "start_rejected": True}
+    assert _spawn_done_status(row) == ("⏹", "  (start rejected)")

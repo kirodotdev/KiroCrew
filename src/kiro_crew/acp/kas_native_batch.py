@@ -145,9 +145,13 @@ def native_batch(
 
 
 def name_left_out(
-    custom_agents: list[dict[str, Any]], agent: str, names: Iterable[str]
+    custom_agents: list[dict[str, Any]],
+    agent: str,
+    names: Iterable[str],
+    reasons: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """*custom_agents* with *names* denied by name to *agent*'s sub-agent tool.
+    """*custom_agents* with *names* denied by name to *agent*'s sub-agent tool, each
+    with its *reasons* entry in the deny's security event.
 
     *names* are the person's own agents the default agent's mount found and left
     out. The mount's deny on every name already refuses them, and the engine quotes
@@ -161,7 +165,7 @@ def name_left_out(
     left_out = sorted(set(names))
     if not left_out or not any(a.get("id") == KAS_HELPER_AGENT for a in custom_agents):
         return custom_agents
-    denied = kas_subagent_targets.deny_refused_targets(custom_agents, agent, left_out)
+    denied = kas_subagent_targets.deny_refused_targets(custom_agents, agent, left_out, reasons)
     return mount_deny_last(denied, agent)
 
 

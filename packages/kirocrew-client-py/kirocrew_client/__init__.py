@@ -40,7 +40,7 @@ from __future__ import annotations
 import importlib
 from typing import TYPE_CHECKING, Any
 
-__version__ = "1.0.0a1"
+__version__ = "1.0.0a2"
 
 if TYPE_CHECKING:
     from . import host_local

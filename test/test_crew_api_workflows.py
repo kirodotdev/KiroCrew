@@ -22,7 +22,6 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import test_crew_api_app_credential as kit
-import yaml
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
@@ -31,6 +30,7 @@ from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
 from jsonschema import Draft202012Validator
 from taskrunner_helpers import _make_mock_sessions
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.dashboard import crew_api_auth
 from kiro_crew.dashboard import crew_api_idempotency as idempotency
@@ -64,7 +64,7 @@ SCOPE = "workflows:run"
 ENTITLEMENT = "workflows.run"
 KEYS = (cw.LIST_KEY, cw.START_KEY, cw.READ_KEY, cw.CANCEL_KEY)
 _SPEC = Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api"
-_COMPONENTS = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))["components"]
+_COMPONENTS = load_yaml_file(_SPEC / "components.yaml")["components"]
 
 
 class _Service:
@@ -986,6 +986,42 @@ async def test_a_key_whose_run_was_cancelled_by_a_pause_starts_no_second_run(
     assert len(world.svc.calls) == 1
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost", ["paused", "unreadable"])
+async def test_a_run_that_finished_before_its_start_was_refused_is_answered_finished_and_kept(
+    store, clock, world, monkeypatch, lost
+) -> None:
+    """The run is over when the check after its start refuses the app: the app is told what
+    happened to it, without its result, and the same key finds that run."""
+    credential = _app_credential(store, clock)
+    headers = {"Idempotency-Key": "nightly-1"}
+    real = world.svc.start_definition
+    world.svc.release.set()
+
+    with monkeypatch.context() as refusing:
+
+        async def finishes_first(ref, **kwargs):
+            out = await real(ref, **kwargs)
+            handle = world.svc.registry.get(out["run_id"])
+            await handle.task
+            handle.result = {"answer": "not for this app now"}
+            if lost == "paused":
+                world.ended.add(credential.grant_id)
+            else:
+                refusing.setattr(cw, "_grant_works", _unreadable)
+            return out
+
+        refusing.setattr(world.svc, "start_definition", finishes_first)
+        first = await _start(world, {"workflow": "nightly"}, credential, headers)
+    world.ended.discard(credential.grant_id)
+    again = await _start(world, {"workflow": "nightly"}, credential, headers)
+    assert (first[0], first[1]["status"], first[1]["error"]) == (202, "finished", None)
+    assert "result" not in first[1]
+    assert again == first
+    assert [handle.status for handle in world.svc.registry.handles()] == ["finished"]
+    assert len(world.svc.calls) == 1
+
+
 def _unreadable(_grant_id: str) -> bool:
     raise OSError("disk")
 
@@ -1204,7 +1240,7 @@ async def test_the_service_names_the_run_before_it_runs(
     if task is not None:
         await await_until(task, what="the workflow run")
     if source_format == "task-plan":
-        await runner._tasks[out["task_id"]]
+        await await_until(runner._tasks[out["task_id"]], what="the task-plan run")
     assert named == ran == [out["run_id"]]
 
 
@@ -1232,9 +1268,13 @@ def plan_world(world, tmp_path, task_runner_on):
     world.runner, world.work_dir = runner, work_dir
     world.release, svc.release = world.svc.release, world.svc.release
     world.svc = svc
-    world.restored = lambda: list(
-        TaskRunner(sessions=sessions, auto_test=False, work_dir=work_dir)._runs
-    )
+
+    def restored() -> list[str]:
+        # On Windows a read that meets a run's snapshot replace fails, and the load starts empty.
+        assert all(task.done() for task in runner._tasks.values()), "a run still writes runs.json"
+        return list(TaskRunner(sessions=sessions, auto_test=False, work_dir=work_dir)._runs)
+
+    world.restored = restored
     return world
 
 
@@ -1263,9 +1303,9 @@ async def test_a_task_plan_stopped_around_its_key_leaves_no_plan(
     assert plan_world.svc.registry.handles() == [] and not list(plan_world.work_dir.glob("plan_*"))
     plan_world.idem = idempotency.IdempotencyStore(directory=plan_world.idem.directory)
     status, body = await _start(plan_world, {"workflow": "nightly"}, headers=_KEYED)
+    await await_until(asyncio.gather(*plan_world.runner._tasks.values()), what="the started run")
     if stopped == "before the key":
         assert (status, len(plan_world.restored())) == (202, 1)
-        await asyncio.gather(*plan_world.runner._tasks.values())
     else:
         assert (status, body["error"]["code"]) == (404, "idempotency_result_gone")
         assert plan_world.restored() == []
@@ -1295,6 +1335,7 @@ async def test_a_task_plan_on_a_full_disk_is_never_there_twice(
     assert plan_world.ran == []
     kept = [handle.run_id for handle in plan_world.svc.registry.handles()]
     status, body = await _start(plan_world, {"workflow": "nightly"}, headers=_KEYED)
+    await await_until(asyncio.gather(*runner._tasks.values()), what="the started run")
     assert (status, len(runner._runs), len(plan_world.restored())) == (202, 1, 1)
     if full_from == "the start":
         # The disk took the plan and not its removal: the key names the plan that is there.
@@ -1302,7 +1343,6 @@ async def test_a_task_plan_on_a_full_disk_is_never_there_twice(
         assert plan_world.ran == []
     else:
         assert kept == []
-        await asyncio.gather(*runner._tasks.values())
         assert [body["id"]] == [cw.public_id(run_id) for run_id in plan_world.ran]
 
 
@@ -1337,7 +1377,7 @@ async def test_a_task_plan_that_gets_no_run_id_does_not_start(plan_world, monkey
     assert (status, body["error"]["code"]) == (503, "instance_unavailable")
     assert (plan_world.runner._runs, plan_world.runner._tasks, plan_world.ran) == ({}, {}, [])
     status, _body = await _start(plan_world, {"workflow": "nightly"}, headers=_KEYED)
-    await asyncio.gather(*plan_world.runner._tasks.values())
+    await await_until(asyncio.gather(*plan_world.runner._tasks.values()), what="the started run")
     assert (status, len(plan_world.ran)) == (202, 1)
 
 
@@ -1509,3 +1549,204 @@ async def test_a_teammate_who_passes_the_owner_gate_cannot_allow_apps(
     )
     assert (status, body["code"]) == (403, "owner_only")
     assert not apps_may_run(library.get(created["id"]))
+
+
+#: What a start answers when access goes after its first check and before the run starts.
+_LOST_BEFORE_START = {
+    "revoked": (401, "token_revoked"),
+    "paused": (403, "grant_paused"),
+    "scope removed": (403, "insufficient_scope"),
+    "grant unreadable": (503, "instance_unavailable"),
+}
+
+
+def _lose_access(patch: Any, world: Any, grant_id: str, lost: str) -> None:
+    if lost == "revoked":
+        world.ended.add(grant_id)
+    elif lost == "grant unreadable":
+        patch.setattr(cw, "_grant_works", _unreadable)
+    else:
+        code = _LOST_BEFORE_START[lost][1]
+        denied = contract_error(403, code, "taken away", "req_1")
+        patch.setattr(crew_api_auth, "credential_refusal", AsyncMock(return_value=denied))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("during", ["context capture", "admission", "key write"])
+@pytest.mark.parametrize("lost", sorted(_LOST_BEFORE_START))
+async def test_access_lost_after_the_first_check_starts_no_run_and_frees_the_slot(
+    store, clock, world, monkeypatch, during, lost
+) -> None:
+    """The context capture, the admission and the key's write come after the first check:
+    a start judged again right before the run starts nothing, gives its slot back,
+    answers the refusal and keeps nothing for the key."""
+    from kiro_crew import workflow_memory
+    from kiro_crew.dashboard.handlers import workflows as handlers
+
+    credential = _app_credential(store, clock)
+    headers = {"Idempotency-Key": "nightly-1"}
+    abandoned: list[bool] = []
+    capture = workflow_memory.capture_execution
+    admit = handlers._admit_workflow_run
+    keep = cw.idempotency.keep_first
+
+    with monkeypatch.context() as patch:
+
+        def captures_as_access_goes() -> Any:
+            if during == "context capture":
+                _lose_access(patch, world, credential.grant_id, lost)
+            return capture()
+
+        async def admits_as_access_goes(*args: Any, **kwargs: Any) -> Any:
+            admission = await admit(*args, **kwargs)
+            give_back = admission.abandon
+
+            async def abandon() -> None:
+                abandoned.append(True)
+                await give_back()
+
+            patch.setattr(admission, "abandon", abandon)
+            if during == "admission":
+                _lose_access(patch, world, credential.grant_id, lost)
+            return admission
+
+        async def keeps_as_access_goes(request: Any, run_id: str) -> None:
+            await keep(request, run_id)
+            if during == "key write":
+                _lose_access(patch, world, credential.grant_id, lost)
+
+        patch.setattr(cw.idempotency, "keep_first", keeps_as_access_goes)
+        patch.setattr(workflow_memory, "capture_execution", captures_as_access_goes)
+        patch.setattr(handlers, "_admit_workflow_run", admits_as_access_goes)
+        status, body = await _start(world, {"workflow": "nightly"}, credential, headers)
+        assert (status, body["error"]["code"]) == _LOST_BEFORE_START[lost]
+        assert world.svc.registry.handles() == []
+        assert abandoned == [True]
+    world.ended.discard(credential.grant_id)
+    # Access is back: the same key starts one run.
+    status, body = await _start(world, {"workflow": "nightly"}, credential, headers)
+    assert (status, body["status"], len(world.svc.registry.handles())) == (202, "running", 1)
+
+
+@pytest.mark.asyncio
+async def test_a_start_refused_before_the_run_whose_slot_release_fails_is_that_refusal(
+    store, clock, world, monkeypatch
+) -> None:
+    """Giving the slot back can fail after the last check refused the start: the answer
+    is still that refusal, not a retryable 503, and no run starts."""
+    from kiro_crew.dashboard.handlers import workflows as handlers
+
+    credential = _app_credential(store, clock)
+    admit = handlers._admit_workflow_run
+
+    async def admits_as_access_goes(*args: Any, **kwargs: Any) -> Any:
+        admission = await admit(*args, **kwargs)
+
+        async def abandon() -> None:
+            raise RuntimeError("slot store unavailable")
+
+        monkeypatch.setattr(admission, "abandon", abandon)
+        _lose_access(monkeypatch, world, credential.grant_id, "paused")
+        return admission
+
+    monkeypatch.setattr(handlers, "_admit_workflow_run", admits_as_access_goes)
+    status, body = await _start(world, {"workflow": "nightly"}, credential)
+    assert (status, body["error"]["code"]) == (403, "grant_paused")
+    assert world.svc.registry.handles() == []
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_finished_as_access_went_is_answered_finished_and_kept(
+    store, clock, world, monkeypatch
+) -> None:
+    """Access goes while the run starts, and the run ends before the check after the
+    start: nothing is left to cancel, the start answers the finished run without its
+    result, and the same key answers it again."""
+    credential = _app_credential(store, clock)
+    headers = {"Idempotency-Key": "nightly-1"}
+    real = world.svc.start_definition
+
+    async def finishes_as_access_goes(ref, **kwargs):
+        out = await real(ref, **kwargs)
+        world.svc.release.set()
+        await world.svc.registry.get(out["run_id"]).task
+        world.ended.add(credential.grant_id)
+        return out
+
+    monkeypatch.setattr(world.svc, "start_definition", finishes_as_access_goes)
+    first = await _start(world, {"workflow": "nightly"}, credential, headers)
+    world.ended.discard(credential.grant_id)
+    again = await _start(world, {"workflow": "nightly"}, credential, headers)
+    _run(first[1])
+    assert (first[0], first[1]["status"], first[1]["error"]) == (202, "finished", None)
+    assert "result" not in first[1]
+    assert again == first
+    assert len(world.svc.calls) == 1
+
+
+async def _cancel_as_access_goes(
+    store, world, monkeypatch, token: str, lost: str, *, finished: bool
+) -> tuple[int, Any]:
+    """Cancel the app's one run, taking its access away (*lost*) as the cancel settles."""
+    credential = store.verify(token)
+    _s, run = await _start(world, {"workflow": "nightly"}, credential)
+    if finished:
+        world.svc.release.set()
+        await world.svc.registry.handles()[0].task
+    settle = cw._cancel_and_settle
+
+    async def settles_as_access_goes(svc: Any, *handles: Any) -> None:
+        await settle(svc, *handles)
+        if lost == "revoked":
+            assert store.revoke_grant(credential.grant_id, caller=OWNER) is True
+        elif lost == "paused":
+            assert store.update(credential.grant_id, pause=True, bots=None, caller=OWNER)
+        elif lost == "scope removed":
+            assert store.update(
+                credential.grant_id, pause=False, bots=None, caller=OWNER, entitlements=[]
+            )
+        elif lost == "grant unreadable":
+            monkeypatch.setattr(la, "gateway_local_authorization", Mock(side_effect=OSError))
+
+    monkeypatch.setattr(cw, "_cancel_and_settle", settles_as_access_goes)
+    monkeypatch.setattr(crew_api_auth, "credential_refusal", _JUDGE)
+    monkeypatch.setattr(crew_api_auth, "sel", lambda: world.audit)
+    request = _request(
+        world, "POST", cw.CANCEL_PATH, match={"run_id": run["id"]}, headers=kit._bearer(token)
+    )
+    return await _call(cw.api_workflow_run_cancel, _as_app(request, credential))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finished", [False, True])
+@pytest.mark.parametrize("lost", ["revoked", "paused", "scope removed", "grant unreadable"])
+async def test_a_cancel_whose_access_went_meanwhile_answers_the_run_without_its_text(
+    store, clock, world, monkeypatch, lost, finished
+) -> None:
+    """The cancel is made, so it answers 200; the run's result and error text are left
+    out once the app may not read the run."""
+    token = _grant(store, clock, [ENTITLEMENT])["access_token"]
+    status, body = await _cancel_as_access_goes(
+        store, world, monkeypatch, token, lost, finished=finished
+    )
+    ended = "finished" if finished else "cancelled"
+    _run(body)
+    assert (status, body["status"], body["error"]) == (200, ended, None)
+    assert "result" not in body
+    assert [h.status for h in world.svc.registry.handles()] == [ended]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finished", [False, True])
+async def test_a_cancel_whose_access_holds_answers_the_whole_run(
+    store, clock, world, monkeypatch, finished
+) -> None:
+    token = _grant(store, clock, [ENTITLEMENT])["access_token"]
+    status, body = await _cancel_as_access_goes(
+        store, world, monkeypatch, token, "nothing", finished=finished
+    )
+    _run(body)
+    if finished:
+        assert (status, body["status"], body["result"]) == (200, "finished", {"answer": 42})
+    else:
+        assert (status, body["status"], body["error"]) == (200, "cancelled", "cancelled")

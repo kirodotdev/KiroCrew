@@ -137,6 +137,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _has_spec_pin,
         _pinned_source,
         _projection_enabled,
+        _recordable,
         _relaunch_reserved_servers,
         _skill_view_census,
         _warn_ceiling_fallback_once,

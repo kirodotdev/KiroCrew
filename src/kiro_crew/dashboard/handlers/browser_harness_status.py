@@ -344,14 +344,14 @@ def _start_install_job(
     venv, the job holds starts and ends the browser session, whose daemon and worker
     run from it (``HarnessSupervisor.stop_for_harness_rebuild``). A repair stops
     nothing; an install that leaves the venv as it is, and the Chromium download
-    after it, hold and stop nothing.
+    after it, hold and stop nothing. A job that succeeds drops the supervisor's last
+    connect failure, which described the browser before this install.
     """
     loop = asyncio.get_running_loop()
     job = InstallJob.start(components)
     state._browser_harness_install_job = job
-    holding: HarnessSupervisor | None = None
-    if harness_install.COMPONENT_HARNESS in components:
-        holding = supervisor if supervisor is not None else get_supervisor(config_dir())
+    owner = supervisor if supervisor is not None else get_supervisor(config_dir())
+    holding = owner if harness_install.COMPONENT_HARNESS in components else None
 
     def _on_stage(stage: str, _detail: str) -> None:
         # Set here, on the install's thread and before the step runs, so the hold is
@@ -388,6 +388,7 @@ def _start_install_job(
                 replacing.replacing_chromium = False
             if holding is not None:
                 holding.installing_harness = False
+        owner.forget_failed_try()
         job.finish(job.id, STATUS_SUCCEEDED)
 
     state._browser_harness_install_task = asyncio.create_task(_run())

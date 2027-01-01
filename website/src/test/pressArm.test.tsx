@@ -164,6 +164,18 @@ describe('usePressArm: a control inside a card that keeps its box', () => {
     expect(act1).toHaveBeenCalledTimes(1)
   })
 
+  it.each([
+    ['what a held button shrinks by counts as shown', 325.7, 1],
+    ['more than that does not', 324.5, 0],
+  ])('a tall control scrolled into view while it was held: %s', (_how, bottom, times) => {
+    boxes.allow = [200, 228, 300, 328]
+    boxes.body = [0, 36, 340, bottom]
+    render(<Capped />)
+    after(ARM_MS)
+    click('allow')
+    expect(act1).toHaveBeenCalledTimes(times)
+  })
+
   it('a press begun on a control of which a part showed is refused, however long it is held after all of it came into view', () => {
     boxes.body = [0, 36, 340, 310]
     render(<Capped />)

@@ -154,7 +154,9 @@ async def test_the_send_route_parks_what_it_delivered(monkeypatch):
         handler.work_ledger_routes, "read_send_handback", AsyncMock(return_value=None)
     )
     monkeypatch.setattr(
-        handler.sc, "revive_own_archived_worker", AsyncMock(side_effect=lambda s, k, t, **_: t)
+        handler.sc,
+        "revive_own_archived_worker",
+        AsyncMock(side_effect=lambda s, k, t, **_: (t, False)),
     )
     monkeypatch.setattr(
         handler.sc,

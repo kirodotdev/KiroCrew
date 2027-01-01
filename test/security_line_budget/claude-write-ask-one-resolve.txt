@@ -1,0 +1,2 @@
++11
+write_protected_home_target_split returns write_protected_home_targets() and the targets only the given leaves add, from ONE root lookup, so the Claude backend builds its write-protected asks and the rows among them to cut first together and a second read can no longer fail on its own. No target, rule or threshold moved; write_protected_home_targets and its output are unchanged.

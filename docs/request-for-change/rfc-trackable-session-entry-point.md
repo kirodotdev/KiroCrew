@@ -1,5 +1,6 @@
 ---
 title: Trackable Session Entry Point — launch a dashboard chat session from an external caller
+summary: "Nothing. Proposal for #7697: an authenticated `POST /api/hooks/session` that opens a real dashboard chat session and returns its id and link. Verified against `origin/main` on 2026-12-14: `/api/hooks/agent` runs a `hook:*` ephemeral session, and the `session_create` MCP tool needs a Kiro Crew caller identity."
 status: draft
 author: mvn-bachhuynh-dn
 created: 2026-12-13

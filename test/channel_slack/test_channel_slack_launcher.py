@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -46,3 +48,49 @@ class TestBundledBinary:
         monkeypatch.setattr(launcher, "BUNDLED_BINARY", _binary(tmp_path, 0o644))
         monkeypatch.setenv("SLACK_RUST_SERVER", "1")
         assert launcher.bundled_binary() is None
+
+    def test_the_rust_build_starts_without_a_word_a_python_run_left(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The Rust build writes no status.json: an "unreachable" an earlier Python run
+        # wrote would otherwise stay on the Bots page row for the whole Rust run.
+        state = tmp_path / "state"
+        state.mkdir()
+        (state / "status.json").write_text('{"state": "unreachable", "at": 1.0}', encoding="utf-8")
+        monkeypatch.setattr(launcher, "BUNDLED_BINARY", _binary(tmp_path))
+        monkeypatch.setenv("SLACK_RUST_SERVER", "1")
+        monkeypatch.setenv("CHANNEL_STATE_DIR", str(state))
+        monkeypatch.setattr(launcher, "close_proof_fd", lambda: None)
+        ran: list[str] = []
+
+        class Execd(Exception):
+            pass
+
+        def execv(path: object, argv: list[str]) -> None:
+            ran.append(str(path))
+            raise Execd
+
+        # The launcher's own name for os only: the module every other caller uses keeps
+        # its real execv.
+        monkeypatch.setattr(launcher, "os", SimpleNamespace(**{**vars(os), "execv": execv}))
+        with pytest.raises(Execd):
+            launcher.main()
+        assert ran == [str(tmp_path / "kirocrew-channel-slack")]
+        assert not (state / "status.json").exists()
+        # With no file left the hand-over still runs.
+        with pytest.raises(Execd):
+            launcher.main()
+        assert ran == [str(tmp_path / "kirocrew-channel-slack")] * 2
+        # A server that still holds the folder keeps its own word: no delete, no hand-over.
+        (state / "status.json").write_text('{"state": "unreachable", "at": 2.0}', encoding="utf-8")
+        held = launcher.hold_state_dir(state)
+        try:
+            with pytest.raises(SystemExit):
+                launcher.main()
+        finally:
+            held.close()
+        assert ran == [str(tmp_path / "kirocrew-channel-slack")] * 2
+        assert (
+            json.loads((state / "status.json").read_text(encoding="utf-8"))["state"]
+            == "unreachable"
+        )

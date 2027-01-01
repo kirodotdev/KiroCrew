@@ -221,6 +221,7 @@ _KEY_RE = _sessions._KEY_RE
 data_home = _sessions.data_home
 _atomic_write = _sessions._atomic_write
 _text_of = _sessions._text_of
+_with_last_words = _sessions._with_last_words
 _tail_entries = _sessions._tail_entries
 _classify = _sessions._classify
 _sticky_pending = _sessions._sticky_pending

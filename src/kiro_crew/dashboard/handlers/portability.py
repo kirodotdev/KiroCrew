@@ -251,6 +251,14 @@ def _discard_import_spool(spool: Path) -> None:
         root.rmdir(spool.name)
 
 
+async def _wait_for_builtin_skills(request: web.Request) -> None:
+    """Wait for this gateway's startup skill writer without taking ownership of it."""
+    task = getattr(request.app.get("state"), "builtin_skills_sync_task", None)
+    if task is not None:
+        # A disconnected export or import must not cancel the gateway's startup work.
+        await asyncio.shield(task)
+
+
 async def api_portability_export(request: web.Request) -> web.StreamResponse:
     """GET /api/portability/export — download Kiro Crew state as zip.
 
@@ -303,6 +311,8 @@ async def api_portability_export(request: web.Request) -> web.StreamResponse:
     if memory_only:
         include_sessions = False
         include_agent_templates = False
+    else:
+        await _wait_for_builtin_skills(request)
 
     # Phase 1 -- stat only, no bytes built. This can still fail (a filesystem error
     # in the pre-pass); while nothing has been sent, a failure is a coded 500.
@@ -626,6 +636,9 @@ async def api_portability_import(request: web.Request) -> web.Response:
                 },
                 status=400,
             )
+
+        if mode == "replace":
+            await _wait_for_builtin_skills(request)
 
         # The running gateway's notification-settings store, so restored mutes apply at
         # once instead of being written back over by its in-memory copy.

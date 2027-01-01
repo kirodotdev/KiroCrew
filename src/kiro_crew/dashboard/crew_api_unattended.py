@@ -162,11 +162,15 @@ def _holds_unattended(grant_id: str) -> bool:
     judge, and this module approves nothing for that grant anyway."""
     from kiro_crew.apps.crew_api_grant import UNATTENDED_ENTITLEMENT
     from kiro_crew.dashboard import local_authorization as la
+    from kiro_crew.dashboard import local_authorization_damaged as damaged
 
     try:
         store = la.gateway_local_authorization()
         with la._LOCK:
-            grant = store._load()["grants"].get(grant_id) or {}
+            state = store._load()
+        if grant_id in damaged.set_apart_in(state, "grants"):
+            return True
+        grant = state["grants"].get(grant_id) or {}
         return UNATTENDED_ENTITLEMENT in la._entitlements(grant.get("entitlements"))
     except Exception:  # noqa: BLE001 - refuse what cannot be judged
         return True
@@ -320,20 +324,22 @@ async def audited_listed_call(
     return app, writes, full, meta
 
 
+def app_unchanged(app: str, writes: int) -> bool:
+    """Whether installed Apps may use the Crew API and *app*'s record is as it was at
+    *writes* (``crew_api_grant.record_writes``), with no writer holding it. Memory only."""
+    from kiro_crew.apps.crew_api_grant import record_writer_active, record_writes
+
+    return _preview_on() and not record_writer_active(app) and record_writes(app) == writes
+
+
 def still_approvable(store: Any, grant_id: str, app: str, writes: int) -> bool:
     """Whether an approval :func:`audited_listed_call` cleared still stands. Memory only.
 
     Read by the transport under its write lock: a pause or a revoke this process wrote
     to the grant record, a write of the App's record (turned off, a tool taken back), the
     preview and the approval-mode policy."""
-    from kiro_crew.apps.crew_api_grant import record_writer_active, record_writes
-
     return (
-        _policy_permits()
-        and _preview_on()
-        and not store.stopped_in_memory(grant_id)
-        and not record_writer_active(app)
-        and record_writes(app) == writes
+        _policy_permits() and not store.stopped_in_memory(grant_id) and app_unchanged(app, writes)
     )
 
 
@@ -352,11 +358,17 @@ async def approve_listed_call(
     reading that only a person may approve it, and *waivers* the deny waivers every
     approval of the request carries (``_deny_waiver_kwargs``).
     """
+    from kiro_crew.dashboard.crew_api_app_chats import door_grant, running_starter
     from kiro_crew.dashboard.crew_api_app_turn import grant_of
 
     slot = turn.slot
     grant_id = grant_of(slot)
     if not grant_id or person_needed:
+        return ""
+    # In an app's own chat, only a turn its record says the app started takes its list,
+    # until a steer joins it; a call still waiting then is the owner's (``withdrawn_now``).
+    door = bool(door_grant(slot))
+    if door and running_starter(turn.state, slot) != grant_id:
         return ""
     # A gate that judged this call with the owner's card behind it may have let a
     # governance check it could not run pass (``gate_fails_closed``).
@@ -386,7 +398,8 @@ async def approve_listed_call(
         store = await asyncio.to_thread(la.gateway_local_authorization)
 
         def withdrawn_now() -> bool:
-            return not still_approvable(store, grant_id, app, writes)
+            steered = door and running_starter(turn.state, slot) != grant_id
+            return steered or not still_approvable(store, grant_id, app, writes)
 
         try:
             sent = await client.approve_tool(event.request_id, withdraw_if=withdrawn_now, **waivers)

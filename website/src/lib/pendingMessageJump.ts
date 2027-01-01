@@ -7,6 +7,8 @@
  *  In memory only: a reload drops a jump that was never taken. */
 import { useSyncExternalStore } from 'react'
 import { registerModuleStateReset } from './moduleStateReset'
+import type { ChatMessage } from '../types'
+import { answersDecisionCard } from '../utils/decisionCardAnswer'
 
 export interface MessageJumpTarget {
   /** The slot key the resume returned, which the chat page compares with its active slot. */
@@ -15,6 +17,9 @@ export interface MessageJumpTarget {
   ts: string
   /** The message's `meta.mid`, which tells apart two messages of one tick. */
   mid?: string
+  /** Put in composer: once the message is loaded, its full text joins the
+   *  chat's draft (a Bot's chat, from its Pins tab). */
+  fill?: boolean
 }
 
 const listeners = new Set<() => void>()
@@ -38,6 +43,11 @@ export function clearMessageJump(target: MessageJumpTarget | null): void {
 }
 registerModuleStateReset(() => clearMessageJump(null))
 
+/** True while a jump for *slotKey* waits to be taken (a link to one of its messages). */
+export function hasMessageJumpFor(slotKey: string): boolean {
+  return current?.slotKey === slotKey
+}
+
 function subscribe(listener: () => void) {
   listeners.add(listener)
   return () => { listeners.delete(listener) }
@@ -49,4 +59,11 @@ function snapshot() {
 
 export function usePendingMessageJump(): MessageJumpTarget | null {
   return useSyncExternalStore(subscribe, snapshot, snapshot)
+}
+
+/** The loaded row a `fill` jump (Put in composer) can fill the draft from: a
+ *  message the person wrote, not a decision card's answer (as in the Sessions chat). */
+export function composerRowFor(messages: readonly ChatMessage[], ts: string, mid?: string): ChatMessage | undefined {
+  return messages.find(m => m.role === 'user' && !answersDecisionCard(m.meta)
+    && (mid && typeof m.meta?.mid === 'string' ? m.meta.mid === mid : m.ts === ts))
 }

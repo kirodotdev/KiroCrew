@@ -162,6 +162,18 @@ class UnfurlRejected(Exception):
         self.code = code
 
 
+class UnfurlUnresolved(UnfurlRejected):
+    """Every other check passed, and this computer cannot look the host up.
+
+    A refusal like any other ``blocked_url``. Its own type is for the one caller that has
+    another way there: a configured HTTP proxy looks the name up itself
+    (:func:`kiro_crew.mcp_remote_route.route_remote_url`).
+    """
+
+    def __init__(self) -> None:
+        super().__init__("blocked_url")
+
+
 @dataclass(frozen=True)
 class VettedUrl:
     """A URL that passed the vet, plus the address the caller must connect to."""
@@ -481,7 +493,7 @@ def vet_unfurl_url(
         resolver = resolve or _default_resolve
         try:
             addresses: Sequence[str] = resolver(host, port)
-        except (OSError, UnicodeError):
+        except (OSError, UnicodeError) as exc:
             # NXDOMAIN, no route, resolver timeout. Fail CLOSED: an unresolvable
             # host is one whose addresses we could not check, and the vet's
             # contract is "safe to connect to", not "probably fine".
@@ -493,9 +505,11 @@ def vet_unfurl_url(
             # entirely and surface as a 500. A host the resolver cannot encode is
             # a host whose addresses were never checked: the same answer as
             # NXDOMAIN, for the same reason.
+            if isinstance(exc, OSError):
+                raise UnfurlUnresolved() from None
             raise UnfurlRejected("blocked_url") from None
         if not addresses:
-            raise UnfurlRejected("blocked_url")
+            raise UnfurlUnresolved()
         for address in addresses:
             reject_address(address)
     else:
@@ -616,7 +630,7 @@ class PinnedResolver(aiohttp.abc.AbstractResolver):
         return None
 
 
-def pinned_connector(vetted: VettedUrl) -> aiohttp.TCPConnector:
+def pinned_connector(vetted: VettedUrl, *, limit: int = 1) -> aiohttp.TCPConnector:
     """A connector that can only reach the address *vetted* approved.
 
     One function rather than the recipe at each call site: the two settings below
@@ -626,14 +640,16 @@ def pinned_connector(vetted: VettedUrl) -> aiohttp.TCPConnector:
     connector from here.
 
     Install it on a session used for that ONE URL, and let the session own it —
-    :class:`aiohttp.ClientSession` closes the connector it is handed.
+    :class:`aiohttp.ClientSession` closes the connector it is handed. *limit* is
+    how many connections that one URL may have open at once.
     """
     return aiohttp.TCPConnector(
         # The whole vetted set, so a multi-homed host keeps the fallbacks it had
         # before the pin.
         resolver=PinnedResolver(vetted.wire_host, vetted.addresses, vetted.port),
-        # One URL, one connection: nothing else may ride this pinned pool.
-        limit=1,
+        # One URL only: nothing else may ride this pinned pool, however many
+        # connections it has.
+        limit=limit,
         # The pinned resolver already returns a literal with its family, so
         # aiohttp must not narrow or re-derive it: constraining the family here
         # would either drop a valid IPv6 target or re-open the door to a second

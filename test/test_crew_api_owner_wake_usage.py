@@ -17,10 +17,12 @@ from unittest.mock import AsyncMock
 import pytest
 from test_crew_api_owner_bot_wake import BOT, _ends, _events, world  # noqa: F401
 from test_crew_api_responses import _hermetic_home  # noqa: F401 -- autouse fixture
+from turn_harness import ScriptedProvider, TurnScript, run_turn
 
 from kiro_crew import platform_compat
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.session_provider import AcpSessionProvider
+from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, AcpEvent
 from kiro_crew.acp.types_stop import (
     STOP_REASON_CANCEL_UNACKED,
     STOP_REASON_COMPACTION_FAILED,
@@ -35,7 +37,7 @@ from kiro_crew.dashboard import crew_api_instance_events as instance_events
 from kiro_crew.dashboard import crew_api_owner_bot_wake as owner_wake
 from kiro_crew.dashboard import turn_end_event as tee
 from kiro_crew.dashboard.chat_turn.queue_cycle import _TurnExit
-from kiro_crew.dashboard.chat_turn.turn_stats import _MAX_MODEL_ID_LEN, _note_turn_billed
+from kiro_crew.dashboard.chat_turn.turn_stats import _MAX_MODEL_ID_LEN
 from kiro_crew.providers.acp import AcpProvider
 
 RAN_ON = {"model": "model-a", "engine": "kiro", "engine_version": "2.13.0"}
@@ -217,22 +219,70 @@ async def test_a_wake_whose_turn_never_ran_says_nothing_of_one(world) -> None:  
 @pytest.mark.asyncio
 @pytest.mark.parametrize("engine_ended", [True, False])
 async def test_the_turns_real_tail_hands_over_what_it_used(
-    world, engine_ended  # noqa: F811
+    world, monkeypatch, engine_ended  # noqa: F811
 ) -> None:
-    """``_note_turn_billed`` and ``_end_turn_tail`` themselves, so neither end is lost."""
+    """What the turn's end recorded reaches the wake's event through ``_end_turn_tail``."""
+    monkeypatch.setattr("kiro_crew.metrics.harness.harness_of", lambda _client: "kiro")
     await world.wake()
     await world.started()
-    turn_exit = _TurnExit()
-    turn_exit.ended, turn_exit.reached_provider, turn_exit.landed = "completed", True, True
-    turn_exit.ran_on, turn_exit.engine_ended = RAN_ON, engine_ended
-    turn = SimpleNamespace(slot=world.slot, _turn_usage_noted=False, turn_exit=turn_exit)
-    for credits in (0.25, 9.0):  # the second report of one turn is not counted
-        _note_turn_billed(turn, TurnUsage(credits=credits))
-    await chat_runner._end_turn_tail(world.state, world.slot, turn_exit)
+    turn = _closed_turn("end_turn" if engine_ended else STOP_REASON_TIMEOUT)
+    turn.turn_exit.reached_provider = turn.turn_exit.landed = True
+    await chat_runner._end_turn_tail(world.state, world.slot, turn.turn_exit)
     (event,) = await _ended(world)
-    known = {**OLD, "turn_refs": ["a"], **RAN_ON}
-    # What was read of a prompt the gateway gave up on may not be all of it.
-    assert event == ({**known, "usage": {"credits": 0.25}} if engine_ended else known)
+    if engine_ended:
+        assert event == {**OLD, "turn_refs": ["a"], **RAN_ON, "usage": {"credits": 0.25}}
+    else:
+        # What was read of a prompt the gateway gave up on may not be all of it.
+        assert "usage" not in event and "model" not in event
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("waits_in", ["persist_token_record_async", "_settle_echo_hold"])
+async def test_a_stop_while_the_cost_is_saved_loses_neither_cost_nor_model(
+    world, monkeypatch, waits_in  # noqa: F811
+) -> None:
+    """A real turn, cancelled inside a wait that comes after the engine's end: the save of
+    its usage, or the one before it that can save the session."""
+    from kiro_crew.dashboard.chat_api import turn_stop
+
+    saving: list[str] = []
+
+    async def cancelled_save(*_args: Any, **_kwargs: Any) -> None:
+        saving.append("reached")
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr("kiro_crew.metrics.harness.harness_of", lambda _client: "kiro")
+    monkeypatch.setattr(ScriptedProvider, "served_model", "model-a", raising=False)
+    monkeypatch.setattr(ScriptedProvider, "agent_version", "2.13.0", raising=False)
+    monkeypatch.setattr(
+        ScriptedProvider, "available_models", lambda _self: [{"modelId": "model-a"}], raising=False
+    )
+    ended: list[dict[str, Any]] = []
+    with monkeypatch.context() as during:
+        during.setattr(chat_runner, waits_in, cancelled_save)
+        during.setattr(
+            owner_wake,
+            "note_turn_end",
+            lambda _state, _slot, result, **kwargs: ended.append({"result": result, **kwargs}),
+        )
+        text = AcpEvent(kind=EVENT_TEXT_CHUNK, text="Done.")
+        end = AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn", usage=TurnUsage(credits=0.25))
+        await run_turn(TurnScript(events=[text, end]))
+    assert saving
+    (last,) = ended
+    monkeypatch.setattr(world.state.sessions, "stop_turn", AsyncMock(return_value="soft"))
+    await world.wake()
+    await world.started()
+    await turn_stop.stop_slot_turn_for_person(world.state, world.slot, person=True)
+    _turn_ends(world, last["billed"], last["ran_on"], result=last["result"])
+    (event,) = await _ended(world)
+    assert event == {
+        **OLD,
+        "result": "cancelled",
+        "turn_refs": ["a"],
+        **RAN_ON,
+        "usage": {"credits": 0.25},
+    }
 
 
 # ── what served it ──
@@ -333,14 +383,79 @@ def test_a_model_claude_code_moved_off_is_not_named(
     assert tee.served_by(_claude_session(option, wrapped=wrapped)).get("model") == model
 
 
+@pytest.mark.parametrize("wrapped", [True, False])
 @pytest.mark.parametrize(
-    ("terminal", "model"),
+    ("setting", "option", "answered", "model"),
     [
-        *[({"stop_reason": r}, "model-a") for r in ("end_turn", "cancelled", "max_tokens")],
+        ("opus", "opus", "claude-opus-5-5", "opus"),  # the setting's own name is kept
+        ("haiku", "haiku", "claude-3-5-haiku-20241022", None),
+        ("claude-opus-5-5[1m]", None, "claude-opus-5-5", None),
+        ("claude-opus-5-5", None, "claude-opus-5-5-20261101", None),
+        ("global.anthropic.claude-opus-5-5-v1:0", None, "claude-opus-5-5", None),
+        ("us.anthropic.claude-opus-5-5[1m]", None, "claude-opus-5", "claude-opus-5"),
+        # One dated release answered in place of another; a date or revision only one gives.
+        ("claude-opus-5-5-20261101", None, "claude-opus-5-5-20260915", "claude-opus-5-5-20260915"),
+        ("claude-opus-5-5-20261101", None, "claude-opus-5-5", None),
+        ("us.anthropic.claude-opus-5-5-20261101-v1:0", None, "claude-opus-5-5-20261101", None),
+        ("default", "default", "claude-opus-5-5", "claude-opus-5-5"),
+        ("opus", "claude-opus-4-8", "claude-opus-4-8", "claude-opus-4-8"),  # it moved the session
+        ("opus", "opus", "claude-sonnet-5", "claude-sonnet-5"),  # it moved this answer alone
+        ("opus", "opus", None, "opus"),  # an adapter that names no model
+        ("claude-opus-5-5", None, "claude-opus-5", "claude-opus-5"),
+        ("default", "default", "", ""),
+        ("opus", "opus", "", ""),  # it named one that is no usable name: not known
+        ("default", "default", None, ""),
+    ],
+)
+def test_a_claude_turn_names_the_model_that_answered(
+    monkeypatch, setting, option, answered, model, wrapped
+) -> None:
+    """*model* is None where the setting names what answered, so its own name is kept."""
+    monkeypatch.setattr("kiro_crew.metrics.harness.harness_of", lambda _client: "claude")
+    held = {
+        "acp_config_options": [{"id": "model", "currentValue": option or setting}],
+        "last_prompt_stats": SimpleNamespace(answered_by=answered),
+    }
+    fields = {"client": SimpleNamespace(**held)} if wrapped else held
+    given = tee.served_by(_session(served_model=setting, **fields)).get("model", "")
+    assert given == (setting if model is None else model)
+
+
+def test_only_claude_code_is_named_by_what_answered(monkeypatch) -> None:
+    monkeypatch.setattr("kiro_crew.metrics.harness.harness_of", lambda _client: "codex")
+    session = _session(last_prompt_stats=SimpleNamespace(answered_by="model-b"))
+    assert tee.served_by(session)["model"] == "model-a"
+
+
+def _closed_turn(ended_as: str | None, *, stopped: str = "", synthetic: bool = False) -> Any:
+    """A turn whose terminal said *ended_as* (None: none came), through both of its notes."""
+    turn = SimpleNamespace(
+        _crew_log_terminal=None if ended_as is None else {"stop_reason": ended_as},
+        _crew_log_turn_open=True,
+        _stop_reason=stopped or ended_as or "",
+        client=_session(),
+        turn_exit=_TurnExit(),
+    )
+    if ended_as is not None:
+        end = AcpEvent(
+            kind=EVENT_COMPLETE,
+            stop_reason=ended_as,
+            synthetic_completion=synthetic,
+            usage=TurnUsage(credits=0.25),
+        )
+        tee.note_engine_end(turn, end)  # type: ignore[arg-type]
+    tee.note_turn_closed(turn)  # type: ignore[arg-type]
+    return turn
+
+
+@pytest.mark.parametrize(
+    ("ended_as", "model"),
+    [
+        *[(r, "model-a") for r in ("end_turn", "cancelled", "max_tokens")],
         # It broke off or the gateway gave up on it: a recovery may have moved the session.
         (None, None),
         *[
-            ({"stop_reason": r}, None)
+            (r, None)
             for r in (
                 STOP_REASON_STALE_RECOVER,
                 STOP_REASON_TIMEOUT,
@@ -352,36 +467,28 @@ def test_a_model_claude_code_moved_off_is_not_named(
         ],
     ],
 )
-@pytest.mark.parametrize("stop_reason", ["", "cancelled"])  # a cancel can land as it settles
-def test_the_model_is_named_only_when_the_engine_ended_the_prompt(
-    terminal, model, stop_reason
+@pytest.mark.parametrize("stopped", ["", "cancelled"])  # a cancel can land as it settles
+def test_cost_and_model_are_given_only_when_the_engine_ended_the_prompt(
+    ended_as, model, stopped
 ) -> None:
-    turn: Any = SimpleNamespace(
-        _crew_log_terminal=terminal,
-        _crew_log_turn_open=True,
-        _stop_reason=stop_reason,
-        _terminal_synthetic=False,
-        client=_session(),
-        turn_exit=_TurnExit(),
-    )
-    tee.note_turn_closed(turn)
-    assert turn.turn_exit.ran_on.get("model") == model
-    assert turn.turn_exit.engine_ended is (model is not None)
-    assert turn.turn_exit.ran_on["engine_version"] == "2.13.0"
+    turn_exit = _closed_turn(ended_as, stopped=stopped).turn_exit
+    assert turn_exit.ran_on.get("model") == model
+    assert turn_exit.billed == (TurnUsage(credits=0.25) if model else None)
+    assert turn_exit.ran_on["engine_version"] == "2.13.0"
 
 
 def test_a_silent_turn_the_gateway_ended_as_done_is_not_the_engines_end() -> None:
-    turn: Any = SimpleNamespace(
-        _crew_log_terminal={"stop_reason": "end_turn"},
-        _crew_log_turn_open=True,
-        _stop_reason="end_turn",
-        _terminal_synthetic=True,
-        client=_session(),
-        turn_exit=_TurnExit(),
-    )
+    turn_exit = _closed_turn("end_turn", synthetic=True).turn_exit
+    assert turn_exit.ended == "completed"
+    assert turn_exit.billed is None and "model" not in turn_exit.ran_on
+
+
+def test_the_model_is_read_as_the_prompt_ends_not_as_the_turn_closes() -> None:
+    """What runs in between can move the session onto another model."""
+    turn = _closed_turn("end_turn")
+    turn.client.served_model = "model-b"
     tee.note_turn_closed(turn)
-    assert turn.turn_exit.ended == "completed"
-    assert not turn.turn_exit.engine_ended and "model" not in turn.turn_exit.ran_on
+    assert turn.turn_exit.ran_on["model"] == "model-a"
 
 
 def test_an_engine_that_names_no_version_gives_its_bundles() -> None:

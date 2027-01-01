@@ -38,7 +38,7 @@ import asyncio
 import itertools
 import logging
 from collections.abc import Callable, Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import kept_grants
@@ -221,6 +221,29 @@ def refused(state: DashboardState, late: LatePress) -> None:
     if getattr(state, _LATE_ATTR, None) is late:
         setattr(state, _LATE_ATTR, late.before)
     late.undo()
+
+
+async def in_force(state: DashboardState, late: LatePress) -> None:
+    """The press *late* is saved: each chat it reaches and that was not back has its mode by hand
+    from here on, also when it is the same one (``mode_scope.note_panel_pick``). On the loop."""
+    from kiro_crew.dashboard import chat_trust_restart, mode_scope
+
+    kept = chat_trust_restart.pending(state)
+    reached = {e.key for e in kept if e.panel and _reaches(state, e.key, e.session)}
+    # Off the loop: it takes the record away until the next write.
+    await asyncio.to_thread(
+        chat_trust_restart.change_pending,
+        state,
+        lambda e: replace(e, panel=False) if e.key in reached and not late.ended() else e,
+    )
+    if late.ended():
+        return
+    picks = mode_scope._pick_gens(state)
+    for slot in list(state._slots.values()):
+        session = mode_scope._session_of(slot)
+        newer = picks.get(session, 0) != late.picks.get(session, 0)
+        if slot.key not in late.back and not newer and _reaches(state, slot.key, session):
+            mode_scope.note_panel_pick(state, slot, "")
 
 
 def forget(state: Any, modes: Collection[str] | None = None) -> None:

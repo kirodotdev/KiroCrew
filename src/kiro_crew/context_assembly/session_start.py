@@ -301,6 +301,7 @@ def build_session_context(
             own_worker=is_own_worker_execution(execution_context),
             user_memory_loaded=user_memory_loaded,
             recalls=blocks.recalls,
+            session_key=session_key or "",
         )
 
     # Minimal V1 is date/time + agent identity (~30-50k tokens less per cron
@@ -487,6 +488,7 @@ def build_session_context(
             dispatch_mounted=member_dispatch_mounted,
             own_library=is_told_of_own_library(execution_context),
             own_worker=is_own_worker_execution(execution_context),
+            session_key=session_key or "",
         )
         if _member_section:
             append_required(_member_section)

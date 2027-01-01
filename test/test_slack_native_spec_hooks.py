@@ -126,7 +126,7 @@ async def _answer(
         session_key="slack:spec-hooks",
         _agent=f"{agent}-record",
         spec_agent=agent,
-        answer=SimpleNamespace(accumulated=""),
+        answer=SimpleNamespace(accumulated="", on_notice=AsyncMock()),
         task=MagicMock(),
     )
     event = LLMEvent(

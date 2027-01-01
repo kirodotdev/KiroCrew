@@ -28,7 +28,7 @@ from pathlib import PureWindowsPath
 from typing import TYPE_CHECKING, Any, Iterable
 
 from kiro_crew import _facade_mirror
-from kiro_crew import member_goals as _goals
+from kiro_crew import member_goals_bounds as _goals
 
 # The artifact tag rule lives with the store's other field grammar and is read
 # here so the tool gate and the store cannot disagree about a tag. Import-safe:
@@ -350,10 +350,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CLAMP_NOTE,
         _CLAMP_NOTE_RE,
         _MAX_EXACT_INT,
+        _TOOL_PURPOSE_KEYS,
         FieldSpec,
         ToolSchema,
         ValidationError,
         _accepted_fields_hint,
+        _call_level_hint,
         _coerce_number_to_string_for_string_field,
         clamp_report,
         clamp_to_max_len,
@@ -368,6 +370,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MODEL_NAME_RE,
         _MODEL_SEGMENT,
         _QUALIFIED_MODEL_MAX_CHARS,
+        _REMOVE_JOB_ID_RE,
         AGENT_NAME_HINT,
         ALLOWED_HOOK_EVENTS,
         ALLOWED_LESSON_APPLIES,
@@ -397,8 +400,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         MAX_MEDIUM_STRING,
         MAX_OPEN_IN_APP_TARGET,
         MAX_RESPONSE_LEN,
+        MAX_SCREEN_CLEAR_IDS,
         MAX_SCREEN_DRAW_ITEMS,
-        MAX_SCREEN_DRAW_SECONDS,
         MAX_SESSION_STATUS_ROWS,
         MAX_SESSION_STATUS_TITLE_CHARS,
         MAX_SESSIONS_FIND_QUERY,
@@ -599,6 +602,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _trim_edges,
         normalize_unicode,
         sanitize_json_values,
+        sanitize_keeping_edges,
         sanitize_response,
         sanitize_string,
         strip_hidden_unicode,

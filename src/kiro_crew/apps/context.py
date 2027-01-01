@@ -47,6 +47,7 @@ from kiro_crew.apps.host_exports_sdk import HostExportsSDK
 from kiro_crew.apps.job_sdk import JobSDK
 from kiro_crew.apps.lifecycle_sdk import AppLifecycleSDK
 from kiro_crew.apps.mcp_inventory_sdk import McpInventorySDK
+from kiro_crew.apps.module_loader import _log_through_kiro_crew
 from kiro_crew.apps.owner_actions_sdk import AppOwnerActionsSDK
 from kiro_crew.apps.scrub_sdk import ScrubSDK
 from kiro_crew.apps.sealed_record_sdk import SealedRecordSDK
@@ -404,6 +405,27 @@ class AppContext:
 
         return await call_kiro_operation(self.name, operation, payload, caller="hook")
 
+    async def connection_call(
+        self, slug: str, tool: str, arguments: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Call one of this app's approved Connection tools with Crew's sign-in.
+
+        Runs the same core path as ``POST /api/apps/<name>/connections/<slug>/call``
+        (``apps/connection_calls.py``), keyed on this context's own app name: the
+        ``<slug>/<tool>`` entry must be declared in ``permissions.connectionCalls`` and
+        approved by the owner. Returns the tool's ``CallToolResult`` (``content``,
+        ``structuredContent``, ``isError``). Raises ``ConnectionCallError`` with the
+        route's ``code``, ``message`` and ``status``, and never hands back the token.
+
+        A hook runs inside the gateway process (SEC-012), so this is a convenience for
+        hooks, not a boundary: the boundary that keeps the token from an app is the
+        backend route. Not gated by a permission here: the grant is checked on every
+        call. The import is lazy so this module keeps its aiohttp-free import.
+        """
+        from kiro_crew.apps.connection_calls import call_connection_tool
+
+        return await call_connection_tool(self.name, slug, tool, arguments, caller="hook")
+
     async def require_owner(
         self, request: Any, operation: str, *, host_only: bool = False
     ) -> Any | None:
@@ -673,6 +695,8 @@ def build_app_context(
         AppContext with services populated based on permissions.
     """
     perms = permissions or {}
+    # ctx.logger's parent, so app records follow agent.log_level into gateway.log.
+    _log_through_kiro_crew("kirocrew.app")
     ctx_logger = logging.getLogger(f"kirocrew.app.{app_name}")
 
     # Build CronSDK if permitted
@@ -842,7 +866,7 @@ def build_app_context(
         turns=turns,
         chat_slots=chat_slots,
         webhook_source=webhook_source,
-        browser_sdk=browser_sdk_for(app_name, perms, http_app=http_app),
+        browser_sdk=browser_sdk_for(app_name, perms, http_app=http_app, gateway_app=turn_host),
         mcp_inventory=mcp_inventory,
         github_cli=github_cli,
         aws_cli=aws_cli,

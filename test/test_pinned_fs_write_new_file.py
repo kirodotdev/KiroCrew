@@ -185,6 +185,20 @@ def test_a_failed_directory_flush_withdraws_the_file(tmp_path, held, monkeypatch
     assert not (tmp_path / "doc.md").exists()
 
 
+def test_a_filesystem_that_cannot_sync_a_directory_keeps_the_file(tmp_path, held, monkeypatch):
+    real_fsync = os.fsync
+
+    def no_dir_sync(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "Invalid argument")
+        return real_fsync(fd)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "fsync", no_dir_sync)
+        pinned_fs.write_new_file_pinned(held, "doc.md", b"BODY", mode=0o600, fsync=True)
+    assert (tmp_path / "doc.md").read_bytes() == b"BODY"
+
+
 def test_a_transient_identity_probe_failure_is_re_asked_through_the_descriptor(
     tmp_path, held, monkeypatch
 ):

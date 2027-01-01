@@ -29,6 +29,7 @@ from kiro_crew import webhook_connections as connections
 from kiro_crew import webhooks
 from kiro_crew.dashboard import webhook_delivery, webhook_queue
 from kiro_crew.dashboard.handlers import hooks
+from kiro_crew.dashboard.origin import caller_origin
 from kiro_crew.dashboard.token_auth_paths import SEND_HOOK_PATH
 from kiro_crew.validation import sanitize_string
 
@@ -49,8 +50,8 @@ EXPIRED = "expired"
 
 
 def send_url(request: web.Request) -> str:
-    """The address a program on this computer posts to, as this caller sees the gateway."""
-    return f"{request.url.origin()}{SEND_HOOK_PATH}"
+    """The address a program posts to, as this caller sees the gateway."""
+    return f"{caller_origin(request)}{SEND_HOOK_PATH}"
 
 
 # ── POST /api/hooks/send ──
@@ -304,7 +305,15 @@ async def api_hooks_send(request: web.Request) -> web.Response:
         return web.json_response({"error": _TOO_OFTEN, "code": "rate_limited"}, status=429)
     label = str(entry.get("label") or "")
     state: DashboardState = request.app["state"]
-    if _inbox_on():
+    # ``channel_servers.webhook_wake_inbox``: None when it is off or this message takes
+    # the old path below.
+    wake_inbox = sys.modules.get("kiro_crew.dashboard.webhook_wake_inbox")
+    through_wakes = (
+        await wake_inbox.send(state, target, entry, call, text) if wake_inbox is not None else None
+    )
+    if through_wakes is not None:
+        result = through_wakes
+    elif _inbox_on():
         result = await _deliver_kept(state, target, entry, call, text)
     else:
         result = await webhook_delivery.deliver_message(

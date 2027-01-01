@@ -350,6 +350,46 @@ def test_a_changed_script_denial_after_a_run_with_output_shows_none_of_it(tmp_pa
     assert (told.last_result, told.last_error_kind, told.last_error) == ("", "", "Error: changed")
 
 
+def test_a_create_after_the_strict_read_of_a_fresh_store_is_not_a_moved_store(
+    tmp_path,
+) -> None:
+    """A fresh store has no file and no jobs. A create that saves right after the
+    locked read is a healthy store, not one moved away while jobs are held."""
+    from kiro_crew.cron import CronService
+
+    svc = CronService(base_dir=tmp_path / "store")
+    svc._load()
+    assert not svc._path.exists()
+    real = svc._synced_snapshot
+
+    def then_a_create(include_disabled: bool, strict: bool = False) -> list[Any]:
+        jobs = real(include_disabled, strict)
+        svc.add_job(name="a", message="m", every_secs=600)  # the Schedule create lands
+        return jobs
+
+    svc._synced_snapshot = then_a_create  # type: ignore[method-assign]
+    assert asyncio.run(page_refresh.strict_jobs(svc)) == []
+    assert svc._path.exists() and len(svc.list_jobs(include_disabled=True)) == 1
+
+
+def test_a_strict_read_of_a_gone_store_with_held_jobs_refuses_under_the_lock(
+    tmp_path,
+) -> None:
+    from kiro_crew.atomic_write import rename_with_retry
+    from kiro_crew.cron import CronService
+    from kiro_crew.cron_service.store import CronStoreUnreadable
+
+    svc = CronService(base_dir=tmp_path / "store")
+    svc._load()
+    job = svc.add_job(name="a", message="m", every_secs=600)
+    rename_with_retry(svc._path, tmp_path / "moved-aside.json")
+    with pytest.raises(CronStoreUnreadable):
+        asyncio.run(svc.list_jobs_async(include_disabled=True, strict=True))
+    with pytest.raises(CronStoreUnreadable):
+        asyncio.run(svc.get_job_async(job.id, strict=True))
+    assert asyncio.run(svc.list_jobs_async(include_disabled=True)) != []  # plain: the cache
+
+
 def test_a_reapply_after_the_store_was_moved_aside_brings_back_no_job(
     monkeypatch, tmp_path
 ) -> None:

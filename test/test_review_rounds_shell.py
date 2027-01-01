@@ -304,26 +304,94 @@ def test_git_says_what_the_author_changed(
     assert ranges == ({"f.txt": places} if places else {})
 
 
-@needs_bash
-@needs_git_delta
-def test_a_conflict_without_markers_is_no_carry(staged: Path, tmp_path: Path) -> None:
-    """The base deleted the file and the author kept it. Git's merge keeps it too, so the
-    comparison alone would say the author changed nothing."""
+def _tree(repo: Path, start: str, files: dict[str, str]) -> str:
+    """A commit on *start* that holds exactly *files*."""
+    _git(repo, "checkout", "-q", start)
+    _git(repo, "rm", "-q", "-r", "--ignore-unmatch", ".")
+    for name, text in files.items():
+        (repo / name).write_text(text, encoding="utf-8")
+    return _commit(repo, "same.txt", "x\n")
+
+
+def _after_a_conflict(
+    staged: Path, tmp_path: Path, fork: dict, reviewed: dict, base: dict, now: dict
+):
+    """Plan the round after a pass of *reviewed*, with the change now *now* on *base*."""
     repo = tmp_path / "work"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main", "--object-format=sha1")
     _git(repo, "remote", "add", "origin", str(repo))
-    _commit(repo, "other.txt", "x\n")
-    fork = _commit(repo, "f.txt", "a\nb\n")
-    head = _commit(repo, "f.txt", "a\nmine\n")
-    _git(repo, "checkout", "-q", fork)
-    _git(repo, "rm", "-q", "f.txt")
-    _git(repo, "commit", "-q", "-m", "drop it")
-    tip = _git(repo, "rev-parse", "HEAD")
-    after = _commit(repo, "f.txt", "a\nmine\n")
+    first = _commit(repo, "same.txt", "x\n")
+    start = _tree(repo, first, fork)
+    head = _tree(repo, start, reviewed)
+    tip = _tree(repo, start, base)
+    after = _tree(repo, tip, now)
     env = dict(BASE_SHA=tip, HEAD=after, RANGE=f"{tip}..{after}")
     pull = dict(repo=str(repo), base=tip, rebased=after)
-    done, outputs = _plan(staged, pull, [_passed(staged, fork, head)], **env)
+    return _plan(staged, pull, [_passed(staged, start, head)], **env)
+
+
+_OLD, _MINE, _THEIRS = "a\nb\nc\n", "a\nmine\nc\n", "a\ntheirs\nc\n"
+_TYPE = "CONFLICT (draft): notes"
+_LONG = "".join(f"line {n}\n" for n in range(20))
+
+
+@needs_bash
+@needs_git_delta
+@pytest.mark.parametrize(
+    ("fork", "reviewed", "base", "now", "shown"),
+    [
+        ({"f": _OLD}, {"f": _MINE}, {}, {"f": _MINE}, {"f": "+a\n+mine\n+c"}),
+        ({"f g": _OLD}, {"f g": _MINE}, {}, {"f g": _MINE}, {"f g": "+a\n+mine\n+c"}),
+        ({"f\tg": _OLD}, {"f\tg": _MINE}, {}, {"f\tg": _MINE}, {r"f\tg": "+a\n+mine\n+c"}),
+        ({_TYPE: _OLD}, {_TYPE: _MINE}, {}, {_TYPE: _MINE}, {_TYPE: "+a\n+mine\n+c"}),
+        ({"f": _OLD}, {"f": _MINE}, {}, {}, {}),
+        ({"f": _OLD}, {}, {"f": _THEIRS}, {}, {"f": "-a\n-theirs\n-c"}),
+        ({"f": _OLD}, {}, {"f": _THEIRS}, {"f": _THEIRS}, {}),
+        (
+            {"f": _LONG},
+            {"f": _LONG + "mine\n"},
+            {},
+            {"g": _LONG + "more\n"},
+            {"g": "+" + _LONG.replace("\n", "\n+") + "more"},
+        ),
+        (
+            {"f": _OLD, "t": _OLD},
+            {"f": _MINE, "t": _MINE},
+            {"t": _THEIRS},
+            {"f": _MINE, "t": _MINE},
+            {"f": "+a\n+mine\n+c", "t": "-theirs"},
+        ),
+    ],
+    ids=[
+        *(
+            "base-deleted",
+            "a-space",
+            "a-tab",
+            "a-name-like-a-conflict",
+            "base-deleted-and-taken",
+            "author-deleted",
+        ),
+        *("author-deleted-and-base-taken", "base-deleted-then-renamed", "with-a-text-conflict"),
+    ],
+)
+def test_a_deleted_file_is_compared_with_the_base(
+    staged: Path, tmp_path: Path, fork: dict, reviewed: dict, base: dict, now: dict, shown: dict
+) -> None:
+    done, outputs = _after_a_conflict(staged, tmp_path, fork, reviewed, base, now)
+    assert outputs["mode"] == ("delta" if shown else "carry"), done.stdout + done.stderr
+    ranges = json.loads((staged / "plan.json").read_text("utf-8"))["ranges"]
+    assert set(ranges) == set(shown)
+    delta = (staged / "delta.patch").read_text("utf-8")
+    assert all(lines in delta for lines in shown.values()), delta
+
+
+@needs_bash
+@needs_git_delta
+def test_a_rename_conflict_is_no_carry(staged: Path, tmp_path: Path) -> None:
+    """Git keeps the renamed file, so the comparison alone would say nothing changed."""
+    mine = {"g": _LONG + "mine\n"}
+    done, outputs = _after_a_conflict(staged, tmp_path, {"f": _LONG}, mine, {}, mine)
     assert outputs["mode"] == "first" and "::warning::" in done.stdout, done.stdout + done.stderr
 
 

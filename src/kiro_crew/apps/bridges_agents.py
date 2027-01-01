@@ -120,13 +120,14 @@ def _global_mcp_specs() -> dict[str, Any]:
     ambient servers off switch off none.
     """
     from kiro_crew.config.paths import kiro_home
+    from kiro_crew.mcp_file_save import HalfSaved, read_settled
 
     path = kiro_home() / "settings" / "mcp.json"
     try:
-        raw = read_bytes_with_retry(path)
+        raw = read_settled(path, lambda: read_bytes_with_retry(path))
     except FileNotFoundError:
         return {}
-    except OSError as exc:
+    except (OSError, HalfSaved) as exc:
         raise AmbientMcpUnreadable(f"{path.name} cannot be read ({type(exc).__name__})") from exc
     try:
         text = strip_utf8_bom(raw.decode("utf-8"))
@@ -1064,6 +1065,7 @@ def _register_agents(
     left_out: list[str] | None = None,
     *,
     screened_root: str | Containment | None = None,
+    declined: list[str] | None = None,
 ) -> list[str]:
     """Materialize app agent JSONs into ~/.kiro/agents/ with namespaced names.
 
@@ -1082,8 +1084,8 @@ def _register_agents(
     out because of the entry itself: a path it refuses, a missing file, or a file that
     is not a usable agent spec (the entry as the manifest spells it and the reason),
     so enable and update can show the person what to fix. A failure a retry can clear
-    goes to ``io_failures`` only, and a spec this instance declines to write because
-    it does not own the shared agents directory adds no line.
+    goes to ``io_failures`` only. ``declined`` receives each agent this instance does not
+    write because another data home owns the shared agents directory.
 
     ``screened_root`` is ``screen_app_path``'s answer for ``app_root``, from a caller that
     has just asked it.
@@ -1326,14 +1328,13 @@ def _register_agents(
                 # instance on a data home that does not own the shared agents
                 # directory leaves the owner's copy in place rather than stamping its
                 # own launcher and data home into a spec the owner's sessions load. A
-                # refusal is permanent until ownership changes, so it is not an I/O
-                # failure a retry could clear. Imported here, like every other read of
-                # the agent facade in this module.
+                # retry clears no refusal. Imported here, like every other facade read.
                 from kiro_crew import agent as _agent
                 from kiro_crew.host_import_ledger import crew_write_on_record, crew_written
 
                 payload = (json.dumps(merged, indent=2) + "\n").encode("utf-8")
                 record_text = json.dumps(record, indent=2) + "\n"
+                owner_mode = agent_copies.owner_mode(link_path)
                 # Both files as this pass derived them again, the usual gateway start:
                 # nothing to write, so nothing to serialize, to own or to audit, unless a
                 # copy of the spec waits to be ended. Hooks that are not on record as Crew's
@@ -1347,10 +1348,12 @@ def _register_agents(
                 if not unchanged or os.path.lexists(agent_copies.copy_path(link_path)):
                     with _agent.agents_spec_lock(agents_dir):
                         if _agent._declined_foreign_spec_write(link_path):
+                            if declined is not None:
+                                declined.append(agent_name)
                             continue
                         if not unchanged:
                             with crew_written(link_path, hooks, payload=payload, copied=True):
-                                atomic_write(link_path, payload)
+                                atomic_write(link_path, payload, mode=owner_mode)
                             written = True
                             logger.info("Registered agent: %s (from %s)", link_name, agent_path)
                             for granted_names, switched_off_names in applied:
@@ -1361,7 +1364,7 @@ def _register_agents(
                                     switched_off=switched_off_names,
                                 )
                             try:
-                                atomic_write(record_path, record_text)
+                                atomic_write(record_path, record_text, mode=owner_mode)
                             except OSError as exc:
                                 # The spec is in place and the previous record stays, so a
                                 # value this write took from a changed template reads as

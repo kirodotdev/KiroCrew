@@ -136,11 +136,13 @@ function isAllowedAttr(tag: string, key: string, val: unknown): boolean {
 
 /** The product's own classes whose rule is `position: fixed` (a pointer
  *  tooltip, a drag ghost, the Excalidraw scope its modal and tooltip layers
- *  need, the Wrapped story, share sheet, toast and banner layers). Pinned
- *  against the shipped stylesheets by markdownPositionClasses.test. */
+ *  need, the Wrapped story, share sheet, toast and banner layers, the widget
+ *  kit's tooltip). Pinned against the shipped stylesheets by
+ *  markdownPositionClasses.test. */
 export const FIXED_PRODUCT_CLASSES = new Set([
   'mc-comment-tooltip', 'le-ghost', 'excalidraw', 'excalidraw-tooltip',
   'kw-overlay', 'kw-close', 'kw-sheet', 'kw-offscreen', 'kw-toast', 'kw-banner',
+  'kc-tip',
 ])
 
 /** A class token that lifts content out of its message's own box: a fixed,

@@ -251,7 +251,15 @@ async def test_tool_list_adds_lists_and_removes_one_grant(state, tmp_path, no_re
         added = await client.post("/api/security/tool-grants", json={"ref": REF})
         assert added.status == 200
         listed = await (await client.get("/api/security/tool-grants?server=notes")).json()
-        assert listed == {"grants": [{"ref": REF}], "server": "notes", "refusal": ""}
+        assert listed == {
+            "grants": [{"ref": REF}],
+            "server": "notes",
+            "refusal": "",
+            "agentAllows": [],
+            "askLocked": [],
+            "askLockedBy": [],
+            "askRefusal": "",
+        }
         assert _stored(tmp_path) == [REF] and _legacy(tmp_path) == []
         removed = await client.post("/api/security/tool-grants/remove", json={"ref": REF})
         assert (await removed.json())["grants"] == []

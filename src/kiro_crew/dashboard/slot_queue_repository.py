@@ -47,8 +47,7 @@ MAX_DURABLE_QUEUE_ENTRIES = 32
 #: ONE metadata line, which export, pins and ``/note`` read only up to
 #: ``TRANSCRIPT_HEADER_MAX_BYTES`` and treat as unreadable past it, so the budget
 #: keeps the queue alone under that ceiling with 16 KiB left for the line's other
-#: fields and a pin, the reserve ``slot_buffers.TURN_PROMPT_LINE_MAX_BYTES`` keeps
-#: for the in-flight prompt copy. Entries are admitted front-first until the budget
+#: fields and a pin. Entries are admitted front-first until the budget
 #: is spent; a prompt is never truncated, because a shortened prompt replayed as the
 #: user's own words is worse than one reported as not carried.
 MAX_DURABLE_QUEUE_BYTES = TRANSCRIPT_HEADER_MAX_BYTES - 16 * 1024
@@ -108,6 +107,10 @@ RESTORED_QUEUE_KEY = "_restored_from_disk"
 #: :data:`DURABLE_SOURCE_CHANNELS_KEY`) and a restored entry is still judged by
 #: the channel its words came from. A hand edit that adds one only narrows.
 SOURCE_CHANNELS_KEY = "_directive_source_channels"
+#: Entry key: the drain took the entry off the queue because its chat changed (a new
+#: link, mirror or session), not because of a Stop or newer input. For the turn that
+#: queued it as its own recovery and still holds it (``_notify_turn_tail``).
+ADMISSION_DROPPED_KEY = "_admission_dropped"
 #: Entry key: the sender line a recovery's first attempt stamped (``_queue_recovery``).
 RECOVERY_SENDER_KEY = "_recovery_sender"
 #: Entry key: the agent a queued sub-agent completion, or a verbatim requeue of its
@@ -255,6 +258,14 @@ def holds_sendable_entry(queue: Any) -> bool:
     return any(not is_held_queue_entry(item) for item in queue or ())
 
 
+def without_notices(queue: Any) -> list[Any]:
+    """*queue* less its automation notices: one queued in an idle chat waits for the
+    next turn and starts none."""
+    from kiro_crew.dashboard.chat_utils_injected_rows import AUTOMATION_NOTICE_KIND
+
+    return [item for item in queue or () if item.get("kind") != AUTOMATION_NOTICE_KIND]
+
+
 #: Marks the entry a ``session_run_queued`` chose on a running target. The verb
 #: promotes it and stops the turn, and the turn's end drain reads this mark to run
 #: exactly that entry next, past the child-work hold as the idle Run now does. The
@@ -368,7 +379,13 @@ def durable_queue_entries(queue: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """
     out: list[dict[str, Any]] = []
     budget = MAX_DURABLE_QUEUE_BYTES
-    for item in queue:
+    queue = list(queue)
+    # A decision card's answer was told taken because it was in the saved queue, so an
+    # entry put before it later does not push it out: answers are counted first. One
+    # still being saved (``_saving``) has only the room behind what waits already.
+    taken = [i for i in queue if _is_card_answer(i)]
+    rest = [i for i in queue if not _is_card_answer(i)] if taken else queue
+    for item in taken + rest:
         if not _is_durable_queue_entry(item):
             continue
         if len(out) >= MAX_DURABLE_QUEUE_ENTRIES:
@@ -390,6 +407,7 @@ def durable_queue_entries(queue: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 # past the budget. A restored send's row shows the full text
                 # instead of chips; no words are lost.
                 value.pop(PASTES_META_KEY, None)
+                value = _without_card_page(value)
             entry[key] = value
         entry_id = entry.get("id")
         if not isinstance(entry_id, str) or not entry_id:
@@ -401,12 +419,37 @@ def durable_queue_entries(queue: list[dict[str, Any]]) -> list[dict[str, Any]]:
         put_back = _durable_put_back(item)
         if put_back:
             entry[DURABLE_PUT_BACK_KEY] = put_back
-        cost = len(json.dumps(entry))
+        # ``_room``: what a steered card answer may still gain (``decision_cards_busy``).
+        cost = len(json.dumps(entry)) + item.get("_room", 0)
         if cost > budget:
             continue
         budget -= cost
         out.append(entry)
+    if taken:
+        place = {i.get("id"): at for at, i in enumerate(queue) if isinstance(i, dict)}
+        out.sort(key=lambda entry: place[entry["id"]])
     return out
+
+
+def _without_card_page(meta: dict[str, Any]) -> dict[str, Any]:
+    """*meta* without an answered card's page, which the card's own record still holds.
+
+    A page is up to 128 KB, more than the whole line may carry. The drain takes it back
+    from the record (``decision_cards_busy.put_pages_back``).
+    """
+    from kiro_crew.dashboard.decision_card_face import without_page
+
+    return without_page(meta)
+
+
+def _is_card_answer(item: Any) -> bool:
+    """Whether *item* is a decision card's answer the queue has taken."""
+    from kiro_crew.dashboard.chat_utils_injected_rows import DECISION_CARD_ID_META_KEY
+
+    meta = item.get("meta") if isinstance(item, dict) else None
+    return isinstance(meta, dict) and bool(
+        meta.get(DECISION_CARD_ID_META_KEY) and not item.get("_saving")
+    )
 
 
 def count_durable_candidates(queue: list[dict[str, Any]]) -> int:
@@ -1304,16 +1347,23 @@ class SlotQueueRepository:
             from kiro_crew.dashboard.chat_utils_injected_rows import (
                 AUTOMATION_STEER_META,
                 CARRIED_USER_SEGMENT_META_KEY,
+                DECISION_CARD_ID_META_KEY,
                 GATEWAY_PROMPT_INJECT_KINDS,
                 MENTION_TYPED_WORDS_META_KEY,
                 RESOURCE_WAKE_KIND,
                 TEXT_INJECTED_META_KEY,
+                TYPED_ONLY_META_KEY,
             )
+            from kiro_crew.dashboard.crew_api_app_chats import GRANT_META_KEY
+            from kiro_crew.dashboard.crew_api_chat_stream import without_message_ids
 
             kind = item.get("kind")
             if (
                 kind in (MCP_APP_MESSAGE_KIND, RESOURCE_WAKE_KIND)
                 or kind in GATEWAY_PROMPT_INJECT_KINDS
+                # A decision card's answer: its row would settle the card with
+                # words the card never offered. Cancel opens the card again.
+                or (item.get("meta") or {}).get(DECISION_CARD_ID_META_KEY)
             ):
                 return False
             # The lists index the OLD text's markers; drop only what this edit
@@ -1368,6 +1418,13 @@ class SlotQueueRepository:
                 # replacement text is the editor's, so the name goes.
                 item["meta"].pop("slack_sender", None)
                 item["meta"].pop(SENDER_META_KEY, None)
+                # Nor the app's whose grant sent the old text: an app's queue and
+                # items leave out the owner's words, and no turn of the editor's
+                # answers to the message id the app was given.
+                if item["meta"].pop(GRANT_META_KEY, None) is not None:
+                    item["meta"] = without_message_ids(item["meta"])
+                # The composer said the old text was all typing; nothing says it of this one.
+                item["meta"].pop(TYPED_ONLY_META_KEY, None)
                 # Nor are they a thread reply that may go unanswered: the editor is owed a reply.
                 item["meta"].pop(MIRROR_REPLY_ONLY_META_KEY, None)
                 # Nor are the editor's words in the linked thread, so they echo.

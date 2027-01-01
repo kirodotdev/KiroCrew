@@ -388,12 +388,12 @@ class TestBootRefusesShadowing:
         registry = _Registry()
         registry.duplex_providers = lambda: (acme,)  # type: ignore[attr-defined]
         _boot_with(monkeypatch, registry, policy_only=True)
-        assert speech_providers.duplex_providers() == ()
+        assert speech_providers.duplex_providers()[1:] == ()  # after core's own
         once = iter([(acme,)])  # a second listing in the same boot would keep none
         registry.duplex_providers = lambda: next(once, ())  # type: ignore[attr-defined]
         _boot_with(monkeypatch, registry)
         registry.duplex_providers = lambda: 1 / 0  # type: ignore[attr-defined]
-        assert speech_providers.duplex_providers() == (acme,)
+        assert speech_providers.duplex_providers()[1:] == (acme,)
         with pytest.raises(PlatformCompositionError, match="could not be read"):
             _boot_with(monkeypatch, registry)
 

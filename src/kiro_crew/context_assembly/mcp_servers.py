@@ -107,7 +107,7 @@ _SETTLED_RULE = (
 #: only in a custom agent's spec has no row there; the chat menu lists that spec's servers.
 _FAILED_RULE = (
     "For one that failed to start, never guess why: tell the user that if the "
-    "dashboard's MCP Servers page lists it, Test on its row there shows its error, "
+    "dashboard's MCP Servers page lists it, Reconnect on its row there shows its error, "
     "and that in a dashboard chat the chat menu's MCP servers list shows this "
     "session's error. "
 )

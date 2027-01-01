@@ -14,6 +14,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from cron_gateway_integration_helpers import _make_gw, _make_script_job, _run_script_callback
 from real_dashboard_state import settle_notification_writes
 from redaction_structured_cases import github_classic
 
@@ -336,6 +337,29 @@ class TestSubjects:
         assert state.slack_client.posts == []
         assert sel_log.deliveries == []
         assert len(state._notification_log) == 1  # the dashboard still shows it
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("permitted", [False, True])
+    async def test_a_wordless_done_notice_is_held_to_its_jobs_cron_profile(
+        self, monkeypatch, tmp_path, sel_log, permitted
+    ):
+        state = self._state(monkeypatch, tmp_path)
+        state.notification_channel_settings.update(
+            "system.cron", deliver_to=["slack"], deliver_min_priority="default"
+        )
+        monkeypatch.setattr(
+            "kiro_crew.platform.governance_profiles.vet_and_audit",
+            lambda scope, item, *, session_key, **kw: SimpleNamespace(
+                permitted=permitted or session_key != "cron:sj1", reason="cron denied"
+            ),
+        )
+        gw = _make_gw()
+        gw.dashboard_state = state
+        await _run_script_callback(gw, _make_script_job(), {"status": "done", "message": ""})
+        await state.notification_bridge.drain()
+        assert len(state.slack_client.posts) == permitted
+        # The bell shows it either way.
+        assert state._notification_log[-1]["body"].startswith("The script finished with Done()")
 
     @pytest.mark.asyncio
     async def test_a_bare_slot_publisher_is_denied_by_its_dashboard_profile(

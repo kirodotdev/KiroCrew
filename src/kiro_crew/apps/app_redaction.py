@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import json
 import logging
 from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import suppress
@@ -20,6 +21,8 @@ from functools import wraps
 from pathlib import PurePath
 from types import GetSetDescriptorType, MemberDescriptorType
 from typing import Any, ParamSpec, TypeVar
+
+from kiro_crew.user_json import strip_utf8_bom
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +75,31 @@ def redacted_for_app(text: str) -> str:
         return redact_via_context(text)
 
 
+def snapshot_config_for_app(text: str) -> tuple[str, int]:
+    """Omit the owner's favorites from the app's copy of the base or overlay config."""
+    needs_rewrite = False
+
+    def keep_last(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        nonlocal needs_rewrite
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            # The loader keeps the last value. Earlier values still live in the original bytes.
+            needs_rewrite = True
+        return obj
+
+    config = json.loads(strip_utf8_bom(text), object_pairs_hook=keep_last)
+    if not isinstance(config, dict):
+        raise ValueError("expected a config object")
+    dashboard = config.get("dashboard")
+    if isinstance(dashboard, dict) and "session_favorites" in dashboard:
+        del dashboard["session_favorites"]
+        needs_rewrite = True
+    if not needs_rewrite:
+        return text, 0
+    clean = json.dumps(config, ensure_ascii=False, indent=2) + "\n"
+    return clean.encode("utf-8", "backslashreplace").decode("utf-8"), 1
+
+
 async def redacted_for_app_off_loop(text: str) -> str:
     """:func:`redacted_for_app` in a worker thread, for text of unbounded length.
 
@@ -109,6 +137,50 @@ async def redacted_value_for_app_off_loop(value: Any) -> Any:
     loop awaits this rather than walking it there.
     """
     return await asyncio.to_thread(redacted_value_for_app, value)
+
+
+#: Most upstream error text :func:`error_text_for_app` reads. An app sees a few hundred
+#: characters of it, and the pass runs on the event loop, so a longer text is cut first.
+ERROR_SCAN_LIMIT = 4096
+
+
+def error_text_for_app(text: str) -> str:
+    """An upstream's error *text* through :func:`redacted_for_app`, ``""`` when it cannot run.
+
+    Blocking, on at most :data:`ERROR_SCAN_LIMIT` characters. Text the pass cannot mask
+    is withheld, never handed over as written.
+    """
+    try:
+        return redacted_for_app(text[:ERROR_SCAN_LIMIT])
+    except Exception:  # noqa: BLE001 - unmasked text never reaches the app
+        return ""
+
+
+class CredentialInAnswer(Exception):
+    """The credential pass would change a vendor's answer, so none of it is handed over."""
+
+
+def checked_answer_for_app(value: Any) -> Any:
+    """A vendor's JSON *value*, unchanged, once the credential pass finds nothing. Blocking.
+
+    The pass runs over each string and over the answer as JSON text, where a rule that
+    needs a field's name beside its value (``"SessionToken": "..."``) sees both. It only
+    looks: masking in place would break the answer (a base64 file, a link), so an answer
+    the pass would change raises :class:`CredentialInAnswer` and the caller hands over
+    nothing. A signed download link counts too: its URL does not show what it allows.
+    Raises as :func:`redacted_for_app` does when the pass cannot run.
+    """
+    if redacted_value_for_app(value) != value:
+        raise CredentialInAnswer
+    text = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    if redacted_for_app(text) != text:
+        raise CredentialInAnswer
+    return value
+
+
+async def checked_answer_for_app_off_loop(value: Any) -> Any:
+    """:func:`checked_answer_for_app` in a worker thread."""
+    return await asyncio.to_thread(checked_answer_for_app, value)
 
 
 def masks_errors(turn: Callable[_P, Awaitable[_T]]) -> Callable[_P, Coroutine[Any, Any, _T]]:
@@ -224,6 +296,8 @@ _CARRIED = frozenset(
         "sign_in_needed",
         "auth_required",
         "kiro_cli_sign_in",
+        "sign_in_not_renewed",
+        "organization_blocked",
         "usage_limit",
         "usage_limit_reset_at",
         "kiro_usage_limit",
@@ -239,8 +313,12 @@ _CARRIED = frozenset(
         "throttle",
         "server_error",
         "user_rate_limit",
+        "user_rate_limit_gated",
         "model_unavailable",
         "credential_reload",
+        "signed_in_refused",
+        "kiro_profile_gone",
+        "no_answer_secs",
         "session_unknown",
         "harness_failure_text",
         "auth_error_code",
@@ -257,6 +335,7 @@ _CARRIED = frozenset(
         "restart_available",
         "mcp_readiness_timeout",
         "scope_start_refused",
+        "user_manager_starting",
         "session_start_died",
         "agent",
         "agent_id",
@@ -304,6 +383,7 @@ _NOT_CARRIED = {
     "launch_snapshots": "the MCP launch state, caught inside the session code",
     "prereg_clients": "the MCP launch state, caught inside the session code",
     "refusal": "an error object: its text is already in args",
+    "error": "a Connection call refusal's own error, caught inside call_connection_tool",
     "upstream": "a dict of the upstream body: its message is already in args",
     "cmd": "a child's command line, a list: args names the failure",
     "stdout": "a child's output, bytes: args names the failure",

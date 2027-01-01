@@ -44,6 +44,11 @@ NOTICE_TEXT_KIRO = (
     "To turn them off, run kirocrew telemetry disable or set DO_NOT_TRACK=1."
 )
 
+#: The switches the notice names, and the one left while ``KIROCREW_TELEMETRY`` pins
+#: recording on (``kirocrew telemetry disable`` writes the config, which the pin overrides).
+_OFF_SWITCHES = "run kirocrew telemetry disable or set DO_NOT_TRACK=1."
+_OFF_SWITCH_PINNED_ON = "set DO_NOT_TRACK=1."
+
 #: The last background notice thread, held so it is not collected mid-print.
 _notice_thread: "threading.Thread | None" = None
 
@@ -81,7 +86,7 @@ def maybe_print_notice(
         from kiro_crew.beacon import PRIVACY_NOTICE_VERSION
         from kiro_crew.config.loader import KiroCrewConfig
         from kiro_crew.config.paths import config_dir
-        from kiro_crew.metrics.provider import _consent_enabled, _held_consent
+        from kiro_crew.metrics.provider import _consent_enabled, _held_consent, env_pin
 
         if cfg is None:
             cfg = KiroCrewConfig.load()
@@ -95,6 +100,8 @@ def maybe_print_notice(
         from kiro_crew.metrics import kiro_export
 
         text = NOTICE_TEXT_KIRO if kiro_export.destinations() else NOTICE_TEXT
+        if env_pin() is True:
+            text = text.replace(_OFF_SWITCHES, _OFF_SWITCH_PINNED_ON)
         out = stream if stream is not None else sys.stderr
     except Exception:
         logger.debug("usage notice check failed; not printing", exc_info=True)

@@ -1398,6 +1398,29 @@ def _bundle_carries_named_stores(snap: Path) -> bool:
     return version >= _FIRST_VERSION_WITH_NAMED_STORES
 
 
+def _count_bundle_trees(root: Path) -> dict[str, int]:
+    """Count the files and folders *root*, a bundle's own tree, actually holds.
+
+    The export writes these counts into the manifest and the restore printout shows
+    them, so both use this one rule: a hand-built or edited bundle shows what it holds,
+    never what its manifest claims.
+    """
+
+    def files(tree: str) -> int:
+        return sum(1 for p in (root / tree).rglob("*") if p.is_file())
+
+    def folders(tree: str) -> int:
+        d = root / tree
+        return sum(1 for p in d.iterdir() if p.is_dir()) if d.is_dir() else 0
+
+    return {
+        "workspace_files": files("workspace"),
+        "plan_memory_files": files("plan_memory"),
+        "skill_count": folders("skills"),
+        "memory_store_count": folders(MEMORY_STORES_DIR_NAME),
+    }
+
+
 def _print_manifest(snap: Path) -> None:
     mf = snap / "MANIFEST.json"
     if not mf.is_file():
@@ -1425,12 +1448,15 @@ def _print_manifest(snap: Path) -> None:
             print(f"  Components: {rendered}")
         print(f"  Memory DB: {c.get('memory_db', 0) // 1024} KB")
         print(f"  Crons: {c.get('crons_json', 0) // 1024} KB")
-        print(f"  Workspace files: {c.get('workspace_files', 0)}")
-        print(f"  Skills: {c.get('skill_count', 0)}")
+        # Counted from the extracted bundle, not read from `c`: a hand-built or edited
+        # manifest can claim any number, and these are what a restore has to write.
+        held = _count_bundle_trees(snap)
+        print(f"  Workspace files: {held['workspace_files']}")
+        print(f"  Skills: {held['skill_count']}")
         print(f"  Notifications: {c.get('notifications_jsonl', 0) // 1024} KB")
-        print(f"  Plan memory files: {c.get('plan_memory_files', 0)}")
-        if "memory_store_count" in c:
-            print(f"  Named memory stores: {c.get('memory_store_count', 0)}")
+        print(f"  Plan memory files: {held['plan_memory_files']}")
+        if "memory_store_count" in c or held["memory_store_count"]:
+            print(f"  Named memory stores: {held['memory_store_count']}")
         # Both of these are the record that makes an incomplete or weaker archive
         # visible. A value written but never displayed is only findable by untarring
         # the archive by hand, which is not a reader -- so they are shown here, where

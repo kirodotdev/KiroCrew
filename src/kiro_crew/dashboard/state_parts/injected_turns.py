@@ -20,7 +20,12 @@ from kiro_crew.constants import (
     SUBAGENT_COMPLETION_PREFIX,
 )
 from kiro_crew.deny_guidance import remediation_for, rule_id_for
-from kiro_crew.deny_notice import DENY_CAUSE_HOOK_BLOCK, POLICY_REROUTE_TEXT, cause_guidance
+from kiro_crew.deny_notice import (
+    DENY_CAUSE_HOOK_BLOCK,
+    POLICY_REROUTE_TEXT,
+    cause_guidance,
+    told_cause,
+)
 from kiro_crew.pinned_memory import PINNED_MEMORY_PREFIX as _PINNED_MEMORY_PREFIX
 from kiro_crew.timed_out_call import TOOL_STALL_RECOVERY_PREFIX as _TOOL_STALL_RECOVERY_PREFIX
 from kiro_crew.timed_out_call import timed_out_call_body
@@ -166,6 +171,11 @@ COMPACTION_RECOVERY_PREFIX = "[Context compacted — automatic recovery]"
 # say "automatic recovery" like the automatic-recovery markers: a person pressed
 # the button, and the card must not claim the system recovered by itself.
 MANUAL_RESUME_RECOVERY_PREFIX = "[Continue — requested by the user]"
+
+
+# Prefix on the same continuation when no person asked for it: the resume after a
+# restart, an agent's session_retry. Body: _AUTO_RESUME_MSG in chat_utils_turn_recovery.
+AUTO_RESUME_RECOVERY_PREFIX = "[Continue — automatic]"
 
 
 # Prefix on the continuation injected when a content-filter refusal landed AFTER
@@ -428,7 +438,10 @@ def build_refusal_recovery_prompt(
     """
     if not refusals:
         return ""
-    causes = causes or {}
+    causes = {
+        refusal: told_cause(refusal[1], (causes or {}).get(refusal, DENY_CAUSE_POLICY))
+        for refusal in refusals
+    }
     policy = [
         refusal
         for refusal in refusals

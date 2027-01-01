@@ -20,7 +20,8 @@
  * (`CrewDynamicDashboard`, a member target), since it shows only its skeleton
  * until that read lands. So does a read a person opens a picker, panel or menu
  * for: the folder and file pickers and file search (`api/client/files.ts`), the
- * `/` and `$` menus' lists and the Bot editor's Abilities pane. A panel that
+ * `/` and `$` menus' lists and the Bot editor's Abilities pane. So does a chat's send
+ * revision until it is known, because a send waits for it (`hooks/sharedCrew/sendRevisionSeed`). A panel that
  * re-reads on its own (the project tree, a chat's edited files) fronts its read
  * only until one has landed; its poll keeps the ordinary line. Opening the
  * dashboard queues about thirty reads at once, and the chat named in the URL is
@@ -44,7 +45,8 @@
  *
  * While a page load puts its first screen together (`lib/firstScreen`), only the reads
  * that screen is made of go out (`asFirstScreenRead`): the session list, the open chat and
- * the workspace's look. Every other read is kept back whole, holding no place, and they all
+ * the workspace's look, and in a browser that never finished setup the reads that say
+ * whether it gets a setup screen instead (`setupRead`). Every other read is kept back whole, holding no place, and they all
  * go out when the first screen is over: what a person may have to decide first, then
  * the front reads, then the ordinary ones.
  *

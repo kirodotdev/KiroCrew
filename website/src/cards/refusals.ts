@@ -4,7 +4,7 @@
  * gateway (or the route) sent.
  */
 import { i18nT } from '../i18n/t'
-import { errorCode } from '../api/cards'
+import { errorCode, type CardOp, type Card } from '../api/cards'
 
 const REFUSALS: Record<string, () => string> = {
   owner_only: () => i18nT('components.changeCards.refusal_owner_only'),
@@ -14,6 +14,8 @@ const REFUSALS: Record<string, () => string> = {
   bot_deleted: () => i18nT('components.changeCards.refusal_hook_bot_deleted'),
   folder_moved: () => i18nT('components.changeCards.refusal_hook_folder_moved'),
   changed_since_apply: () => i18nT('components.changeCards.refusal_changed_since_apply'),
+  // The Undo of a goal the card added, while a milestone serves that goal.
+  goal_has_milestones: () => i18nT('components.changeCards.refusal_goal_has_milestones'),
   stale_revision: () => i18nT('components.changeCards.refusal_stale_revision'),
   card_busy: () => i18nT('components.changeCards.refusal_card_busy'),
   step_out_of_order: () => i18nT('components.changeCards.refusal_step_out_of_order'),
@@ -27,8 +29,21 @@ export interface CardProblem {
   message: string
 }
 
-export function problemFrom(e: unknown): CardProblem {
-  return { code: errorCode(e), message: e instanceof Error ? e.message : String(e) }
+/** `changed_meanwhile` is a goal route's own last look, right before it writes. It means
+ *  what the card's first look says for the same step, so it reads and recovers the same. */
+function stepCode(code: string | null, op?: CardOp): string | null {
+  if (code !== 'changed_meanwhile' || !op) return code
+  return op === 'undo' ? 'changed_since_apply' : 'changed_since_preview'
+}
+
+/** What a request answered; *op* when it was a step of the card's plan. */
+export function problemFrom(e: unknown, op?: CardOp): CardProblem {
+  return { code: stepCode(errorCode(e), op), message: e instanceof Error ? e.message : String(e) }
+}
+
+/** The failure the gateway keeps on the card. */
+export function recordedProblem(error: Card['error']): CardProblem | null {
+  return error ? { code: stepCode(error.code, error.op), message: error.message } : null
 }
 
 /** What *p* tells the person. A deleted bot, and a folder that moved, are named

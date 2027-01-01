@@ -21,6 +21,7 @@ Usage:
 from __future__ import annotations
 
 import base64
+import errno
 import importlib as _importlib
 import json
 import locale
@@ -49,6 +50,7 @@ from kiro_crew.cron_script_child_env import (
     _record_cron_scratch_owner,
     _resolve_dial_port,
     _secret_file_dir,
+    retract_script_session_token,
 )
 from kiro_crew.cron_script_grants import (
     GRANT_REAPPROVAL_ERRORS,
@@ -535,7 +537,6 @@ def run_script_sandboxed(
     internal_secret = _child_internal_secret(internal_secret_provider, dial_port)
     secret_dir = _secret_file_dir()  # secret file for ScriptContext (scrubbed from env)
     secret_fd, secret_path = tempfile.mkstemp(prefix="kirocrew_secret_", dir=secret_dir)
-    from kiro_crew.session_token_sig import retract_session_token
 
     script_session_token = ""
     # Per-run temp dir; ``cron_scratch_used`` turns True once a child
@@ -661,6 +662,10 @@ def run_script_sandboxed(
             # The whole temp triple, not only the keys the gateway carried, so
             # a child under a unit with no TMPDIR stops defaulting to /tmp.
             clean_env.update(tmp_env(cron_scratch))
+            if sandboxed_argv != argv:  # the sandbox hides ~/.npmrc: pass its registries
+                from kiro_crew.cron_npm_registry import npm_registry_env
+
+                clean_env.update(npm_registry_env(cron_scratch, clean_env))
         # Operator-granted vault secrets are NOT placed in the child's execve
         # environment: /proc/<pid>/environ is the startup-env snapshot and is
         # readable by any same-UID process, so they travel in the stdin
@@ -918,9 +923,9 @@ def run_script_sandboxed(
         # exception the scheduler cannot attribute to this job.
         return {"status": "error", "error": f"{_SANDBOX_UNAVAILABLE_PREFIX}{exc}"}
     finally:
+        retract_script_session_token(script_session_token)
         if refused_mark is not None:
             os.close(refused_mark)
-        retract_session_token(script_session_token)
         Path(launcher_path).unlink(missing_ok=True)
         Path(secret_path).unlink(missing_ok=True)
         for private_dir in filter(None, (secret_dir, pinned_dir)):
@@ -1062,6 +1067,7 @@ _SHELL_REFUSAL_CHARGED: dict[str, tuple[float, ...]] = {}
 
 def _reset_shell_probe_state() -> None:
     _SHELL_PROBE_STATE.refused_at = _SHELL_PROBE_STATE.refused_install_gone = ()
+    _SHELL_PROBE_STATE.refused_disk_full = False
 
 
 def _shell_refusal_already_charged(job_id: str | None) -> bool:
@@ -1131,10 +1137,13 @@ def _shell_is_posix_strict(shell: str) -> bool:
     A pass is cached for the life of the process. A failure is cached for
     ``_POSIX_STRICT_RETRY_SECS`` and then probed again, under the same lock, so
     a failure that passes on its own does not refuse command crons until a
-    gateway restart. A sandbox backend ``detect_backend`` cached as ``none`` is
-    not such a failure: unless ``agent.sandbox_allow_unsandboxed_exec`` lets the
-    probe run unconfined, ``wrap_argv`` refuses every re-probe on it until a
-    restart, which is why ``_no_command_shell_message`` says so.
+    gateway restart. A full disk says nothing about the shell, so that failure is
+    not cached; its stamp is the start of the current interval, so a job counts it
+    once per interval, like a cached one. A sandbox backend ``detect_backend``
+    cached as ``none`` is not a failure that passes: unless
+    ``agent.sandbox_allow_unsandboxed_exec`` lets the probe run unconfined,
+    ``wrap_argv`` refuses every re-probe on it until a restart, which is why
+    ``_no_command_shell_message`` says so.
     """
 
     with _SHELL_PROBE_LOCK:
@@ -1148,6 +1157,7 @@ def _shell_is_posix_strict(shell: str) -> bool:
         # each probe records its own failure's cause, so a refusal with another cause
         # (a sandbox that refuses the wrap, a timeout, a wrong answer) is not tagged.
         install_gone = True
+        _SHELL_PROBE_STATE.probe_disk_full = False
         for brace_off in (False, True):
             _SHELL_PROBE_STATE.probe_install_gone = False
             passed = _probe_one_form(shell, brace_off)
@@ -1162,6 +1172,10 @@ def _shell_is_posix_strict(shell: str) -> bool:
         # No form worked: leave no brace-off record behind for a shell this resolver
         # refuses, so a later caller cannot inherit the last form tried.
         _BRACE_OFF_SHELLS.pop(shell, None)
+        if _SHELL_PROBE_STATE.probe_disk_full:
+            _SHELL_PROBE_STATE.refused_disk_full = True
+            _note_refusal(_now() // _POSIX_STRICT_RETRY_SECS * _POSIX_STRICT_RETRY_SECS, False)
+            return False
         _FAILED_ON_REMOVED_INSTALL[shell] = install_gone
         _POSIX_STRICT_CACHE[shell] = failed_at = _now()
         _note_refusal(failed_at, install_gone)
@@ -1193,6 +1207,8 @@ def _probe_one_form(shell: str, brace_off: bool) -> bool:
 
         # Read by ``_shell_is_posix_strict``: this failure's cause, for the refusal's tag.
         _SHELL_PROBE_STATE.probe_install_gone = is_own_install_removed(exc)
+        if exc.errno in (errno.ENOSPC, errno.EDQUOT):
+            _SHELL_PROBE_STATE.probe_disk_full = True
         return False
     except (subprocess.SubprocessError, SandboxUnavailableError):
         return False
@@ -1239,6 +1255,12 @@ def _strip_error_lead(text: str) -> str:
         if text.startswith(lead):
             return text[len(lead) :]
     return text
+
+
+_DISK_FULL_MESSAGE = (
+    "Error: The command did not start because the disk is full. Free some space. The next "
+    "run then works without a restart."
+)
 
 
 def _no_command_shell_message() -> str:
@@ -1360,10 +1382,22 @@ def run_command_sandboxed(
         # Inside the claim (see above) AND inside the try: the probe can raise on
         # a host with no OS sandbox backend, and that has to reach the handlers
         # below as a job the scheduler can mark failed.
+        # A BOM or CRLF script would run under the shell as other bytes than saved.
+        # Inside the claim, so a cancel during a slow read is still seen below.
+        if not platform_compat.IS_WINDOWS:
+            from kiro_crew.script_line_endings import line_ending_refusal
+
+            if line_endings := line_ending_refusal(command):
+                return {"status": "error", "output": line_endings, "exit_code": -1}
         _reset_shell_probe_state()
         shell = _resolve_command_shell()
         if shell is None:
-            refused = {"status": "error", "output": _no_command_shell_message(), "exit_code": -1}
+            text = (
+                _DISK_FULL_MESSAGE
+                if _SHELL_PROBE_STATE.refused_disk_full
+                else _no_command_shell_message()
+            )
+            refused = {"status": "error", "output": text, "exit_code": -1}
             if (found := getattr(_SHELL_PROBE_STATE, "refused_install_gone", ())) and all(found):
                 refused["install_removed"] = True
             if _shell_refusal_already_charged(job_id):
@@ -1382,6 +1416,7 @@ def run_command_sandboxed(
                 mode="cc",
                 extra_private_dirs=(str(cron_scratch),) if cron_scratch is not None else (),
             )
+        hides_npmrc = sandboxed_argv != argv
         sandboxed_argv = cgroup_scope_argv(sandboxed_argv)  # cgroup DoS ceiling
         clean_env = _clean_cron_env()
         _overlay_job_env(clean_env, job_env, granted=False, job_id=job_id)
@@ -1389,6 +1424,10 @@ def run_command_sandboxed(
             # The whole temp triple, not only the keys the gateway carried, so
             # a child under a unit with no TMPDIR stops defaulting to /tmp.
             clean_env.update(tmp_env(cron_scratch))
+            if hides_npmrc:  # pass the hidden ~/.npmrc's registries, never its tokens
+                from kiro_crew.cron_npm_registry import npm_registry_env
+
+                clean_env.update(npm_registry_env(cron_scratch, clean_env))
         if _cancel_recorded(job_id, run_cancelled):
             # Cancelled before the spawn, in the probe's backoff (the registry) or
             # anywhere earlier (the run's claim). Report it WITHOUT spawning:
@@ -1583,10 +1622,13 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
     from kiro_crew.cron_script_child_env import (  # noqa: F401
         _CRON_ENV_DENY,
         _GRANTED_ENV_KEYS,
+        _LIVE_SCRIPT_KEYS,
+        _SCRIPT_KEYS_LOCK,
         CHILD_PERSISTENCE_EXIT_CODE,
         CHILD_PERSISTENCE_PREFIX,
         _resolve_internal_secret,
         child_persistence_preflight,
+        live_script_key,
     )
     from kiro_crew.cron_script_context import (  # noqa: F401
         _ACCOUNT_RESOURCE_RE,
@@ -1685,6 +1727,8 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
     )
     from kiro_crew.cron_script_procs import (  # noqa: F401
         _CANCELLED_PROC_JOBS,
+        _CHILD_STOP_GRACE_SECS,
+        _CHILD_STOP_POLL_SECS,
         _HELD_PIPES,
         _KILL_ESCALATION_GRACE_SECS,
         _MAX_TAIL_READ,
@@ -1699,6 +1743,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _read_so_far,
         _read_what_it_holds,
         _resolve_safe_pgid,
+        end_children,
         kill_running_process,
     )
     from kiro_crew.cron_script_redaction import (  # noqa: F401
@@ -1719,6 +1764,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
     from kiro_crew.env import sanitize_spec_env  # noqa: F401
     from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink  # noqa: F401
     from kiro_crew.json_line import parse_json_object_line  # noqa: F401
+    from kiro_crew.loopback_http import loopback_url_host  # noqa: F401
     from kiro_crew.loopback_http import loopback_urlopen  # noqa: F401
     from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV  # noqa: F401
     from kiro_crew.platform_compat import strip_extended_length_prefix  # noqa: F401

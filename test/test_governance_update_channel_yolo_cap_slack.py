@@ -607,7 +607,8 @@ class TestSlackInteractions:
 
     def test_every_slack_inbound_gate_also_asks_the_channel(self) -> None:
         # The intake gate (events.py), the nudge fire, the two review-modal
-        # submits (which learn their channel only after parsing the modal) and the
+        # submits (which learn their channel only after parsing the modal), the
+        # Deny with reason submit (which asks it after its last await) and the
         # Home-tab action button (whose channel is the DM it opens after the gate)
         # ask the channel on their own lines; every other Slack transport gate
         # pairs them.
@@ -625,6 +626,7 @@ class TestSlackInteractions:
         assert files == [
             "slack/events.py",
             "slack/gateway_runtime/nudge_channel_fire.py",
+            "slack/interactions_approvals.py",
             "slack/interactions_approvals.py",
             "slack/interactions_approvals.py",
             "slack/interactions_options.py",

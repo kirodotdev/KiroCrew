@@ -1,5 +1,6 @@
 # A Slack reply message with a tool call that did not succeed heads its plan with how many calls succeeded
 
+Summary: A Slack reply message whose tool-call plan has a call that failed, was refused or was cancelled is titled "`<s> of <n> tool calls succeeded`", sent once right before its stream stops; a message whose calls all succeeded keeps Slack's header. Transport path only.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-29
 

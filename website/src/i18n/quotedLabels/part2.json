@@ -1,0 +1,29 @@
+[
+  {
+    "message": "components.onboardingChapterShell.owner_check_failed",
+    "label": "components.agentImportFlow.try_again",
+    "exempt": [
+      "bn"
+    ]
+  },
+  {
+    "message": "components.remoteUpdate.failed_cannot_wait",
+    "label": "components.remoteUpdate.restart_now"
+  },
+  {
+    "message": "components.remoteUpdate.failed_still_busy",
+    "label": "components.remoteUpdate.try_again"
+  },
+  {
+    "message": "components.tailnetMobile.enable_magicdns_body",
+    "label": "components.tailnetMobile.recheck"
+  },
+  {
+    "message": "pages.appsPage.store_catalog_unreachable",
+    "label": "pages.appsPage.refresh_store",
+    "exempt": [
+      "hi",
+      "bn"
+    ]
+  }
+]

@@ -375,7 +375,7 @@ export default function SkillsTab({ checkHours }: { checkHours?: number }) {
   // read-only AIM-package skills.  The text filter is applied to both. It reads the
   // shown name too: `Işık` in small letters is `işık`, not `ışık`.
   const { localSkills, packageSkills } = useMemo(() => {
-    const q = skillFilter.toLowerCase()
+    const q = skillFilter.trim().toLowerCase()
     const match = (s: Skill) => !q || (s.name + ' ' + s.key + ' ' + (s.description || '') + ' ' + displayName(s)).toLowerCase().includes(q)
     return {
       localSkills: sortSkills(skills.filter(s => s.source !== 'package').filter(match), skillSort),
@@ -632,6 +632,7 @@ export default function SkillsTab({ checkHours }: { checkHours?: number }) {
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <SimpleSelect
+            variant="dense"
             className="w-auto h-8"
             // The trigger hugs its value, so the list must not inherit that
             // width: at it, "Default order" wraps onto two lines.

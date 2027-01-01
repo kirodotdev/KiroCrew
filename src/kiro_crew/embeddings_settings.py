@@ -106,6 +106,33 @@ def work_phase(phase: str) -> Iterator[None]:
             enter_work_phase(resumed)
 
 
+class EmbeddingQueueBusy(RuntimeError):
+    """The shared model's queue was full, so an embed was refused before it queued.
+
+    The one refusal worth trying again soon: the model is there and working, only
+    behind other callers. A missing, failed or switched model is another error.
+    """
+
+
+#: True in the context of an embed that the shared model refused for a full queue
+#: (:class:`EmbeddingQueueBusy`). ``embed()`` still answers None for it, as for every
+#: failure; a caller that may try again reads it in :func:`watch_queue_refusal`.
+embed_queue_refused: ContextVar[bool] = ContextVar("embed_queue_refused", default=False)
+
+
+@contextmanager
+def watch_queue_refusal() -> Iterator[Callable[[], bool]]:
+    """Yield a check: was an embed in this block refused because the queue was full?
+
+    The embed runs on the caller's own thread, so the check reads what that embed set.
+    """
+    token = embed_queue_refused.set(False)
+    try:
+        yield embed_queue_refused.get
+    finally:
+        embed_queue_refused.reset(token)
+
+
 _EMBED_WAIT_SECS = 30.0
 
 

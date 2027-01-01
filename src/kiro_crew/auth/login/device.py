@@ -62,7 +62,8 @@ async def initiate_device_authorization(
     """Step 1 — request a device code the user will approve in a browser."""
     url = f"{social_service_url()}/oauth/device/authorization"
     payload = {"clientId": USER_AGENT, "loginProvider": provider.value}
-    async with session.post(url, json=payload, headers=_HEADERS, proxy=resolve_proxy(url)) as resp:
+    proxy = await asyncio.to_thread(resolve_proxy, url)  # on Windows it reads the registry
+    async with session.post(url, json=payload, headers=_HEADERS, proxy=proxy) as resp:
         if resp.status != 200:
             body = await resp.text()
             raise DeviceAuthError(f"device authorization failed: HTTP {resp.status} {body}")
@@ -101,9 +102,8 @@ async def poll_device_token(
     payload = {"deviceCode": auth.device_code, "clientId": USER_AGENT}
 
     while datetime.now(timezone.utc) < auth.expires_at:
-        async with session.post(
-            url, json=payload, headers=_HEADERS, proxy=resolve_proxy(url)
-        ) as resp:
+        proxy = await asyncio.to_thread(resolve_proxy, url)
+        async with session.post(url, json=payload, headers=_HEADERS, proxy=proxy) as resp:
             if resp.status != 200:
                 body = await resp.text()
                 logger.warning("device poll HTTP %s: %s", resp.status, body)

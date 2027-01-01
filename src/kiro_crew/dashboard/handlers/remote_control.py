@@ -4,7 +4,8 @@
 the relay is connected now, (``problem``) why config keeps it from starting,
 (``stop_reason``) why the relay stopped, and (``restart_needed``) whether only a
 restart connects it. ``cannot_host_yet`` is added when a personal Crew on only by
-default cannot host yet.
+default cannot host yet, and ``edition_tunnel`` when an edition composed its own
+tunnel, so the relay never runs here and no restart is offered.
 
 ``PUT {"enabled": false}`` is one-click off: it writes an explicit ``false`` (so it
 stays off across a restart), answers, and then stops a running relay once the
@@ -15,10 +16,10 @@ refused with 400 and writes nothing; that is the terminal command's job
 (``kirocrew remote-control on``).
 
 Both verbs are owner-only. ``PUT`` is also local-only: a request the Kiro relay
-delivered is refused with 403 (``relay_remote_control_refused``) and audited, even
-from the owner, because a Crew turned off over the relay can only be turned on again
-at its machine. ``GET`` still answers over the relay, with ``relayed: true``, so the
-card shows the state read-only there.
+delivered, or one that arrived on the trusted-front port, is refused with 403
+(``relay_remote_control_refused``) and audited, even from the owner, because a Crew
+turned off from elsewhere can only be turned on again at its machine. ``GET`` still
+answers there, with ``relayed: true``, so the card shows the state read-only.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from aiohttp import web
 from kiro_crew.config import live
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.kiro_relay.caller import published_relay_caller
+from kiro_crew.dashboard.origin import is_trusted_front_request
 from kiro_crew.remote_control import guard as guard_mod
 from kiro_crew.remote_control import setting
 from kiro_crew.sel import sel
@@ -46,8 +48,15 @@ _OPERATION = "remote_control"
 async def _view(request: web.Request) -> dict[str, Any]:
     requested = await asyncio.to_thread(setting.requested)
     locked = setting.locked()
+    # An edition with its own tunnel never runs the relay: no restart connects it.
+    # A locked build already says so.
+    edition = not locked and setting.edition_tunnel()
     # Why a requested relay refuses to start, so the card never asks for a restart.
-    problem = await asyncio.to_thread(setting.start_problem) if requested and not locked else None
+    problem = (
+        await asyncio.to_thread(setting.start_problem)
+        if requested and not (locked or edition)
+        else None
+    )
     guard = guard_mod.current_guard()
     connected = connecting = cannot_host_yet = False
     stop_reason = endpoint_id = ""
@@ -77,9 +86,11 @@ async def _view(request: web.Request) -> dict[str, Any]:
             )
         except Exception:  # noqa: BLE001 - a status read must not fail the page
             logger.debug("Remote Control connection probe failed", exc_info=True)
-    # Config asks for the relay and nothing keeps it from starting (a lock, a problem,
-    # or --no-tunnel, which no restart lifts).
-    restart_needed = waits and requested and not (locked or problem or publish_disabled())
+    # Config asks for the relay and nothing keeps it from starting (a lock, an
+    # edition's own tunnel, a problem, or --no-tunnel, which no restart lifts).
+    restart_needed = (
+        waits and requested and not (locked or edition or problem or publish_disabled())
+    )
     return {
         "requested": requested,
         # This build ignores the setting, so no restart connects (LTS tunnel lock).
@@ -101,9 +112,22 @@ async def _view(request: web.Request) -> dict[str, Any]:
         # A personal Crew on only by default that waits on its own sign-in or
         # account: nothing is connected, and the card says what it needs.
         **({"cannot_host_yet": True} if cannot_host_yet else {}),
-        # Delivered by the Kiro relay: the card shows the state but no Turn off.
-        "relayed": published_relay_caller(request) is not None,
+        # An edition composed its own tunnel, not the relay: the card says this build
+        # manages Remote Control, as on a locked build, and offers no restart.
+        **({"edition_tunnel": True} if edition else {}),
+        # Delivered by the Kiro relay or a trusted front: the card shows the state
+        # but no Turn off.
+        "relayed": _remote_reason(request) is not None,
     }
+
+
+def _remote_reason(request: web.Request) -> str | None:
+    """What delivered *request* from off this machine, ``None`` for a request at it."""
+    if published_relay_caller(request) is not None:
+        return "relay"
+    if is_trusted_front_request(request):
+        return "trusted-front"
+    return None
 
 
 async def api_remote_control_get(request: web.Request) -> web.Response:
@@ -129,8 +153,9 @@ async def api_remote_control_put(request: web.Request) -> web.Response:
     denied = await require_owner_dashboard_request(request, _OPERATION)
     if denied is not None:
         return denied
-    if published_relay_caller(request) is not None:
-        _audit(request, "denied", "enabled=false reason=relay")
+    remote = _remote_reason(request)
+    if remote is not None:
+        _audit(request, "denied", f"enabled=false reason={remote}")
         return web.json_response(
             {
                 "error": "Remote Control can only be turned off on the machine running this Crew",

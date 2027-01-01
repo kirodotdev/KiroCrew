@@ -411,7 +411,7 @@ describe('ChatSidebar – remote crew sessions in the live list', () => {
     const { container } = renderSidebar()
 
     const notice = await screen.findByTestId('instance-sessions-error')
-    expect(notice.textContent).toMatch(/could not be listed/i)
+    expect(notice.textContent).toMatch(/Remote crews did not load/i)
     expect(notice.textContent).toContain('crew refused to list instances')
     expect(container.textContent).not.toMatch(/checking remote crews/i)
   })
@@ -438,7 +438,7 @@ describe('ChatSidebar – remote crew sessions in the live list', () => {
     renderSidebar()
 
     const notice = await screen.findByTestId('instance-sessions-error')
-    expect(notice.textContent).toMatch(/could not be listed/i)
+    expect(notice.textContent).toMatch(/Remote crews did not load/i)
     expect(notice.textContent).toContain('non-owner identity rejected')
   })
 

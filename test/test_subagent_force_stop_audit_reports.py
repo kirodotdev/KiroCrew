@@ -596,6 +596,46 @@ class TestADeliveredRecordIsNotRewrittenByTheReap:
         assert info.reaped and manager._reaps_in_flight == {}
 
     @pytest.mark.asyncio
+    async def test_a_stopped_run_that_reported_flags_the_process_that_outlived_the_kill(
+        self,
+    ) -> None:
+        """The run's own tombstone hides it from the orphan sweep, so the flag is what lets
+        the next start end the process."""
+        manager, info, _key = _overdue_run("late3", pid=9595, user_stopped=True)
+        info._session_sharing = False
+        info.done = True
+        info.error = ""
+        assert manager._claim_finalize(info)
+        _hanging_reset(manager)
+        children, alive, start_id, sweep = _kill_path_stubs()
+
+        with (
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+            patch("kiro_crew.subagent._RESET_TIMEOUT", 0.05),
+            patch("kiro_crew.subagent.write_tombstone") as tombstones,
+            children,
+            alive,
+            start_id,
+            sweep,
+            patch(
+                "kiro_crew.platform_compat.kill_process_group",
+                MagicMock(side_effect=_REFUSAL),
+            ),
+        ):
+            await manager._force_reap("late3", info, 7200.0, reason="user_stop")
+            await await_until(
+                asyncio.gather(*manager._report_tasks, return_exceptions=True),
+                what="the report tasks finishing",
+            )
+            await manager._await_record_writer(info)
+
+        assert info.error == "" and info.outcome == "stopped"
+        assert tombstones.call_count == 1
+        assert tombstones.call_args.kwargs["leaked_process"] is True
+        assert _done_events(manager) == []
+
+    @pytest.mark.asyncio
     async def test_a_record_the_reap_still_owns_the_report_of_is_re_written(self) -> None:
         """Control: ``done`` set by the reap-echo arm (no claim) still gets the failure appended."""
         manager, info, _key = _overdue_run("late2", pid=9494)
@@ -1176,14 +1216,14 @@ class TestTheReapFencesTheKey:
 
     Twin of ``test_cron_reaper_ending_fence.py``: a new start is held at ``get_or_create``
     until the run is recorded. A start already inside ``provider.start()`` is refused at
-    registration, hard-killed, and named as a kill failure: nothing else would reclaim it.
+    registration and hard-killed, named on the audit, and left out of the run's record.
     """
 
     @pytest.mark.asyncio
     async def test_the_fence_is_up_before_the_snapshot_and_down_only_after_the_record_and_audit(
         self,
     ) -> None:
-        """Order and report, on a manager double: fence up before the first read, the start past its spawn door named, the fence down only after the record, the audit and the release."""
+        """Order and report, on a manager double: fence up before the first read, the start past its spawn door audited, the fence down only after the record, the audit and the release."""
         manager, info, key = _overdue_run("fence1", pid=4242)
         events: list[str] = []
 
@@ -1250,9 +1290,12 @@ class TestTheReapFencesTheKey:
             _audit(mock_sel, "reaper_force_kill")["outcome"] == "failed"
         ), "the audit says reaped while a cold start under the key was past its spawn door"
         assert (
-            "; kill failed: a cold start under the key was past its spawn door when the run was "
-            "ended (fenced: refused at registration, its provider hard-killed there); not signalled"
-        ) in info.error
+            "past its spawn door"
+            in _audit(mock_sel, "reaper_force_kill")["metadata"]["kill_failed"]
+        )
+        # The fence's own refusal is not a kill that failed, so the record leaves it out.
+        assert "kill failed" not in info.error
+        assert not info.process_stop_unconfirmed
 
     @pytest.mark.asyncio
     async def test_a_manager_without_the_fence_is_not_fenced_and_reports_nothing(self) -> None:
@@ -1276,7 +1319,7 @@ class TestTheReapFencesTheKey:
         assert "kill failed" not in (info.error or "")
 
     @pytest.mark.asyncio
-    async def test_through_the_real_manager_a_start_in_flight_is_named_refused_hard_killed_and_lands_after(
+    async def test_through_the_real_manager_a_start_in_flight_is_audited_refused_hard_killed_and_lands_after(
         self,
     ) -> None:
         """A cold start inside ``provider.start()`` under the run's key when the reap fires: named, refused at registration, hard-killed, and its call lands after the record."""
@@ -1351,9 +1394,10 @@ class TestTheReapFencesTheKey:
 
         group_kill.assert_not_called()  # nothing was published for the passes to kill
         assert (
-            "; kill failed: a cold start under the key was past its spawn door when the run was "
-            "ended"
-        ) in (info.error or "")
+            "past its spawn door"
+            in _audit(mock_sel, "reaper_force_kill")["metadata"]["kill_failed"]
+        )
+        assert "kill failed" not in (info.error or "")
         assert len(started) == 2, "the refused call did not allocate again after the lift"
         hard_kill.assert_called_once_with(started[0])
         assert is_new and provider is started[1] and mgr.has_session(key), (

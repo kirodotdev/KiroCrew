@@ -80,6 +80,7 @@ from kiro_crew.mcp_gateway.stub_register import (
     _default_socket_path,
     _resolve_channel_id,
     build_register_payload,
+    current_launch,
 )
 
 # --- Import budget ----------------------------------------------------------
@@ -167,6 +168,13 @@ def _flag_parser(
         help="Path to a 0600 JSON file of env pairs. Preferred over "
              "--env-json so secrets never appear on argv "
              "(/proc/<pid>/cmdline).",
+    )
+    p.add_argument(
+        "--later-env-file",
+        default="",
+        dest="later_env_file",
+        help="Where --env-file will be if the server, which declares no env now, "
+             "gets one. Read on a reconnect only.",
     )
     p.add_argument("--auto-approve", default="", dest="auto_approve")
     p.add_argument(
@@ -353,6 +361,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _is_json_non_object,
         _NonObjectFrame,
         _read_frame,
+        client_init_line,
     )
     from kiro_crew.mcp_gateway.stub_fallback import (  # noqa: F401
         _EXIT_UNRESOLVED_SECRET,
@@ -421,6 +430,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _binary_version,
         _crew_home,
         _hash_permission_profile,
+        _launch_fields,
         _parse_auto_approve,
         _parse_env_csv,
         _parse_env_file,
@@ -433,6 +443,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         pool_binary_version,
     )
     from kiro_crew.mcp_reply_limit import REPLY_LIMIT_ENV, with_reply_limit  # noqa: F401
+    from kiro_crew.mcp_sent_file import copy_for_call  # noqa: F401
     from kiro_crew.program_resolution import resolution_record  # noqa: F401
     from kiro_crew.start_priority import (  # noqa: F401
         START_PRIORITY_ENV,
@@ -824,6 +835,8 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
     session = StubSession()
     session.granted_tools = StubSession.read_granted_tools(args.granted_tools, server=args.server)
     session.drop_tool_annotations = StubSession.reads_drop_tool_annotations()
+    session.server = args.server
+    session.sent_key = str(registered.get("sent_key") or "")
     peer_supports_ping = bool(
         isinstance(capabilities, list) and "bridge_ping" in capabilities
     )
@@ -877,7 +890,7 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
         # What happens to requests across the reconnect that follows:
         #
         # * IN-FLIGHT calls (forwarded to the dead daemon, unanswered) are failed
-        #   HERE with a retryable -32603 before the reconnect starts. They are
+        #   HERE with a -32603 before the reconnect starts. They are
         #   not replayed: the stub cannot know whether the daemon forwarded them
         #   upstream before dying, and replaying could double a side effect. The
         #   one exception is an unanswered ``initialize``, which the replay can
@@ -897,7 +910,7 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
         await _emit_error_frames(
             _to_fail,
             "Gateway restarted; this call was failed so it would not hang. "
-            "Retry it.",
+            "It may have run already: check before you run it again.",
             pool_label=pool_label,
         )
         session.outstanding_ids = (
@@ -958,6 +971,9 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
             stop_event,
             poolable=bool(args.poolable),
             pool_label=pool_label,
+            read_launch=lambda: loop.run_in_executor(
+                subprocess_executor(), current_launch, args
+            ),
         )
         if attached is None:
             logger.warning(
@@ -968,6 +984,7 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
             )
             break
         reader, writer, registered, stub_uuid = attached
+        session.sent_key = str(registered.get("sent_key") or "")
         # The audit and log records must name the registration that is actually
         # live: the reconnect loop mints one per ATTEMPT, so the payload this
         # frame holds is not necessarily the one that registered.

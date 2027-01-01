@@ -108,6 +108,20 @@ def copy_path(spec: Path) -> Path:
     return spec.with_suffix(COPY_SUFFIX)
 
 
+def owner_mode(path: Path) -> int:
+    """The mode a write of *path* with no mode would give it, less its group and other bits.
+
+    For a write of a spec's text, its template record or its copy: the spec can hold
+    the ``env`` values of the owner's MCP servers, and the agents folder is outside
+    the data home, where a write with no mode takes the umask's.
+    """
+    from kiro_crew.atomic_write import _get_default_mode
+    from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE, is_owner_only_target
+
+    given = OWNER_ONLY_FILE_MODE if is_owner_only_target(path) else _get_default_mode()
+    return given & 0o600
+
+
 def read_copy(path: Path) -> AgentCopy | None:
     """The copy at *path*, or None when there is none. Raises when it cannot be read."""
     try:
@@ -133,7 +147,7 @@ def read_copy(path: Path) -> AgentCopy | None:
 
 def _write(path: Path, *, text: str, record: Any, install: str) -> None:
     body = {"install": install, "record": record, "spec": text}
-    atomic_write(path, json.dumps(body, indent=2) + "\n")
+    atomic_write(path, json.dumps(body, indent=2) + "\n", mode=owner_mode(path))
 
 
 def save(spec: Path, record: dict[str, Any] | None, *, install: str, removing: bool = True) -> None:

@@ -1,5 +1,6 @@
 # A command whose same-line variable substitutions add more than 20 KiB of text in one check is refused
 
+Summary: The command check refuses a command whose same-line variable substitutions add more than 20 KiB of text in one check, with its own refusal no session override waives and a note to write the value out or split the command, whatever rules are on; under that amount every command keeps its answer.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-28
 

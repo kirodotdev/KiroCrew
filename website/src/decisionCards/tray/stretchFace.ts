@@ -1,0 +1,25 @@
+/** An open face between two heights, as a keyboard comes or goes under it (`RowMotion.stretch`): it stands on the
+ *  card's bottom edge as tall as the card, its evidence takes what the rest of it leaves, and nothing is scaled.
+ *  What the owner scrolled to stays where it is. */
+const boxes = (face: HTMLElement) => {
+  const evidence = face.querySelector<HTMLElement>('[data-card-evidence]')
+  return evidence ? [evidence, evidence.firstElementChild as HTMLElement] : []
+}
+const tall = (el?: HTMLElement) => (el && parseFloat(getComputedStyle(el).height)) || 0
+/** How tall *face* is beside its evidence. */
+export const besideEvidence = (face: HTMLElement) => tall(face) - tall(boxes(face)[0])
+
+/** *face* back at its own size. */
+export function clearStretch(face: HTMLElement): void {
+  const [evidence, inner] = boxes(face)
+  face.style.minHeight = ''
+  if (evidence) evidence.style.maxHeight = inner.style.minHeight = ''
+}
+
+/** *face* drawn *h* tall. */
+export function drawStretch(face: HTMLElement, h: number, beside: number): void {
+  const [evidence, inner] = boxes(face)
+  if (!evidence) return
+  face.style.minHeight = `${h.toFixed(2)}px`
+  evidence.style.maxHeight = inner.style.minHeight = `${Math.max(0, h - beside).toFixed(2)}px`
+}

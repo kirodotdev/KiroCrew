@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, beforeEach } from 'vitest'
-import { act, screen } from '@testing-library/react'
+import { act, fireEvent, screen } from '@testing-library/react'
 import { i18next } from '../i18n/all'
 import { renderWithProviders } from '../test/helpers'
 import LocalStorageDebug from './LocalStorageDebug'
@@ -43,5 +43,18 @@ describe('LocalStorageDebug group delete label', () => {
   it('takes the many form where a language has one', async () => {
     seed('sort:', 5)
     expect(await clearTitles('ru')).toEqual(['Удалить все 5 ключей'])
+  })
+})
+
+// #62953: a space behind the word, as a phone keyboard adds, hides nothing.
+describe('LocalStorageDebug filter', () => {
+  it.each(['theme ', ' theme', '\ttheme '])('%j still finds the key mc-theme', (typed) => {
+    localStorage.setItem('mc-theme', 'dark')
+    localStorage.setItem('mc-other', 'x')
+    renderWithProviders(<LocalStorageDebug />)
+    const box = screen.getByPlaceholderText(i18next.t('pages.localStorageDebug.filter_keys'))
+    fireEvent.change(box, { target: { value: typed } })
+    expect(screen.getByText('mc-theme')).toBeInTheDocument()
+    expect(screen.queryByText('mc-other')).toBeNull()
   })
 })

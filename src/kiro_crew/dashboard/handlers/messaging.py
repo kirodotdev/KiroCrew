@@ -183,19 +183,26 @@ from kiro_crew.dashboard.messaging_api.imessage_settings import (  # noqa: F401
 )
 from kiro_crew.dashboard.messaging_api.notifications import (  # noqa: F401
     LISTED_MAX,
+    _audit_bot_rule,
     _audit_withheld,
+    _bot_rule_refusal,
     _feed_write_refusal,
     _listed_notes,
+    _named_bot_rules,
     _not_listed,
     _persist_failed,
     _refuse_owner_only_note,
+    _rules_unreadable,
     _withheld_from,
     api_notification_ack,
+    api_notification_bot_rules_delete,
+    api_notification_bot_rules_get,
     api_notification_channel_settings,
     api_notification_channels,
     api_notification_delete,
     api_notification_dnd_get,
     api_notification_dnd_put,
+    api_notification_feedback,
     api_notification_inbox_dismiss,
     api_notification_unack,
     api_notifications,
@@ -572,8 +579,8 @@ def _run_belongs_to_caller(caller: str, run_id: str, parent: object) -> bool:
 def parent_work_supported(state: Any, parent_session: str) -> bool:
     """Only dashboard-owned turns have the verified busy-turn completion queue.
 
-    The spawn receipt tells the parent whether it may do a short, bounded step
-    of its own non-overlapping work before ending its turn, or must yield at
+    The spawn receipt tells the parent whether it may go on with its own
+    non-overlapping work that is ready before ending its turn, or must yield at
     once. Channel-only, nested and background callers retain their yield
     boundary. A channel linked to a dashboard slot uses the same queue as
     dashboard chat.
@@ -1064,6 +1071,7 @@ async def api_teams_activity(request: web.Request) -> web.Response:
     # its client also probes for the optional PyJWT. Neither belongs on the
     # gateway boot path, which imports this module.
     from kiro_crew import webhooks  # noqa: F811
+    from kiro_crew.dashboard.crew_api_auth import bearer_credential
     from kiro_crew.teams.client import (  # noqa: F811
         TEAMS_ACTIVITY_REQUEST_KEY,
         TEAMS_MAX_ACTIVITY_BYTES,
@@ -1079,6 +1087,9 @@ async def api_teams_activity(request: web.Request) -> web.Response:
     # unknown JWT ``kid`` sends the validator to the Bot Framework JWKS endpoint,
     # so a flood buys a remote fetch plus an audit write per request. Slowed
     # rather than answered at line rate; the real boundary remains the JWT.
+    # A POST with no bearer hands
+    # the validator no token, so it reaches no ``kid`` lookup; its 401 is left
+    # uncounted below.
     #
     # 429 rather than the 200 the in-flight shed uses: a rate limit is exactly
     # what the Connector's retry-with-backoff is for.
@@ -1148,8 +1159,13 @@ async def api_teams_activity(request: web.Request) -> web.Response:
     # hooks webhook does after a valid token authenticates. Bookkeeping is skipped
     # for a proxied request for the same reason the check above is: the counter
     # would be shared across every caller.
+    #
+    # A 401 for a request with no bearer is left uncounted: the count is per
+    # address and shared with the hooks webhook routes, so counting it lets ten
+    # requests that present no credential block a valid token from that address
+    # on this route and on those.
     if throttled_source:
-        if response.status == 401:
+        if response.status == 401 and bearer_credential(request):
             webhooks.record_auth_failure(throttled_source)
         elif response.status < 400:
             webhooks.record_auth_success(throttled_source)

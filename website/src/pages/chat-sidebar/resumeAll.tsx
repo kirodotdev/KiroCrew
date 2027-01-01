@@ -38,7 +38,7 @@
  *  the run left each alone. A skipped session that is still interrupted after
  *  the line clears keeps a reason that still holds under its name in the list
  *  of sessions a press would resume. */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { RotateCcw, X } from 'lucide-react'
 import { api } from '../../api/client'
@@ -110,6 +110,8 @@ export type ResumeAllResult = {
   skipped: { slot: string; code: string }[]
   failed: { slot: string; error: string }[]
   cancelled?: boolean
+  /** The wake after an unexpected stop, which no press started: no row follows it. */
+  wake?: boolean
 }
 
 /** Skip codes that need nothing from anyone: the session moved on between the
@@ -188,22 +190,23 @@ export function resumeAllProblemText(problems: ResumeAllProblem[], titleOf: (key
   return problems.map(p => `${titleOf(p.slot)}: ${reasonText(p.reason)}`).join('\n')
 }
 
-type Refusal = { status: number; code: string; runId: string; total: number }
+type Refusal = { status: number; code: string; runId: string; total: number; wake: boolean }
 
-/** Status, JSON `code`, `run_id` and `total` of a failed request, each empty
- *  (or 0) when absent. */
+/** Status, JSON `code`, `run_id`, `total` and `wake` of a failed request, each
+ *  empty (or 0, or false) when absent. */
 function refusalOf(e: unknown): Refusal {
   const r = e as { status?: unknown; body?: unknown }
   const status = typeof r?.status === 'number' ? r.status : 0
-  const none: Refusal = { status, code: '', runId: '', total: 0 }
+  const none: Refusal = { status, code: '', runId: '', total: 0, wake: false }
   if (typeof r?.body !== 'string') return none
   try {
-    const b = JSON.parse(r.body) as { code?: unknown; run_id?: unknown; total?: unknown }
+    const b = JSON.parse(r.body) as { code?: unknown; run_id?: unknown; total?: unknown; wake?: unknown }
     return {
       status,
       code: typeof b.code === 'string' ? b.code : '',
       runId: typeof b.run_id === 'string' ? b.run_id : '',
       total: typeof b.total === 'number' && b.total > 0 ? b.total : 0,
+      wake: b.wake === true,
     }
   } catch { return none }
 }
@@ -226,7 +229,8 @@ export function resumeAllErrorText(e: unknown): string {
     : i18nT('pages.chatSidebar.resume_all_failed_next')
 }
 
-type WaitedRun = { id: string; total: number; adopted: boolean }
+/** *keys*: the wake after an unexpected stop holds the run; its end presses these again. */
+type WaitedRun = { id: string; total: number; adopted: boolean; keys?: string[] }
 
 /** The row's state: the candidate count, the write, and the run it waits on. While the
  *  gateway is still restoring sessions (*restoring*) there is no count: it would change
@@ -311,13 +315,31 @@ export function useResumeAll({ localSlots, connected, restoring = false }: { loc
     waitedRef.current = next
     setWaited(next)
   }
-  // Wait on *run*, or settle at once if its outcome frame already arrived.
+  const mutateRef = useRef<(keys: string[]) => void>(() => {})
+  // The keys of a wake-held press whose wait the socket ended: pressed again once it is back.
+  const pressOnReconnectRef = useRef<string[] | null>(null)
+  // No key left: the counted sessions were resumed elsewhere, so this press ends with no result.
+  const pressAgain = useCallback((keys: string[]) => {
+    if (!keys.length) return
+    if (!connectedRef.current) {
+      pressOnReconnectRef.current = keys
+      return
+    }
+    requestOpenRef.current = true
+    mutateRef.current(keys)
+  }, [])
+  // The end of *run*: its outcome, or after the wake the same press again.
+  const end = (run: WaitedRun, res: ResumeAllResult) => {
+    if (!run.keys) return settle(res)
+    pressAgain(run.keys)
+  }
+  // Wait on *run*, or end it at once if its outcome frame already arrived.
   const follow = (run: WaitedRun) => {
     const early = run.id ? earlyRef.current.get(run.id) : undefined
     earlyRef.current.clear()
     if (early) {
       setWait(null)
-      settle(early)
+      end(run, early)
       return
     }
     setWait(run)
@@ -341,7 +363,13 @@ export function useResumeAll({ localSlots, connected, restoring = false }: { loc
     onError: (e) => {
       requestOpenRef.current = false
       setResult(null)
-      const { status, code, runId, total } = refusalOf(e)
+      const { status, code, runId, total, wake } = refusalOf(e)
+      if (status === 409 && code === RESUME_ALL_RUNNING_CODE && wake) {
+        // The wake after an unexpected stop holds the run and resumes none of the
+        // sessions this press counted: they wait, and its end presses them again.
+        follow({ id: runId, total, adopted: false, keys: pressedKeysRef.current })
+        return
+      }
       if (status === 409 && code === RESUME_ALL_RUNNING_CODE) {
         // Another press's run: its candidates are not the ones this tab counted.
         pressedKeysRef.current = []
@@ -353,19 +381,23 @@ export function useResumeAll({ localSlots, connected, restoring = false }: { loc
       setError(resumeAllErrorText(e))
     },
   })
+  mutateRef.current = mutation.mutate
+  const endRef = useRef(end)
+  endRef.current = end
   // Always listening, not only while a run is awaited. The frame of the run
   // this row waits on (matched by id; a 409 with no id to match takes any
-  // outcome) settles it. Any other frame with an id is kept by its run id
-  // while the request is open, for the 202 or 409 that will name it.
+  // press's outcome) settles it. Any other frame with an id is kept by its run id
+  // while the request is open, for the 202 or 409 that will name it. The wake's
+  // frame ends only a wait that names it.
   useEffect(() => {
     const onDone = (ev: Event) => {
       const detail = (ev as CustomEvent<ResumeAllResult>).detail
       if (!detail || typeof detail !== 'object') return
       const current = waitedRef.current
-      if (current && (!current.id || detail.run_id === current.id)) {
+      if (current && (current.id ? detail.run_id === current.id : detail.wake !== true)) {
         waitedRef.current = null
         setWaited(null)
-        settle(detail)
+        endRef.current(current, detail)
         return
       }
       if (!requestOpenRef.current || typeof detail.run_id !== 'string' || !detail.run_id) return
@@ -378,19 +410,28 @@ export function useResumeAll({ localSlots, connected, restoring = false }: { loc
   // never wait while it is down, whether it went down during the wait or before
   // the 202 installed it. A press once it is back gets the 409 while the run is
   // still going, and follows it again.
+  // A wake-held press has nothing on the server to finish it, so it is sent again.
   useEffect(() => {
     if (connected || !waited) return
+    pressOnReconnectRef.current = waited.keys ?? null
     waitedRef.current = null
     setWaited(null)
   }, [connected, waited])
+  useEffect(() => {
+    const keys = pressOnReconnectRef.current
+    if (!connected || !keys) return
+    pressOnReconnectRef.current = null
+    pressAgain(keys)
+  }, [connected, pressAgain])
   useEffect(() => {
     if (!waited) return
     const t = setTimeout(() => {
       waitedRef.current = null
       setWaited(null)
+      if (waited.keys) pressAgain(waited.keys)
     }, resumeAllPendingCeilingMs(waited.total))
     return () => clearTimeout(t)
-  }, [waited])
+  }, [waited, pressAgain])
   useEffect(() => {
     if (!result) return
     const t = setTimeout(() => setResult(null), RESUME_ALL_RESULT_MS)
@@ -425,6 +466,7 @@ export function useResumeAll({ localSlots, connected, restoring = false }: { loc
     }
     setError(''); setResult(null); setProblems([]); setSkipCodes(new Map())
     pressedKeysRef.current = keys
+    pressOnReconnectRef.current = null
     requestOpenRef.current = true
     mutation.mutate(keys)
   }

@@ -373,11 +373,11 @@ export function useArtifactDetailPageComposer({
   }), [confirmDiscardDraft, guardCommentDraft, hasCommentDraft, clearSelectionState, discardSidebarDrafts])
   // Leaving loses the sidebar's and the popover's unsent text, opening another
   // artifact included (both mount fresh for it), so a shell exit asks first, as
-  // the editor's buffer does, and is repeated after a discard. The composer's
+  // the editor's buffer does, and goes on after a discard. The composer's
   // draft waits under its artifact's key, so it is not asked about here.
-  useRegisterNavigationLeaveGuard(() => {
+  useRegisterNavigationLeaveGuard(resume => {
     if (!sidebarDraftDirtyRef.current && !threadDraftDirtyRef.current) return true
-    void confirmDiscardDraft().then((ok) => { if (ok) discardSidebarDrafts() })
+    void confirmDiscardDraft().then((ok) => { if (ok) { discardSidebarDrafts(); resume?.() } })
     return false
   })
   usePublishNavigationStake(sidebarDraftAtStake)

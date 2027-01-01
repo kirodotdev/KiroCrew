@@ -208,13 +208,17 @@ describe('the switch for all webhooks', () => {
     await waitFor(() => expect(calls.setWebhooksEnabled).toHaveBeenCalledWith(false))
   })
 
-  it('is off limits to a teammate, who still turns one connection off', async () => {
+  it('is off limits to a teammate, and so is every connection', async () => {
     calls.viewerOwnerOk.mockResolvedValueOnce(false)
+    calls.viewerOwnerOnlyActions.mockResolvedValueOnce(['webhooks.switch', 'webhooks.connections'])
     mount(view({ tokens: [connection()] }))
     const connectionRow = await row()
     expect(await screen.findByTestId('owner-only-notice')).toBeInTheDocument()
     expect(screen.getByRole('switch', { name: 'Accept webhooks' })).toHaveAttribute('aria-disabled', 'true')
-    expect(toggle(connectionRow)).not.toHaveAttribute('aria-disabled', 'true')
+    expect(toggle(connectionRow)).toHaveAttribute('aria-disabled', 'true')
+    expect(button('Delete', connectionRow)).toBeDisabled()
+    expect(button(/^Replace token/, connectionRow)).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'New connection' })).toBeDisabled()
   })
 })
 

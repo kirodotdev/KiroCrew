@@ -17,6 +17,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import shutil
 import time
 from collections.abc import Mapping
@@ -30,6 +31,7 @@ from kiro_crew.env import (
     resolved_command_casing,
     sanitize_spec_env,
     saved_command_casing,
+    spec_launch_command,
     spec_path_key,
 )
 from kiro_crew.executors import mcp_probe_executor, subprocess_executor
@@ -122,6 +124,8 @@ _STDERR_READS = 8
 #: How many characters of the redacted text's end an error message carries: a server
 #: prints its start-up warnings first and the reason it stopped last.
 _STDERR_SHOWN_CHARS = 500
+#: A line that opens by naming an error, such as ``Error: no target specified``.
+_ERROR_LINE = re.compile(r"^(?:error|fatal|panic)\b.*", re.IGNORECASE | re.MULTILINE)
 
 
 async def _stderr_text(stream: Any) -> str:
@@ -154,6 +158,18 @@ def _last_lines(text: str, limit: int) -> str:
     shown = text[-limit:]
     _cut, newline, whole = shown.partition("\n")
     return whole if newline else shown
+
+
+def _end_and_cause(text: str, limit: int) -> str:
+    """The end of *text* in *limit* characters, led by its first line that starts as an
+    error when the end leaves that line out: a program that refuses its arguments or its
+    setup says why first and prints its whole usage text after it."""
+    end = _last_lines(text, limit)
+    cause = _ERROR_LINE.search(text)
+    if cause is None or cause.start() >= len(text) - len(end):
+        return end
+    line = cause.group()[: limit // 2]
+    return f"{line}\n…\n{_last_lines(text, limit - len(line) - 3)}"
 
 
 async def _read_stdio_jsonrpc_response(
@@ -691,7 +707,7 @@ async def probe_server(
         _declared_env = dict(
             zip(_env_keys, expand_spec_args([_spec_env[k] for k in _env_keys], server=server.name))
         )
-        _command = expand_spec_args([server.command], server=server.name)[0]
+        _command = await asyncio.to_thread(spec_launch_command, server.command, server=server.name)
         _path_key = spec_path_key(_declared_env)
         _declared_path = _declared_env.get(_path_key, "") if _path_key else ""
         env["PATH"] = mcp_search_path(_declared_path if isinstance(_declared_path, str) else "")
@@ -746,7 +762,8 @@ async def probe_server(
             if platform_compat.IS_WINDOWS:
                 from kiro_crew.kas_env_shim import windows_child_command
 
-                started = await asyncio.to_thread(windows_child_command, _command, env) or _command
+                child = await asyncio.to_thread(windows_child_command, _command, env)
+                started = child or _command
             resolved = saved_command_casing(started)
         else:
             resolved = resolved_command_casing(shutil.which(_command, path=effective_path))
@@ -1032,7 +1049,7 @@ async def probe_server(
                     command, program=wrapped_argv[0], **spawn_kwargs
                 )
             else:
-                proc = await create_subprocess_limited(*wrapped_argv, **spawn_kwargs)
+                proc = await create_subprocess_limited(*command, **spawn_kwargs)
             _RUNNING_CHECKS[proc.pid] = server.name
             if _CHECKS_CLOSED:
                 _stop_running_checks()
@@ -1384,7 +1401,7 @@ async def probe_server(
                     if stderr_text:
                         clean, _ = redact_exfiltration_urls(stderr_text)
                         clean, _ = redact_credentials(clean)
-                        shown = _last_lines(clean, _STDERR_SHOWN_CHARS)
+                        shown = _end_and_cause(clean, _STDERR_SHOWN_CHARS)
                         server.error = f"{server.error}\nstderr: {shown}"
                         redacted_stderr = clean
                 except (asyncio.TimeoutError, Exception):

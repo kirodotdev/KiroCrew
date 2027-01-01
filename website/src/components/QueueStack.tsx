@@ -10,6 +10,7 @@ import ErrorNotice from './ErrorNotice'
 import StatusNotice from './StatusNotice'
 import { clipboardFiles, hasPlainClipboardText } from './composerPastePolicy'
 import { errMessage } from '../utils/thunkError'
+import { answersDecisionCard } from '../utils/decisionCardAnswer'
 
 import { i18nT } from '../i18n/t'
 import { usePaneOnline } from '../lib/offlineReading'
@@ -80,8 +81,11 @@ const SERVER_WRITTEN_QUEUED_KINDS: ReadonlySet<string> = new Set(['mcp_app_messa
 
 /** A queued entry the server wrote, not the person. Its card offers no edit,
  *  and a cancel never puts its text in the composer: the next send would
- *  record the server's words, untrusted excerpts included, as the person's. */
+ *  record the server's words, untrusted excerpts included, as the person's.
+ *  A decision card's answer is one too: sent as typed, it would not answer its
+ *  card, and Cancel opens the card again instead. */
 export function isServerWrittenQueued(m: ChatMessage | undefined): boolean {
+  if (answersDecisionCard(m?.meta)) return true
   const kind = m?.meta?.kind
   return typeof kind === 'string' && SERVER_WRITTEN_QUEUED_KINDS.has(kind)
 }
@@ -287,7 +291,9 @@ export function splitPaneMessages(allMessages: ChatMessage[]): {
     // Both queue predicates are independent, not mutually exclusive: a
     // sub-agent delivery is excluded from the interactive stack AND counted
     // for the progress line.
-    if (!isNonInteractiveQueued(m)) queuedMessages.push(m)
+    // A resource wake whose steer row is still drawn is shown by that row, which
+    // becomes its `inject` row (`heldByRow`, `appendQueuedMessage`).
+    if (!isNonInteractiveQueued(m) && m.meta?.heldByRow !== true) queuedMessages.push(m)
     if (isSystemDelivery(m)) systemDeliveryCount++
   }
   return { messages, queuedMessages, systemDeliveryCount }

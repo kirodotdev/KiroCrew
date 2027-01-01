@@ -15,7 +15,6 @@ if TYPE_CHECKING:
     from typing import Any
 
     from ...subagent import (
-        _MAX_SPAWN_DEPTH,
         AGENT_NOT_AVAILABLE_CODE,
         LANE_SHARE_DETAIL,
         MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE,
@@ -32,6 +31,7 @@ if TYPE_CHECKING:
         _cost_bucket,
         _dedicated_start_price_gb,
         _inherited_member_agent,
+        _max_spawn_depth,
         _parent_runs_remotely,
         _shared_start_price_gb,
         _spawn_memory_floor_and_cost,
@@ -149,7 +149,7 @@ class _GateMixin(ManagerComponent):
         1. YOLO mode → immediate execution
         2. ``approval_mode="auto"`` from caller → immediate execution
         3. parent session trust (``approval_policy == "auto"``, the dashboard
-           Trust toggle) → auto-approved execution
+           Trust toggle), or its approve-for-me → auto-approved execution
         4. ``auto_approve_subagent_spawn`` config → auto-approved execution
         5. ``on_spawn_approval`` callback → interactive approval, unless the
            callback reports it has no surface to raise the prompt on, in which
@@ -462,11 +462,12 @@ class _GateMixin(ManagerComponent):
         # first half already was checked, and a refusal here would return the
         # claimed row to the store as claimable work the caller was told was
         # refused.
-        if _depth > _MAX_SPAWN_DEPTH and not _dispatch_now:
+        _depth_cap = _max_spawn_depth()
+        if _depth > _depth_cap and not _dispatch_now:
             logger.warning(
                 "Subagent spawn refused: depth %d exceeds the cap of %d (parent=%s)",
                 _depth,
-                _MAX_SPAWN_DEPTH,
+                _depth_cap,
                 parent_session_key,
             )
             try:
@@ -475,7 +476,7 @@ class _GateMixin(ManagerComponent):
                     source="subagent",
                     tool_name="spawn_run",
                     outcome="rejected_depth_cap",
-                    metadata={"agent": agent, "depth": _depth, "cap": _MAX_SPAWN_DEPTH},
+                    metadata={"agent": agent, "depth": _depth, "cap": _depth_cap},
                 )
             except Exception:
                 logger.debug("SEL audit failed for depth-cap rejection", exc_info=True)
@@ -489,8 +490,8 @@ class _GateMixin(ManagerComponent):
                     done=True,
                     error=(
                         f"spawn refused: a sub-agent at depth {_depth} would exceed the "
-                        f"nesting cap of {_MAX_SPAWN_DEPTH}; do this work in the current "
-                        "run instead of delegating it further"
+                        f"nesting cap of {_depth_cap} (agent.subagent_max_depth); do this "
+                        "work in the current run instead of delegating it further"
                     ),
                     batch_id=batch_id,
                     batch_total=max(0, int(batch_total)),
@@ -1803,6 +1804,12 @@ class _GateMixin(ManagerComponent):
         info._memory_mode_ready = not bool(conversation_key)
         info._taskq_generation = info._taskq_attempt = taskq_generation
         info._deny_follows_chat_mode = self._manager._take_spawn_follows(agent_id, _from_queue)
+        from kiro_crew.subagent_manager.turn_session import job_mode_starts, mark_jobs_own
+
+        mark_jobs_own(self._manager, info)
+        info._approve_for_me, info._approve_for_me_askers = (
+            self._manager._take_spawn_approve_for_me(agent_id, _from_queue, parent_session_key)
+        )
         info._spawn_senders = self._manager._take_spawn_senders(
             agent_id, _from_queue, conversation_key, _root_session_key or parent_session_key
         )
@@ -1873,11 +1880,9 @@ class _GateMixin(ManagerComponent):
         if held_spawn:
             logger.info("Subagent %s asks a person before it starts", agent_id)
 
-        # The ladder (YOLO, the spawn's own ``approval_mode="auto"``, a trusted parent,
-        # ``hooks.auto_approve_subagent_spawn``) is shared with a workflow the model starts.
+        # The ladder (``start_rungs``) is shared with a workflow the model starts.
         from kiro_crew.dashboard.answering_mode import run_follows
         from kiro_crew.subagent_manager.admission.start_rungs import admitting_rung
-        from kiro_crew.subagent_manager.turn_session import job_mode_starts
 
         rung = (
             ""
@@ -1887,10 +1892,11 @@ class _GateMixin(ManagerComponent):
                 parent_session_key,
                 info.root_session_key,
                 approval_mode,
-                # Rungs 1, 3 and 4 are the owner's grants (``messaging.owner_grants``).
                 owner_grants=not _owner_grants_withheld,
+                jobs_own=info._jobs_own,
                 follows=run_follows(info),
                 job_answers=lambda: job_mode_starts(self._manager, info),
+                run_key=info.conversation_key or f"subagent:{info.id}",
             )
         )
         if rung:

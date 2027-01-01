@@ -345,7 +345,14 @@ class SafetyOverride:
 
     # ── Public API ───────────────────────────────────────────────────────────
 
-    def activate(self, source: str, ttl: Optional[int] = None) -> ActivationResult:
+    @property
+    def off_epoch(self) -> int:
+        """Counts off-switches. An arm sampled before one is refused (``off_fence``)."""
+        return self._off_epoch
+
+    def activate(
+        self, source: str, ttl: Optional[int] = None, *, off_fence: Optional[int] = None
+    ) -> ActivationResult:
         """Activate a TTL-bounded (ad-hoc) override for the given source.
 
         Every ad-hoc surface gets the SAME duration — see ``_ADHOC_TTL_DEFAULT``.
@@ -360,6 +367,9 @@ class SafetyOverride:
             ttl: Explicit TTL in seconds. Defaults to the in-force ad-hoc
                  duration. Capped at ``_MAX_TTL``. Passing an explicit ttl always
                  produces a timed grant, even under ``until_shutdown``.
+            off_fence: :attr:`off_epoch` as read when the request arrived. The arm
+                 is refused when an off-switch ran since, so a stale request never
+                 turns auto-approval back on.
 
         Returns:
             ActivationResult with effective TTL and wall-clock activation time.
@@ -367,9 +377,13 @@ class SafetyOverride:
         if ttl is None:
             ttl, until_shutdown = self.current_adhoc_duration()
             if until_shutdown:
-                return self._commit_activation(source, ttl=0, permanent=True, keep=True)
+                return self._commit_activation(
+                    source, ttl=0, permanent=True, keep=True, off_fence=off_fence
+                )
         ttl = min(ttl, self._MAX_TTL)
-        return self._commit_activation(source, ttl=ttl, permanent=False, keep=True)
+        return self._commit_activation(
+            source, ttl=ttl, permanent=False, keep=True, off_fence=off_fence
+        )
 
     def activate_declared(self, source: str = _DECLARED_SOURCE) -> ActivationResult:
         """Activate a NON-EXPIRING override for an operator-declared grant.
@@ -385,8 +399,10 @@ class SafetyOverride:
         """
         return self._commit_activation(source, ttl=0, permanent=True)
 
-    def _log_policy_refusal(self, source: str, *, scope: str) -> None:
-        """Audit an arming refused by an ``approval_modes`` deny of ``yolo``.
+    def _log_policy_refusal(
+        self, source: str, *, scope: str, reason: str = "approval_modes_policy_denies_yolo"
+    ) -> None:
+        """Audit a refused arming: an ``approval_modes`` deny of ``yolo`` unless *reason* says else.
 
         Non-critical by design: an SEL write failure must never turn a refusal
         into a grant, so ``_log_sel`` swallows and warns here. It is the mirror
@@ -397,8 +413,7 @@ class SafetyOverride:
             caller="safety_override",
             operation="safety_override:activate",
             outcome="denied",
-            resources=f"source:{source}, scope:{scope or 'session'}, "
-            "reason:approval_modes_policy_denies_yolo",
+            resources=f"source:{source}, scope:{scope or 'session'}, " f"reason:{reason}",
         )
 
     def _commit_activation(
@@ -411,6 +426,7 @@ class SafetyOverride:
         age: float = 0.0,
         keep: bool = False,
         now_mono: float | None = None,
+        off_fence: int | None = None,
     ) -> ActivationResult:
         """Shared activation commit: audit fail-closed, then install the grant.
 
@@ -419,7 +435,12 @@ class SafetyOverride:
         A declared grant and a boot restore do not pass it; the declared grant is
         armed again by every boot, and a restore puts back a record already on disk.
         The wall clock is read first, so a suspend only shortens; a restore passes *now_mono*.
+        *off_fence* is :meth:`activate`'s.
         """
+
+        def _turned_off() -> bool:
+            return off_fence is not None and off_fence != self._off_epoch
+
         # Policy gate: an ``approval_modes`` deny of ``yolo`` disables YOLO
         # entirely, so arming is refused here BEFORE any commit — this covers the
         # session-wide ad-hoc and declared grants that both funnel through here,
@@ -436,6 +457,9 @@ class SafetyOverride:
         # The policy's ``yolo_max_seconds`` bounds every grant, so a permanent or
         # longer one is installed as a timed grant of the cap.
         cap = self._bounded_cap()
+        if _turned_off():
+            self._log_policy_refusal(source, scope="", reason="turned_off_since_request")
+            return ActivationResult(active=False, ttl=0, source=source, activated_at_iso="")
         # A kept grant (``age`` > 0) counts its life from its ORIGINAL activation.
         left = int(cap - age) if cap else 0
         if cap and left <= 0:
@@ -501,16 +525,24 @@ class SafetyOverride:
 
         kept = keep and kept_yolo.keeps(source)
 
+        #: Why the commit refused, for its audit row.
+        refused = "approval_modes_policy_denies_yolo"
+
         def _install() -> bool:
-            nonlocal permanent, ttl
+            nonlocal permanent, ttl, refused
             with self._lock:
                 cap = self._bounded_cap()
                 left = int(cap - age) if cap else 0
-                if not (
-                    _yolo_policy_permitted_now()
-                    and (fence is None or (fence == self._off_epoch and not self._active))
-                    and not (cap and left <= 0)
-                ):
+                if not _yolo_policy_permitted_now():
+                    return False
+                if _turned_off():
+                    refused = "turned_off_since_request"
+                    return False
+                if fence is not None and (fence != self._off_epoch or self._active):
+                    refused = "grant_changed_since_restore_began"
+                    return False
+                if cap and left <= 0:
+                    refused = "yolo_max_seconds"
                     return False
                 # Re-read under the lock ``clamp_to_cap`` takes: a smaller cap
                 # installed during the audit above must bound this grant too,
@@ -520,11 +552,13 @@ class SafetyOverride:
                         # The saved record holds the terms read before the save; a
                         # cap that now shortens them would leave a record longer
                         # than the grant, so the arm is refused and retried.
+                        refused = "cap_shortened_the_saved_terms"
                         return False
                     permanent = False
                     ttl = left
                 if kept and not permanent and now_mono + ttl <= platform_compat.deadline_now():
                     # The save outlasted the grant's whole life: nothing to arm.
+                    refused = "grant_expired_while_saved"
                     return False
                 self._active = True
                 self._source = source
@@ -557,6 +591,7 @@ class SafetyOverride:
                     ttl=ttl,
                     at=now_wall.timestamp(),
                     install=_install_kept,
+                    current=lambda: not _turned_off(),
                 )
                 is True
             )
@@ -566,7 +601,8 @@ class SafetyOverride:
                     caller="safety_override",
                     operation="safety_override:activate",
                     outcome="denied",
-                    resources=f"source:{source}, scope:session, reason:kept_record_not_saved",
+                    resources=f"source:{source}, scope:session, reason:"
+                    + ("turned_off_since_request" if _turned_off() else "kept_record_not_saved"),
                 )
                 return ActivationResult(active=False, ttl=0, source=source, activated_at_iso="")
         else:
@@ -577,7 +613,7 @@ class SafetyOverride:
             # "enabled, then denied": the enabled event is written before the commit
             # by design, so a refusal after it is the honest record of an arm that
             # was audited and then refused rather than one that took effect.
-            self._log_policy_refusal(source, scope="")
+            self._log_policy_refusal(source, scope="", reason=refused)
             return ActivationResult(active=False, ttl=0, source=source, activated_at_iso="")
 
         # Record that a grant is live so a restart can TELL the operator it is
@@ -601,7 +637,8 @@ class SafetyOverride:
         # callback -- so this only corrects the report, and the ``on_activated``
         # callback below is skipped along with it.
         if not self._committed_grant_survives():
-            self._log_policy_refusal(source, scope="")
+            reason = "turned_off_since_request" if _turned_off() else refused
+            self._log_policy_refusal(source, scope="", reason=reason)
             return ActivationResult(active=False, ttl=0, source=source, activated_at_iso="")
 
         cb = self._on_activated

@@ -22,6 +22,9 @@
        ignores them for user gestures, so iOS needs the `gesturestart` suppression in
        utils/pageZoom.ts plus the root `touch-action` in index.css. Removing any one of
        the three silently un-covers an engine.
+       On a touch browser, Settings > Display > Zoom Level rewrites this meta at run time
+       (utils/viewportScale.ts): it drops width and sets the three scales to its factor,
+       and keeps every other key as written here.
        Rationale, the accessibility trade and what still magnifies: the policy section
        in website/docs/narrow-viewport.md is the authoritative copy — extend it there, not
        here. -->

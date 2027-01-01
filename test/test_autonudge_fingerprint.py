@@ -480,6 +480,9 @@ class TestTheGoalTokenIsRotatedOnEveryLoad:
         raw["loops"][0]["message"] = "the goal a human typed while we were down"
         raw["loops"][0]["goal_token"] = issued
         store.write_text(json.dumps(raw), encoding="utf-8")
+        # No digest record: the store an older build left, which the next start adopts.
+        # With the record, the gateway's own copy of the row would replace the edit.
+        (tmp_path / ".vault" / "autonudge-row-digests.json").unlink()
 
         after = AutoNudgeService(base_dir=tmp_path)
         try:

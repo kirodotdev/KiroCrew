@@ -42,6 +42,13 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
+from kiro_crew.chat_sandbox_floor import (
+    ChatBelowSandboxFloor,
+    inherit_floor,
+    refuse_below_floor,
+    restore_saved_floor,
+)
+from kiro_crew.dashboard import crash_marks
 from kiro_crew.tool_permission import Evidence, Hit, ParentPolicyAuto
 
 from .pid_record import pid_incarnation
@@ -192,6 +199,45 @@ def approval_policy_of(manager: Any, key: str) -> str:
     return "auto" if revoked is not None and not revoked() else ""
 
 
+def is_jobs_own(manager: Any, parent_key: str, root: str, follows: bool | None) -> bool:
+    """Whether what *parent_key* asks is the own work of the scheduled job behind the session
+    *root*: its turn asks (*follows*), or a run such a turn started, whoever steered it since."""
+    if not root.startswith("cron:"):
+        return False
+    run = _run_on(manager, parent_key) if parent_key.startswith("subagent:") else None
+    return follows is True or getattr(run, "_jobs_own", False) is True
+
+
+def mark_jobs_own(manager: Any, info: SubagentInfo) -> None:
+    """Note on the admitted run *info* whether it is a scheduled job's own work."""
+    parent = info.parent_session_key or ""
+    root = info.root_session_key or parent
+    info._jobs_own = is_jobs_own(manager, parent, root, info._deny_follows_chat_mode)
+
+
+async def holds_at_start(
+    manager: Any, parent: str, agent: str, params: dict[str, Any]
+) -> tuple[str, ...]:
+    """What holds the queued spawn *params* for a person as it starts
+    (``subagent_backend_guards.spawn_holds``), read off the loop. The scheduled job behind it
+    is read from the store too: it can have left Trust while the row waited."""
+    from kiro_crew.dashboard import answering_mode
+    from kiro_crew.subagent_backend_guards import spawn_holds
+
+    root = str(params.get("_root_session_key") or "") or parent
+    await answering_mode.refresh_job(root, getattr(manager, "spawn_dashboard_state", None))
+    return await asyncio.to_thread(spawn_holds, manager, parent, agent, params)
+
+
+def job_withdrew(manager: Any, parent_key: str, root: str, follows: bool | None) -> bool:
+    """Whether the scheduled job behind *root* is off Trust now, for its own work
+    (:func:`is_jobs_own`): an ``"auto"`` stored or forwarded while it was on then counts no
+    more. The caller has read the job from the store (``answering_mode.refresh_job``)."""
+    from kiro_crew.cron_service import run_mode
+
+    return is_jobs_own(manager, parent_key, root, follows) and not run_mode.trusts(root)
+
+
 def parent_auto_starts_spawn(
     manager: Any, parent_key: str, root_key: str = "", follows: bool | None = False
 ) -> bool:
@@ -275,10 +321,25 @@ async def restore_memory_mode(info: SubagentInfo) -> None:
         info._state_drain_active = False
 
 
+async def _chain_chat_asks(state: Any, root: str) -> bool:
+    """Whether *root*, the session a chain of sub-agents started from, is a person's open
+    chat whose own mode asks (``slot_approval_seed.open_chat_policy``)."""
+    from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
+    from kiro_crew.dashboard.deny_override import live_dashboard_state, slot_takes_chat_mode
+    from kiro_crew.dashboard.slot_approval_seed import open_chat_policy
+
+    if await open_chat_policy(state, root) != "":
+        return False
+    slot = live_dashboard_state(state)._slots.get(dashboard_slot_key(root))
+    return slot is not None and slot_takes_chat_mode(slot)
+
+
 async def resolve_parent_policy(self: RunEventCoordinator, info: SubagentInfo) -> tuple[str, str]:
     """The approval policy the child's tool calls inherit, and the session its prompts are
     asked under: the parent session's policy, else ``auto`` from the spawn's own
-    ``approval_mode``, yolo, the global config (only with no live parent) or
+    ``approval_mode``, yolo, the global config (only with no live parent, and not where the
+    parent, or the chat a chain of runs started from, is open and asks by its own mode:
+    :func:`_chain_chat_asks`) or
     ``auto_approve_subagent_tools``, each fallback audited. A continuation from another
     session keeps the parent's ``auto`` only when the session that started the
     conversation has it too. Otherwise its prompts are asked under that founder when the
@@ -352,19 +413,43 @@ async def resolve_parent_policy(self: RunEventCoordinator, info: SubagentInfo) -
         # Apply global config as fallback only when parent is absent or
         # confirmed garbage-collected (absent from the session store).
         # If parent session still exists but returned no policy, deny by
-        # default — the session is alive and intentionally non-auto.
+        # default — the session is alive and intentionally non-auto. So is an open
+        # chat that has no session yet (after a restart, or before its first turn) and
+        # whose own mode asks. A sub-agent on a shared runtime has no session of its own,
+        # so its sub-agents go by the chat the chain started from.
+        denied = ""
         if not info.parent_session_key:
             _parent_gone = True  # no_parent
         elif self._manager._sessions.has_session(info.parent_session_key) is False:
-            _parent_gone = True  # parent_gc
+            from kiro_crew.dashboard.deny_override import SPAWN_DASHBOARD_STATE
+            from kiro_crew.dashboard.slot_approval_seed import open_chat_policy
+
+            state = SPAWN_DASHBOARD_STATE.get() or getattr(
+                self._manager, "spawn_dashboard_state", None
+            )
+            chat = await open_chat_policy(state, info.parent_session_key)
+            if info.parent_session_key.startswith("subagent:"):
+                # Asked under the chat, as its direct sub-agent is: the card shows there,
+                # and a Trust that expires is read again for each call.
+                if await _chain_chat_asks(state, info.root_session_key):
+                    chat, ask_key = "", info.root_session_key
+            elif chat == "auto" and founder_lineage is None:
+                # As under a live session: the founder's own mode has to allow it too.
+                chat = await open_chat_policy(state, founder)
+                ask_key = founder if chat == "" else ask_key
+            if chat == "":
+                denied = "parent_chat_open"
+            _parent_gone = not denied  # parent_gc
         else:
             _parent_gone = False  # parent alive or store error → deny
+            denied = "parent_alive_or_store_error"
+        if denied:
             _sa.sel().log_api_access(
                 caller=f"subagent:{info.id}",
                 operation="subagent.config_policy_fallback",
                 outcome="denied",
                 source="subagent",
-                resources=f"subagent_id={info.id},reason=parent_alive_or_store_error",
+                resources=f"subagent_id={info.id},reason={denied}",
             )
         if _parent_gone:
             parent_policy = "auto"
@@ -684,6 +769,11 @@ async def _start_session(
 ) -> tuple[Any, bool, bool, bool, bool]:
     """``acquire_session``'s start, shared or dedicated, with the same arguments and result."""
     _sa = _facade()
+    root_key = getattr(info, "root_session_key", "") or ""
+    for chat_key in (info.parent_session_key or "", root_key):
+        await restore_saved_floor(chat_key)
+    inherit_floor(info.parent_session_key or "", root_key)
+    inherit_floor(session_key, info.parent_session_key)
     # Each arm judges the backend it is about to start on before the session is
     # asked for; ``run_turn`` judges the session that came back once more.
     from kiro_crew import subagent_backend_guards as guards
@@ -850,6 +940,13 @@ async def _start_session(
         # dead server would cost every spawn the whole bound.
         parent = _parent_provider(self._manager, info.parent_session_key)
         await wait_for_declared_mcp(client, UNATTENDED_MCP_WAIT_SECS, seen_by=parent)
+    if use_session_sharing:
+        try:
+            for floored in (session_key, info.parent_session_key):
+                refuse_below_floor(getattr(client, "_runtime", None), floored)
+        except ChatBelowSandboxFloor:
+            await client.shutdown()
+            raise
     return client, is_new, _resumed, is_cc, use_session_sharing
 
 
@@ -1158,6 +1255,8 @@ async def persist_spawn_records(
             # handled by that write's own bounded retry.
             "keep": info.keep,
             "conversation_key": session_key if info.keep else "",
+            # The start that ran it: only that start's crash continues it.
+            "boot": crash_marks.current_boot_id(),
         }
         # Whether a non-owner's channel turn reached the run (``owner_grants``), in the
         # write that records its session: a restart resumes only a record naming a

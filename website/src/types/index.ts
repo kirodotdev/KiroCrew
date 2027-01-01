@@ -70,6 +70,7 @@ export type {
   McpApplyChange,
   McpGlobalScope,
   McpUnreadableFile,
+  McpUnreadableFiles,
 } from './index.capabilities'
 export type {
   TodoTask,
@@ -99,6 +100,9 @@ export type {
   BlockType,
   ContentBlock,
   Notification,
+  NoteAnswer,
+  NoteLearnedRule,
+  NotificationBotRule,
   NotificationChannel,
   CoordinatorApprovalTarget,
   NativeApprovalTarget,

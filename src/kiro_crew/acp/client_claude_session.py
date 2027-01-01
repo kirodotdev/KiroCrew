@@ -19,21 +19,22 @@ Instance fields written: ``_claude_exclusion_asks_left_out``, ``_claude_exclusio
 ``_claude_inline_settings``, ``_claude_local_memory_held``,
 ``_claude_local_settings_excluded``, ``_claude_own_asks_past_budget``, ``_claude_own_prompt``,
 ``_claude_project_mcp_unreadable``, ``_claude_project_memory_loaded``,
-``_claude_project_tier_by_hold``, ``_claude_rules_past_budget``,
+``_claude_project_tier_by_hold``, ``_claude_rules_files``, ``_claude_rules_past_budget``,
 ``_claude_sent_settings_fit_argv``, ``_claude_sent_settings_over_stdin``,
 ``_claude_side_read_denies``, ``_claude_start_response``,
 ``_claude_tools_withheld_reason``, ``_claude_user_memory_loaded``,
-``_claude_user_memory_on_disk``, ``_claude_worker_builtin_tools``, ``_harness_native_documents``,
-``claude_mode_pinned_notice``.
+``_claude_user_memory_on_disk``, ``_claude_whole_settings_in_flag``,
+``_claude_worker_builtin_tools``, ``_harness_native_documents``, ``claude_mode_pinned_notice``.
 
 Instance fields read: ``_agent``, ``_agent_version``, ``_agent_version_read``,
-``_claude_code_pinned``, ``_claude_credential_asks``, ``_claude_file_asks_incomplete``,
+``_claude_cli_identity``, ``_claude_code_pinned``, ``_claude_credential_asks``,
+``_claude_file_asks_incomplete``,
 ``_claude_respelled_asks``,
 ``_claude_keeps_commands_in_own_sandbox``, ``_claude_named_as``, ``_claude_names_new_session``,
 ``_claude_process_loads_user_memory``,
 ``_claude_project_settings_hold``, ``_claude_project_settings_seed``,
 ``_claude_stdin_settings_refused``,
-``_claude_whole_settings_in_flag``, ``_claude_write_asks``, ``_governance_app``,
+``_claude_write_asks``, ``_governance_app``,
 ``_include_memory``, ``_model``,
 ``_permission_mode``, ``_session_agent_spec``, ``_session_id``, ``_session_key``,
 ``_session_mcp_cache``,
@@ -86,6 +87,7 @@ from kiro_crew.acp.client_claude_file_asks import (  # noqa: F401  (facade surfa
     _own_claude_file_asks,
     _OwnAsks,
     _refuse_settings_past_arg_limit,
+    _shorten_project_settings,
 )
 from kiro_crew.acp.client_claude_project_restrictions import (  # noqa: F401  (facade surface)
     _CLAUDE_PROJECT_UNCARRIED_GUARD_KEYS,
@@ -155,7 +157,7 @@ _CLAUDE_MODE_PINNED_NOTICE = (
     "mode chosen for it. This folder has a .claude/settings.local.json that Crew "
     "does not own, and Crew cannot keep {mode} without a file of its own. "
     "To get {mode} back, remove that file from this folder (or let Crew own it), "
-    "or switch to the Kiro CLI harness, then start a new session."
+    "or switch to the Kiro Agent harness, then start a new session."
 )
 
 #: The same notice for a session that started beside another Crew session's seed,
@@ -384,8 +386,9 @@ def _claude_settings_over_stdin(client: object) -> bool:
     sends them that way, on an adapter ``claude_mod.settings_go_over_stdin``
     accepts, until Claude Code refused this session's stdin delivery
     (``_claude_settings_in_flag``). A session on the shared runtime has no such start
-    again, so it keeps the flag. Only this session's own start writes that refusal, so
-    nothing another session does changes its delivery.
+    again, so it keeps the flag. Only this session's own start writes that refusal. A CLI
+    an earlier session saw refuse stdin moves only settings that fit the argv budget to
+    the flag (``_claude_session_meta``).
     """
     return (
         bool(getattr(client, "_claude_restarts_on_stdin_refusal", False))
@@ -510,8 +513,9 @@ def _covered_credential_asks(client: object, surviving: Collection[str]) -> froz
 
 def _cut_ask_sets(client: object, surviving: Collection[str]) -> _OwnAsks:
     """:func:`_own_ask_sets`, with the covered credential asks counted with the repeats."""
-    credential, write, respelled = _own_ask_sets(client)
-    return credential, write, frozenset(respelled) | _covered_credential_asks(client, surviving)
+    credential, write, respelled, first = _own_ask_sets(client)
+    covered = _covered_credential_asks(client, surviving)
+    return credential, write, frozenset(respelled) | covered, first
 
 
 def _credential_asks_over_argv_budget(
@@ -549,11 +553,11 @@ def _credential_asks_over_argv_budget(
             # This session cannot send its settings over stdin whatever the adapter
             # (the shared runtime, or a launcher that refused it), so an upgrade
             # would not help.
-            fix = "shorten the project's .claude settings files"
+            fix = _shorten_project_settings(client)
         else:
             fix = (
                 "upgrade claude-agent-acp to 0.114.0 or later, which takes the settings "
-                "over stdin, or shorten the project's .claude settings files"
+                f"over stdin, or {_shorten_project_settings(client)}"
             )
         raise AcpToolGateUnroutable(
             "this claude session's settings are too long for the command line with "
@@ -863,6 +867,9 @@ def _exclude_foreign_local_settings(
             self._claude_tools_withheld_reason = (why.format(name=name), fix)
             return False
         project_rules.extend(found)
+        if found:
+            # Named by a refusal of settings that are too long (_shorten_project_settings).
+            self._claude_rules_files += ((name, len(found)),)
     if project_rules:
         permissions = inline.setdefault("permissions", {})
         if not isinstance(permissions, dict):
@@ -936,7 +943,7 @@ def _exclude_foreign_local_settings(
             "%s %s and this session requested permission mode %r, which cannot be "
             "kept without that file; the session runs with Crew's MCP tools in %r "
             "instead. To get %r back, remove that file from this folder (or let "
-            "Crew own it), or use the Kiro CLI harness.",
+            "Crew own it), or use the Kiro Agent harness.",
             local_settings,
             whose,
             requested,
@@ -1669,9 +1676,13 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     # Recorded with the envelope: a refused start retries in the flag when it sent its
     # settings over stdin or, after a refused resume, named the flag for stdin settings
     # that fit the budget whole, which go in --settings (client_claude_mode_seams).
+    # A CLI that refused stdin settings for an earlier session in this process starts
+    # the same way, with no refused start first; settings past the budget still try stdin.
     stdin = _claude_settings_over_stdin(self)
     fit = stdin and _fits_credential_ask_argv_budget(options.get("settings") or {})
     self._claude_sent_settings_fit_argv = fit
+    if claude_mod.stdin_settings_refused(getattr(self, "_claude_cli_identity", None)):
+        self._claude_whole_settings_in_flag = True
     whole = fit and getattr(self, "_claude_whole_settings_in_flag", False)
     self._claude_sent_settings_over_stdin = stdin and not whole
     _refuse_settings_past_arg_limit(

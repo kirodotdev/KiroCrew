@@ -25,13 +25,14 @@ from unittest.mock import patch
 
 import pytest
 from test_mcp_gateway_pool_integ import _FAKE_SERVER, _drive_initialize, _reap, _spawn_stub
+from windows_sim import atomic_write_retries_as_on_windows, replace_sharing_violation
 
 from kiro_crew import atomic_write, platform_compat, process_identity
 from kiro_crew.mcp_gateway import backend_record
 from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
 from kiro_crew.testing.ids import unallocatable_pids
-from kiro_crew.testing.wait import async_wait_until, finished
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, finished
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX")
 
@@ -598,6 +599,70 @@ async def test_a_daemon_that_cannot_move_the_record_aside_refuses_to_start(
             gw.run_gatewayd(sock, max_backends=1, idle_timeout_secs=60, stop_event=asyncio.Event()),
             timeout=30,
         )
+    assert record.read_text(encoding="utf-8") == "222 b\n"
+    assert not await asyncio.to_thread(transport.endpoint_exists, sock)
+    lock = transport.acquire_singleton_lock(sock)
+    assert lock is not None, "the refused daemon must release the singleton lock"
+    os.close(lock)
+
+
+def test_detach_retries_a_record_another_handle_holds_for_a_moment(tmp_path: Path) -> None:
+    """On Windows a scanner or an inherited handle on the record refuses the
+    rename with a PermissionError while it is open. A hold that clears inside the
+    retry window must not keep the daemon from starting."""
+    path = tmp_path / "gw.sock.backends"
+    path.write_text("222 b\n", encoding="utf-8")
+    with (
+        atomic_write_retries_as_on_windows(),
+        replace_sharing_violation(match=path.name, times=1) as attempts,
+    ):
+        (pending,) = backend_record.detach(path)
+    assert attempts["n"] == 2, "the held first rename is retried"
+    assert not path.exists()
+    assert pending.read_text(encoding="utf-8") == "222 b\n"
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_a_record_held_past_the_retry_still_refuses_the_start(
+    tmp_path: Path,
+    short_sock_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A hold that outlasts the retry gets the refusal a failed rename always
+    got: the same log line, the record left in place and the lock released."""
+    from kiro_crew.mcp_gateway import transport
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    sock = short_sock_dir / "gw.sock"
+    await asyncio.to_thread(transport.prepare_dir, sock)
+    record = backend_record.record_path(sock)
+    record.write_text("222 b\n", encoding="utf-8")
+    with (
+        caplog.at_level(logging.ERROR, logger=gw.logger.name),
+        atomic_write_retries_as_on_windows(),
+        # More holds than the retry makes attempts: the record stays held.
+        replace_sharing_violation(
+            match=record.name, times=atomic_write._REPLACE_MAX_ATTEMPTS + 1
+        ) as attempts,
+        pytest.raises(PermissionError),
+    ):
+        await asyncio.wait_for(
+            gw.run_gatewayd(
+                sock,
+                max_backends=1,
+                idle_timeout_secs=FALLBACK_TIMEOUT_SECS,
+                stop_event=asyncio.Event(),
+            ),
+            timeout=30,
+        )
+    assert attempts["n"] == atomic_write._REPLACE_MAX_ATTEMPTS
+    assert [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == gw.logger.name and r.levelno == logging.ERROR
+    ] == ["gatewayd: could not move the previous backend record aside -- refusing to start"]
     assert record.read_text(encoding="utf-8") == "222 b\n"
     assert not await asyncio.to_thread(transport.endpoint_exists, sock)
     lock = transport.acquire_singleton_lock(sock)

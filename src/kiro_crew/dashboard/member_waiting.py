@@ -81,6 +81,7 @@ def _option_items(rows: list[dict[str, Any]], answered_at: float = 0.0) -> list[
         _redact,
     )
     from kiro_crew.dashboard.system_notices import is_system_notice
+    from kiro_crew.messaging.steer_ack import close_open_ack
     from kiro_crew.preview_text import strip_markdown_preview
 
     brief_options: list[str] = []
@@ -130,7 +131,8 @@ def _option_items(rows: list[dict[str, Any]], answered_at: float = 0.0) -> list[
         if not own or not set(brief_options) <= set(own):
             return []
         options = brief_options or own
-        question = _redact(strip_markdown_preview(_OPTIONS_RE.sub("", text).strip()))
+        shown = _OPTIONS_RE.sub("", close_open_ack(text, choices_out=True)).strip()
+        question = _redact(strip_markdown_preview(shown))
         return [
             {
                 "kind": "options",

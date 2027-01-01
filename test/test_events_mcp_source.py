@@ -206,6 +206,151 @@ async def test_two_calls_at_once_hold_one_row(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_subscription_its_caller_no_longer_admits_saves_nothing(tmp_path: Path) -> None:
+    holder = _Holder(LISTED)
+    source = _source(tmp_path, _Inbox(), _Holders({"fake": holder}))
+    with pytest.raises(Refused) as refused:
+        await source.subscribe(
+            SESSION, ADDRESS, "fake", "thing.happened", {"topic": "a"}, "x", admit=lambda: False
+        )
+    assert refused.value.code == "not_admitted"
+    assert (await source.rows(SESSION, ADDRESS))["rows"] == []
+    assert list(holder.polls) == []
+    # Admitted as the row is saved, refused before its poll is registered: taken back.
+    answers = iter([True, False])
+    with pytest.raises(Refused):
+        await source.subscribe(
+            SESSION,
+            ADDRESS,
+            "fake",
+            "thing.happened",
+            {"topic": "a"},
+            "x",
+            admit=lambda: next(answers),
+        )
+    assert (await source.rows(SESSION, ADDRESS))["rows"] == []
+    assert list(holder.polls) == []
+
+
+def _no_then(*answers: bool) -> Any:
+    left = iter(answers)
+    return lambda: next(left)
+
+
+async def _again(source: McpSource, admit: Any, **kw: Any) -> None:
+    with pytest.raises(Refused):
+        await source.subscribe(
+            SESSION,
+            ADDRESS,
+            "fake",
+            "thing.happened",
+            {"topic": "a"},
+            "new text",
+            admit=admit,
+            **kw,
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_live_row_a_refused_repeat_saved_gets_its_subscription_back(
+    tmp_path: Path,
+) -> None:
+    holder = _Holder(LISTED)
+    source = _source(tmp_path, _Inbox(), _Holders({"fake": holder}))
+    held = await source.subscribe(
+        SESSION,
+        ADDRESS,
+        "fake",
+        "thing.happened",
+        {"topic": "a"},
+        "old text",
+        grant="g-old",
+        binding=("agent-old", ""),
+    )
+    row_id = str(held["id"])
+    await _again(source, _no_then(True, False), grant="g-new", binding=("agent-new", ""))
+    row = source._events.get(row_id)
+    assert row is not None
+    assert row["grant"] == "g-old"
+    assert row["source"]["instruction"] == "old text"
+    assert row["source"]["binding"] == ["agent-old", ""]
+    assert row_id in holder.polls  # its poll was never touched
+    assert row_id not in source._awaiting
+
+
+@pytest.mark.asyncio
+async def test_an_ended_row_a_refused_repeat_saved_is_deleted(tmp_path: Path) -> None:
+    from kiro_crew.events.mcp_source import HEALTH_GONE
+
+    holder = _Holder(LISTED)
+    holders = _Holders({"fake": holder})
+    source = _source(tmp_path, _Inbox(), holders)
+    row_id = await _subscribe(source)
+    source._events.take(row_id, state={"cursor": "c1", "ended": HEALTH_GONE}, health=HEALTH_GONE)
+    holders.remove(row_id)
+    await _again(source, _no_then(True, False))
+    assert source._events.get(row_id) is None
+    assert row_id not in holder.polls
+    # Nothing is left for a restart to resume.
+    fresh = _Holder(LISTED)
+    again = _source(tmp_path, _Inbox(), _Holders({"fake": fresh}))
+    await again.start()
+    assert fresh.polls == {}
+    await again.close()
+
+
+class _SwappedHolders(_Holders):
+    """The holder a subscribe reads under its row lock is a new one, and saving that
+    Register fails: a discovery replaced the holder and the store refused the write."""
+
+    def __init__(self, servers: dict[str, _Holder], replacement: _Holder) -> None:
+        super().__init__(servers)
+        self.replacement = replacement
+        self.swap = False
+        self.calls = 0
+
+    async def ensure(
+        self,
+        session_key: str,
+        server: str,
+        *,
+        fresh: bool = False,
+        hold: bool = False,
+        check: Any = None,
+    ) -> _Holder:
+        found = await super().ensure(session_key, server, fresh=fresh, hold=hold, check=check)
+        if not self.swap or hold:
+            return found  # The listing's held ensure is not the subscribe's own.
+        self.calls += 1
+        return found if self.calls == 1 else self.replacement
+
+    async def keep(self, session_key: str, server: str) -> None:
+        if self.swap and self.calls >= 2:
+            raise OSError("the Register store refused the write")
+        await super().keep(session_key, server)
+
+
+@pytest.mark.asyncio
+async def test_a_live_row_whose_new_register_cannot_be_saved_keeps_its_poll(
+    tmp_path: Path,
+) -> None:
+    holder, replacement = _Holder(LISTED), _Holder(LISTED)
+    holders = _SwappedHolders({"fake": holder}, replacement)
+    source = _source(tmp_path, _Inbox(), holders)
+    held = await source.subscribe(
+        SESSION, ADDRESS, "fake", "thing.happened", {"topic": "a"}, "old text", grant="g-old"
+    )
+    row_id = str(held["id"])
+    holders.swap = True
+    await _again(source, lambda: True, grant="g-new")
+    row = source._events.get(row_id)
+    assert row is not None
+    assert (row["grant"], row["source"]["instruction"]) == ("g-old", "old text")
+    assert row_id in holder.polls or row_id in replacement.polls
+    assert row_id not in source._awaiting
+
+
+@pytest.mark.asyncio
 async def test_a_restart_polls_every_live_row_from_its_stored_cursor(tmp_path: Path) -> None:
     inbox, holder = _Inbox(), _Holder(LISTED)
     source = _source(tmp_path, inbox, _Holders({"fake": holder}))
@@ -394,7 +539,7 @@ async def test_the_policy_is_asked_with_the_makers_own_binding(tmp_path: Path) -
     asked: list[Any] = []
 
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, to: Any = None
     ) -> Optional[bool]:
         asked.append(binding)
         return True
@@ -451,7 +596,7 @@ async def test_a_restart_judges_each_row_by_its_own_maker(tmp_path: Path) -> Non
     answers = {"ok": True, "later": None}
 
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, to: Any = None
     ) -> Optional[bool]:
         return answers[binding[0]]
 
@@ -531,7 +676,7 @@ async def test_a_fresh_or_changed_policy_answer_is_recorded(tmp_path: Path) -> N
     answer: list[Optional[bool]] = [True]
 
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, to: Any = None
     ) -> Optional[bool]:
         if audit:
             audited.append(answer[0])
@@ -564,7 +709,7 @@ async def test_a_stream_asks_the_policy_apart_from_the_outbox(tmp_path: Path) ->
     answer: list[Optional[bool]] = [True]
 
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, to: Any = None
     ) -> Optional[bool]:
         if audit:
             audited.append(answer[0])
@@ -627,7 +772,7 @@ async def test_a_revoked_policy_starts_nothing_on_subscribe_or_lookup(tmp_path: 
     """Subscribe and a lookup by name ask the policy before any holder."""
 
     async def denied(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, to: Any = None
     ) -> Optional[bool]:
         return False
 
@@ -652,7 +797,7 @@ async def test_a_start_asks_the_policy_fresh_not_the_cached_answer(tmp_path: Pat
     answer: list[Optional[bool]] = [True]
 
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, to: Any = None
     ) -> Optional[bool]:
         return answer[0]
 
@@ -672,7 +817,7 @@ async def test_a_held_calls_answer_is_recorded_each_time(tmp_path: Path) -> None
     answer: list[Optional[bool]] = [True]
 
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, to: Any = None
     ) -> Optional[bool]:
         if audit:
             audited.append(answer[0])
@@ -688,7 +833,7 @@ async def test_a_held_calls_answer_is_recorded_each_time(tmp_path: Path) -> None
 
 
 async def _always_true(
-    session_key: str, server: str, binding: Any, *, audit: bool = False
+    session_key: str, server: str, binding: Any, *, audit: bool = False, to: Any = None
 ) -> Optional[bool]:
     return True
 
@@ -699,7 +844,7 @@ async def test_a_row_records_one_policy_read_an_hour_and_every_change(tmp_path: 
     answer: list[Optional[bool]] = [True]
 
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, to: Any = None
     ) -> Optional[bool]:
         if audit:
             audited.append(answer[0])
@@ -810,7 +955,7 @@ async def test_a_lookup_asks_the_policy_again_before_each_further_page(tmp_path:
     answer: list[Optional[bool]] = [True]
 
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, to: Any = None
     ) -> Optional[bool]:
         return answer[0]
 
@@ -1080,7 +1225,7 @@ async def test_the_policy_is_asked_before_each_request(tmp_path: Path) -> None:
     answer: list[Optional[bool]] = [True]
 
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, to: Any = None
     ) -> Optional[bool]:
         return answer[0]
 
@@ -1363,7 +1508,7 @@ def test_only_servers_whose_both_checks_said_yes_are_ever_named() -> None:
 
 def _policy(answers: dict[str, Any]) -> Any:
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, to: Any = None
     ) -> Optional[bool]:
         said = answers.get(server, True)
         if isinstance(said, Exception):

@@ -194,6 +194,7 @@ class ProcessSession(Protocol):
     """
 
     _spawn_work_dir: str
+    memory_mode: str
     _extra_env: dict[str, str]
     _session_key: str | None
     _model: str
@@ -1008,6 +1009,7 @@ class HarnessAdapter(LaunchAdapter):
 
         *options* are the caller's per-session choices this host reads (a permission
         mode, for one), or None when the caller made none. The runtime adds
+        ``agent_version``, what the process reported at its handshake, and
         ``restored`` for a ``session/load``.
 
         Returns the session's state, handed back to every seam below, or None.
@@ -1231,12 +1233,18 @@ class HarnessAdapter(LaunchAdapter):
         """
 
     @abc.abstractmethod
-    async def answer_request(self, method: str) -> dict[str, Any]:
+    async def answer_request(
+        self, method: str, *, rejected_digest: str | None = None
+    ) -> dict[str, Any]:
         """Build the result for one of :attr:`host_answered_methods`.
 
         Raise ``HostAuthCallbackError`` (or any exception the runtime maps to a
         JSON-RPC error) rather than returning a partial result: a host left
         hanging on a callback is worse than one told its credential expired.
+
+        *rejected_digest* is the digest of the token this runtime last served,
+        set only when the host said the service refused it, so a credential
+        answer renews that token rather than serving it again.
         """
 
     @property

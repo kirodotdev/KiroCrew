@@ -163,6 +163,15 @@ class TestRecycleIfIdle:
         cast(Any, backend_mod.SecurityEventLog).return_value.log_api_access.assert_called_once()
 
     @pytest.mark.asyncio
+    async def test_recycled_wsl_launch_warns_linux_side_may_survive(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        backend = _make_backend()
+        backend.launch_argv = ("wsl.exe", "-d", "Ubuntu", "--", "python3", "s.py")
+        assert await backend.recycle_if_idle() is True
+        assert "stop acted on the Windows launcher" in caplog.text
+
+    @pytest.mark.asyncio
     async def test_audit_failure_never_breaks_recycle(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -429,6 +438,55 @@ class TestBackgroundTasksAndShutdown:
         await backend.shutdown(timeout=0)
         tree_kill.assert_awaited_once_with(backend.process.pid, backend_mod.platform_compat.SIGKILL)
         cast(Any, backend.process).kill.assert_not_called()
+        assert backend.dead_reason == "shutdown rc=None"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("argv", "distro"),
+        [
+            (("wsl.exe", "-d", "Ubuntu", "--", "python3", "s.py", "--api-key", "tok"), "Ubuntu"),
+            (("C:\\Windows\\System32\\WSL.EXE", "--", "python3", "s.py"), "default"),
+            (("python3", "s.py"), None),
+            ((), None),
+            (("wsl.exe", "--exec", "python3", "-d", "server.py"), "default"),
+            (("wsl.exe", "--shell-type", "login", "-d", "Ubuntu", "python3", "s.py"), "Ubuntu"),
+            (("wsl.exe", "--distribution-id", "{0a1b}", "--exec", "python3"), "id {0a1b}"),
+            (("wsl.exe", "--system", "--exec", "python3"), "system"),
+        ],
+    )
+    async def test_forced_stop_of_wsl_launch_warns_linux_side_may_survive(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        argv: tuple[str, ...],
+        distro: str | None,
+    ) -> None:
+        monkeypatch.setattr(
+            backend_mod.platform_compat, "kill_process_tree_async", AsyncMock(return_value=True)
+        )
+        backend = _make_backend()
+        backend.launch_argv = argv
+        await backend.shutdown(timeout=0)
+        assert ("stop acted on the Windows launcher" in caplog.text) is (distro is not None)
+        if distro is not None:
+            assert f"distribution={distro})" in caplog.text
+        assert "--api-key" not in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_a_failing_wsl_warning_never_cuts_the_stop_short(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            backend_mod.platform_compat, "kill_process_tree_async", AsyncMock(return_value=True)
+        )
+        from kiro_crew.mcp_gateway import backend_liveness
+
+        monkeypatch.setattr(
+            backend_liveness, "_wsl_distribution", MagicMock(side_effect=RuntimeError("boom"))
+        )
+        backend = _make_backend()
+        backend.launch_argv = ("wsl.exe", "-d", "Ubuntu", "--", "python3", "s.py")
+        await backend.shutdown(timeout=0)
         assert backend.dead_reason == "shutdown rc=None"
 
     @pytest.mark.asyncio

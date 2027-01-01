@@ -25,11 +25,14 @@ dashboard owner can already make, the create's ``start_mode`` aside.
 from __future__ import annotations
 
 import argparse
+import errno
 import http.cookies
 import json
 import math
 import os
+import signal
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -200,6 +203,15 @@ class Result:
 
 
 # ---------- options ----------
+def _supplied(value: Any) -> bool:
+    """Whether a flag was given, a zero (``--timeout 0``) included.
+
+    Each headless-only flag parses to None, False or "" when it was not given. Compared
+    by identity, since ``0.0 == False`` would read a supplied zero as absent.
+    """
+    return value is not None and value is not False and value != ""
+
+
 def options_from_args(args: argparse.Namespace) -> Options:
     """Validate the flags of one headless run; raise :class:`UsageError` on a bad set."""
     message = args.message or ""
@@ -266,13 +278,7 @@ def options_from_args(args: argparse.Namespace) -> Options:
     detach = bool(getattr(args, "detach", False))
     detach_start_secs = _DETACH_START_SECS
     if detach:
-        # Supplied is what counts, a zero (`--timeout 0`) included: each of these
-        # parses to None, False or "" when it was not given. Compared by identity,
-        # since `0.0 == False` would read a supplied zero as absent.
-        def supplied(value: Any) -> bool:
-            return value is not None and value is not False and value != ""
-
-        owned = next((f for f in _OWNED_RUN_FLAGS if supplied(getattr(args, f, None))), "")
+        owned = next((f for f in _OWNED_RUN_FLAGS if _supplied(getattr(args, f, None))), "")
         if owned:
             # A detached run is the gateway's: no CLI is left to enforce a cap,
             # wait for done or close the chats, so a flag that promises one is refused.
@@ -352,10 +358,8 @@ def resolve_folder(client: "GatewayClient", ref: str) -> tuple[str, str]:
 
 def refuse_headless_flags_without_headless(args: argparse.Namespace) -> str:
     """The first headless-only flag set without ``--headless``, or ``""``."""
-    defaults = {"mode": None, "idle_grace": None}
     for name in HEADLESS_ONLY:
-        value = getattr(args, name, None)
-        if value not in (None, False, "", 0) and value != defaults.get(name, None):
+        if _supplied(getattr(args, name, None)):
             return "--" + name.replace("_", "-")
     if getattr(args, "message_file", None):
         return "--message-file"
@@ -422,14 +426,14 @@ class GatewayClient:
     def base(self) -> str:
         from kiro_crew import cli_server_peer as peer
 
-        return f"http://{peer._CLI_LOOPBACK}:{self.port}"
+        return f"http://{peer.loopback_url_host(self.port)}:{self.port}"
 
     def sign_in(self) -> None:
         """Mint a one-minute owner link token and trade it for the session cookie."""
         from kiro_crew import cli_server_peer as peer
         from kiro_crew.config.loader import read_local_secret
 
-        secret = read_local_secret(self.port, dial_host=peer._CLI_LOOPBACK)
+        secret = read_local_secret(self.port, dial_host=peer.loopback_dial_host(self.port))
         if not secret:
             raise NoGateway(f"no gateway secret for port {self.port}")
         try:
@@ -728,8 +732,13 @@ def asks_now(
     root_text: str,
     root_idle: bool,
     root: str = "",
+    work_goes_on: bool = False,
 ) -> list[dict[str, str]]:
-    """Every way the run is waiting for a person at this read."""
+    """Every way the run is waiting for a person at this read.
+
+    With *work_goes_on* a list of one choice ("Keep going") is not an ask: it leaves
+    nothing to decide, and the run's own work goes on without an answer.
+    """
     events = []
     for key in sorted(run_slots):
         row = rows.get(key) or {}
@@ -742,8 +751,10 @@ def asks_now(
         if key != root and not turn_busy(row) and row.get("has_options"):
             # A child chat's idle turn that ends in a choice list, as the gateway
             # projects it (the root's own text is parsed below).
-            choices = " | ".join(str(o) for o in row.get("options") or [])
-            events.append({"kind": "options", "slot": key, "text": choices[:300]})
+            options = row.get("options") or []
+            choices = " | ".join(str(o) for o in options)
+            if not (work_goes_on and len(options) == 1):
+                events.append({"kind": "options", "slot": key, "text": choices[:300]})
     for card in cards:
         key = card.get("slot") or card.get("slot_key") or ""
         if key in run_slots and not any(
@@ -753,7 +764,7 @@ def asks_now(
             first = questions[0] if isinstance(questions, list) and questions else {}
             text = first.get("question") if isinstance(first, dict) else ""
             events.append({"kind": "question", "slot": key, "text": str(text or "")[:300]})
-    if root_idle and _parse_options(root_text):
+    if root_idle and len(_parse_options(root_text)) > (1 if work_goes_on else 0):
         events.append({"kind": "options", "slot": "", "text": root_text[-300:]})
     return events
 
@@ -1092,22 +1103,64 @@ def _own_run(
     body: Callable[[], Result],
 ) -> Result:
     """Run *body* on a chat the run owns: any way out stops what it started."""
+    held = _hold_stop_signals()
     try:
         res = body()
     except KeyboardInterrupt:
+        _quiet_stop_signals()
         res = _stop(client, run_slots, res, "interrupted")
     except NoGateway as exc:
+        _quiet_stop_signals()
         res.error = str(exc)
         res = _stop(client, run_slots, res, "no_gateway")
     except Exception as exc:  # noqa: BLE001 - every failure ends the run cleanly
+        _quiet_stop_signals()
         res.error = f"{type(exc).__name__}: {exc}"[:500]
         res = _stop(client, run_slots, res, "error")
+    finally:
+        for sig, handler in held.items():
+            signal.signal(sig, handler)
     # Closing a chat saves the stopped turn's usage, and `_stop` may have found
     # more chats: count the spend again now that it is all on disk.
     res.credits = max(res.credits, run_spend(client, run_slots, since, settled))
     # From the final count: a turn's spend is written only when it ends or is stopped.
     res.started = res.started or res.credits > 0
     return res
+
+
+def _raise_interrupt(signum: int, frame: Any) -> None:
+    _quiet_stop_signals()
+    raise KeyboardInterrupt
+
+
+def _quiet_stop_signals() -> None:
+    """Ignore further held hangups and SIGTERMs, so a second one cannot cut `_stop` short.
+
+    A closed terminal can deliver SIGHUP more than once (the shell, then the kernel).
+    `_own_run` puts the original handlers back once its stop has run.
+    """
+    for name in ("SIGHUP", "SIGTERM"):
+        sig = getattr(signal, name, None)
+        if sig is not None and signal.getsignal(sig) is _raise_interrupt:
+            signal.signal(sig, signal.SIG_IGN)
+
+
+def _hold_stop_signals() -> dict[int, Any]:
+    """Make a hangup (closed terminal) or SIGTERM end the run the way Ctrl-C does.
+
+    Their default action ends the process at once, so the run's chats and workers
+    would keep running. Only a signal still at its default is taken: one inherited
+    as ignored (``nohup``) stays ignored. Returns the handlers to put back; none off
+    the main thread, where Python cannot set a handler.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return {}
+    held: dict[int, Any] = {}
+    for name in ("SIGHUP", "SIGTERM"):
+        sig = getattr(signal, name, None)
+        if sig is not None and signal.getsignal(sig) is signal.SIG_DFL:
+            held[sig] = signal.signal(sig, _raise_interrupt)
+    return held
 
 
 def _seed_and_poll(
@@ -1249,6 +1302,11 @@ def _poll(
     def done() -> Result:
         return _stop(client, run_slots, res, "done", keep_open=opts.keep_open)
 
+    def asked(events: list[dict[str, str]]) -> Result:
+        res.asks += len(events)
+        res.ask_events.extend(dict(e, t_s=str(round(res.wall_s, 1))) for e in events)
+        return _stop(client, run_slots, res, "asked")
+
     while True:
         sleep(poll)
         poll_n += 1
@@ -1280,19 +1338,22 @@ def _poll(
         any_busy = any_busy or settled.delivering(time.time(), _DELIVERY_GRACE_SECS + poll)
         _progress(poll_n, res, any_busy or root_owns_work)
 
-        events = asks_now(
-            rows, run_slots, cards, root_text, root_idle and bool(root_text), res.slot
+        # An --until-done run that has work of its own (background work, a conductor's
+        # items) goes on past a one-choice list; the end of the quiet window asks again.
+        work_goes_on = opts.until_done and bool(
+            any_busy or root_owns_work or res.items.get("total")
         )
-        events += ledger_asks(items)
+        read = (rows, run_slots, cards, root_text, root_idle and bool(root_text), res.slot)
+        events = asks_now(*read, work_goes_on=work_goes_on) + ledger_asks(items)
         if events:
-            res.asks += len(events)
-            res.ask_events.extend(dict(e, t_s=str(round(res.wall_s, 1))) for e in events)
-            return _stop(client, run_slots, res, "asked")
+            return asked(events)
         if opts.budget and res.credits >= opts.budget:
             return _stop(client, run_slots, res, "budget")
         if opts.timeout and res.wall_s >= opts.timeout:
             return _stop(client, run_slots, res, "timeout")
-        if any_busy or not root_text:
+        # A turn that ended without text answers nothing, so the run cannot finish on it,
+        # but a worker's one choice that was passed over still counts down to its ask.
+        if any_busy or not (root_text or (work_goes_on and root_idle and asks_now(*read))):
             idle_since = None
             continue
         if role in ("error", "system"):
@@ -1318,10 +1379,13 @@ def _poll(
             and res.items.get("total")
             and not res.items.get("open")
             and this_round
+            and root_text
         ):
             res.completed = True
             return done()
         if now - idle_since >= opts.idle_grace:
+            if events := asks_now(*read):
+                return asked(events)  # nothing moved: the one choice does wait for a person
             # Quiet for the whole grace window: no patrol, monitor or worker woke it.
             # A conductor that went quiet with items still open did not finish.
             res.completed = opts.mode != "conductor" or not res.items.get("open")
@@ -1445,6 +1509,9 @@ def main(args: argparse.Namespace) -> int:
 
     cfg = KiroCrewConfig.load()
     res = Result(mode=opts.mode, approval_mode=opts.approval_mode or "none", cwd=opts.cwd)
+    # Read before the run: a hangup can leave the terminal unreadable by then.
+    out = sys.stdout if opts.json else sys.stderr
+    to_terminal = bool(getattr(out, "isatty", lambda: False)())
     try:
         res = run(opts, GatewayClient(resolve_client_port(getattr(args, "port", None))), cfg)
     except NoGateway as exc:
@@ -1454,13 +1521,21 @@ def main(args: argparse.Namespace) -> int:
     except Exception as exc:  # noqa: BLE001 - --json always prints one object
         res.status, res.error = "error", f"{type(exc).__name__}: {exc}"[:500]
     payload = res.to_json()
-    if opts.json:
-        print(json.dumps(payload))
-    else:
-        print(
-            f"{res.status}: asks={res.asks} wall={payload['wall_s']}s credits={payload['credits']} "
-            f"slot={res.slot} transcript={res.transcript}"
-            + (f" error={res.error}" if res.error else ""),
-            file=sys.stderr,
-        )
+    try:
+        if opts.json:
+            print(json.dumps(payload), flush=True)
+        else:
+            print(
+                f"{res.status}: asks={res.asks} wall={payload['wall_s']}s "
+                f"credits={payload['credits']} slot={res.slot} transcript={res.transcript}"
+                + (f" error={res.error}" if res.error else ""),
+                file=sys.stderr,
+                flush=True,
+            )
+    except OSError as exc:
+        if exc.errno != errno.EIO or not to_terminal:
+            raise
+        # The terminal is gone (EIO after a hangup): the run is already stopped, so
+        # keep its exit code, and give the interpreter's exit flush a stream that works.
+        sys.stdout = sys.stderr = open(os.devnull, "w", encoding="utf-8")
     return payload["exit_code"]

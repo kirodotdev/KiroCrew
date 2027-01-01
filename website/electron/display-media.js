@@ -68,9 +68,15 @@ function chooseDisplaySource(sources) {
  * @param {(reason: string) => void} [deps.onPermissionNeeded] - surfaced when capture is blocked
  *        (reason: 'denied' = macOS Screen Recording off; 'no-sources' = nothing capturable;
  *        'untrusted-frame' = a subframe or foreign origin asked; 'error' = the probe threw)
+ *        Also 'suspended' = `isSuspendedRequest` gave a truthy answer for the request.
  * @param {(request: object) => boolean} [deps.isTrustedRequest] - may this requester be
  *        granted a screen? Supply capture-trust.js's predicate. Omitted, it denies
  *        every request: a capability gate must fail closed when nobody wired it.
+ * @param {(request: object) => boolean} [deps.isSuspendedRequest] - asked about a
+ *        request the trust check refused (a truthy answer reports 'suspended' in
+ *        place of 'untrusted-frame'), and about a trusted one once the sources are
+ *        here (a truthy answer denies it). Supply capture-trust.js's
+ *        `isSuspendedCaptureRequest`. Omitted, it answers false.
  * @param {string} [deps.platform] - process.platform (defaults to the running platform)
  * @returns {(request: object, callback: (streams: object) => void) => Promise<void>}
  */
@@ -82,6 +88,7 @@ function createDisplayMediaHandler(deps) {
   const getScreenAccessStatus = deps.getScreenAccessStatus || (() => "granted");
   const onPermissionNeeded = deps.onPermissionNeeded || (() => {});
   const isTrustedRequest = deps.isTrustedRequest || (() => false);
+  const isSuspendedRequest = deps.isSuspendedRequest || (() => false);
   const platform = deps.platform || process.platform;
 
   return async function handleDisplayMediaRequest(request, callback) {
@@ -90,7 +97,7 @@ function createDisplayMediaHandler(deps) {
       // not reach getSources() at all, since that call is what triggers macOS's
       // Screen Recording prompt and enumerates every open window's title.
       if (!isTrustedRequest(request)) {
-        onPermissionNeeded("untrusted-frame");
+        onPermissionNeeded(isSuspendedRequest(request) ? "suspended" : "untrusted-frame");
         callback({}); // deny -> the caller's getDisplayMedia rejects, as it does with no handler
         return;
       }
@@ -110,6 +117,13 @@ function createDisplayMediaHandler(deps) {
       }
 
       const sources = await getSources();
+      // The requester was trusted before the wait above. It can be suspended
+      // by the time the sources are here.
+      if (isSuspendedRequest(request)) {
+        onPermissionNeeded("suspended");
+        callback({});
+        return;
+      }
       const source = chooseDisplaySource(sources);
       if (!source) {
         onPermissionNeeded("no-sources");

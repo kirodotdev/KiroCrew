@@ -51,6 +51,16 @@ from real_adapter_gate import (
 ROOT = Path(__file__).resolve().parents[1]
 TEST_DIR = ROOT / "test"
 WORKFLOW = ROOT / ".github/workflows/ci.yml"
+#: The KAS real-engine lane runs its guarded file through this action, not this job.
+KAS_REAL_ENGINE_ACTION = ROOT / ".github/actions/kas-real-engine/action.yml"
+
+
+def _real_adapter_lane(workflow: str) -> str:
+    """The real-adapter-contract job's text alone, up to the next job after it."""
+    lane = workflow.split("real-adapter-contract:", 1)[1]
+    for next_job in ("\n  kas-real-engine:", "\n  coverage-combine:"):
+        lane = lane.split(next_job, 1)[0]
+    return lane
 
 
 def test_an_absent_adapter_skips_when_nothing_requires_it(monkeypatch):
@@ -186,8 +196,11 @@ def test_the_lane_collects_every_file_that_consults_the_gate():
     the list is checked against the tree here instead of being trusted.
     """
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    lane = workflow.split("real-adapter-contract:", 1)[1].split("\n  coverage-combine:", 1)[0]
+    lane = _real_adapter_lane(workflow)
     collected = set(re.findall(r"(test/[\w/]+\.py)", lane))
+    collected |= set(
+        re.findall(r"(test/[\w/]+\.py)", KAS_REAL_ENGINE_ACTION.read_text(encoding="utf-8"))
+    )
     # POSIX form on every OS: the workflow spells its paths that way, and a Windows
     # shard compares against it with backslashes otherwise.
     expected = {path.relative_to(ROOT).as_posix() for path in _guarded_tests()}
@@ -203,7 +216,7 @@ def test_the_lane_installs_from_the_committed_lockfile_and_copies_no_pin():
     the assertions name another.
     """
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    lane = workflow.split("real-adapter-contract:", 1)[1].split("\n  coverage-combine:", 1)[0]
+    lane = _real_adapter_lane(workflow)
     commands = [line for line in lane.splitlines() if not line.lstrip().startswith("#")]
     assert any("npm ci" in line for line in commands)
     assert not any(
@@ -296,7 +309,7 @@ def test_the_goose_pin_names_one_digest_checked_asset():
     assert GOOSE_PIN["url"].startswith("https://github.com/")
     assert re.fullmatch(r"[0-9a-f]{64}", GOOSE_PIN["sha256"]), GOOSE_PIN
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    lane = workflow.split("real-adapter-contract:", 1)[1].split("\n  coverage-combine:", 1)[0]
+    lane = _real_adapter_lane(workflow)
     assert "sha256sum -c" in lane and "goose.json" in lane
     assert "--require-hashes -r strands-requirements.txt" in lane
     assert (MANIFEST_DIR / "strands-requirements.txt").exists()

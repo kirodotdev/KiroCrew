@@ -7,27 +7,33 @@ row has to hold whatever its route's own handler asks.
 
 from __future__ import annotations
 
+import inspect
 import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from change_cards_helpers import FakeState
+from chat_test_helpers import _make_state
 from knowledge_helpers import store_fixture  # noqa: F401 -- requested as ``store``
 from shared_crew_host_isolation import host_isolation  # noqa: F401
 from test_shared_crew_teammate_owner_access import OWNER, TEAMMATES, _publish
 from yarl import URL
 
 from kiro_crew import change_card_catalog as catalog
+from kiro_crew.config.loader import config_dir
+from kiro_crew.cron import CronService
 from kiro_crew.dashboard import change_cards as cards
+from kiro_crew.dashboard import change_cards_readers
+from kiro_crew.dashboard import config_all_settings as settings
 from kiro_crew.dashboard.change_cards import CardStore
+from kiro_crew.dashboard.core_config_schema import _EDITABLE_CONFIG
 from kiro_crew.dashboard.handlers import change_cards as card_routes
-from kiro_crew.dashboard.handlers import config_all_settings as settings
-from kiro_crew.dashboard.handlers import knowledge
-from kiro_crew.dashboard.handlers.core_config_schema import _EDITABLE_CONFIG
+from kiro_crew.dashboard.handlers import cron, knowledge
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 from kiro_crew.dashboard.handlers.undo_identity_guard import REQ_CARD_UNDO_CREWMATE_EXPECT
 from kiro_crew.shared_crew import owner, teammate_gate
@@ -63,6 +69,7 @@ REFUSED = {
     "channels.connect": ("PUT", "/api/telegram/config"),
     "bot_channels.connect": ("PUT", "/api/members/scout/channels/slack"),
     "webhooks.switch": ("PUT", "/api/webhooks/switch"),
+    "webhooks.connections": ("DELETE", "/api/webhooks/tokens/t1"),
     "security_policy.write": ("PATCH", "/api/security/denied-commands/scope"),
     "config_pending.resolve": ("POST", "/api/security/config-pending/config.json/apply"),
     "bots_missing.resolve": ("POST", "/api/security/bots-missing/put-back"),
@@ -75,6 +82,7 @@ REFUSED = {
     "cron_secrets.grant": ("GET", "/api/crons/j1/secrets"),
     "start_now.use": ("POST", "/api/chat/slots/tab-1/start-now"),
     "crew_backup.transfer": ("GET", "/api/portability/export"),
+    "web_push.subscribe": ("POST", "/api/notifications/push/subscribe"),
     "terminal.use": ("POST", "/api/terminal/sessions"),
     "managed_environments.use": ("GET", "/api/managed-environments/list"),
     "hosts.attach": ("GET", "/api/hosts/attached"),
@@ -106,6 +114,7 @@ OPEN = (
     ("POST", "/api/system/session-storage/trash"),
     ("POST", "/api/members/scout/channels/restart"),
     ("GET", "/api/slack/config"),
+    ("GET", "/api/webhooks"),
     ("GET", "/api/security/denied-commands"),
     ("GET", "/api/mcp/sources"),
     ("POST", "/api/mcp/discover/install"),
@@ -126,6 +135,9 @@ OPEN = (
     ("POST", "/api/security/tool-grants/remove"),
     # A steer stays open; only the steered run's chat mode is the owner's (its row).
     ("POST", "/api/spawn/run-1/steer"),
+    # Web Push: storing a subscription is the owner's (its row); these two are not.
+    ("GET", "/api/notifications/push/vapid-public-key"),
+    ("POST", "/api/notifications/push/unsubscribe"),
 )
 
 
@@ -212,7 +224,8 @@ async def test_every_row_names_registered_routes(
 def test_the_actions_are_unique_and_each_row_covers_something() -> None:
     actions = owner_only_actions()
     assert len(actions) == len(set(actions)) == len(OWNER_RULES)
-    assert all(rule.paths or rule.config_roots for rule in OWNER_RULES)
+    # A row no path decides names the handler that holds it.
+    assert all(rule.paths or rule.config_roots or rule.held_in for rule in OWNER_RULES)
     assert {rule.reason for rule in OWNER_RULES} == set(Reason)
 
 
@@ -240,6 +253,15 @@ def test_the_questions_of_a_chat_have_a_row_their_handler_holds(method: str, pat
     rule = owner_rule_for(method, path)
     assert rule is not None and rule.action == "chat_questions.answer"
     assert rule.held_in == "kiro_crew.dashboard.crew_api_questions"
+    assert rule.action in owner_only_actions()
+
+
+@pytest.mark.parametrize("method", ["GET", "PATCH"])
+def test_the_gateway_settings_have_a_row_their_handler_holds(method: str) -> None:
+    """The refusal itself: ``test_crew_api_owner_settings.py``, for every kind of teammate."""
+    rule = owner_rule_for(method, "/v1/crew/owner/settings")
+    assert rule is not None and rule.action == "gateway_settings.access"
+    assert rule.held_in == "kiro_crew.dashboard.crew_api_owner_settings"
     assert rule.action in owner_only_actions()
 
 
@@ -306,6 +328,8 @@ def test_a_similar_path_is_not_covered() -> None:
         ("agent.deepseek_env", "config.security"),
         ("agent.strands_env", "config.security"),
         ("agent.strands_providers", "config.security"),
+        ("channel_servers.webhook_wake_inbox", "config.security"),
+        ("channel_servers.missed_minute_at_start", "config.security"),
         ("telemetry.enabled", "data_sharing.consent"),
         ("telemetry.beacon_enabled", "data_sharing.consent"),
         ("dashboard.feature_previews.workflows", None),
@@ -638,6 +662,25 @@ def test_every_editable_safety_key_is_the_owners() -> None:
     assert {key for key in editable if owner_rule_for_config_key(key) is None} == set()
 
 
+def test_the_loops_on_schedule_switch_is_the_owners() -> None:
+    """Off, new loops arm on the old engine, whose wakes take the chat's mode: which
+    rights the Crew's wakes run with is the owner's to choose."""
+    rule = owner_rule_for_config_key("channel_servers.loops_on_schedule")
+    assert rule is not None and rule.action == "config.security"
+
+
+def test_the_wake_policy_at_claim_switch_is_the_owners() -> None:
+    """When a schedule's wake is judged against policy is the owner's to choose."""
+    rule = owner_rule_for_config_key("channel_servers.wake_policy_at_claim")
+    assert rule is not None and rule.action == "config.security"
+
+
+def test_the_missed_minute_at_start_switch_is_the_owners() -> None:
+    """Whether a schedule missed just before a start still wakes its chat is the owner's."""
+    rule = owner_rule_for_config_key("channel_servers.missed_minute_at_start")
+    assert rule is not None and rule.action == "config.security"
+
+
 def test_a_row_its_handler_holds_still_passes_the_owner_gate() -> None:
     """The handler also admits this machine's own tailnet user, which a path cannot tell."""
     request = make_mocked_request(
@@ -694,3 +737,189 @@ def test_a_teammates_steer_ends_the_runs_chat_mode_because_its_row_says_so() -> 
         mp.setattr(teammate_rules, "_BY_ACTION", without)
         assert steer("ssm") is True
         assert steer("owner") is True
+
+
+#: What a teammate asks of a job: the request, and whether a routine keeps it for the owner.
+_JOB_ASKS = {
+    "trust": ("PATCH", "", {"approval_mode": "trust"}, True),
+    "run": ("POST", "/run", {}, True),
+    "resume": ("POST", "/enable", {"enabled": True}, True),
+    "off trust": ("PATCH", "", {"approval_mode": ""}, False),
+    "rename": ("PATCH", "", {"name": "Morning notes"}, False),
+    "pause": ("POST", "/enable", {"enabled": False}, False),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asks", list(_JOB_ASKS))
+@pytest.mark.parametrize("who", ["owner", *TEAMMATES])
+@pytest.mark.parametrize("routine", [True, False])
+async def test_a_routine_is_the_owners_to_start_and_to_trust(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asks: str, who: str, routine: bool
+) -> None:
+    """``routines.start``: a routine works in the owner's apps. Another job stays open."""
+    method, path, body, owners = _JOB_ASKS[asks]
+    app, job = _crons(tmp_path, monkeypatch, who, routine)
+    rule = owner_rule_for(method, f"/api/crons/{job.id}{path}")
+    assert rule is not None and rule.action == "routines.start"
+    assert rule.reason is Reason.SECURITY
+    app["state"].crons.enable_job(job.id, enabled=asks != "resume")
+    async with TestClient(TestServer(app)) as client:
+        response = await client.request(method, f"/api/crons/{job.id}{path}", json=body)
+        answer = await response.json()
+    if routine and owners and who != "owner":
+        assert (response.status, answer["code"]) == (403, "owner_only")
+        assert not app["state"].crons.trigger_run.called
+        kept = app["state"].crons.get_job(job.id)
+        assert (kept.approval_mode, kept.enabled) == ("", asks != "resume")
+    else:
+        assert response.status == 200, answer
+
+
+def test_of_a_cards_steps_only_those_on_a_job_are_left_to_their_handler() -> None:
+    def may(method: str, path: str, op: str = "apply") -> bool:
+        return teammate_may_run_plan([{"method": method, "path": path}], op, own_card=False)
+
+    assert may("PATCH", "/api/crons/j1") and may("POST", "/api/crons/j1/run")
+    assert may("POST", "/api/crons/j1/enable") and may("DELETE", "/api/crons/j1", "undo")
+    # A row of a job that is no routine's, and every other row its own handler holds.
+    assert not may("PUT", "/api/crons/j1/secrets") and not may("PUT", "/api/crons/j1/deny-rules")
+    for rule in OWNER_RULES:
+        if rule.held_in and rule.paths and rule.action != "routines.start":
+            method = next(
+                m for m in ("POST", "PUT", "DELETE", "GET") if rule.covers(m, rule.paths[0])
+            )
+            assert not may(method, rule.paths[0]), rule.action
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("who", ["owner", *TEAMMATES])
+@pytest.mark.parametrize(
+    ("routine", "extra", "applies"),
+    [
+        (False, {}, True),
+        # Other words on a card end a routine, also as the owner presses it: an agent wrote them.
+        (True, {}, True),
+        (True, {"approval_mode": "trust"}, False),
+        (False, {"approval_mode": "trust"}, True),
+    ],
+)
+async def test_an_update_card_reaches_the_job_as_the_teammate_who_pressed_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    who: str,
+    routine: bool,
+    extra: Any,
+    applies: bool,
+) -> None:
+    """The step is the teammate's own request, so the job's handler sees who asks."""
+    app, job = _crons(tmp_path, monkeypatch, who, routine)
+    app.middlewares.append(card_routes.change_card_middleware)
+    store = CardStore(tmp_path / "cards.json")
+    app["state"]._change_card_store = store
+    monkeypatch.setattr(card_routes, "_audit", lambda *_args: None)
+    kind = catalog.KIND_SCHEDULE_UPDATE
+    params = catalog.validate_params(kind, {"id": job.id, "fields": {"message": "Read it."}})
+    before = await change_cards_readers.read_state(kind, params, [], state=app["state"], app=app)
+    card = store.propose(
+        slot_key="chat-1",
+        session_key="dashboard:chat-1",
+        kind=kind,
+        params=params,
+        reason="new words",
+        preview=catalog.build_preview(kind, params, before, {}),
+        before=before,
+        context={},
+    )
+    step = card["plan"]["apply"][0]
+    # No card can carry an approval mode; the handler would refuse it there as well.
+    step["body"].update(extra)
+    headers = {
+        "X-Card-Id": card["id"],
+        "X-Card-Revision": str(card["revision"]),
+        "X-Card-Op": "apply",
+        "X-Card-Step": "0",
+    }
+    async with TestClient(TestServer(app)) as client:
+        response = await client.patch(step["path"], json=step["body"], headers=headers)
+        answer = await response.json()
+    now = app["state"].crons.get_job(job.id)
+    if applies or who == "owner":
+        assert response.status == 200, answer
+        assert now.message == "Read it." and not now.works_in_apps
+    else:
+        assert (response.status, answer["code"]) == (403, "owner_only")
+        assert now.message == "Write it." and now.works_in_apps and not now.approval_mode
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asks", ["run", "resume"])
+@pytest.mark.parametrize("wrote", ["the owner", "a teammate"])
+async def test_an_agent_starts_no_routine_on_a_teammates_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asks: str, wrote: str
+) -> None:
+    """``cron_trigger`` reaches the run route, and ``cron_resume`` the tools route."""
+    app, job = _crons(tmp_path, monkeypatch, "agent", True)
+    app["state"].crons.enable_job(job.id, enabled=asks == "run")
+    slot = SimpleNamespace(
+        key="chat-1",
+        running=True,
+        _turn_teammate_sent=wrote == "a teammate",
+        _turn_teammate_who=("tailscale:42",),
+        _turn_contributors=(),
+    )
+    app["state"].get_slot = lambda key: slot if key == "chat-1" else None
+    headers = {"X-Session-Key": "dashboard:chat-1"}
+    async with TestClient(TestServer(app)) as client:
+        if asks == "run":
+            response = await client.post(f"/api/crons/{job.id}/run", headers=headers)
+            assert response.status == (200 if wrote == "the owner" else 403), await response.text()
+        else:
+            # As a tool takes an id, with what its own check strips.
+            tool = {"name": "cron_resume", "arguments": {"job_id": f" {job.id}\u200b"}}
+            response = await client.post("/api/crons/tools", json=tool, headers=headers)
+            said = (await response.json())["result"]
+            assert ("only the owner" in said) is (wrote == "a teammate")
+            assert CronService(base_dir=config_dir()).get_job(job.id).enabled is (
+                wrote == "the owner"
+            )
+
+
+def _crons(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, who: str, routine: bool) -> Any:
+    """The job routes over a real store with one job, paused for a resume, for *who*."""
+    from kiro_crew import member_memory_auth
+
+    async def store(_request: Any, _state: Any, _operation: str) -> Any:
+        return "", None
+
+    @web.middleware
+    async def as_who(request: web.Request, handler: Any) -> web.StreamResponse:
+        if who == "agent":
+            request["internal_auth"] = True
+        else:
+            _publish(request, who)
+        return await handler(request)
+
+    monkeypatch.setattr(cron, "resolve_lesson_memory_store", store)
+    monkeypatch.setattr(
+        member_memory_auth, "memory_request_identity", lambda _r: ("dashboard:chat-1", True)
+    )
+    crons = CronService(base_dir=config_dir())
+    job = crons.add_job(
+        "Notes",
+        "Write it.",
+        cron_expr="0 9 * * *",
+        works_in_apps=routine,
+        session_key="dashboard:chat-1",
+    )
+    crons.trigger_run = MagicMock(return_value=True)  # type: ignore[method-assign]
+    app = web.Application(middlewares=[as_who])
+    app["state"] = _make_state(tmp_path / "log")
+    app["state"].crons, app["state"].owner_id = crons, OWNER
+    teammate_gate.install(app)
+    app.router.add_patch("/api/crons/{job_id}", cron.api_cron_update)
+    app.router.add_post("/api/crons/tools", cron.api_cron_tools)
+    # Past the guard for a Bot's private memory, which this caller has none of.
+    app.router.add_post("/api/crons/{job_id}/run", inspect.unwrap(cron.api_cron_run))
+    app.router.add_post("/api/crons/{job_id}/enable", cron.api_cron_enable)
+    return app, job

@@ -297,7 +297,7 @@ class TestTheWait:
         assert limit_continue.armed_resume_iso(slot) is None
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("held_by", ["pause", "relay_archive", "shutdown"])
+    @pytest.mark.parametrize("held_by", ["pause", "resume", "relay_archive", "shutdown"])
     async def test_a_paused_archived_or_stopping_chat_is_left_alone(
         self, clock, resume, _floor_monkeypatch, held_by
     ):
@@ -306,6 +306,8 @@ class TestTheWait:
         armed = limit_continue.arm(state, slot, START + 3600)
         if held_by == "pause":
             _floor_monkeypatch.setattr("kiro_crew.crew_pause.holds_slot", lambda s: s is slot)
+        elif held_by == "resume":
+            _floor_monkeypatch.setattr("kiro_crew.crew_pause.resume_owes", lambda s: s is slot)
         elif held_by == "relay_archive":
             slot.executor = "remote"
         else:

@@ -23,6 +23,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from metric_shard_helpers import shard_lines, shard_paths
 from session_handle_helpers import bare_session_handle
 from turn_harness import ScriptedProvider, TurnScript, run_turn
 
@@ -111,9 +112,9 @@ def _patch_config(monkeypatch, *, acp_backend: str, provider: str = "acp", **tel
 
 
 def _last_resource(metrics_dir) -> dict:
-    shards = sorted(metrics_dir.glob("metrics-*.jsonl"))
+    shards = shard_paths(metrics_dir)
     assert shards, "no shard written by the final flush"
-    last = json.loads(shards[-1].read_text(encoding="utf-8").splitlines()[-1])
+    last = json.loads(shard_lines(shards[-1])[-1])
     return last["resource_metrics"][0]["resource"]["attributes"]
 
 

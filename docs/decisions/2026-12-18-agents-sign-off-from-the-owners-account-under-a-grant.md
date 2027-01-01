@@ -1,5 +1,6 @@
 # An AI agent may sign an override or a Sensitive Change record from its owner's account, labelled as an agent sign-off under the owner's recorded grant
 
+Summary: An AI agent may post an `/ai-review override` of any class or a Sensitive Change record from its owner's account only with the `agent-signoff` marker naming that account and linking the owner's grant entry; the record says "agent sign-off", fork pull requests and lane `all` are refused, and an agent sign-off is never an approval.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-18
 

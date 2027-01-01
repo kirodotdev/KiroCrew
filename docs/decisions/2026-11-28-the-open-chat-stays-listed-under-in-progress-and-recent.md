@@ -1,5 +1,6 @@
 # The chat you have open stays in the session list under the In progress and Recent chips, as under Unread
 
+Summary: With the In progress or Recent status chip on, the chat open in the main pane stays in the session list until another chat is opened, as under Unread; Pinned, Conductor mode, the search and the other filters are unchanged, with no setting.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-28
 

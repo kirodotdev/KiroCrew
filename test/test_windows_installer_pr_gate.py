@@ -137,7 +137,7 @@ def test_filter_covers_every_repo_path_the_job_names(jobs: dict) -> None:
     # Ignore runtime outputs the job writes, not inputs it reads.
     named = {p for p in named if "/backend-dist" not in p and "/runtime-evidence" not in p}
     assert {
-        "packaging/precompile_windows.py",
+        "packaging/desktop-bytecode.sh",
         ".github/scripts/test-windows-installer.ps1",
     } <= named
     named.update(_dot_sourced_helpers(".github/scripts/test-windows-installer.ps1"))
@@ -177,6 +177,7 @@ def test_the_filter_covers_what_a_start_goes_through_first(jobs: dict) -> None:
     request, not at the release."""
     patterns = _filter_paths(jobs)
     for name in (
+        "__init__",
         "_bootstrap",
         "boot_image",
         "boot_image_fill",
@@ -186,6 +187,7 @@ def test_the_filter_covers_what_a_start_goes_through_first(jobs: dict) -> None:
         "gateway_early_start",
         "gateway_entry",
         "gateway_imports",
+        "packed_modules",
         "staged_start",
     ):
         path = f"src/kiro_crew/{name}.py"

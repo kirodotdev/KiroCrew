@@ -11,7 +11,7 @@ The Crew API is a preview, and so is this client. Names, fields and behaviour
 may change between releases without notice. The client covers the operations
 the gateway serves today. An endpoint the
 [reference](https://github.com/kirodotdev/KiroCrew/tree/main/docs/reference/crew-api)
-marks **Planned** (schedules, webhooks, channels, boards) has no function here
+marks **Planned** (webhook subscriptions, channels, boards) has no function here
 yet.
 
 ## Install
@@ -297,7 +297,32 @@ codes are an open set: when you do not know a code, act on the status.
 | `401 invalid_token` | The access token expired | Refresh, then call again. If refresh fails with `invalid_grant`, forget the tokens and ask for a new grant |
 | `403 grant_paused` | The owner paused the grant | Tell the user; `getGrant` still answers |
 | `403 insufficient_scope` | The grant lacks the scope this call needs | Ask for a new grant with that scope |
+| `403 trusted_front_refused` | The gateway's [trusted-front port](https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/configuration.md#trusted-front) did not accept the credential; it may have expired | Get a new credential and call once more. If the answer is the same, stop |
 | `404 model_not_found` | `model` is not a Bot of this grant | Use an `id` from `listBots` |
+
+On the trusted-front port, a call that changes something needs an `Origin` header
+with an address the port allows; with no `Origin`, the port checks `Referer`. To
+send one:
+
+```ts
+const crew = createCrew({
+  baseUrl,
+  token,
+  fetch: (input, init) => {
+    const request = new Request(input, init);
+    request.headers.set('Origin', 'https://crew.example.com');
+    return fetch(request);
+  },
+});
+```
+
+`token` is sent only as `Authorization: Bearer`. If the port's verifier reads the
+credential from another header, leave `token` out and set that header next to
+`Origin`.
+
+For a long turn on that port, call `createResponse` with `background: true` and read
+the result with `getResponse`. `streamResponse` always streams, and the gateway
+refuses `background: true` on a stream.
 
 ## More
 
@@ -309,5 +334,9 @@ codes are an open set: when you do not know a code, act on the status.
 - `crew.streamEvents()` follows `GET /v1/crew/events`, for one conversation with
   `{ conversation }` or, for the machine owner, one dashboard chat with `{ chat }`;
   `crew.resumeResponse()` picks a turn's stream up again after a dropped connection.
+- With the machine owner's credential, `createChatMessage` sends a message to an
+  existing dashboard chat, `crew.streamChat()` follows its turn and
+  `cancelChatTurn` stops that turn by its `response_id`. The gateway can stop a
+  turn when `features.chat_cancel` is `true` in the answer of `getCapabilities`.
 - The source, the OpenAPI it is generated from and the issue tracker are in
   [kirodotdev/KiroCrew](https://github.com/kirodotdev/KiroCrew/tree/main/packages/crew-sdk).

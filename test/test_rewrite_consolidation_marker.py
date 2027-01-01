@@ -10,6 +10,8 @@ and an ordinary append save, keep it.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from chat_test_helpers import _make_state
 
@@ -140,6 +142,39 @@ def test_an_unchanged_rewrite_keeps_the_marker_over_transient_and_redacted_rows(
     assert log.consolidated_offset(hkey) == len(rows)
     unread, _ = _unread(log, hkey)
     assert unread == [_EDIT["content"]]
+
+
+def test_a_rewind_keeps_the_marker_over_a_row_whose_result_a_later_row_carries(tmp_path):
+    """The rewrite puts the result on its tool row and takes it off the later one. Memory
+    read both already, so neither is read again, and neither counts as dropped."""
+    rows = [{**row, "meta": {"mid": f"m-{i}"}} for i, row in enumerate(_rows(4))]
+    tool = {"role": "tool", "content": "Tool: run", "meta": {"mid": "m-t", "tool_call_id": "c"}}
+    later = {"role": "assistant", "content": "it ran", "meta": {"mid": "m-later"}}
+    state = _make_state(tmp_path)
+    log = state.conversation_log
+    slot = _ChatSlot("s1")
+    slot.memory_mode = "persistent"
+    slot.messages = [*rows, tool]
+    assert _save_slot_to_history(state, slot)
+    tool["meta"].update(done=True, output="outneedle")
+    slot.messages += [later, dict(_EDIT, meta={"mid": "m-edit"})]
+    slot._dirty = True
+    assert _save_slot_to_history(state, slot)
+    hkey = slot_history_key(slot)
+    assert '"late": [{"mid": "m-t"' in log._path(hkey).read_text(encoding="utf-8")
+    _, total, generation, _ = log.snapshot_for_consolidation(hkey)
+    log.mark_consolidated(hkey, total - 1, generation)
+
+    slot.messages = slot.messages[:-1]
+    slot._pending_rewrite = True
+    assert _save_slot_to_history(state, slot)
+
+    assert '"late"' not in log._path(hkey).read_text(encoding="utf-8")
+    assert _unread(log, hkey) == ([], total - 1)
+    assert log.consolidated_offset(hkey) == total - 1
+    [archive] = (log._dir / "archive").glob("*.jsonl")
+    _head, *dropped = archive.read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["content"] for line in dropped] == [_EDIT["content"]]
 
 
 def test_an_append_save_keeps_the_marker_and_compares_nothing(tmp_path, monkeypatch):

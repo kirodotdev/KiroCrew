@@ -219,6 +219,24 @@ def merge_ledger_file(path: Path, source: Path) -> bool | None:
     return ledger.flush()
 
 
+def flush_all_for_force_exit() -> None:
+    """``flush_all_for_shutdown`` for the second signal's force exit, bounded.
+
+    That exit runs on a thread of its own and must not wait on the default pool,
+    nor past ``SHUTDOWN_FLUSH_SECS`` on a ledger whose writer is stuck in I/O: the
+    flush gets a daemon thread of its own, which the hard exit ends if it is still
+    waiting. Registered at gateway boot with
+    ``pre_exec_stops.register_force_exit_stop``.
+    """
+    writer = threading.Thread(
+        target=flush_all_for_shutdown, name="kc-skill-usage-force-flush", daemon=True
+    )
+    writer.start()
+    writer.join(SHUTDOWN_FLUSH_SECS)
+    if writer.is_alive():
+        logger.warning("skill-usage: the ledger did not fully flush before the force exit")
+
+
 async def flush_all_before_exec() -> None:
     """``flush_all_for_shutdown`` off-loop, bounded by ``SHUTDOWN_FLUSH_SECS``.
 

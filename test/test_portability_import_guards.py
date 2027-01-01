@@ -635,6 +635,26 @@ def test_a_refused_cron_merge_is_not_reported_as_merged(tmp_path, live_store_tex
     assert (target / _CRONS_FILE).read_text() == live_store_text
 
 
+@pytest.mark.parametrize("damaged", [b'{"jobs": [', b"[]"], ids=["torn", "not-an-object"])
+def test_a_replace_with_an_unreadable_jobs_file_keeps_the_schedule(tmp_path, damaged):
+    archive, target = tmp_path / "damaged.zip", tmp_path / "home"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("snap/MANIFEST.json", json.dumps({"version": 2}))
+        zf.writestr(f"snap/{_CRONS_FILE}", damaged)
+        zf.writestr("snap/plan_memory/note.md", "from the archive")
+    live = json.dumps({"jobs": [_cron_job("l1", "local-job", message="local")]})
+    (target / _CRONS_FILE).parent.mkdir(parents=True)
+    (target / _CRONS_FILE).write_text(live)
+    with (
+        patch.object(portability, "config_dir", return_value=target),
+        patch.dict(os.environ, {"KIROCREW_HOME": str(target)}),
+    ):
+        summary = apply_import_zip(archive, mode="replace")
+    assert (target / _CRONS_FILE).read_text() == live
+    assert len(summary["rejected_crons"]) == 1
+    assert (target / "plan_memory" / "note.md").read_text() == "from the archive"
+
+
 def test_an_archive_side_refusal_is_not_reported_as_merged(tmp_path):
     # The one archive-side refusal reachable end-to-end: a lone-surrogate job
     # name survives `_sanitize_imported_crons` (which only checks the name is

@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.cron_script_mcp import KeptMcpServers, McpToolError
 from kiro_crew.cron_session_rows import muted_apps_from_config, session_state_rows
 from kiro_crew.json_line import parse_json_object_line
-from kiro_crew.loopback_http import loopback_urlopen
+from kiro_crew.loopback_http import loopback_url_host, loopback_urlopen
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.sandbox import refuse_unaudited_on_dead_fs
 from kiro_crew.security import REDACTED_CREDENTIAL_TAG, redact, refuses, scan_exfiltration_urls
@@ -61,7 +61,8 @@ _BOT_CRON_SESSION_HINT = (
 def _delivered_text(message: object) -> str:
     """The text a ``Done`` or ``Report`` raised with *message* carries.
 
-    A falsy value (``None``, ``0``, ``[]``, ``""``) gives ``""``, which sends nothing;
+    A falsy value (``None``, ``0``, ``[]``, ``""``) gives ``""``, which sends nothing
+    of the script's (the gateway itself says when a ``Done`` ended a repeating job);
     any other value that is not a string gives ``str()`` of it (``Done(42)`` gives
     ``"42"``), because the gateway only sends text.
     """
@@ -225,7 +226,7 @@ class ScriptContext:
         """
         result = self._exchange(
             urllib.request.Request(
-                f"http://127.0.0.1:{self._port}/api/chat/folders",
+                f"http://{loopback_url_host(self._port)}:{self._port}/api/chat/folders",
                 headers=self._headers(),
                 method="GET",
             )
@@ -249,7 +250,7 @@ class ScriptContext:
         """
         result = self._exchange(
             urllib.request.Request(
-                f"http://127.0.0.1:{self._port}/api/chat/slots",
+                f"http://{loopback_url_host(self._port)}:{self._port}/api/chat/slots",
                 headers=self._headers(),
                 method="GET",
             )
@@ -393,7 +394,7 @@ class ScriptContext:
         """
         result = self._exchange(
             urllib.request.Request(
-                f"http://127.0.0.1:{self._port}/api/chat/slots/{urllib.parse.quote(slot, safe='')}",
+                f"http://{loopback_url_host(self._port)}:{self._port}/api/chat/slots/{urllib.parse.quote(slot, safe='')}",
                 headers=self._headers(),
                 method="DELETE",
             )
@@ -473,7 +474,7 @@ class ScriptContext:
         # A literal path, not a ``_get(path)`` twin of ``_post``: the call-site auth guard
         # (``test_mcp_call_site_auth_coverage``) only vouches for a path it can read.
         req = urllib.request.Request(
-            f"http://127.0.0.1:{self._port}/api/agent-panel/dashboard/read",
+            f"http://{loopback_url_host(self._port)}:{self._port}/api/agent-panel/dashboard/read",
             headers=self._headers(),
             method="GET",
         )
@@ -562,7 +563,7 @@ class ScriptContext:
     def _post(self, path: str, body: dict) -> dict:
         """POST *body* to *path* as this cron, decoded; ``{"error": ...}`` on failure."""
         req = urllib.request.Request(
-            f"http://127.0.0.1:{self._port}{path}",
+            f"http://{loopback_url_host(self._port)}:{self._port}{path}",
             data=json.dumps(body).encode(),
             headers=self._headers(),
             method="POST",

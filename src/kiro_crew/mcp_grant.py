@@ -53,7 +53,8 @@ logger = logging.getLogger(__name__)
 _KIRO_OAUTH_CACHE_RELATIVE = (".aws", "sso", "cache")
 _TOKEN_SUFFIX = ".token.json"
 _REGISTRATION_SUFFIX = ".registration.json"
-_DEFAULT_HTTPS_PORT = 443
+# Per scheme, as the Rust ``url`` crate omits them from an origin serialization.
+_DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443, "ftp": 21}
 # SEL label for the grant-presence stat, registered in
 # ``hooks._AUDIT_ONLY_READ_IDS``. Emitting with an unregistered id records nothing.
 # The value keeps its original spelling because that registry key is the contract,
@@ -89,10 +90,11 @@ def grant_key(mcp_url: str) -> str:
     """kiro-cli's cache key for ``mcp_url``.
 
     Mirrors ``mcp_client::oauth_util::compute_key``: sha256 over the URL's ASCII
-    origin serialization concatenated with its path. The default HTTPS port is
-    omitted and an empty path normalizes to ``/`` -- both are what the Rust
-    ``url`` crate does before hashing, and getting either wrong makes the key
-    miss, which reports a granted provider as ungranted.
+    origin serialization concatenated with its path. The scheme's default port
+    (80 for http, 443 for https) is omitted and an empty path normalizes to
+    ``/`` -- both are what the Rust ``url`` crate does before hashing, and
+    getting either wrong makes the key miss, which reports a granted provider
+    as ungranted.
     """
     parts = urlsplit(mcp_url)
     host = (parts.hostname or "").lower().encode("idna").decode("ascii")
@@ -101,8 +103,9 @@ def grant_key(mcp_url: str) -> str:
     # here also covers compressed and zone-qualified IPv6 literals.
     if ":" in host:
         host = f"[{host}]"
-    origin = f"{parts.scheme.lower()}://{host}"
-    if parts.port is not None and parts.port != _DEFAULT_HTTPS_PORT:
+    scheme = parts.scheme.lower()
+    origin = f"{scheme}://{host}"
+    if parts.port is not None and parts.port != _DEFAULT_PORTS.get(scheme):
         origin = f"{origin}:{parts.port}"
     return hashlib.sha256(f"{origin}{parts.path or '/'}".encode("utf-8")).hexdigest()
 

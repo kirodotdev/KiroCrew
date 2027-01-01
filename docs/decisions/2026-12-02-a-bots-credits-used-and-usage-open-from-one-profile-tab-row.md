@@ -1,5 +1,6 @@
 # A Bot's Credits used and Usage open from one row on its Profile tab
 
+Summary: A Bot's Credits used and Usage cards leave its Goals tab: its Profile tab has one **Credits used** row with the figure, in its own box under the Memory and Workspace tiles, that opens a page with both cards; what Usage counts is unchanged (supersedes, in part, 2026-12-01-a-bots-goals-tab-shows-its-usage-over-a-period-measured-only.md: its placement only).
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-12-02
 Supersedes: 2026-12-01-a-bots-goals-tab-shows-its-usage-over-a-period-measured-only.md (in part: "A Bot's Goals tab has a Usage section right after Credits used", the placement only)

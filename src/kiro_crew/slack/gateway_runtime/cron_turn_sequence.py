@@ -68,7 +68,6 @@ if TYPE_CHECKING:
         consume_reinjection,
         cron_sequence_step_keys,
         cron_tab_name,
-        current_job,
         dataclass,
         declared_mcp_not_ready_note,
         declared_mcp_note_change,
@@ -85,7 +84,6 @@ if TYPE_CHECKING:
         publish_turn_identity,
         read_context_tokens,
         read_effective_agent,
-        reads_job_holds,
         rearm_reinjection,
         record_interaction_event,
         reinjection_landed,
@@ -558,6 +556,8 @@ async def _cron_run_sequence(
                             if effective_job_approval_mode(job.approval_mode) == "auto"
                             else ToolApprovalPolicy.HOOK_BASED
                         ),
+                        # A grant that ends mid-turn leaves the job's own mode: the hook gate.
+                        auto_holds=lambda: _run_mode_now() == "auto",
                         hooks=self.ctx_builder.hooks,
                         # The job names the call it waits on, so its deadline can say so.
                         # The card's requester line ends with the user-authored job
@@ -585,7 +585,7 @@ async def _cron_run_sequence(
                         on_tool_gate=_gate.note,
                         # Held as the prompt was taken; withdrawn per request, never added.
                         trust_reads=(
-                            (lambda: reads_job_holds(current_job(self.cron_svc, job)))
+                            (lambda: _run_mode_now() == "trust_reads")
                             if cap.reads_at_capture
                             else None
                         ),

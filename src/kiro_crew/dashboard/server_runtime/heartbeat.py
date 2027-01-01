@@ -22,6 +22,7 @@ if TYPE_CHECKING:
         TreeHold,
         attribute_dump,
         boot_start,
+        cautious_boot,
         claim_dump_notification,
         data_home,
         describe,
@@ -75,8 +76,12 @@ async def _open_loop_watchdog(_launch_environment: dict[str, str]) -> LoopStallW
     rotate. Sweeping first keeps empty startup files from aging real stall
     dumps out of the rotation window.
     """
+    from kiro_crew.dashboard.crash_marks import crashed_boot_id
     from kiro_crew.session_memory_guard_hold import fresh_lines
 
+    # Before the sweep: a clean dump it removes can be the one that says the last
+    # gateway's exit was orderly (read again by the boot orphan sweep).
+    await asyncio.to_thread(crashed_boot_id)
     await asyncio.to_thread(sweep_stale_dumps)
     await asyncio.to_thread(rotate_dumps)
     _dump_file = await asyncio.to_thread(open_dump_file)
@@ -387,6 +392,7 @@ def _dispatch_healthy_boot_marker(
         if after is not None:
             await asyncio.wait({after})
         if await boot_start.wait_until_all_started() and not shutdown_event.is_set():
+            cautious_boot.battery_started()
             await asyncio.to_thread(record_healthy_boot)
 
     task = asyncio.create_task(_record(), name="healthy-boot-marker")

@@ -481,14 +481,18 @@ async def _build_unread(state: DashboardState, key: str) -> Outcome:
     from kiro_crew.dashboard import chat_persistence as cp
     from kiro_crew.dashboard.chat_utils import slot_transcript_key
     from kiro_crew.dashboard.restore_files import RestoreFiles
+    from kiro_crew.history_metadata_line import METADATA_LINE_CORRUPT
 
     log = state.conversation_log
     assert log is not None  # the restore read its files
     files = RestoreFiles(limit_s=math.inf)
     try:
-        meta, readable = await files.read(log.get_metadata_status, slot_transcript_key(key))
+        transcript = slot_transcript_key(key)
+        meta, readable = await files.read(log.get_metadata_status, transcript)
         if not readable:
-            return LOADING
+            # A damaged line never becomes readable: "loading" would be the answer for ever.
+            line = await files.read(log.metadata_line_state, transcript)
+            return ABSENT if line == METADATA_LINE_CORRUPT else LOADING
         if await cp.rehydrate_slot_from_history_async(state, key) is not None:
             return BUILT
         if meta and not meta.get("closed"):

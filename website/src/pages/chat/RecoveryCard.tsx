@@ -1,5 +1,6 @@
 import { memo } from 'react'
-import { Anchor, ChevronRight, Info, Layers, MessageSquareReply, RotateCcw, TriangleAlert } from 'lucide-react'
+import { motion } from 'framer-motion'
+import { AlarmClock, Anchor, ChevronRight, Info, Layers, MessageSquareReply, RotateCcw, TriangleAlert } from 'lucide-react'
 
 import { i18nT } from '../../i18n/t'
 import { DENY_REASON_MARKER } from '../../utils/denyReason'
@@ -7,6 +8,7 @@ import { useRowDisclosure } from './rowDisclosure'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import type { ChatMessage } from '../../types'
 import { TURN_OPENER_ROLES } from './groupDisplayItems'
+import { readEnvelope, withoutEnvelope } from './sessionRelay'
 
 /**
  * The synthetic-continuation prefixes the gateway prepends when it recovers a
@@ -36,10 +38,13 @@ export type RecoveryKind =
   | 'approval_answered'
   | 'compaction'
   | 'manual'
+  | 'auto_resume'
   | 'refusal_fallback'
   | 'hook'
   | 'hook_halted'
   | 'synthesis'
+  /** A wake-up the chat's own agent set (`meta.wake`, {@link resolveWakeCard}). */
+  | 'wake'
   /**
    * Catch-all for an `inject` row this build has no dedicated prefix for — a
    * gateway newer than the frontend, or a shape nobody has written copy for yet.
@@ -85,6 +90,9 @@ const PREFIXES: ReadonlyArray<[RecoveryKind, string]> = [
   // the same shape (an `inject` continuation the model reads), but its copy must
   // not claim an automatic recovery — a person pressed Continue.
   ['manual', '[Continue — requested by the user]'],
+  // The same continuation when nobody asked: the resume after a restart, an agent's
+  // retry of a chat. Its copy must not name the reader.
+  ['auto_resume', '[Continue — automatic]'],
   // A content-filter refusal landed after the turn had already run tools, and a
   // fallback model is configured. The user's message is not replayed (the tools
   // would run twice); the session is moved to the fallback model and handed the
@@ -135,6 +143,16 @@ const TOOL_BLOCKED_DETAIL: Record<string, string> = {
   invalid_name: 'pages.chat.recoveryCard.invalid_name_told_in_turn',
   hook_error: 'pages.chat.recoveryCard.hook_fault_told_in_turn',
 }
+/** Causes that are no safety policy's: the gateway's own refusals, and a hook's block. Wire values, as above. */
+const GATEWAY_CAUSES = new Set([
+  'surface_policy', 'batch_cascade', 'batch_read_write', 'batch_write_run',
+  'approval_timeout', 'approval_no_budget', 'approval_undeliverable', 'approval_oversize',
+  'approval_deferred', 'audit_unavailable', 'unreadable_identity', 'provenance_unretained',
+  'reused_call_id', 'desktop_run_ended', 'bot_wake_no_asker', 'new_file_there',
+  'no_allow_offered', 'answer_failed', 'check_failed', 'unproven_tool', 'hook_block',
+])
+/** In the opening line of a refusal body when a safety policy blocked a call (`build_refusal_recovery_prompt`). */
+const POLICY_BLOCKED_RE = /blocked by a Kiro Crew safety policy/
 /** A blocked-item bullet in the refusal body (`  - <tool>: <reason>`). */
 const BULLET_RE = /^\s*-\s+\S/
 
@@ -232,7 +250,9 @@ export function parseRecoveryMessage(content: string): ParsedRecovery | null {
     const note = noteAt < 0 || !body.endsWith(ANSWER_NOTE_END) ? '' : body.slice(noteAt + ANSWER_NOTE.length, -ANSWER_NOTE_END.length)
     return {
       kind,
-      title: answer.startsWith('The person rejected')
+      title: answer.startsWith('The approval card for this call closed')
+        ? i18nT('pages.chat.recoveryCard.approval_card_closed')
+        : answer.startsWith('The person rejected')
         ? i18nT('pages.chat.recoveryCard.approval_answered_no')
         : i18nT('pages.chat.recoveryCard.approval_answered_yes'),
       detail: '',
@@ -266,12 +286,15 @@ export function parseRecoveryMessage(content: string): ParsedRecovery | null {
     }
   }
 
-  if (kind === 'manual') {
+  if (kind === 'manual' || kind === 'auto_resume') {
     // One card covers Continue after an interruption and after a clean finish, so
     // the detail claims neither; past tense because it outlives the turn.
     return {
       kind,
-      title: i18nT('pages.chat.recoveryCard.continued_by_you'),
+      title:
+        kind === 'manual'
+          ? i18nT('pages.chat.recoveryCard.continued_by_you')
+          : i18nT('pages.chat.recoveryCard.continued_automatically'),
       detail: i18nT('pages.chat.recoveryCard.sent_without_a_new_instruction'),
       chip: '',
       body,
@@ -384,7 +407,9 @@ export function parseRecoveryMessage(content: string): ParsedRecovery | null {
       // not exist. The expandable body names the real cause either way; this is
       // the line they see WITHOUT expanding. Unknown/absent cause falls back to
       // the policy wording, matching the backend's own cause default.
-      detail: i18nT(TOOL_BLOCKED_DETAIL[markerCause] ?? TOOL_BLOCKED_DETAIL.policy),
+      detail: GATEWAY_CAUSES.has(markerCause)
+        ? i18nT('pages.chat.recoveryCard.gateway_refused_told_in_turn')
+        : i18nT(TOOL_BLOCKED_DETAIL[markerCause] ?? TOOL_BLOCKED_DETAIL.policy),
       chip,
       body: blockedBody,
     }
@@ -392,7 +417,10 @@ export function parseRecoveryMessage(content: string): ParsedRecovery | null {
   return {
     kind,
     title,
-    detail: i18nT('pages.chat.recoveryCard.safety_policy_continuing'),
+    // The opening line only: a blocked call's own text follows it.
+    detail: POLICY_BLOCKED_RE.test(body.split('\n', 1)[0])
+      ? i18nT('pages.chat.recoveryCard.safety_policy_continuing')
+      : i18nT('pages.chat.recoveryCard.gateway_refused_continuing'),
     chip,
     body,
   }
@@ -425,6 +453,7 @@ export type InjectKind =
   | 'heartbeat'
   | 'subagent_health'
   | 'terminal_run'
+  | 'card_result'
   | 'approval_answered'
   | 'webhook'
 
@@ -477,6 +506,9 @@ export const INJECT_KIND_OPENS_TURN: Readonly<Record<InjectKind, boolean>> = {
   subagent_health: true,
   // A command the user ran in the terminal ended: a dispatch of its own.
   terminal_run: true,
+  // A person answered a change card the chat asked for, or its restart ran or did not:
+  // a dispatch of its own.
+  card_result: true,
   // A person answered an approval card after its turn went on: a dispatch of its own, and
   // other requests can stand between it and the one that made the call.
   approval_answered: true,
@@ -565,23 +597,57 @@ export function resolveInjectCard(m: { content: string; meta?: Record<string, un
     kind !== 'resource' &&
     kind !== 'subagent_health' &&
     kind !== 'terminal_run' &&
+    kind !== 'card_result' &&
     kind !== 'approval_answered'
   ) {
     return null
   }
 
+  // A finished command and a card's answer each have their own title: what happened,
+  // and that its result went to the agent.
   const ofRun = kind === 'terminal_run'
+  const ofCard = kind === 'card_result'
   return {
     kind: 'generic',
-    title: ofRun ? i18nT('pages.chat.recoveryCard.command_finished') : i18nT('pages.chat.recoveryCard.system_notice'),
-    detail: ofRun ? i18nT('pages.chat.recoveryCard.output_sent_to_the_agent') : i18nT('pages.chat.recoveryCard.injected_by_the_gateway'),
+    title: ofRun ? i18nT('pages.chat.recoveryCard.command_finished')
+      : ofCard ? i18nT('pages.chat.recoveryCard.card_answered')
+      : i18nT('pages.chat.recoveryCard.system_notice'),
+    detail: ofRun ? i18nT('pages.chat.recoveryCard.output_sent_to_the_agent')
+      : ofCard ? i18nT('pages.chat.recoveryCard.result_sent_to_the_agent')
+      : i18nT('pages.chat.recoveryCard.injected_by_the_gateway'),
     chip: '',
     body: m.content ?? '',
   }
 }
 
-/** The `inject` row a Resume press lands as (the `manual` kind); the resume after a restart sends the same row. */
-export const isResumePress = (m: ChatMessage): boolean => m.role === 'inject' && resolveInjectCard(m)?.kind === 'manual'
+/**
+ * The note a wake-up's row gets, or null for any other row. The row's role is `user`, as
+ * a peer's message, because it opens a turn as one does; the gateway marks it with
+ * `meta.wake` (`channel_host/wake_receiver.py`), which no client can send. `envelope`
+ * names the gateway's own words in it, so the closed note reads the reminder alone.
+ */
+export function resolveWakeCard(m: Pick<ChatMessage, 'role' | 'content' | 'meta'>): ParsedRecovery | null {
+  const wake = (m.meta as { wake?: unknown } | undefined)?.wake
+  if (m.role !== 'user' || !wake || typeof wake !== 'object') return null
+  const body = m.content ?? ''
+  return {
+    kind: 'wake',
+    title: i18nT('pages.chat.recoveryCard.wake_up'),
+    detail: withoutEnvelope(body, readEnvelope((wake as { envelope?: unknown }).envelope)) ?? '',
+    chip: '',
+    body,
+  }
+}
+
+/** The folded note a row draws as, or null when another renderer owns it. */
+export const resolveNoteCard = (m: ChatMessage): ParsedRecovery | null =>
+  m.role === 'inject' ? resolveInjectCard(m) : resolveWakeCard(m)
+
+/** The `inject` row that goes on with a turn: a Resume press (`manual`), or a resume nobody pressed (`auto_resume`). */
+export const isResumePress = (m: ChatMessage): boolean => {
+  const kind = m.role === 'inject' ? resolveInjectCard(m)?.kind : undefined
+  return kind === 'manual' || kind === 'auto_resume'
+}
 
 /**
  * Compact one-line card for an automatic turn-recovery continuation.
@@ -596,7 +662,13 @@ export const isResumePress = (m: ChatMessage): boolean => m.role === 'inject' &&
  * virtualized, so a scrolled-away row remounts collapsed. Same behaviour as
  * NudgeCard.
  */
-export default memo(function RecoveryCard({ parsed, disclosureKey }: { parsed: ParsedRecovery; disclosureKey?: string }) {
+export default memo(function RecoveryCard({ parsed, disclosureKey, layoutId }: {
+  parsed: ParsedRecovery
+  disclosureKey?: string
+  /** A steered resource wake's shared `layoutId` (`resourceWakeLayoutId`): the
+   *  card it drains as is the same element as its steer row. */
+  layoutId?: string
+}) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const [expanded, setExpanded] = useRowDisclosure(disclosureKey, false)
   const { kind, title, detail, chip, body } = parsed
@@ -614,9 +686,11 @@ export default memo(function RecoveryCard({ parsed, disclosureKey }: { parsed: P
     kind === 'approval_answered' ||
     kind === 'compaction' ||
     kind === 'manual' ||
+    kind === 'auto_resume' ||
     kind === 'refusal_fallback' ||
     kind === 'hook' ||
     kind === 'synthesis' ||
+    kind === 'wake' ||
     kind === 'generic'
   // Synthesis is routine, but the retry glyph would misdescribe it — nothing is
   // being retried, several results are being folded into one. Layers says that.
@@ -632,12 +706,15 @@ export default memo(function RecoveryCard({ parsed, disclosureKey }: { parsed: P
           ? Anchor
           : kind === 'approval_answered'
             ? MessageSquareReply
-            : routine
-              ? RotateCcw
-              : TriangleAlert
+            : kind === 'wake'
+              ? AlarmClock
+              : routine
+                ? RotateCcw
+                : TriangleAlert
 
   return (
-    <div
+    <motion.div
+      layoutId={layoutId}
       className="self-center w-full max-w-full min-w-0 rounded-md ring-1 ring-inset forced-colors:border ring-border bg-card text-muted animate-scale-in"
       data-testid="recovery-card"
       data-kind={kind}
@@ -686,6 +763,6 @@ export default memo(function RecoveryCard({ parsed, disclosureKey }: { parsed: P
           {body}
         </div>
       )}
-    </div>
+    </motion.div>
   )
 })

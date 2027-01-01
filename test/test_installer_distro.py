@@ -1414,7 +1414,7 @@ def test_cli_arms_the_venv_rollback_around_the_whole_rebuild() -> None:
     # deleted (a restore during that delete would replace the finished venv).
     pip_step = text.index('"$VENV/bin/pip" install --progress-bar off', text.index(block))
     disarm = text.index("  _VENV_MOVED=0\n  trap 'rm -rf \"$TMP\"' EXIT INT TERM", pip_step)
-    commit = text.index('rm -rf "$_VENV_BACKUP" 2>/dev/null || true', pip_step)
+    commit = text.index('_drop_backup "$VENV" "$_VENV_BACKUP"', pip_step)
     assert pip_step < disarm < commit
 
 

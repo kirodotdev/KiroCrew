@@ -92,6 +92,7 @@ class RestoreFiles:
     ) -> None:
         self._limit_s = limit_s
         self._slow = slow
+        self._held = history_patience.HeldWait()
         self._pool: ThreadPoolExecutor | None = None
         self._opening = asyncio.Lock()
         #: The builds :meth:`in_turn` began whose end nobody has seen.
@@ -171,7 +172,7 @@ class RestoreFiles:
         reader = Reader()
 
         def _read() -> _T:
-            with reader:
+            with reader, history_patience.sharing_held_wait(self._held):
                 return self._read_what_answers(functools.partial(read, *args, **kwargs))
 
         asked: Future[_T] = self._pool.submit(contextvars.copy_context().run, _read)

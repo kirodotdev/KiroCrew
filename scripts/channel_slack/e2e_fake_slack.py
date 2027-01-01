@@ -181,7 +181,11 @@ async def main(out: Path) -> int:
         return True
 
     checks: dict[str, Any] = {}
-    host = ChannelHost([spec], state_root, deliver, lambda env: dict(env))
+    #: The turn each message is taken into, as a chat that works on one long task has.
+    working: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+    host = ChannelHost(
+        [spec], state_root, deliver, lambda env: dict(env), turn=lambda session: working
+    )
     task = asyncio.create_task(host.run())
     ok = await wait_until(lambda: runtime_file(state_root, "slack", "momo").exists(), 30)
     checks["server_started"] = ok

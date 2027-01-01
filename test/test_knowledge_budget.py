@@ -1017,7 +1017,8 @@ class TestBackgroundDeferralStaysRetryable:
             sid = exporter.add_source(name="a", source_type="url", uri=uri)
             # Deferred once, then synced: the synced stamp leaves the key behind.
             exporter.merge_source_properties(
-                sid, set_keys={"pending_reason": "import_budget", "kept": 1},
+                sid,
+                set_keys={"pending_reason": "import_budget", "mount_point": True, "kept": 1},
                 sync_status="pending")
             exporter.db.execute("UPDATE sources SET sync_status = 'synced' WHERE id = ?", (sid,))
             exporter.db.commit()
@@ -1028,7 +1029,7 @@ class TestBackgroundDeferralStaysRetryable:
                 "SELECT sync_status, properties FROM sources WHERE uri = ?", (uri,)).fetchone()
             props = json.loads(row["properties"] or "{}")
             assert row["sync_status"] == "pending"
-            assert "pending_reason" not in props and props.get("kept") == 1, props
+            assert props == {"kept": 1}
         finally:
             exporter.close()
             importer.close()

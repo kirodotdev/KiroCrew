@@ -1,5 +1,6 @@
 # A `KIRO_API_KEY` signs Kiro Crew's engine in on every install, unless the owner turned it off
 
+Summary: On every install, a `KIRO_API_KEY` the gateway starts with signs Kiro Crew's engine in while `agent.kas_api_key_sign_in` is not set; a `false` that `config.json` still holds from an earlier release (stamped v0.17 or older) is removed once as a superseded default, a value set after that or in `config.local.json` wins, and a stored sign-in still comes first unless `agent.kas_api_key_first` is on (supersedes the 2026-12-19 install-that-used-Kiro-CLI entry).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-20
 Supersedes: 2026-12-19-a-kiro-api-key-signs-in-an-install-that-used-kiro-cli.md

@@ -21,13 +21,17 @@ What these routes serve:
   included. A retry whose first request got no answer names that run while this gateway
   holds it, and is ``404 idempotency_result_gone`` otherwise. A key that cannot be
   written starts nothing (``503``).
+  An app is judged a last time after that write (``_started``): one that lost access
+  starts nothing, and the key keeps nothing.
 * An app's run carries its grant as the app of its execution context
   (``ExecutionContext.app``, ``local-grant:<grant>``, read through
   ``apps.app_workflows.run_app``). Every app run is ``temporary``, reading and
   writing no memory regardless of the grant's memory setting. It is not kept on disk, so a
   gateway restart ends the run and its id then answers 404.
 * ``GET`` lists and reads, and ``POST .../cancel`` cancels, only the runs of the
-  caller's own grant; the owner, every run. Any other run is ``404 not_found``.
+  caller's own grant; the owner, every run. Any other run is ``404 not_found``. A cancel
+  always takes effect; an app that may not read the run as the answer leaves gets
+  its id and status, without its result and error text.
 * A run is the contract's ``WorkflowRun``: the id is ``wfr_`` and the run's number
   (``wf_<n>`` in the workflow service), the status is the service's, with a paused
   run reading ``running``; ``result`` is sent once it finished, ``error`` once it
@@ -117,6 +121,10 @@ _STATUSES: Final = {
 
 class _NoSuchRun(Exception):
     """No run of that id that this caller may see."""
+
+
+class _AccessWent(Exception):
+    """The app lost what a start needs before its run started."""
 
 
 class _BadField(_Invalid):
@@ -391,11 +399,18 @@ async def _started(
         ).with_mode(APP_MEMORY_MODE)
     begun: dict[str, Any] = {}
     named = ""
+    refused: web.Response | None = None
 
     async def before_start(run_id: str) -> None:
-        nonlocal named
+        nonlocal named, refused
         await idempotency.keep_first(request, run_id)
         named = run_id
+        if grant_id is not None:
+            # Everything since the check above was awaited, the key's write included: judged
+            # again last. Raising starts no run and gives the admitted slot back.
+            refused = await _start_refusal(request, grant_id)
+            if refused is not None:
+                raise _AccessWent
 
     async def start() -> dict[str, Any]:
         nonlocal begun
@@ -424,6 +439,8 @@ async def _started(
             request_key=False,
         )
     except Exception as exc:
+        if refused is not None:
+            return refused  # No run started: the refusal frees the key as well.
         if "run_id" not in begun:
             logger.warning("Crew API workflow run did not start: %s", type(exc).__name__)
             if named and svc.registry.get(named) is not None:
@@ -540,7 +557,13 @@ async def _cancel(request: web.Request) -> web.Response:
     # A run that ended already answers as it is, so a second call answers as the first.
     await _cancel_and_settle(svc, handle)
     await _audit(request, op, f"workflow_run={handle.run_id}")
-    return await _answer(served(handle))
+    answer = await _answer(served(handle))
+    if grant_id is None or await route_refusal_now(request, READ_KEY, expired_ok=True) is None:
+        return answer
+    # The cancel is made, so it is answered; the run's own text the app may not read now.
+    run = served(handle, with_result=False)
+    run["error"] = None
+    return await _answer(run)
 
 
 #: How long a cancel waits for the run to reach its end before it answers.

@@ -561,6 +561,7 @@ describe('the retries of a program wake that failed', () => {
     'tool_stalled_recovering',
     'session_reconnecting',
     'credentials_reloading',
+    'sign_in_renewed_retrying',
     'reasoning_mismatch_rebuilding',
     'image_history_restarting',
     'context_overflow_removing_images',

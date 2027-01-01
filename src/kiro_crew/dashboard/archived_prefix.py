@@ -186,14 +186,17 @@ def request_marks(
 
 
 async def continued_request_marks(
-    conv_log: ConversationLog | None, slot: Any, owner_id: str
+    conv_log: ConversationLog | None, slot: Any, owner_id: str, *, below_wakes: bool = False
 ) -> tuple[RequestMarks, bool]:
-    """The marks of the request a Continue of *slot* goes on with, and whether its older rows
-    could not be read. The window answers alone when it holds the prompt that opened the turn."""
+    """The marks of the request a Continue of *slot* goes on with (*below_wakes*:
+    ``cut_turn.rows_to_continue``), and whether its older rows could not be read. The window answers alone when it holds the prompt that opened the turn.
+    """
     from kiro_crew.dashboard.chat_utils import slot_history_key
+    from kiro_crew.dashboard.cut_turn import rows_to_continue
     from kiro_crew.dashboard.restored_rows import chained_older
 
-    marks = request_marks(reversed(slot.messages), owner_id, slot)
+    turn = rows_to_continue(slot.messages, below_wakes=below_wakes)
+    marks = request_marks(reversed(turn), owner_id, slot)
     # Not only with a count: an archive that could not be read on load counts no row.
     if marks.opened:
         return marks, False

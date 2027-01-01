@@ -30,6 +30,12 @@ describe('readDesktopAgentState', () => {
     expect(readDesktopAgentState({ ...STATE, run: { state: 'idle', reason: 'activity_unreadable' } })?.run.reason).toBe('activity_unreadable')
   })
 
+  it.each(['waiting', 'cleared'])('keeps how many requests are %s, and nothing with none', key => {
+    expect(readDesktopAgentState({ ...STATE, [key]: 2 })).toEqual({ ...STATE, [key]: 2 })
+    expect(readDesktopAgentState({ ...STATE, [key]: 0 })).toEqual(STATE)
+    expect(readDesktopAgentState({ ...STATE, [key]: '2' })).toEqual(STATE)
+  })
+
   it('drops a value without a boolean available or a known run state', () => {
     expect(readDesktopAgentState(null)).toBeNull()
     expect(readDesktopAgentState([])).toBeNull()
@@ -39,6 +45,7 @@ describe('readDesktopAgentState', () => {
   })
 
   it('counts only a literal true for the switches and blanks an unknown reason', () => {
+    expect(readDesktopAgentState({ ...STATE, voice_consent: 7, voice_forgotten: 3 })).toMatchObject({ voice_consent: 7, voice_forgotten: 3 })
     const read = readDesktopAgentState({ ...STATE, screenshots: 'true', speak_replies: 1, preview: 'true', run: { state: 'stopped', reason: 'mystery' } })
     expect(read?.screenshots).toBe(false)
     expect(read?.speak_replies).toBe(false)

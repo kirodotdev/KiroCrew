@@ -407,6 +407,36 @@ async def test_a_refused_start_is_sent_again_with_web_entries(monkeypatch, _quie
 
 
 @pytest.mark.asyncio
+async def test_a_start_sent_web_entries_records_the_digest_a_re_inject_load_takes(
+    monkeypatch, _quiet_drain
+):
+    """The re-inject's load digests its servers before any web entries.
+
+    A start sent web entries records its digest over the same form, so an unchanged
+    set keeps the session, and a changed one still reloads it.
+    """
+    from kiro_crew.acp.mcp_projection_fingerprint import McpProjectionUnchanged
+
+    rt, _sent, users = _kas_runtime(monkeypatch, "in-force")
+    start = {"cwd": "/work", "agent": "kirocrew", "channel_id": "chan-1"}
+    handle = await rt.create_session(**start)
+    assert handle.mcp_projection_fingerprint
+    loads: list[str] = []
+
+    async def before_send(fingerprint: str) -> bool:
+        loads.append(fingerprint)
+        return fingerprint != handle.mcp_projection_fingerprint
+
+    with pytest.raises(McpProjectionUnchanged):
+        await rt.load_session("", handle.session_id, **start, before_send=before_send)
+    assert loads == [handle.mcp_projection_fingerprint]
+
+    users["args"] = ["--changed"]
+    await rt.load_session("", handle.session_id, **start, before_send=before_send)
+    assert loads[1] != handle.mcp_projection_fingerprint
+
+
+@pytest.mark.asyncio
 async def test_a_refused_start_waits_for_the_early_pin_of_the_session_it_keeps(
     monkeypatch, _quiet_drain
 ):

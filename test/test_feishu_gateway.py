@@ -94,7 +94,13 @@ class TestMaybeStartFeishu:
     @pytest.mark.asyncio
     async def test_happy_path(self, mock_dispatcher, mock_transport_cls, mock_client_cls) -> None:
         fake_client = MagicMock()
-        mock_client_cls.return_value = fake_client
+        built_on: list[threading.Thread] = []
+
+        def build(**_app: str) -> MagicMock:
+            built_on.append(threading.current_thread())
+            return fake_client
+
+        mock_client_cls.side_effect = build
 
         fake_transport = MagicMock()
         fake_transport.connect = AsyncMock()
@@ -107,6 +113,7 @@ class TestMaybeStartFeishu:
         result = await maybe_start_feishu(orch)
 
         assert result is fake_client
+        assert built_on != [threading.current_thread()]  # its pools start threads
         mock_client_cls.assert_called_once_with(app_id="app-id-1", app_secret="secret-1")
         fake_client.set_message_handler.assert_called_once_with(fake_transport.receive)
         assert fake_disp.client is fake_client

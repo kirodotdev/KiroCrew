@@ -638,28 +638,30 @@ class PendingApprovals:
 
     def __init__(self, channel_type: str) -> None:
         self._channel_type = channel_type
-        self._pending: dict[str, "asyncio.Future[bool]"] = {}
+        self._pending: dict[tuple[str, str], "asyncio.Future[bool]"] = {}
         #: key -> the nonce minted for that prompt's widget, if it has one.
-        self._nonces: dict[str, str] = {}
+        self._nonces: dict[tuple[str, str], str] = {}
 
     @staticmethod
-    def key(session_key: str, request_id: str | int) -> str:
+    def key(session_key: str, request_id: str | int) -> tuple[str, str]:
         """The registry address for one prompt.
 
         Namespaced by session because ACP request ids restart at 1 per session:
         a bare request id would let a reply in one conversation resolve a
-        pending prompt in another.
+        pending prompt in another. A pair rather than a joined string, so a
+        session is matched with ``==``: a generation-0 DM key followed by ``:``
+        is a prefix of every later generation's key (``...:gen1``).
         """
-        return f"{session_key}:{request_id}"
+        return (session_key, str(request_id))
 
     def _first_pending(
         self, session_key: str, request_id: str | int | None = None
-    ) -> tuple[str, "asyncio.Future[bool]"] | None:
+    ) -> tuple[tuple[str, str], "asyncio.Future[bool]"] | None:
         """The unresolved prompt this answer belongs to, or ``None``.
 
         One predicate for both readers, because it IS the isolation guarantee:
-        the session prefix carries its ``:`` separator, so ``webex:a`` cannot
-        match a prompt pending for ``webex:ab``.
+        the session is compared exactly, so neither ``webex:a`` nor a new
+        conversation's ``webex:a:gen1`` can match another session's prompt.
 
         With *request_id* the match is exact — the shape a widget channel needs,
         since a button press carries the correlation id. Without it, the oldest
@@ -673,9 +675,8 @@ class PendingApprovals:
             k = self.key(session_key, request_id)
             fut = self._pending.get(k)
             return (k, fut) if fut is not None and not fut.done() else None
-        prefix = f"{session_key}:"
         for k, fut in self._pending.items():
-            if k.startswith(prefix) and not fut.done():
+            if k[0] == session_key and not fut.done():
                 return (k, fut)
         return None
 
@@ -762,8 +763,7 @@ class PendingApprovals:
         wait adopted has no reader left, and the next request reuses its address
         (ACP ids restart at 1): kept, it would answer a prompt nobody was shown.
         """
-        prefix = f"{session_key}:"
-        for k in [k for k in self._pending if k.startswith(prefix)]:
+        for k in [k for k in self._pending if k[0] == session_key]:
             self._pending.pop(k, None)
             self._nonces.pop(k, None)
 

@@ -126,10 +126,12 @@ jobs:
   # seconds; the script states the measured install times behind it.
   #
   # This is the SAME assembly packaging/build-desktop.sh's build_backend_windows
-  # performs, minus the voice extras: PBS runtime, pip install, the relocatable
-  # bin/kirocrew.cmd shim, the same prune, the Python notices, then
-  # packaging/precompile_windows.py for the measured gateway import closure.
-  # The extras are deliberately omitted -- they add a
+  # performs, minus the local recogniser and the memory index: PBS runtime, pip
+  # install, the relocatable bin/kirocrew.cmd shim, then, by the same shell
+  # functions (packaging/desktop-bytecode.sh), the prune, the Python notices, the
+  # bytecode of the measured gateway import closure, the packing of most files
+  # into archives, the boot image and the path budget.
+  # The two extras are deliberately omitted -- they add a
   # pywhispercpp + numpy download for a code path the gateway boot never reaches
   # -- which is why the pyc floor below is passed explicitly rather than left at
   # the script's full-bundle default.
@@ -228,8 +230,9 @@ jobs:
           $python = Join-Path $out "python.exe"
           $env:PYTHONNOUSERSITE = "1"
           $env:PYTHONPATH = $null
+          # voice-aws brings botocore, whose service descriptions the release packs too.
           & $python -m pip install --prefer-binary --no-warn-script-location `
-            --disable-pip-version-check $wheel[0].FullName
+            --disable-pip-version-check "$($wheel[0].FullName)[voice-aws]"
           if ($LASTEXITCODE -ne 0) { throw "pip install of the wheel failed." }
           # The relocatable launcher shim, line for line the one
           # build_backend_windows writes (test_build_desktop_windows_launcher.py
@@ -278,50 +281,21 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "the bundled backend is NOT self-contained under PYTHONNOUSERSITE=1."
           }
-          # The same prune build_backend_windows applies before precompiling
-          # (test_check_windows_path_budget.py holds the two lists together):
-          # every __pycache__ pip wrote, every tests/test tree below
-          # site-packages, and the stdlib and platform trees the app never
-          # loads. Without it the payload ships bytecode for the in-package
-          # test trees, the deepest files in it.
-          $sitePackages = Join-Path $out "Lib\site-packages"
-          $pruned = @(Get-ChildItem -LiteralPath $out -Recurse -Directory -Force -Filter "__pycache__")
-          $pruned += @(Get-ChildItem -LiteralPath $sitePackages -Recurse -Directory -Force |
-            Where-Object { $_.Name -eq "tests" -or $_.Name -eq "test" })
-          foreach ($dir in @($pruned | Sort-Object { $_.FullName.Length })) {
-            if (Test-Path -LiteralPath $dir.FullName) { Remove-Item -LiteralPath $dir.FullName -Recurse -Force }
-          }
-          foreach ($relative in @(
-              "Lib\test", "Lib\idlelib", "Lib\tkinter", "Lib\turtledemo", "Lib\ensurepip", "Lib\lib2to3",
-              "include", "libs", "tcl",
-              "Lib\site-packages\kiro_crew\_vendor\llama_cpp_libs\linux_aarch64",
-              "Lib\site-packages\kiro_crew\_vendor\llama_cpp_libs\linux_aarch64_dotprod",
-              "Lib\site-packages\kiro_crew\_vendor\llama_cpp_libs\linux_x86_64",
-              "Lib\site-packages\kiro_crew\_vendor\llama_cpp_libs\macos_arm64",
-              "Lib\site-packages\kiro_crew\_vendor\llama_cpp_libs\macos_x86_64")) {
-            $path = Join-Path $out $relative
-            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
-          }
-          # The notices build_backend_windows writes, after the prune for the same
-          # reason: a bundled package with no license text fails here.
-          & $python -B -I packaging/python_notices.py --extra-licenses packaging/python-licenses `
-            --output (Join-Path $out "THIRD-PARTY-NOTICES.txt")
-          if ($LASTEXITCODE -ne 0) { throw "a bundled Python package has no license text." }
-          # Ship unchecked-hash bytecode for the measured gateway and MCP stub
-          # import closures, which is what the script's pyc floor then verifies
-          # survived into the installed artifact.
-          $env:PYTHONDONTWRITEBYTECODE = "1"
-          & $python -s packaging/precompile_windows.py --root $out --module kiro_crew.cli_server --module kiro_crew.mcp_gateway.stub
-          if ($LASTEXITCODE -ne 0) { throw "precompiling the gateway import closure failed." }
-          Remove-Item Env:PYTHONDONTWRITEBYTECODE
-          # The gateway's boot image, from one offline start of this payload.
-          & $python -s -P packaging/build_boot_image.py
-          if ($LASTEXITCODE -ne 0) { throw "the boot image was not built." }
-          # Fail here, before the installer is built, when a payload file is too
-          # deep for an update to move it out of the way (the script states the
-          # budget's arithmetic). -B: measuring must not write bytecode into it.
-          & $python -B -I packaging/check_windows_path_budget.py --root $out --prefix "resources\backend-dist\kirocrew-backend"
-          if ($LASTEXITCODE -ne 0) { throw "the backend payload has a path over the Windows update budget." }
+
+      # The release build's own code from here on: build_backend_windows calls the same
+      # two functions on its tree. So what is installed and started below has the layout
+      # users get, and a step added to one is added to both.
+      - name: Finish the payload as the release build does
+        shell: bash
+        run: |
+          set -u
+          ROOT="$PWD"
+          OS=windows
+          log() { echo "==> $*"; }
+          . packaging/desktop-bytecode.sh
+          out="$ROOT/website/electron/backend-dist/kirocrew-backend"
+          drop_precompressed_dist "$out/Lib/site-packages/kiro_crew/static/dist"
+          finish_windows_backend "$out"
 
       - name: Compile unsigned x64 NSIS installer
         working-directory: website/electron
@@ -334,7 +308,7 @@ jobs:
       # 50-second ceiling.
       #
       # -MinStartupPycs 750 rather than the script's 1000 default: that default
-      # describes the FULL release bundle, which also carries the voice extras
+      # describes the FULL release bundle, which also carries the local recogniser
       # (pywhispercpp, numpy) this job omits. Measured on the core closure of
       # kiro_crew.cli_server, precompile emits about 990 sources, so 750 is a
       # floor with headroom for the win32 closure differing from the measured one
@@ -487,6 +461,7 @@ jobs:
               - 'setup.cfg'
               - 'setup.py'
               - 'MANIFEST.in'
+              - 'src/kiro_crew/__init__.py'
               - 'src/kiro_crew/__main__.py'
               - 'src/kiro_crew/_bootstrap.py'
               - 'src/kiro_crew/boot_image*.py'
@@ -495,6 +470,7 @@ jobs:
               - 'src/kiro_crew/gateway_early_start.py'
               - 'src/kiro_crew/gateway_entry.py'
               - 'src/kiro_crew/gateway_imports.py'
+              - 'src/kiro_crew/packed_modules.py'
               - 'src/kiro_crew/staged_start.py'
               - 'src/kiro_crew/cli_server.py'
               - 'src/kiro_crew/cli_server_*.py'

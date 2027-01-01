@@ -383,3 +383,96 @@ def test_close_slot_runs_the_pre_pop_check_synchronously_after_retirement(tmp_pa
     # second retirement is needed because the check itself suspends nothing.
     assert order == ["retire", "check"], order
     assert slot.key not in state._slots  # closed
+
+
+# ── A message the person typed there ─────────────────────────────────────────
+
+
+def _refused_close(state, caller, target):
+    with pytest.raises(sc.SessionControlError) as exc:
+        asyncio.run(sc.close_target(state, caller_session_key=_key(caller), target=target.key))
+    assert exc.value.code == "person_message_open"
+    assert exc.value.status == 409
+    assert "the user typed a message" in exc.value.message
+    assert state._slots[target.key] is target
+    state.sessions.remove.assert_not_awaited()
+
+
+def test_close_keeps_a_worker_whose_running_turn_the_person_asked_something(tmp_path):
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    target = _busy(_peer_target(state, "chat-2", caller))
+    target._turn_person_asked = True
+
+    _refused_close(state, caller, target)
+    target.task.cancel.assert_not_called()
+
+
+def test_close_keeps_a_worker_that_holds_a_queued_message_of_the_person(tmp_path):
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    target = _busy(_peer_target(state, "chat-2", caller))
+    target._queue.append({"id": "q1", "content": "one more", "_directive_user_origin": True})
+
+    _refused_close(state, caller, target)
+    assert [entry["id"] for entry in target._queue] == ["q1"]
+
+
+def test_close_keeps_a_worker_while_a_steer_of_the_person_is_on_its_way(tmp_path):
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    target = _busy(_peer_target(state, "chat-2", caller))
+    target._pending_steers.append("one more")
+    target._steer_user_origin["one more"] = True
+
+    _refused_close(state, caller, target)
+
+
+def test_close_still_cancels_a_turn_no_person_asked_for(tmp_path):
+    """The conductor's own work, a message it sent, and what the person asked in an
+    earlier turn do not hold the close."""
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    target = _busy(_peer_target(state, "chat-2", caller))
+    target.messages.append({"role": "user", "content": "hello", "ts": "2023-11-14T22:00:00+00:00"})
+    target._queue.append({"id": "q1", "content": "conductor's own", "kind": ""})
+
+    result = asyncio.run(sc.close_target(state, caller_session_key=_key(caller), target=target.key))
+
+    assert result == {"ok": True, "target": target.key}
+    assert target.key not in state._slots
+
+
+def test_close_reads_the_persons_message_again_at_the_point_of_no_return(tmp_path, monkeypatch):
+    """Typed after the first check, while ``close_slot`` awaited its hooks."""
+    from kiro_crew.dashboard import chat_handlers
+
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    target = _peer_target(state, "chat-2", caller)
+
+    async def _late(_state, slot, _name, *, pre_pop_check, **_kw):
+        slot._queue.append({"id": "q1", "content": "late", "_directive_user_origin": True})
+        pre_pop_check()
+        raise AssertionError("the close went on over the person's message")
+
+    monkeypatch.setattr(chat_handlers, "close_slot", _late)
+    _refused_close(state, caller, target)
+
+
+@pytest.mark.parametrize("steer", [False, True])
+def test_a_session_closing_itself_keeps_only_a_message_that_still_waits(tmp_path, steer):
+    state = _make_state(tmp_path)
+    caller = _busy(_slot(state, "chat-1"))
+    caller._turn_person_asked = True
+    if steer:
+        caller._pending_steers.append("one more")
+        caller._steer_user_origin["one more"] = True
+    else:
+        caller._queue.append({"id": "q1", "content": "one more", "_directive_user_origin": True})
+    _refused_close(state, caller, caller)
+
+    caller._queue.clear()
+    caller._pending_steers.clear()
+    result = asyncio.run(sc.close_target(state, caller_session_key=_key(caller), target=caller.key))
+    assert result == {"ok": True, "target": caller.key}

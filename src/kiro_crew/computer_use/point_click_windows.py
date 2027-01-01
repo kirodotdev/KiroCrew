@@ -1,4 +1,4 @@
-"""The Windows half of a coordinate ``auto`` click: the roles, the rung, the wording.
+"""The Windows half of a coordinate ``auto`` click: the roles and the rung.
 
 :mod:`point_click` turns a coordinate ``auto`` click into the indexed control under the
 point, for a backend that names the roles it may press, and :mod:`point_hit_windows`
@@ -18,8 +18,6 @@ is Windows-specific about it, so :mod:`windows_driver` only delegates:
   tries ``Invoke`` first, would turn a single click into an open. An item without the
   selection pattern refuses rather than falling onto the ladder. A double click on an
   item, and any click on another role, runs the driver's existing ladder.
-* **The result names the index, the control, the rung and the point**, so the model
-  learns which control its coordinate reached and what pressing it did.
 
 No native library is touched here: the pattern calls stay in the driver and
 :mod:`windows_ffi`.
@@ -27,10 +25,7 @@ No native library is touched here: the pattern calls stay in the driver and
 
 from __future__ import annotations
 
-from dataclasses import replace
-
-from kiro_crew.computer_use.point_click import describe
-from kiro_crew.computer_use.types import DriverResult, ElementRec
+from kiro_crew.computer_use.types import ElementRec
 
 POINT_CLICK_ROLES: frozenset[str] = frozenset(
     {
@@ -58,34 +53,16 @@ ERR_NO_SELECT = (
     "'global' to move it, or address another control by element_index"
 )
 
-POINT_RESULT = "{text}, the control under ({x}, {y})"
-
 
 def selects(rec: ElementRec, count: int) -> bool:
     """Whether a click of *count* on *rec* is a select rather than the press ladder."""
     return count == 1 and rec.role in SELECT_ROLES
 
 
-def named(result: DriverResult, rec: ElementRec, x: float, y: float) -> DriverResult:
-    """*result* naming the control *rec* and the point it was resolved from, when it landed.
-
-    The control's role and title follow its index (``pressed element 48 (ListItem
-    'System') via SelectionItem.Select``), because the model gave only a coordinate. A
-    refusal is left as it is: it already names the element and why nothing landed.
-    """
-    if not result.ok:
-        return result
-    subject = f"element {rec.index}"
-    text = result.text.replace(subject, f"{subject} ({describe(rec.role, rec.title)})", 1)
-    return replace(result, text=POINT_RESULT.format(text=text, x=int(x), y=int(y)))
-
-
 __all__ = [
     "ERR_NO_SELECT",
     "POINT_CLICK_ROLES",
-    "POINT_RESULT",
     "RUNG_SELECT",
     "SELECT_ROLES",
-    "named",
     "selects",
 ]

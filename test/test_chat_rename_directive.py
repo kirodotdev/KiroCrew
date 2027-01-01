@@ -712,6 +712,38 @@ class TestChatRenameRefusals:
         assert slot.title == "chat-1"
         assert slot._title_epoch == epoch
 
+    @pytest.mark.parametrize("form", ["key", "stem"])
+    def test_a_title_naming_another_live_session_is_refused(self, tmp_path, sel_calls, form):
+        # Stored, it would make the real chat-2 ambiguous to every session verb.
+        from kiro_crew.history import transcript_stem
+
+        state = _make_state(tmp_path)
+        slot = state.get_or_create_slot("chat-1")
+        other = state.get_or_create_slot("chat-2")
+        title = {"key": "chat-2", "stem": transcript_stem(slot_history_key(other))}[form]
+        epoch = slot._title_epoch
+
+        result = _apply(state, slot, title)
+
+        assert "(title_names_session); the session title was not changed." in result
+        assert slot.title == "chat-1"
+        assert slot._titled is False
+        assert slot._title_epoch == epoch
+        assert sel_calls.log_api_access.call_args.kwargs["outcome"] == "denied"
+        assert sel_calls.log_api_access.call_args.kwargs["resources"] == "title_names_session"
+
+    def test_a_title_that_is_its_own_key_renames(self, tmp_path):
+        state = _make_state(tmp_path)
+        slot = state.get_or_create_slot("chat-1")
+        slot.title = "Generated name"
+        state.get_or_create_slot("chat-2")
+
+        result = _apply(state, slot, "chat-1")
+
+        assert result == 'Session renamed. The sidebar now shows "chat-1".'
+        assert slot.title == "chat-1"
+        assert slot._title_origin == _TITLE_ORIGIN_AGENT
+
 
 # ───────────────────────────── whose name it is ──────────────────────────────
 

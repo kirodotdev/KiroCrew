@@ -255,13 +255,13 @@ def test_windows_bundle_prunes_every_foreign_platform_dir() -> None:
     `linux_aarch64_dotprod`) ships ~6 MB of dead Linux libs in every Windows
     installer unless it is added there too.
     """
-    script = (_REPO_ROOT / "packaging" / "build-desktop.sh").read_text(encoding="utf-8")
+    script = (_REPO_ROOT / "packaging" / "desktop-bytecode.sh").read_text(encoding="utf-8")
     for plat in _REQUIRED_VENDORED_LIBS:
         if plat == "win_amd64":
             continue
         assert re.search(
             rf"_vendor/{_LIBS_DIR_NAME}/{plat} \\$", script, re.MULTILINE
-        ), f"packaging/build-desktop.sh does not prune {plat} from the Windows bundle"
+        ), f"packaging/desktop-bytecode.sh does not prune {plat} from the Windows bundle"
 
 
 def test_both_ci_lanes_run_the_shared_payload_verifier() -> None:

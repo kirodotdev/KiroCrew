@@ -1,6 +1,6 @@
-import { screen } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import { Route, Routes } from 'react-router-dom'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { renderWithProviders } from '../test/helpers'
 import AppDetailPage from './AppDetailPage'
 import AppDetailServerDown from './AppDetailServerDown'
@@ -13,6 +13,7 @@ vi.mock('../api/client', () => ({
   api: { listApps: vi.fn(), getApp: vi.fn(), listRegistry: vi.fn(), system: vi.fn(), appContributors: vi.fn(), getAppBotGrants: vi.fn(), getAppBrowserSites: vi.fn() },
 }))
 beforeEach(() => { vi.resetAllMocks() })
+afterEach(() => { vi.useRealTimers() })
 
 const app = (backend_status?: object, enabled = true) => ({
   name: 'path-demo', displayName: 'Path Demo', version: '1.0.0', enabled, lifecycle: 'gateway', manifest: {}, backend_status,
@@ -36,6 +37,25 @@ it.each([
   renderWithProviders(<AppDetailServerDown name="path-demo" label="Path Demo" />)
   expect(await screen.findByText(shown)).toBeInTheDocument()
   expect(screen.queryByText(/disable and re-enable/)).not.toBeInTheDocument()
+})
+
+it.each([
+  ['a server that came up', { running: true }, null],
+  ['a server that failed', { running: false }, 'Server not running'],
+])('says the server is starting until the list no longer does, then shows %s', async (_case, ended, shown) => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  vi.mocked(api.listApps).mockResolvedValue([app({ running: false, starting: true })] as never)
+  renderWithProviders(<AppDetailServerDown name="path-demo" label="Path Demo" />)
+  expect(await screen.findByText('Server starting…')).toBeInTheDocument()
+  expect(screen.queryByText('Server not running')).not.toBeInTheDocument()
+  vi.mocked(api.listApps).mockResolvedValue([app(ended)] as never)
+  await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
+  await waitFor(() => expect(screen.queryByText('Server starting…')).not.toBeInTheDocument())
+  expect(screen.queryAllByText('Server not running')).toHaveLength(shown ? 1 : 0)
+  // Settled: nothing reads the list on a timer any more.
+  const reads = vi.mocked(api.listApps).mock.calls.length
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+  expect(api.listApps).toHaveBeenCalledTimes(reads)
 })
 
 it('leaves a failed read to the startup card of the same page, which shows it once', async () => {
@@ -69,6 +89,9 @@ it('shows nothing there for a server that runs, one that is back after failed re
 
 it.each([
   ['Server not running', app({ running: false }), null],
+  ['Server starting…', app({ running: false, starting: true }), null],
+  ['Server starting…', app({ running: true, healthy: false, starting: true }), null],
+  ['Enable', app({ running: false, starting: true }, false), null],
   ['Working…', app({ running: false }), 'path-demo:update'],
   ['In sidebar', app({ running: true }), null],
   ['Server not running', { ...app({ running: false }), resources: 'app' }, null],

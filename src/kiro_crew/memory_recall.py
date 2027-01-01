@@ -95,6 +95,29 @@ def _without_filler(text: str) -> str:
     )
 
 
+def rows_with_text(conn: Any, query: str, limit: int) -> list[dict]:
+    """The plain search's second look, for a *query* with a letter or digit that is
+    not ASCII: the rows whose text holds each of its words, newest path first.
+
+    ``unicode61`` takes an unbroken run of Chinese or Japanese for one word, so a word
+    inside a sentence is no term of the index. A word is what stands between spaces, as
+    typed: nothing is parted at punctuation, folded or normalized.
+    """
+    if not any(char.isalnum() and not char.isascii() for char in query):
+        return []
+    words = query.split()
+    holds = " AND ".join(["instr(lower(content), lower(?)) > 0"] * len(words))
+    # The piece shown is cut around the first word that is not ASCII, the likely one inside
+    # a sentence: an English word beside it can stand far off.
+    shown = min(words, key=str.isascii)
+    rows = conn.execute(
+        "SELECT path, substr(content, max(1, instr(lower(content), lower(?)) - 60), 160) "
+        f"FROM memory_fts WHERE {holds} ORDER BY path DESC LIMIT ?",
+        (shown, *words, limit),
+    )
+    return [{"path": path, "snippet": snippet, "rank": 0.0} for path, snippet in rows]
+
+
 def v2_operating_point(
     recorded_signature: str | None, *, embed_fn: object = None, instructed: bool = False
 ) -> dict:

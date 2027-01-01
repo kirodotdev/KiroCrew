@@ -303,7 +303,7 @@ class ConfigWriteRefused(ValueError):
     ``agent.deepseek_env``, where only a ``secret://<vault name>`` reference is
     admissible (``sections.deepseek_env_plaintext_keys``), an ``aws.project_profiles``
     entry the load would ignore, an ``agent.env`` entry no agent process would receive
-    (``sections.agent_env_write_refusals``), and the loss of every Bot (``bot_loss``).
+    (``sections.agent_env_write_refusals``), and the loss of every Bot or of an app adoption record (``bot_loss``).
     The message names env-var KEYS only, never the value, so it is safe to print
     on a terminal and to log. A ``ValueError`` so the CLI's existing refusal shape
     applies, and so a caller cannot mistake it for the unreadable-file case
@@ -394,7 +394,9 @@ def read_config_for_update(path: Path | None = None) -> dict:
     return raw
 
 
-def _refuse_unpublishable(data: dict, path: Path, *, log_level: int = logging.WARNING) -> None:
+def _refuse_unpublishable(
+    data: dict, path: Path | dict, *, log_level: int = logging.WARNING
+) -> None:
     """Refuse *data* if it carries content this write must not land in ``config.json``.
 
     The publish floor for every writer that lands a config document -- the locked
@@ -447,7 +449,7 @@ def _refuse_unpublishable(data: dict, path: Path, *, log_level: int = logging.WA
 
 
 def _refuse_deepseek_env_plaintext(
-    data: dict, path: Path, *, log_level: int = logging.WARNING
+    data: dict, path: Path | dict, *, log_level: int = logging.WARNING
 ) -> None:
     """Refuse a plaintext provider key under ``agent.deepseek_env``.
 
@@ -461,7 +463,7 @@ def _refuse_deepseek_env_plaintext(
 
 def _refuse_vault_env_plaintext(
     data: dict,
-    path: Path,
+    path: Path | dict,
     key: str,
     refused_session: str,
     guidance: str = "",
@@ -554,7 +556,7 @@ def _deepseek_env_on_disk(path: Path) -> object:
     return _agent_key_on_disk(path, "deepseek_env")
 
 
-def _agent_key_on_disk(path: Path, key: str) -> object:
+def _agent_key_on_disk(path: Path | dict, key: str) -> object:
     """The ``agent.<key>`` value the document at *path* holds, or ``None``.
 
     ``None`` for an absent, unreadable or unparseable file and for a document
@@ -565,8 +567,10 @@ def _agent_key_on_disk(path: Path, key: str) -> object:
     return agent.get(key) if isinstance(agent, dict) else None
 
 
-def _prior_document(path: Path) -> object:
+def _prior_document(path: Path | dict) -> object:
     """The document a write to *path* replaces, as the loader reads it, or ``None``.
+
+    A caller that has read that document already gives it in place of the path.
 
     Where the sandbox seals the file, that is the gateway-endorsed copy, not the
     on-disk bytes: a hand edit waiting for review in Settings is not yet in force, so
@@ -574,6 +578,8 @@ def _prior_document(path: Path) -> object:
     judges it (the Settings Apply of a pending edit goes through here). Elsewhere the
     reconcile is a no-op. ``None`` for an absent, unreadable or unparseable file.
     """
+    if isinstance(path, dict):
+        return path
     try:
         leaf = loosening_provenance.leaf_for(path)
         if leaf is None:
@@ -595,7 +601,9 @@ def _config_text_bytes(path: Path) -> bytes:
     return text.encode("utf-8")
 
 
-def _refuse_agent_env_entries(data: dict, path: Path, *, log_level: int = logging.WARNING) -> None:
+def _refuse_agent_env_entries(
+    data: dict, path: Path | dict, *, log_level: int = logging.WARNING
+) -> None:
     """Refuse an ``agent.env`` entry that no agent spawn would ever apply.
 
     ``agent.env`` drops such an entry at load (``sections.coerce_agent_env``) and
@@ -647,7 +655,7 @@ def _refuse_agent_env_entries(data: dict, path: Path, *, log_level: int = loggin
 
 
 def _refuse_aws_project_profiles(
-    data: dict, path: Path, *, log_level: int = logging.WARNING
+    data: dict, path: Path | dict, *, log_level: int = logging.WARNING
 ) -> None:
     """Refuse an ``aws.project_profiles`` entry the load would drop.
 
@@ -684,21 +692,22 @@ def _refuse_aws_project_profiles(
     )
 
 
-def _aws_project_profiles_on_disk(path: Path) -> object:
+def _aws_project_profiles_on_disk(path: Path | dict) -> object:
     """The ``aws.project_profiles`` value the document at *path* holds, or ``None``."""
     document = _prior_document(path)
     aws = document.get("aws") if isinstance(document, dict) else None
     return aws.get("project_profiles") if isinstance(aws, dict) else None
 
 
-def _refuse_content(data: dict, path: Path, *, log_level: int = logging.WARNING) -> None:
+def _refuse_content(data: dict, path: Path | dict, *, log_level: int = logging.WARNING) -> None:
     """Every rule on what a write of *data* to *path* may hold; raises ``ConfigWriteRefused``."""
     _refuse_unpublishable(data, path, log_level=log_level)
     _refuse_aws_project_profiles(data, path, log_level=log_level)
 
 
-def content_refusal(data: dict, path: Path) -> str | None:
+def content_refusal(data: dict, path: Path | dict) -> str | None:
     """What a write of *data* to *path* would be refused with now for what it holds, or ``None``.
+    *path* can also be the settings that the write would replace, read already.
 
     The writer's own rules, asked without a write: for a caller about to offer that write.
     """
@@ -716,7 +725,7 @@ def write_config_atomically(
     fsync: bool = False,
     resolving_pending: bool = False,
     allow_bot_loss: bool = False,
-    prior: tuple[dict[str, str], set[str]] | None = None,  # ``bot_loss.Holdings``
+    prior: tuple[dict[str, str], set[str], set[str]] | None = None,  # ``bot_loss.Holdings``
 ) -> None:
     """Write a config dict to *path* atomically, PRESERVING its permissions.
 
@@ -782,12 +791,16 @@ def write_config_atomically(
             prior = prior or bot_loss.holdings(read_config_for_update(path))
             if refusal := bot_loss.bot_loss_refusal(prior, data):
                 loosening_provenance.refuse_save_if_pending(loosening_provenance.LEAF_CONFIG)
-                owner_marks.refused(every_bot=bot_loss.drops_every_bot(prior, data))
+                if bot_loss.bot_loss(prior, data):  # the note is about Bots and stores only
+                    owner_marks.refused(every_bot=bot_loss.drops_every_bot(prior, data))
                 raise ConfigWriteRefused(refusal)
         own_save = bots_missing.own_save(prior, data)
     # The name the caller asked for, before a symlinked config is resolved below: the
     # sandbox seals the NAME, so that is what the publication record is keyed by.
     name_as_given = path
+    # Synced off the loop thread, so a power cut leaves the old or the new file, never
+    # an empty one; *fsync* also syncs a write on the loop.
+    fsync = fsync or not on_event_loop()
     # Resolve BEFORE stat/write so a symlinked config keeps pointing at its
     # target (and the mode preserved is the target's, not the link's).
     try:

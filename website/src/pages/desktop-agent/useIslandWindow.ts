@@ -26,7 +26,8 @@ export function useClearCorners(frame: RefObject<HTMLElement | null>, inView: bo
     const el = frame.current
     if (!el || !inView || !passClicks) return
     let passing = false
-    let at: { x: number; y: number; held: boolean } | null = null
+    /** Where the pointer is in the window, and the window's left edge then. */
+    let at: { x: number; y: number; left: number; held: boolean } | null = null
     const tell = (on: boolean) => {
       if (on === passing) return
       passing = on
@@ -34,11 +35,14 @@ export function useClearCorners(frame: RefObject<HTMLElement | null>, inView: bo
     }
     const move = (e: PointerEvent) => {
       // What a button went down on has it until it comes up.
-      at = { x: e.clientX, y: e.clientY, held: e.buttons !== 0 }
-      if (!at.held) tell(!el.contains(e.target as Node))
+      at = { x: e.clientX, y: e.clientY, left: window.screenX, held: e.buttons !== 0 }
+      if (at.held) return
+      // As a drag ends its events are still those of what was dragged, wherever the pointer is.
+      const dragged = e.target instanceof Element && e.target.hasPointerCapture?.(e.pointerId)
+      tell(!el.contains(dragged ? document.elementFromPoint(at.x, at.y) : e.target as Node))
     }
     const gone = () => { at = null; tell(false) }
-    const again = () => { if (at && !at.held) tell(!el.contains(document.elementFromPoint(at.x, at.y))) }
+    const again = () => { if (at && !at.held) tell(!el.contains(document.elementFromPoint(at.x - (window.screenX - at.left) / pageZoom(), at.y))) }
     const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(again)
     sizes?.observe(el)
     const heard = ['pointermove', 'pointerdown', 'pointerup', 'pointercancel'] as const
@@ -77,6 +81,77 @@ export const WINDOW_GROW_WAIT_MS = 2_000
  *  and height caps, the mark caption's width. */
 export const ROOM_WIDTH_VAR = '--da-room-w'
 export const ROOM_HEIGHT_VAR = '--da-room-h'
+
+/** The page's zoom: the window's points for each pixel of the page. */
+export const pageZoom = () => window.outerWidth / window.innerWidth || 1
+
+/** On the icon while its size changes (`iconSizer.ts`): the largest it can get, whose room the
+ *  window keeps meanwhile. */
+export const ICON_ROOM_ATTR = 'data-icon-room'
+const iconEl = () => document.querySelector('[data-desktop-agent-icon]')
+/** The icon's size, as drawn or, while that changes, the largest it can get. */
+const iconSize = (icon: Element | null) => Math.ceil(Number(icon?.getAttribute(ICON_ROOM_ATTR)) || (icon?.getBoundingClientRect().width ?? 0))
+/** The way from the icon to the pill beside it. */
+const WAY = 8
+/** The widest pill, and the narrowest, in which Stop is whole and the rest scrolls. */
+const WIDEST_PILL = 352
+const LEAST_PILL = 88
+/** What the narrowest pill takes right of the icon. */
+export const LEAST_BESIDE = WAY + LEAST_PILL
+/** The most the window grows to (`PANEL_MAX_HEIGHT`, panel-window.js). */
+const TALLEST = 360
+
+/** The room for a pill between the icon and the display's right edge, in CSS pixels, or null
+ *  where the widest pill fits, or not even Stop: a window without that room moves left for the
+ *  pill, and the icon with it. While the icon's size changes nothing moves, and the pill has what
+ *  the largest icon leaves it, however little. The icon's middle stays whatever its size. The
+ *  window's places are points: the page's zoom apart. */
+function roomBeside(): number | null {
+  const { availLeft = 0, availWidth } = window.screen as Screen & { availLeft?: number }
+  const icon = iconEl()
+  const box = icon?.getBoundingClientRect()
+  const middle = box ? box.left + box.width / 2 : 0
+  const room = Math.floor((availLeft + availWidth - window.screenX) / pageZoom() - middle - iconSize(icon) / 2) - WAY
+  if (room >= WIDEST_PILL) return null
+  if (icon?.hasAttribute(ICON_ROOM_ATTR)) return Math.max(1, room)
+  return room >= LEAST_PILL ? room : null
+}
+
+/** What the frame of a window that keeps its left edge (*stays*) tells its faces: that room, as
+ *  their width's limit, so on a small display or at a large zoom they wrap in it, at the height
+ *  that takes, and the icon does not move. Read again with each size, zoom and place the page
+ *  hears of. */
+export function useRoomBeside(stays: boolean): CSSProperties | undefined {
+  const [room, setRoom] = useState<number | null>(null)
+  useLayoutEffect(() => {
+    if (!stays) return
+    const read = () => setRoom(roomBeside())
+    read()
+    window.addEventListener('resize', read)
+    return () => window.removeEventListener('resize', read)
+  }, [stays])
+  return room === null ? undefined : { [ROOM_WIDTH_VAR]: `${room}px` } as CSSProperties
+}
+
+/** Tells the window the size of the icon with *pill* beside it (*set*), and the icon's own, on
+ *  which it is centered, and answers with the room that leaves the pill. A pill of 1 pt has drawn
+ *  back: the window holds the icon alone. While the icon's size changes the window holds the
+ *  largest of both, so none of that changes it (`iconSizer.ts`). */
+export function besideIcon(pill: IslandSize, set: (size: IslandSize & { icon: number }) => unknown): unknown {
+  const el = iconEl()
+  const icon = iconSize(el)
+  const changes = el?.hasAttribute(ICON_ROOM_ATTR) === true
+  const beside = changes || pill.width > 1 ? icon + WAY : 0
+  // A pill that keeps its top while its hint comes (`HideTip.top`) is not centered on the icon.
+  const top = Number.parseFloat(document.querySelector<HTMLElement>('[data-desktop-agent-beside]')?.style.paddingTop ?? '') || 0
+  const size = changes
+    ? { width: beside + (roomBeside() ?? WIDEST_PILL), height: Math.max(icon, TALLEST) }
+    : { width: beside + (beside ? pill.width : icon), height: Math.max(icon, Math.ceil(top + pill.height)) }
+  return Promise.resolve(set({ ...size, icon })).then(value => {
+    const room = roomIn(value)
+    return room ? { width: beside ? Math.max(1, room.width - beside) : 1, height: Math.max(1, room.height - top) } : value
+  })
+}
 
 /** Tells the window a size. Resolves once the window has taken it, when the
  *  bridge says so: `false` is a no (refused, or replaced by a newer size), a
@@ -162,6 +237,9 @@ export interface IslandFit extends Omit<IslandHold, 'box'> {
   contentRef: (el: HTMLElement | null) => void
   /** The surface reached *size*: the window takes it, and redraws its shadow. */
   settled: (size: IslandSize) => void
+  /** The window is told its size again, once it was told one: the icon beside the surface has
+   *  another size, or another look for its shadow. Resolves once it answered the newest size it was told. */
+  retell: () => Promise<void>
   /** Measures the face now and answers what it may show, for the surface to
    *  read in the commit that changed it, before anything paints. */
   check: () => IslandHold
@@ -209,6 +287,7 @@ export function useIslandFit(report: IslandReport | undefined): IslandFit {
   const tells = useRef(0)
   /** The window has not answered the size it was told last. */
   const waits = useRef(false)
+  const newest = useRef<Promise<unknown> | null>(null)
   /** The size the window answered for, narrowed by every smaller size told since; null before any answer. */
   const room = useRef<IslandSize | null>(null)
   /** The newest size the content asked for. */
@@ -252,7 +331,7 @@ export function useIslandFit(report: IslandReport | undefined): IslandFit {
     } catch {
       answer = Promise.resolve()
     }
-    return answer.catch(() => undefined).then(value => {
+    const result = answer.catch(() => undefined).then(value => {
       const given = value === false ? null : within(size, roomIn(value) ?? size)
       if (given && alive.current) setPlaced(true)
       // An answer for a size told before the newest says nothing of the room now.
@@ -262,6 +341,8 @@ export function useIslandFit(report: IslandReport | undefined): IslandFit {
       }
       return given
     })
+    newest.current = result
+    return result
   }, [report])
 
   /** Gives the surface *next*. A surface already resting there moves no more,
@@ -288,8 +369,17 @@ export function useIslandFit(report: IslandReport | undefined): IslandFit {
   /** Tells the window *size*, and lands the content it was told for. */
   const refit = useCallback((size: IslandSize) => {
     const mine = turn.current
-    void tell(size).then(given => { if (given && alive.current && turn.current === mine) land(given) })
+    return tell(size).then(given => { if (given && alive.current && turn.current === mine) land(given) })
   }, [tell, land])
+  const retell = useCallback(async () => {
+    if (!told.current) return
+    void refit(told.current)
+    // A size told meanwhile takes this one's place, which is then answered with a no.
+    for (let last: Promise<unknown> | null = null; last !== newest.current;) {
+      last = newest.current
+      await last
+    }
+  }, [refit])
   useEffect(() => {
     let zoom = window.devicePixelRatio
     const onResize = () => {
@@ -300,7 +390,7 @@ export function useIslandFit(report: IslandReport | undefined): IslandFit {
       const now = within(told.current, { width: window.innerWidth, height: window.innerHeight })
       if (window.devicePixelRatio === zoom && (waits.current || sameSize(room.current, now))) return
       zoom = window.devicePixelRatio
-      refit(told.current)
+      void refit(told.current)
     }
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
@@ -368,8 +458,8 @@ export function useIslandFit(report: IslandReport | undefined): IslandFit {
   // window this size would take that room away.
   const settled = useCallback((size: IslandSize) => {
     reached.current = size
-    if (sameSize(wanted.current, size)) refit(size)
+    if (sameSize(wanted.current, size)) void refit(size)
   }, [refit])
 
-  return { box, held: hold.held, clamp: hold.clamp, placed, contentRef, settled, check }
+  return { box, held: hold.held, clamp: hold.clamp, placed, contentRef, settled, retell, check }
 }

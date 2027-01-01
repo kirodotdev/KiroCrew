@@ -1,5 +1,6 @@
 # Approve for me is on by default on non-LTS builds where no `approval_modes` rule refuses it
 
+Summary: On every non-LTS (`oss`) build, Approve for me is permitted unless an installed `approval_modes` rule refuses it (no policy, or a policy with no `approval_modes` rule, permits it); the LTS edition keeps its default-deny
 Decided by: Joe Guo (iamwhatever), maintainer
 Date: 2026-12-08
 

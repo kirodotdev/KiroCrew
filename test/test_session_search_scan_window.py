@@ -43,8 +43,13 @@ from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 _isolated_home = discord_sessions_helpers._isolated_home
 
 
+#: Hand-set stamps count from this moment in 2023. A volume that stores no date before
+#: 1980 keeps every earlier stamp as that first date, so stamps set in 1970 all tie there.
+_EPOCH = 1_700_000_000
+
+
 def _session(base: Path, key: str, title: str, content: str, mtime: int) -> None:
-    """One transcript titled *title* holding one user message, modified at *mtime*."""
+    """One transcript titled *title* holding one user message, modified *mtime* s after ``_EPOCH``."""
     path = base / f"{key}.jsonl"
     path.write_text(
         json.dumps({"_type": "metadata", "title": title})
@@ -53,7 +58,7 @@ def _session(base: Path, key: str, title: str, content: str, mtime: int) -> None
         + "\n",
         encoding="utf-8",
     )
-    os.utime(path, (mtime, mtime))
+    os.utime(path, (_EPOCH + mtime, _EPOCH + mtime))
 
 
 def _keys(rows: list[dict]) -> list[str]:
@@ -190,7 +195,7 @@ class TestStatelessCronRunsTakeNoWindowSlot:
                 + "\n",
                 encoding="utf-8",
             )
-            os.utime(path, (1000 + offset, 1000 + offset))
+            os.utime(path, (_EPOCH + 1000 + offset, _EPOCH + 1000 + offset))
         _configure_window(monkeypatch, 2)
         log = ConversationLog(base_dir=tmp_path)
         for _ in range(2):  # the second search answers from the listing caches
@@ -266,7 +271,7 @@ class TestCoverage:
                     + "\n",
                     encoding="utf-8",
                 )
-                os.utime(path, (1000 + i, 1000 + i))
+                os.utime(path, (_EPOCH + 1000 + i, _EPOCH + 1000 + i))
             for key, mtime in public.items():
                 _session(base, key, f"hidden {key}", "deploy", mtime)
             return base
@@ -304,7 +309,7 @@ class TestCoverage:
                 + "\n",
                 encoding="utf-8",
             )
-            os.utime(path, (500 + i, 500 + i))
+            os.utime(path, (_EPOCH + 500 + i, _EPOCH + 500 + i))
         _configure_window(monkeypatch, 2)
         log = ConversationLog(base_dir=tmp_path)
         assert search_coverage(log.search_sessions("platypus", visible_only=True)) == (2, 3)
@@ -337,7 +342,7 @@ class TestCoverage:
                     + "\n",
                     encoding="utf-8",
                 )
-                os.utime(path, (9000 + i, 9000 + i))
+                os.utime(path, (_EPOCH + 9000 + i, _EPOCH + 9000 + i))
             return ConversationLog(base_dir=base)
 
         without, with_private = store("without", private=False), store("with", private=True)
@@ -427,7 +432,7 @@ def test_search_chat_history_says_when_older_sessions_were_not_searched(
     log.append("dashboard_chat-2", "user", "unrelated")
     log.append("dashboard_chat-3", "user", "unrelated too")
     for i, key in enumerate(("dashboard_chat-1", "dashboard_chat-2", "dashboard_chat-3")):
-        os.utime(log._path(key), (1000 + i, 1000 + i))
+        os.utime(log._path(key), (_EPOCH + 1000 + 2 * i, _EPOCH + 1000 + 2 * i))
     _configure_window(monkeypatch, 2)
 
     out = mcp_core._call_tool_inner("search_chat_history", {"query": "platypus"})

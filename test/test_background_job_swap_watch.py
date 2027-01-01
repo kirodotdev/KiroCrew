@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from kiro_crew import platform_compat, session_memory_guard_hold
+from kiro_crew.acp.kas_background_jobs import observe_frame
 from kiro_crew.acp.session_handle_runtime_contract import AcpRequestTimeout, AcpRuntimeError
 from kiro_crew.agent_sdk import background_job_moves
 from kiro_crew.agent_sdk import background_tasks as bt
@@ -16,6 +18,8 @@ from kiro_crew.dashboard import background_job_relief as relief
 from kiro_crew.dashboard import background_job_swap_watch as sw
 from kiro_crew.dashboard import background_tasks as dash_bt
 from kiro_crew.dashboard import gateway_notice as gn
+from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.wait import await_until
 
 GIB = 1024**3
 MIB = 1024**2
@@ -207,6 +211,26 @@ def test_commands_are_matched_per_engine_and_every_group_of_one_is_killed(mac: _
     mac.watch.set_jobs([a, b])
     assert mac.stopped() == ["a"]  # 6 000 MiB; command 3 is no job's
     assert mac.killed == [1, 2]
+
+
+def test_the_heaviest_job_is_stopped_when_a_person_moved_it_to_the_background(mac: _Mac):
+    [_small] = mac.jobs(1600)
+    # Moved by hand; a foreground command began a minute later.
+    moved = sw.Job("s", "moved", 50, AT + 100.0, asked=AT + 112.0)
+    mac.groups[50] += [((2000,), AT + 100.1, 6000), ((3000,), AT + 160.1, 9000)]
+    mac.watch.set_jobs([_small, moved])
+    assert mac.stopped() == ["moved"]
+    assert mac.killed == [2000]
+
+
+def test_the_foreground_command_that_followed_a_move_is_never_signalled(mac: _Mac):
+    [_small] = mac.jobs(1600)
+    # Moved 3 s in; its own command has exited, and its end has not been read yet.
+    moved = sw.Job("s", "moved", 50, AT + 100.0, asked=AT + 103.0)
+    mac.groups[50] += [((3000,), AT + 103.1, 9000)]
+    mac.watch.set_jobs([_small, moved])
+    assert mac.stopped() == ["j0"]
+    assert mac.killed == [1000]
 
 
 def test_a_command_started_beside_a_job_in_the_foreground_is_never_signalled(mac: _Mac):
@@ -407,20 +431,117 @@ def test_the_jobs_offered_are_the_running_kas_jobs_no_stop_asked_for(loop_side: 
     assert jobs == [sw.Job("s", "free", 50, AT), sw.Job("s", "refused", 50, AT)]
 
 
-def test_a_job_a_person_moved_to_the_background_is_never_offered(loop_side: _Loop):
-    # The button and a steer both ask KAS through provider_job_call.
+def _card(call_id: str, status: str) -> SimpleNamespace:
+    """KAS's ``tool_call_update`` frame for *call_id*, as the runtime reads it."""
+    update = {"sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": status}
+    return SimpleNamespace(id=None, method="session/update", params={"update": update})
+
+
+def _press(call_id: str, job_id: str) -> None:
+    """A person moves *call_id*: the button and a steer both ask KAS this way."""
+
     async def kas_job_call(method: str, params: Any, _timeout: float) -> Any:
-        assert (method, params) == (bt.METHOD_JOB_MOVE, {"toolCallId": "call-1"})
-        return {"outcome": "moved", "jobId": "moved"}
+        assert (method, params) == (bt.METHOD_JOB_MOVE, {"toolCallId": call_id})
+        return {"outcome": "moved", "jobId": job_id}
 
     provider = SimpleNamespace(kas_job_call=kas_job_call)
-    answer = asyncio.run(
-        bt.provider_job_call(provider, bt.METHOD_JOB_MOVE, {"toolCallId": "call-1"}, 5.0)
-    )
-    assert answer == {"outcome": "moved", "jobId": "moved"}
-    loop_side.job("moved")  # its start is when it moved, not when its command began
+    asyncio.run(bt.provider_job_call(provider, bt.METHOD_JOB_MOVE, {"toolCallId": call_id}, 5.0))
+
+
+def test_a_job_a_person_moved_to_the_background_is_offered_to_the_watch(loop_side: _Loop):
+    observe_frame("s", _card("call-moved", "in_progress"))
+    _press("call-moved", "moved")
+    loop_side.job("moved")
+    assert [job.task_id for job in sw._stoppable_jobs(loop_side.state)] == ["moved"]
+
+
+def test_a_job_a_person_moved_to_the_background_is_offered_by_its_commands_own_start(
+    loop_side: _Loop, monkeypatch: pytest.MonkeyPatch
+):
+    clock = ManualClock(AT - 30.0)
+    clock.install(monkeypatch, background_job_moves)
+    observe_frame("s", _card("call-moved", "in_progress"))
+    clock.advance(20.0)
+    observe_frame("s", _card("call-moved", "in_progress"))  # KAS may say it again
+    _press("call-moved", "moved")
+    loop_side.job("moved")  # KAS's start is when it moved, not when its command began
     loop_side.job("started")
-    assert sw._stoppable_jobs(loop_side.state) == [sw.Job("s", "started", 50, AT)]
+    assert sw._stoppable_jobs(loop_side.state) == [
+        sw.Job("s", "moved", 50, AT - 30.0, asked=AT - 10.0),
+        sw.Job("s", "started", 50, AT),
+    ]
+
+
+def test_a_moved_job_whose_calls_start_was_not_seen_is_never_offered(loop_side: _Loop):
+    observe_frame("s", _card("call-moved", "in_progress"))
+    observe_frame("s", _card("call-moved", "completed"))  # the start goes with the call
+    _press("call-moved", "moved")
+    loop_side.job("moved")
+    assert sw._stoppable_jobs(loop_side.state) == []
+
+
+def test_the_calls_whose_start_is_kept_are_bounded(caplog: pytest.LogCaptureFixture):
+    for n in range(background_job_moves.MOVED_MAX + 2):
+        observe_frame("s", _card(f"call-{n}", "in_progress"))
+    kept = bt.STORE.calls_running
+    assert len(kept) == background_job_moves.MOVED_MAX and "call-1" not in kept
+    assert bt.STORE.calls_dropped == 2
+    assert caplog.text.count("the oldest one's start is forgotten") == 1  # said once
+
+
+def test_a_second_ask_keeps_the_moment_of_the_first(monkeypatch: pytest.MonkeyPatch):
+    # The first ask got no answer, and KAS may have moved the call all the same.
+    clock = ManualClock(AT)
+    clock.install(monkeypatch, background_job_moves)
+    background_job_moves.asking(bt.STORE, "call-1")
+    clock.advance(9.0)
+    background_job_moves.asking(bt.STORE, "call-1")
+    assert bt.STORE.hand_moved["call-1"].asked == AT
+
+
+@pytest.mark.parametrize("other", ["ended", "refused"])
+def test_a_move_answered_after_another_ask_for_its_call_keeps_the_commands_own_start(
+    loop_side: _Loop, monkeypatch: pytest.MonkeyPatch, other: str
+):
+    # The button and a steer ask for one call, and KAS answers the ask it did not act on first.
+    clock = ManualClock(AT - 30.0)
+    clock.install(monkeypatch, background_job_moves)
+    observe_frame("s", _card("call-moved", "in_progress"))
+    clock.advance(20.0)
+
+    async def scenario() -> None:
+        asked, answer = asyncio.Event(), asyncio.Event()
+
+        async def moved(_method: str, _params: Any, _timeout: float) -> Any:
+            asked.set()
+            await await_until(answer, what="the other ask to be answered")
+            return {"outcome": "moved", "jobId": "moved"}
+
+        async def not_moved(_method: str, _params: Any, _timeout: float) -> Any:
+            if other == "refused":
+                refused = AcpRuntimeError("no such call")
+                refused.rpc_error = {"code": -32602, "message": "no such call"}
+                raise refused
+            return {"outcome": other}
+
+        def ask(call: Any) -> Any:
+            provider = SimpleNamespace(kas_job_call=call)
+            params = {"toolCallId": "call-moved"}
+            return bt.provider_job_call(provider, bt.METHOD_JOB_MOVE, params, 5.0)
+
+        first = asyncio.create_task(ask(moved))
+        await await_until(asked, what="the first ask to reach the engine")
+        with contextlib.suppress(bt.JobCallError):
+            await ask(not_moved)
+        assert "call-moved" not in bt.STORE.hand_moved
+        answer.set()
+        await first
+
+    asyncio.run(scenario())
+    loop_side.job("moved")
+    assert sw._stoppable_jobs(loop_side.state) == [
+        sw.Job("s", "moved", 50, AT - 30.0, asked=AT - 10.0)
+    ]
 
 
 def test_a_job_whose_first_frame_names_only_its_call_is_moved_by_hand_from_the_ask():
@@ -429,7 +550,7 @@ def test_a_job_whose_first_frame_names_only_its_call_is_moved_by_hand_from_the_a
     async def kas_job_call(_method: str, params: Any, _timeout: float) -> Any:
         asked.append(params["toolCallId"])
         task = bt.BackgroundTask(id="job", backend=bt.BACKEND_KAS, tool_call_id="call-2")
-        assert background_job_moves.moved_by_hand(bt.STORE, task)  # before the answer
+        assert background_job_moves.move_of(bt.STORE, task)  # before the answer
         raise TimeoutError
 
     provider = SimpleNamespace(kas_job_call=kas_job_call)

@@ -1970,6 +1970,13 @@ class CancellationCoordinator(ManagerComponent):
                     QUEUED_STOP_TOMBSTONE_CAUSE,
                 )
 
+                def _clear_recoverable_tombstone(agent_id: str, owner_queued: bool) -> bool:
+                    tombstone = read_tombstone(agent_id)
+                    cause = (tombstone or {}).get("cause")
+                    if owner_queued or cause == QUEUED_STOP_TOMBSTONE_CAUSE:
+                        return False
+                    return clear_tombstone(agent_id)
+
                 for task, owner in zip(stragglers, abandoned):
                     if owner is None or not task.cancelled():
                         continue
@@ -1977,14 +1984,9 @@ class CancellationCoordinator(ManagerComponent):
                         continue
                     try:
                         owner._report_abandoned = True  # a write still in flight clears itself
-                        marker = (read_tombstone(owner.id) or {}).get("cause")
-                        if marker == QUEUED_STOP_TOMBSTONE_CAUSE:
-                            # The marker a stop whose cancel did not land leaves:
-                            # the next boot settles the row ``cancelled`` on it,
-                            # and the run never started, so there is nothing to
-                            # re-deliver.
-                            continue
-                        if clear_tombstone(owner.id):
+                        if await asyncio.to_thread(
+                            _clear_recoverable_tombstone, owner.id, owner.queued
+                        ):
                             logger.warning(
                                 "cancel_all: %s's completion was not delivered — "
                                 "re-admitted to orphan recovery for the next start",

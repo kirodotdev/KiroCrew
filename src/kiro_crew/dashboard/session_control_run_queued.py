@@ -122,8 +122,7 @@ async def run_queued_target(
                 ch._decline_compacting_interrupt(state, slot, metadata)
                 result = {"outcome": "compacting"}
             else:
-                slot._stop_state = "soft_pending"
-                claim_generation = slot._stop_generation
+                claim_generation = ch._claim_run_now(slot)
                 clear_run_now_choice(slot)
                 slot.queue_promote_by_id(queue_id)
                 slot._queue[0][RUN_NOW_CHOSEN_KEY] = True

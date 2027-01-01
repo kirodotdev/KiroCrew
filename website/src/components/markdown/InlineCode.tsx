@@ -1,6 +1,6 @@
 import React, { useContext, useId, useState } from 'react'
 import { ExternalLink, Folder, MessageSquare } from 'lucide-react'
-import { fileIcon } from '../../utils/fileIcons'
+import { fileTypeIcon } from '../../lib/fileTypeIcon'
 import { wholeMatchAutolinkHref } from '../../utils/autolinkRules'
 import type { GatewayPlatform } from '../../hooks/useGatewayPlatform'
 import ErrorNotice from '../ErrorNotice'
@@ -129,7 +129,7 @@ const CHIP_GLYPH_GEOMETRY = 'inline align-middle mr-1'
  * space, not a mark.
  */
 function ChipGlyphReserve({ path }: { path: string }) {
-  const Glyph = fileIcon(path)
+  const Glyph = fileTypeIcon(path).Icon
   return <Glyph size={CHIP_GLYPH_SIZE} aria-hidden="true" className={`${CHIP_GLYPH_GEOMETRY} opacity-0`} />
 }
 
@@ -682,7 +682,7 @@ export function InlineCode({ children, ...props }: { children?: React.ReactNode 
   // chip `inline-flex` to align the glyph turned it atomic, so a long path could
   // no longer break across lines and overflowed its container instead — the
   // render gate caught this as layout/unbreakable-token on the artifacts surface.
-  const Glyph = isDir ? Folder : fileIcon(path)
+  const Glyph = isDir ? Folder : fileTypeIcon(path).Icon
   /** stopPropagation keeps the container's artifact-link delegation from also
    *  firing for a click that this chip has already handled. */
   const act = (e: React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>) => {

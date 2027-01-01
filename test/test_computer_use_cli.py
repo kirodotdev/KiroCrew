@@ -455,3 +455,26 @@ class TestCallIsNotABypass:
     def test_the_apps_command_still_lists_apps_when_enabled(self, enabled, capsys):
         cu_cli.run_computer(["apps"])
         assert FAKE_FILES_APP.name in capsys.readouterr().out
+
+
+class TestTerminalControlCodes:
+    """Window titles are the apps' own text, so no control code in one reaches the terminal."""
+
+    TITLE = "Files \x1b]0;owned\x07\x1b[2K\rfake"
+
+    @pytest.mark.parametrize("argv", [["apps"], ["call", TOOL_LIST_APPS]], ids=["apps", "call"])
+    def test_a_title_prints_with_no_live_control_code(self, enabled, capsys, monkeypatch, argv):
+        from kiro_crew.computer_use import tools as cu_tools
+
+        monkeypatch.setattr(cu_tools, "dispatch_tool", lambda *a, **k: f"apps:\n\t{self.TITLE}")
+        cu_cli.run_computer(argv)
+        out = capsys.readouterr().out
+        assert "\x1b" not in out and "\x07" not in out and "\r" not in out
+        assert "apps:\n\tFiles " in out and "fake" in out
+
+    def test_json_output_keeps_the_reply_as_written(self, enabled, capsys, monkeypatch):
+        from kiro_crew.computer_use import tools as cu_tools
+
+        monkeypatch.setattr(cu_tools, "dispatch_tool", lambda *a, **k: self.TITLE)
+        cu_cli.run_computer(["call", TOOL_LIST_APPS, "--json"])
+        assert json.loads(capsys.readouterr().out)[0]["text"] == self.TITLE

@@ -112,6 +112,8 @@ cross-home flake three tests later.
      -- nonce and permission state for the previous gateway's tokens.
    * ``dashboard.revocation_gen._gen`` -- memoised revocation generation,
      loaded from the home's counter file.
+   * ``dashboard.cautious_boot._battery_started`` -- whether the boot's MCP
+     servers have all been launched; a boot sets it once, seconds after ready.
    * ``crash_guard._CRASH_LOG`` -- crash-record path pinned to the home by
      ``install_loop_handler``.
    * ``safety_override`` singleton and the pushed yolo-policy verdict -- an
@@ -124,6 +126,14 @@ cross-home flake three tests later.
      home, and an open loss of them. With the old ones kept, the next boot does not
      begin with its own home's, and whether it replaces ``_seen`` depends on
      whether a config load runs before the boot ends.
+   * the globals ``conftest_resets_config_history.config_history_fresh_values``
+     names beside ``bots_missing`` -- what ``config.config_history`` remembers of
+     the home's kept ``config.json`` copies (a load that finds its version held
+     records that copy's write time), and whether the note for a failed copy rang.
+   * ``hooks._DENIED_STATE_LAST_GOOD`` and ``_DENIED_STATE_GEN`` -- the last
+     ``denied_commands.json`` text and save count per path. Where the namespace
+     sandbox works, a boot's first spawn creates that file as ``{}``, so the next
+     boot on the home records it; where it does not, the file stays absent.
    * ``autonudge._INSTANCE`` -- the process-global service reference the
      gateway publishes; stopped and cleared if ``_shutdown()`` left it.
    * ``platform.context`` active :class:`PlatformContext` and
@@ -346,6 +356,7 @@ from typing import Any, AsyncIterator, Callable, Iterator, NoReturn
 
 import pytest
 from aiohttp import ClientSession, ClientTimeout
+from conftest_resets_config_history import config_history_fresh_values
 
 from kiro_crew import agent as agent_mod
 from kiro_crew import (
@@ -356,6 +367,7 @@ from kiro_crew import (
     executors,
     github_runner,
     history_listing_memo,
+    hooks,
     memory_graph_service,
     memory_startup,
     onboarding_sources,
@@ -385,6 +397,7 @@ from kiro_crew.config.loader import CREDENTIAL_KEYS
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.dashboard import (
     app_token_denials,
+    cautious_boot,
     loop_watchdog,
     revocation_gen,
     status_counts,
@@ -891,6 +904,7 @@ def _reset_home_bound_globals() -> None:
     token_auth._app_perms_cache.clear()
     token_auth._app_perms_denied.clear()
     revocation_gen._gen = None
+    cautious_boot._battery_started = False
     # The first boot's shutdown closed the refusal table, and a new process starts
     # with it open and empty, so the next boot's first refusal is a row again.
     app_token_denials._reset()
@@ -898,13 +912,16 @@ def _reset_home_bound_globals() -> None:
     # The machine token fence's config.json read, keyed on the home's file.
     kas_machine._fence_config = None
     config_live.reset_for_tests()
-    with bots_missing._lock:
-        bots_missing._known = bots_missing._seen = None
-        bots_missing._kept = bots_missing._early = None
-        bots_missing._loss = bots_missing._unwritten = None
-        bots_missing._accepted = bots_missing._undo = None
-        bots_missing._over = False
-        bots_missing._saves = 0
+    # One list with the unit suite's per-test reset, so a global added there is
+    # forgotten between boots too.
+    # Only ``bots_missing`` has a lock of its own.
+    for module, name, value in config_history_fresh_values():
+        with bots_missing._lock if module is bots_missing else contextlib.nullcontext():
+            setattr(module, name, value)
+    # Cleared in place: the second-boot witness compares each dict's identity.
+    with hooks._DENIED_STATE_LOCK:
+        hooks._DENIED_STATE_LAST_GOOD.clear()
+        hooks._DENIED_STATE_GEN.clear()
     # The once-per-process boot ``.env`` record: a fresh boot in a different
     # home must not keep the prior home's credential map as its diff baseline,
     # so the harness forgets it between boots. ``config_live.reset_for_tests``
@@ -958,11 +975,13 @@ def _reset_home_bound_globals() -> None:
     # The kept-grant boot state (verdict, recorders, the chats prompt writer): a
     # second boot reads its own home's records, as a fresh process would.
     from kiro_crew import kept_grants, kept_yolo
-    from kiro_crew.dashboard import chat_trust_restart
+    from kiro_crew.dashboard import chat_trust_restart, dev_switches_at_start
 
     kept_grants._reset_for_tests()
     kept_yolo._reset_for_tests()
     chat_trust_restart._reset_for_tests()
+    # The switch values the last boot started with, read from its home's config.
+    dev_switches_at_start._at_start = None
     dashboard_updates._auto_effect = None
     dashboard_updates._auto_effect_task = None
     dashboard_updates._shape_effect = None

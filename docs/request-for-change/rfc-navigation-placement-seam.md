@@ -1,5 +1,6 @@
 ---
 title: Navigation Placement Seam — honor the manifest contract the rail already promises
+summary: "Nothing. Verified at `2a665e735`: `UISidebar` ships in the manifest and no frontend code reads `ui.sidebar`; `appNavTarget` still resolves `pages[0]` only, and `registerBuiltinSurface` is not one of the registry seams listed in `website/docs/extension-seams.md`"
 status: draft
 author: zezhexu
 created: 2026-08-16

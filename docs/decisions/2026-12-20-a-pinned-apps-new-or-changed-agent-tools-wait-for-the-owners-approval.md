@@ -1,5 +1,6 @@
 # A pinned app's new or changed agent tools wait for the owner's approval
 
+Summary: An app that moved to its own repository lists with no approval only the agent tools equal to the block its pin row froze; its changed and new tools, and every tool of a folder or fork install, wait for the owner's per-tool approval on the app's page.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-20
 

@@ -708,6 +708,9 @@ class _Manager:
     def _in_flight_pids(self) -> set[int]:
         return {8}
 
+    def _companion_runtimes(self) -> list[tuple[Any, int]]:
+        return [(object(), 9)]
+
     def _companion_runtime_pids(self) -> set[int]:
         return {9}
 

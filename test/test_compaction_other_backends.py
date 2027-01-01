@@ -15,9 +15,9 @@ Three findings, one class each:
   ``stopReason: end_turn`` with no status frame, and the next ordinary turn read
   14577 with the model answering from a summary.
 * goose serves a manual ``/compact`` inside the turn too.  Driven live on goose
-  1.63.0, ``used`` climbed 1172 -> 1400 over four turns, ``/compact`` answered
+  1.64.0, ``used`` climbed 1181 -> 1438 over four turns, ``/compact`` answered
   ``Compaction complete`` and ``end_turn`` with no status frame, and the next
-  ordinary turn read 1275.
+  ordinary turn read 1280.
 * pi looks the same in SOURCE -- pi-acp 0.0.33 dispatches ``/compact`` before any
   model turn and returns the turn itself -- but it could not be driven here, so it
   does not join on the weaker evidence class.  It stays unclassified, which still
@@ -265,17 +265,13 @@ class TestEveryKnownBackendIsClassified:
 
     #: Known backends deliberately outside all three compaction sets, each with why.
     #:
-    #: ``strands``: the Strands CLI's project mode sends no compaction status
-    #: (``test/fixtures/acp_frames/strands/``), so Crew's ``/compact`` cannot be
-    #: driven and the usage 0.6.0 reports is not read for a recycle, and whether the
-    #: context is bounded is the PROJECT's choice (strands-harness's
-    #: ``context_manager`` defaults to ``"auto"``, an operator's project may pass
-    #: ``"off"``). Claiming harness-managed would be true for the bundled project
-    #: only, so it declines and the gate's WARNING says so.
-    #:
     #: ``antigravity``: Antigravity 1.4.4 has no verified manual-compaction command
     #: or status frame; declining is safer than claiming Crew can compact it.
-    UNCLASSIFIED: frozenset = frozenset({"strands", ACP_BACKEND_ANTIGRAVITY})
+    #:
+    #: ``strands`` is classified: Crew's gate module serves ``/compact`` for it
+    #: (``test/test_strands_compact.py``), whatever the PROJECT does about its own
+    #: context (strands-harness's ``context_manager``).
+    UNCLASSIFIED: frozenset = frozenset({ACP_BACKEND_ANTIGRAVITY})
 
     def test_every_known_backend_is_classified_or_listed(self) -> None:
         classified = (

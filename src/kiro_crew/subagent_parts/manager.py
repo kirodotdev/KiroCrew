@@ -202,6 +202,11 @@ class SubagentManager:
         #: process, so a continuation waits for ``_held_orphans`` to be complete.
         self._orphans_judged = asyncio.Event()
         self._orphans_judged.set()
+        #: After a crash, parent session key -> the cut runs the boot sweep has still to
+        #: settle; that chat's Resume refuses meanwhile (``subagent_crash_resume.holds``).
+        self._crash_resume_hold: dict[str, set[str]] = {}
+        #: Wakes a crash's idle parents (``dashboard/crash_wake.py``); None wakes nothing.
+        self.on_crash_wake: Callable[[frozenset[str]], None] | None = None
         # ``_max_concurrent`` is the EFFECTIVE cap every admission read site
         # consults: ``min(user cap, adaptive cap)``. The user's resolved cap
         # (``agent.max_subagents`` / the auto ceiling) is the ceiling in
@@ -432,6 +437,7 @@ class SubagentManager:
         # Member id -> True for a queued member whose spawn follows its chat's approval
         # mode, and the dashboard state that chat lives in (``carry_spawn_follows``).
         self._queued_spawn_follows: dict[str, bool] = {}
+        self._queued_spawn_approve_for_me: dict[str, tuple[bool, tuple[str, ...] | None]] = {}
         self._queued_spawn_senders: dict[str, tuple[str, ...]] = {}
         self.spawn_dashboard_state: Any = None
         self._pressure_recheck_handle: asyncio.TimerHandle | None = None
@@ -584,11 +590,11 @@ class SubagentManager:
         # bounds the RATE of starts, ``_max_concurrent`` the RUNNING population, and
         # :meth:`_startup_cap` how many admitted agents may be before their first
         # runtime/stream/turn at once, from the session-start gate's width alone.
-        # ``session_start_concurrency`` is boot-only (``restart=True``), so it is
-        # captured here and never re-read by ``apply_limits``: the bound must track
-        # the gate that exists. Neither this boot path nor the loop may probe the
-        # host for ``"auto"``: ``_startup_cap`` sizes it from the gateway's cached
-        # host reading, and uses the floor until that exists.
+        # ``session_start_concurrency`` is captured here and adopted again by
+        # ``apply_limits``, as the gate itself follows it on its next lookup, so
+        # the bound tracks the gate that exists. Neither this boot path nor the
+        # loop may probe the host for ``"auto"``: ``_startup_cap`` sizes it from
+        # the gateway's cached host reading, and uses the floor until that exists.
         # ``_session_start_concurrency`` stays None unless a test pins a width.
         try:
             self._session_start_configured: object = configured.session_start_concurrency
@@ -760,6 +766,12 @@ class SubagentManager:
         "agent.completion_keep",
         "agent.completion_keep_chars",
         "agent.subagent_queue_max_wait_secs",
+        "agent.session_start_concurrency",
+        "agent.admit_wait_secs",
+        "agent.task_dispatch_window",
+        "agent.recovery_backoff_base_secs",
+        "agent.recovery_backoff_max_secs",
+        "agent.approval_mode",
     )
 
     #: The subset of ``LIVE_CONFIG_PATHS`` that feeds :func:`resolve_max_subagents`.
@@ -960,6 +972,7 @@ class SubagentManager:
     carry_spawn_follows = _admission_surface.carry_spawn_follows
     keep_queued_senders = _admission_surface.keep_queued_senders
     _take_spawn_follows = _admission_surface._take_spawn_follows
+    _take_spawn_approve_for_me = _admission_surface._take_spawn_approve_for_me
     _take_spawn_senders = _admission_surface._take_spawn_senders
     _drain_queue = _admission_surface._drain_queue
     _admit_released_start = _admission_surface._admit_released_start

@@ -370,7 +370,7 @@ def _substitution_bodies(text: str, *, raw_source: bool = False) -> "list[str]":
     message_inert = message_shaped and _is_message_flag_command(text)
     live_openers = (
         {
-            step.offset
+            step.offset: step.state == 2
             for step in _iter_shell_chars(text)
             if step.char == "`"
             and step.text == "`"  # unescaped: ``\``` is a literal backtick
@@ -395,18 +395,41 @@ def _substitution_bodies(text: str, *, raw_source: bool = False) -> "list[str]":
         if text[i] == "`" and (live_openers is None or i in live_openers):
             end, proven = _matching_close_backtick(text, i + 1)
             body = text[i + 1 : end - 1] if proven else text[i + 1 :]
-            if message_shaped:
+            if live_openers is not None:
                 # Inside backticks bash drops the backslash before ``\``, ``` and
                 # ``$`` before it runs the body, so ``\\`` + newline is a continuation.
+                readings = _backtick_body_readings(body, live_openers[i])
                 body = _BACKTICK_BODY_ESCAPE_RE.sub(r"\1", body)
+                bodies += [reading for reading in readings if reading != body]
             bodies.append(body)
             i = end
         else:
             i += 1
+    if not message_shaped:
+        from .shell_normalizer_backticks import _unescaped_backtick_bodies  # it imports this
+
+        bodies += _unescaped_backtick_bodies(text)
     return bodies
 
 
 _BACKTICK_BODY_ESCAPE_RE = re.compile(r"\\([\\`$])")
+_QUOTED_BACKTICK_BODY_ESCAPE_RE = re.compile(r"\\([\\`$\"])")
+
+
+def _backtick_body_readings(body: str, quoted: bool) -> "list[str]":
+    """*body* as bash enters it, for each way that can change the words it runs.
+
+    The walk's one rule for what bash un-escapes on entering a backtick body: a backslash
+    before ``\\``, a backtick or ``$``, and before ``"`` too when the opener is *quoted*,
+    that is, inside double quotes. The caller adds these beside the body as written. A
+    body whose only escape is ``\\$`` gets none: its words are the same either way.
+    """
+    readings = []
+    if "\\\\" in body or "\\`" in body:
+        readings.append(_BACKTICK_BODY_ESCAPE_RE.sub(r"\1", body))
+    if quoted and '\\"' in body:
+        readings.append(_QUOTED_BACKTICK_BODY_ESCAPE_RE.sub(r"\1", body))
+    return readings
 
 
 # A shell removes ``backslash + newline`` while lexing (line continuation), so
@@ -1500,7 +1523,7 @@ def _split_push_command_segments(text: str) -> list[str]:
 #   - BRACE expansion         {a,b} / {1..5}  -- bash expands ``ma{i,i}n`` to
 #     ``main`` and ``{main,x}`` to ``main x`` BEFORE git sees the token, so a
 #     brace group containing a comma or ``..`` must be treated as ambiguous.
-_AMBIGUOUS_EXPANSION_RE = re.compile(r"\$\(|\$\{|`|\{[^{}]*(?:,|\.\.)[^{}]*\}")
+_AMBIGUOUS_EXPANSION_RE = re.compile(r"\$\(|\$\{|`|\{(?:[^{},.]|\.(?!\.))*+(?:,|\.\.)[^{}]*\}")
 
 
 #: Process substitution, which the shell replaces with a ``/dev/fd`` path WORD.

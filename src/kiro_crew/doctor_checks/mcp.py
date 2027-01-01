@@ -820,16 +820,22 @@ def _doctor_dropped_mcp_servers(issues: list[str]) -> None:
     """
     from kiro_crew.mcp_cleanup import mcp_scope_muted_aliases
     from kiro_crew.mcp_dropped_servers import load_dropped
+    from kiro_crew.mcp_file_save import HalfSaved
     from kiro_crew.mcp_utils import mcp_server_alias
 
     try:
         dropped = load_dropped()
     except Exception:
         return
+    try:
+        muted = mcp_scope_muted_aliases()
+    except (OSError, HalfSaved) as exc:
+        print(f"  mcp servers: ⚠ {exc}")
+        issues.append("An MCP settings file could not be read")
+        return
     if not dropped:
         print("  mcp servers: ✅ the latest default-agent rebuild dropped no server")
         return
-    muted = mcp_scope_muted_aliases()
     dropped = {name: rec for name, rec in dropped.items() if mcp_server_alias(name) not in muted}
     if not dropped:
         print(

@@ -123,9 +123,10 @@ LEAVING_ITEMS = frozenset(
 )
 #: How the identifier of an item starts that has no name: Finder and TextEdit number theirs.
 _NUMBERED = "_NS:"
-#: What an unnamed item may be sent for, as the character and the modifiers beside Cmd: Save,
-#: Undo, Redo, Select All, Copy, Cut, Paste, Find, Bold, Italic and Underline.
-_EDITING_CHORDS = frozenset({(key, 0) for key in "szacxvfbiu"} | {("z", keymap.FLAG_SHIFT)})
+#: What an unnamed item may be sent for, as the character and the modifiers beside Cmd: New,
+#: Save, Undo, Redo, Select All, Copy, Cut, Paste, Find, Bold, Italic and Underline. A Close that
+#: a person put on one of these is sent too, since nothing in the menu tells it apart.
+_EDITING_CHORDS = frozenset({(key, 0) for key in "nszacxvfbiu"} | {("z", keymap.FLAG_SHIFT)})
 
 
 @dataclass(frozen=True)

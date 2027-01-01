@@ -21,6 +21,7 @@ import uuid
 from typing import Any
 
 from kiro_crew import validation
+from kiro_crew.dashboard import refused_request
 from kiro_crew.dashboard.session_directive_apply_monitor import _binding
 from kiro_crew.dashboard.session_directive_apply_outcome import (
     QUIET_END_OUTCOME_PREFIX,
@@ -43,6 +44,19 @@ async def _set_project(state: Any, slot: Any, args: dict[str, Any]) -> str:
     from kiro_crew.sandbox import voice_runtime_workspace_conflict
     from kiro_crew.security import is_unverifiable_path_refusal, sensitive_path_refusal
 
+    def _jobs_refusal() -> str:
+        """Why the project cannot change now: the next message's restart would stop a job."""
+        from kiro_crew.agent_sdk.background_tasks import provider_running_jobs
+
+        jobs = provider_running_jobs(state.sessions.get_provider(effective_session_key(slot)))
+        if not jobs:
+            return ""
+        return refused_request.ProjectFailure(
+            f"Error: {jobs} background job(s) run in this chat, and changing the project would "
+            "stop them. Nothing changed. Wait for them to end or stop them, then try again.",
+            refused_request.JOB_RUNS,
+        )
+
     clear = bool(args.get("clear"))
     # Kept as given, like the project route: a folder name can end in a space.
     project = str(args.get("project") or "")
@@ -50,11 +64,16 @@ async def _set_project(state: Any, slot: Any, args: dict[str, Any]) -> str:
         project = ""
     old_project = getattr(slot, "project", "") or ""
     if clear or not project:
+        if old_project and (jobs_refusal := _jobs_refusal()):
+            return jobs_refusal
         try:
             await state.sessions.aprepare_cwd_clear()
         except Exception:
             logger.warning("the session map cannot save a project clear", exc_info=True)
-            return "Error: the project clear could not be saved, so nothing changed. Try again."
+            return refused_request.ProjectFailure(
+                "Error: the project clear could not be saved, so nothing changed. Try again.",
+                refused_request.NOT_SAVED,
+            )
         old_project = getattr(slot, "project", "") or ""
         slot.project = ""
         if old_project:
@@ -67,9 +86,10 @@ async def _set_project(state: Any, slot: Any, args: dict[str, Any]) -> str:
         except Exception:
             logger.warning("saving the cleared project cwd failed", exc_info=True)
             _push(state)
-            return (
+            return refused_request.ProjectFailure(
                 "Error: the project was cleared but the change could not be saved, "
-                "so a restart may reopen the old directory. Clear it again."
+                "so a restart may reopen the old directory. Clear it again.",
+                refused_request.CLEARED_NOT_SAVED,
             )
         _push(state)
         return "Project cleared. The next message cold-starts with no project scope."
@@ -104,7 +124,9 @@ async def _set_project(state: Any, slot: Any, args: dict[str, Any]) -> str:
             raise _DirectiveDenied(f"Error: {refusal}")
         raise _DirectiveDenied("Error: access denied (sensitive path).")
     if not is_dir:
-        return f"Error: not a directory: {rp}"
+        return refused_request.ProjectFailure(
+            f"Error: not a directory: {rp}", refused_request.FOLDER_UNUSABLE
+        )
     # Pre-flight, mirrored from the HTTP project endpoint: this directive
     # is the OTHER user/agent-driven moment of choice that sets slot.project
     # (set_project MCP routes here in-process, never through the endpoint), so
@@ -122,7 +144,9 @@ async def _set_project(state: Any, slot: Any, args: dict[str, Any]) -> str:
         spawn_backend = None
     overlap = await asyncio.to_thread(voice_runtime_workspace_conflict, rp, backend=spawn_backend)
     if overlap is not None:
-        return f"Error: {overlap}"
+        return refused_request.ProjectFailure(f"Error: {overlap}", refused_request.FOLDER_UNUSABLE)
+    if rp != old_project and (jobs_refusal := _jobs_refusal()):
+        return jobs_refusal
     slot.project = rp
     if rp != old_project:
         slot._dirty = True
@@ -722,7 +746,10 @@ async def _apply_chat_rename(
     from kiro_crew.dashboard.session_control_parts.delivery_containment import (
         _has_channel_mirror,
     )
-    from kiro_crew.dashboard.session_control_parts.session_titles import _clean_rename_title
+    from kiro_crew.dashboard.session_control_parts.session_titles import (
+        _clean_rename_title,
+        _refuse_key_shaped_title,
+    )
     from kiro_crew.dashboard.session_control_parts.target_authorization import (
         _live_target_refusal,
     )
@@ -804,6 +831,12 @@ async def _apply_chat_rename(
     if await asyncio.to_thread(_has_channel_mirror, state, slot):
         raise _deny("mirrored_target", _SELF_RENAME_REFUSALS["mirrored_target"])
     _refuse_unreachable_slot()
+    # After the gates, as in ``rename_target``: a title that is another live
+    # session's key or transcript name would make that session ambiguous to address.
+    try:
+        _refuse_key_shaped_title(state, clean, own=slot)
+    except SessionControlError as exc:
+        raise _deny(exc.code, exc.message) from None
     # Recorded when the decision is made, before the write: closing the session
     # cancels the turn, which can land in ``apply_manual_title``'s save after the
     # title is on the slot, and the audit must not lack the decision behind a
@@ -829,15 +862,15 @@ async def _section_marker(slot: Any, session_key: str, args: dict[str, Any]) -> 
     """Hold a labelled chapter-break row for this slot's next turn boundary.
 
     DEFERRED, not appended here, and the reason is positional rather than about
-    teardown. When a turn builds its prompt it passes ``exclude_last_n=1`` so the
-    current turn's user message is not fed back as history, and that exclusion is
-    a RAW POSITIONAL SLICE applied BEFORE role filtering (``context._replay_rows``
-    / ``_recall_rows``, ``history.recent``). So a row appended after the
-    current-turn user row becomes the physical tail, absorbs the exclusion, and
-    the user's message survives the slice and is replayed — sending the request
-    twice. Keeping the role out of ``RECALL_ROLES`` does NOT rescue this:
-    membership governs whether the row itself is replayed, never which row the
-    positional slice removes.
+    teardown. When a turn builds its prompt it counts its own saved rows
+    (``turn_rows_on_disk``) and passes that as ``exclude_last_n``, so the user's
+    message is not fed back as history. That exclusion is a RAW POSITIONAL SLICE
+    applied BEFORE role filtering (``context._replay_rows`` / ``_recall_rows``,
+    ``history.recent``). So a row saved after the count but before the history is
+    read takes a place in the slice, and the user's message is replayed — sending
+    the request twice. Keeping the role out of ``RECALL_ROLES`` does NOT rescue
+    this: membership governs whether the row itself is replayed, never which row
+    the positional slice removes.
 
     That is the same hazard ``/note`` defers its visible line for, so this reuses
     ``/note``'s hold (``slot._deferred_notes``, flushed by
@@ -1010,7 +1043,8 @@ async def _suggest_followup(state: Any, slot: Any, args: dict[str, Any]) -> str:
 
 QUIET_END_REFUSED_USER_TURN = (
     "Error: nothing_to_do was not applied — a person opened this turn, so it "
-    "owes them a reply. Answer in text (even one line) instead."
+    "owes them a reply. Answer them in text now, in this same turn (even one "
+    "line), before it ends. Do not call nothing_to_do again in this turn."
 )
 
 

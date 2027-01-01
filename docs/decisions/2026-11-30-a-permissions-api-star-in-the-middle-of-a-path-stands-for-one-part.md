@@ -1,5 +1,6 @@
 # A permissions.api `*` in the middle of a path stands for one part of it
 
+Summary: A `*` that is one whole part in the middle of a `permissions.api` entry stands for exactly one part of the request path, so `/api/crons/*/enable` lets an app pause and resume its own jobs and refuses every other cron route; the trust prompt and the app page's approval box say in one plain sentence what such a `*` stands for.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-30
 

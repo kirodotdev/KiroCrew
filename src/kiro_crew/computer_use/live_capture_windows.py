@@ -34,7 +34,9 @@ the window the agent drives. Each tick:
 5. walks the window again when the capture attached a JPEG, and the frame leaves on
    that walk (:func:`floors.capture_between_walks`): a password box that appeared before
    the capture, a walk the budget cut short, or another window holds the frame rather
-   than sending what the capture saw. That walk is kept for the next frame.
+   than sending what the capture saw. That walk is kept for the next frame;
+6. asks for the desktop taking input again, as in step 1, when there is a JPEG to send,
+   and drops it on a definite no: the session was locked or disconnected during the tick.
 
 The JPEG stays in memory: nothing is spooled, written to the index or relayed from
 here. A withheld or dropped frame comes back as the walk's snapshot without an image,
@@ -96,6 +98,8 @@ def live_frame(app: AppRef, req: SnapshotRequest, walks: floors.LiveWalks) -> Dr
         lambda: snapshot_windows.build_snapshot(app, req),
         lambda walked: _capture(walked, req),
     )
+    if snap.image_jpeg and windows_desktop.input_desktop_reachable() is False:
+        return DriverResult(ok=False, app=app, text=REASON_SCREEN_LOCKED)
     return DriverResult(ok=True, app=app, snapshot=snap)
 
 

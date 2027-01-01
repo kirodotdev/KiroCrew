@@ -24,7 +24,7 @@ interface AppEntry {
 }
 
 // Routes that can never host a migratable app — skip query entirely.
-const NON_APP_PREFIXES = ['/chat', '/settings', '/orchestrated', '/capabilities', '/apps/migrate', '/apps/detail']
+const NON_APP_PREFIXES = ['/chat', '/settings', '/orchestrated', '/capabilities', '/apps/migrate', '/apps/detail', '/connect']
 
 // Extension seam: a downstream edition registers its own non-app route
 // prefixes (e.g. a bundled panel) so the migration banner never probes them —

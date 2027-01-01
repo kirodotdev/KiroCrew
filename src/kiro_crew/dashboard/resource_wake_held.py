@@ -2,7 +2,7 @@
 
 One question for both roads a resource wake takes into a chat: the chat's own queue
 (``chat_turn.steer_queue._drop_stale_resource_wakes``) and the chat's wake-up inbox
-(``scheduling.wake_batch``). The subscription service is read from ``sys.modules`` only,
+(``channel_host.wake_batch``). The subscription service is read from ``sys.modules`` only,
 so asking never imports it.
 """
 

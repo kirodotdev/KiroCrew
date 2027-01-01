@@ -12,8 +12,9 @@ import logging
 import os
 import sys as _sys
 import time as _time
+import weakref
 from collections.abc import AsyncIterator, Callable
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
@@ -411,6 +412,12 @@ class IngestionPipeline:
         # config on each ingest, so it is 0/unbounded by default and a config
         # change takes effect without a restart.
         self._import_budget = ImportChunkBudget()
+        # One lock per source whose whole item group an ingest replaces. The group is
+        # read before the extraction and deleted after it, so two overlapping ingests
+        # of one source would each miss the other's items and store the text twice.
+        self._source_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
+            weakref.WeakValueDictionary()
+        )
 
     async def reserve_import_budget(self) -> int | None:
         """Reserve explicit-import admission BEFORE the caller accepts the work.
@@ -431,6 +438,14 @@ class IngestionPipeline:
         :meth:`ingest_file` not to enter the budget a second time.
         """
         return await self._enter_import_budget(True)
+
+    def _whole_source(
+        self, source_id: str, old_item_ids: list[str] | None
+    ) -> AbstractAsyncContextManager[None]:
+        """The source's lock for an ingest that replaces its whole item group."""
+        if not source_id or old_item_ids is not None:
+            return nullcontext()
+        return self._source_locks.setdefault(source_id, asyncio.Lock())
 
     def release_import_budget(self, token: int | None) -> None:
         """Reclaim a token from :meth:`reserve_import_budget` that never reached
@@ -883,7 +898,7 @@ class IngestionPipeline:
         # holding transfers here -- the finally below settles or releases it.
         # The ingestion gate brackets the budget reservation and the whole impl,
         # so the deferred orphan sweep waits for every write this call performs.
-        async with self._ingestion_in_flight():
+        async with self._ingestion_in_flight(), self._whole_source(source_id, old_item_ids):
             budget_token = (
                 import_budget_token
                 if import_budget_token is not None

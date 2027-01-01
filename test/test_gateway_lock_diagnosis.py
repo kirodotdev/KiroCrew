@@ -30,6 +30,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import socket
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -671,6 +672,103 @@ def test_a_serving_holder_refusal_leads_with_how_to_open_it(
     assert ("kirocrew token --port 5477\n" in text) is names_token
     assert "kirocrew stop" in text and "KIROCREW_HOME" in text
     assert excinfo.value.live_holder is True
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="without lsof only /proc names the listener")
+@pytest.mark.parametrize("has_lsof", [True, False])
+def test_a_serving_holder_is_recognised_with_and_without_lsof(monkeypatch, refused_lock, has_lsof):
+    """This process holds the lock and a real listener; only the port lookup differs."""
+    from kiro_crew import gateway_lock, platform_compat
+
+    pid = os.getpid()
+    monkeypatch.setattr(platform_compat, "flock_owner_pid", lambda _p: pid)
+    monkeypatch.setattr(gateway_lock, "_port_answers_http", lambda *_a, **_k: True)
+    if has_lsof:
+        monkeypatch.setattr(platform_compat, "listening_pid_tool_available", lambda: True)
+        monkeypatch.setattr(platform_compat, "find_port_listeners", lambda _p: _listeners(pid))
+    else:
+        # What both lookups do on a host where lsof does not resolve.
+        monkeypatch.setattr(platform_compat, "trusted_system_bin", lambda _name: None)
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        port = server.getsockname()[1]
+        err = _refusal(refused_lock, port=port)
+    text = str(err)
+    assert text.startswith(f"Kiro Crew is already running for this home at http://127.0.0.1:{port}")
+    assert f"kirocrew token --port {port}\n" in text
+    assert "does not hold port" not in text
+    assert err.live_holder is True
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="without lsof only /proc names the listener")
+def test_another_programs_answer_is_not_credited_to_an_ipv6_only_holder(monkeypatch, refused_lock):
+    """No lsof, the holder on ``::`` alone, and a stranger answering on 127.0.0.1."""
+    from kiro_crew import gateway_lock, platform_compat, sock_diag
+
+    monkeypatch.setattr(platform_compat, "flock_owner_pid", lambda _p: os.getpid())
+    monkeypatch.setattr(gateway_lock, "_port_answers_http", lambda *_a, **_k: True)
+    monkeypatch.setattr(platform_compat, "trusted_system_bin", lambda _name: None)
+    with socket.socket() as held:
+        inode = os.fstat(held.fileno()).st_ino
+        rows = [("::", inode), ("127.0.0.1", inode + 1_000_000_000)]
+        monkeypatch.setattr(sock_diag, "listen_sockets", lambda _port: rows)
+        assert platform_compat.process_owns_loopback_listener(os.getpid(), 5477) is True
+        err = _refusal(refused_lock, port=5477)
+    assert err.live_holder is False
+    assert "http://127.0.0.1:5477" not in str(err)
+
+
+@pytest.mark.parametrize("port", [5481, None])
+@pytest.mark.parametrize(("bind", "signed_out"), [(None, False), ("::", False), (None, True)])
+def test_a_holder_on_another_recorded_port_is_named_with_that_port(
+    monkeypatch, refused_lock, port, bind, signed_out
+):
+    """A second start with another port says where the running gateway is, and no command:
+    the holder may serve no dashboard, or be a service that starts again."""
+    from kiro_crew import gateway_lock, platform_compat
+    from kiro_crew.instances import run_marker
+
+    pid = os.getpid()
+    monkeypatch.setattr(platform_compat, "flock_owner_pid", lambda _p: pid)
+    monkeypatch.setattr(platform_compat, "find_port_listeners", lambda _p: [])
+    run = refused_lock / "run"
+    run.mkdir()
+    (run / "gateway-5476.pid").write_text(f"{pid}\n")
+    (run / "gateway-5476.start").write_text(run_marker.pid_start_token(pid))
+
+    with pytest.raises(gateway_lock.GatewayLockError) as excinfo:
+        gateway_lock.GatewayLock(
+            refused_lock, port=port, bind_address=bind, signed_out=signed_out
+        ).acquire()
+    text = str(excinfo.value)
+    assert text.startswith(
+        f"Kiro Crew is already running for this home on port 5476 (pid {pid}).\n"
+        "To start a separate one instead: stop it first, or set KIROCREW_HOME to an "
+        "isolated directory.\n"
+    )
+    assert "kirocrew token" not in text
+    assert "kirocrew stop" not in text
+    assert excinfo.value.live_holder is False
+
+
+def test_a_holder_that_recorded_this_starts_port_is_not_said_to_run_on_another(
+    monkeypatch, refused_lock
+):
+    """Same port, not listening: a gateway stopping or starting, worded as before."""
+    from kiro_crew import platform_compat
+    from kiro_crew.instances import run_marker
+
+    pid = os.getpid()
+    monkeypatch.setattr(platform_compat, "flock_owner_pid", lambda _p: pid)
+    monkeypatch.setattr(platform_compat, "find_port_listeners", lambda _p: [])
+    monkeypatch.setattr(platform_compat, "process_owns_loopback_listener", lambda *_a, **_k: False)
+    run = refused_lock / "run"
+    run.mkdir()
+    (run / "gateway-5476.pid").write_text(f"{pid}\n")
+    (run / "gateway-5476.start").write_text(run_marker.pid_start_token(pid))
+
+    text = str(_refusal(refused_lock, port=5476))
+    assert "already running" not in text
+    assert "does not hold port 5476" in text
 
 
 def test_a_live_acquirer_without_the_port_is_not_a_live_holder(monkeypatch, refused_lock):

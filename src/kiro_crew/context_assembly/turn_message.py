@@ -32,6 +32,7 @@ from kiro_crew.context_assembly import inclusion as _inclusion
 from kiro_crew.context_assembly import markers as _markers
 from kiro_crew.context_assembly import mcp_servers as _mcp_servers
 from kiro_crew.context_assembly import member as _member
+from kiro_crew.context_assembly import scratch_moved as _scratch_moved
 from kiro_crew.context_assembly import sections as _sections
 from kiro_crew.context_assembly import session_start as _session_start
 from kiro_crew.context_assembly import store_admission as _store_admission
@@ -540,6 +541,7 @@ def build_message(
             own_worker=_own_worker,
             user_memory_loaded=user_memory_loaded,
             recalls=agent not in TOOL_LESS_AGENT_NAMES,
+            session_key=session_key or "",
         )
     if _essentials and not is_new_session:
         parts.append(_essentials)
@@ -838,6 +840,7 @@ def build_message(
                         dispatch_mounted=member_dispatch_mounted,
                         own_library=_own_library,
                         own_worker=_own_worker,
+                        session_key=session_key or "",
                     )
                     if _member_section:
                         _resume_member = (
@@ -1253,6 +1256,7 @@ def build_message(
                 dispatch_mounted=member_dispatch_mounted,
                 own_library=_own_library,
                 own_worker=_own_worker,
+                session_key=session_key or "",
             )
             if _member_section:
                 parts.append(ctx._neutralize_structural_markers(_member_section))
@@ -1398,6 +1402,10 @@ def build_message(
         )
     ):
         parts.append(_worker_block)
+    # A resumed chat whose scratch directory changed, once, even in a minimal context:
+    # its history names paths the sandbox now refuses.
+    if _scratch_block := _scratch_moved.turn_block(session_key):
+        parts.append(_scratch_block)
 
     # Reset the per-session skill-body record on any turn that owns the one-shot
     # window-rebuild flag (fresh session or first turn after a compaction), match
@@ -1492,6 +1500,8 @@ def build_message(
         producer_is_user_facing=directive_user_origin,
         conductor_thread=conductor_thread,
         project=project,
+        provider_type=provider_type,
+        dispatch_mounted=member_dispatch_mounted,
     )
 
     # A warm session (or a cold ``session/load`` resume) carries prior context
@@ -1586,6 +1596,9 @@ def build_message(
             if _turn.SUGGEST_FOLLOWUP_GUIDANCE in _interactive_guidance:
                 _followup_block = _turn.SUGGEST_FOLLOWUP_GUIDANCE.lstrip("\n") + "\n\n"
                 parts.append(_followup_block)
+        if not interactive:
+            # A run no person reads has no reply rules; it plans its slow work like a chat.
+            parts.append(_turn.SLOW_WORK_GUIDANCE.lstrip("\n") + "\n\n")
         parts.append("[CURRENT USER REQUEST — respond to this]\n")
     # The current turn: a transform hook's output or the user's text, with quick
     # prompts expanded and forged boundaries scrubbed. Where the user's own text
@@ -1603,7 +1616,7 @@ def build_message(
         _user_part_index = len(parts)
     parts.append(_turn_neutralized)
     if not _guidance_precedes_request:
-        parts.extend(_interactive_guidance)
+        parts.extend(_interactive_guidance if interactive else [_turn.SLOW_WORK_GUIDANCE])
 
     # Widget instructions live in the bundled `widgets` skill.
 

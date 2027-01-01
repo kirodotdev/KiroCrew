@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from computer_use_x11_fake import FakeDisplay
+from computer_use_x11_fake import DEFAULT_XTEST_OPCODE, FakeDisplay, FakeRequest
 from test_computer_use_linux_driver import (
     CALC,
     CALC_PID,
@@ -43,7 +43,10 @@ from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
     CLICK_METHOD_GLOBAL,
+    ERR_CLICKS_SENT,
+    ERR_PARTLY_SENT,
     ERR_POINT_NOT_OWNED,
+    NEXT_CLICK_SETTLE_SECS,
     NOTE_FOCUS_MAY_HAVE_MOVED,
     NOTE_FOCUS_TAKEN,
     REFUSAL_SECURE_TARGET,
@@ -182,6 +185,138 @@ def test_a_global_click_the_server_aims_elsewhere_presses_nothing(desk: Desk) ->
     assert result.moved_pointer is True
     assert [t for t, *_ in desk.display.fake_inputs] == [xw.MOTION_NOTIFY]
     assert desk.display.buttons == 0
+
+
+@pytest.mark.parametrize("count", [2, 3])
+@pytest.mark.parametrize("then", ["the same", "closed", "closing", "covered", "held"])
+def test_a_further_click_goes_only_where_the_window_still_is(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, then: str, count: int
+) -> None:
+    """After the first click the window closes, also between two questions of the look at it,
+    another app's comes over the point, or another program holds the pointer, as a window picker
+    does, which the hit test does not see."""
+    waits: list[float] = []
+    looked: list[FakeRequest] = []
+
+    def closes(req: FakeRequest) -> None:
+        if req.opcode == xw.OP_TRANSLATE_COORDINATES:
+            looked.append(req)
+            if len(looked) == 2:
+                desk.display.remove_window(CALC)
+
+    def settle(secs: float) -> None:
+        waits.append(secs)
+        if then == "closed":
+            desk.display.remove_window(CALC)
+        elif then == "closing":
+            desk.display.other_client = closes
+        elif then == "covered":
+            add_fixture(desk.display, x=100, y=50)
+        elif then == "held":
+            desk.display.pointer_grab_status = xw.GRAB_ALREADY_GRABBED
+
+    monkeypatch.setattr(desk.backend, "_sleep", settle)
+    result = _click(desk, None, method=CLICK_METHOD_GLOBAL, point=(150.0, 100.0), count=count)
+    sent = [(t, d) for t, d, *_ in desk.display.fake_inputs]
+    one = [(xw.MOTION_NOTIFY, 0), (xw.BUTTON_PRESS, 1), (xw.BUTTON_RELEASE, 1)]
+    clicks = count if then == "the same" else 1
+    assert sent == [(xw.MOTION_NOTIFY, 0), *one * clicks]
+    assert waits == [NEXT_CLICK_SETTLE_SECS] * (count - 1 if then == "the same" else 1)
+    assert result.ok is (then == "the same")
+    if not result.ok:
+        why = ERR_POINT_NOT_OWNED.format(x=150, y=100, app=desk.app.label, winner="")
+        if then == "held":
+            why = x11_input.ERR_POINTER_GRABBED.format(app=LABEL) + "."
+        assert result.text == f"{why} 1 of {count} clicks had gone out by then."
+        assert result.moved_pointer
+
+
+def _released(req: FakeRequest) -> bool:
+    """Whether *req* lets a button go, sent to the whole display or posted to one window."""
+    if req.opcode == DEFAULT_XTEST_OPCODE:
+        return req.data == xw.XTEST_FAKE_INPUT and req.raw[4] == xw.BUTTON_RELEASE
+    return req.opcode == xw.OP_SEND_EVENT and req.raw[12] == xw.BUTTON_RELEASE
+
+
+def _lost_after(desk: Desk, releases: int) -> None:
+    """The X server is gone once *releases* buttons were let go: its next answer never comes."""
+    seen: list[FakeRequest] = []
+
+    def watch(req: FakeRequest) -> None:
+        seen.extend([req] * _released(req))
+        if len(seen) == releases:
+            for asked in (
+                xw.OP_TRANSLATE_COORDINATES,
+                xw.OP_QUERY_POINTER,
+                xw.OP_GET_INPUT_FOCUS,
+            ):
+                desk.servers[-1].drop_on(asked)
+
+    desk.display.other_client = watch
+
+
+@pytest.mark.parametrize("method", [CLICK_METHOD_GLOBAL, CLICK_METHOD_APP_POST])
+@pytest.mark.parametrize(("count", "sent"), [(1, 1), (2, 1), (2, 2), (3, 2)])
+def test_a_connection_lost_after_a_click_says_how_many_went_out(
+    desk: Desk, method: str, count: int, sent: int
+) -> None:
+    """Alone, the loss reads as if nothing had been done, and the model clicks once more."""
+    _lost_after(desk, sent)
+    result = _click(desk, None, method=method, point=(150.0, 100.0), count=count)
+    if method == CLICK_METHOD_APP_POST:
+        sent = count  # the server is asked nothing between two posts
+    lost = ld._ERR_X11_LOST.format(label="click")
+    assert not result.ok
+    assert result.text == ERR_CLICKS_SENT.format(why=lost, sent=sent, count=count)
+    assert result.moved_pointer is (method == CLICK_METHOD_GLOBAL)
+
+
+@pytest.mark.parametrize("method", [CLICK_METHOD_GLOBAL, CLICK_METHOD_APP_POST])
+def test_a_connection_lost_after_the_press_of_a_drag_says_that_a_part_went_out(
+    desk: Desk, method: str
+) -> None:
+    _lost_after(desk, 1)
+    req = DragRequest(start=(150.0, 100.0), end=(250.0, 200.0), method=method)
+    result = desk.backend.drag(desk.app, req)
+    lost = ld._ERR_X11_LOST.format(label="drag")
+    assert not result.ok
+    assert result.text == ERR_PARTLY_SENT.format(why=lost, gesture="drag")
+    assert result.moved_pointer is (method == CLICK_METHOD_GLOBAL)
+
+
+@pytest.mark.parametrize("method", [CLICK_METHOD_GLOBAL, CLICK_METHOD_APP_POST])
+def test_a_second_click_that_cannot_be_sent_says_that_the_first_went_out(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    send = xw.X11Connection.send_event if method == CLICK_METHOD_APP_POST else None
+    name = "send_event" if send else "xtest_fake_input"
+    real, seen = getattr(xw.X11Connection, name), []
+
+    def presses(conn: xw.X11Connection, *args: Any, **kwargs: Any) -> None:
+        code = args[1][0] if send else kwargs["type_"]
+        seen.extend([code] * (code == xw.BUTTON_PRESS))
+        if len(seen) == 2:
+            raise xw.X11ConnectionLost("the socket is closed")
+        real(conn, *args, **kwargs)
+
+    monkeypatch.setattr(xw.X11Connection, name, presses)
+    result = _click(desk, None, method=method, point=(150.0, 100.0), count=2)
+    lost = ld._ERR_X11_LOST.format(label="click")
+    assert (result.ok, result.text) == (False, f"{lost}. 1 of 2 clicks had gone out by then.")
+
+
+def test_an_unexpected_failure_between_two_clicks_says_that_the_first_went_out(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def settle(_secs: float) -> None:
+        raise OSError("/its/own/path")
+
+    monkeypatch.setattr(desk.backend, "_sleep", settle)
+    result = _click(desk, None, method=CLICK_METHOD_GLOBAL, point=(150.0, 100.0), count=2)
+    assert (result.ok, result.text) == (
+        False,
+        "click failed unexpectedly (OSError). 1 of 2 clicks had gone out by then.",
+    )
 
 
 def test_a_posted_click_needs_no_grab_probe(desk: Desk) -> None:

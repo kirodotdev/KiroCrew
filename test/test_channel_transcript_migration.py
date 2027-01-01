@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew import channel_transcript_migration, history_patience
+from kiro_crew import channel_transcript_migration, history_patience, history_turn_state
 from kiro_crew.channel_transcript_migration import (
     _CARRIED_META_FIELDS,
     LeftoverCopy,
@@ -232,6 +232,25 @@ class TestMigrateChannelTranscripts:
         assert migrate_channel_transcripts(log) == 1
         assert not orphan.exists()
         assert channel.read_text(encoding="utf-8") == merged
+
+    def test_a_running_turn_stays_beside_the_transcript(self, tmp_path):
+        """On the first line it would outlive the turn: only a slot save clears it there."""
+        log = ConversationLog(base_dir=tmp_path)
+        channel = tmp_path / f"{CHANNEL_STEM}.jsonl"
+        _write(channel, {}, [_msg("user", "channel", "2026-08-01T10:00:00")])
+        _write(tmp_path / f"{ORPHAN_STEM}.jsonl", {}, [_msg("user", "tab", "2026-08-01T11:00:00")])
+        state = history_turn_state.state_file(tmp_path, CHANNEL_STEM)
+        state.parent.mkdir()
+        wrote = "2026-08-01T10:30:00+00:00"
+        turn = {"v": 1, "created_at": "", "last_user_at": wrote, "turn": {"generation": 4}}
+        state.write_text(json.dumps(turn))
+        assert log.get_metadata(CHANNEL_STEM)["turn_in_flight_generation"] == 4
+
+        assert migrate_channel_transcripts(log) == 1
+
+        assert _read_lines(channel)[0]["last_user_at"] == wrote
+        assert not [key for key in _read_lines(channel)[0] if key.startswith("turn_in_flight")]
+        assert log.get_metadata(CHANNEL_STEM)["turn_in_flight_generation"] == 4
 
     def test_dashboard_born_lookalike_is_left_alone(self, tmp_path):
         log = ConversationLog(base_dir=tmp_path)

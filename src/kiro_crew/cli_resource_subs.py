@@ -125,15 +125,16 @@ def _ask_gateway(body: dict[str, Any]) -> Optional[dict[str, Any]]:
     """
     from kiro_crew.cli_commands_gateway_api import _gateway_send, _peer_refusal
     from kiro_crew.config.loader import read_local_secret
+    from kiro_crew.loopback_http import loopback_dial_host, loopback_url_host
     from kiro_crew.port_resolution import resolve_client_port_ex
 
     port, _evidence = resolve_client_port_ex(None)
     headers = {"Content-Type": "application/json"}
-    secret = read_local_secret(port, "127.0.0.1")
+    secret = read_local_secret(port, loopback_dial_host(port))
     if secret:
         headers["X-Internal-Secret"] = secret
     request = urllib.request.Request(
-        f"http://127.0.0.1:{port}{_OPERATOR_PATH}",
+        f"http://{loopback_url_host(port)}:{port}{_OPERATOR_PATH}",
         method="POST",
         data=json.dumps(body).encode("utf-8"),
         headers=headers,

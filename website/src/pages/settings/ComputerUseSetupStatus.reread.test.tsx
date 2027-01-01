@@ -43,11 +43,11 @@ describe('ComputerUseSetupStatus when only a re-read fails', () => {
   it('keeps the More details when only a re-read fails, and shows no notice there', async () => {
     getSetup.mockResolvedValue(setupDoc('ready'))
     const { queryClient } = renderWithProviders(<ComputerUseSetupStatus part="details" onOpenSetup={vi.fn()} permissions={grants()} />)
-    expect(await screen.findByTestId('cu-status-driver')).toBeInTheDocument()
+    expect(await screen.findByTestId('cu-status-diagnostics')).toBeInTheDocument()
     getSetup.mockRejectedValue(new Error('gateway busy'))
     void queryClient.invalidateQueries({ queryKey: ['computer-use-setup'] })
     await waitFor(() => expect(queryClient.getQueryState(['computer-use-setup'])?.status).toBe('error'))
-    expect(screen.getByTestId('cu-status-driver')).toBeInTheDocument()
+    expect(screen.getByTestId('cu-status-diagnostics')).toBeInTheDocument()
     expect(screen.queryByTestId('cu-status-reread-error')).not.toBeInTheDocument()
   })
 

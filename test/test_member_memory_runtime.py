@@ -113,7 +113,7 @@ async def test_private_task_failure_lesson_never_uses_global_provider_or_store(m
         task_id="failed-private",
         execution_context=read_session_execution(runtime),
     )
-    history_key = await runner._bound_history_key(run, "taskrunner:run:spec")
+    history_key = await runner._bound_history_key(run)
     assert history_key == "taskrunner:run:failed-private"
     assert store_of_session(ConversationLog(), history_key) == writer
     task = Task(index=1, title="private task", description="work", error="private error")

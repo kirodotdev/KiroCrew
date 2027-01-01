@@ -1,5 +1,6 @@
 # A page-built sign-in URL may start its own origin's sign-in, and a sign-in may land the tab on its result
 
+Summary: A sign-in URL a page (or a host off both lists) built reaches `sign_in_for_origin` marked `page_request`, run only as that origin's own sign-in; an `ok` answer may name a `landing` URL the tab opens only on the origin's host, a host the op asked for or the page the tab showed, through the URL gate and only in the tab that started a shared sign, its one-time value shown to the agent like any URL, never masked, and never written to the audit log; a page's own request still gets an empty URL. Supersedes the page-built-URL rule of the 2026-12-02 no-domain-list and page-move entries.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-03
 Supersedes: 2026-12-02-the-agent-browser-signs-in-without-a-domain-list.md, 2026-12-02-a-page-that-moves-itself-signs-the-listed-host-it-lands-on.md

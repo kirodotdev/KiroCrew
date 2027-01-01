@@ -40,6 +40,8 @@ QUEUE_WAIT_SECS = 1.0
 # The gateway counts this server ready only once it echoes this secret, so a
 # program that took the port while the weights loaded is never mistaken for it.
 ATTEST = os.environ.pop("KIROCREW_LOCAL_ATTEST", "")
+# Recent decisions the attest route's typical run time is the median of.
+_HOLDS_KEPT = 32
 
 
 def _wait_for_end_of_input() -> None:
@@ -144,7 +146,8 @@ app = _load_app(args.weights)
 
 @app.get("/kirocrew-attest", include_in_schema=False)
 def _attest() -> PlainTextResponse:
-    return PlainTextResponse(ATTEST, status_code=200 if ATTEST else 404)
+    status = 200 if ATTEST else 404
+    return PlainTextResponse(ATTEST, status_code=status, headers=gate.clock.headers())
 
 
 def _blank_null_criteria(body: bytes) -> bytes:
@@ -238,6 +241,37 @@ def _log_disk_waits(name: str):  # type: ignore[no-untyped-def]
             print(line, file=sys.stderr, flush=True)
 
 
+class _SlotClock:
+    """How long the decision holding the slot has run, and how long recent ones took.
+
+    The attest route reports both and answers while a decision runs, so the gateway
+    can tell a wedged decision from a slow one without sending a decision itself.
+    """
+
+    def __init__(self) -> None:
+        self.since: "float | None" = None
+        self.holds: "list[float]" = []
+
+    def start(self) -> None:
+        self.since = time.monotonic()
+
+    def stop(self) -> None:
+        # Cleared first: the attest route reads both fields from another thread.
+        since, self.since = self.since, None
+        if since is not None:
+            self.holds = [*self.holds[-(_HOLDS_KEPT - 1) :], time.monotonic() - since]
+
+    def headers(self) -> "dict[str, str]":
+        since, holds = self.since, sorted(self.holds)
+        busy = 0.0 if since is None else time.monotonic() - since
+        out = {"X-KiroCrew-Busy-Ms": str(int(busy * 1000))}
+        if holds:
+            mid = len(holds) // 2
+            typical = holds[mid] if len(holds) % 2 else (holds[mid - 1] + holds[mid]) / 2
+            out["X-KiroCrew-Typical-Ms"] = str(int(typical * 1000))
+        return out
+
+
 class _OneAtATime:
     """ASGI wrapper running one decision request at a time.
 
@@ -259,6 +293,7 @@ class _OneAtATime:
         self.lock = asyncio.Lock()
         # Set once the client of the decision in progress has gone.
         self.client_gone = threading.Event()
+        self.clock = _SlotClock()
 
     def stop_if_client_gone(self, _layer: object, _inputs: object) -> None:
         # Runs on the endpoint's worker thread before each model layer.
@@ -298,6 +333,7 @@ class _OneAtATime:
                 watching.append(asyncio.create_task(watch_client()))
             return message
 
+        self.clock.start()
         try:
             with _log_disk_waits("strands-decider-2b"):
                 await self.inner(scope, receive_then_watch, send)
@@ -305,6 +341,7 @@ class _OneAtATime:
             # Its client has gone: there is no one to answer and no error to log.
             pass
         finally:
+            self.clock.stop()
             for task in watching:
                 task.cancel()
             self.lock.release()

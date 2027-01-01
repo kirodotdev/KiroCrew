@@ -1,5 +1,6 @@
 # An ordinary Pi chat mounts Kiro Crew's own core and cron servers directly
 
+Summary: A Pi chat that is not a Bot's own chat or one of its workers mounts Kiro Crew's core and cron servers directly when its spec's `tools` names them or it has no usable spec file, and the Real Adapter probe's Pi tool-bytes ceiling is re-pinned to their measured size until tool specs are deferred.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-29
 

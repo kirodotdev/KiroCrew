@@ -10,9 +10,9 @@ config import) so any layer -- including the MCP stub, which cannot afford the
 config import chain -- can depend on them.
 
 The configured schedule therefore has to arrive from outside:
-:func:`kiro_crew.recovery.ladder.configure_default_ladder` snapshots
-``agent.recovery_backoff_*`` onto the process ladder once at gateway start (both
-keys are ``restart=True``), and every :func:`~kiro_crew.recovery.ladder.default_ladder`
+:func:`kiro_crew.recovery.ladder.configure_default_ladder` puts
+``agent.recovery_backoff_*`` on the process ladder at gateway start and again on
+each saved change of either key, and every :func:`~kiro_crew.recovery.ladder.default_ladder`
 consumer reads it from there. Two readers bind their value at IMPORT and so stay
 on the static defaults whatever the config says: ``acp/client_timeouts._ACP_RESPAWN_BACKOFF_S``
 (one permitted respawn delay) and ``taskq/model.recovery_backoff_secs`` (the

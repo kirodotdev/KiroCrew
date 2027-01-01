@@ -1,8 +1,9 @@
 """The Crew API's error body, request id and version header, for every ``/v1/`` answer.
 
-A leaf module with no dashboard imports, so token auth can answer a ``/v1/`` refusal
-in the same shape as an Owner route does without loading the handlers. The one
-exception is ``/v1/chat/completions``, which is frozen and keeps its own refusal.
+A leaf module with no dashboard imports, so token auth, the LTS gate and the Bot prune
+gate can answer a ``/v1/`` refusal in the same shape as an Owner route does without
+loading the handlers. The one exception is ``/v1/chat/completions``, which is frozen
+and keeps its own refusal.
 
 The error body is ``{"error": {"type", "code", "message", "param", "request_id"}}``.
 """
@@ -37,6 +38,18 @@ _REQUEST_ID_RE = re.compile(r"^req_[A-Za-z0-9_-]{1,64}$")
 #: One fixed sentence, the same for every caller, naming no port and no value.
 CREDENTIAL_HINT = "On this machine, `kirocrew token --bearer` prints a credential for the owner."
 
+#: What an ``/api/`` request with no session is told. Fixed, whatever the path or the
+#: caller, so it does not tell which paths exist. So it promises no ``/v1/`` counterpart of
+#: the path, and no Crew API at all: a ``--slack-only`` gateway serves none. The command
+#: dials loopback only, so the text offers it only for a gateway that listens there.
+SESSION_HINT = (
+    "This request has no dashboard session, and an Authorization header is not one. "
+    "/api/health answers without a session. Some operations are also in the Crew API under "
+    "/v1/, where this gateway serves it. Its credential: for the owner, only if the gateway "
+    "listens on a loopback address, `kirocrew token --bearer --port <gateway-port>` on the "
+    "gateway's machine, with the port it listens on there; for an installed app, its own grant."
+)
+
 # shortcut: only the statuses a route answers today (401, 403, 404, 409, 410, 429; 5xx is
 # handled below). Any other status gets ``invalid_request_error`` / ``invalid_request``.
 # Add a row with the first endpoint that can answer that status.
@@ -59,25 +72,6 @@ _DEFAULT_CODES = {
     # A wrapped ``/api/*`` handler's flat 404 names no code (an artifact's twins).
     404: "not_found",
 }
-
-
-#: Routes whose middleware refusals (the LTS gate, the Bot prune gate) answer in the
-#: contract shape too. Other routes keep the shape those gates give them today.
-CONTRACT_REFUSAL_PREFIXES = (
-    "/v1/crew/owner/cards",
-    "/v1/crew/chats",
-    "/v1/crew/inbound-webhooks",
-)
-#: The same for the one-Bot routes ``/v1/crew/owner/bots/{slug}``, its ``/avatar``, ``/health``
-#: and ``/wake``, matched whole: the Bot's other routes, such as ``/goals``, keep their shape.
-_CONTRACT_REFUSAL_PATHS = re.compile(r"/v1/crew/owner/bots/[^/]+(?:/avatar|/health|/wake)?")
-
-
-def answers_refusals_in_contract_shape(path: str) -> bool:
-    """Whether a gate's refusal of *path* is written as a contract error."""
-    return _CONTRACT_REFUSAL_PATHS.fullmatch(path) is not None or any(
-        path == p or path.startswith(p + "/") for p in CONTRACT_REFUSAL_PREFIXES
-    )
 
 
 def is_crew_api_path(path: str) -> bool:

@@ -197,7 +197,7 @@ class TestScenarioReviewRetrySuccessGetsReview:
 
         review_calls = 0
 
-        async def _mock_review(run, step, sessions, agent, session_key="", *, ctx=None):
+        async def _mock_review(run, step, sessions, agent, session_key="", *, ctx=None, **_kw):
             nonlocal review_calls
             review_calls += 1
             if review_calls == 1:
@@ -216,6 +216,7 @@ class TestScenarioReviewRetrySuccessGetsReview:
             patch("kiro_crew.task_executor.self_review", side_effect=_mock_review),
             patch("kiro_crew.task_executor.git_coord") as mock_gc,
         ):
+            mock_gc.left_run_branch = AsyncMock(return_value=False)
             mock_gc.commit_step = AsyncMock(return_value="abc123")
             mock_gc.revert_step = AsyncMock()
             result = await runner._execute_single_task(run, run.tasks[0], "hist")
@@ -223,10 +224,7 @@ class TestScenarioReviewRetrySuccessGetsReview:
         # The step should pass (retry succeeded + second review passed)
         assert result is True
         assert run.tasks[0].status == StepStatus.PASSED
-        # self_review called once (the retry path calls execute_task which
-        # doesn't call self_review — only execute_single_task does)
-        # After retry success, the code just commits. No second review.
-        assert review_calls == 1
+        assert review_calls == 2
 
 
 # ── Working Memory Not Updated (Non-Git Runs) ──
@@ -364,7 +362,7 @@ class TestScenarioGitCommitAfterReviewRetry:
 
         review_count = 0
 
-        async def _review(run, step, sessions, agent, session_key="", *, ctx=None):
+        async def _review(run, step, sessions, agent, session_key="", *, ctx=None, **_kw):
             nonlocal review_count
             review_count += 1
             if review_count == 1:
@@ -391,8 +389,10 @@ class TestScenarioGitCommitAfterReviewRetry:
             patch("kiro_crew.task_executor.self_review", side_effect=_review),
             patch("kiro_crew.task_executor.git_coord") as mock_gc,
         ):
+            mock_gc.left_run_branch = AsyncMock(return_value=False)
             mock_gc.commit_step = AsyncMock(side_effect=_mock_commit)
             mock_gc.revert_step = AsyncMock()
+            mock_gc.snapshot = AsyncMock(return_value="tip")
             result = await runner._execute_single_task(run, run.tasks[0], "hist")
 
         assert result is True
@@ -572,7 +572,7 @@ class TestScenarioBuildStepPromptFallback:
         step = Step(index=1, title="Next", description="d")
         run.tasks = [step]
 
-        with patch("kiro_crew.task_executor.git_coord") as mock_gc:
+        with patch("kiro_crew.task_prompt.git_coord") as mock_gc:
             mock_gc.get_state_summary = AsyncMock(
                 return_value="## Git Log\n```\nabc1234 step 1: setup\n```"
             )

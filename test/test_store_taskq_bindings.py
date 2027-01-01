@@ -144,6 +144,7 @@ _MEMBERS: dict[str, tuple[str, str | None, str]] = {
     "renew_lease": ("function", "159082685ec1", "store"),
     "restamp_accepted_by": ("function", "b00a4740ad36", "store"),
     "run": ("coroutine", "73fb713b0e67", "store"),
+    "set_window": ("function", "a135f7954c24", "store"),
     "state_of": ("function", "b76f80fb2e09", "store_reads"),
     "storage_bytes": ("function", "898eb304ecf8", "store_work"),
     "storage_charge": ("function", "431f7367ff03", "store_work"),

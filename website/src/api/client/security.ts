@@ -126,6 +126,8 @@ export interface AwsConsentStatus {
   arn: string
   identityResolved: boolean
   identityDetail: string
+  /** The credentials did not work, so a new sign-in may help. */
+  signIn?: boolean
   granted: boolean
   /** Operator-facing explanation when `granted` is false. */
   reason: string
@@ -773,7 +775,8 @@ export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch:
     // Paid-AWS-service consent (Amazon Polly for TTS, Amazon Transcribe for STT).
     // The GET reports what would be billed AND performs the identity probe, so it
     // is the call that surfaces the account before the operator agrees to it.
-    awsConsent: (service: string, target?: { profile: string; region: string }) =>
+    // `fresh` asks AWS again instead of taking the answer of the last 30 seconds.
+    awsConsent: (service: string, target?: { profile: string; region: string }, fresh = false) =>
       fetch('/api/aws/consent?service=' + encodeURIComponent(service)
         // bedrock-kb only: the target lives in the add-source form until the
         // source is saved, so the card probes the requested target explicitly.
@@ -782,6 +785,7 @@ export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch:
         + (target && typeof target.profile === 'string' && typeof target.region === 'string'
           ? '&profile=' + encodeURIComponent(target.profile) + '&region=' + encodeURIComponent(target.region)
           : '')
+        + (fresh ? '&fresh=1' : '')
       ).then(j) as Promise<AwsConsentStatus>,
     grantAwsConsent: (service: string, shown: { profile: string; region: string; account: string }, target?: { profile: string; region: string }) =>
       post('/api/aws/consent', {

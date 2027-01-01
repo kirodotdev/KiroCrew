@@ -240,6 +240,167 @@ def test_cancel_all_sends_one_all_true_cancel_and_reports_each_job(
     ]
 
 
+def _stop_route(route: str) -> Any:
+    one = route == "cancel"
+    return routes.api_background_task_cancel if one else routes.api_background_task_cancel_all
+
+
+@pytest.mark.parametrize("route", ["cancel", "cancel_all"])
+@pytest.mark.parametrize(
+    ("caller", "told"),
+    [
+        ({"is_dashboard_user": True}, True),
+        # An agent's call carries the internal secret, an app's its token.
+        ({"is_dashboard_user": True, "internal_auth": True}, False),
+        ({"is_dashboard_user": True, "app": "mail"}, False),
+        ({}, False),
+    ],
+    ids=["person", "agent", "app", "unknown"],
+)
+def test_the_model_hears_of_a_persons_stop_before_the_job_stops(
+    wired, monkeypatch, _fresh_store, route, caller, told
+):
+    state, slot = wired
+    _fresh_store.upsert(
+        "sid-1", bt.BACKEND_KAS, "j", status=bt.STATUS_RUNNING, description="dev server"
+    )
+    # Kiro Crew is stopping this one already: its note named Kiro Crew.
+    _fresh_store.upsert("sid-1", bt.BACKEND_KAS, "own", status=bt.STATUS_RUNNING)
+    _fresh_store.get("sid-1", "own").stop_reason = bt.STOP_TIME_LIMIT
+    sent: list[tuple[str, dict]] = []
+
+    async def call(_p: Any, method: str, params: dict, _t: float) -> dict:
+        sent.append((method, params))
+        return {"queued": True} if method == bt.METHOD_STEER else {"jobs": []}
+
+    monkeypatch.setattr(bt, "provider_job_call", call)
+    request = _request(state, "/x", {"slot": slot.key, "task_id": "j"})
+    for key, value in caller.items():
+        request[key] = value
+    assert asyncio.run(_stop_route(route)(request)).status == 202
+
+    assert [method for method, _ in sent] == [bt.METHOD_STEER] * told + [bt.METHOD_JOB_CANCEL]
+    if told:
+        note = sent[0][1]["message"]
+        assert note.startswith("[notification/warning] A person stopped")
+        assert '"dev server" (j)' in note and "(own)" not in note
+        assert "Do not start it again" in note
+
+
+@pytest.mark.parametrize("route", ["cancel", "cancel_all"])
+def test_a_persons_stop_that_did_not_happen_is_taken_back(wired, monkeypatch, _fresh_store, route):
+    state, slot = wired
+    _fresh_store.upsert("sid-1", bt.BACKEND_KAS, "j", status=bt.STATUS_RUNNING)
+    notes: list[str] = []
+
+    async def call(_p: Any, method: str, params: dict, _t: float) -> dict:
+        if method == bt.METHOD_STEER:
+            notes.append(params["message"])
+            return {"queued": True}
+        raise bt.JobCallError("no")
+
+    monkeypatch.setattr(bt, "provider_job_call", call)
+    request = _request(state, "/x", {"slot": slot.key, "task_id": "j"})
+    request["is_dashboard_user"] = True
+    assert asyncio.run(_stop_route(route)(request)).status == 502
+    assert len(notes) == 2 and "it still runs" in notes[1]
+
+
+@pytest.mark.parametrize("route", ["cancel", "cancel_all"])
+@pytest.mark.parametrize(("confirmed", "ends"), [(False, False), (False, True), (True, False)])
+def test_a_persons_stop_the_engine_did_not_confirm_is_said_so(
+    wired, monkeypatch, _fresh_store, route, confirmed, ends
+):
+    """The engine took the stop, so the job is neither stopped nor left alone yet."""
+    state, slot = wired
+    for job in ("j", "done"):
+        _fresh_store.upsert("sid-1", bt.BACKEND_KAS, job, status=bt.STATUS_RUNNING)
+    notes: list[str] = []
+
+    async def call(_p: Any, method: str, params: dict, _t: float) -> dict:
+        if method == bt.METHOD_STEER:
+            notes.append(params["message"])
+            return {"queued": True}
+        if ends:
+            _fresh_store.upsert("sid-1", bt.BACKEND_KAS, "j", status=bt.STATUS_CANCELLED)
+        jobs = [{"jobId": "j", "wasRunning": True, "confirmed": confirmed}]
+        if route == "cancel_all":
+            jobs.append({"jobId": "done", "wasRunning": True, "confirmed": True})
+        return {"jobs": jobs}
+
+    monkeypatch.setattr(bt, "provider_job_call", call)
+    request = _request(state, "/x", {"slot": slot.key, "task_id": "j"})
+    request["is_dashboard_user"] = True
+    assert asyncio.run(_stop_route(route)(request)).status == 202
+    if confirmed or ends:
+        assert len(notes) == 1
+    else:
+        assert len(notes) == 2 and "(j)" in notes[1] and "(done)" not in notes[1]
+        assert "accepted the stop" in notes[1] and "it may still run" in notes[1]
+        assert "could not stop" not in notes[1]
+
+
+def test_an_unconfirmed_stop_of_a_job_that_started_meanwhile_is_told(
+    wired, monkeypatch, _fresh_store
+):
+    state, slot = wired
+    notes: list[str] = []
+
+    async def call(_p: Any, method: str, params: dict, _t: float) -> dict:
+        if method == bt.METHOD_STEER:
+            notes.append(params["message"])
+            return {"queued": True}
+        _fresh_store.upsert("sid-1", bt.BACKEND_KAS, "late", status=bt.STATUS_RUNNING)
+        return {"jobs": [{"jobId": "late", "wasRunning": True, "confirmed": False}]}
+
+    monkeypatch.setattr(bt, "provider_job_call", call)
+    request = _request(state, "/x", {"slot": slot.key})
+    request["is_dashboard_user"] = True
+    asyncio.run(routes.api_background_task_cancel_all(request))
+    assert len(notes) == 1 and "(late)" in notes[0] and "accepted the stop" in notes[0]
+
+
+def test_a_failed_stop_all_sends_one_note_for_every_job_that_still_runs(
+    wired, monkeypatch, _fresh_store
+):
+    """The person's reply waits for the note, and an engine that does not answer lets each
+    note wait its whole limit: one a job would add up."""
+    state, slot = wired
+    for job in ("a", "b", "c"):
+        _fresh_store.upsert("sid-1", bt.BACKEND_KAS, job, status=bt.STATUS_RUNNING)
+    notes: list[str] = []
+
+    async def call(_p: Any, method: str, params: dict, _t: float) -> dict:
+        if method == bt.METHOD_STEER:
+            notes.append(params["message"])
+            return {"queued": True}
+        _fresh_store.upsert("sid-1", bt.BACKEND_KAS, "c", status=bt.STATUS_COMPLETED)
+        raise bt.JobCallError("no answer", timed_out=True)
+
+    monkeypatch.setattr(bt, "provider_job_call", call)
+    request = _request(state, "/x", {"slot": slot.key})
+    request["is_dashboard_user"] = True
+    asyncio.run(routes.api_background_task_cancel_all(request))
+
+    assert len(notes) == 2
+    assert "(a)" in notes[1] and "(b)" in notes[1] and "(c)" not in notes[1]
+    assert "they still run" in notes[1]
+
+
+@pytest.mark.parametrize("count", [1, 4, 40])
+def test_a_note_about_many_jobs_names_every_one(count: int):
+    """The descriptions share the note's length. A cut of the joined list lost the last jobs."""
+    from kiro_crew.dashboard import background_stop_notices as notices
+
+    jobs = [
+        bt.BackgroundTask(id=f"job-{n}", backend="kas", description="d" * 200) for n in range(count)
+    ]
+    named = notices._named(jobs)
+
+    assert all(f"({job.id})" in named for job in jobs)
+    assert named.count("d" * 20) >= count and len(named) < 700 + 40 * count
+
+
 def test_cancel_all_refuses_where_one_cancel_would(wired, monkeypatch, _fresh_store):
     """The preview off, a backend without cancel, no session and an engine error each
     answer as the one-task cancel does, and none of them reaches the engine."""

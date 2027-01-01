@@ -1,5 +1,6 @@
 # The terminal usage report counts the whole install's spend and prints no unreported figure as zero
 
+Summary: `kirocrew usage` counts the whole install's spend (every billed turn, background and subagent turns included) and prints no figure a cell's harness does not report as zero, the Daily History table's per-day rule applied per cell.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-14
 

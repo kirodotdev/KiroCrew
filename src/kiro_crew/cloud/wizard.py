@@ -154,6 +154,7 @@ def _stream_progress(
 ) -> None:
     """Poll + print stack events and on-box bootstrap log until the worker ends."""
     started = last_output = _now()
+    wait_named = False
     while worker.is_alive():
         printed = False
         # 1) New stack resource events.
@@ -170,6 +171,15 @@ def _stream_progress(
                 printed = True
                 if ev["reason"] and (marker or "COMPLETE" not in ev["status"]):
                     ui.detail(f"      {ev['reason'][:200]}")
+                if ev["resource"] == "WaitCondition" and ev["status"] == "CREATE_IN_PROGRESS":
+                    if not wait_named:
+                        # 25 minutes: the WaitCondition's Timeout in kirocrew-ec2.yaml.
+                        # "About": AWS may end the wait shortly after its Timeout.
+                        ui.detail(
+                            "      (AWS waits here until the instance reports that its setup"
+                            " is done, and gives up about 25 minutes after this step began)"
+                        )
+                    wait_named = True
                 # The event's physical id IS the instance id; the stack's
                 # InstanceId output only exists once the WaitCondition completes.
                 if ev["resource"] == "Instance" and ev["physical_id"]:

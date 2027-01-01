@@ -35,6 +35,7 @@ from kiro_crew.dashboard.handlers.mcp import (
 )
 from kiro_crew.mcp_cleanup import mcp_entry_is_muted
 from kiro_crew.mcp_discovery import MCP_REDACTED_HEADER_VALUE, redact_mcp_headers
+from kiro_crew.mcp_file_save import read_mcp_text
 from kiro_crew.mcp_provenance import MARKER_KEY, MOUNT_ONLY_KEY
 from kiro_crew.mcp_server_policy import policy_refusal_response
 from kiro_crew.mcp_utils import (
@@ -475,7 +476,7 @@ def _build_update_spec(
 def _load_kirocrew_config_strict() -> dict | None:
     """Load ``<data home>/mcp.json`` distinguishing MISSING from BROKEN.
 
-    Returns ``{}`` when the file doesn't exist (a fresh add is fine), the
+    Returns ``{}`` when the file doesn't exist or is empty (a fresh add is fine), the
     parsed object when it's valid, and ``None`` when the file exists but
     is malformed.  A file that exists but cannot be read (held by another
     program, no permission) raises its ``OSError``: it may be valid, so the
@@ -486,13 +487,13 @@ def _load_kirocrew_config_strict() -> dict | None:
     success.
     """
     try:
-        text = _mcp._kirocrew_mcp_json().read_text(encoding="utf-8")
+        text = read_mcp_text(_mcp._kirocrew_mcp_json())
     except FileNotFoundError:
         return {}
     except UnicodeDecodeError:
         return None
     try:
-        data = loads_user_json(text)
+        data = loads_user_json(text, blank_ok=True)
     except json.JSONDecodeError:
         return None
     if not isinstance(data, dict):
@@ -534,6 +535,7 @@ async def _record_owner_servers(entries: dict[str, dict]) -> None:
     except Exception:  # noqa: BLE001 -- the add itself already landed
         logger.warning("could not record owner MCP servers %s", sorted(entries), exc_info=True)
         return
+    await crew_oauth.cancel_owner_sign_ins(dropped)
     await crew_oauth.forget_owner_grants(dropped)
 
 
@@ -715,7 +717,7 @@ async def api_mcp_custom_add(request: web.Request) -> web.Response:
             entries[name] = entry
         # The secure store write applies an owner-only DACL to its temp file on
         # Windows — blocking filesystem work kept off the event loop.
-        await _mcp._offload_config_write(_mcp._atomic_write, _mcp._kirocrew_mcp_json(), data)
+        await _mcp._offload_named_write(_mcp._atomic_write, _mcp._kirocrew_mcp_json(), data)
 
     if enable:
         # A Connections card adds its entry here and then starts the sign-in for it.
@@ -771,6 +773,22 @@ async def api_mcp_custom_get(request: web.Request) -> web.Response:
         if secret_map in spec:
             spec[secret_map] = redact_mcp_headers(spec[secret_map])
     return web.json_response({"name": name, "spec": spec, "enabled": enabled})
+
+
+async def _apply_to_broker(request: web.Request) -> None:
+    """Have the running broker take an edited launch before the save answers.
+
+    The page then says that new chats have it. The wait is bounded and a failure only
+    leaves the change to the watch's next poll, so the save itself never fails here.
+    """
+    apply = getattr(request.app.get("state"), "_mcp_declarations_apply", None)
+    if apply is None:
+        return
+    try:
+        if not await apply():
+            logger.info("mcp: the broker takes the edited server at its next poll")
+    except Exception:  # noqa: BLE001 -- the save landed; the next poll applies it
+        logger.warning("mcp: could not apply the edited server now", exc_info=True)
 
 
 async def api_mcp_custom_update(request: web.Request) -> web.Response:
@@ -844,7 +862,7 @@ async def api_mcp_custom_update(request: web.Request) -> web.Response:
             return blocked
         # Same offload rationale as the add path: the store write is blocking
         # file IO (owner-only lockdown included, in-process on Windows).
-        replaced = await _mcp._offload_config_write(_replace_kirocrew_spec, name, spec)
+        replaced = await _mcp._offload_named_write(_replace_kirocrew_spec, name, spec)
     if not replaced:
         return web.json_response({"error": f"server '{name}' not found"}, status=404)
 
@@ -855,6 +873,7 @@ async def api_mcp_custom_update(request: web.Request) -> web.Response:
         and not mcp_entry_is_muted(existing)
         and _launch_spec(spec) != _launch_spec(existing)
     ):
+        await _apply_to_broker(request)
         _tell_running_sessions(request, await asyncio.to_thread(_loaded_by_new_sessions, [name]))
 
     sel().log_api_access(

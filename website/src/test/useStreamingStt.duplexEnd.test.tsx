@@ -118,6 +118,18 @@ it('a withdrawal the State tells first: the last sound stays here, the socket cl
   unmount()
 })
 
+it("keeps no words of a socket its caller opened: the caller shows them, and can take them back", async () => {
+  const { useStreamingStt } = await import('../hooks/useStreamingStt')
+  const onFinal = vi.fn()
+  const { result, unmount } = renderHook(() => useStreamingStt({ onPartial: vi.fn(), onFinal }))
+  await act(async () => { await result.current.start({ socket: () => new Socket('ws://its-own') as unknown as WebSocket }) })
+  const [own] = Socket.all
+  await act(async () => { for (const frame of [{ type: 'ready' }, { type: 'final', text: 'my key is 1234' }, { type: 'partial', text: 'open' }]) own.frame(frame) })
+  await act(async () => { own.close() })
+  expect(onFinal.mock.calls.map(call => call[0]).join(' ')).not.toContain('1234')
+  unmount()
+})
+
 it('an empty partial takes back what was heard', async () => {
   const { useStreamingStt } = await import('../hooks/useStreamingStt')
   const onPartial = vi.fn()

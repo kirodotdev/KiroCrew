@@ -52,13 +52,16 @@ async def test_each_chat_window_has_its_own_owner_that_names_no_chat() -> None:
 async def test_the_window_settings_are_held_to_their_range() -> None:
     from kiro_crew.config.sections_browser import BrowserWindowsConfig
 
-    assert BrowserWindowsConfig.from_raw(None) == BrowserWindowsConfig(4, 15)
+    assert BrowserWindowsConfig.from_raw(None) == BrowserWindowsConfig(12, None)
     assert BrowserWindowsConfig.from_raw({"max_open": 0, "idle_minutes": 99999}) == (
         BrowserWindowsConfig(1, 24 * 60)
     )
     assert BrowserWindowsConfig.from_raw({"max_open": "x", "idle_minutes": True}) == (
-        BrowserWindowsConfig(4, 15)
+        BrowserWindowsConfig(12, None)
     )
+    # An owner's own time counts as it did; 0 is no time.
+    assert BrowserWindowsConfig.from_raw({"idle_minutes": 15}).idle_minutes == 15
+    assert BrowserWindowsConfig.from_raw({"idle_minutes": 0}).idle_minutes is None
 
 
 # ── per-owner workers in the supervisor ──
@@ -198,6 +201,10 @@ class _Relay:
         self.opened: list[str] = []
         self.tags: list[str] = []
         self.closed = False
+        self.bare_contexts: dict[str, str] = {}
+
+    def session_context(self, key: str) -> str:
+        return ""
 
     async def open_agent_tab(self, context: str = "", tag: str = "", on_open: Any = None) -> str:
         self.opened.append(context)
@@ -370,19 +377,26 @@ async def test_past_the_cap_an_op_waits_for_a_window_to_close_then_is_admitted()
     assert await windows.admit("b", relay, loop.time(), 2) is None
 
 
+def _with_a_tab(key: str, relay: _Relay, tab: int = 1) -> None:
+    """A window with no tab left is one the person closed: its place is free."""
+    relay.opened += [""] * (tab - len(relay.opened))
+    hub_mod.get_live_hub().bind_target(key, f"T{tab}")
+
+
 async def test_past_the_deadline_the_cap_answers_browser_busy_with_what_frees_a_slot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sup = _Sup()
     monkeypatch.setattr(windows, "limits", lambda: (1, 900.0))
     assert await browser_windows.enter("a", sup) is None
+    _with_a_tab("a", sup.relay)
     browser_windows.leave("a")
     monkeypatch.setattr(browser_windows, "LOCK_WAIT_S", 0.01)  # flake-ok: the slot is never freed
     busy = await browser_windows.enter("b", sup)
     assert busy == {
         "ok": False,
         "code": "browser_busy",
-        "error": windows.FULL_TEXT.format(n=1),
+        "error": windows.full_text(1, short=False, on_screen=True),
     }
     assert "browser.windows.max_open" in busy["error"]
     # A refused op has no ``leave``, so it left no idle timeout behind.
@@ -404,6 +418,7 @@ async def test_a_waiter_from_before_a_restart_keeps_the_new_browsers_windows(
     old, new = sup.relay, _Relay()
     monkeypatch.setattr(windows, "limits", lambda: (1, 900.0))
     assert await browser_windows.enter("a", sup) is None
+    _with_a_tab("a", old)
     browser_windows.leave("a", old)
     # B waits for A's slot on the old browser.
     monkeypatch.setattr(browser_windows, "LOCK_WAIT_S", 0.3)  # flake-ok: B is refused, never freed
@@ -412,6 +427,7 @@ async def test_a_waiter_from_before_a_restart_keeps_the_new_browsers_windows(
     # The browser restarts; C enters on the new one, which frees A's stale slot.
     sup.relay = new
     assert await windows.admit("c", new, asyncio.get_running_loop().time(), 1) is None
+    _with_a_tab("c", new, 2)
     # B judges against the new browser: C's window stays, and B stays out.
     busy = await await_until(waiter, what="B's refused admit")
     assert busy is not None and busy["code"] == "browser_busy"
@@ -430,6 +446,7 @@ async def test_a_cancel_while_waiting_to_be_admitted_again_lets_the_lock_go(
     # A's window goes away meanwhile, and B takes the only slot.
     windows.closed("a")
     assert await windows.admit("b", sup.relay, asyncio.get_running_loop().time(), 1) is None
+    _with_a_tab("b", sup.relay)
     lock.release()
     await until_parked_on_waiters()  # the second op holds the lock, waiting for a slot
     assert lock.locked()
@@ -766,7 +783,7 @@ async def test_an_idle_close_waits_for_a_quick_ask_still_open(
         return True
 
     monkeypatch.setattr(browser_windows, "close_window", _close)
-    monkeypatch.setattr(windows, "limits", lambda: (4, 0.0))
+    monkeypatch.setattr(windows, "limits", lambda: (4, 0.001))
     relay = _Relay()
     hub = hub_mod.get_live_hub()
     hub.bind_target("asking", "T1")
@@ -804,7 +821,7 @@ async def test_an_idle_window_closes_and_one_in_use_is_kept(
         return True
 
     monkeypatch.setattr(browser_windows, "close_window", _close)
-    monkeypatch.setattr(windows, "limits", lambda: (4, 0.0))
+    monkeypatch.setattr(windows, "limits", lambda: (4, 0.001))
     relay = _Relay()
     loop = asyncio.get_running_loop()
     for key in ("idle", "busy"):
@@ -842,7 +859,7 @@ async def test_an_idle_close_keeps_a_window_while_any_of_its_tabs_plays(
     relay = _PlayRelay()
     monkeypatch.setattr(browser_windows, "close_window", _close)
     monkeypatch.setattr(browser_live, "_current_relay", lambda: relay)
-    monkeypatch.setattr(windows, "limits", lambda: (4, 0.0))
+    monkeypatch.setattr(windows, "limits", lambda: (4, 0.001))
     hub = hub_mod.get_live_hub()
     hub.bind_target("chat-a", "T-video")
     hub.bind_target("chat-a", "T-page")  # the chat moved on; the video plays behind
@@ -874,7 +891,7 @@ async def test_media_holds_a_window_for_a_bounded_number_of_idle_periods(
     relay = _LoopRelay()
     monkeypatch.setattr(browser_windows, "close_window", _close)
     monkeypatch.setattr(browser_live, "_current_relay", lambda: relay)
-    monkeypatch.setattr(windows, "limits", lambda: (4, 0.0))
+    monkeypatch.setattr(windows, "limits", lambda: (4, 0.001))
     hub_mod.get_live_hub().bind_target("chat-a", "T-loop")
     assert await windows.admit("chat-a", relay, asyncio.get_running_loop().time(), 4) is None
     for _ in range(browser_windows.MEDIA_HOLD_MAX):

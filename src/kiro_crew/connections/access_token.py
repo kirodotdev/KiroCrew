@@ -266,10 +266,11 @@ def _read_store_servers() -> Mapping[str, Any]:
     Raises ``OSError`` or ``ValueError`` when the file is there and cannot be read.
     """
     from kiro_crew.config.paths import data_home
+    from kiro_crew.mcp_file_save import read_mcp_text
     from kiro_crew.user_json import loads_user_jsonc
 
     try:
-        data = loads_user_jsonc((data_home() / "mcp.json").read_text(encoding="utf-8"))
+        data = loads_user_jsonc(read_mcp_text(data_home() / "mcp.json"))
     except FileNotFoundError:
         return {}
     servers = data.get("mcpServers", {}) if isinstance(data, dict) else None

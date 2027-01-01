@@ -49,10 +49,20 @@ function entry(port, address, secret) {
   return [listenerSecretPath(HOME, port, address, path), secret];
 }
 
-function secretsFor(backendUrl, files, reads = []) {
+const V4_LO = { address: "127.0.0.1", family: "IPv4", internal: true };
+const V6_LO = { address: "::1", family: "IPv6", internal: true };
+const V4_LAN = { address: "192.0.2.10", family: "IPv4", internal: false };
+const V6_LINK = { address: "fe80::1", family: "IPv6", internal: false };
+const WITH_IPV6 = { lo: [V4_LO, V6_LO], eth0: [V4_LAN] };
+
+// The interfaces are given, so a refusal here never depends on the machine that
+// runs the suite having IPv6.
+function secretsFor(backendUrl, files, reads = [], interfaces = WITH_IPV6) {
   const target = dialTarget(backendUrl);
   assert.ok(target, `dialTarget must accept ${backendUrl}`);
-  return listenerSecretsFor({ target, home: HOME, path, fs: fakeFsOver(files, reads) });
+  return listenerSecretsFor({
+    target, home: HOME, path, fs: fakeFsOver(files, reads), networkInterfaces: () => interfaces,
+  });
 }
 
 describe("dialTarget", () => {
@@ -184,6 +194,42 @@ describe("listenerSecretsFor", () => {
     const reads = [];
     assert.equal(secretsFor("http://localhost:5476", new Map(), reads), null);
     assert.ok(reads.length > 0, "it looked before refusing");
+  });
+});
+
+describe("listenerSecretsFor on a host with IPv6 off", () => {
+  const WITHOUT_IPV6 = { lo: [V4_LO], eth0: [V4_LAN] };
+  const v4Only = () => new Map([entry("5476", "127.0.0.1", "v4-secret")]);
+
+  it("sends the v4 entry for a name, because nothing can hold ::1", () => {
+    for (const name of AMBIGUOUS_LOOPBACK_NAMES) {
+      assert.deepEqual(secretsFor(`http://${name}:5476`, v4Only(), [], WITHOUT_IPV6), ["v4-secret"]);
+    }
+  });
+
+  it("still needs the v4 entry", () => {
+    const files = new Map([entry("5476", "::1", "v6-secret")]);
+    assert.equal(secretsFor("http://localhost:5476", files, [], WITHOUT_IPV6), null);
+    assert.equal(secretsFor("http://localhost:5476", new Map(), [], WITHOUT_IPV6), null);
+  });
+
+  it("still needs its own entry for a v6 literal", () => {
+    assert.equal(secretsFor("http://[::1]:5476", v4Only(), [], WITHOUT_IPV6), null);
+  });
+
+  it("REFUSES a name while any interface has an IPv6 address", () => {
+    // `::1` missing from `lo` alone does not prove the family is off.
+    assert.equal(secretsFor("http://localhost:5476", v4Only(), [], { lo: [V4_LO], eth0: [V4_LAN, V6_LINK] }), null);
+    assert.equal(secretsFor("http://localhost:5476", v4Only(), [], WITH_IPV6), null);
+  });
+
+  it("REFUSES a name when the interfaces cannot be read or none is listed", () => {
+    assert.equal(secretsFor("http://localhost:5476", v4Only(), [], {}), null);
+    const target = dialTarget("http://localhost:5476");
+    const secrets = listenerSecretsFor({
+      target, home: HOME, path, fs: fakeFsOver(v4Only()), networkInterfaces: () => { throw new Error("EPERM"); },
+    });
+    assert.equal(secrets, null);
   });
 });
 

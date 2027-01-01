@@ -106,6 +106,66 @@ def test_what_a_read_raises_ends_the_pass_and_is_raised(silent):
     assert seen == ["a", "b"]
 
 
+def test_a_pass_waits_longer_for_a_file_that_has_answered(tmp_path, silent, monkeypatch):
+    path = tmp_path / "long.jsonl"
+    path.write_text("first\nmore\n")
+
+    def _read(item: str) -> str:
+        with asked(path) as ask, open(path, "rb") as handle:
+            handle.readline()
+            ask.heard_from(handle)
+            silent.hold(item)
+        return item
+
+    def _one_wait(ended: threading.Event, seconds: float) -> None:
+        silent.wait(ended, seconds)
+        silent.answer()
+
+    silent.names = {"long"}
+    monkeypatch.setattr(history_patience, "_wait", _one_wait)
+    assert read_each(_read, ["long"]) == [("long", "long")]
+    assert silent.now >= history_patience.SILENT_AFTER_S
+
+
+def test_a_silent_file_after_a_slow_one_gets_its_own_limit(tmp_path, silent, monkeypatch):
+    waits: list[float] = []
+
+    def _one_wait(ended: threading.Event, seconds: float) -> None:
+        waits.append(seconds)
+        silent.wait(ended, seconds)
+
+    monkeypatch.setattr(history_patience, "_wait", _one_wait)
+    path = tmp_path / "long.jsonl"
+    path.write_text("first\nmore\n")
+
+    def _read(item: str) -> str:
+        with asked(path) as ask, open(path, "rb") as handle:
+            ask.heard_from(handle)
+            silent.waiting.set()
+            wait_until(lambda: len(waits) > 1)
+        return item
+
+    assert read_each(_read, ["long"]) == [("long", "long")]
+    assert max(waits) <= history_patience.SILENT_AFTER_S
+
+
+def test_the_files_of_one_chat_get_their_whole_time_in_one_wait(monkeypatch):
+    waits: list[float] = []
+
+    def _one_wait(ended: threading.Event, seconds: float) -> None:
+        waits.append(seconds)
+        wait_until(ended.is_set)
+
+    def _read(item: str) -> str:
+        wait_until(lambda: waits)
+        return item.upper()
+
+    monkeypatch.setattr(history_patience, "time", SimpleNamespace(monotonic=lambda: 0.0))
+    monkeypatch.setattr(history_patience, "_wait", _one_wait)
+    assert read_each(_read, ["a", "b"], patient=True) == [("a", "A"), ("b", "B")]
+    assert waits == [history_patience.ANSWER_LIMIT_S]
+
+
 def test_a_host_with_no_thread_left_reads_on_the_callers(silent, monkeypatch):
     class _Refused(threading.Thread):
         def start(self) -> None:

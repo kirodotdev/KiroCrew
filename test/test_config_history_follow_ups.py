@@ -29,7 +29,7 @@ from test_bots_missing import (
 from kiro_crew import cli_config_restore
 from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.cli_config import _config_cmd
-from kiro_crew.config import bots_missing, config_history
+from kiro_crew.config import bots_missing, config_history, config_put_back
 from kiro_crew.config import loosening_provenance as lp
 from kiro_crew.config import owner_marks
 from kiro_crew.config.loader import KiroCrewConfig, config_path, update_config_locked
@@ -90,7 +90,8 @@ async def test_an_undo_is_offered_only_when_the_writer_takes_it(
 
 
 @pytest.mark.asyncio
-async def test_the_card_asks_over_a_version_renamed_since_it_was_found(monkeypatch) -> None:
+@pytest.mark.parametrize("times", [1, 3], ids=["once", "at each lookup"])
+async def test_the_card_asks_over_a_version_renamed_since_it_was_found(monkeypatch, times) -> None:
     """A save renames the kept version between its lookup and the card's question."""
     monkeypatch.setattr(lp, "enforcement_active", lambda: False)
     state = _State()
@@ -105,11 +106,13 @@ async def test_the_card_asks_over_a_version_renamed_since_it_was_found(monkeypat
     def renamed_after(version: str):
         found = real(version)
         calls.append(version)
-        if found is not None and len(calls) == 1:
+        if found is not None and len(calls) <= times:
             copy = found[0]
             rename_with_retry(
                 copy.path,
-                copy.path.with_name(f"{copy.since:%Y%m%dT%H%M%S%fZ}-5us-{version}.json"),
+                copy.path.with_name(
+                    f"{copy.since:%Y%m%dT%H%M%S%fZ}-{4 + len(calls)}us-{version}.json"
+                ),
             )
         return found
 
@@ -446,7 +449,10 @@ def test_the_printed_undo_ends_the_template(monkeypatch, capsys, loaded) -> None
         (False, "my template", 'config set agent.default_agent "my template"'),
         (False, "my-template", "config set agent.default_agent my-template"),
         (True, "50%$HOME", "config set agent.default_agent '50%$HOME'"),
-        (False, "50%$HOME", "set agent.default_agent back with `kirocrew config edit`"),
+        (False, "50%$HOME", 'back to "50%$HOME" with `kirocrew config edit`'),
+        (False, "café%", 'back to "café%" with `kirocrew config edit`'),
+        (True, "１２", "config set agent.default_agent '\"１２\"'"),
+        (True, "a\x1b[2Jb", r'back to "a\u001b[2Jb" with `kirocrew config edit`'),
     ],
 )
 def test_the_printed_undo_is_quoted_for_the_terminal(
@@ -456,6 +462,31 @@ def test_the_printed_undo_is_quoted_for_the_terminal(
     monkeypatch.setattr(cli_config_restore, "IS_POSIX", posix)
     cli_config_restore._print_template_undo(None, name)
     assert printed in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name", ["007", "12", "１２", "1.5", "true", "null", "inf"])
+def test_the_printed_undo_takes_a_name_that_config_set_reads_as_a_value(
+    monkeypatch, capsys, name
+) -> None:
+    monkeypatch.setattr(cli_config_restore, "IS_POSIX", True)  # Windows prints no command
+    rows = {"helper": {**_HELPER, "kiro_agent": name}}
+    wanted, _ = _before_0_10_put_back(monkeypatch, capsys, rows=rows)
+    assert KiroCrewConfig.load().agent.default_agent == name
+    # The later copy of the same id carries no template, so its undo names this one.
+    config_path().write_bytes(_written_by("0.9.3", rows=rows))
+    _restore(wanted)
+    said = capsys.readouterr().out
+    assert KiroCrewConfig.load().agent.default_agent != name
+    _undo(said)
+    assert KiroCrewConfig.load().agent.default_agent == name
+
+
+def test_on_windows_such_a_name_is_set_in_the_editor(monkeypatch, capsys) -> None:
+    """No quoting of a JSON string arrives whole through both of its shells."""
+    monkeypatch.setattr(cli_config_restore, "IS_POSIX", False)
+    cli_config_restore._print_template_undo(None, "007")
+    said = capsys.readouterr().out
+    assert 'set agent.default_agent back to "007" with `kirocrew config edit`.' in said
 
 
 _OTHER = {"kiro_agent": "other template", "member_id": "id-2"}
@@ -548,6 +579,93 @@ def test_a_template_carry_is_decided_with_config_local_json(
     assert ("To undo this" in said) is again
     assert (config_path().read_bytes() != _written_by("0.10.1")) is again
     assert (KiroCrewConfig.load().agent.default_agent == "my-template") is again
+
+
+@pytest.mark.parametrize("held", [0, 2], ids=["free", "held for two reads"])
+def test_a_config_local_json_that_windows_holds_is_read_again(monkeypatch, capsys, held) -> None:
+    """Only that file gives the default Bot its template; a sharing violation is not "none"."""
+    from kiro_crew import atomic_write, platform_compat
+    from kiro_crew.config import loader_locations
+
+    config_path().parent.mkdir(parents=True, exist_ok=True)
+    local = loader_locations.config_local_path()
+    local.write_text(json.dumps({"agents": {"helper": _HELPER}}), encoding="utf-8")
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+    real, left = loader_locations.read_endorsed_config_text, [held]
+
+    def read(path, **kwargs):
+        if path == local and left[0]:
+            left[0] -= 1
+            raise PermissionError(13, "The process cannot access the file")
+        return real(path, **kwargs)
+
+    # Through the facade, which patches every holder of the name.
+    monkeypatch.setattr("kiro_crew.config.loader.read_endorsed_config_text", read)
+    bare = {"rows": {"kirocrew": {}, "helper": {"member_id": "id-1"}}}
+    brought = config_put_back.template_brought(json.loads(_written_by("0.9.3", **bare)))
+    assert brought == "my-template" and left == [0]
+
+
+# ── a retired default that only one of two equal versions would lose ──
+
+
+def _loaded_after_a_restore(monkeypatch, *, restored: bytes, over: bytes) -> KiroCrewConfig:
+    monkeypatch.setattr(lp, "enforcement_active", lambda: False)
+    config_path().parent.mkdir(parents=True, exist_ok=True)
+    config_history.keep(restored, 1_700_000_000)
+    config_path().write_bytes(over)
+    _restore(config_history.copies()[-1].digest)
+    return KiroCrewConfig.load()
+
+
+_INDEX_OFF = {"memory": {"index": {"mode": "off"}}}
+
+
+@pytest.mark.parametrize(
+    "restored, over, said",
+    [("0.16.0", "0.15.2", False), ("0.15.2", "0.16.0", True)],
+    ids=["the newer over the older", "the older over the newer"],
+)
+def test_the_memory_index_stays_off_after_a_restore(
+    monkeypatch, capsys, restored, over, said
+) -> None:
+    config = _loaded_after_a_restore(
+        monkeypatch,
+        restored=_written_by(restored, **_INDEX_OFF),
+        over=_written_by(over, **_INDEX_OFF),
+    )
+    assert config.memory.index.mode == "off"
+    assert ("already in effect" in capsys.readouterr().out) is said
+
+
+def test_an_older_file_put_back_for_its_template_keeps_the_index_off(monkeypatch) -> None:
+    config = _loaded_after_a_restore(
+        monkeypatch,
+        restored=_written_by("0.9.3", **_INDEX_OFF),
+        over=_written_by("0.16.0", **_INDEX_OFF),
+    )
+    assert (config.agent.default_agent, config.memory.index.mode) == ("my-template", "off")
+
+
+def test_the_index_still_comes_on_where_neither_file_holds_a_choice(monkeypatch, capsys) -> None:
+    config = _loaded_after_a_restore(
+        monkeypatch,
+        restored=_written_by("0.15.1", **_INDEX_OFF),
+        over=_written_by("0.15.2", **_INDEX_OFF),
+    )
+    assert "already in effect" in capsys.readouterr().out
+    assert config.memory.index.mode == "on"
+
+
+def test_an_unused_api_key_is_still_put_to_use_after_a_restore(monkeypatch) -> None:
+    """A false from a release without the key controls was never the owner's: a decision."""
+    config = _loaded_after_a_restore(
+        monkeypatch,
+        restored=_written_by("0.15.2", agent={"kas_api_key_sign_in": False}),
+        over=_written_by("0.15.2", agent={"kas_api_key_sign_in": True}),
+    )
+    assert config.agent.kas_api_key_sign_in is True
 
 
 def test_an_ordinary_restore_says_nothing_of_the_template(monkeypatch, capsys) -> None:

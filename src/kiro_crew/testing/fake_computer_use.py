@@ -51,6 +51,7 @@ from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
     CLICK_METHOD_GLOBAL,
+    CLICK_METHOD_SKY_CLICK,
     DRAG_SHAPE_NOTE,
     ERR_ACTION_FAILED,
     ERR_APP_NOT_FOUND,
@@ -189,6 +190,7 @@ class FakeNode:
     traits: tuple[str, ...] = ()
     focused: bool = False
     on: "bool | None" = None
+    mixed: bool = False
     described: bool = False
 
     @property
@@ -323,6 +325,8 @@ class FakeComputerUseBackend(ComputerUseBackend):
     #: The fake stands in for a native driver that confines points itself; the
     #: shared bounds floor is tested against backends that do not.
     confines_points_natively = True
+    #: Its walks take no time.
+    ends_walk_in_time = True
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
@@ -579,7 +583,7 @@ class FakeComputerUseBackend(ComputerUseBackend):
                     ),
                 )
             return DriverResult(ok=True, text=f"pressed element {rec.index}", app=app)
-        if req.method not in (CLICK_METHOD_APP_POST, CLICK_METHOD_GLOBAL):
+        if req.method not in (CLICK_METHOD_APP_POST, CLICK_METHOD_SKY_CLICK, CLICK_METHOD_GLOBAL):
             return DriverResult(ok=False, text=ERR_UNKNOWN_CLICK_METHOD.format(method=req.method))
         if req.point is None:
             return DriverResult(ok=False, text=ERR_POINT_REQUIRED.format(method=req.method))
@@ -833,6 +837,7 @@ def _walk(
                 traits=node.visible_traits,
                 focused=node.focused,
                 on=node.on,
+                mixed=node.mixed,
                 described=node.described,
             )
         )

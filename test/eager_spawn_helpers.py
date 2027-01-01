@@ -72,6 +72,7 @@ def _mock_state(slot: _ChatSlot) -> DashboardState:
     state.sessions.remove = AsyncMock()
     state.sessions.remove_if_unclaimed = AsyncMock(return_value=True)
     state.sessions.resumable_hint = MagicMock(return_value=True)
+    state.sessions.get_mirror_link = MagicMock(return_value=None)
     return state
 
 

@@ -1,4 +1,22 @@
-"""Count repeated app token exchange refusals instead of writing a row for each.
+"""Count repeated app token refusals instead of writing a row for each.
+
+Two refusals are counted: the token exchange's and the scope check's. The scope check
+(``token_auth_app_scope._enforce_app_scope``) refuses an app token on a path outside its
+grant, and wrote two rows for each refusal. An app that polls a route its owner has not
+approved yet is refused on every poll, so its streak follows the same rules below with
+these differences. The key is (app, reason, ``forwarded``, method and path), and the
+first refusal of a streak writes both rows it wrote before. The summary row is an
+``app_scope_check`` row whose ``resources`` is the path and whose ``metadata.method`` is
+the method. A minted token ends no scope streak: an app may mint a new token after each
+403. And a new key that finds the table full, a path longer than
+:data:`MAX_COUNTED_PATH`, a method longer than :data:`MAX_COUNTED_METHOD` or an app name
+longer than ``APP_NAME_MAX_LENGTH`` is never counted: each of its refusals writes both
+rows. On a cold SEL a scope refusal counts nothing, and its caller writes both rows
+itself, as it did before this counting. So does an internal caller's refusal (an app
+backend, or an app's managed session), whose request row names its transport, and every
+scope refusal in a process where no application ran :func:`install`, whose exit would
+not write the counts. The app name is the verified token's, so no caller-chosen name
+reaches these keys.
 
 ``POST /api/apps/<name>/token`` refuses a missing or wrong ``X-App-Secret``. An app
 whose secret went stale keeps retrying as often as it polls, and one audit row per
@@ -103,6 +121,15 @@ TABLE_FULL_KEY = "(refusal table full)"
 #: of it could be a real app's name. Unlike :attr:`_Bucket.TABLE_FULL` it takes a key
 #: under the bound like any new name.
 OVERLENGTH_KEY = f"(name over {APP_NAME_MAX_LENGTH} characters)"
+#: Longest scope-refused path that is counted. The app chooses the path, so this bounds
+#: what a key holds. A longer path is never counted, and each of its refusals writes
+#: both of its rows.
+MAX_COUNTED_PATH = 1024
+#: Longest method of a counted scope refusal, for the same reason: aiohttp's pure-Python
+#: parser takes any token as a method. Every standard method is shorter.
+MAX_COUNTED_METHOD = 32
+#: The ``operation`` and ``source`` of the scope check's own row and of its summary.
+_SCOPE_ROW = ("app_scope_check", "token_auth")
 
 
 class _Bucket(enum.Enum):
@@ -122,8 +149,9 @@ class _Bucket(enum.Enum):
 #: of them, which is 2 reasons times 3 ``forwarded`` values.
 _FIXED_NAMES = frozenset({_Bucket.TABLE_FULL})
 
-#: (app name or bucket, refusal reason, ``metadata.forwarded`` of the refused request).
-_Key = tuple["str | _Bucket", str, "bool | None"]
+#: (app name or bucket, refusal reason, ``metadata.forwarded`` of the refused request,
+#: the method and path a scope refusal refused or ``None`` for an exchange refusal).
+_Key = tuple["str | _Bucket", str, "bool | None", "tuple[str, str] | None"]
 
 
 @dataclass
@@ -143,6 +171,10 @@ _flush_handle: asyncio.TimerHandle | None = None
 _flush_loop: asyncio.AbstractEventLoop | None = None
 #: Set by :func:`close`. From then on no refusal is counted.
 _closed = False
+#: Set by :func:`install`. A scope refusal is counted only in a process whose exit writes
+#: the pending summaries, so an application that mounts the scope check without
+#: :func:`install` writes each refusal in full instead of dropping its counts at exit.
+_installed = False
 
 
 async def refuse(
@@ -177,7 +209,7 @@ async def refuse(
         from kiro_crew.sel_request_provenance import current_request_forwarded
 
         forwarded = current_request_forwarded()
-        counted = _is_repeat((_key_name(app_name), reason, forwarded))
+        counted = _is_repeat((_key_name(app_name), reason, forwarded, None))
     if counted:
         mark_audit_counted(request)
     else:
@@ -205,10 +237,47 @@ async def refuse(
 
 
 def release(app_name: str) -> None:
-    """Write *app_name*'s pending summaries and end its streaks. Called on a grant."""
+    """Write *app_name*'s pending exchange summaries and end those streaks. Called on a grant.
+
+    Its scope streaks go on: an app may mint a new token after each scope refusal.
+    """
     name = _key_name(app_name)
-    for key in [k for k in _streaks if k[0] == name]:
+    for key in [k for k in _streaks if k[0] == name and k[3] is None]:
         _end(key)
+
+
+def scope_refusal_counted(
+    request: web.Request, app_name: str, path: str, reason: str, forwarded: bool | None
+) -> bool:
+    """Record one scope refusal of *app_name*'s token on *path*; ``True`` when it is counted.
+
+    A counted refusal writes no row: its window's summary row records it, and *request*
+    is marked so a request audit around the check writes none either. The method is part
+    of the key, so a refused ``DELETE`` never joins a refused ``GET``'s count. ``False``
+    means the caller writes its rows: the first refusal of a streak, every refusal after
+    :func:`close`, before :func:`install` or on a cold SEL, an internal caller's refusal,
+    a new key that finds the table full, and every refusal of a path longer than
+    :data:`MAX_COUNTED_PATH`, a method longer than :data:`MAX_COUNTED_METHOD` or an app
+    name longer than ``APP_NAME_MAX_LENGTH``. The answer to the app does not depend on this.
+
+    An internal caller (``request["internal_auth"]``: an app backend, or an app's managed
+    session whose handler checks the scope itself) is filed as ``<caller>:<app>``, not as
+    the app's own client. A summary keyed on the app would fold its refusals into the
+    client's streak and drop its request rows, so each of them is written in full.
+    """
+    # Late-bound so a test's patch of ``kiro_crew.sel`` reaches it.
+    from kiro_crew.sel import sel_is_warm
+
+    if _closed or not _installed or request.get("internal_auth") is True:
+        return False
+    if len(path) > MAX_COUNTED_PATH or len(app_name) > APP_NAME_MAX_LENGTH:
+        return False
+    if len(request.method) > MAX_COUNTED_METHOD:
+        return False
+    if not sel_is_warm() or not _is_repeat((app_name, reason, forwarded, (request.method, path))):
+        return False
+    mark_audit_counted(request)
+    return True
 
 
 def _key_name(app_name: str) -> "str | _Bucket":
@@ -251,9 +320,12 @@ def install(app: web.Application) -> None:
     ``on_cleanup`` runs on a normal shutdown. The in-place restart's exec and the exit
     after a shutdown that ran out of time skip it, and both run the pre-exec seam
     before they drain the SEL queue, so the stop stays registered for the process.
+    Scope refusals are counted from here on (:data:`_installed`).
     """
+    global _installed
     app.on_cleanup.append(write_pending_at_exit)
     register_pre_exec_stop(PRE_EXEC_STOP_NAME, write_pending_at_exit)
+    _installed = True
 
 
 def flush_due() -> None:
@@ -277,7 +349,10 @@ def _is_repeat(key: _Key) -> bool:
     """Record one refusal in its streak; ``True`` when it joined one and is not written."""
     now = time.monotonic()
     if key not in _streaks and key[0] not in _FIXED_NAMES and _streaks_full(now):
-        key = (_Bucket.TABLE_FULL, key[1], key[2])
+        if key[3] is not None:
+            # A scope refusal's first row names its path, so one past the bound is written.
+            return False
+        key = (_Bucket.TABLE_FULL, key[1], key[2], None)
     streak = _streaks.get(key)
     if streak is not None and now - streak.last_seen >= WINDOW_SECS:
         _end(key)
@@ -334,7 +409,7 @@ def _write_summary(key: _Key, streak: _Streak) -> None:
     """
     from kiro_crew.sel import sel
 
-    name, reason, forwarded = key
+    name, reason, forwarded, scope = key
     metadata: dict = {
         "repeated": streak.count,
         "first_at": streak.first_at,
@@ -342,13 +417,18 @@ def _write_summary(key: _Key, streak: _Streak) -> None:
     }
     if isinstance(name, _Bucket):
         metadata["bucket"] = name.name.lower()
+    path = None
+    if scope is not None:
+        metadata["method"], path = scope
+    # A scope refusal's summary is the ``app_scope_check`` row its first refusal wrote.
+    operation, source = ("app_token_exchange", "app_auth") if path is None else _SCOPE_ROW
     try:
         sel().log_api_access(
             caller=name.value if isinstance(name, _Bucket) else name,
-            operation="app_token_exchange",
+            operation=operation,
             outcome="denied",
-            source="app_auth",
-            resources=f"repeated {streak.count} times",
+            source=source,
+            resources=f"repeated {streak.count} times" if path is None else path,
             error=reason,
             forwarded=forwarded,
             metadata=metadata,
@@ -376,11 +456,13 @@ def _arm_flush(delay: float) -> None:
 
 
 def _reset() -> None:
-    """Forget every streak without writing it, and count again. Test-only."""
-    global _flush_handle, _flush_loop, _closed
+    """Forget every streak without writing it, count exchanges again, and count no scope
+    refusal until :func:`install`. Test-only."""
+    global _flush_handle, _flush_loop, _closed, _installed
     if _flush_handle is not None:
         _flush_handle.cancel()
     _flush_handle = None
     _flush_loop = None
     _closed = False
+    _installed = False
     _streaks.clear()

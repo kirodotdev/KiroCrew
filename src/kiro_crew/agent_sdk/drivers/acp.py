@@ -452,7 +452,7 @@ def advertised_model_ids(entries: object) -> list[str]:
 
     Thin delegation to :func:`kiro_crew.acp.client.advertised_model_ids`, the shared
     shape parser of a live session's advertised list, so the dashboard's model-pin
-    validator (``dashboard/handlers/core_config_models.py``) reads a session's
+    validator (``dashboard/core_config_models.py``) reads a session's
     evidence through the SDK surface instead of importing the ACP layer (the
     agent-sdk-boundary gate refuses a new edge). Plain data in, a list of strings
     out. Function-local import for the same reason as :func:`resolve_pin_spelling`,
@@ -548,7 +548,7 @@ def model_is_unusable(model_id: str, advertised: object) -> bool:
 
     Thin delegation to :func:`kiro_crew.acp.client.model_is_unusable`, the one
     entitlement predicate the session-start withhold also applies, so the
-    dashboard's model-pin validator (``dashboard/handlers/core_config_models.py``)
+    dashboard's model-pin validator (``dashboard/core_config_models.py``)
     and the wire cannot disagree. Plain data in, a bool out. Function-local import
     for the same reason as :func:`resolve_pin_spelling`.
     """
@@ -1356,16 +1356,16 @@ def codex_adapter_resolves() -> bool:
 
 
 def host_codex_resolves() -> bool:
-    """Whether the host's own ``codex`` CLI resolves, through the spawn's resolver.
+    """Whether the host has a ``codex`` CLI, through the spawn's own lookup.
 
     For the install row only, which names it when the adapter is what is missing.
     It says nothing about which Codex a session runs: the spawn decides that against
     the adapter's bundled version (``acp/harness/codex.py``). Blocking (one bounded
     ``mise`` call and a PATH walk).
     """
-    from kiro_crew.acp.harness.codex import _resolve_host_codex
+    from kiro_crew.acp.harness.codex import _find_host_codex
 
-    return bool(_resolve_host_codex())
+    return bool(_find_host_codex())
 
 
 def codex_adapter_disk_install() -> tuple[str, str]:
@@ -1516,11 +1516,12 @@ def self_served_install_command(backend: str) -> str:
     return launch_for(backend).install_command
 
 
-def self_served_wrong_version(backend: str) -> str:
+def self_served_wrong_version(backend: str) -> str | None:
     """The release *backend*'s binary would run, when it is not the one Crew verified.
 
-    ``""`` when the binary does not resolve, when its release cannot be read, when it
-    is the verified one, and for every harness with no verified release. Copilot CLI
+    ``None`` when OpenCode's release cannot be read. ``""`` when the binary does not
+    resolve, when Copilot CLI's release cannot be read, when the release is the
+    verified one, and for every harness with no verified release. Copilot CLI
     has one release (``COPILOT_VERIFIED_VERSION``) and OpenCode one major line
     (``OPENCODE_TESTED_RELEASE``): a session on any other is refused at the start, so
     an install row that only looked for the binary would call a harness ready that
@@ -1550,7 +1551,7 @@ def self_served_wrong_version(backend: str) -> str:
 
 
 def self_served_verified_release(backend: str) -> str:
-    """The release a wrong-version row of *backend* names as missing (Copilot or OpenCode)."""
+    """The release *backend* must be, named by its install row (Copilot or OpenCode)."""
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_OPENCODE, COPILOT_VERIFIED_VERSION
 
     if backend == ACP_BACKEND_OPENCODE:
@@ -1623,18 +1624,21 @@ def pi_components_resolve() -> tuple[bool, bool]:
     return bool(adapter_argv), bool(pi_bin)
 
 
-def pi_too_old() -> tuple[str, str]:
-    """``(found, floor)`` for a pi on disk that the launch would refuse, else two ``""``.
+def pi_too_old(adapter: bool = True) -> tuple[str, str, str, str]:
+    """``(found, floor, command, steps)`` for a pi the launch would refuse, else four ``""``.
 
-    The launch's own floor and manifest read; an unreadable release passes. Blocking.
+    The launch's own floor, manifest read and message; an unreadable release passes. Blocking.
     """
-    from kiro_crew.acp.client import PI_MIN_VERSION, _pi_installed_version, _resolve_pi_bin
+    from kiro_crew.acp import client as _client
+    from kiro_crew.acp.harness.pi import pi_min_version
 
-    pi_bin, _searched = _resolve_pi_bin()
-    installed = _pi_installed_version(pi_bin) if pi_bin else None
-    if installed is None or installed[0] >= PI_MIN_VERSION:
-        return "", ""
-    return ".".join(map(str, installed[0])), ".".join(map(str, PI_MIN_VERSION))
+    pi_bin, _searched = _client._resolve_pi_bin()
+    installed = _client._pi_installed_version(pi_bin) if pi_bin else None
+    if not pi_bin or installed is None or installed[0] >= pi_min_version():
+        return "", "", "", ""
+    steps = _client._pi_version_issue(pi_bin, adapter=adapter)
+    fix = ("", steps) if installed[1] != _client.PI_NPM_PKG else (_client.PI_INSTALL_COMMAND, "")
+    return ".".join(map(str, installed[0])), ".".join(map(str, pi_min_version())), *fix
 
 
 def pi_cached_negative() -> bool:

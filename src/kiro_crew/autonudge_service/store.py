@@ -20,6 +20,7 @@ at the trust boundary; it reads and records through this store.
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import logging
@@ -38,12 +39,8 @@ from kiro_crew import autonudge_stop_log, platform_compat
 from kiro_crew.atomic_write import read_bytes_with_retry
 from kiro_crew.autonudge_service.model import AutoNudgeStoreUnvetted, NudgeLoop
 from kiro_crew.metrics import monitor_loops as monitor_loop_metrics
-from kiro_crew.monitoring.models import monitor_state_to_dict
-from kiro_crew.owner_only_files import (
-    ensure_directory,
-    owner_only_opener_for,
-    write_text_owner_only_in_home,
-)
+from kiro_crew.monitoring.models import monitor_state_from_dict, monitor_state_to_dict
+from kiro_crew.owner_only_files import ensure_directory, owner_only_opener_for
 
 # The service's own logger: callers and tests filter on it by name.
 logger = logging.getLogger("kiro_crew.autonudge")
@@ -53,8 +50,9 @@ _NUDGES_FILE = "autonudge.json"
 # A build predating the ``quarantined`` key writes only ``autonudge.json``, so an
 # embedded copy dies with its next wholesale write; a sidecar it never opens survives.
 _QUARANTINE_FILE = "autonudge.quarantine.json"
-# The digest of every row the gateway committed, under ``.vault/``: the store itself is
-# agent-writable, and a sandboxed process can neither read nor write this directory.
+# The digest of every row the gateway committed, and its last committed copy of each loop's
+# row (the seal ``row_seal`` restores a changed row from), under ``.vault/``: the store itself
+# is agent-writable, and a sandboxed process can neither read nor write this directory.
 _ROW_DIGESTS_FILE = "autonudge-row-digests.json"
 _STORE_VERSION = 1
 # How long each rename of a save (sidecar, digest record, store) waits out a Windows handle
@@ -82,6 +80,35 @@ def _quarantine_row_key(row: dict) -> str:
     return json.dumps(row, sort_keys=True, default=repr)
 
 
+def _monitor_reads(row: dict) -> bool:
+    """Whether *row* has no monitor, or one this build parses."""
+    if "monitor" not in row:
+        return True
+    try:
+        monitor_state_from_dict(row["monitor"])
+    except Exception:
+        return False
+    return True
+
+
+def _seals_of(rows: list) -> dict[str, dict]:
+    """Each row with a string id, by its digest: the copies a record seals.
+
+    A row whose monitor does not parse is kept on disk for repair but never sealed:
+    restoring it would undo the owner's repair.
+    """
+    return {
+        row_digest(row): row
+        for row in rows
+        if isinstance(row, dict) and isinstance(row.get("id"), str) and _monitor_reads(row)
+    }
+
+
+# What ``_read_record`` returns for a record that is not there: a present ``null`` is a
+# malformed record, which verifies nothing, never a missing one, which adopts.
+_NO_RECORD = object()
+
+
 def _rows_or_empty(value: Any) -> list:
     """Return ``value`` if it is a list, else ``[]``.
 
@@ -92,13 +119,99 @@ def _rows_or_empty(value: Any) -> list:
     return value if isinstance(value, list) else []
 
 
+def _where_windows_makes_it(path: str) -> str:
+    r"""Where Windows makes the file when ``path``, a symlink to no file, is opened to write.
+
+    Windows has rules of its own for a junction, a ``..`` and a last slash on the way, so it
+    is asked: it makes an empty file there and removes it at the close, also when this
+    process is killed. No other start reads that file: Windows refuses the open as it does
+    for a file in use. The answer has the ``\\?\`` form, which has no limit of 260 characters.
+    """
+    flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_TEMPORARY", 0)
+    fd = os.open(path, flags, 0o600)
+    try:
+        place = os.path.realpath(path)
+    finally:
+        os.close(fd)
+    if place.startswith("\\\\?\\"):
+        return place
+    return "\\\\?\\UNC" + place[1:] if place.startswith("\\\\") else "\\\\?\\" + place
+
+
+def _seed_store(path: Path) -> bool:
+    """Create the empty store at ``path`` whole, or leave no store there.
+
+    Returns whether this call made the store. The seed goes to a fresh name beside the
+    store, is synced, and is moved into place, so a write the disk cuts short leaves no
+    file for the next start to misread. The move is a link on POSIX and a rename on
+    Windows, and neither replaces a store another start made first: that one is kept.
+    Where the link fails for another reason, as on a filesystem with no hard links, the
+    move renames behind an existence check instead, which replaces a store another start
+    makes between the check and the rename.
+
+    A ``path`` that is a symlink stays one here: the store is made the same way where it
+    points. Where the store's own open refuses a symlink, in the data home except on Windows,
+    this raises as that open does and never reads where the symlink points.
+    """
+    # Imported here, not at the top: that module loads a SQLite driver, and importing
+    # this store loads none.
+    from kiro_crew.sqlite_quarantine import move_without_overwrite
+
+    opener = owner_only_opener_for(path)
+    target = os.fspath(path)
+    # Followed as text: a Path drops the last slash of a link that names a folder.
+    while os.path.islink(target):
+        if opener is not None and hasattr(os, "O_NOFOLLOW"):
+            # The store's own open refuses a link here, so none is followed.
+            raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), target)
+        if platform_compat.IS_WINDOWS:
+            try:
+                target = _where_windows_makes_it(target)
+            except FileExistsError:
+                # A store has come, or another start asks: the caller looks at ``path`` again.
+                return False
+            break
+        # This open creates no file. It raises on a link loop.
+        with contextlib.suppress(FileNotFoundError):
+            open(target, "rb+").close()
+        try:
+            target = os.path.join(os.path.dirname(target), os.readlink(target))
+        except OSError:
+            # The link has gone: the caller looks at ``path`` again.
+            return False
+    # Short, to fit wherever autonudge.json does: Windows limits the length of a path.
+    tmp = Path(os.path.dirname(target), f".{secrets.token_urlsafe(6)}.tmp")
+    # Before the try: a file that already has this name is not this call's to remove.
+    fh = open(tmp, "x", encoding="utf-8", opener=opener)
+    try:
+        with fh:
+            fh.write(json.dumps({"version": _STORE_VERSION, "loops": []}))
+            fh.flush()
+            os.fsync(fh.fileno())
+        move_without_overwrite(tmp, Path(target))
+        return True
+    except FileExistsError:
+        # Another start made the store first; that one is read.
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        return False
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+
+
 @contextmanager
 def _locked_file(path: Path, mode: str) -> Iterator[Any]:
     # Owner-only in the data home (the store and its sidecar lock), like the
     # mkstemp-written commits that replace it.
     ensure_directory(path.parent)
+    made = False
     if "r" in mode and not path.exists():
-        write_text_owner_only_in_home(path, json.dumps({"version": _STORE_VERSION, "loops": []}))
+        made = _seed_store(path)
+        # A link can take the name, or leave it, while the first seed is being made.
+        if not made and not path.exists():
+            made = _seed_store(path)
     # "r" -> "r+": Windows msvcrt.locking requires WRITE access on the fd — a
     # read-only handle fails with EACCES, which platform_compat.file_lock
     # swallows (best-effort), silently degrading the reader's lock to a no-op
@@ -108,7 +221,15 @@ def _locked_file(path: Path, mode: str) -> Iterator[Any]:
     exclusive = "w" in mode or "+" in mode
     if mode == "r":
         mode = "r+"
-    with open(path, mode, encoding="utf-8", opener=owner_only_opener_for(path)) as fh:
+    try:
+        fh = open(path, mode, encoding="utf-8", opener=owner_only_opener_for(path))
+    except FileNotFoundError as exc:
+        if made or not platform_compat.IS_WINDOWS or not path.is_symlink():
+            raise
+        # The file another start asks Windows with was here a moment ago. Raised as the error
+        # that file gives while it is there, which the loader waits out before it looks again.
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path)) from exc
+    with fh:
         with platform_compat.file_lock(fh.fileno(), exclusive=exclusive):
             yield fh
 
@@ -238,6 +359,10 @@ class LoopStore:
         # Digested from the text this write commits, read back as ``_load`` will read it.
         rows = _rows_or_empty(json.loads(text).get("loops"))
         digests = frozenset(row_digest(row) for row in rows)
+        # A row the loader could not parse is kept on disk but never sealed: restoring
+        # it would keep an owner's repair of that row from loading.
+        unparsed = {row_digest(row) for row in self.unparsed_rows}
+        seals = {d: r for d, r in _seals_of(rows).items() if d not in unparsed}
         fd, tmp_path = tempfile.mkstemp(dir=self.path.parent, suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -252,7 +377,10 @@ class LoopStore:
                 # verifies either store. A record that cannot be written refuses the save:
                 # a committed row without a digest would load stopped at the next start.
                 superset = (self.read_row_digests() or frozenset()) | digests
-                self._write_row_digests(superset)
+                # Old and new copies side by side, like the digests: a loop with two
+                # recorded copies is not restored, since which one committed is unknown.
+                sealed_superset = {**self.read_row_seals(), **seals}
+                self._write_row_digests(superset, sealed_superset)
                 seams.replace_with_retry(tmp_path, self.path, budget_s=_REPLACE_BUDGET_SECONDS)
                 self._commits += 1
                 commit = self._commits
@@ -287,8 +415,10 @@ class LoopStore:
         # Non-fatal too: a record left a superset still verifies every committed row.
         try:
             with self.commit_lock:
-                if commit == self._commits and superset != digests:
-                    self._write_row_digests(digests)
+                if commit == self._commits and (
+                    superset != digests or sealed_superset.keys() != seals.keys()
+                ):
+                    self._write_row_digests(digests, seals)
         except Exception:
             logger.warning(
                 "autonudge: could not compact the row digest record after a committed "
@@ -296,23 +426,29 @@ class LoopStore:
                 exc_info=True,
             )
 
-    def read_row_digests(self) -> frozenset[str] | None:
-        """The digests of the rows the gateway committed, or ``None`` with no record yet.
-
-        An unreadable or malformed record reads as EMPTY, never as absent: absent adopts
-        the store's rows, and that must not be reachable by damaging the record.
-        """
+    def _read_record(self) -> Any:
+        """The digest record as JSON reads it, ``_NO_RECORD`` when absent, ``{}`` unreadable."""
         try:
-            raw = json.loads(read_bytes_with_retry(self.row_digests_path).decode("utf-8"))
+            return json.loads(read_bytes_with_retry(self.row_digests_path).decode("utf-8"))
         except FileNotFoundError:
-            return None
+            return _NO_RECORD
         except (OSError, ValueError):
             logger.warning(
                 "autonudge: the row digest record at %s is unreadable; no stored row verifies",
                 self.row_digests_path,
                 exc_info=True,
             )
-            return frozenset()
+            return {}
+
+    def read_row_digests(self) -> frozenset[str] | None:
+        """The digests of the rows the gateway committed, or ``None`` with no record yet.
+
+        An unreadable or malformed record reads as EMPTY, never as absent: absent adopts
+        the store's rows, and that must not be reachable by damaging the record.
+        """
+        raw = self._read_record()
+        if raw is _NO_RECORD:
+            return None
         digests = raw.get("digests") if isinstance(raw, dict) else None
         if not isinstance(digests, list) or not all(isinstance(d, str) for d in digests):
             logger.warning(
@@ -322,6 +458,49 @@ class LoopStore:
             return frozenset()
         return frozenset(digests)
 
+    def read_row_seals(self) -> dict[str, dict]:
+        """The rows the gateway committed, by digest; empty with none readable.
+
+        A record from a build before the seal, or one an older build rewrote, has none, so
+        a changed row then loads stopped as it did before.
+        """
+        raw = self._read_record()
+        rows = raw.get("rows") if isinstance(raw, dict) else None
+        if not isinstance(rows, dict):
+            return {}
+        return {
+            digest: row
+            for digest, row in rows.items()
+            if isinstance(row, dict)
+            and isinstance(row.get("id"), str)
+            and row_digest(row) == digest
+        }
+
+    def seal_verified_rows(self, rows: list) -> None:
+        """Seal *rows*, which the last load verified and parsed, beside the seals kept.
+
+        A start whose record has no copy of them (no record yet, or one a build before
+        the seal wrote) takes them, so a row an older build later rewrites already has a
+        copy to restore. Re-read under the commit lock, and only a row the record still
+        verifies is added, so a save that landed since keeps its own digests and copies.
+        A record that cannot be written is left as it is; the next save writes it.
+        """
+        try:
+            with self.commit_lock:
+                recorded = self.read_row_digests()
+                if not recorded:
+                    return
+                seals = self.read_row_seals()
+                added = {d: r for d, r in _seals_of(rows).items() if d in recorded}
+                if added.keys() - seals.keys():
+                    self._write_row_digests(recorded, {**seals, **added})
+        except OSError:
+            logger.warning(
+                "autonudge: could not seal the store's rows at %s; the next save retries",
+                self.row_digests_path,
+                exc_info=True,
+            )
+
     def adopt_row_digests(self, rows: list) -> frozenset[str]:
         """Record *rows* as committed: the first load on a build that keeps the record.
 
@@ -329,7 +508,8 @@ class LoopStore:
         """
         digests = frozenset(row_digest(row) for row in rows)
         try:
-            self._write_row_digests(digests)
+            # No copies yet: the load seals the rows it parses (``seal_verified_rows``).
+            self._write_row_digests(digests, {})
         except OSError:
             logger.warning(
                 "autonudge: could not record the store's rows at %s; the next save retries",
@@ -338,11 +518,11 @@ class LoopStore:
             )
         return digests
 
-    def _write_row_digests(self, digests: frozenset[str]) -> None:
-        """Atomically replace the digest record; raise if it is not in place."""
+    def _write_row_digests(self, digests: frozenset[str], seals: Mapping[str, dict]) -> None:
+        """Atomically replace the digest record and its seals; raise if it is not in place."""
         from kiro_crew import autonudge as seams  # read at call time: the facade imports us
 
-        payload = {"version": _STORE_VERSION, "digests": sorted(digests)}
+        payload = {"version": _STORE_VERSION, "digests": sorted(digests), "rows": dict(seals)}
         ensure_directory(self.row_digests_path.parent)
         fd, tmp_path = tempfile.mkstemp(dir=self.row_digests_path.parent, suffix=".tmp")
         try:

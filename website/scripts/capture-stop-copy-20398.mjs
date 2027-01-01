@@ -90,7 +90,7 @@ try {
       await notice.waitFor({ timeout: 15000 })
       const text = await notice.textContent()
       if (code === '404') {
-        if (!text.includes("This chat wasn't found, so nothing was stopped. Reload the page.")) fail(`404: ${text}`)
+        if (!text.includes("This chat wasn't found. Reload the page.")) fail(`404: ${text}`)
         if (/not found\)|slot_not_found/.test(text)) fail(`404 shows raw text: ${text}`)
       } else {
         if (!text.includes("The server hit a problem and couldn't stop this turn. Press Stop again.")) fail(`500: ${text}`)

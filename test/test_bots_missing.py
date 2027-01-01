@@ -307,6 +307,81 @@ async def test_a_replace_import_that_fails_forgets_nothing() -> None:
     assert bots_missing.loss() is not None
 
 
+def _restore_by_command(tmp_path: Path, *names: str) -> None:
+    """What ``kirocrew restore`` does to the settings, in a process that does not watch."""
+    from kiro_crew import snapshot
+
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "config.json").write_text(json.dumps(_settings(*names)), encoding="utf-8")
+    snapshot._do_replace(
+        bundle, config_path().parent, ["config"], allow_unpinned=True, include_settings=True
+    )
+
+
+@pytest.mark.parametrize("upgraded", [False, True])
+async def test_a_restore_by_command_is_no_loss_at_the_next_start(
+    monkeypatch, tmp_path, upgraded
+) -> None:
+    _begin("a", "b", "c", "d")
+    _restart(monkeypatch)
+    _restore_by_command(tmp_path, "a")
+    if upgraded:  # The start saves an upgrade of the older settings before it compares.
+        update_config_locked(mutate=lambda now: {**now, "upgraded": 1})
+    bots_missing.started(config_path().read_bytes())
+    assert bots_missing.loss() is None
+    # What something else takes out of the restored settings is still found.
+    _from_outside(_settings())
+    _watch()
+    assert bots_missing.loss() is not None
+
+
+async def test_what_another_program_takes_out_during_a_restore_is_a_loss(
+    monkeypatch, tmp_path
+) -> None:
+    from kiro_crew import snapshot
+
+    mutate = snapshot._do_replace_mutations
+
+    def and_a_sync(*args, **kwargs) -> None:
+        mutate(*args, **kwargs)
+        _from_outside(_settings("a"))
+
+    _begin("z")
+    _restart(monkeypatch)
+    monkeypatch.setattr(snapshot, "_do_replace_mutations", and_a_sync)
+    _restore_by_command(tmp_path, "a", "b", "c", "d")
+    bots_missing.started(config_path().read_bytes())
+    assert bots_missing.loss() is not None
+
+
+async def test_a_restore_by_command_ends_a_loss_told_before_it(monkeypatch, tmp_path) -> None:
+    _begin("a", "b")
+    _from_outside(_settings())
+    _watch()
+    assert bots_missing.loss() is not None
+    _restart(monkeypatch)
+    _restore_by_command(tmp_path, "a")
+    bots_missing.started(config_path().read_bytes())
+    assert bots_missing.loss() is None
+    assert owner_marks.read(owner_marks.BOTS_MISSING) is None
+
+
+async def test_a_restore_that_keeps_the_settings_leaves_a_loss_open(monkeypatch, tmp_path) -> None:
+    from kiro_crew import snapshot
+
+    _begin("a", "b")
+    _from_outside(_settings())
+    _watch()
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "config.json").write_text(json.dumps(_settings("a")), encoding="utf-8")
+    snapshot._do_replace(bundle, config_path().parent, ["config"], allow_unpinned=True)
+    _restart(monkeypatch)
+    bots_missing.started(config_path().read_bytes())
+    assert bots_missing.loss() is not None
+
+
 @pytest.mark.parametrize("fails", [False, True])
 async def test_the_watcher_is_asked_to_look_again_after_an_import(monkeypatch, fails) -> None:
     from kiro_crew.config import live

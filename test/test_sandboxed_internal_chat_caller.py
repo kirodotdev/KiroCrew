@@ -995,7 +995,7 @@ async def test_an_owner_close_takes_no_recheck(tmp_path):
         )
     # The close's point-of-no-return hook only counts the slot's background jobs
     # (``JobsAtClose``); it wraps no session recheck for an owner.
-    from kiro_crew.dashboard.background_tasks import JobsAtClose
+    from kiro_crew.dashboard.closed_chat_jobs import JobsAtClose
 
     assert status == 200 and len(seen) == 1
     assert isinstance(seen[0], JobsAtClose) and seen[0]._inner is None

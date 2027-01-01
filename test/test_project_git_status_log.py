@@ -513,7 +513,9 @@ class TestGitStatus:
             target = "--show-toplevel" if failure == "show-toplevel" else "status"
 
             def fail_command(argv, *args, **kwargs):
-                if target in argv:
+                # The route's own command: the filter check's walk asks for the top level too,
+                # and one it cannot read is refused with a cause of its own.
+                if target in argv and "diff.textconv=" in argv:
                     raise OSError(f"git {target} unavailable")
                 return real_popen(argv, *args, **kwargs)
 

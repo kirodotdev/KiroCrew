@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -38,6 +39,7 @@ from kiro_crew.auth.login.endpoints import (
     IdcProfile,
     oidc_url,
 )
+from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED_TEXT, blocked_by_organization
 from kiro_crew.auth.store import KasToken
 from kiro_crew.http_proxy import resolve_proxy
 
@@ -50,9 +52,18 @@ _DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 # past its lapse is refused. One with under a week left is replaced instead.
 REUSE_MARGIN_SECS = 7 * 24 * 3600
 
+_ERROR_NAME_RE = re.compile(r"[A-Za-z_]{1,64}")
+
 
 class BuilderIdAuthError(Exception):
     """Builder ID / IdC SSO-OIDC login failed."""
+
+
+class OrganizationBlockedError(BuilderIdAuthError):
+    """The organization's own network or key rule refused the sign-in."""
+
+    def __init__(self) -> None:
+        super().__init__(ORGANIZATION_BLOCKED_TEXT)
 
 
 class StartUrlRejectedError(BuilderIdAuthError):
@@ -113,6 +124,26 @@ async def _parse_json(resp: aiohttp.ClientResponse, step: str) -> dict:
     return data
 
 
+def _error_name(data: object) -> str:
+    """AWS's name for a refusal (``invalid_grant``), or "". Its own text is never passed on."""
+    name = data.get("error") if isinstance(data, dict) else None
+    return name if isinstance(name, str) and _ERROR_NAME_RE.fullmatch(name) else ""
+
+
+async def _refusal(resp: aiohttp.ClientResponse) -> tuple[str, str]:
+    """A refused call's body and error name, both "" when it cannot be read as text.
+
+    A proxy's own error page can be in any encoding, and must not hide the status.
+    """
+    try:
+        body = await resp.text()
+        return body, _error_name(json.loads(body))
+    except json.JSONDecodeError:
+        return body, ""
+    except (aiohttp.ClientError, ValueError, LookupError):
+        return "", ""
+
+
 def _require_str(data: dict, key: str, step: str) -> str:
     value = data.get(key)
     if not isinstance(value, str) or not value:
@@ -152,13 +183,14 @@ async def register_client(
     session: aiohttp.ClientSession,
     scopes: tuple[str, ...] = OIDC_SCOPES,
     form: IdcProfile | None = None,
+    redirect_uris: tuple[str, ...] = (),
 ) -> RegisteredClient:
     """Dynamic client registration — no Kiro-controlled gate, any app may do this.
 
     ``scopes`` is bound to the registration, so the device-code token and every
     refresh of it (which sends only the client credentials) carry the same ones.
     A start URL's registered ``form`` replaces ``scopes`` and adds its grant
-    types and issuer URL.
+    types and issuer URL. ``redirect_uris`` is for a browser sign-in.
     """
     if form is not None:
         scopes = form.scopes
@@ -170,10 +202,15 @@ async def register_client(
     }
     if form is not None:
         payload.update(grantTypes=list(form.grant_types), issuerUrl=form.issuer_url)
-    async with session.post(url, json=payload, headers=_HEADERS, proxy=resolve_proxy(url)) as resp:
+    if redirect_uris:
+        payload.update(redirectUris=list(redirect_uris))
+    proxy = await asyncio.to_thread(resolve_proxy, url)  # on Windows it reads the registry
+    async with session.post(url, json=payload, headers=_HEADERS, proxy=proxy) as resp:
         if resp.status not in (200, 201):
-            body = await resp.text()
-            raise BuilderIdAuthError(f"RegisterClient failed: HTTP {resp.status} {body}")
+            body, name = await _refusal(resp)
+            if blocked_by_organization(body):
+                raise OrganizationBlockedError()
+            raise BuilderIdAuthError(f"RegisterClient failed: HTTP {resp.status} {name}".rstrip())
         data = await _parse_json(resp, "RegisterClient")
     expires_at = data.get("clientSecretExpiresAt")
     return RegisteredClient(
@@ -219,14 +256,19 @@ async def start_device_authorization(
         "clientSecret": client.client_secret,
         "startUrl": start_url,
     }
-    async with session.post(url, json=payload, headers=_HEADERS, proxy=resolve_proxy(url)) as resp:
+    proxy = await asyncio.to_thread(resolve_proxy, url)  # on Windows it reads the registry
+    async with session.post(url, json=payload, headers=_HEADERS, proxy=proxy) as resp:
         if resp.status != 200:
-            body = await resp.text()
+            body, name = await _refusal(resp)
+            if blocked_by_organization(body):
+                raise OrganizationBlockedError()
             if resp.status == 400 and start_url != BUILDER_ID_START_URL:
                 rejected = _start_url_rejection(body, start_url=start_url, region=region)
                 if rejected is not None:
                     raise rejected
-            raise BuilderIdAuthError(f"StartDeviceAuthorization failed: HTTP {resp.status} {body}")
+            raise BuilderIdAuthError(
+                f"StartDeviceAuthorization failed: HTTP {resp.status} {name}".rstrip()
+            )
         data = await _parse_json(resp, "StartDeviceAuthorization")
     try:
         expires_in = int(data.get("expiresIn", 600))
@@ -268,7 +310,8 @@ async def poll_token_once(
         "grantType": _DEVICE_GRANT,
         "deviceCode": auth.device_code,
     }
-    async with session.post(url, json=payload, headers=_HEADERS, proxy=resolve_proxy(url)) as resp:
+    proxy = await asyncio.to_thread(resolve_proxy, url)  # on Windows it reads the registry
+    async with session.post(url, json=payload, headers=_HEADERS, proxy=proxy) as resp:
         try:
             data = await resp.json(content_type=None)
         except (aiohttp.ClientError, ValueError, asyncio.TimeoutError):
@@ -282,6 +325,8 @@ async def poll_token_once(
                 raise BuilderIdAuthError("CreateToken returned a non-object body")
             return _token_from_create(data, client, region, identity, provider)
         err = data.get("error", "") if isinstance(data, dict) else ""
+        if blocked_by_organization(data):
+            raise OrganizationBlockedError()
     if err in ("authorization_pending", "slow_down"):
         return None
     if err == "expired_token":
@@ -307,9 +352,8 @@ async def poll_token(
         "deviceCode": auth.device_code,
     }
     while datetime.now(timezone.utc) < auth.expires_at:
-        async with session.post(
-            url, json=payload, headers=_HEADERS, proxy=resolve_proxy(url)
-        ) as resp:
+        proxy = await asyncio.to_thread(resolve_proxy, url)
+        async with session.post(url, json=payload, headers=_HEADERS, proxy=proxy) as resp:
             data = await resp.json()
             if resp.status == 200:
                 return _token_from_create(data, client, region, identity, provider)

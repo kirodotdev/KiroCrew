@@ -41,6 +41,7 @@ async def api_chat_slot_discard(request: web.Request) -> web.Response:
     )
     from kiro_crew.dashboard.slot_projection import summary_rows
     from kiro_crew.dashboard.slot_retention import live_loop_slot_keys
+    from kiro_crew.kas_workflows import chat as kas_chat
 
     state: DashboardState = request.app["state"]
     name = request.match_info["slot"]
@@ -70,6 +71,17 @@ async def api_chat_slot_discard(request: web.Request) -> web.Response:
             )
         if summary_rows(slot) or slot.queue_depth:
             raise SlotCloseError("the session is not empty", code="slot_not_empty", status=409)
+        # A Kiro Workflows launch that got no answer leaves a run and no row here: the
+        # run reports to this chat and works in its process, which the close would stop.
+        # With no answer to its creation, only the unsettled launch tells of the run.
+        try:
+            has_run = kas_chat.has_unsettled_launch(name) or any(kas_chat.runs_since(name, None))
+        except kas_chat.RunsUnreadable:
+            has_run = True  # no run can be ruled out
+        if has_run:
+            raise SlotCloseError(
+                "a workflow run belongs to this session", code="workflow_run_held", status=409
+            )
         # The close would retire a goal loop or monitor, paused ones too, as the idle
         # sweep keeps them; the close fences new arms before it retires.
         looped = live_loop_slot_keys(include_paused=True)

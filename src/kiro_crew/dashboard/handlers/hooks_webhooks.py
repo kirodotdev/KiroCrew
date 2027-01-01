@@ -96,7 +96,9 @@ def _hook_slots_in_use() -> int:
 
 def _webhook_endpoint_url(request: web.Request) -> str:
     """Public URL an external system should POST to, as this client sees us."""
-    return f"{request.url.origin()}/api/hooks/agent"
+    from kiro_crew.dashboard.origin import caller_origin
+
+    return f"{caller_origin(request)}/api/hooks/agent"
 
 
 def _list_hook_contexts(now: float | None = None) -> list[dict]:
@@ -286,7 +288,7 @@ async def api_webhooks_switch(request: web.Request) -> web.Response:
         )
         return web.json_response(
             {
-                "error": "the webhook store is unavailable, so the switch was not changed",
+                "error": "The webhook store is unavailable. Try again.",
                 "code": "store_unavailable",
             },
             status=503,
@@ -779,7 +781,10 @@ async def api_webhook_test(request: web.Request) -> web.Response:
     except (TypeError, ValueError):
         port = 0
     port = port or request.url.port or 6776
-    url = f"http://127.0.0.1:{port}/api/hooks/agent"
+    # In-function: a top-level import would bind the name on the hooks facade.
+    from kiro_crew.loopback_http import loopback_url_host
+
+    url = f"http://{loopback_url_host(port)}:{port}/api/hooks/agent"
     payload = {
         "message": message,
         "sessionKey": session_key,

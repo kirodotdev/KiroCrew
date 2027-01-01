@@ -65,6 +65,40 @@ class TestApiChatSteer:
         assert "queue_push" not in events  # steered, not queued
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("steer", [True, "auto"])
+    @pytest.mark.parametrize("message", ["/goal list three colours", "/compact"])
+    async def test_a_command_waits_for_the_next_turn(
+        self, message, steer, tmp_path, monkeypatch, _patch_sel
+    ):
+        """Steered, it would reach the model as text and never run."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        slot = _running_slot(state)
+        slot._acp_client = MagicMock(supports_steer=True, steer=AsyncMock(return_value=True))
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(
+                "/api/chat", json={"slot": "test", "message": message, "steer": steer}
+            )
+            assert (await resp.json()).get("queued") is True
+        slot._acp_client.steer.assert_not_awaited()
+        assert slot._queue[-1]["content"] == message
+
+    @pytest.mark.asyncio
+    async def test_software_text_that_opens_like_a_command_is_steered(
+        self, tmp_path, monkeypatch, _patch_sel
+    ):
+        """An app's context is nobody's typed command: queued, it would set a goal."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        slot = _running_slot(state)
+        slot._acp_client = MagicMock(supports_steer=True, steer=AsyncMock(return_value=True))
+        body = {"slot": "test", "message": "/goal notes", "steer": True}
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post("/api/chat", json={**body, "launch_origin": "software"})
+            assert (await resp.json()).get("steered") is True
+        slot._acp_client.steer.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_composer_steer_records_its_admission_for_the_requeue(
         self, tmp_path, monkeypatch, _patch_sel
     ):

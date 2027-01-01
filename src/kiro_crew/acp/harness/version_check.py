@@ -5,6 +5,8 @@ import os
 import subprocess as subprocess_mod
 
 from kiro_crew.acp import launch as launch_mod
+from kiro_crew.acp.harness import strands_readback
+from kiro_crew.platform.context import redact_via_context
 
 logger = logging.getLogger("kiro_crew.acp.client")
 
@@ -18,7 +20,20 @@ def _os_error_text(exc: OSError) -> str:
         return ""
 
 
-def version_check_outcome(harness: str, exc: BaseException, elapsed_s: float) -> str:
+def _stderr_tail(stderr: object) -> str:
+    if not isinstance(stderr, str):
+        return ""
+    return strands_readback.stderr_tail(stderr.encode("utf-8"), redact=redact_via_context)
+
+
+def version_check_outcome(
+    harness: str,
+    exc: BaseException,
+    elapsed_s: float,
+    *,
+    cwd: str | None = None,
+    record_stderr: bool = False,
+) -> str:
     if isinstance(exc, subprocess_mod.TimeoutExpired):
         outcome = f"timed out after {exc.timeout:g}s"
         detail = outcome
@@ -28,9 +43,20 @@ def version_check_outcome(harness: str, exc: BaseException, elapsed_s: float) ->
         else:
             outcome = f"exited {exc.returncode}"
         detail = launch_mod._readback_detail_with_diagnosis(outcome, exc.stderr)
+        recognised = launch_mod._readback_stderr_diagnosis(exc.stderr)
+        tail = _stderr_tail(exc.stderr) if record_stderr and not recognised else ""
+        if tail:
+            detail = f"{detail}; stderr tail: {tail}"
     elif isinstance(exc, OSError):
         outcome = "could not start"
         os_text = _os_error_text(exc)
+        if (
+            isinstance(exc, (FileNotFoundError, NotADirectoryError))
+            and cwd is not None
+            and not os.path.isdir(cwd)
+        ):
+            missing = "its working directory is missing or not a directory"
+            os_text = f"{os_text}; {missing}" if os_text else missing
         detail = f"{outcome}: {os_text}" if os_text else outcome
     else:
         outcome = "did not complete"

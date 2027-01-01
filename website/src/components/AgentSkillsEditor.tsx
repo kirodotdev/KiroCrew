@@ -262,8 +262,8 @@ export default function AgentSkillsEditor({ agentName, skills, unmanaged = [], o
   )
 
   const filtered = useMemo(
-    () => filter
-      ? candidates.filter(s => s.name.toLowerCase().includes(filter.toLowerCase()))
+    () => filter.trim()
+      ? candidates.filter(s => s.name.toLowerCase().includes(filter.trim().toLowerCase()))
       : candidates,
     [candidates, filter],
   )

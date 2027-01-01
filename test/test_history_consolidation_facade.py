@@ -80,8 +80,8 @@ _MOVED = frozenset("""
     _gated_lesson_scope _lesson_tier _lesson_delete_decision _save_lessons
     _write_structured_memory
     _acquire_consolidation_lease _renew_consolidation_lease _heartbeat_consolidation_lease
-    _release_consolidation_lease _lease_is_current _lease_fence _advance_history_marker_now
-    _advance_history_marker_fenced _mark_consolidated_fenced
+    _release_consolidation_lease _lease_is_current _lease_fence _advance_history_marker
+    _advance_history_marker_now _advance_history_marker_fenced _mark_consolidated_fenced
     """.split())
 #: name -> (kind, coroutine function, async generator, signature) of every member at BASE.
 #: ``_INHERIT_GLOBAL``'s default repr carries an address and its module, so it is
@@ -103,13 +103,15 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         True,
         False,
-        "(self, key: 'str', span: 'AttemptedSpan', lease: 'str | None' = None) -> 'None'",
+        "(self, key: 'str', span: 'AttemptedSpan', lease: 'str | None' = None, "
+        "ends: 'asyncio.Future | None' = None) -> 'None'",
     ),
     "_advance_history_marker_fenced": (
         "function",
         False,
         False,
-        "(self, key: 'str', span: 'AttemptedSpan', lease: 'str | None') -> 'None'",
+        "(self, key: 'str', span: 'AttemptedSpan', lease: 'str | None', "
+        "last: 'bool' = False) -> 'None'",
     ),
     "_advance_history_marker_now": (
         "function",

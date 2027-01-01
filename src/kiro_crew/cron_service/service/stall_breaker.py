@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import cron_inflight, stall_attribution
 from kiro_crew.cron_history import CronRunRecord
-from kiro_crew.cron_service.execution import interruption_note
+from kiro_crew.cron_service.execution import interruption_note, starts_before_due
 from kiro_crew.cron_service.store import CronStoreUnreadable
 
 if TYPE_CHECKING:
@@ -298,11 +298,14 @@ def _parked_for_run(job: CronJob, marker: cron_inflight.RunningMarker) -> bool:
 
 def _parks_cut(job: CronJob, marker: cron_inflight.RunningMarker) -> bool:
     """Whether a cut of the run *marker* names parks *job*: a dispatched run, not
-    one still in its jitter wait, of a ``delete_after_run`` one-shot."""
+    one still in its jitter wait, of a ``delete_after_run`` one-shot whose time had come. Not
+    a routine changed during that run (``execution.routine_changed``)."""
     return (
         job.schedule.kind == "at"
         and job.delete_after_run
         and marker.phase != cron_inflight.JITTER_PHASE
+        and not starts_before_due(job.schedule, marker.trigger, marker.started_at)
+        and not (marker.routine and not job.works_in_apps)
     )
 
 
@@ -404,7 +407,10 @@ def _file_cut_run(self: CronService, marker: cron_inflight.RunningMarker) -> boo
             return False
         if park_failed:
             return False
-        if job.schedule.kind == "every" and (job.last_run_ts or 0.0) < marker.started_at:
+        # A routine that was cut in its wait has not run, so its interval counts on as before.
+        waited = marker.routine and marker.phase == cron_inflight.JITTER_PHASE
+        moves = job.schedule.kind == "every" and not waited
+        if moves and (job.last_run_ts or 0.0) < marker.started_at:
             previous = job.last_run_ts
             job.last_run_ts = marker.started_at
             try:

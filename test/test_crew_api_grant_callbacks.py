@@ -13,8 +13,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 import test_card_turn_subagent_policy as subagent_policy
 from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
+from kiro_crew.dashboard import card_send
 from kiro_crew.dashboard import crew_api_app_turn as app_turn
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard.chat_utils import effective_session_key
@@ -224,3 +225,61 @@ async def test_a_turn_on_a_grants_session_starts_no_sub_agent(monkeypatch, close
         c.kwargs.get("outcome") for c in audit.return_value.log_tool_invocation.call_args_list
     ]
     assert "rejected_card_origin_turn" in outcomes
+
+
+# -- work handed on -------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("claim", "refused"),
+    [(CLAIM, True), (app_turn.GONE_GRANT_CLAIM, True), ("notely", False), ("", False)],
+    ids=["grant", "grant_slot_gone", "installed_app", "owner"],
+)
+async def test_a_grants_session_hands_no_work_on(claim, refused):
+    """The grant the session belongs to decides. The routes that only stop work still pass."""
+
+    async def _ok(_request):
+        return web.json_response({"ok": True})
+
+    starts = [
+        "/api/taskrunner/start",
+        "/api/workflows/run",
+        "/api/crons",
+        "/api/autonudge",
+        "/api/session-control/send",
+        "/api/spawn/a1/steer",
+    ]
+    stops = ["/api/taskrunner/cancel", "/api/crons/tools"]
+    app = _app_with(claim, "POST", starts[0], _ok)
+    app.middlewares.append(card_send.card_turn_delegation_middleware)
+    for path in [*starts[1:], *stops]:
+        app.router.add_post(path, _ok)
+    with patch("kiro_crew.dashboard.chat_handlers.sel") as sel:
+        async with TestClient(TestServer(app)) as client:
+            for path in [*starts, *stops]:
+                resp = await client.post(path, headers={"X-Session-Key": "dashboard:resp-g-0a"})
+                want = 403 if refused and path in starts else 200
+                assert resp.status == want, path
+                if want == 403:
+                    assert (await resp.json())["code"] == "app_turn_delegation_refused"
+    assert sel.return_value.log_api_access.call_count == (len(starts) if refused else 0)
+
+
+@pytest.mark.parametrize(
+    ("claim", "refused"),
+    [(CLAIM, True), (app_turn.GONE_GRANT_CLAIM, True), ("notely", False), ("", False)],
+    ids=["grant", "grant_slot_gone", "installed_app", "owner"],
+)
+def test_a_grants_session_schedules_nothing_and_still_lists_and_stops(claim, refused):
+    request = make_mocked_request("POST", "/api/crons/tools")
+    request["app"] = claim
+
+    def refusal(tool: str):
+        return card_send.card_turn_cron_tool_refusal(request, "dashboard:resp-g-0a", tool)
+
+    with patch("kiro_crew.dashboard.chat_handlers.sel"):
+        for tool in ("cron_add", "cron_update", "cron_resume", "cron_trigger"):
+            assert (refusal(tool) is not None) is refused, tool
+        for tool in ("cron_list", "cron_pause", "cron_remove", "cron_remove_all"):
+            assert refusal(tool) is None, tool

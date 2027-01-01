@@ -105,3 +105,39 @@ def test_a_missing_profiles_directory_is_still_valid(monkeypatch, tmp_path, caps
     code, out = _validate(capsys)
     assert code == 0, out
     assert "(no profiles directory)" in out and "✅ valid" in out
+
+
+def _profiles(monkeypatch, tmp_path, body: str) -> None:
+    pdir = tmp_path / "profiles"
+    pdir.mkdir()
+    (pdir / "t.json").write_text(body, encoding="utf-8")
+    monkeypatch.setattr(gp, "_PROFILES_DIR", pdir)
+    gp.reset_store()
+
+
+def test_an_invalid_profile_with_no_recoverable_bind_is_reported_unbound(
+    monkeypatch, tmp_path, capsys
+):
+    # No bind was recovered on this load, so validate must not claim deny-all.
+    _profiles(monkeypatch, tmp_path, "{not json")
+
+    code, out = _validate(capsys)
+    assert code == 1, out
+    assert "profile t.json: INVALID, unbound (no bind recovered on this load)" in out
+    assert "INVALID→deny-all" not in out
+
+
+def test_an_invalid_profile_with_a_salvaged_bind_still_reports_deny_all(
+    monkeypatch, tmp_path, capsys
+):
+    # Pin: a recovered bind keeps the bound surface on deny-all, as on main.
+    _profiles(
+        monkeypatch,
+        tmp_path,
+        '{"name": "t", "bind": {"type": "surface", "id": "cron"}, "tools": {"mode": "x"}}',
+    )
+
+    code, out = _validate(capsys)
+    assert code == 1, out
+    assert "profile t.json: INVALID→deny-all" in out
+    assert "unbound" not in out

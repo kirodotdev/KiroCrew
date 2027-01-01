@@ -223,7 +223,7 @@ What the Skills section shows:
 |------|---------|
 | `src/kiro_crew/config/defaults.json` | Shipped base configuration. A development project can override it with `agents/defaults.json`. |
 | `src/kiro_crew/config/prompt.md` | Shipped system prompt. A development project can override it with `agents/prompt.md`. |
-| `~/.kiro/crew/agent.json` | Optional user overrides merged on top of defaults. |
+| `~/.kiro/crew/agent.json` | Optional user overrides merged on top of defaults. JSON without comments. While the file is empty or cannot be read, the worker, conductor and other agents keep the settings they were last built with; a bell note, `kirocrew doctor` and `kirocrew setup` name the file and the fix. |
 | `~/.kiro/crew/prompt.md` | Optional user prompt override, which takes priority over the shipped prompt. It must be UTF-8: a file that is unreadable, misencoded (for example UTF-16 from PowerShell redirection) or refused falls back to the shipped prompt with a gateway WARNING. |
 | `~/.kiro/agents/kirocrew.json` | Installed generated agent configuration. Rebuilt on every gateway start; not the place to add an MCP server. |
 

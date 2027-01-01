@@ -31,8 +31,11 @@ from kiro_crew import (
 )
 from kiro_crew.cron import stop_cron_before_restart
 from kiro_crew.dashboard import (
+    background_stop_notices,
     interrupted_job_turns,
+    kept_session_yeses,
     kept_wake_marks,
+    pending_restart,
     restart_resume,
     tab_restore,
 )
@@ -45,7 +48,11 @@ from kiro_crew.platform_compat import (
     reexec_launcher,
     reexec_python_module,
 )
-from kiro_crew.pre_exec_stops import drain_queued_writes, run_pre_exec_stops
+from kiro_crew.pre_exec_stops import (
+    drain_queued_writes,
+    restart_called_off,
+    run_pre_exec_stops,
+)
 from kiro_crew.restart_admission import REASON_PAUSE_HELD, with_cron_claims
 from kiro_crew.restart_session_close import close_sessions_for_restart, stop_subagents_for_restart
 from kiro_crew.safety_override import flush_breadcrumb_writes
@@ -100,22 +107,8 @@ def _home_policy_refusal() -> tuple[str, str] | None:
     # A policy from elsewhere in force: this file is not judged, even where it alone names
     # the server that policy came from. Unreadable, it cannot say so, and refusing would
     # also stop the hosts whose policy does not need it. The new image then decides.
-    in_effect = governance.last_composed_ceiling()
-    if in_effect is not None and in_effect.tier != governance.TIER_HOME:
-        return None
-    try:
-        policy, error, path = governance._read_home_policy()
-    except OSError as exc:
-        # The loader looks the file up outside its own error handling, so a folder that
-        # cannot be searched raises here, and ends the start as well.
-        policy, error, path = None, exc, governance._policy_home_path()
-    if error is None:
-        return None
-    try:
-        governance._subordinate_ceiling(None, policy, error, path)
-    except governance.PlatformCompositionError as exc:
-        return "restart_policy_unusable", str(exc)
-    return None
+    refusal = governance.home_policy_refusal()
+    return ("restart_policy_unusable", refusal) if refusal else None
 
 
 async def _resolve_restart_target(
@@ -234,6 +227,7 @@ async def _restart_gateway(
     resolver: Callable[[], str] | None = None,
     force: bool = False,
     admission_held: bool = False,
+    overnight: bool = False,
 ) -> bool:
     """Save state, close sessions, and exec the selected gateway entry point once.
 
@@ -246,6 +240,8 @@ async def _restart_gateway(
     ``admission_held`` says the caller already took that admission (a committed
     ``restart --when-idle`` answer): it is not asked for again, and it is
     reopened like a taken one when the restart stops before it commits.
+    ``overnight`` is the overnight update's restart, which keeps the session yeses
+    (``kept_session_yeses.keeps_yeses``), as a restart card's press does.
 
     Restart is a process-wide transition.  Two callers must never both drain
     sessions and race separate successors for the same listener/lock, so the
@@ -331,6 +327,9 @@ async def _restart_gateway(
             # Logged as each step starts, so a restart that stalls names its step.
             logger.info("Gateway restart: %s (+%.1fs)", name, loop.time() - started)
 
+        from kiro_crew.dashboard import crash_dump_store, crash_marks
+
+        await crash_marks.mark_planned_exit()  # before any record (``_shutdown``)
         # A chat built after the records and the save below would miss them.
         await tab_restore.stop(state)
         # The exec skips the gateway's _shutdown, which records these: done here, before
@@ -374,9 +373,13 @@ async def _restart_gateway(
         # also preloads it for the gateway's update restart.
         step("recording running chats")
         await restart_resume.record_running_slots(state)
+        await background_stop_notices.threads_told(state)
         # Bounded, and the bound holds against a task that outlives its cancel:
         # close_all shuts turn admission first, and only the exec below ends
         # this image.
+        # Copied while the sessions are still open; written as one of the last steps.
+        # Kept only by the overnight update and a restart card's press.
+        yeses = kept_session_yeses.capture(state, overnight=overnight)
         step("closing sessions")
         await close_sessions_for_restart(state.sessions.close_all())
         # close_all() cut every turn that was mid-reply, and each one saves the text
@@ -465,10 +468,9 @@ async def _restart_gateway(
             await cli_logging.flush_log_queue_before_exec()
         # The exec skips the orderly exit that marks the crash dump clean, so it
         # is marked here, with only one bounded write left before the exec.
-        from kiro_crew.dashboard import crash_dump_store
-
         await crash_dump_store.mark_clean_exit()
-        await kept_wake_marks.save_at_exit(state)
+        # The loop's last turn: a crash anywhere earlier writes neither, and drops the yeses.
+        await kept_session_yeses.save_with_wake_marks(state, yeses)
         # A stop that came during this restart wins: the shutdown it started runs on this
         # loop and ends the process. A new image would know nothing of the stop, and the
         # desktop app that asked for it has quit.
@@ -481,8 +483,10 @@ async def _restart_gateway(
             else:
                 reexec_python_module("kiro_crew", sys.argv[1:], executable=exe)
         except OSError:
-            # The loop runs again until this process exits, so the marks may change.
+            # The loop runs again until this process exits, so the marks may change,
+            # and no next boot is this restart's to hand the yeses and notes to.
             await kept_wake_marks.withdraw()
+            await kept_session_yeses.withdraw()
             await crash_dump_store.unmark_clean_exit()
             await exit_after_failed_restart_exec(launcher or exe)
         return True
@@ -494,8 +498,12 @@ async def _restart_gateway(
             # Refused or cancelled before the point of no return: the gateway
             # keeps serving, so the pause the admission took must not outlive it.
             await _release_admission(state)
+        if committed:
+            # Still here past the drain above: no exec ended this image.
+            restart_called_off()
         state._gateway_restart_in_progress = False
         restart_pending.release(claim)
+        pending_restart.restart_ended(state)
         if held_app_updates is not None:
             held_app_updates.release_restart_hold()
 
@@ -551,7 +559,8 @@ def _quiescence_of(state: DashboardState, *, quiet_window_secs: float) -> Any:
 
 
 def _cron_claims_now(state: DashboardState) -> tuple[Any, ...]:
-    """Claimed cron runs the census cannot see, one holder each (``restart_admission.gate_cron_claims``).
+    """Claimed cron runs and background jobs the census cannot see, one holder each
+    (``restart_admission.gate_uncounted_work``).
 
     None where no orchestrator is wired; a read that fails is one unreadable holder.
     """
@@ -566,11 +575,12 @@ def _cron_claims_now(state: DashboardState) -> tuple[Any, ...]:
 
 
 def _restart_census(state: DashboardState, *, quiet_window_secs: float) -> Any:
-    """:func:`_quiescence_of` for a restart gate: claimed cron runs count as background work.
+    """:func:`_quiescence_of` for a restart gate, with the work the census leaves out.
 
     A claimed run that is not a running script (one waiting out its jitter
     included) is in no census count, and the restart's cron stop cancels it
-    with nothing to rerun it.
+    with nothing to rerun it. A chat's background job is in none either, and ends
+    with its engine.
     """
     census = _quiescence_of(state, quiet_window_secs=quiet_window_secs)
     if census is None:
@@ -623,7 +633,7 @@ def _update_record_busy() -> web.Response:
     logger.warning("update: the armed-update record stayed unreadable", exc_info=True)
     return web.json_response(
         {
-            "error": "The update record is busy, so nothing changed: try again",
+            "error": "The update record is busy. Try again.",
             "code": "update_record_busy",
         },
         status=503,
@@ -735,7 +745,7 @@ async def api_update_apply(request: web.Request) -> web.Response:
         if _update_info.get("check_status") == CHECK_FAILED:
             return web.json_response(
                 {
-                    "error": "the update check failed, so nothing was armed: try again",
+                    "error": "The update check failed. Try again.",
                     "code": "arm_check_failed",
                 },
                 status=409,
@@ -743,7 +753,7 @@ async def api_update_apply(request: web.Request) -> web.Response:
         if _update_info.get("check_status") != CHECK_SUCCEEDED:
             return web.json_response(
                 {
-                    "error": "The update check has not finished, so nothing was armed: try again",
+                    "error": "The update check has not finished. Try again in a moment.",
                     "code": "update_check_pending",
                 },
                 status=409,
@@ -756,7 +766,7 @@ async def api_update_apply(request: web.Request) -> web.Response:
     if not version:
         return web.json_response(
             {
-                "error": "The update check named no version, so nothing was armed",
+                "error": "The update check named no version. Check for updates again.",
                 "code": "update_check_pending",
             },
             status=409,

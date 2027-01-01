@@ -123,6 +123,16 @@ export interface NormalizedUnsentHook {
   reason: string
 }
 
+/** The configured hooks folder the gateway reads no hooks from. */
+export interface RejectedHooksDir {
+  path: string
+  /** `parent_segment` for a path with `..`, else `other`. */
+  code: string
+  /** The gateway's own reason, in English. */
+  reason: string
+  readFrom: string
+}
+
 export interface NormalizedPlugin {
   id: string
   name: string
@@ -228,6 +238,9 @@ export interface ProviderAdapter {
    *  provider's own hook config, each with the reason. Optional: a provider
    *  that drops nothing has none to report. */
   fetchUnsentProviderHooks?(): Promise<NormalizedUnsentHook[]>
+  /** The user's hooks folder setting, when the gateway does not use it. Optional: a
+   *  provider with no such setting has none to report. */
+  fetchRejectedHooksDir?(): Promise<RejectedHooksDir | null>
   /** Re-read the user's hook sources into the provider's hook config without a
    *  restart. Resolves `false` when the config was not rewritten. Optional: a
    *  provider that reads its hooks live has nothing to rescan. */

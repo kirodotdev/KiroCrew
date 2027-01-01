@@ -29,7 +29,7 @@
  * preset and is deleted). The first Editor + Send pair (`atoms.tsx`) is the store-free one
  * ChatEmbed mounts; `ChatInput` keeps its own until it is rebuilt on them.
  */
-import { createContext, forwardRef, useCallback, useContext, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useSyncExternalStore, type Dispatch, type ReactNode, type SetStateAction } from 'react'
+import { createContext, forwardRef, useCallback, useContext, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { useNavigate } from 'react-router-dom'
 import VoiceDisabledModal from '../../components/VoiceDisabledModal'
 import { settingsPath } from '../../components/settingsPath'
@@ -37,6 +37,7 @@ import { useComposerVoice, composerVoiceInputProps, type ComposerVoice, type Com
 import { useComposerDraft, type ComposerDraftStore } from './draftStore'
 import type { ComposerPasteSlice } from './composerPastes'
 import { useMentionSlice, type ComposerMentionSlice } from './mention'
+import { newOwnDraft, type OwnDraft } from './ownDraft'
 
 /** Host-supplied dictation behaviour the Voice atom cannot know on its own.
  *  Everything is optional; a per-slot composer (a pane) passes nothing. */
@@ -140,6 +141,8 @@ export interface ComposerContextValue {
     /** The host's draft store, when it passed one. `ChatInput` reads the text
      *  through `useComposerDraftText`, which subscribes only its caller. */
     draft: ComposerDraftStore | null
+    /** Whether the text is the person's own. */
+    own: OwnDraft
   }
   voiceOptions: ComposerVoiceOptions
   voiceSlot: Slot<ComposerVoiceSlice | null>
@@ -178,6 +181,13 @@ export function useComposerDraftText(): string | null {
   return draft ? text : null
 }
 
+/** The root's record of whose text it holds. With no root nothing is sent from
+ *  it, and the editor notes into one of its own. */
+export function useComposerOwnDraft(): OwnDraft {
+  const [alone] = useState(newOwnDraft)
+  return useContext(ComposerContext)?.editor.own ?? alone
+}
+
 /** The editor's text and writer, for an atom the host places inside the root
  *  (`ComposerEditor`, `ComposerSend`). With a `draft` store the caller is
  *  subscribed to it; with a controlled `value` the host re-renders the root —
@@ -213,6 +223,10 @@ export function useComposerMentionSlice(): ComposerMentionSlice | null {
 export interface ComposerHandle {
   /** The Voice atom's controls, or null when voice is not mounted. */
   voice: () => ComposerVoice | null
+  /** `text`, the draft as it is sent, when every part of it is the person's (`ownDraft.ts`). */
+  ownText: OwnDraft['of']
+  /** `text`, when every part of it was typed (`ownDraft.ts`). */
+  typedText: OwnDraft['typedOf']
 }
 
 const ComposerRoot = forwardRef<ComposerHandle, ComposerProps>(function Composer(
@@ -231,12 +245,13 @@ const ComposerRoot = forwardRef<ComposerHandle, ComposerProps>(function Composer
   // must not rebuild the context (and re-render every atom) for nothing.
   const voiceOn = capabilities?.voice !== false
   const caps = useMemo<ComposerCapabilities>(() => (voiceOn ? ALL_CAPABILITIES : { voice: false }), [voiceOn])
-  useImperativeHandle(ref, () => ({ voice: () => voiceSlot.get()?.controls ?? null }), [voiceSlot])
+  const [own] = useState(newOwnDraft)
+  useImperativeHandle(ref, () => ({ voice: () => voiceSlot.get()?.controls ?? null, ownText: own.of, typedText: own.typedOf }), [voiceSlot, own])
   const ctx = useMemo<ComposerContextValue>(() => ({
     slotKey,
-    editor: { onChange, inputRef, draft: draftStore },
+    editor: { onChange, inputRef, draft: draftStore, own },
     voiceOptions, voiceSlot, capabilities: caps,
-  }), [slotKey, onChange, inputRef, draftStore, voiceOptions, voiceSlot, caps])
+  }), [slotKey, onChange, inputRef, draftStore, own, voiceOptions, voiceSlot, caps])
   const mention = useMentionSlice(setPendingFiles, slotKey, inputRef, onChange)
   // The atoms the root mounts live HERE, as siblings of the children, never
   // inside a subscriber. `ChatInput` subscribes to the voice slot; if the
@@ -290,6 +305,7 @@ function VoiceAtomInner({ ctx }: { ctx: ComposerContextValue }) {
     sessionId: slotKey,
     inputRef: editor.inputRef,
     setInput: editor.onChange,
+    own: editor.own,
     isComposerFor: voiceOptions.isComposerFor,
     deliverOffScreen: voiceOptions.deliverOffScreen,
     onAutoSubmit: voiceOptions.onAutoSubmit,
@@ -361,7 +377,7 @@ export function ComposerVoiceSliceOverride({ inputProps, children }: { inputProp
   useLayoutEffect(() => { slotRef.current.notify() }, [inputProps])
   const ctx = useMemo<ComposerContextValue>(() => ({
     slotKey: null,
-    editor: { onChange: () => {}, inputRef, draft: null },
+    editor: { onChange: () => {}, inputRef, draft: null, own: newOwnDraft() },
     voiceOptions: EMPTY_VOICE_OPTIONS, voiceSlot: slotRef.current,
     capabilities: ALL_CAPABILITIES,
     testOverride: true,

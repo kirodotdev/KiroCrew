@@ -131,8 +131,16 @@ export function usePushToTalk(voice: VoiceControls, { disabled, shiftDraftStop =
   // Mirrored so the keydown handler reads the CURRENT phase without being
   // re-created (and re-bound) on every transition.
   const phaseRef = useRef<Phase>('idle')
+  // Whether the press now in progress has seen its capture live. A hold whose
+  // capture then ended on its own (the browser ended or muted the track) is
+  // draining its transcript, and its release must not `cancel()` that away.
+  const pressCapturedRef = useRef(false)
   const [phase, setPhaseState] = useState<Phase>('idle')
-  const setPhase = useCallback((p: Phase) => { phaseRef.current = p; setPhaseState(p) }, [])
+  const setPhase = useCallback((p: Phase) => {
+    phaseRef.current = p
+    if (p === 'idle') pressCapturedRef.current = false
+    setPhaseState(p)
+  }, [])
 
   const armTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   // Live refs for the voice controls: the document-level listeners are bound
@@ -140,6 +148,7 @@ export function usePushToTalk(voice: VoiceControls, { disabled, shiftDraftStop =
   // re-renders and hands over new callback identities.
   const voiceRef = useRef(voice)
   voiceRef.current = voice
+  if (voice.recording && phaseRef.current !== 'idle') pressCapturedRef.current = true
   const cfgRef = useRef(cfg)
   cfgRef.current = cfg
   const disabledRef = useRef(disabled)
@@ -222,6 +231,7 @@ export function usePushToTalk(voice: VoiceControls, { disabled, shiftDraftStop =
    */
   const disarm = useCallback((commit: boolean, intent?: StopIntent) => {
     const was = phaseRef.current
+    const captured = pressCapturedRef.current || voiceRef.current.recording
     clearTimers()
     session.bumpGeneration()
     setPhase('idle')
@@ -256,8 +266,12 @@ export function usePushToTalk(voice: VoiceControls, { disabled, shiftDraftStop =
         // capture had not begun — a no-op — and the original startup went live
         // afterwards with the phase already back to idle and no owner watching
         // it. `cancel()` is the only call that aborts a pre-capture startup.
+        //
+        // A committing release of a hold whose capture was live and has since
+        // ended on its own calls neither: the transport already committed, and
+        // its transcript is draining. A discard still cancels it.
         if (commit && voiceRef.current.recording) voiceRef.current.stop(intent)
-        else voiceRef.current.cancel()
+        else if (!(commit && captured)) voiceRef.current.cancel()
       }
     } else if (was === 'arming') {
       // The press never became a recording, so DISCARD — a sub-threshold tap in

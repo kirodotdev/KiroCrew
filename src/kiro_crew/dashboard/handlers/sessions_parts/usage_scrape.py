@@ -367,6 +367,10 @@ def _credential_rejected(api_result: kiro_usage_api.UsageResult) -> bool:
 #: balance read here would belong to the login and not to the credits being spent.
 _REASON_API_KEY = "api_key"
 
+#: Pill ``reason`` when Kiro's usage service refused the key on every host it was sent
+#: to: the key can chat, and its credits cannot be read.
+_REASON_API_KEY_NO_CREDITS = "api_key_no_credits"
+
 
 def _kiro_api_key_configured() -> bool:
     """Whether a ``KIRO_API_KEY`` is set for the Kiro sessions this gateway spawns.
@@ -781,7 +785,7 @@ async def _fetch_whoami_or_none(kiro_bin: str) -> dict[str, object] | None:
         # block. Private (leading underscore): used only to prove this identity
         # belongs to the same account the credit numbers came from, and stripped
         # before anything is cached or served.
-        m = re.search(r"arn:aws:codewhisperer:[^\s\"']+", raw)
+        m = re.search(r"arn:aws(?:-us-gov)?:codewhisperer:[^\s\"']+", raw)
         if m:
             out_map["_profile_arn"] = m.group(0)[:200]
         return out_map

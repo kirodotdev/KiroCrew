@@ -76,6 +76,7 @@ _SOURCES = (
     *sorted((_SRC / "mcp_core_parts").glob("*.py")),
     _SRC / "mcp_secrets.py",
     _SRC / "kas_connection_bridge.py",
+    _SRC / "kas_share_bridge.py",
     _SRC / "mcp_dashboard.py",
     _SRC / "remote_turn.py",
     _SRC / "mcp_shared.py",

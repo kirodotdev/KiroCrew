@@ -9,6 +9,8 @@ Every test moves the value through a real ``ConfigWatch`` reload and the applier
 the gateway registered (their own prefixes and callbacks, not copies). The reload
 tests rewrite a real ``config.json``. The tests for a discarded section hand the
 watcher the loader's answer for one, which is the defaults plus the degraded flag.
+The watcher keeps the section in force while a read discards it, so a discard
+reaches these appliers only when it holds no section a read parsed.
 """
 
 from __future__ import annotations
@@ -170,17 +172,17 @@ async def test_a_thread_override_still_wins_over_a_changed_default(tmp_path, mon
 
 
 @pytest.mark.asyncio
-async def test_a_discarded_agent_section_keeps_the_default_and_defers_only_its_own_path(rig):
+async def test_a_discarded_agent_section_keeps_the_default_and_the_slack_change_applies(rig):
     """A discarded section holds DEFAULTS; adopting them would drop the configured agent.
 
-    The ``slack.*`` change that arrived in the same reload is still applied once, and
-    only the agent path is handed back to the watcher to retry."""
+    The watcher keeps the ``agent`` section in force, so there is nothing to defer, and
+    the ``slack.*`` change that arrived in the same reload is applied once."""
     await rig.reload(_config(open_channels=["C_NEW"], discarded={"agent"}))
 
     assert slack_handler._cached_default_agent == "alpha"
+    assert rig.watch.snapshot().agent.default_agent == "alpha"
     assert rig.pushed == [{"C_NEW"}]
-    assert rig.stale(rig.agent) == {"agent.default_agent"}
-    assert rig.stale(rig.slack) == frozenset()
+    assert rig.watch._stale == {}
 
 
 @pytest.mark.asyncio
@@ -194,6 +196,11 @@ async def test_each_discarded_section_is_retried_on_its_own(rig, repaired_first)
     record and the enterprise-id reload) would run again on every tick until the other
     section validates."""
     slack_first = repaired_first == "slack"
+    # Booted on both sections discarded, with what of them parsed: no section a read
+    # parsed to keep, so each later discard is adopted and its appliers defer.
+    rig.watch.prime(
+        _config(open_channels=["C_OLD"], default_agent="alpha", discarded={"slack", "agent"})
+    )
     first = (
         _config(open_channels=["C_NEW"], discarded={"agent"})
         if slack_first

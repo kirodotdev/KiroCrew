@@ -12,6 +12,7 @@ import type { QueryClient } from '@tanstack/react-query'
 import { apiTransport } from './apiTransport'
 import { MEMORY_QUERY_PREFIXES } from './memoryQueryKeys'
 import { MEMBER_GOALS_QUERY_PREFIX } from './membersQuery'
+import { asWorkInFlight, type WorkInFlight } from '../utils/workInFlight'
 
 export type CardStatus = 'pending' | 'applying' | 'applied' | 'partial' | 'failed' | 'cancelled' | 'expired' | 'undone'
 export type CardRisk = 'normal' | 'tighten' | 'widen' | 'code_exec'
@@ -49,6 +50,15 @@ export const CARD_KINDS = [
   'workflow.save',
   'workflow.update',
   'hook.create',
+  'restart.gateway',
+  'app.install',
+  'app.update',
+  'app.uninstall',
+  'app.enable',
+  'app.disable',
+  'skill.install',
+  'skill.remove',
+  'plugin.import',
 ] as const
 export type CardKind = typeof CARD_KINDS[number]
 
@@ -69,6 +79,10 @@ export interface CardChange {
   addition?: CardAddition
   /** A raw row a card with plain lines keeps behind its Details. */
   detail?: boolean
+  /** A restart card's Restart row where the gateway cannot restart in place: why, in its words. */
+  refusal?: string
+  /** A restart card's setting row: the chat that asked for it. */
+  asked_in?: string
   /** A goal card's Heartbeat checkbox row (`heartbeat_offer`): the minutes it runs every. */
   interval?: number
   /** The same row: the most runs a day at that interval. */
@@ -78,6 +92,9 @@ export interface CardChange {
   memory_kind?: 'fact' | 'episode' | 'directive'
   action?: 'delete' | 'edit' | 'send'
   included?: boolean
+  /** A `restarts_part` / `restart_interrupts` row: the backend's name of the part a
+   *  setting's change restarts (`config/component_parts.py::PARTS`). */
+  part?: string
 }
 
 /** One thing a capabilities card gives a crewmate's worker. */
@@ -115,7 +132,7 @@ export interface CardPlanStep {
   repeat?: boolean
 }
 
-export type CardUndoLabel = 'undo' | 'delete_secret'
+export type CardUndoLabel = 'undo' | 'delete_secret' | 'uninstall_app' | 'reinstall_app' | 'turn_off_app' | 'turn_on_app' | 'remove_skill'
 
 export interface Card {
   id: string
@@ -153,6 +170,15 @@ export interface Card {
     details?: string
     /** How a `memory.send` card's copy or undo ended short (`CardStore.settle_send_end`). */
     copy_outcome?: { failed?: number; undo_left?: number; reason?: string | null }
+    /** A restart card's restart, set by the next boot (each joined setting read back), or,
+     *  when no restart followed the press, `restarted: false` and why. */
+    restart?: {
+      restarted?: boolean
+      reason?: string
+      checks?: { label: string; ok: boolean }[]
+      /** `restarted_later`: the card's restart did not report back; a later start read the settings. */
+      code?: string
+    }
   } | null
   error?: { code: string; message: string; step?: number; op?: CardOp } | null
   created_at: string | number
@@ -168,6 +194,17 @@ export type CardOp = 'apply' | 'undo'
 /** The queries every slot's cards live under, for a reconnect re-read. */
 export const CHANGE_CARDS_QUERY_PREFIX = ['change-cards'] as const
 export const cardsQueryKey = (slot: string | null) => [...CHANGE_CARDS_QUERY_PREFIX, slot ?? ''] as const
+
+/** The gateway's one pending restart card (`change_card_restart`). */
+export const RESTART_CARD_KIND = 'restart.gateway'
+
+/** The chats whose card list holds *card*: its own, and for a restart card each
+ *  chat that asked (`change_card_restart.shown_in`). */
+export function cardSlots(card: Pick<Card, 'kind' | 'slot_key' | 'params'>): string[] {
+  const asking = card.kind === RESTART_CARD_KIND ? card.params.asking : null
+  const more = asking && typeof asking === 'object' ? Object.keys(asking) : []
+  return [card.slot_key, ...more.filter(k => k !== card.slot_key)]
+}
 
 const unwrap = (r: unknown): Card | null => {
   if (!r || typeof r !== 'object') return null
@@ -188,9 +225,11 @@ export const cardsApi = {
     const { post, j } = apiTransport
     return post(cardPath(card.id, 'preview'), { params, revision: card.revision }).then(j).then(unwrap)
   },
-  cancel: (card: Pick<Card, 'id' | 'revision'>): Promise<Card | null> => {
+  /** Decline *card*. On a restart card several chats asked for, *slot* names the chat
+   *  it is declined in, and only that chat's lines leave it. */
+  cancel: (card: Pick<Card, 'id' | 'revision'>, slot?: string): Promise<Card | null> => {
     const { post, j } = apiTransport
-    return post(cardPath(card.id, 'cancel'), { revision: card.revision }).then(j).then(unwrap)
+    return post(cardPath(card.id, 'cancel'), slot ? { revision: card.revision, slot } : { revision: card.revision }).then(j).then(unwrap)
   },
   dismiss: (card: Pick<Card, 'id'>): Promise<Card | null> => {
     const { post, j } = apiTransport
@@ -207,6 +246,14 @@ export const cardsApi = {
       body: file,
     })
     return apiTransport.j(r).then(unwrap)
+  },
+  /** What a restart now would cut (`GET /api/restart`): its first holders by name, or
+   *  `null` when nothing runs or the read failed. Restarts nothing. */
+  /** What a restart now would cut, or `null` when nothing runs. A read that fails throws:
+   *  "could not check" is not "nothing running". */
+  restartCensus: async (): Promise<WorkInFlight | null> => {
+    const { get, j } = apiTransport
+    return asWorkInFlight(await get('/api/restart').then(j))
   },
   /** Every file a live import card's `.crewmate` file brings, as text (the picture as a data URL). */
   importFiles: async (sha256: string): Promise<CrewmateImportFiles> => {
@@ -323,9 +370,37 @@ export function changedGoals(card: Pick<Card, 'kind' | 'status'>): boolean {
   return GOALS_CARD_KINDS.has(card.kind) && (card.status === 'applied' || card.status === 'partial' || card.status === 'undone')
 }
 
+/** A joined restart card as the chat whose own lines were just declined holds it: those
+ *  lines, declined. The card goes on in the other chats; this one's row reads declined. */
+function declinedIn(held: Card, slot: string, revision: number): Card {
+  const askedBy = Array.isArray(held.params.asked_by) ? held.params.asked_by as unknown[] : []
+  const changes = Array.isArray(held.params.changes) ? held.params.changes as unknown[] : []
+  return {
+    ...held,
+    revision,
+    status: 'cancelled',
+    params: { ...held.params, changes: changes.filter((_c, i) => askedBy[i] === slot), asked_by: askedBy.filter(by => by === slot) },
+    changes: held.changes.filter(c => !c.asked_in || c.asked_in === slot),
+  }
+}
+
+/** Fold *card* into each of its chats' cached lists. A chat a restart card no longer
+ *  lists among its asking chats declined its own lines: its copy reads declined. */
+export function storeCard(queryClient: QueryClient, card: Card): void {
+  const slots = cardSlots(card)
+  for (const slot of slots) queryClient.setQueryData<Card[]>(cardsQueryKey(slot), prev => mergeCard(prev, card))
+  if (card.kind !== RESTART_CARD_KIND) return
+  for (const [key, list] of queryClient.getQueriesData<Card[]>({ queryKey: CHANGE_CARDS_QUERY_PREFIX })) {
+    const slot = key[CHANGE_CARDS_QUERY_PREFIX.length]
+    const held = list?.find(c => c.id === card.id)
+    if (typeof slot !== 'string' || slots.includes(slot) || !held || CARD_FINISHED_STATUSES.has(held.status)) continue
+    queryClient.setQueryData<Card[]>(key, list?.map(c => (c === held ? declinedIn(held, slot, card.revision) : c)))
+  }
+}
+
 export function applyCardUpdate(queryClient: QueryClient, card: unknown): void {
   if (!isCard(card)) return
-  queryClient.setQueryData<Card[]>(cardsQueryKey(card.slot_key), prev => mergeCard(prev, card))
+  storeCard(queryClient, card)
   // The library list is cached without expiry; a save another tab pressed must
   // show there without a reload.
   if (wroteWorkflowLibrary(card)) void queryClient.invalidateQueries({ queryKey: WORKFLOW_DEFINITIONS_QUERY_KEY })

@@ -35,8 +35,9 @@ def _no_utf8_reexec(_floor_monkeypatch):
     """Keep ``main()`` and the ``__main__`` block from exec'ing over pytest.
 
     On a host whose locale names a legacy codeset the real function would
-    replace the test process.
+    replace the test process. Its crash hook for a set PYTHONPATH goes with the test.
     """
+    _floor_monkeypatch.setattr(sys, "excepthook", sys.excepthook)
     _floor_monkeypatch.setattr(_bootstrap, "reexec_in_utf8_mode", lambda: None)
 
 

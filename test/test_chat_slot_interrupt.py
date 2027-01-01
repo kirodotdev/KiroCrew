@@ -621,6 +621,40 @@ class TestChatSlotInterrupt:
             assert [i["id"] for i in slot._queue] == [q1, q2]
 
     @pytest.mark.asyncio
+    async def test_a_waiting_retry_outlives_the_claim_while_the_body_is_read(
+        self, _patch_sel, monkeypatch
+    ):
+        """The running turn can end and drain the queue during that read."""
+        from kiro_crew.dashboard.recovery_replays import ReplayFamily
+
+        slot = _ChatSlot("test")
+        card = slot.queue_append("sent again")
+        slot.task = asyncio.create_task(asyncio.sleep(999))
+        state = _mock_state(slot)
+        slot.replays.arm(
+            ReplayFamily.ENGINE_RETRY,
+            entry_id=card,
+            session_key="",
+            stop_gen=slot._stop_generation,
+            session_stop_gen=0,
+        )
+        kept: list[bool] = []
+
+        async def _read(_request, **_kw):
+            live = chat_runner._replay_live(state, slot)
+            kept.append(not slot.replays.revalidate(ReplayFamily.ENGINE_RETRY, live).revoked)
+            return {"queue_id": card}, None
+
+        monkeypatch.setattr("kiro_crew.dashboard.chat_handlers.read_bounded_json", _read)
+        try:
+            async with TestClient(TestServer(_make_app(state))) as client:
+                resp = await client.post("/api/chat/slots/test/interrupt", json={})
+                assert resp.status == 200
+        finally:
+            slot.task.cancel()
+        assert kept == [True]
+
+    @pytest.mark.asyncio
     async def test_interrupt_sets_stop_state_to_soft_pending(self, _patch_sel):
         slot = _ChatSlot("test")
         mock_task = MagicMock()

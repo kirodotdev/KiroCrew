@@ -23,6 +23,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from kiro_crew.apps import boot_latch
 from kiro_crew.apps.backend_runtime import _FACADE, _facade
 from kiro_crew.apps.backend_runtime.ports import (
     _MAX_PORT,
@@ -159,6 +160,11 @@ def _settle_app_resources(apps: list[dict[str, Any]]) -> dict[str, AppRefusal]:
             exc,
         )
         return refused
+    else:
+        try:
+            boot_latch.mark_entries_left(apps, refused, keep_something)
+        except Exception:  # noqa: BLE001 - settled() is not reached: nothing is healed
+            logger.warning("Boot: could not check what is left of apps", exc_info=True)
     for name, refusal in refused.items():
         if name not in keep_something:
             logger.warning(
@@ -190,6 +196,7 @@ def _take_down_apps_turned_off_since(
             continue
         logger.info("Boot: app %s was turned off meanwhile; taking its resources down", name)
         for resource_kind, exc in _take_down(name):
+            boot_latch.mark(name)
             logger.error("Boot: could not take down the %s of app %s: %s", resource_kind, name, exc)
 
 
@@ -221,6 +228,7 @@ def _scrub_disabled_app_servers(apps: list[dict[str, Any]]) -> None:
                     name,
                 )
         except Exception as exc:  # noqa: BLE001 — boot must never crash on reconcile
+            boot_latch.mark(name)
             logger.warning("Boot MCP reconcile failed for disabled app %s: %s", name, exc)
 
 
@@ -390,21 +398,11 @@ def _rederive_stale_worker_spec() -> None:
     an app's stdio server to it. The start wave then registers an adopted backend's live
     URL, so each pass checks after its own writes. Left to the first worker spawn, the
     MCP broker's first rewrite after the bind would build the worker's overlay from the
-    old entries. The check is the
-    spawn gate's (``_derived_spec_matches_default``), so a boot that changed nothing
-    writes nothing; a default it cannot read is the spawn gate's to refuse.
+    old entries.
     """
-    # Deferred: a name this owner binds at module level becomes a backend facade export.
-    from kiro_crew import agent as agent_mod
-    from kiro_crew.agent_files import WORKER_AGENT_FILENAME
+    from kiro_crew.mcp_gateway.auto_share import refresh_worker_mirror
 
-    try:
-        if agent_mod._derived_spec_matches_default(WORKER_AGENT_FILENAME.removesuffix(".json")):
-            return
-    except Exception:  # noqa: BLE001 — boot must never crash on this check
-        logger.debug("Boot: the worker spec could not be checked", exc_info=True)
-        return
-    agent_mod.rederive_worker_agent("the boot app pass")
+    refresh_worker_mirror("the boot app pass")
 
 
 def _preclaim_fixed_ports(names: list[str]) -> None:

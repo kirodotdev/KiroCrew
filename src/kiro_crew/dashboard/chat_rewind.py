@@ -47,6 +47,7 @@ from kiro_crew.dashboard.chat_utils import (
     reject_if_slot_under_construction,
     slot_history_key,
 )
+from kiro_crew.dashboard.chat_utils_injected_rows import card_answer_rewrite_refusal
 from kiro_crew.dashboard.crew_api_app_turn import app_row_replay_refusal
 from kiro_crew.dashboard.deferred_approvals import retire_cut_cards
 from kiro_crew.dashboard.handlers import source_providers
@@ -608,6 +609,20 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
         not_author = refuse_unless_author(request, msgs[index])
         if not_author is not None:
             return not_author
+        card_answer = card_answer_rewrite_refusal(msgs[index])
+        if card_answer is not None:
+            return card_answer
+
+        # A background job of this conversation ends with it, on the swap path too. Only a
+        # turn starts one, and none runs here.
+        if state.sessions is not None:
+            from kiro_crew.dashboard.chat_handlers import _background_jobs_response
+
+            jobs_409 = _background_jobs_response(
+                state.sessions.get_provider(session_key), "edit the message"
+            )
+            if jobs_409 is not None:
+                return jobs_409
 
         # A hold a restart restored into this idle slot is owed to this turn, above
         # its user row. Flushed on the LIVE slot, not the scratch copy below: the
@@ -1118,9 +1133,12 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                 # this process, and the drop is written to disk at once (``webhook_inbox``).
                 from sys import modules as _loaded
 
-                _webhook_inbox = _loaded.get("kiro_crew.dashboard.webhook_inbox")
-                if _webhook_inbox is not None:
-                    _webhook_inbox.note_dropped(slot.key, removed_queue)
+                for _webhook_inbox in (
+                    _loaded.get("kiro_crew.dashboard.webhook_inbox"),
+                    _loaded.get("kiro_crew.dashboard.webhook_wake_inbox"),
+                ):
+                    if _webhook_inbox is not None:
+                        _webhook_inbox.note_dropped(slot.key, removed_queue)
                 from kiro_crew.dashboard import stop_report_hold
 
                 stop_report_hold.drop(state, slot, discarded_queue_ids)
@@ -1231,6 +1249,11 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                         text=item["content"],
                         cause=SEND_DISCARD_QUEUE_CANCEL,
                     )
+                from kiro_crew.dashboard import decision_cards_busy
+
+                decision_cards_busy.reopen_discarded(
+                    state, [item.get("meta") for item in removed_queue]
+                )
                 sel().log_api_access(
                     caller=request_app or "dashboard",
                     operation="chat.rewind",
@@ -1523,4 +1546,14 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
 
     state.push_slots_update()
     unsaved = await unsaved_removal_warning(state, slot, removal)
+    # The discarded webhook messages the chat's wake inbox keeps are dropped on disk before
+    # the answer (``channel_servers.webhook_wake_inbox``); one that is not says so.
+    from sys import modules as _loaded
+
+    _wake_webhooks = _loaded.get("kiro_crew.dashboard.webhook_wake_inbox")
+    if _wake_webhooks is not None and not await _wake_webhooks.drops_written(slot.key):
+        warning = "the waiting webhook messages could not be cleared: they may run after a restart"
+        if unsaved.get("warning"):
+            warning = f"{warning}. {unsaved['warning']}"
+        unsaved = {"warning": warning, "code": "webhook_messages_not_cleared"}
     return web.json_response({"ok": True, "at_message_index": index + disk_older, **unsaved})

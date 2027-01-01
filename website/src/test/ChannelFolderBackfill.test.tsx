@@ -428,7 +428,7 @@ describe('ChannelFolderBackfill', () => {
     fireEvent.click(runButton())
 
     expect(
-      await screen.findByText(/The Slack folder was removed while this ran, so nothing was filed/i),
+      await screen.findByText(/The Slack folder was removed while this ran\. Save these settings to create it again/i),
     ).toBeTruthy()
     expect(screen.queryByText(/exists yet/i)).toBeNull()
     // Not the sentence for the case that DID file something: it ends "These
@@ -784,7 +784,7 @@ describe('ChannelFolderBackfill', () => {
     renderButton()
 
     fireEvent.click(runButton())
-    expect(await screen.findByText(/so nothing was filed/i)).toBeTruthy()
+    expect(await screen.findByText(/folder was removed while this ran\./i)).toBeTruthy()
 
     fireEvent.click(runButton())
     expect(await screen.findByText('Retro')).toBeTruthy()

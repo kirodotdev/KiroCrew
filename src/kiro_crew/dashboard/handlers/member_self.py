@@ -8,10 +8,11 @@ Two halves, split the way the guide and the change cards are:
   body -- and every route admits only a turn running in that dashboard slot
   that the user sent (:func:`handlers.guide._resolve_agent_caller`, with the
   operation in its ``_USER_TURN_OPERATIONS``). A channel message, a schedule,
-  a subagent or an app cannot change anyone. ``propose`` also admits a turn the
-  user did not send when it runs in this crewmate's own thread (a check-in, a
-  sub-agent's result, the goal-setup nudge), and only for
-  :data:`OWN_GOAL_PROPOSALS`: each is still a card the user decides.
+  a subagent or an app cannot change anyone. ``propose`` only raises a card, so it
+  also admits the owner's own Slack or Discord message (``guide_channel_origin``),
+  whose card is posted there too; and, only for :data:`OWN_GOAL_PROPOSALS`, a turn
+  the user did not send when it runs in this crewmate's own thread (a check-in, a
+  sub-agent's result, the goal-setup nudge): each is still a card the user decides.
 
   - ``POST /api/member/self/update`` writes the presentation fields a crewmate
     owns (:data:`kiro_crew.members.SELF_EDITABLE_FIELDS`) at once, records the

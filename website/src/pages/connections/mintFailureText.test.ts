@@ -30,7 +30,12 @@ describe('mintFailureText', () => {
     expect(mintFailureText('Acme', { reason: 'crew_oauth_callback_port_busy', port: 8765 })).toContain('8765')
     expect(mintFailureText('Acme', { reason: 'mint_url_rejected', endpoint: 'login.acme.test/authorize' }))
       .toContain('The approval address from login.acme.test/authorize')
-    expect(mintFailureText('Acme', { reason: 'mint_url_rejected' })).toContain('The provider returned an approval address')
+    expect(mintFailureText('Acme', { reason: 'mint_url_rejected' })).toContain('The provider\'s approval address')
+  })
+
+  it('names the config file to repair, and never just says to try again', () => {
+    expect(mintFailureText('Acme', { reason: 'crew_oauth_config_unreadable', file: '~/.kiro/settings/mcp.json' }))
+      .toBe("~/.kiro/settings/mcp.json can't be read, and it may say which permissions to ask for. Repair it, then connect again.")
   })
 
   it('says that a server asked for no sign-in', () => {

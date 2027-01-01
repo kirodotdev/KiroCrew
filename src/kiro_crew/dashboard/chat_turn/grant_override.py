@@ -36,6 +36,7 @@ if TYPE_CHECKING:
         _redact_display_text,
         _reject_invalid_tool,
     )
+    from kiro_crew.dashboard.chat_turn.host_refusals import _refuse_overridden_call
     from kiro_crew.dashboard.chat_turn.override_card import (
         _note_deny_kind,
         _note_override_used,
@@ -46,7 +47,6 @@ if TYPE_CHECKING:
         _audit_approve_refused,
         _no_override_offer,
         _pre_tool_hooks_refused,
-        _refuse_overridden_call,
         _rejudge_overridden_call,
     )
     from kiro_crew.dashboard.chat_turn.turn_ledgers import _wt_note_approved
@@ -66,6 +66,8 @@ async def _judge_past_rules(
     Each rule passed is waived for this request alone (``turn._session_deny_waivers``), so
     each round waives one more, and one that names a rule already waived ends it.
     """
+    from kiro_crew.dashboard import background_grant_end
+
     while True:
         denied = await _rejudge_overridden_call(turn, event, offer)
         if denied is None:
@@ -86,6 +88,7 @@ async def _judge_past_rules(
         )
         if not answers(key, stop):
             return denied, offer
+        background_grant_end.note_denied_call(turn.slot, event.tool_call_id, key, stop)
 
 
 async def _answer_override_by_grant(

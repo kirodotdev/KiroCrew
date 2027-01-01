@@ -87,14 +87,53 @@ describe('AppDetailPage — approved flag grants', () => {
 
   it('does not say the app can use an approval that may not be in effect', async () => {
     const said = 'The permissions you approved are saved. They may not all be in effect yet.'
-    enableApp.mockResolvedValue({ ok: true, notice: 'approval_not_in_effect', warnings: [said] })
+    enableApp.mockResolvedValue({ ok: true, notice: 'approval_not_in_effect', approval_held: said, warnings: ['skill missing', said] })
     getApp.mockResolvedValue(installedApp({ podsGrant: { approved: false, staged: true } }))
     renderDetail()
     await screen.findByTestId('app-icon')
     getApp.mockResolvedValue(installedApp({}))
     fireEvent.click(screen.getByRole('button', { name: 'Approve new permissions' }))
-    expect(await screen.findByText(said, { exact: false })).toBeTruthy()
+    // The approval is saved, so its next step reads as a status and never as a failed enable.
+    expect((await screen.findByText(said)).closest('[role="status"]')).not.toBeNull()
+    // Another step's warning is still an error, without the approval's words in it.
+    expect(screen.getByText(/not every step finished/).textContent).toContain('skill missing')
+    expect(screen.getByText(/not every step finished/).textContent).not.toContain(said)
     expect(screen.queryByText(/^Approved: /)).toBeNull()
+  })
+
+  it.each([
+    ['hosts', 'hostsGrant', /^Launching machines in your AWS account/],
+    ['members', 'membersGrant', /^Adding bots of its own/],
+    ['unattended', 'unattendedGrant', /^Running tasks of its own agents/],
+    ['slack', 'slackGrant', /^Posting and editing its own messages/],
+    ['pods', 'podsGrant', /^Reading a running pod's API/],
+    ['pullRequests', 'pullRequestsGrant', /^Reading pull requests/],
+  ])('lists %s in the permissions card while it waits and once approved', async (key, grant, text) => {
+    const app = (staged: boolean) => ({
+      ...installedApp({ [grant]: { approved: !staged, staged } }),
+      manifest: { displayName: 'Ledger Lens', permissions: { api: [], events: [], [key]: true } },
+    })
+    getApp.mockResolvedValue(app(true))
+    const { unmount } = renderDetail()
+    const box = await screen.findByTestId(`flag-grant-${key}`)
+    expect(box.querySelector('span')?.textContent).toMatch(text)
+    expect(box.textContent).toContain('not approved')
+    unmount()
+    getApp.mockResolvedValue(app(false))
+    renderDetail()
+    expect((await screen.findByTestId(`flag-grant-${key}`)).textContent).not.toContain('not approved')
+  })
+
+  it('names no approved permissions to stay on while none was approved', async () => {
+    const waiting = { hostsGrant: { approved: false, staged: true } }
+    getApp.mockResolvedValue(installedApp(waiting))
+    const { unmount } = renderDetail()
+    await screen.findByTestId('hosts-staged')
+    expect(screen.queryByText(/on the permissions you already approved/)).toBeNull()
+    unmount()
+    getApp.mockResolvedValue(installedApp({ ...waiting, slackGrant: { approved: true, staged: false } }))
+    renderDetail()
+    expect(await screen.findByText(/on the permissions you already approved/)).toBeTruthy()
   })
 
   it('names a held-back pods grant by its label', async () => {

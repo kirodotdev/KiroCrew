@@ -898,7 +898,9 @@ class TestPostKillDrainTimeoutHardening:
         with (
             patch("kiro_crew.cron_script.resolve_script_path", return_value=("/f.py", "run")),
             patch("kiro_crew.cron_script.wrap_argv", return_value=(["true"], None)),
-            patch("subprocess.Popen", return_value=mock_proc),
+            # This thread's spawn only: the path resolver's pool spawns its children on
+            # its own thread, and a mock there would count their pipe closes here.
+            patch_on_this_thread("subprocess.Popen", return_value=mock_proc),
             patch(
                 # Stub the reap at the shim, NOT via the subprocess.Popen patch above:
                 # same reason as TestRunScriptSandboxedTimeout.
@@ -951,7 +953,8 @@ class TestPostKillDrainTimeoutHardening:
         mock_proc.pid = 2**22 + 12345  # > PID_MAX default, never a real pid
         mock_proc.communicate.side_effect = sp.TimeoutExpired("cmd", 30)
         with (
-            patch("subprocess.Popen", return_value=mock_proc),
+            # This thread's spawn only, as in the script test above.
+            patch_on_this_thread("subprocess.Popen", return_value=mock_proc),
             patch("kiro_crew.platform_compat.kill_process_tree", return_value=True),
         ):
             result = run_command_sandboxed("sleep 30", timeout=30)

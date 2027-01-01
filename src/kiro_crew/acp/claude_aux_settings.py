@@ -105,7 +105,8 @@ def _without_resaved_seed_asks(
         # Only what *settings* carries: a rule whose pair is absent there repeats nothing.
         asks = (settings.get("permissions") or {}).get("ask") or ()
         carried = (credential | write).intersection(asks)
-        own = (credential, write, file_asks._respelled_home_asks(carried))
+        respelled = file_asks._respelled_home_asks(carried)
+        own = (credential, write, respelled, file_asks._claude_cut_first_write_asks())
     except (OSError, RuntimeError, ValueError):
         return settings
     fitted = copy.deepcopy(settings)

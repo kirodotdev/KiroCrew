@@ -6,9 +6,9 @@ nothing enforced that: a conductor that forgot left its workers reporting to a
 ledger nobody read. Two pieces close the gap:
 
 * :func:`ensure_patrol` -- called by the bind route after a bind commits, and by
-  the ``session_create`` route after a create commits. When
-  the conductor's slot has no ACTIVE loop, it arms a ``watch="work-ledger"``
-  patrol through the same chokepoint an agent's own ``monitor_start`` uses
+  the ``session_create``, ``session_revive`` and ``session_send`` routes after they
+  open a session. When the conductor's slot has no ACTIVE loop, it arms a
+  ``watch="work-ledger"`` patrol through the same chokepoint an agent's own ``monitor_start`` uses
   (``autonudge_authz.authorize_and_add_nudge``). A loop the system stopped
   counts as none and is replaced; an active loop is never displaced or
   stacked; a loop a person stopped is kept and the arm is refused with
@@ -632,3 +632,43 @@ async def ensure_patrol(
         return REFUSED, _refusal_reason(state, slot, status)
     logger.info("conductor patrol armed on %s", slot)
     return ARMED, REASON_REPLACED if rearm else REASON_NO_LOOP
+
+
+async def patrol_after_dispatch(
+    request: Any,
+    state: Any,
+    caller_session_key: str,
+    result: dict[str, Any],
+    *,
+    source: str,
+    reopened: bool = False,
+) -> dict[str, Any]:
+    """A committed session-control dispatch's *result*, with its caller left patrolled.
+
+    Adds the ``patrol`` fields :func:`reply_line` reads. *source* names the calling
+    route in the audit. *reopened* is a dispatch that opened a closed session again.
+    Closing a conductor ends its loop and closes its workers, so one that reopens a
+    worker is patrolled again; a caller with no work ledger only opens a chat, so it
+    gets *result* as it is. Never raises, as :func:`ensure_patrol` does not.
+    """
+    from kiro_crew import session_ledger
+    from kiro_crew.dashboard.handlers.work_ledger import holds_ledger
+
+    caller = session_ledger.ledger_key(caller_session_key)
+    ledger = await holds_ledger(caller)
+    if reopened and not ledger:
+        return result
+    # Attested only while the caller holds a ledger: without one nothing is armed.
+    attested = await attested_caller_slot(request, state) if ledger else ""
+    patrol, reason = await ensure_patrol(
+        state,
+        caller,
+        has_ledger=ledger,
+        source=source,
+        attested_caller=attested,
+    )
+    result = {**result, "patrol": patrol, "patrol_reason": reason}
+    note = patrol_note(state, caller, reason, has_ledger=ledger)
+    if note:
+        result["patrol_note"] = note
+    return result

@@ -79,6 +79,7 @@ def test_failures_wait_longer_each_time_up_to_a_bound() -> None:
 def test_only_failures_that_need_the_owner_pause() -> None:
     assert not engine.should_pause("auth", 2)
     assert engine.should_pause("auth", 3)
+    assert engine.should_pause("setup", 3) and not engine.should_pause("setup", 2)
     assert engine.should_pause("not_found", 6)
     assert not engine.should_pause("unavailable", 1000)
     assert not engine.should_pause("rate_limited", 1000)

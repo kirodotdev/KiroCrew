@@ -168,10 +168,16 @@ def test_a_session_updated_mid_walk_is_not_returned_twice(catalog, tmp_path):
     rows = _rows(catalog)
     q1 = SessionQuery.from_query({"creator": "mine", "limit": "2"})
     first = query_sessions(rows, q1, ALICE, exclude=_machine)
-    # a0 (oldest) is touched between pages and moves to the top.
+    # a0 (oldest) gets a message between pages and moves to the top. The message is
+    # written through the log, so the next listing reads the transcripts again: a stamp
+    # set by hand alone leaves a memoized listing (``history_listing_memo``) as it was.
+    # The stamp is then set by hand as well, so the order does not come from the clock.
+    catalog.append("dashboard_a0", "user", "more")
     os.utime(tmp_path / "sessions" / "dashboard_a0.jsonl", (1_700_001_000.0, 1_700_001_000.0))
+    moved = _rows(catalog)
+    assert query_sessions(moved, q1, ALICE, exclude=_machine).items[0]["key"] == "dashboard_a0"
     q2 = SessionQuery.from_query({"creator": "mine", "limit": "50", "cursor": first.next_cursor})
-    second = query_sessions(_rows(catalog), q2, ALICE, exclude=_machine)
+    second = query_sessions(moved, q2, ALICE, exclude=_machine)
     seen = [i["key"] for i in first.items] + [i["key"] for i in second.items]
     assert len(seen) == len(set(seen))
 

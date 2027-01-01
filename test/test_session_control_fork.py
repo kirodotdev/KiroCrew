@@ -903,3 +903,53 @@ class TestTheSchema:
         for field in ("agent", "model", "mode", "direction"):
             with pytest.raises(ValidationError):
                 validate_tool_args({field: "x"}, SESSION_FORK_SCHEMA)
+
+
+def test_a_fork_titled_with_another_sessions_key_is_refused(tmp_path):
+    """The fork would make ``chat-1`` ambiguous to address."""
+    state = _make_state(tmp_path)
+    caller = _seed(state, "chat-1")
+    before = set(state._slots)
+
+    with pytest.raises(sc.SessionControlError) as exc:
+        _fork(state, caller, title="chat-1")
+
+    assert exc.value.code == "title_names_session"
+    assert set(state._slots) == before, "a refused fork mints no slot"
+    result = _fork(state, caller, title="follow-up on chat-1")
+    assert state.get_slot(result["target"]).title == "follow-up on chat-1"
+
+
+def test_pause_during_folder_confirmation_precedes_fork_title_collision(tmp_path, monkeypatch):
+    from kiro_crew import crew_pause
+
+    state = _make_state(tmp_path)
+    caller = _seed(state, "chat-1")
+    other = state.get_or_create_slot("chat-2")
+    folder_id = _folder(state, "fold0000work", "Work")
+    monkeypatch.setattr(crew_pause, "_path", lambda: tmp_path / "crew-pause.json")
+    read_folders = state.read_folders
+
+    async def read_then_pause(check):
+        result = await read_folders(check)
+        crew_pause.pause("chat-root", [caller.key], [])
+        return result
+
+    monkeypatch.setattr(state, "read_folders", read_then_pause)
+    with pytest.raises(sc.SessionControlError) as exc:
+        _fork(state, caller, title=other.key, folder_id=folder_id)
+
+    assert exc.value.code == "crew_paused"
+
+
+def test_a_refused_forker_does_not_learn_whether_its_title_is_a_live_key(tmp_path, monkeypatch):
+    """The caller gates answer first, so the title cannot probe for live keys."""
+    state = _make_state(tmp_path)
+    caller = _seed(state, "chat-1")
+    state.get_or_create_slot("chat-2")
+    monkeypatch.setattr(sc, "session_control_enabled", lambda: False)
+
+    with pytest.raises(sc.SessionControlError) as exc:
+        _fork(state, caller, title="chat-2")
+
+    assert exc.value.code == "session_control_disabled"

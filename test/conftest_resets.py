@@ -15,6 +15,7 @@ import warnings
 import pytest
 from conftest_guards import per_test_guard
 from conftest_opt_in import drain_breadcrumb_writes
+from conftest_resets_app_boot import _forget_app_boot_latch  # noqa: F401
 from conftest_resets_resource_subs import _reset_resource_subscription_state  # noqa: F401
 
 
@@ -178,10 +179,9 @@ def _approve_every_mcp_launch(request, _floor_monkeypatch):
     gatewayd refuses a target command or declared env the operator has not
     approved (``mcp_gateway.launch_approval``), and a hermetic home has no
     approval store, so every resolver and forwarding test would otherwise
-    exercise the refusal instead of the behaviour it pins. The stub toggle and
-    seeding resolve the launch they approve from the agent specs, which a
-    hermetic home does not carry either, so each name resolves to one stand-in
-    launch. A module that tests the approval itself sets
+    exercise the refusal instead of the behaviour it pins. The stub toggle and seeding
+    resolve what they approve from the agent specs, which it does not carry either, so
+    each name resolves to one stand-in launch. A module that tests the approval itself sets
     ``ENFORCE_LAUNCH_APPROVAL = True``.
     """
     if getattr(request.module, "ENFORCE_LAUNCH_APPROVAL", False):
@@ -191,7 +191,8 @@ def _approve_every_mcp_launch(request, _floor_monkeypatch):
     except ImportError:
         return
     monkeypatch = _floor_monkeypatch
-    monkeypatch.setattr(launch_approval, "launch_approved", lambda *_a, **_k: True)
+    for check in ("launch_approved", "edited_launch_has_no_env"):
+        monkeypatch.setattr(launch_approval, check, lambda *_a, **_k: True)
 
     def _stand_in_launches(names, **_kwargs):
         env_hash = launch_approval.env_fingerprint({})
@@ -623,7 +624,7 @@ def _forget_enterprise_profile_pin():
 
 @per_test_guard
 def _forget_pinned_gateway_spec_path():
-    """Forget the gateway ``PATH`` part a broker start or gatewayd pins for its life."""
+    """Forget the gateway ``PATH`` part a broker start or gatewayd pins, and found Node trees."""
     import sys
 
     def forget() -> None:
@@ -631,6 +632,7 @@ def _forget_pinned_gateway_spec_path():
         if module is not None:
             module._PINNED_GATEWAY_SPEC_PATH = None
             module._RESCANNED_NODE_DIRS = ()
+            module._NODE_TREES_FOUND = {}
 
     forget()
     yield
@@ -777,20 +779,19 @@ def _reset_channel_turn_ceiling():
     that conversation for the rest of the worker: every LATER test on the same key
     gets a refused turn instead of the behaviour it asserts, in files that never
     mention the ceiling. A wide shard reaches the default of 90 and reds the
-    native-route turn-verdict tests in ``test_slack_handler_turn_outcomes.py``,
-    which then book neither success nor failure because the handler returns at
-    the gate.
+    native-route turn-verdict tests in ``test_slack_handler_turn_outcomes.py``.
 
-    The notification sink is module-global for the same reason and is cleared with
-    it, so a test that registers an observer cannot be heard by the next one.
+    Both sinks are module-global too: no test hears an observer of the last one.
     """
-    from kiro_crew.messaging.turn_ceiling import set_notification_sink, shared_ceiling
+    from kiro_crew.messaging import turn_ceiling
 
-    shared_ceiling().clear()
-    set_notification_sink(None)
+    turn_ceiling.shared_ceiling().clear()
+    turn_ceiling.set_notification_sink(None)
+    turn_ceiling._person_message_sink = None
     yield
-    shared_ceiling().clear()
-    set_notification_sink(None)
+    turn_ceiling.shared_ceiling().clear()
+    turn_ceiling.set_notification_sink(None)
+    turn_ceiling._person_message_sink = None
 
 
 @per_test_guard
@@ -1238,6 +1239,10 @@ def _reset_live_execution_records():
         # Guard lines on runs not yet reported; read softly, so prove.py's revert runs.
         guards = sys.modules.get("kiro_crew.subagent_backend_guards")
         getattr(guards, "_unreached", set()).clear()
+        # And the tasks still working out a checkout agent's line, whose loop is gone.
+        getattr(guards, "_telling", set()).clear()
+        getattr(guards, "_telling_for", {}).clear()
+        getattr(guards, "_told_at", {}).clear()
         # The overflow throttle is scalar process state, not a container, so it
         # needs its own reset. A test that leaves the flag ARMED makes the next
         # test's first episode silent, which reads as a missing log line rather
@@ -1357,6 +1362,7 @@ def _reset_waiting_sends():
             "_WAITING_CHANNEL_TURNS",
             "_PENDING_SLOTS",
             "_PENDING_QUEUE_IDS",
+            "_PENDING_ROW_MIDS",
             "_RUNNING_SLOTS",
         ):
             getattr(module, name, {}).clear()

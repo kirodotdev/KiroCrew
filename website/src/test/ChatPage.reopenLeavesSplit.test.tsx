@@ -17,6 +17,7 @@ import { createTestStore } from './helpers'
 import { ThemeProvider } from '../hooks/useTheme'
 import { resumeFromHistory, switchSlot } from '../store/chatSlice'
 import { sseDisconnected } from '../store/dashboardSlice'
+import { handoffToChat, notifyChatHandoffs } from '../utils/errorReport'
 import type { RootState } from '../store'
 import type { ChatMessage } from '../types'
 import type { ChatHistorySearchProps } from '../components/chatHistorySearch/ChatHistorySearch'
@@ -300,6 +301,15 @@ describe('ChatPage resume from history in Split View', () => {
     const { store } = await renderSplit()
     await act(async () => { await store.dispatch(switchSlot({ key: 'chat-2', leaveSplit: true })).unwrap() })
     expect(store.getState().chat.activeSlot).toBe('chat-2')
+    await waitFor(() => expect(screen.queryByTestId('session-grid')).toBeNull())
+  })
+
+  it('the chat that Ask the agent makes from an error notice is shown', async () => {
+    const { store } = await renderSplit()
+    apiMocks.createChatSlot = vi.fn().mockResolvedValue({ ...SLOT, key: 'chat-3', title: 'chat-3' })
+    act(() => { handoffToChat('Why did this fail?'); notifyChatHandoffs() })
+    // Behind the hand-off's claim and its create request.
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-3'), { timeout: 5000 })
     await waitFor(() => expect(screen.queryByTestId('session-grid')).toBeNull())
   })
 })

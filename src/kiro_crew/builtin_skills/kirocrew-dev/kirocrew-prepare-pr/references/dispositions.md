@@ -114,3 +114,17 @@ comment. Put rationale in `> ` lines; other prose is for humans only.
    the next reviewer, and never treat it as the current-SHA-scoped human override.
    Optional `self-added: yes`, `mechanism: <one line>` and
    `resolution: removed|narrowed|deferred ...` lines go right after the marker, OUTSIDE `> `.
+
+## Phase 3 — Push & check
+
+3. **Record dispositions.** One comment per lane and one rationale per finding,
+   beginning `<!-- ai-review-disposition target=<lane> head=<prior-reviewed-sha> -->`.
+   Read `references/dispositions.md` before you post one.
+
+4. **Answer every open concern.** Enumerate what is outstanding, not just what is red:
+   ```bash
+   gh pr view <pr#> --json comments,reviews \
+     --jq '(.comments[]|"COMMENT \(.author.login): \(.body[0:200])"),(.reviews[]|"REVIEW \(.author.login) [\(.state)]: \(.body[0:200])")'
+   ```
+   plus `pr_findings.py` for unresolved inline threads. Post a disposition for every
+   item that is not a PASS and not already answered; resolve what you addressed.

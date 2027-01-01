@@ -175,7 +175,7 @@ await page.goto(`${base}/settings/agent`, { waitUntil: 'domcontentloaded' })
 await highlight('pi')
 await page.getByText('The /compact command works', { exact: false }).waitFor({ timeout: 20000 })
 await page
-  .getByText('Nobody has tried this on a real session yet', { exact: false })
+  .getByText('nobody has tried it on a real session', { exact: false })
   .waitFor({ timeout: 20000 })
 await page.getByText('plus 1 not checked', { exact: false }).waitFor({
   timeout: 20000,
@@ -184,7 +184,7 @@ await shoot('agent-backend-unmeasured-pi.png')
 
 await highlight('goose')
 await page
-  .getByText('Nobody has tried this on a real session yet', { exact: false })
+  .getByText('nobody has tried it on a real session', { exact: false })
   .waitFor({ timeout: 20000 })
 await shoot('agent-backend-unmeasured-goose.png')
 

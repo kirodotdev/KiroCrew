@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { FileText, FilePen, Diff, FolderTree } from 'lucide-react'
+import { FilePen, Diff, FolderTree } from 'lucide-react'
 import type { SessionFile } from '../../api/client/files'
 import { frontUntilRead } from '../../api/readGate'
 import { refetchWhileFailed } from '../../api/queryClient'
@@ -10,6 +10,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { invalidateSnapshotSummaries } from '../../components/largeDiff/fileDiffQueries'
 import { EmptyState } from '../../components/ui'
 import Clickable from '../../components/Clickable'
+import { fileTypeIcon } from '../../lib/fileTypeIcon'
 import { fmtRelative } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { reportForError } from '../../utils/errorReport'
@@ -197,6 +198,7 @@ export default function SessionFilesList({ slot, projectDir, active, onFileOpen,
       )}
       <ul className="flex flex-col">
         {files.map(file => {
+          const { Icon } = fileTypeIcon(file.path)
           const name = pathBasename(file.path) || file.path
           const folder = folderLabel(file.path, projectDir)
           const when = file.ts ? fmtRelative(file.ts, { now }) : ''
@@ -207,7 +209,7 @@ export default function SessionFilesList({ slot, projectDir, active, onFileOpen,
                 title={file.path}
                 onClick={() => onFileOpen(file.path, false)}
               >
-                <FileText size={14} className="shrink-0 opacity-60" />
+                <Icon size={14} className="shrink-0 opacity-60" />
                 <span className="flex-1 min-w-0 flex flex-col">
                   <span className={file.exists ? 'text-[12.5px] text-text truncate' : 'text-[12.5px] text-muted line-through truncate'}>
                     {name}

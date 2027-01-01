@@ -19,7 +19,7 @@ import pytest
 import pytest_asyncio
 from test_crew_api_approvals import AS_OWNER, CALLERS, _serve, _state
 
-from kiro_crew.dashboard import crew_api_chat_rows
+from kiro_crew.dashboard import crew_api_chat_events, crew_api_chat_rows
 from kiro_crew.dashboard import crew_api_question_index as index
 from kiro_crew.dashboard import crew_api_questions as routes
 from kiro_crew.dashboard.chat_turn.elicitation_prompt import _on_elicitation_request
@@ -77,6 +77,9 @@ async def client(tmp_path, monkeypatch):
     state = _state(tmp_path, monkeypatch)
     state.get_or_create_slot(SLOT, origin=SlotOrigin.USER)
     async with _serve(state) as test_client:
+        # Startup only schedules the chat stream scan. A question asked before it ends is
+        # noted by that task later, which reads the chat's row at a moment no test chose.
+        await async_wait_until(lambda: crew_api_chat_events._chats(state).loaded)
         test_client.state = state
         test_client.audit = audit
         test_client.sent = AsyncMock()

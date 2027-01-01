@@ -28,7 +28,7 @@ import sys as _sys
 import threading
 from collections import OrderedDict
 from collections.abc import Collection
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Iterable, Iterator, Literal, NamedTuple
 
@@ -50,6 +50,7 @@ from kiro_crew import skills_selection as _selection
 # callers may import any of them from here.
 from kiro_crew.atomic_write import (  # noqa: F401
     atomic_write,
+    on_event_loop,
     open_access_control_source,
     pinned_parent_replace_supported,
     replace_with_retry,
@@ -1098,7 +1099,12 @@ class SkillsLoader:
 
         Contract and rationale: ``skill_runtime.authoring.set_inject_on_trigger``.
         """
-        return _authoring.set_inject_on_trigger(self, name, inject)
+        with ExitStack() as held:
+            try:
+                held.enter_context(_builtin_sync.inject_switch_lock(self._dir))
+            except OSError:
+                return False
+            return _authoring.set_inject_on_trigger(self, name, inject)
 
     def _archive_root(self) -> Path:
         return _auto_skills._archive_root(self)

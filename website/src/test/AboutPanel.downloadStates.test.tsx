@@ -147,7 +147,7 @@ describe('AboutPanel download states', () => {
     }
   })
 
-  it('says that Windows prepares the downloaded update, not that it downloads again', async () => {
+  it('says that the downloaded update is prepared, not that it downloads again', async () => {
     const { setState } = mountWithStates()
     setState({ state: 'downloading', version: '0.1.3', percent: 100 })
     expect((await screen.findByTestId('update-progress-label')).textContent).toContain('100')
@@ -442,6 +442,15 @@ describe('AboutPanel download states', () => {
     // The card survives and still offers the manual route.
     expect(screen.getByTestId('update-card')).toBeTruthy()
     expect(screen.getByTestId('update-manual-fallback')).toBeTruthy()
+  })
+
+  it('says to open the app anew when it cannot ask for the password', async () => {
+    const { setState } = mountWithStates()
+    setState({ state: 'error', phase: 'install', code: 'reopen-first', version: '9.9.9' })
+    const card = await screen.findByTestId('update-card')
+    expect(within(card).getByTestId('update-download-error').textContent)
+      .toMatch(/couldn.t install the update: .*quit the app, open it from the applications menu, then install again/i)
+    expect(within(card).queryByRole('button', { name: /^retry$/i })).toBeNull()
   })
 
   it('names the stop command when an install was refused because the gateway kept running', async () => {

@@ -210,6 +210,8 @@ class ConnectionStatus(TypedDict, total=False):
     mintFailure: str
     #: The mint row's ``port``, beside ``mintFailure`` ``crew_oauth_callback_port_busy``.
     mintFailurePort: int
+    #: Its ``config_file``, beside ``mintFailure`` ``crew_oauth_config_unreadable``.
+    mintFailureFile: str
     #: True while the provider's mint row is ``minting`` or ``waiting`` and is not an
     #: unclaimed premint, whatever ``status`` says: over grant files already on disk
     #: the row reads ``connected`` while that mint runs. Present only when true.
@@ -697,10 +699,9 @@ def _crew_sign_in_offered_slugs(providers: list[Provider]) -> frozenset[str]:
     ):
         return frozenset()
     entries = {
-        server.name: {
-            "url": server.url,
-            "headers": server.headers if isinstance(server.headers, dict) else {},
-        }
+        server.name: crew_oauth.discovered_entry(
+            server.url, server.headers, runs_helper=server.runs_headers_helper
+        )
         for server in list_servers()
         if server.url
     }
@@ -732,9 +733,12 @@ def _keeps_own_sign_in(provider: Provider) -> bool:
 
     for server in list_servers():
         if server.name == provider["slug"] and server.url:
-            return crew_oauth.has_credential_header(server.headers) or card_url(
-                server.url
-            ) != card_url(str(provider["mcp_url"]))
+            entry = crew_oauth.discovered_entry(
+                server.url, server.headers, runs_helper=server.runs_headers_helper
+            )
+            return crew_oauth.signs_in_itself(entry) or card_url(server.url) != card_url(
+                str(provider["mcp_url"])
+            )
     return False
 
 
@@ -917,6 +921,8 @@ async def collect_connection_statuses(
             entry["mintFailure"] = str(failed.get("reason") or failed["state"])
             if failed.get("port"):
                 entry["mintFailurePort"] = failed["port"]
+            if failed.get("config_file"):
+                entry["mintFailureFile"] = failed["config_file"]
         if mint_states[slug] in ("minting", "waiting") and slug not in unclaimed:
             entry["mintInFlight"] = True
         if mint_states[slug] == "granted" and slug not in unclaimed:

@@ -115,6 +115,12 @@ def register(app: web.Application) -> None:
     # path, so it needs no place before a pattern.
     app.router.add_get(NOTIFICATION_INBOX_PATH, _lazy_notification_inbox)
     app.router.add_post("/api/notifications/inbox/dismiss", handlers.api_notification_inbox_dismiss)
+    # A Bot's note: an answer, and the rules those answers made.
+    app.router.add_post("/api/notifications/feedback", handlers.api_notification_feedback)
+    app.router.add_get("/api/notifications/bot-rules", handlers.api_notification_bot_rules_get)
+    app.router.add_delete(
+        "/api/notifications/bot-rules", handlers.api_notification_bot_rules_delete
+    )
     # Web Push (dashboard-user): browser subscription lifecycle + VAPID key.
     app.router.add_get("/api/notifications/push/vapid-public-key", handlers.api_vapid_public_key)
     app.router.add_post("/api/notifications/push/subscribe", handlers.api_push_subscribe)
@@ -207,6 +213,7 @@ def register(app: web.Application) -> None:
     app.router.add_get("/api/telemetry/context-trace", handlers.api_context_trace)
     app.router.add_get("/api/telemetry/prompt-as-sent", handlers.api_prompt_as_sent)
     app.router.add_get("/api/usage/turns", handlers.api_usage_turns)
+    app.router.add_get("/api/usage/chat-spend", handlers.api_usage_chat_spend)
     app.router.add_get("/api/wakatime/stats", handlers.api_wakatime_stats)
     app.router.add_get("/api/wakatime/export", handlers.api_wakatime_export)
     app.router.add_post("/api/wakatime/oauth/authorize", handlers.api_wakatime_oauth_authorize)
@@ -336,9 +343,6 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/computer-use/desktop-agent/resume", handlers.api_desktop_agent_resume)
     app.router.add_post(
         "/api/computer-use/desktop-agent/panel-input", handlers.api_desktop_agent_panel_input
-    )
-    app.router.add_post(
-        "/api/computer-use/desktop-agent/addressed", handlers.api_desktop_agent_addressed
     )
     app.router.add_post("/api/computer-use/desktop-agent/opened", _desktop_agent_opened)
     # The duplex voice session and its provider, same gate (``handlers/desktop_agent_voice.py``).

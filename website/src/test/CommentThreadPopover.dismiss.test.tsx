@@ -7,9 +7,10 @@
  *  - a press on the toolbar's More trigger, which opens that menu.
  * A plain Escape or an outside click still closes it.
  */
-import { describe, it, expect, vi, afterEach } from 'vitest'
+import { describe, it, expect, vi, afterEach, onTestFinished } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { CommentThreadPopover } from '../components/CommentThreadPopover'
+import DetailPanel from '../components/DetailPanel'
 import type { ArtifactComment } from '../types'
 import { pressMouse } from './mousePress'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
@@ -178,6 +179,67 @@ describe('CommentThreadPopover dismissal', () => {
       expect(onClose, 'one Escape answers only full screen').not.toHaveBeenCalled()
     } finally {
       unmount()
+    }
+  })
+
+  it('leaves a press that starts a guarded close to that guard, so it can ask about the reply', () => {
+    // The side panel's tab ×, the panel header's ×, and a tab's middle-click
+    // or close menu each close through the tab's draft guard, which asks about
+    // an unsent reply only while the popover still reports it.
+    const onClose = renderPopover()
+    const closeX = document.createElement('button')
+    closeX.setAttribute('data-guarded-close', '')
+    const tab = document.createElement('div')
+    tab.setAttribute('role', 'tab')
+    document.body.append(closeX, tab)
+    try {
+      pressMouse(closeX)
+      pressMouse(tab, { button: 1 })
+      pressMouse(tab, { button: 2 })
+      expect(onClose).not.toHaveBeenCalled()
+      // A primary press on a tab switches tabs: the popover closes for it.
+      pressMouse(tab)
+      expect(onClose).toHaveBeenCalledTimes(1)
+    } finally {
+      closeX.remove()
+      tab.remove()
+    }
+  })
+
+  it('leaves a close-menu press anywhere on a tab\'s menu trigger to the tab guard', () => {
+    // On a Mac, Control with the primary button opens the context menu, and a
+    // secondary press on the trigger's separator lands outside the tab itself.
+    const prev = navigator.platform
+    onTestFinished(() => Object.defineProperty(navigator, 'platform', { value: prev, configurable: true }))
+    Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true })
+    const onClose = renderPopover()
+    const trigger = document.createElement('li')
+    trigger.setAttribute('data-tab-menu-trigger', '')
+    const separator = document.createElement('span')
+    const tab = document.createElement('div')
+    tab.setAttribute('role', 'tab')
+    trigger.append(separator, tab)
+    document.body.append(trigger)
+    try {
+      pressMouse(tab, { button: 0, ctrlKey: true })
+      pressMouse(separator, { button: 2 })
+      expect(onClose).not.toHaveBeenCalled()
+      // A plain primary press on the tab switches tabs: the popover closes for it.
+      pressMouse(tab)
+      expect(onClose).toHaveBeenCalledTimes(1)
+    } finally {
+      trigger.remove()
+    }
+  })
+
+  it('leaves a press on a side panel\'s header × to the panel\'s close guard', () => {
+    const onClose = renderPopover()
+    const panel = render(<DetailPanel title="Doc" onClose={vi.fn()}><div>body</div></DetailPanel>)
+    try {
+      pressMouse(screen.getByRole('button', { name: i18nT('components.detailPanel.close_panel') }))
+      expect(onClose).not.toHaveBeenCalled()
+    } finally {
+      panel.unmount()
     }
   })
 

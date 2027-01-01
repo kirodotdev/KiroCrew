@@ -35,6 +35,23 @@ def _check_bound(last_took: float) -> float:
     return min(RESTORE_CHECK_MAX_SECS, max(rs.RESTORE_CHECK_SECS, 2 * last_took))
 
 
+def _sign_in_or_retry(entry: RemoteEntry, server: str) -> str:
+    """*entry*'s sign-in key; a provider lookup that fails is a retry, never the helper."""
+    from kiro_crew.mcp_gateway import resource_subscriptions as rs
+    from kiro_crew.mcp_gateway.resource_holder_http import entry_sign_in
+    from kiro_crew.platform.context import PlatformCompositionError
+
+    try:
+        return entry_sign_in(entry)
+    except PlatformCompositionError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - an edition provider that cannot be read now
+        raise rs.SubscribeRefused(
+            f"{server!r}'s sign-in provider cannot be read right now; subscribe again shortly",
+            rs.REFUSED_GATEWAY_UNAVAILABLE,
+        ) from exc
+
+
 async def _describe_remote_record(
     service: "ResourceSubscriptionService", session_key: str, server: str
 ) -> Optional[HolderRecord]:
@@ -47,7 +64,12 @@ async def _describe_remote_record(
 
     try:
         entry = await service._remote_entry(session_key, server)
-    except SessionNotLive:
+    except SessionNotLive as exc:
+        if service._remote_only:  # no daemon to answer: the lookup did not complete
+            raise rs.SubscribeRefused(
+                f"this session's runtime is not running, so {server!r} cannot be checked now",
+                rs.REFUSED_GATEWAY_UNAVAILABLE,
+            ) from exc
         entry = None  # no runtime: the daemon's attachment check answers
     if entry is None:
         return None
@@ -78,7 +100,7 @@ async def _describe_remote_record(
                 f"({type(exc).__name__})",
                 rs.REFUSED_TRANSPORT_UNSUPPORTED,
             ) from exc
-    sign_in = rs._sign_in_or_retry(entry, server)
+    sign_in = _sign_in_or_retry(entry, server)
     try:
         factory: Any = service._remote_tokens  # entry_aware factories take keywords
         if factory is None:
