@@ -303,6 +303,12 @@ a KAS job keeps running between turns, so a worker parked on one is working, not
 stale on the side board and to the work-ledger stall wake. It counts every job of the
 session, also one started for an earlier item the session was bound to; attributing
 jobs across a rebind is a follow-up.
+With the Runtime Fabric on, the record also keeps its sessions by chat
+(`agent_sdk/background_tasks_fabric.py`): a session moves where it is bound to a chat and
+leaves where the record drops it. An answer about one chat then reads that chat's own
+jobs, where the walk goes through every session the gateway holds a record of, and a look
+over a board asks once per item. Whether a job runs is read from the job when it is asked,
+so the count is the walk's in every state (`test_background_tasks_by_chat_fabric.py`).
 A slot row's `running` (the sidebar's stalled count) and a peer crew's item copy
 read the turn only, as they do for sub-agents and a workflow.
 `subagents` includes actual outer run tasks through task completion, including
