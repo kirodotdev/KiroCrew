@@ -1600,6 +1600,7 @@ async def run(self: GatewayOrchestrator) -> None:
     # kiro-cli reads MCP config at spawn time, so sessions must
     # start AFTER the probe has synced all servers to mcp.json.
     from kiro_crew.dashboard.handlers import _bg_mcp_probe
+    from kiro_crew.edition_locks import runtime_fabric_on
 
     async def _probe_before_sessions() -> None:
         # A slow lookup of this host's own name can still hold the link: it prints before
@@ -1607,6 +1608,11 @@ async def run(self: GatewayOrchestrator) -> None:
         await asyncio.wait({announcement})
         with contextlib.suppress(Exception):
             print("👻 Probing MCP servers…")
+        if runtime_fabric_on() and self.dashboard_state and not self._no_dashboard:
+            # Nothing below waits for the round the page's own task runs: a person's first
+            # word can hold it (``cautious_boot_fabric``), and the servers a session starts
+            # with come from the share pass.
+            return
         # self._cfg is the config this boot already loaded: re-reading it here
         # would pay a deepcopy plus a full nested-dataclass rebuild for one scalar.
         _probe_t = self._cfg.dashboard.mcp_probe_timeout_secs + 15
@@ -1638,6 +1644,11 @@ async def run(self: GatewayOrchestrator) -> None:
     async def _start_bg_session() -> None:
         try:
             assert self.sessions is not None
+            if runtime_fabric_on() and self.dashboard_state and not self._no_dashboard:
+                from kiro_crew.dashboard.cautious_boot_fabric import sessions_may_start
+
+                if not await sessions_may_start(self.sessions):
+                    return
             await self.sessions.start_pool(blocking=False)
             logger.info("Background session starting")
         except Exception:

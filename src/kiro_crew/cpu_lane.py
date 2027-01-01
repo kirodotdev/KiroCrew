@@ -301,13 +301,7 @@ class _BackgroundGate:
             left = deadline - loop.time()
             if left <= 0:
                 break
-            waiter: asyncio.Future[None] = loop.create_future()
-            self._waiters.append(waiter)
-            try:
-                await asyncio.wait({waiter}, timeout=left)
-            finally:
-                if waiter in self._waiters:
-                    self._waiters.remove(waiter)
+            await self.changed(left)
         if budget is not None:
             budget.left -= loop.time() - began
         self.running += 1
@@ -316,6 +310,16 @@ class _BackgroundGate:
     def leave(self) -> None:
         self.running = max(0, self.running - 1)
         self._wake()
+
+    async def changed(self, secs: float, *also: asyncio.Future[Any]) -> None:
+        """Wait until something counted here ends or one of *also* is done, *secs* at most."""
+        waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._waiters.append(waiter)
+        try:
+            await asyncio.wait({waiter, *also}, timeout=secs, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            if waiter in self._waiters:
+                self._waiters.remove(waiter)
 
     def _wake(self) -> None:
         # Each woken waiter re-checks the width, so waking all is correct; it is
@@ -526,18 +530,26 @@ async def person_frame_wait(*, step: bool = True) -> None:
     else:
         _FRAME_HELD.pop(task, None)
     while gate.framing and (left := THREAD_HOLD_MAX_SECS - _FRAME_HELD.get(task, 0.0)) > 0:
-        gate._waiters.append(waiter := asyncio.get_running_loop().create_future())
         at = _now()
-        try:
-            await asyncio.wait({waiter}, timeout=left)
-        finally:
-            if waiter in gate._waiters:
-                gate._waiters.remove(waiter)
+        await gate.changed(left)
         _FRAME_HELD[task] = _FRAME_HELD.get(task, 0.0) + _now() - at
 
 
 class _Turn:
     """A turn with no object of its own to count by (a channel message)."""
+
+
+def person_unanswered() -> bool:
+    """Whether a person waits for a first word: their own turn has had no stream event, or
+    a channel message's prompt is not built. A conductor's turn counts at the gates above
+    and not here: nobody waits for its first word."""
+    return bool(_background_gate().framing) or any(isinstance(t, _Turn) for t in _PERSON_TURNS)
+
+
+async def window_change(secs: float, *also: asyncio.Future[Any]) -> None:
+    """Wait until :func:`person_unanswered` may have changed or one of *also* is done,
+    *secs* at most."""
+    await _background_gate().changed(secs, *also)
 
 
 #: The turn :func:`person_turn` counts in this context, for :func:`end_person_window`.

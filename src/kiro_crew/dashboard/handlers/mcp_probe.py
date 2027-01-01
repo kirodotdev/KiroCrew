@@ -596,6 +596,12 @@ async def _bg_mcp_probe(state: DashboardState | None) -> None:
 
     inflight = _mcp_probe_task
     if inflight is not None and not inflight.done():
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():
+            from kiro_crew.dashboard.cautious_boot_fabric import readings_wanted
+
+            readings_wanted(inflight)
         await asyncio.shield(inflight)
         return
 
@@ -714,6 +720,12 @@ async def api_mcp_servers(request: web.Request) -> web.Response:
     denied = await require_owner_for_dashboard_caller(request, "mcp_servers")
     if denied is not None:
         return denied
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():  # an open page shows what the start's round has found
+        from kiro_crew.dashboard.cautious_boot_fabric import readings_wanted
+
+        readings_wanted(_mcp_probe_task)
     from kiro_crew.mcp_discovery import list_servers  # circular import
 
     # Off the loop: it reads every scope's config file, like the other reads here.

@@ -203,6 +203,12 @@ async def _resolved_birth_bindings(
 async def api_chat_slot_create(request: web.Request) -> web.Response:
     """POST /api/chat/slots — create a new chat slot."""
     state: DashboardState = request.app["state"]
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():  # a person's first message comes right behind this request
+        from kiro_crew.dashboard.cautious_boot_fabric import new_chat
+
+        new_chat(request)
     body, body_err = await read_bounded_json(request, allow_absent=True)
     if body_err is not None:
         return body_err

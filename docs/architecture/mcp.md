@@ -1621,6 +1621,10 @@ Connections page moves from "Unknown" to the probe's verdict without a reload.
 That re-read finds the cache fresh and arms nothing, and a probe that fails
 pushes nothing, so the frame cannot start a probe loop. A reconnecting tab
 re-reads the list too, for a frame sent while its socket was down.
+With the Runtime Fabric on, the startup probe holds its servers while a person
+waits for a first word, and `GET /api/mcp` ends that hold
+([slack-gateway](../system-specs/modules/slack-gateway.md), "The MCP probe lets a
+person go first").
 `GET /api/mcp` and `GET /api/mcp/probe` also start that background re-probe for
 a server whose config was edited since its last probe, once per edit: the arming
 is keyed on the stale entry's fingerprint, so a row the armed pass does not

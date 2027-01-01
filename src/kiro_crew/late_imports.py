@@ -233,6 +233,7 @@ def _wanted() -> tuple[str, ...]:
         *MODULES,
         "kiro_crew.agent_budget",
         "kiro_crew.cpu_lane",
+        "kiro_crew.dashboard.cautious_boot_fabric",
         "kiro_crew.dashboard.memory_guard_report",
         "kiro_crew.dashboard.setup_failure_report",
         "kiro_crew.dashboard.tool_rows_fabric",
