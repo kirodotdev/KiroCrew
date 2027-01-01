@@ -363,6 +363,8 @@ if TYPE_CHECKING:
     from kiro_crew.history import transcript_stem  # noqa: F401
     from kiro_crew.history import transcript_stems  # noqa: F401
     from kiro_crew.history import transcript_withholds_derivation  # noqa: F401
+    from kiro_crew.history_listing_async import list_sessions_indexed  # noqa: F401
+    from kiro_crew.history_listing_async import run_on_listing_pool  # noqa: F401
     from kiro_crew.history_search import SearchRows  # noqa: F401
     from kiro_crew.history_search import _has_user_content  # noqa: F401
     from kiro_crew.history_search import search_candidate_cap  # noqa: F401
