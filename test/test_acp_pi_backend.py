@@ -330,7 +330,7 @@ class TestATooOldPiIsRefusedByName:
         monkeypatch.setattr(acp_client.platform_compat, "IS_WINDOWS", True)
         pi_bin = self._linked_bin(tmp_path, acp_client.PI_NPM_PKG, "1.0.9")
         monkeypatch.setattr(acp_client, "_resolve_pi_bin", lambda: (pi_bin, ""))
-        assert acp_driver.pi_too_old() == ("1.0.9", "1.1.0")
+        assert acp_driver.pi_too_old() == ("1.0.9", "1.1.0", acp_client.PI_INSTALL_COMMAND, "")
 
     def test_a_release_before_the_mcp_tool_spelling_is_below_the_floor(self, tmp_path, monkeypatch):
         """0.99.0 added built-in MCP; 0.99.2 is the release whose MCP tool names the
