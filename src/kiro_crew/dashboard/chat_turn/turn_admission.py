@@ -24,7 +24,7 @@ from kiro_crew.dashboard.claude_project_settings_notice import (
     offer_settings_for_refused_start,
     surface_claude_project_settings,
 )
-from kiro_crew.dashboard.crew_api_app_turn import grant_of, runs_listed_bot
+from kiro_crew.dashboard.crew_api_app_turn import grant_of
 from kiro_crew.dashboard.effort_overlay_mark import (
     effort_overlay_clear_kwargs,
     settle_effort_overlay_clear,
@@ -72,6 +72,7 @@ if TYPE_CHECKING:
         reproject_claimed_session,
         resolve_agent_bindings,
         resolve_session_agent_bindings,
+        runs_listed_bot,
         sel,
         slot_switch_session_lock,
         subprocess_executor,

@@ -1287,7 +1287,9 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   operator's `confirm_tools` off the loop and runs the gate once more, uncounted, with
   governance failing closed: a refusal there is the call's and takes the refusal
   path, and a check that could not be evaluated only keeps the grant away. Not for a
-  call a Bot limit holds or an organisation's `ask` rule names. A yes is an approval
+  call a Bot limit holds or an organisation's `ask` rule names, and never in a local
+  grant's chat (`crew_api_app_turn.grant_of`): its channel reply waits for the owner
+  like every other call it makes. A yes is an approval
   that still fires the PreToolUse hooks and writes an `auto_approved` audit row with
   `tier: channel_reply`. Only `send_message` and `reply_in_thread`, with a verified
   MCP identity and trusted, unredacted arguments (read through the harness

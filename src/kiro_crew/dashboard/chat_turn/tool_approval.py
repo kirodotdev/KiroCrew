@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from kiro_crew.agent_sdk.spec_hooks import post_tool_identity, spec_keys_notice
 from kiro_crew.dashboard.chat_utils import _broadcast_auto_tool, open_construct_at_end
+from kiro_crew.dashboard.crew_api_app_turn import grant_of as _grant_of
 from kiro_crew.dashboard.crew_api_unattended import gate_fails_closed
 from kiro_crew.dashboard.deny_override import (
     DenyOverrideOffer,
@@ -934,13 +935,15 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         # ``confirm_tools`` off the loop, then the gate once more with governance failing
         # closed, uncounted (one request, one decision). Its refusal is this call's, and
         # takes the refusal path below; a check that could not be evaluated only keeps
-        # the grant away.
+        # the grant away. A grant's chat gets none: its channel reply waits for the
+        # owner like every other call it makes.
         from kiro_crew.channel_host import reply_grant
 
         _reply_cleared = False
         if (
             tool_result.action != TOOL_DENY
             and turn._channel_replies
+            and not _grant_of(slot)
             and reply_grant.allows(
                 turn._channel_replies,
                 event,

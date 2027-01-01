@@ -476,6 +476,7 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     variant_from_row,
 )
 from kiro_crew.dashboard.crew_api_app_turn import grant_of as _grant_of
+from kiro_crew.dashboard.crew_api_app_turn import runs_listed_bot  # noqa: F401
 from kiro_crew.dashboard.handlers import (
     MAX_PROMPT_BYTES,
     _find_prompt,

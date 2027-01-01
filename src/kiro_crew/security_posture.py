@@ -77,6 +77,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # A routine's name, which a model wrote, is redacted before it becomes its chat's
         # title and notice. It sends nothing; each surface that shows a chat redacts too.
         "dashboard/desktop_routine.py",
+        # The title an app names for a chat it opens is redacted before it becomes the
+        # chat's title. It sends nothing; each surface that shows a chat redacts too.
+        "dashboard/crew_api_app_chats.py",
         # The output seams' table and scope: it applies no redactor and
         # emits nothing; the call-site scan matches the seam names its prose
         # lists (`redact(x)`, `redact_log_via_context`).
