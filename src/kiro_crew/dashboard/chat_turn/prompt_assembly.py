@@ -599,7 +599,7 @@ def _typed_words_as_sent(typed: str, sender_tags: bool = False) -> str:
     )
     from kiro_crew.context_assembly.markers import neutralize_sender_tag
 
-    sent = _neutralize_structural_markers("x" + typed)[1:]
+    sent = _neutralize_structural_markers("x" + typed, typed=True)[1:]
     if sender_tags:
         sent = neutralize_sender_tag("x" + sent)[1:]
     return sent.translate(_MULTIBYTE_TABLE)
