@@ -28,7 +28,6 @@ import { SubagentToolCalls } from '../pages/chat/SubagentToolCalls'
 const SLOT = 'chat-cut-off'
 const ID = 'tr1'
 
-type Ending = 'running' | 'done' | 'error' | 'stopped'
 type Store = ReturnType<typeof createTestStore>
 
 beforeEach(() => {
@@ -45,18 +44,13 @@ const call = (store: Store, id: string, tool = `step ${id}`) =>
   store.dispatch(sseSubagentTool({ slot: SLOT, id: ID, tool, tool_call_id: id }))
 const result = (store: Store, rec: SubagentToolCallRecord) =>
   store.dispatch(sseSubagentToolResult({ slot: SLOT, id: ID, ...rec }))
-const end = (store: Store, ending: Ending) => {
-  if (ending === 'running') return
-  store.dispatch(sseSubagentDone({
-    slot: SLOT, id: ID, elapsed: 5,
-    ...(ending === 'error' ? { error: 'timed out' } : {}),
-    ...(ending === 'stopped' ? { stopped: true } : {}),
-  }))
-  expect(store.getState().chat.subagents[ID]?.status).toBe(ending)
+const end = (store: Store) => {
+  store.dispatch(sseSubagentDone({ slot: SLOT, id: ID, elapsed: 5 }))
+  expect(store.getState().chat.subagents[ID]?.status).toBe('done')
 }
 
 /** A card holding `calls`, each finished when it names a status, and then ended. */
-function renderCard(ending: Ending, calls: SubagentToolCallRecord[]) {
+function renderCard(calls: SubagentToolCallRecord[]) {
   const store = createTestStore()
   store.dispatch(setActiveSlot(SLOT))
   store.dispatch(sseSubagentSpawn({ slot: SLOT, id: ID, task: 't', agent: 'kirocrew' }))
@@ -64,7 +58,7 @@ function renderCard(ending: Ending, calls: SubagentToolCallRecord[]) {
     call(store, c.tool_call_id ?? '', c.tool)
     if (c.status) result(store, c)
   }
-  end(store, ending)
+  end(store)
   renderWithProviders(<Card />, { store })
   return store
 }
@@ -76,7 +70,7 @@ const toggleOf = (row: HTMLElement) => within(row).getAllByRole('button').filter
 
 describe('a call the run ended in', () => {
   it('reads "Not finished" with the red mark, never "Failed"', async () => {
-    renderCard('done', [{ tool_call_id: 'c1', tool: 'Run tests', input: 'npm test', status: 'unknown' }])
+    renderCard([{ tool_call_id: 'c1', tool: 'Run tests', input: 'npm test', status: 'unknown' }])
     const row = rows()[0]
     expect(within(row).getByRole('img', { name: 'Not finished' })).toHaveClass('text-danger')
 
@@ -87,7 +81,7 @@ describe('a call the run ended in', () => {
   })
 
   it('leaves a call that failed reading "Failed"', () => {
-    renderCard('done', [{ tool_call_id: 'c1', tool: 'Run tests', output: 'boom', status: 'failed' }])
+    renderCard([{ tool_call_id: 'c1', tool: 'Run tests', output: 'boom', status: 'failed' }])
     expect(within(rows()[0]).getByRole('img', { name: 'Failed' })).toBeInTheDocument()
     expect(within(rows()[0]).queryByRole('img', { name: 'Not finished' })).toBeNull()
   })

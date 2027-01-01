@@ -614,10 +614,18 @@ async def test_rows_sent_past_the_bound_are_kept_and_their_write_is_still_queued
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Every reading of the clock is past the bound the ending started with.
-    ticks, written = iter(range(0, 10**9, 601)), []
+    ticks, held = iter(range(0, 10**9, 601)), threading.Event()
+    written: list[list[str]] = []
     monkeypatch.setattr(card_tool_results, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
-    monkeypatch.setattr(card_tool_results, "_record", lambda *write: written.append(write))
     monkeypatch.setattr("kiro_crew.subagent._STATE_DRAIN_TIMEOUT", 600.0)
+
+    def _held_until_released(_agent_id: str, text: str, _replace: bool) -> None:
+        written.append([json.loads(line)["tool_call_id"] for line in text.splitlines()])
+        # A release that never comes fails the write by name, not as a hang.
+        if not held.wait(default_timeout()):
+            raise TimeoutError("the held record write was never released")
+
+    monkeypatch.setattr(card_tool_results, "_record", _held_until_released)
 
     async def _seven_appended_then_cancelled(
         _manager: object, info: SubagentInfo, task: asyncio.Task[None]
@@ -625,15 +633,25 @@ async def test_rows_sent_past_the_bound_are_kept_and_their_write_is_still_queued
         info.tool_call_appends = 7
         task.cancel()
 
-    ended = await _run_managed(
-        [_call("tc-1", title="Run")], "oc-past", ending=_seven_appended_then_cancelled
+    try:
+        ended = await _run_managed(
+            [_call("tc-1", title="Run")], "oc-past", ending=_seven_appended_then_cancelled
+        )
+        # The run ended while its rows' write is still held: the bound was spent before the
+        # write was handed off, so the ending waited for none of it, and the write is queued.
+        writer = ended.info._tool_calls_write
+        await async_wait_until(
+            lambda: written == [["tc-1"]], describe=lambda: "the write never started"
+        )
+        assert not writer.done() and not held.is_set()
+        assert [row["tool_call_id"] for row in ended.info.tool_calls] == ["tc-1"]
+        assert ended.info.tool_call_appends == 8
+    finally:
+        held.set()
+    await async_wait_until(
+        lambda: writer.done(), describe=lambda: "the released write never landed"
     )
-
-    assert [row["tool_call_id"] for row in ended.info.tool_calls] == ["tc-1"]
-    # The ending stopped waiting at the bound; the write was queued and lands.
-    await async_wait_until(lambda: len(written) == 1, describe=lambda: "the write never landed")
-    assert [w[0] for w in written] == ["oc-past"]
-    assert ended.info.tool_call_appends == 8
+    writer.result()
 
 
 @pytest.mark.asyncio

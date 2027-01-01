@@ -10,7 +10,6 @@ import { MemoryRouter } from 'react-router-dom'
 
 vi.mock('../api/client', () => ({
   api: {
-    spawnStatus: vi.fn(),
     spawnList: vi.fn().mockResolvedValue({ agents: [] }),
     artifacts: vi.fn().mockResolvedValue({ artifacts: [] }),
     workflowRuns: vi.fn().mockResolvedValue({ runs: [] }),
@@ -19,7 +18,6 @@ vi.mock('../api/client', () => ({
 vi.mock('../components/MarkdownPanel', () => ({ default: () => null }))
 
 import ActivityViewer from '../pages/chat/ActivityViewer'
-import { api } from '../api/client'
 import { createTestStore } from './helpers'
 import { useAppSelector } from '../store'
 import { __resetPanelTabs } from '../hooks/usePanelTabs'
@@ -69,7 +67,6 @@ function cardHeader(container: HTMLElement) {
 beforeEach(() => {
   localStorage.clear()
   __resetPanelTabs()
-  vi.mocked(api.spawnStatus).mockReset()
 })
 
 describe('the tool a run ended on', () => {
