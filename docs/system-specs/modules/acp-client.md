@@ -8985,8 +8985,8 @@ connection is dead: it is closed with every other idle one of that server, and t
 ends as `ECONNRESET`, which the engine answers by sending it again, here over a new
 connection. The message had not left, so the server never gets it twice. Most dead
 connections are gone before that, because TCP probes start after 30 idle seconds. A server
-whose first answer to the question is not a `100` is not asked again, and its connections are
-kept for 5 seconds, as Node does.
+that has never said `100` is not asked again once it answers something else or says nothing
+for the second time, and its connections are kept for 5 seconds, as Node does.
 
 `garbage-returned-when-quiet` looks at the engine every 10 seconds. The engine is quiet when
 its own list of work (`activeWork`) has no turn, sub-agent, job or queued message, and the

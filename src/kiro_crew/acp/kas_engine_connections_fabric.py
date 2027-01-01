@@ -19,8 +19,9 @@ a connection that was idle for more than 5 seconds, three things are made sure o
   idle one with it, and the engine sends the request again over a new one, as it does whenever
   a connection breaks. The server never had the message, so it cannot get it twice.
 
-A server whose first answer is not a ``100`` (an organization's own gateway may not know the
-question) is not asked again: its connections are kept for 5 seconds, as Node does.
+A server that has never said ``100`` may not know the question (an organization's own gateway,
+for one). Once it answers something else, or says nothing for the second time, it is not asked
+again: its connections are kept for 5 seconds, as Node does.
 """
 
 from __future__ import annotations
@@ -45,7 +46,8 @@ function keptConnection(url) {
 
 class KeptConnections extends https.Agent {
   #idleSince = new WeakMap();
-  #saidContinue = false;
+  // How many more times the server may leave questions without a 100 before it is not asked again.
+  #chances = 2;
 
   constructor() {
     super({ ...https.globalAgent.options, keepAliveMsecs: 30_000, timeout: 240_000 });
@@ -86,6 +88,7 @@ class KeptConnections extends https.Agent {
 
   // Sends the head of `request` and holds its body until the server says 100 Continue.
   #askFirst(request) {
+    const chances = this.#chances;
     let held = [];
     for (const name of ['write', 'end']) {
       request[name] = (...given) => { held?.push([name, given]); return true; };
@@ -96,7 +99,7 @@ class KeptConnections extends https.Agent {
       request.destroy(Object.assign(error, { code: 'ECONNRESET' }));
     };
     request.once('continue', () => {
-      this.#saidContinue = true;
+      this.#chances = Infinity;
       const calls = held;
       held = undefined;
       delete request.write;
@@ -109,12 +112,13 @@ class KeptConnections extends https.Agent {
       // What broke this connection may have broken the others, and the engine sends a request
       // again twice at most: the next time goes over a new one.
       this.#closeIdle(() => true);
-      if (!this.#saidContinue) this.options.timeout = NODE_MS;
+      // One break takes every question that is out, and counts once.
+      if (this.#chances === chances && --this.#chances === 0) this.options.timeout = NODE_MS;
     });
     const { emit } = request;
     request.emit = (event, ...given) => {
       if (held && event === 'response') {
-        if (!this.#saidContinue) { dead(); return true; }
+        if (this.#chances !== Infinity) { this.options.timeout = NODE_MS; dead(); return true; }
         // A server that knows the question has refused the head: this is the answer, and the
         // connection still waits for the body.
         held = undefined;

@@ -247,15 +247,15 @@ def test_an_engine_that_was_busy_reads_an_answer_that_came_in_time(play):
     assert ran.out == [_KEPT] * 2
 
 
-@pytest.mark.parametrize("first", ["nothing", "hangs up", 417, 403])
-def test_a_server_that_does_not_know_the_question_is_asked_once(play, first):
+@pytest.mark.parametrize("answer", [417, 403])
+def test_a_server_that_does_not_know_the_question_is_asked_once(play, answer):
     """From then on its connections are kept as long as Node keeps them, and nothing waits."""
-    ran = play({}, {"idle": 30, "asked": first}, {}, {"idle": 4}, {"idle": 6})
+    ran = play({}, {"idle": 30, "asked": answer}, {}, {"idle": 4}, {"idle": 6})
     assert [one for one in ran.log if not str(one).startswith("gone")] == [
         "open 1",
         "head + message 1",
         "ask",
-        *([] if first == "nothing" else [first]),
+        answer,
         "open 2",
         "head + message 3",
         "head + message 4",
@@ -265,12 +265,38 @@ def test_a_server_that_does_not_know_the_question_is_asked_once(play, first):
     assert ran.out == [_KEPT, _RESET, _AS_NODE, _AS_NODE, _AS_NODE]
 
 
+@pytest.mark.parametrize("silent", ["nothing", "hangs up"])
+def test_a_server_that_has_never_answered_is_asked_twice(play, silent):
+    """The first time it may have been the connection that was dead."""
+    unheard = {"idle": 30, "asked": silent}
+    assert play({}, unheard, {}, {"idle": 30}, unheard, {}, {"idle": 30}).out == [
+        _KEPT,
+        _RESET,
+        _KEPT,
+        _KEPT,  # the server has said 100, and what breaks from now on is the connection
+        _RESET,
+        _KEPT,
+        _KEPT,
+    ]
+    ran = play({}, unheard, {}, unheard, {}, {"idle": 6})
+    assert ran.out == [_KEPT, _RESET, _KEPT, _RESET, _AS_NODE, _AS_NODE]
+    assert ran.log.count("ask") == 2
+    two = {"together": 2}  # one break of the network takes both, and counts once
+    assert play(two, {**unheard, **two}, {}, {"idle": 30}).out[-2:] == [_KEPT, _KEPT]
+
+
 def test_what_one_server_does_says_nothing_of_another(play):
     other = {"server": 1}
-    ran = play({}, other, {"idle": 30, "asked": "nothing"}, {"idle": 30, **other})
+    ran = play({}, other, {"idle": 30, "asked": 417}, {"idle": 30, **other}, {})
     assert ran.log[:4] == ["open 1", "head + message 1", "open 2", "head + message 2"]
-    assert [one for one in ran.log[4:] if one != "gone 1"] == ["ask", *_asked(4)]
-    assert ran.out == [_KEPT, _KEPT, _RESET, _KEPT]
+    assert [one for one in ran.log[4:] if one != "gone 1"] == [
+        "ask",
+        417,
+        *_asked(4),
+        "open 3",
+        "head + message 5",
+    ]
+    assert ran.out == [_KEPT, _KEPT, _RESET, _KEPT, _AS_NODE]
 
 
 def test_a_server_that_refuses_the_head_is_heard_and_the_message_stays_here(play):
