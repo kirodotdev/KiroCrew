@@ -9298,7 +9298,9 @@ of the kill's `try` block runs `agent_scratch.sweep_dead_scratch(only=<name>)`
 off the loop, the sweep's one-directory mode with the same checks (owner groups
 dead, the Linux live-user read, a linked or garbled marker kept, a repository
 quarantined, a partial delete writing the owner back) and no idle wait, logging
-any failure at DEBUG. A refused kill, a raised one (a Windows drain pending), a
+any failure at DEBUG. A write stamped up to `_STAMP_SLACK_SECONDS` (2 s) ahead of
+the clock does not keep the directory: CPython 3.12 on Windows reads a clock up to
+15.6 ms behind the file times. A refused kill, a raised one (a Windows drain pending), a
 kill with survivors and a death no kill reaps leave it to the hourly
 `agent_scratch.sweep_dead_scratch`, which reclaims it once the process is dead.
 Each index can be gigabytes, and a host restarting runtimes on `initialize`
