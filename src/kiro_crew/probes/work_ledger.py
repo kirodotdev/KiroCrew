@@ -373,6 +373,10 @@ class WorkLedgerProbe(irq.Probe):
             return irq.Tick(epoch=epoch, observations=[_finished(items)])
 
         observations: list[irq.Observation] = self._posture_observations(key, items)
+        if runtime_fabric_on():
+            from kiro_crew.undelivered_look_fabric import Listed  # noqa: PLC0415 -- on only
+
+            self._listed: Any = Listed()
         for item in items:
             if item.is_terminal:
                 continue
@@ -587,7 +591,9 @@ class WorkLedgerProbe(irq.Probe):
                 )
             )
 
-        undelivered = work_ledger.read_undelivered(conductor_key, item)
+        undelivered = (self._listed if runtime_fabric_on() else work_ledger).read_undelivered(
+            conductor_key, item
+        )
         if undelivered is not None:
             # The worker tried to report and the harness never delivered the call, so
             # there is no report event to wake on and the silence would otherwise read
@@ -634,7 +640,9 @@ class WorkLedgerProbe(irq.Probe):
         # item, so its silence is not the worker's to explain. The board's own
         # ``stale`` flag is left alone, and a closed worker session still raises.
         waits_on_person = bool(item.ask) and not closed
-        not_started = work_ledger.not_started_at(conductor_key, item)
+        not_started = (self._listed if runtime_fabric_on() else work_ledger).not_started_at(
+            conductor_key, item
+        )
         if not waits_on_person and work_ledger.is_stale(
             item,
             worker_running=running,

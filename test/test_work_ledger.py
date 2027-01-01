@@ -1708,6 +1708,10 @@ _PERMITTED_STORE_IMPORTERS = frozenset(
         # the watch's target or the heartbeat thread's own slot, never a supplied
         # key; no caller identity is resolved, and it only reads.
         "ledger_attention.py",
+        # Those two readers' look at the undelivered-call records with the runtime fabric
+        # on: it lists the records' folder once per look and asks the store about the
+        # items the two already hold. It takes no key of its own and only reads.
+        "undelivered_look_fabric.py",
         # The undelivered-call watch. A dispatched worker whose ``work_report`` the
         # harness never delivered (KAS answers a bare tool name with "not available"
         # and never calls the server) has no route to the store at all: the call it
