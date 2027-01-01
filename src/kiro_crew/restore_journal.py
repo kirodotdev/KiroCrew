@@ -268,7 +268,7 @@ def _open_child(parent_fd: int, name: str, flags: int) -> int:
         raise _link_refusal(name, exc) from exc
 
 
-def _link_refusal(name: str, exc: OSError) -> OSError:
+def _link_refusal(name: str, exc: OSError) -> OSError | ValueError:
     if exc.errno in (errno.ELOOP, errno.ENOTDIR):
         return ValueError(
             f"restored path is not inside the data home: {name!r} is a link or not a directory"
