@@ -573,6 +573,15 @@ class TestTheAncestorPressFallback:
         result = backend.click(_APP, rec, ClickRequest(method=CLICK_METHOD_ACCESSIBILITY))
         assert result.ok is True
 
+    def test_a_control_that_was_judged_alone_is_not_pressed_through_it(self, fakes: _Fakes):
+        """What is around a "More" can be a "Send", which nobody was asked about."""
+        backend, rec, target = self._staged(fakes)
+        self._kill_direct_verbs(fakes, target)
+        alone = ClickRequest(method=CLICK_METHOD_ACCESSIBILITY, for_it_alone=True)
+        assert backend.click(_APP, rec, alone).ok is False
+        pressed = fakes.calls_named(fakes.ax, "AXUIElementPerformAction")
+        assert pressed and {args[0] for args in pressed} == {target}
+
     def test_the_result_SAYS_it_pressed_the_container(self, fakes: _Fakes):
         """The model has to know the press landed somewhere other than where it
         aimed: that is the difference between "my click worked" and "something near

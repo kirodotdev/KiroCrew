@@ -59,6 +59,7 @@ from kiro_crew.computer_use import enable_state, floors, macos_ffi, other_space_
 # The real-pointer confinement verdict has its own module; this stays its import path.
 from kiro_crew.computer_use.point_guard_macos import (
     PointVerdict,
+    no_other_app_at,
     on_screen_windows,
     point_verdict,
     sharing_indicator_ids,
@@ -984,6 +985,7 @@ __all__ = [
     "list_apps",
     "listing",
     "may_be_asked",
+    "no_other_app_at",
     "on_screen_windows",
     "point_verdict",
     "read_bundle_plist",

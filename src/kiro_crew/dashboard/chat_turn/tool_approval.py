@@ -565,6 +565,7 @@ def _audit_card_turn_decline(
     held: bool = False,
     web_term: str = "",
     wake: str = "",
+    commits: bool = False,
 ) -> None:
     """Record that an auto-approve was withheld because the turn is a Dashboard card's,
     the call is under a held Bot limit, an organisation's ``ask`` rule names its web
@@ -585,6 +586,9 @@ def _audit_card_turn_decline(
         from kiro_crew.person_ask import decline_audit
 
         error, reason = decline_audit(web_term)
+    elif commits:
+        error = "the press sends, deletes, pays or the like, which Approve for me asks about"
+        reason = "commits"
     elif wake:
         error = "a background job's end started the turn, which does not take the chat's mode"
         reason = wake
@@ -727,8 +731,8 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     from kiro_crew.security import soft_confirm as _soft_confirm
 
     async def _approve(**timed: Any) -> Any:
-        waivers = _deny_waiver_kwargs(turn)
-        return await computer_card.approve(client, event, session_key, **timed, **waivers)
+        timed.update(_deny_waiver_kwargs(turn))
+        return await computer_card.approve(client, event, session_key, None, _judged, **timed)
 
     # What the owner's mode and earlier yes answer of the holds below: nothing on a turn
     # that does not follow the chat's mode.
@@ -775,7 +779,10 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             event, session_key=session_key, agent=slot.agent or "", surface="unattended"
         )
     await _note_held_kinds(turn, event, _held, turn._web_ask)
-    _card_turn = _card_turn or bool(_held) or bool(turn._web_ask)
+    # A press that sends, deletes, pays or the like, in a chat on Approve for me. One that does not
+    # goes through below with what it was judged by, and is judged again if that changed meanwhile.
+    _commits, _judged = await computer_card.asks_first(turn, event)
+    _card_turn = _card_turn or bool(_held) or bool(turn._web_ask) or _commits
     _card_turn = _card_turn or await deferred_approvals.flagged_card_waits(turn, event)
     # Read by _on_permission_prompt's timeout note: no auto-approve but YOLO answers
     # this request.
@@ -1112,6 +1119,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 tier="hook_auto_approve",
                 held=bool(_held),
                 web_term=turn._web_ask,
+                commits=_commits,
             )
             tool_result = ToolHookResult(action=TOOL_ALLOW)
         # The reply cleared above asks nobody once nothing since held it; the hooks
