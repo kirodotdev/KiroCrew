@@ -91,6 +91,10 @@ _REFUSED = [
     ("spawn_release", "POST", "/api/spawn/a1/release"),
     ("spawn_stop", "DELETE", "/api/spawn/a1"),
     ("task_run", "POST", "/api/taskrunner"),
+    ("local_knowledge_search", "POST", "/api/knowledge/agent-search"),
+    ("local_knowledge_search scope", "GET", "/api/knowledge/agent-scope"),
+    ("knowledge library", "GET", "/api/knowledge"),
+    ("knowledge items", "GET", "/api/knowledge/items/i1"),
 ]
 
 #: Routes the tools a shared user's turn keeps call: the session-control verbs and the
