@@ -38,7 +38,8 @@ is defined in an owner module beside it. Import and patch every one as
   - `platform_compat_runtime`: the UTF-8 environment and console, the re-exec and exit
     seams, the process alarm and the boot and awake clocks, the open-file limit,
     `strftime`, interpreter discovery and the launcher hops, the isolated argv a Python
-    child is spawned with, and Windows on Arm;
+    child is spawned with, Windows on Arm, and a saved command followed to the desktop
+    app's current runtime (its lookup, `moved_bundle_command`, loads only when needed);
   - `platform_compat_links`: links and junctions, the first linked ancestor of a path,
     the extended-length prefix folded off a path before a containment comparison, the
     pinned directory that acts on its entries through its descriptor, and the opens that

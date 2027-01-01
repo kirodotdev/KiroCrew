@@ -18,6 +18,8 @@ SECRET_AUTOCOMPLETE = ("current-password", "new-password", "one-time-code", "cc-
 #: Input types that are only pressed or ticked. They hold no typed value, so a secret
 #: name does not make one a secret field (the walker's ``NO_VALUE_TYPES``).
 NO_VALUE_TYPES = ("checkbox", "radio", "submit", "button", "reset", "image")
+#: What a ``name`` or ``id`` can be and say nothing (the walker's ``EMPTY_NAMES``).
+EMPTY_NAMES = ("", "value", "input", "field")
 #: The walker's ``SECRET_NAME_RE`` (snapshot_walker.js), kept equal by a test.
 SECRET_NAME_RE = re.compile(
     r"(^|[^a-z])(pass[-_ ]?(word|wd|code|phrase)|pwd|otp|totp|mfa|cvv|cvc|secret|token|api[-_ ]?key|one[-_ ]?time[-_ ]?code)([^a-z]|$)",
@@ -105,7 +107,7 @@ def _nameless(node: dict[str, Any]) -> bool:
     digits = takewhile("0123456789".__contains__, length)
     if "".join(digits).lstrip("0") == "1":
         return True
-    named = attrs.get("name", "").strip() or attrs.get("id", "").strip()
+    named = any(attrs.get(k, "").strip().lower() not in EMPTY_NAMES for k in ("name", "id"))
     return not named and attrs.get("autocomplete", "").strip().lower() in ("", "on", "off")
 
 

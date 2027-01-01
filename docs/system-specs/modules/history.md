@@ -4296,7 +4296,11 @@ writer:
   membership change is "cannot vouch right now", not a privacy verdict, so the
   export maps it to its retryable 503 rather than to the privacy 400. A
   restricted sibling of a legacy tab therefore governs the whole
-  chained result. The public `derivation_hold` context is the single
+  chained result. `derive_messages_chained_full_with_keys` and
+  `derive_within_chain` take `withhold=False` for one reader only, an app's
+  read of its own chat (`crew_api_chat_items`): the chain is locked and
+  validated the same way, an unreadable line is still `TranscriptBusy`, and a
+  restricted one is no refusal. The public `derivation_hold` context is the single
   timeout-mapping seam for these reads. A lock the seam cannot take
   within the acquire ceiling is answered as `TranscriptBusy` (a
   `TranscriptWithheld`): the reader cannot

@@ -396,4 +396,6 @@ def _owner_denial_response(
     return web.json_response(
         {"error": error_message, "code": error_code},
         status=403,
+        # The code again, for a reader whose deadline cut the body.
+        headers={"X-Crew-Refusal": error_code},
     )

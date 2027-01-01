@@ -460,6 +460,56 @@ class TestAcpRuntimeLoadSession:
         assert handle.last_prompt_stats.cost_usd == pytest.approx(0.04)
 
     @pytest.mark.asyncio
+    async def test_a_created_session_with_no_dollar_reading_takes_no_cost_slot(self, monkeypatch):
+        """A credit-only session (kiro) never writes the shared last-reading map."""
+        from kiro_crew.acp import cost_last_seen
+
+        rt, _, _ = _make_runtime()
+
+        async def _fake_send(method, params, timeout=None):
+            if method == METHOD_SESSION_NEW:
+                return {"sessionId": "sid-credits", "modes": {"currentModeId": "kirocrew"}}
+            return {}
+
+        monkeypatch.setattr(rt, "_send_and_await", _fake_send)
+        await rt.create_session(cwd="/work", agent="kirocrew")
+        assert cost_last_seen.last_seen_cost("sid-credits") is None
+        assert len(cost_last_seen._last_cumulative) == 0
+
+    @pytest.mark.asyncio
+    async def test_load_session_bills_only_the_turn_after_a_created_session(self, monkeypatch):
+        """A session this runtime created, then restored, keeps its last reading."""
+        rt, _, _ = _make_runtime()
+        rt._can_load_session = True
+
+        async def _fake_send(method, params, timeout=None):
+            if method == METHOD_SESSION_NEW:
+                return {"sessionId": "sid-cost-made", "modes": {"currentModeId": "kirocrew"}}
+            if method == METHOD_SESSION_LOAD:
+                return {"modes": {"currentModeId": "kirocrew"}, "models": []}
+            return {}
+
+        monkeypatch.setattr(rt, "_send_and_await", _fake_send)
+        made = await rt.create_session(cwd="/work", agent="kirocrew")
+        made._handle_update_frame(
+            MagicMock(
+                params={
+                    "sessionId": "sid-cost-made",
+                    "update": {
+                        "sessionUpdate": "usage_update",
+                        "used": 10,
+                        "size": 100,
+                        "cost": {"amount": 5.00, "currency": "USD"},
+                    },
+                }
+            )
+        )
+
+        handle = await rt.load_session("/f.json", "sid-cost-made", agent="kirocrew")
+        handle.last_prompt_stats.apply_cost_cumulative(5.04)
+        assert handle.last_prompt_stats.cost_usd == pytest.approx(0.04)
+
+    @pytest.mark.asyncio
     async def test_load_session_raises_when_capability_absent(self):
         rt, _, _ = _make_runtime()
         rt._can_load_session = False

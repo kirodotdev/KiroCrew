@@ -39,6 +39,7 @@ from kiro_crew.env import (
     describe_search_path,
     emit_env,
     expand_spec_args,
+    spec_launch_command,
 )
 from kiro_crew.mcp_cleanup import (
     adopt_copied_launch,
@@ -586,10 +587,10 @@ def _same_launch(entry: dict, spec: dict, *, server: str) -> bool:
 
         if not (isinstance(entry_cmd, str) and entry_cmd):
             return False
-        # Identity, not liveness: _commands_diverged also reports a resolved pin
-        # whose file is gone, and that pin still names this program (the merge
-        # re-resolves it once adopted). Only that branch is exempted here.
-        if _commands_diverged(source_cmd, entry_cmd) and not (
+        # Identity, not liveness: a resolved pin whose file is gone reads as diverged but
+        # still names this program (the merge re-resolves it), so that branch is exempt.
+        # Both sides follow a moved app runtime, as the declaration's comparison does.
+        if _commands_diverged(source_cmd, spec_launch_command(entry_cmd, server=server)) and not (
             _names_a_location(entry_cmd)
             and _basenames_match(entry_cmd, expand_spec_args([source_cmd], server=server)[0])
         ):
@@ -1308,9 +1309,8 @@ def _resolve_spec_command(
     *,
     server: str | None = None,
 ) -> tuple[str | None, str]:
-    # Resolution must search the same home/login-expanded values the spec emits.
-    if isinstance(cmd, str):
-        cmd = expand_spec_args([cmd], server=server)[0]
+    # Resolve the home/login-expanded values the spec emits, on the app's current runtime.
+    cmd = spec_launch_command(cmd, server=server)
     return resolve_command(
         cmd, _expand_env_values(env, server=server) if isinstance(env, dict) else env
     )

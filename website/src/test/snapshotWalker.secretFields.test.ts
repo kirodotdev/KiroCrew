@@ -269,6 +269,16 @@ describe('a field in an element with a secret name', () => {
     }
   })
 
+  it('treats value and note alike as the id of an editable box', () => {
+    for (const id of ['otp', 'row']) {
+      setHtml(document.body, `<app-otp id="${id}"><b contenteditable="true" id="note">493021</b></app-otp>`)
+      const box = document.querySelector('b')!
+      const expected = [read(box).replaceAll('note', 'value'), call('secretValues()')]
+      box.id = 'value'
+      expect([read(box), call('secretValues()')]).toEqual(expected)
+    }
+  })
+
   it.each(TABLE.containers)('is not in a container of controls: %s', (html) => {
     const names = ['mei', 'Continue', 'Need help?', 'Keep me signed in']
     setHtml(document.body, html.split('*').join('<input name="user" value="mei"><button>Continue</button><a href="#h">Need help?</a><label><input type="checkbox">Keep me signed in</label>'))
@@ -424,6 +434,26 @@ describe('every source of a text, on every kind of element, by how a secret fiel
     expect(focused(box)).toMatchObject({ secret: false, secretish: true })
     expect(focused(`<div role="combobox" id="otp">${box}</div>`)).toMatchObject({ secret: true })
     expect(focused('<input class="c" name="passphrase" value="1">')).toMatchObject({ secret: true })
+  })
+
+  it('takes no copy key in a frame that a secret field holds, whatever has focus in it', () => {
+    for (const [id, held] of [['otp', true], ['row', false]] as const) {
+      setHtml(document.body, `<div role="textbox" id="${id}"><iframe></iframe></div>`)
+      const frame = document.querySelector('iframe')!
+      const inner = document.implementation.createHTMLDocument('')
+      setHtml(inner.body, '<p>493021</p><a href="#r">More</a>')
+      Object.defineProperty(inner, 'defaultView', { value: { frameElement: frame } })
+      Object.defineProperty(frame, 'contentDocument', { get: () => inner, configurable: true })
+      Object.defineProperty(document, 'activeElement', { get: () => frame, configurable: true })
+      try {
+        for (const at of [inner.body, inner.querySelector('a')!]) {
+          Object.defineProperty(inner, 'activeElement', { value: at, configurable: true })
+          expect(call('activeField()')).toMatchObject({ focused: at !== inner.body, secret: held })
+        }
+      } finally {
+        delete (document as { activeElement?: Element }).activeElement
+      }
+    }
   })
 
   it.each([

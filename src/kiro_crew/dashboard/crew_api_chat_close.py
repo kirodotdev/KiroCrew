@@ -179,10 +179,13 @@ async def _close(request: web.Request) -> web.StreamResponse:
         _whole_conductor_line,
         close_as_person,
     )
+    from kiro_crew.dashboard.crew_api_app_chats import caller_grant, close
     from kiro_crew.dashboard.crew_api_chat_stream_route import _still_listed
     from kiro_crew.dashboard.crew_api_conversations import audit
     from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 
+    if grant := caller_grant(request):
+        return await close(request, grant)
     if (denied := await _host_owner_refusal(request, CLOSE_OPERATION)) is not None:
         return denied
     state = request.app.get("state")
@@ -404,5 +407,5 @@ async def _reopen(request: web.Request) -> web.StreamResponse:
 
 
 #: The machine owner only: no app credential reaches either.
-api_chat_close = owner_route(_close, CLOSE_OPERATION)
+api_chat_close = owner_route(_close, CLOSE_OPERATION, app_route=("POST", CLOSE_PATH))
 api_chat_reopen = owner_route(_reopen, REOPEN_OPERATION)

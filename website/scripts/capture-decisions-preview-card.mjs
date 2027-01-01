@@ -999,10 +999,12 @@ async function main() {
         `the card does not state the address config names now; mono values: ${JSON.stringify(movedMono)}`,
       )
     }
-    if (statesEndpoint(movedMono, JEV_ENDPOINT)) {
+    // The warning names the consented address; the "Sent to" line, the one in force, does not.
+    const sentTo = page.getByTestId('decisions-sent-to')
+    if (statesEndpoint(await sentTo.locator('span.font-mono').allTextContents(), JEV_ENDPOINT)) {
       throw new Error('the card is still showing the consented address as the one in force')
     }
-    await requireFramed(page, page.getByText(MOVED_ENDPOINT, { exact: true }), 'the sent-to line')
+    await requireFramed(page, sentTo, 'the sent-to line')
     await save(page, 'decisions-endpoint-moved-light')
     await page.context().close()
   }

@@ -289,7 +289,8 @@
    the overflowing stack (`data-overflowing`, useChatPageTranscriptController.tsx) and it catches input
    as a whole for exactly that stretch. */
 .dock-inert{pointer-events:none}.dock-inert>*{pointer-events:auto}
-/* A scroll box inside a wrapper (ChatPane's Bot dock) is inert in its own right. */
+/* A wrapper inside a wrapper (ChatPane's Bot dock, ActivityDock's padded column) is
+   inert in its own right, so only the painted bar inside it catches input. */
 .dock-inert>.dock-inert{pointer-events:none}
 .dock-inert[data-overflowing="true"]{pointer-events:auto}
 

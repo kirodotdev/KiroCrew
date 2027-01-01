@@ -23,6 +23,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import re
 import shutil
 import sys
 from collections.abc import Collection, Mapping
@@ -75,6 +76,8 @@ _EDGE_LINUX_BINS: tuple[str, ...] = ("microsoft-edge", "microsoft-edge-stable")
 _CHROME_WIN_TAIL = Path("Google") / "Chrome" / "Application" / "chrome.exe"
 _EDGE_WIN_TAIL = Path("Microsoft") / "Edge" / "Application" / "msedge.exe"
 _WIN_INSTALL_ROOTS: tuple[str, ...] = ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")
+#: Where an installer tells Windows the full path of its program, in any folder.
+_WIN_APP_PATHS_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"
 
 #: Where system-wide installs are looked for. A module seam so a test can point it at
 #: a temporary tree instead of reading whatever the test host has installed.
@@ -280,7 +283,7 @@ def _find_chrome(key: str, home: Path, env: Mapping[str, str]) -> Path | None:
     if key == "darwin":
         return _first_file([_SYSTEM_ROOT / _CHROME_MAC_APP, home / _CHROME_MAC_APP])
     if key == "win32":
-        return _first_file(_windows_candidates(_CHROME_WIN_TAIL, env))
+        return _find_on_windows(_CHROME_WIN_TAIL, env)
     if key == "linux":
         for name in _CHROME_LINUX_BINS:
             found = shutil.which(name)
@@ -318,13 +321,51 @@ def _find_edge(key: str, home: Path, env: Mapping[str, str]) -> Path | None:
     if key == "darwin":
         return _first_file([_SYSTEM_ROOT / _EDGE_MAC_APP, home / _EDGE_MAC_APP])
     if key == "win32":
-        return _first_file(_windows_candidates(_EDGE_WIN_TAIL, env))
+        return _find_on_windows(_EDGE_WIN_TAIL, env)
     if key == "linux":
         for name in _EDGE_LINUX_BINS:
             found = shutil.which(name)
             if found:
                 return Path(found)
     return None
+
+
+def _find_on_windows(tail: Path, env: Mapping[str, str]) -> Path | None:
+    """The browser whose usual place is *tail*: there, where Windows has its program
+    registered, or on ``PATH``.
+
+    Not ``shutil.which``: on Windows it looks in the working directory first. A path that
+    names no drive depends on that directory too, so only a full one counts.
+    """
+    # A folder in quotes may hold the separator.
+    folders = re.findall(rf'(?:"[^"]*"|[^"{os.pathsep}])+', env.get("PATH", ""))
+    found = [
+        *_windows_candidates(tail, env),
+        *map(Path, _app_paths(tail.name)),
+        *(Path(folder.replace('"', "").strip()) / tail.name for folder in folders),
+    ]
+    return _first_file([path for path in found if path.is_absolute()])
+
+
+def _app_paths(program: str) -> list[str]:
+    """What the ``App Paths`` registry key names for *program*, the machine's entry first."""
+    try:
+        import winreg
+    except ImportError:
+        return []
+    reg: Any = winreg  # as in ``_windows_policy_off``
+    out: list[str] = []
+    for hive in (reg.HKEY_LOCAL_MACHINE, reg.HKEY_CURRENT_USER):
+        try:
+            with reg.OpenKey(hive, rf"{_WIN_APP_PATHS_KEY}\{program}") as handle:
+                value, kind = reg.QueryValueEx(handle, "")
+                if kind == reg.REG_EXPAND_SZ:
+                    value = reg.ExpandEnvironmentStrings(value)
+        except OSError:
+            continue
+        if isinstance(value, str):
+            out.append(value.strip().strip('"'))
+    return out
 
 
 def _windows_candidates(tail: Path, env: Mapping[str, str]) -> list[Path]:

@@ -471,7 +471,11 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
         # the stats object (monotonic guard lives there).
         cost = parse_usage_cost(update)
         if cost is not None:
-            self.last_prompt_stats.apply_cost_cumulative(cost)
+            stats = self.last_prompt_stats
+            if not stats.cost_baseline_sid:
+                # A created handle never ran ``begin_cost_session``: a dollar reading names its session.
+                stats.cost_baseline_sid = self._session_id or ""
+            stats.apply_cost_cumulative(cost)
         if (model := parse_usage_model(update)) is not None:
             self.last_prompt_stats.answered_by = model
         return []

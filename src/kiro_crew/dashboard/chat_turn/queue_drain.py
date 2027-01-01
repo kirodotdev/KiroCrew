@@ -702,7 +702,7 @@ async def _start_next_queued_turn(
         return False
 
     # A card whose parked Shared Crew work a person stopped never runs. This and
-    # the read after it are the only awaits in the drain that suspend, so they come
+    # the reads after it are the only awaits in the drain that suspend, so they come
     # before the sweep below: every decision from there to the dequeue reads the
     # slot as it is at the pop.
     from kiro_crew.dashboard import decision_cards_busy, decision_cards_kept, webhook_queue
@@ -717,14 +717,21 @@ async def _start_next_queued_turn(
             if work_ids and await service._cancelled_parked(work_ids) is not None:
                 decision_cards_busy.drop_unread(state, slot, item)
 
+    # An app's chat whose grant ran out or stopped, or whose grant record cannot be read,
+    # holds what waits and takes nothing (``crew_api_app_chats.settle_if_stopped``).
+    from kiro_crew.dashboard.crew_api_app_chats import settle_if_stopped
+
     # What the store says of the webhook connections the queue names, for the two
     # sweeps below. Read last, so access cut during the probes above is seen. A turn
     # another drain started while the file was read runs first: this queue drains at
     # its end.
     task_before = slot.task
+    settled = await settle_if_stopped(state, slot)
+    if settled not in ("", "active"):
+        return False
     paged = await decision_cards_busy.put_pages_back(state, slot)
     connections = await webhook_queue.read_connections(slot)
-    if (connections or paged) and (slot.task is not task_before or slot.is_closing):
+    if (connections or paged or settled) and (slot.task is not task_before or slot.is_closing):
         return False
 
     # Queued app text cannot be re-admitted on an ordinary reopened slot.
@@ -1912,10 +1919,12 @@ async def _start_next_queued_turn(
         trace_workflows.delivering(trace_workflows.run_of(consumed)),
         trace_steps.drained(consumed),
     ):
+        from kiro_crew.dashboard.crew_api_app_chats import capped_turn
+
         task = spawn_guarded_turn(
             state,
             slot,
-            _run_chat(state, slot, next_msg, **_run_kwargs),
+            capped_turn(state, slot, consumed, _run_chat(state, slot, next_msg, **_run_kwargs)),
         )
     # A retry the ending turn queued for itself (``_is_own_recovery``) is that
     # turn again under a new generation: it keeps the turn's first generation.

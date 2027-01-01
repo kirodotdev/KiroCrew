@@ -148,7 +148,7 @@ describe('useMoveToBackgroundShortcut', () => {
     requestMoveToBackground(false)
     await flush()
     // A failure is an error notice (with the agent hand-off), even beside a move.
-    expect(store.getState().chat.agentSwitchNotice).toEqual({ message: 'Some running tasks moved to the background; others could not.', error: true })
+    expect(store.getState().chat.agentSwitchNotice).toEqual({ message: "1 of 2 running tasks moved to the background. The rest couldn't be moved.", error: true })
   })
 
   it('tells a call the engine would not move as a failure, and one that ended first as nothing', async () => {
@@ -161,7 +161,7 @@ describe('useMoveToBackgroundShortcut', () => {
     await flush()
     requestMoveToBackground(false)
     await flush()
-    expect(store.getState().chat.agentSwitchNotice).toEqual({ message: 'Some running tasks moved to the background; others could not.', error: true })
+    expect(store.getState().chat.agentSwitchNotice).toEqual({ message: "1 of 2 running tasks moved to the background. The rest couldn't be moved.", error: true })
   })
 
   it('moves the calls of the slot it answers for, a split pane that is not the active slot included', async () => {
@@ -251,7 +251,7 @@ describe('useMoveToBackgroundShortcut', () => {
     requestMoveToBackground(false)
     await flush()
     expect(vi.mocked(api.backgroundTaskMove).mock.calls).toEqual([[SLOT, 'b'], [SLOT, 'c']])
-    expect(store.getState().chat.agentSwitchNotice).toEqual({ message: "Running tasks moved to the background. A task that waits for your approval can't move to the background yet." })
+    expect(store.getState().chat.agentSwitchNotice).toEqual({ message: 'Running tasks moved to the background. 1 task is still waiting for your approval in the chat.' })
     view.unmount()
     vi.mocked(api.backgroundTaskMove).mockClear()
     vi.mocked(api.backgroundTasks).mockResolvedValue({ ...list(true), slot: 'chat-other' })
@@ -269,7 +269,7 @@ describe('useMoveToBackgroundShortcut', () => {
     await flush()
     requestMoveToBackground(false)
     await flush()
-    expect(first.store.getState().chat.agentSwitchNotice).toEqual({ message: "Couldn't move the running tasks to the background. A task that waits for your approval can't move to the background yet.", error: true })
+    expect(first.store.getState().chat.agentSwitchNotice).toEqual({ message: "Couldn't move the running tasks to the background. 1 task is still waiting for your approval in the chat.", error: true })
     first.view.unmount()
     // The card is answered while the move runs: the notice no longer names it.
     let answer!: (v: { outcome: string }) => void
@@ -281,6 +281,46 @@ describe('useMoveToBackgroundShortcut', () => {
     act(() => { second.store.dispatch(replaceMessages([perm('a', 'allow_once')])) })
     await act(async () => { answer({ outcome: 'move_failed' }); await vi.advanceTimersByTimeAsync(0) })
     expect(second.store.getState().chat.agentSwitchNotice).toEqual({ message: "Couldn't move the running tasks to the background.", error: true })
+  })
+
+  it('names a sent call whose approval card arrived before the engine refused to move it', async () => {
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list(true))
+    let answer!: (v: { outcome: string }) => void
+    vi.mocked(api.backgroundTaskMove).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    const { store } = mount([shell('a')])
+    await flush()
+    requestMoveToBackground(false)
+    await flush()
+    act(() => { store.dispatch(replaceMessages([perm('a')])) })
+    await act(async () => { answer({ outcome: 'not_movable' }); await vi.advanceTimersByTimeAsync(0) })
+    expect(store.getState().chat.agentSwitchNotice).toEqual({ message: "Couldn't move the running tasks to the background. 1 task is still waiting for your approval in the chat.", error: true })
+  })
+
+  it('leads a partial move with its count, the calls left for their cards included', async () => {
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list(true))
+    vi.mocked(api.backgroundTaskMove)
+      .mockResolvedValueOnce({ outcome: 'moved', task_id: 'j' })
+      .mockResolvedValueOnce({ outcome: 'move_failed' })
+    const { store } = mount([shell('a'), shell('b'), shell('c'), shell('d')], SLOT, [], [perm('c'), perm('d')])
+    await flush()
+    requestMoveToBackground(false)
+    await flush()
+    expect(store.getState().chat.agentSwitchNotice).toEqual({ message: '1 of 4 running tasks moved to the background. 2 tasks are still waiting for your approval in the chat.', error: true })
+  })
+
+  it('keeps a call left for its card in the total once the person approved it meanwhile', async () => {
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list(true))
+    let answer!: (v: { outcome: string }) => void
+    vi.mocked(api.backgroundTaskMove)
+      .mockResolvedValueOnce({ outcome: 'moved', task_id: 'j' })
+      .mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    const { store } = mount([shell('a'), shell('b'), shell('c')], SLOT, [], [perm('c')])
+    await flush()
+    requestMoveToBackground(false)
+    await flush()
+    act(() => { store.dispatch(replaceMessages([])) })
+    await act(async () => { answer({ outcome: 'move_failed' }); await vi.advanceTimersByTimeAsync(0) })
+    expect(store.getState().chat.agentSwitchNotice).toEqual({ message: "1 of 3 running tasks moved to the background. The rest couldn't be moved.", error: true })
   })
 
   it('moves a call restored by a reload, which the live tool log has no entry for', async () => {
@@ -312,7 +352,7 @@ describe('useMoveToBackgroundShortcut', () => {
     requestMoveToBackground(false)
     await flush()
     expect(vi.mocked(api.backgroundTaskMove).mock.calls).toEqual([[SLOT, 'live']])
-    expect(store.getState().chat.agentSwitchNotice).toEqual({ message: "Running tasks moved to the background. A task that waits for your approval can't move to the background yet." })
+    expect(store.getState().chat.agentSwitchNotice).toEqual({ message: 'Running tasks moved to the background. 1 task is still waiting for your approval in the chat.' })
   })
 
   it('says a call waits for approval, not that nothing runs, when every running call does', async () => {

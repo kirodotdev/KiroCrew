@@ -216,7 +216,7 @@ describe('the card\'s faces', () => {
     expect(screen.getByTestId('cu-live-app')).toHaveTextContent(/^TextEdit$/)
     expect(inlineCanvas().className).not.toContain('hidden')
     expect(screen.getByTestId('cu-live-frame-box').style.aspectRatio).toBe('640 / 400')
-    expect(screen.getByTestId('cu-live-status')).toHaveTextContent('Read-only')
+    expect(screen.getByTestId('cu-live-status')).toHaveTextContent(/^Live view, read-only$/)
   })
 
   it('paused: the frame stays, the badge goes, and the line says why', async () => {
@@ -254,7 +254,7 @@ describe('the card\'s faces', () => {
       computerUseLiveStore.applyEvent({ session_key: LIVE_KEY, stream: 'st1', state: 'live', reason: '' })
     })
     expect(state()).toBe('live')
-    expect(screen.getByTestId('cu-live-status')).toHaveTextContent('Read-only')
+    expect(screen.getByTestId('cu-live-status')).toHaveTextContent(/^Live view, read-only$/)
   })
 
   it('off: the relayed screenshots, a line that says the view is off, and the way to turn it on', async () => {
@@ -331,16 +331,36 @@ describe('the card\'s faces', () => {
     }
     const browser = await denied()
     expect(screen.queryByTestId('cu-live-settings')).toBeNull()
+    expect(screen.getByTestId('cu-live-where')).toHaveTextContent(/^Allow screenshots in the Mac app's Settings$/)
     browser.unmount()
     vi.mocked(useDesktopAgentOffered).mockReturnValue(true)
     await denied()
     const link = screen.getByTestId('cu-live-settings')
     expect(link).toHaveTextContent(/^Allow screenshots in Settings$/)
+    expect(screen.queryByTestId('cu-live-where')).toBeNull()
     const to = new URL(link.getAttribute('href')!, 'http://x')
     expect(to.pathname).toBe('/settings/computer-use')
     // The setup's own switch, never the page's "Automatic screenshots in chats" (`DesktopAgentCard.test.tsx`
     // holds the anchor to that row, `useSettingHighlight.test.ts` waits for it to mount).
     expect(to.searchParams.get('highlight')).toBe(`key:${DESKTOP_AGENT_SCREENSHOTS_HIGHLIGHT_ANCHOR}`)
+  })
+
+  it.each([
+    ['observation_withheld', /^Live view stopped: /],
+    ['no_desktop_session', /^Live view stopped: /],
+    ['unsupported', /^Live view not available here$/],
+  ])('%s before any picture: no "yet" and no password tip', async (reason, says) => {
+    await show()
+    await act(async () => { computerUseLiveStore.applyEvent({ session_key: LIVE_KEY, stream: '', state: 'ended', reason }) })
+    const empty = screen.getByTestId('cu-live-empty')
+    expect(empty).toHaveTextContent(/^No picture\.$/)
+    expect(within(empty).queryByRole('button')).toBeNull()
+    expect(screen.getByTestId('cu-live-status')).toHaveTextContent(says)
+    await act(async () => { screen.getByTestId('cu-live-expand').click() })
+    await settle()
+    const sheet = within(screen.getByTestId('cu-live-sheet'))
+    expect(sheet.getByTestId('cu-live-empty')).toHaveTextContent(/^No picture\.$/)
+    expect(sheet.getByTestId('cu-live-status')).toHaveTextContent(says)
   })
 
   it('waiting with the live view on: the empty picture over a footer that names no screenshot', async () => {

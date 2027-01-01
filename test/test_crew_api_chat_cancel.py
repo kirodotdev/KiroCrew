@@ -1045,7 +1045,8 @@ async def test_anyone_but_the_machine_owner_is_403(crew, header) -> None:
 
 def test_the_route_is_one_row_in_every_table() -> None:
     key = ("POST", CANCEL_PATH)
-    assert key not in crew_api_auth.APP_SERVED_ROUTES
+    # Served to an app on a turn it started in its own chat (``crew_api_app_chats``).
+    assert key in crew_api_auth.APP_SERVED_ROUTES
     assert crew_api_auth.OWNER_ONLY_PUBLIC_ROUTES[CANCEL_PATH] == cancel.OPERATION
     assert route_access.ROUTES[key].action == cancel.OPERATION
     public = yaml.safe_load((_SPEC / "crew-public.yaml").read_text(encoding="utf-8"))
