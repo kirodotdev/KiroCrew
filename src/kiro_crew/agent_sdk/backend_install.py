@@ -47,7 +47,7 @@ import time
 from dataclasses import dataclass, replace
 from typing import Callable, Dict, List, Tuple
 
-from kiro_crew import env
+from kiro_crew import env, platform_compat
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
@@ -462,7 +462,7 @@ def _probe_pi() -> BackendInstallState:
         missing.append(COMPONENT_PI_CLI)
 
     policy_id = _policy_id(ACP_BACKEND_PI)
-    if pi_present and env.checking_rescanned_node_dirs():
+    if pi_present and (platform_compat.IS_WINDOWS or env.checking_rescanned_node_dirs()):
         # A restart would not make this pi usable. No command: npm would act on the
         # terminal's Node, and refuses the new package beside pi's old name.
         found, floor = acp_driver.pi_too_old()
