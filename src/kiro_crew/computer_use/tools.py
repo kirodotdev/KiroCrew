@@ -138,7 +138,7 @@ import sys as _sys
 import time
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Callable, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Collection, Mapping
 
 from kiro_crew import _facade_mirror
 from kiro_crew.computer_use import (
@@ -839,13 +839,10 @@ def _dispatch(
         # the events posted inside it: the person's own clicks while the call checks
         # its target or refreshes the window stay theirs.
         moving = request is not None and request.moves_pointer
-        around: AbstractContextManager[None] = nullcontext()
-        if moving:
-            around = desktop_agent.own_input()
-        elif skyable and target is not None and request is not None:
-            if request.method == CLICK_METHOD_SKY_CLICK:
-                around = desktop_agent.sky_clicking(target.window_key, run)
-        with around:
+        skying: AbstractContextManager[None] = nullcontext()
+        if skyable and target is not None:
+            skying = desktop_agent.sky_clicking(target.window_key, run)
+        with desktop_agent.own_input() if moving else nullcontext():
             return _run(
                 tool_name,
                 clean,
@@ -865,6 +862,7 @@ def _dispatch(
                 held=lambda: (
                     desktop_agent.admitted_refusal(tool_name, caller, run) if desktop else None
                 ),
+                skying=skying,
             )
     except ReadAgain as exc:
         # A drift found before anything acted: refused, and the window read again.
@@ -885,15 +883,14 @@ def _dispatch(
 def _require_reading(
     svc: "service.ComputerUseService",
     target: AppRef,
-    asked: "card_control.NamedControl",
-    clean: Mapping[str, Any],
+    readings: "Collection[card_control.Reading]",
     *,
     session_key: str,
 ) -> "SnapshotRequest | None":
-    """The budget of the session's reading of the window, which the yes to a click or a drag at a
-    point still has to be for (:func:`_is_for`)."""
+    """The budget of the session's reading of the window, which still has to be one of *readings*:
+    those that the yes to a click or a drag at a point, or its second step, is for."""
     now = svc.index.held(target.window_key, session_key=session_key)
-    if now is None or not _is_for(asked, target.window_key, now, TOOL_CLICK, clean):
+    if now is None or not card_control.same_reading(readings, now):
         raise _another_reading(target, now)
     return now.walk_budget
 
@@ -916,6 +913,7 @@ def _run(
     judged_in: "Snapshot | None" = None,
     asked: "card_control.NamedControl | None" = None,
     held: "Callable[[], str | None]" = lambda: None,
+    skying: "AbstractContextManager[None]" = nullcontext(),
 ) -> str:
     """Execute an authorized tool. Never reached before the gate has said yes.
 
@@ -923,6 +921,7 @@ def _run(
     *judged_in* is the reading that a click or a drag which asked nobody was judged in.
     *asked*: what the card of a click or a drag at a point was about, when a person was asked.
     *held* asks step 1c again, for a driver about to reach the app.
+    *skying* is held around a ``sky_click``, named or the second step of ``auto``.
     """
     if tool_name == TOOL_END_TURN:
         # Scoped to the calling session: a model ending ITS turn must not drop
@@ -1102,16 +1101,31 @@ def _run(
     # frame a policy might forbid — then discarding it — would be both slower and
     # a needless brush with the ceiling. A model that needs to see the result
     # calls ``computer_get_state``.
+
+    # The readings of the window that a click or a drag at a point is for, when not for any.
+    within: "Collection[card_control.Reading] | None" = None
+    if asked is not None and request is not None:
+        within = asked.readings
     if tool_name == TOOL_CLICK and isinstance(request, ClickRequest):
         # A coordinate ``auto`` click on a backend that names point-click roles presses
         # the control its hit test finds on top at the point, once the cached snapshot
         # confirms it, or refuses or posts it (``point_click``). Before the drift check, so it
         # verifies the matched element.
         why = card_control.CONTROL_GONE
+        ours = functools.partial(policy.is_ours, bot_name=cfg.bot_name)
+        look = functools.partial(
+            point_click.resolve,
+            svc,
+            target,
+            request,
+            session_key=session_key,
+            snap=judged_in,
+            ours=ours,
+        )
+        # Taken first: one that another call reads during the look is another one.
+        read = judged_in or svc.index.held(target.window_key, session_key=session_key)
         try:
-            picked = point_click.resolve(
-                svc, target, request, session_key=session_key, snap=judged_in
-            )
+            picked = look()
         except (point_click.NoControlThere, point_click.DisabledThere) as miss:
             if asked is None or asked.at is None:
                 raise
@@ -1125,7 +1139,7 @@ def _run(
                 request = replace(request, resolved_to=None)
         if asked is not None:
             # Only now: another call of the chat can have read the window while the app was asked.
-            budget = _require_reading(svc, target, asked, clean, session_key=session_key)
+            budget = _require_reading(svc, target, asked.readings, session_key=session_key)
             there = None if rec is None else (rec.index, request.resolved_to)
             if asked.at is not None:
                 if there != (asked.at, asked.itself):
@@ -1133,6 +1147,11 @@ def _run(
                         why = card_control.MADE_ANEW
                     raise ReadAgain(why.format(app=target.name), budget=budget)
                 request = replace(request, for_it_alone=True)
+        if picked is not None and request.method == CLICK_METHOD_SKY_CLICK:
+            held = point_click.held_to(look, picked, target, held)
+            if within is None:
+                # Nobody was asked, so it is for the reading that it was decided in.
+                within = () if read is None else (card_control.reading_of(read),)
     if request is not None:
         # A point names a control only while its window stays where this session read
         # it, so refuse before the budget read and the agent cursor; ``service`` checks
@@ -1186,8 +1205,8 @@ def _run(
         # Once the call has its turn with the pointer, and where a driver waits itself: another
         # call of the chat can have read the window by then. After a Stop nothing is read again.
         why = held()
-        if not why and asked is not None and request is not None:
-            _require_reading(svc, window, asked, clean, session_key=session_key)
+        if not why and within is not None:
+            _require_reading(svc, window, within, session_key=session_key)
         return why
 
     served = served_call.ServedCall(
@@ -1200,9 +1219,11 @@ def _run(
             app_label=target.label,
         ),
     )
+    sky = isinstance(request, ClickRequest) and request.method == CLICK_METHOD_SKY_CLICK
     with served_call.serving(served), svc.drift_refusal(target, rec, session_key=session_key):
         try:
-            detail = perform(tool_name, clean, svc, target, rec, text, request)
+            with skying if sky else nullcontext():
+                detail = perform(tool_name, clean, svc, target, rec, text, request)
         except ComputerUseError as exc:
             refused = svc.refused_take(target, front, exc)
             _audit_focus_take(tool_name, refused, target, session_key=session_key, agent=agent)

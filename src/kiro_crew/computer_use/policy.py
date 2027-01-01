@@ -218,6 +218,12 @@ def denied_rule_for(app: AppRef, bot_name: str = "") -> DeniedApp | None:
     return None
 
 
+def is_ours(app: AppRef, bot_name: str = "") -> bool:
+    """Is *app* Kiro Crew itself, or a window that shows its dashboard?"""
+    rule = denied_rule_for(app, bot_name)
+    return rule is not None and rule.category == CATEGORY_KIROCREW_SELF
+
+
 def _deny_subjects(app: AppRef) -> tuple[tuple[str, ...], tuple[str, ...], str]:
     """``(bundle subjects, name subjects, title)`` the deny paths test *app* by.
 
