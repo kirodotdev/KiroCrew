@@ -1081,3 +1081,35 @@ async def test_an_entity_id_that_is_no_string_is_refused_as_a_malformed_bundle(l
         resp = await client.post("/api/knowledge/import", json=bundle)
         assert resp.status == 400
         assert (await resp.json())["code"] == "malformed_knowledge_bundle"
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("knowledge_list_sources", {}),
+        ("knowledge_dedup", {}),
+        ("knowledge_dedup", {"apply": True}),
+    ],
+    ids=["list sources", "dedup preview", "dedup apply"],
+)
+def test_a_shared_turn_is_refused_by_the_agent_scope_not_read_as_global_only(library, tool, args):
+    """A 403 from the scope route is a refusal, never the Global-only fallback."""
+    from kiro_crew import mcp_core
+    from kiro_crew.slack.turn_requester import SHARED_TURN_REFUSAL, SHARED_TURN_REFUSED_CODE
+
+    _store, _ids, home = library
+    swept = []
+
+    def sweep(_store, *, apply, scope=None):
+        swept.append(apply)
+        return []
+
+    refused = {"error": SHARED_TURN_REFUSAL, "code": SHARED_TURN_REFUSED_CODE}
+    with (
+        patch.object(mcp_core, "config_dir", return_value=home),
+        patch.object(mcp_core, "_get", return_value=refused),
+        patch.object(mcp_core, "dedup_sweep", sweep),
+    ):
+        text = mcp_core._call_tool_inner(tool, args)
+    assert text == SHARED_TURN_REFUSAL
+    assert swept == []

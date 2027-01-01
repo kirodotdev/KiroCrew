@@ -16,6 +16,7 @@ every existing patch site.
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,19 @@ from kiro_crew.validation import (
 )
 
 
+class _SharedTurnRefused(Exception):
+    """The gateway refused this shared turn the knowledge routes; carries its sentence."""
+
+
+def _refusal_of(payload: Any) -> str | None:
+    """The gateway's shared-turn refusal sentence when *payload* is that 403, else None."""
+    from kiro_crew.slack.turn_requester import SHARED_TURN_REFUSAL, SHARED_TURN_REFUSED_CODE
+
+    if isinstance(payload, dict) and payload.get("code") == SHARED_TURN_REFUSED_CODE:
+        return str(payload.get("error") or SHARED_TURN_REFUSAL)
+    return None
+
+
 def _caller_scope(db: Any) -> knowledge_audience.Scope:
     """What this caller may not read: every leg of its search, and its counts.
 
@@ -42,7 +56,8 @@ def _caller_scope(db: Any) -> knowledge_audience.Scope:
     where no source is for one bot yet does not ask: the caller reads Global
     only, which is all such a library holds, and a source made for any bot a
     moment later is then hidden from it too. When the gateway cannot answer, the
-    caller reads Global only. Each statement of the search reads the hidden
+    caller reads Global only. When it refuses a shared turn (403), nothing is read:
+    ``_SharedTurnRefused`` carries the refusal to the tool. Each statement of the search reads the hidden
     sources itself (``knowledge/audience.py``).
     """
     if not knowledge_audience.any_bot_source(db):
@@ -52,6 +67,9 @@ def _caller_scope(db: Any) -> knowledge_audience.Scope:
         payload = mcp_core._get("/api/knowledge/agent-scope", timeout=10.0)
     except Exception:
         payload = None
+    refusal = _refusal_of(payload)
+    if refusal is not None:
+        raise _SharedTurnRefused(refusal)
     if isinstance(payload, dict) and not payload.get("error"):
         named = payload.get("member")
         member = named if isinstance(named, str) and named else None
@@ -66,6 +84,9 @@ def _caller_may_change() -> bool:
         payload = mcp_core._get("/api/knowledge/agent-scope", timeout=10.0)
     except Exception:
         return False
+    refusal = _refusal_of(payload)
+    if refusal is not None:
+        raise _SharedTurnRefused(refusal)
     return isinstance(payload, dict) and payload.get("may_change") is True
 
 
@@ -311,6 +332,20 @@ def knowledge_add_document(name: str, args: dict[str, Any]) -> str:
     return added + (_partial_note(resp) or " It is now searchable via local_knowledge_search.")
 
 
+def _refused_as_text(handler: Callable[[str, dict[str, Any]], str]):
+    """Answer a shared turn's refusal as the tool's result: no row was read."""
+
+    @functools.wraps(handler)
+    def wrapped(name: str, args: dict[str, Any]) -> str:
+        try:
+            return handler(name, args)
+        except _SharedTurnRefused as refused:
+            return str(refused)
+
+    return wrapped
+
+
+@_refused_as_text
 def knowledge_dedup(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, KNOWLEDGE_DEDUP_SCHEMA)
     apply = bool(args.get("apply", False))
@@ -384,6 +419,7 @@ _SOURCE_COUNTS_SQL = (
 )
 
 
+@_refused_as_text
 def knowledge_list_sources(name: str, args: dict[str, Any]) -> str:
     validate_tool_args(args, KNOWLEDGE_LIST_SOURCES_SCHEMA)
     db_path = Path(mcp_core.config_dir()) / "workspace" / "knowledge" / "knowledge.db"
