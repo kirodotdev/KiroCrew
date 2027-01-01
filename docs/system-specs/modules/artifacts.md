@@ -50,7 +50,8 @@ Starred filter off, since Home itself ignores that filter.
 Both draw the same equal-height cards as Home (`ArtifactCardGrid`), not the
 masonry, in page flow; each card fetches its content only near the viewport. New
 doc, Import and New folder (the quick-create tiles and the side list's +) file
-into the selected folder in either view, whatever the search or Starred filter. A phone keeps the folder-card browse
+into the selected folder in either view, whatever the search or Starred filter. The filter box and a provider's own one ignore
+a space before or behind the typed words. A phone keeps the folder-card browse
 layout below, with no side list and no Home.
 
 ### Library scrolling
