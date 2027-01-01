@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from argparse import _SubParsersAction
+    _Commands = argparse._SubParsersAction[argparse.ArgumentParser]
 
 
 def backup_main(args: argparse.Namespace) -> int:
@@ -99,7 +99,7 @@ def _default_home() -> Path:
     return data_home()
 
 
-def register_backup_parser(sub: "_SubParsersAction[argparse.ArgumentParser]") -> None:
+def register_backup_parser(sub: _Commands) -> None:
     """Register the backup command group."""
     p = sub.add_parser(
         "backup",
