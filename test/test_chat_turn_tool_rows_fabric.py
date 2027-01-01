@@ -1,0 +1,440 @@
+"""With the runtime fabric on, a turn finds the rows of a tool call in a table of its own.
+
+Main's turn walks all rows of the chat for them, about five times a call. The table has to
+give what those walks give: the same row objects, the same notes of the backend session, and
+so the same frames and rows of the turn. The comparisons below ask both ways about one chat,
+with the switch off and with it on.
+"""
+
+from __future__ import annotations
+
+import copy
+import itertools
+import json
+import random
+import re
+from collections.abc import Callable, Iterable
+from dataclasses import replace
+from functools import partial
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from turn_harness import (
+    APPROVED,
+    CANCEL_TURN,
+    REJECTED,
+    STOP,
+    UNANSWERED,
+    Do,
+    Raise,
+    ScriptedProvider,
+    SlotSpec,
+    Step,
+    TurnContext,
+    TurnRecord,
+    TurnScript,
+    run_turn,
+)
+
+from kiro_crew.acp.client import AcpProcessDied
+from kiro_crew.acp.types import (
+    EVENT_COMPLETE,
+    EVENT_PERMISSION_REQUEST,
+    EVENT_TEXT_CHUNK,
+    EVENT_TOOL_CALL,
+    EVENT_TOOL_CALL_UPDATE,
+    EVENT_TOOL_RESULT,
+    AcpEvent,
+)
+from kiro_crew.dashboard import chat_tool_data, run_clock, tool_rows_fabric
+from kiro_crew.dashboard.chat_turn import tool_rows
+from kiro_crew.dashboard.chat_utils_injected_rows import (
+    _remove_queued_by_id,
+    _reorder_queued_rows,
+)
+from kiro_crew.testing.clock import ManualClock
+
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
+SWITCH = "KIROCREW_RUNTIME_FABRIC"
+CALLS = ("call-a", "call-b", "call-c")
+Row = dict[str, Any]
+
+
+class _Chat:
+    """One chat and two turns that read it: the first with the switch off, the other on."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, rows: int) -> None:
+        self._monkeypatch = monkeypatch
+        self._made = itertools.count()
+        self.slots = [SimpleNamespace(key="chat", _tool_row_sessions={}) for _ in range(2)]
+        self.client = SimpleNamespace(session_id="session-0")
+        self.rows = []
+        for n in range(rows):
+            self.rows.append(self.row(call=CALLS[n % 3]))
+        self.start_turn()
+
+    @property
+    def rows(self) -> list[Row]:
+        return self.slots[0].messages
+
+    @rows.setter
+    def rows(self, rows: list[Row]) -> None:
+        for slot in self.slots:
+            slot.messages = rows
+
+    def row(self, role: str = "tool", call: str = CALLS[0]) -> Row:
+        n = next(self._made)
+        meta = {"mid": f"mid-{n}"} if role != "chunk" else {}
+        if role == "tool":
+            meta["tool_call_id"] = call
+        if role == "queued":
+            meta["queueId"] = f"queue-{n}"
+        return {"role": role, "content": f"row {n}", "ts": f"ts-{n}", "meta": meta}
+
+    def start_turn(self) -> None:
+        before = frozenset(row["ts"] for row in self.rows)
+        self.turns = [
+            SimpleNamespace(slot=slot, client=self.client, _rows_before_turn=before)
+            for slot in self.slots
+        ]
+
+    def both(self, ask: Callable[[Any], Any]) -> list[Any]:
+        """What *ask* gives for the turn with the switch off and for the one with it on."""
+        answers = []
+        for switch, turn in zip("01", self.turns):
+            self._monkeypatch.setenv(SWITCH, switch)
+            answers.append(ask(turn))
+        return answers
+
+    def check(self, call: str) -> None:
+        """Every question a frame of *call* asks, in the order a result asks them."""
+        held = [r for r in self.rows if r["role"] == "tool" and r["meta"]["tool_call_id"] == call]
+        assert _ids(tool_rows_fabric.rows_of_call(self.turns[1], call)) == _ids(held)
+        walk, table = self.both(lambda turn: _ids(chat_tool_data._rows_of(turn, call)))
+        assert table == walk
+        walk, table = self.both(lambda turn: tool_rows._rows_of_other_sessions(turn, call))
+        assert table == walk
+        walk, table = (slot._tool_row_sessions for slot in self.slots)
+        assert table == walk
+
+
+def _ids(rows: Iterable[Row]) -> list[int]:
+    """The rows by identity: an equal copy of a row is another row."""
+    return [id(row) for row in rows]
+
+
+def _at(rows: list[Row], rng: random.Random) -> int:
+    return rng.randrange(len(rows))
+
+
+def _take_out_chunks(chat: _Chat, rng: random.Random) -> None:
+    chat.rows = [row for row in chat.rows if row["role"] != "chunk"]
+
+
+def _trim_head(chat: _Chat, rng: random.Random) -> None:
+    del chat.rows[: rng.randint(1, 3)]
+
+
+def _cut_tail(chat: _Chat, rng: random.Random) -> None:
+    del chat.rows[-rng.randint(1, 3) :]
+
+
+def _unqueue(chat: _Chat, rng: random.Random) -> None:
+    queued = [row["meta"]["queueId"] for row in chat.rows if row["role"] == "queued"]
+    if queued:
+        _remove_queued_by_id(chat.rows, rng.choice(queued))
+
+
+def _reorder_queue(chat: _Chat, rng: random.Random) -> None:
+    queued = [row["meta"]["queueId"] for row in chat.rows if row["role"] == "queued"]
+    rng.shuffle(queued)
+    _reorder_queued_rows(chat.rows, queued)
+
+
+def _remove_row(chat: _Chat, rng: random.Random) -> None:
+    del chat.rows[_at(chat.rows, rng)]
+
+
+def _insert_row(chat: _Chat, rng: random.Random) -> None:
+    chat.rows.insert(_at(chat.rows, rng), chat.row(call=rng.choice(CALLS)))
+
+
+def _swap_rows(chat: _Chat, rng: random.Random) -> None:
+    a, b = _at(chat.rows, rng), _at(chat.rows, rng)
+    chat.rows[a], chat.rows[b] = chat.rows[b], chat.rows[a]
+
+
+def _put_equal_row(chat: _Chat, rng: random.Random) -> None:
+    at = _at(chat.rows, rng)
+    chat.rows[at] = copy.deepcopy(chat.rows[at])
+
+
+def _repeat_row(chat: _Chat, rng: random.Random) -> None:
+    chat.rows.append(copy.deepcopy(rng.choice(chat.rows)))
+
+
+def _fill_again(chat: _Chat, rng: random.Random) -> None:
+    rows = copy.deepcopy(chat.rows)
+    chat.rows.clear()
+    chat.rows.extend(rows)
+
+
+def _restart(chat: _Chat, rng: random.Random) -> None:
+    chat.rows = copy.deepcopy(chat.rows)
+    for slot in chat.slots:
+        slot._tool_row_sessions = {}
+    chat.start_turn()
+
+
+#: What can happen to a chat's rows besides an append, by who does it.
+CHANGES: dict[str, Callable[[_Chat, random.Random], None]] = {
+    "the row limit": _trim_head,
+    "a flushed reply takes its chunk rows out": _take_out_chunks,
+    "a queued message leaves": _unqueue,
+    "the queue is put in another order": _reorder_queue,
+    "a rewind": _cut_tail,
+    "a regenerated reply replaces one": _remove_row,
+    "a channel's window is filled again": _fill_again,
+    "a restart": _restart,
+    "an unknown writer inserts a row": _insert_row,
+    "an unknown writer swaps two rows": _swap_rows,
+    "an unknown writer puts an equal row in place": _put_equal_row,
+    "an unknown writer repeats a row": _repeat_row,
+}
+
+
+@pytest.mark.parametrize("change", CHANGES.values(), ids=CHANGES)
+def test_a_change_of_the_rows_is_seen_at_the_next_question(change, monkeypatch) -> None:
+    for seed in range(25):
+        rng = random.Random(seed)
+        chat = _Chat(monkeypatch, rows=12)
+        for role in ("tool", "chunk", "queued", "tool", "chunk", "queued"):
+            chat.rows.append(chat.row(role, call=rng.choice(CALLS)))
+        for call in CALLS:
+            chat.check(call)
+        for session in ("session-1", "session-2"):
+            chat.client.session_id = session
+            change(chat, rng)
+            chat.rows.append(chat.row(call=rng.choice(CALLS)))
+            for call in CALLS:
+                chat.check(call)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_the_table_answers_as_the_walks_over_a_chat_s_life(seed, monkeypatch) -> None:
+    rng = random.Random(seed)
+    chat = _Chat(monkeypatch, rows=20)
+    for _ in range(200):
+        for _ in range(rng.randint(0, 4)):
+            role = rng.choice(("tool", "tool", "tool", "assistant", "chunk", "queued"))
+            chat.rows.append(chat.row(role, call=rng.choice(CALLS)))
+        if rng.random() < 0.3:
+            rng.choice(list(CHANGES.values()))(chat, rng)
+        if rng.random() < 0.1:
+            # No session, as after a stop or a death: nothing is noted until there is one.
+            chat.client.session_id = rng.choice(("session-0", "session-1", "session-2", ""))
+        if rng.random() < 0.05:
+            chat.start_turn()
+        if rng.random() < 0.7:
+            chat.check(rng.choice(CALLS))
+
+
+def test_a_turn_that_looks_up_no_call_is_noted_without_a_table(monkeypatch) -> None:
+    """Its rows are those of a refused approval, say, and are noted once, at its end."""
+    chat = _Chat(monkeypatch, rows=6)
+    chat.rows.append(chat.row())
+    chat.both(tool_rows._note_turn_tool_rows)
+    walk, table = (slot._tool_row_sessions for slot in chat.slots)
+    assert table == walk and len(walk) == 1
+    assert tool_rows_fabric._TABLE not in vars(chat.turns[1])
+    chat.check(CALLS[0])
+    assert tool_rows_fabric._TABLE in vars(chat.turns[1])
+
+
+# ── whole turns ─────────────────────────────────────────────────────────────
+
+_DONE = AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
+_STOPPED = AcpEvent(kind=EVENT_COMPLETE, stop_reason="cancelled")
+#: What two runs of one script do not share: the time of an answer, and random ids and the times
+#: of rows (no two are the same), each of which gets a name by the order in which they come.
+_ANSWERED_AT = re.compile(r'"resolved_at": [\d.]+')
+_MADE_UP = re.compile(r'"(?:m-[0-9a-f]{16}|[0-9a-f]{12}|[0-9a-f]{32}|\d{4}-\d\d-\d\dT[^"]+)"')
+
+
+@pytest.fixture
+def no_time_passes(monkeypatch) -> None:
+    """A turn that takes no time has no seconds to report, and its reply no footer about them."""
+    ManualClock().install(monkeypatch, run_clock)
+    monkeypatch.setattr("kiro_crew.dashboard.chat_runner.turn_stats_meta", lambda *_, **__: None)
+
+
+def _text(text: str) -> AcpEvent:
+    return AcpEvent(kind=EVENT_TEXT_CHUNK, text=text)
+
+
+def _call(call: str, title: str = "Running: git status", **fields: Any) -> AcpEvent:
+    return AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id=call, title=title, **fields)
+
+
+def _result(call: str, output: str, status: str = "completed", **fields: Any) -> AcpEvent:
+    return AcpEvent(
+        kind=EVENT_TOOL_RESULT,
+        tool_call_id=call,
+        tool_output=output,
+        tool_final=status == "completed",
+        tool_status=status,
+        **fields,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("earlier, limit", [(40, 10_000), (400, 10_000), (400, 400)])
+async def test_a_call_reads_no_row_that_was_there_before_it(earlier, limit, monkeypatch) -> None:
+    """Neither a row of an earlier turn nor one of this turn's earlier calls. The first call after
+    an unknown writer makes the table, which reads all of them once. At the row limit every new
+    row puts the oldest one out, and only that one is read."""
+    monkeypatch.setattr("kiro_crew.dashboard.state._MAX_SLOT_MESSAGES", limit)
+    reads, marks = [0], []
+
+    class _Counted(dict):
+        def get(self, *args: Any) -> Any:
+            reads[0] += 1
+            return super().get(*args)
+
+    def _count_reads(ctx: TurnContext) -> None:
+        ctx.slot.messages = [_Counted(row) for row in ctx.slot.messages]
+
+    steps: list[Step] = []
+    for n in range(10):
+        steps += [Do(_count_reads)] if n == 5 else []
+        steps.append(Do(lambda _ctx: marks.append(reads[0])))
+        steps += [_call(f"call-{n}"), _result(f"call-{n}", "a line"), _result(f"call-{n}", "done")]
+        steps += [_call(f"bad-{n}", read_path_arg="a.txt"), _result(f"bad-{n}", "no", "failed")]
+    await run_turn(
+        TurnScript(events=[*steps, _DONE]),
+        slot=SlotSpec(rows=[("user", "a question"), ("assistant", "an answer")] * (earlier // 2)),
+    )
+    per_step = [after - before for before, after in zip(marks[5:], marks[6:])]
+    assert per_step[0] > earlier, per_step
+    assert max(per_step[1:]) < 10, per_step
+
+
+# The steps below are drawn by seed: calls and their results, refused and failed ones, approvals
+# a person gives, refuses or stops, text, and rows that other writers put in, take out and move.
+# A turn ends in order, by a stop, or by the engine's death. The turn after it is on the same
+# session, on a new one that issues the same ids again, or on a chat read back from disk.
+def _queue_a_message(ctx: TurnContext, name: str) -> None:
+    ctx.slot.append("queued", name, "", meta={"queueId": name})
+
+
+def _fill_window_again(ctx: TurnContext, roles: Iterable[str] = ()) -> None:
+    rows = [row for row in ctx.slot.messages if not roles or row["role"] in roles]
+    ctx.slot.messages = [json.loads(json.dumps(row)) for row in rows]
+
+
+def _steps(rng: random.Random, answers: dict[str, Any]) -> list[Step]:
+    steps: list[Step] = []
+    for _ in range(rng.randint(4, 12)):
+        call, name, drawn = rng.choice(CALLS), f"{rng.getrandbits(32):08x}", rng.randrange(14)
+        if drawn == 0:
+            steps.append(_text(f"Some text {name}. "))
+        elif drawn <= 3:
+            read = {"read_path_arg": "a.txt"} if rng.random() < 0.5 else {}
+            steps.append(_call(call, f"Running: step {name}", **read))
+        elif drawn == 4:
+            title = f"Running: refined {name}"
+            steps.append(AcpEvent(kind=EVENT_TOOL_CALL_UPDATE, tool_call_id=call, title=title))
+        elif drawn == 5:
+            steps.append(_result(call, f"a line {name}", status=""))
+        elif drawn <= 8:
+            steps.append(_result(call, f"output {name}", rng.choice(("completed", "failed"))))
+        elif drawn == 9:
+            steps.append(_result(call, "too long", tool_output_dropped=True))
+        elif drawn == 10:
+            answers[name] = rng.choice(
+                (APPROVED, APPROVED, REJECTED, UNANSWERED, STOP, CANCEL_TURN)
+            )
+            ask = AcpEvent(kind=EVENT_PERMISSION_REQUEST, request_id=name, tool_call_id=call)
+            steps.append(replace(ask, title=f"Running: ask {name}", tool_kind="execute"))
+        elif drawn == 11:
+            steps.append(Do(partial(_queue_a_message, name=name)))
+            if rng.random() < 0.5:
+                steps.append(Do(lambda ctx, n=name: _reorder_queued_rows(ctx.slot.messages, [n])))
+            else:
+                steps.append(Do(lambda ctx, n=name: _remove_queued_by_id(ctx.slot.messages, n)))
+        elif drawn == 12:
+            steps.append(Do(lambda ctx, n=name: ctx.slot.append("notice", f"A notice {n}", "")))
+        else:
+            steps.append(Do(_fill_window_again))
+    died = Raise(AcpProcessDied("process exited"))
+    return [*steps, rng.choice((_DONE, _DONE, _DONE, _STOPPED, died))]
+
+
+def _story(rng: random.Random, notes: list[dict[str, str]]) -> TurnScript:
+    """Four turns of one chat. *notes* gets the notes it has before each, and after the last."""
+
+    def _before_turn(ctx: TurnContext, restart: bool = False) -> None:
+        notes.append(dict(ctx.slot._tool_row_sessions))
+        if restart:
+            _fill_window_again(ctx, roles=("user", "assistant", "tool"))
+            ctx.slot._tool_row_sessions = {}
+
+    script, session = TurnScript(events=[_DONE], setup=_before_turn), 9
+    for _ in range(4):  # from the last turn back to the first
+        answers: dict[str, Any] = {}
+        script = TurnScript(
+            events=_steps(rng, answers),
+            answers=answers,
+            setup=partial(_before_turn, restart=rng.random() < 0.3),
+            provider=type("_Engine", (ScriptedProvider,), {"session_id": f"session-{session}"}),
+            then=script,
+        )
+        session -= rng.randint(0, 1)
+    return script
+
+
+def _told(record: TurnRecord | None, notes: list[dict[str, str]]) -> list[str]:
+    """All that the turns did, in order, and the notes."""
+    lines: list[Any] = []
+    while record is not None:
+        # A notification (no kind) has a time of its own in it: its title will do.
+        lines += [
+            [f.channel, f.kind, f.payload if f.kind else f.payload["title"]]
+            for f in record.ws_frames
+        ]
+        lines += [["window", row] for row in record.window]
+        lines += [["saved", row] for row in record.history_rows]
+        lines += [["asked", call.name, *call.args] for call in record.provider_calls]
+        lines += [["audited", call.name, call.args, call.kwargs] for call in record.audit_events]
+        lines += [["ended", record.stop_reason, len(record.successors)]]
+        record = record.then
+    names: dict[str, str] = {}
+
+    def _line(line: Any) -> str:
+        text = _ANSWERED_AT.sub("", json.dumps(line, default=str))
+        return _MADE_UP.sub(lambda found: names.setdefault(found[0], f"<{len(names)}>"), text)
+
+    did = [_line(line) for line in lines]
+    return did + sorted(_line([n, *note]) for n, held in enumerate(notes) for note in held.items())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seed", range(12))
+async def test_random_turns_end_the_same_with_the_switch_on_and_off(
+    seed, monkeypatch, no_time_passes
+) -> None:
+    """The same rows and notes, and the same frames in the same order, over four turns of a chat
+    that is near its row limit in two seeds of three."""
+    if seed % 3:
+        monkeypatch.setattr("kiro_crew.dashboard.state._MAX_SLOT_MESSAGES", 24)
+    told = []
+    for switch in "01":
+        monkeypatch.setenv(SWITCH, switch)
+        notes: list[dict[str, str]] = []
+        script = _story(random.Random(seed), notes)
+        rows = [("user", "a question"), ("assistant", "an answer")] * 8
+        told.append(_told(await run_turn(script, slot=SlotSpec(rows=rows)), notes))
+    walks, table = told
+    assert table == walks

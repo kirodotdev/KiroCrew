@@ -24,6 +24,7 @@ from typing import Any
 from kiro_crew.agent_sdk.drivers.acp_vocab import EVENT_COMPLETE, EVENT_TOOL_RESULT
 from kiro_crew.dashboard import crew_api_chat_stream, crew_tool_data
 from kiro_crew.dashboard.crew_tool_data import ApprovalAsk
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.tool_row_prefix import tool_row_kind
 
 logger = logging.getLogger(__name__)
@@ -79,6 +80,10 @@ async def _patch(turn: Any, call: str, event: Any) -> tuple[dict[str, Any], dict
 
 def _rows_of(turn: Any, call: str) -> list[dict[str, Any]]:
     """The tool rows of this turn with the id *call*, the newest first."""
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import tool_rows_fabric  # noqa: PLC0415 -- on only
+
+        return tool_rows_fabric.own_rows(turn, call)
     rows = []
     for message in reversed(turn.slot.messages):
         if str(message.get("ts") or "") in turn._rows_before_turn:

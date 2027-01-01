@@ -231,6 +231,7 @@ def _wanted() -> tuple[str, ...]:
         "kiro_crew.cpu_lane",
         "kiro_crew.dashboard.memory_guard_report",
         "kiro_crew.dashboard.setup_failure_report",
+        "kiro_crew.dashboard.tool_rows_fabric",
         "kiro_crew.dashboard.worker_recovery",
         "kiro_crew.learned_throttle_cap",
         "kiro_crew.limits_off",
