@@ -29,6 +29,7 @@ as :mod:`kiro_crew.session_cleanup_spare` does.
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -108,17 +109,79 @@ def leftover_notice(
     return f"{lead} They could not be ended on this host."
 
 
+def _spawned_start_id(session: Any) -> str | None:
+    """The start identity *session*'s client recorded for its runtime at spawn."""
+    client = getattr(getattr(session, "provider", None), "client", None)
+    start = getattr(client, "_start_time", None)
+    return start if isinstance(start, str) and start else None
+
+
+def holds_own_runtime(pid: int, session: Any) -> bool | None:
+    """Whether *pid* is still the process *session*'s client spawned.
+
+    A client keeps its runtime's pid after the runtime exits, so the number can name
+    another process. None when either start identity is unknown; act only on True.
+    """
+    spawned = _spawned_start_id(session)
+    live = session_pid.platform_compat.get_process_start_id(pid)
+    return None if spawned is None or live is None else live == spawned
+
+
+def _can_measure_runtime(pid: int, session: Any) -> bool:
+    """Read only our runtime, a gone pid, or a host that cannot read any process."""
+    own = holds_own_runtime(pid, session)
+    if own is not None:
+        return own
+    return (
+        not session_pid.platform_compat.pid_exists(pid)
+        or session_pid.platform_compat.get_process_start_id(os.getpid()) is None
+    )
+
+
+async def own_tree_mb(
+    cleanup: SessionCleanup,
+    pid: int,
+    session: Any,
+    measure: Callable[[int], int],
+    rss_by_pid: dict[int, int],
+    loop: asyncio.AbstractEventLoop,
+) -> int | None:
+    """The tree size of *session*'s runtime *pid*, through the tick's ``rss_by_pid`` cache.
+
+    None, with nothing cached, when *pid* names a stranger or a live process whose
+    identity cannot be read. A gone pid, and any pid on a host that can read no process,
+    still go to *measure*: neither reading can be a stranger's.
+    Ownership is checked before and after reading and before using a cached size.
+    """
+    rss = rss_by_pid.get(pid)
+    if not _can_measure_runtime(pid, session):
+        return None
+    if rss is None:
+        rss = await loop.run_in_executor(cleanup._deps.get_maintenance_executor(), measure, pid)
+        if not _can_measure_runtime(pid, session):
+            return None
+        rss_by_pid[pid] = rss
+        note_rss_measured(pid, rss)
+    return rss
+
+
 async def snapshot(
-    cleanup: SessionCleanup, pid: int, loop: asyncio.AbstractEventLoop
+    cleanup: SessionCleanup, pid: int, session: Any, loop: asyncio.AbstractEventLoop
 ) -> SessionLeftovers | None:
-    """The leftovers of runtime *pid*, read off the loop, or None when unreadable."""
+    """The leftovers of *session*'s runtime *pid*, read off the loop.
+
+    None when unreadable, or when the process read is not the one the session spawned.
+    """
     try:
-        return await loop.run_in_executor(
+        found = await loop.run_in_executor(
             cleanup._deps.get_maintenance_executor(), session_pid.find_session_leftovers, pid
         )
     except Exception:
         cleanup._deps.logger.debug("Leftover-process read failed for pid %s", pid, exc_info=True)
         return None
+    if found is None or found.root_start != _spawned_start_id(session):
+        return None
+    return found
 
 
 async def _end(
@@ -193,21 +256,17 @@ async def report_busy_sessions(
         return
     end_mid_turn = end_mid_turn_enabled(cleanup._owner._cfg)
     can_end = can_end_leftovers()
-    for key, pid, _session in busy:
+    for key, pid, session in busy:
         try:
-            rss = rss_by_pid.get(pid)
+            rss = await own_tree_mb(cleanup, pid, session, measure, rss_by_pid, loop)
             if rss is None:
-                rss = await loop.run_in_executor(
-                    cleanup._deps.get_maintenance_executor(), measure, pid
-                )
-                rss_by_pid[pid] = rss
-                note_rss_measured(pid, rss)
+                continue
             # Scaled by the chat leases on the pid, as the idle pass scales it: a
             # shared runtime's tree holds every co-tenant's memory.
             limit = rss_limit_for(cleanup, pid, rss)
             if rss <= limit:
                 continue
-            leftovers = await snapshot(cleanup, pid, loop)
+            leftovers = await snapshot(cleanup, pid, session, loop)
             if leftovers is None or not leftovers.items:
                 continue
             pids = frozenset(item.pid for item in leftovers.items)

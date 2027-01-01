@@ -68,7 +68,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Mapping
 from typing import TYPE_CHECKING, Callable
 
 from kiro_crew import platform_compat
@@ -205,17 +205,22 @@ def worker_growth() -> dict[str, tuple[str, float, float, float]]:
 
 
 def growth_steps(
-    rss_mb: "Mapping[str, float]", host_total_mb: float, level: str | None, now: float
+    rss_mb: "Mapping[str, float]",
+    host_total_mb: float,
+    level: str | None,
+    now: float,
+    unmeasured: "Collection[str]" = (),
 ) -> list[str]:
     """Advance every session's growth marks by one watchdog reading; the keys that stepped.
 
     A first sight sets the mark and wakes nobody unless the tree already holds
     the share. The share wake re-arms only below :data:`WORKER_SHARE_REARM`, so a
-    tree sitting on the line wakes once.
+    tree sitting on the line wakes once. A session in *unmeasured* keeps its marks as
+    they were: no size was read for it, which says nothing about its tree.
     """
     global _worker_growth, _session_marks
-    growth = {key: value for key, value in _worker_growth.items() if key in rss_mb}
-    marks: dict[str, tuple[float, bool]] = {}
+    growth = {k: v for k, v in _worker_growth.items() if k in rss_mb or k in unmeasured}
+    marks = {key: mark for key, mark in _session_marks.items() if key in unmeasured}
     stepped: list[str] = []
     pressed = level in WORSEN_STEPS
     for key, size in rss_mb.items():
@@ -237,7 +242,7 @@ def growth_steps(
 
 
 def note_watchdog_sizes(
-    sessions: "Iterable[tuple[str, int, object]]", rss_by_pid: "Mapping[int, int]"
+    sessions: "Collection[tuple[str, int, object]]", rss_by_pid: "Mapping[int, int]"
 ) -> None:
     """Hand one cleanup-watchdog tick's tree sizes to the worker growth wake.
 
@@ -254,13 +259,14 @@ def note_watchdog_sizes(
             for key, pid, _session in sessions
             if pid in rss_by_pid and RUNTIME_OWNERSHIP.leases_on_pid(pid) <= 1
         }
+        unmeasured = [key for key, pid, _session in sessions if pid not in rss_by_pid]
     except Exception:
         logger.debug("worker growth sizes could not be read", exc_info=True)
         return
-    note_session_rss(sizes)
+    note_session_rss(sizes, unmeasured)
 
 
-def note_session_rss(rss_mb: "Mapping[str, float]") -> None:
+def note_session_rss(rss_mb: "Mapping[str, float]", unmeasured: "Collection[str]" = ()) -> None:
     """One cleanup-watchdog reading of each own-runtime session's tree, in MB.
 
     Called from ``SessionCleanup._rss_threshold_check`` with the sizes it already
@@ -279,7 +285,11 @@ def note_session_rss(rss_mb: "Mapping[str, float]") -> None:
         for key, size in rss_mb.items():
             folded.setdefault(ledger_key(key), float(size))
         stepped = growth_steps(
-            folded, float(host_total_mib()), posture[0] if posture else None, time.time()
+            folded,
+            float(host_total_mib()),
+            posture[0] if posture else None,
+            time.time(),
+            {ledger_key(key) for key in unmeasured},
         )
         if stepped:
             _pull_watching_conductors()
