@@ -404,3 +404,31 @@ async def test_a_shutdown_cancels_the_replay_still_retrying(
 
     await asyncio.gather(task, return_exceptions=True)
     assert task.cancelled()
+
+
+@pytest.mark.asyncio
+async def test_a_claim_that_times_out_on_every_pass_does_not_hold_back_the_others(
+    daemon: _Daemon, manager: manager_mod.GatewayManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first cached claim never answers: the claims after it are still delivered."""
+    await _remember_sessions("tok-a", "tok-b", "tok-c")
+    daemon.claims.clear()
+    answer = daemon.claim
+    attempts: list[str] = []
+
+    async def _first_never_answers(sock: str, frame: dict[str, Any]) -> bool:
+        if frame["pid"] == _PID_A:
+            attempts.append("tok-a")
+            await asyncio.Event().wait()
+        return await answer(sock, frame)
+
+    monkeypatch.setattr(claim_mod, "_send_claim_frame", _first_never_answers)
+    monkeypatch.setattr(claim_mod, "_CLAIM_TIMEOUT_SECS", 0.05)  # flake-ok: shrinks the budget
+    monkeypatch.setattr(claim_replay, "GIVE_UP_SECS", 0.3)  # flake-ok: shrinks the backoff
+
+    await manager._replay_bindings_when_ready()
+
+    assert len(attempts) >= 2, "the slow claim was retried on later passes"
+    assert "tok-a" not in daemon.claims
+    assert daemon.claims.count("tok-b") == 1
+    assert daemon.claims.count("tok-c") == 1

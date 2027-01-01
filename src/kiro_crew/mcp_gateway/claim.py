@@ -56,6 +56,8 @@ logger = logging.getLogger(__name__)
 #: so a wedged gatewayd can never stall a claim task past this budget (leaked
 #: claim tasks nobody awaits would otherwise pile up).
 _CLAIM_TIMEOUT_SECS = 5.0
+# A claim replay pass that collects its failures ends after this many timed-out claims.
+_REPLAY_TIMEOUTS_PER_PASS = 3
 
 #: Env variable carrying a stub's per-session token. Read by
 #: ``mcp_gateway.stub`` and forwarded on the Register frame; see
@@ -856,19 +858,21 @@ async def replay_claims(
     its pid may belong to another process by now. So is a frame built with no
     process start token: gatewayd cannot tell a recycled pid from that runtime
     without one, and would name the session to whatever holds the pid. A daemon that does not answer
-    within the claim budget ends the replay, so the agent bindings are not kept
-    waiting behind one timeout per session.
+    within the claim budget ends a standalone replay, so the agent bindings are not
+    kept waiting behind one timeout per session. With *failed* given a timeout fails
+    its own token and the pass goes on; it ends, the rest marked failed, after
+    :data:`_REPLAY_TIMEOUTS_PER_PASS` timeouts.
 
     *tokens* limits the pass to those session tokens, so a retry names only what
     an earlier pass could not deliver; the frame is read when it is sent, so a
     session that ended since, or claimed again, is not sent stale. With *failed*
     given, every token whose frame never reached the daemon is added to it (the
-    tokens a timeout left unsent included), and the per-token failure goes to
+    tokens a cut-short pass left unsent included), and the per-token failure goes to
     DEBUG: the caller retries and logs the outcome once.
     """
     if not socket_path:
         return 0
-    sent = 0
+    sent = timeouts = 0
     pending = [t for t in list(_SENT_CLAIMS) if tokens is None or t in tokens]
     for index, token in enumerate(pending):
         async with _CLAIM_ORDER:
@@ -891,10 +895,18 @@ async def replay_claims(
             except asyncio.TimeoutError:
                 if failed is None:
                     logger.warning("claim replay stopped: the daemon did not answer in time")
-                else:
-                    logger.debug("claim replay stopped: the daemon did not answer in time")
-                    failed.update(pending[index:])
-                return sent
+                    return sent
+                # One slow token must not hold back the ones after it, so it fails alone
+                # and the pass goes on; _REPLAY_TIMEOUTS_PER_PASS of them bound the pass.
+                # shortcut: a token that times out on every pass keeps its place in the
+                # order; upgrade to rotating it last if more than that many ever do.
+                logger.debug("claim replay timed out: pid=%d", frame["pid"])
+                failed.add(token)
+                timeouts += 1
+                if timeouts >= _REPLAY_TIMEOUTS_PER_PASS:
+                    failed.update(pending[index + 1 :])
+                    return sent
+                continue
             except (OSError, ValueError) as exc:
                 if failed is None:
                     logger.warning("claim replay failed: pid=%d: %s", frame["pid"], exc)
