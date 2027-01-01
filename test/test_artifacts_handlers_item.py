@@ -259,18 +259,18 @@ class TestDetail:
         heartbeat waits while it holds the loop."""
         import threading
 
-        from kiro_crew.dashboard.handlers.artifacts_parts import body_masking
+        from kiro_crew.dashboard.handlers.artifacts_parts import record_serialization
 
         isolated_store.create(name="x", content="<p>v1</p>", slug="x")
         content_threads: list[int] = []
-        real_redact = body_masking.redact_credentials
+        real_redact = record_serialization.redact_credentials
 
         def _recording_redact(text, *args, **kwargs):
             if text.startswith("<p>"):
                 content_threads.append(threading.get_ident())
             return real_redact(text, *args, **kwargs)
 
-        monkeypatch.setattr(body_masking, "redact_credentials", _recording_redact)
+        monkeypatch.setattr(record_serialization, "redact_credentials", _recording_redact)
         resp = await handler(_request(match=match, body=body))
         assert resp.status == 200
         assert content_threads, "the content was never redacted"

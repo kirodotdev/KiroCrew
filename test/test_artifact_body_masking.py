@@ -7,19 +7,22 @@ import base64
 import logging
 import random
 import threading
-import time
 
 import pytest
 
+from kiro_crew import artifact_body_masking as body_masking
 from kiro_crew import artifact_mask_child
-from kiro_crew.dashboard.handlers.artifacts_parts import body_masking
+from kiro_crew.dashboard.handlers.artifacts_parts import record_serialization
+from kiro_crew.dashboard.handlers.artifacts_parts.record_serialization import _mask_content
 
 _SIZE = body_masking.LARGE_BODY_CHARS + 200_000
 _PIPE_CHUNK = 65_536
 
 
 @pytest.fixture(autouse=True)
-def _fresh_cache():
+def _fresh_cache(tmp_path, monkeypatch):
+    # A masking child inherits the working directory: keep it in this test's own.
+    monkeypatch.chdir(tmp_path)
     body_masking._clear_for_tests()
     yield
     body_masking._clear_for_tests()
@@ -79,9 +82,9 @@ def _with_secrets(text: str) -> str:
 @pytest.mark.parametrize("kind", ["html", "b64", "js", "mix"])
 def test_a_large_body_masks_byte_for_byte_as_in_the_gateway(kind) -> None:
     text = _with_secrets(_doc(kind))
-    before = body_masking._mask_here(text)
+    before = _mask_content(text)
     assert before != text
-    assert body_masking.masked_body(text) == before
+    assert body_masking.masked_body(text, _mask_content) == before
 
 
 def test_five_callers_at_once_share_one_pass(monkeypatch) -> None:
@@ -96,36 +99,54 @@ def test_five_callers_at_once_share_one_pass(monkeypatch) -> None:
     monkeypatch.setattr(artifact_mask_child, "mask_in_child", counting)
     results: list[str] = []
     threads = [
-        threading.Thread(target=lambda: results.append(body_masking.masked_body(text)))
+        threading.Thread(
+            target=lambda: results.append(body_masking.masked_body(text, _mask_content))
+        )
         for _ in range(5)
     ]
     for t in threads:
         t.start()
     for t in threads:
-        t.join()
+        t.join(timeout=artifact_mask_child.CHILD_TIMEOUT_SECS + 30)
+        assert not t.is_alive(), "a caller never got its masked body"
     assert len(runs) == 1
     assert len(results) == 5 and len(set(results)) == 1
     # The next caller reads the kept masked text, with no second pass.
-    assert body_masking.masked_body(text) == results[0]
+    assert body_masking.masked_body(text, _mask_content) == results[0]
     assert len(runs) == 1
 
 
-def test_the_event_loop_keeps_running_while_five_callers_wait() -> None:
+def test_the_event_loop_keeps_running_while_five_callers_wait(monkeypatch) -> None:
+    # The loop's lag is measured in the pull request, not asserted here (a bound
+    # on a wall time is not a steady verdict on a loaded runner). What holds the
+    # lag down is checked instead: no masking pass runs in this process, so no
+    # gateway thread holds the GIL for the scan, and the loop keeps ticking.
     text = _with_secrets(_doc("mix", 3_000_000))
+    expected = _mask_content(text)
 
-    async def run() -> float:
-        worst = 0.0
+    def not_here(*_args, **_kwargs):
+        raise AssertionError("a large body was masked in the gateway process")
+
+    monkeypatch.setattr(record_serialization, "redact_credentials", not_here)
+    monkeypatch.setattr(record_serialization, "redact_exfiltration_urls", not_here)
+    monkeypatch.setattr(artifact_mask_child, "mask", not_here)
+
+    async def run() -> tuple[int, list[str]]:
+        ticks = 0
         tasks = [
-            asyncio.create_task(asyncio.to_thread(body_masking.masked_body, text)) for _ in range(5)
+            asyncio.create_task(asyncio.to_thread(body_masking.masked_body, text, _mask_content))
+            for _ in range(5)
         ]
-        while not all(t.done() for t in tasks):
-            start = time.perf_counter()
-            await asyncio.sleep(0.01)
-            worst = max(worst, time.perf_counter() - start - 0.01)
-        assert len({t.result() for t in tasks}) == 1
-        return worst
+        waiting = asyncio.gather(*tasks)
+        # Bounded: the child's own timer ends every pass by CHILD_TIMEOUT_SECS.
+        while not waiting.done():
+            await asyncio.wait([waiting], timeout=0.01)
+            ticks += 1
+        return ticks, waiting.result()
 
-    assert asyncio.run(run()) < 1.0
+    ticks, results = asyncio.run(run())
+    assert results == [expected] * 5
+    assert ticks >= 1
 
 
 def test_a_failed_child_masks_in_the_gateway_and_says_so(monkeypatch, caplog) -> None:
@@ -136,7 +157,7 @@ def test_a_failed_child_masks_in_the_gateway_and_says_so(monkeypatch, caplog) ->
 
     monkeypatch.setattr(artifact_mask_child, "mask_in_child", broken)
     with caplog.at_level(logging.WARNING, logger=body_masking.__name__):
-        assert body_masking.masked_body(text) == body_masking._mask_here(text)
+        assert body_masking.masked_body(text, _mask_content) == _mask_content(text)
     assert "masking it in the gateway" in caplog.text
 
 
@@ -152,7 +173,7 @@ def test_a_failed_pass_raises_and_never_returns_the_raw_body(monkeypatch) -> Non
     monkeypatch.setattr(artifact_mask_child, "mask_in_child", broken)
     monkeypatch.setattr(artifact_mask_child, "mask", failing)
     with pytest.raises(ValueError):
-        body_masking.masked_body(text)
+        body_masking.masked_body(text, _mask_content)
     # Nothing was kept, so the next call tries again.
     assert not body_masking._CACHE
 
@@ -164,7 +185,7 @@ def test_the_cache_keeps_masked_text_only_within_its_bound(monkeypatch) -> None:
     )
     bodies = [_with_secrets(_doc(kind)) for kind in ("html", "js", "b64")]
     for body in bodies:
-        body_masking.masked_body(body)
+        body_masking.masked_body(body, _mask_content)
     kept = list(body_masking._CACHE.values())
     assert len(kept) == 2
     assert body_masking._CACHED_CHARS == sum(map(len, kept)) <= body_masking.CACHE_MAX_CHARS
@@ -176,7 +197,7 @@ def test_a_small_body_masks_in_the_callers_thread(monkeypatch) -> None:
         artifact_mask_child, "mask_in_child", lambda *_a, **_k: pytest.fail("no child")
     )
     text = _with_secrets(_doc("html", 2_000))[:3_000]
-    assert body_masking.masked_body(text) == body_masking._mask_here(text)
+    assert body_masking.masked_body(text, _mask_content) == _mask_content(text)
 
 
 def test_a_child_that_cannot_start_falls_back_to_the_gateway(monkeypatch) -> None:
@@ -189,7 +210,7 @@ def test_a_child_that_cannot_start_falls_back_to_the_gateway(monkeypatch) -> Non
     text = _with_secrets(_doc("html"))
     with pytest.raises(artifact_mask_child.ChildMaskFailed):
         artifact_mask_child.mask_in_child(text, ())
-    assert body_masking.masked_body(text) == body_masking._mask_here(text)
+    assert body_masking.masked_body(text, _mask_content) == _mask_content(text)
 
 
 def test_a_child_that_outlives_its_timeout_is_stopped() -> None:
@@ -204,7 +225,7 @@ def test_a_child_running_other_code_is_not_trusted(monkeypatch, caplog) -> None:
     with pytest.raises(artifact_mask_child.ChildMaskFailed, match="changed"):
         artifact_mask_child.mask_in_child(text, ())
     with caplog.at_level(logging.WARNING, logger=body_masking.__name__):
-        assert body_masking.masked_body(text) == body_masking._mask_here(text)
+        assert body_masking.masked_body(text, _mask_content) == _mask_content(text)
     assert "masking it in the gateway" in caplog.text
 
 
@@ -215,8 +236,8 @@ def test_a_companion_prefix_set_reaches_the_child(monkeypatch) -> None:
     monkeypatch.setattr(redaction, "_token_param_exempt_prefixes", lambda: (prefix,))
     link = f" {prefix}?token=" + "Zq8" * 20 + " "
     text = _with_secrets(_doc("html")) + link
-    before = body_masking._mask_here(text)
-    assert body_masking.masked_body(text) == before
+    before = _mask_content(text)
+    assert body_masking.masked_body(text, _mask_content) == before
     # The snapshot is part of the key: another set masks again.
     monkeypatch.setattr(redaction, "_token_param_exempt_prefixes", lambda: ())
-    assert body_masking.masked_body(text) == body_masking._mask_here(text)
+    assert body_masking.masked_body(text, _mask_content) == _mask_content(text)

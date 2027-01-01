@@ -1,7 +1,8 @@
 """Mask an artifact body once per content, and a large one off the gateway's threads.
 
 Every artifact route that returns a body (``_serialize(..., include_content=True)``)
-masks it here. A small body is masked in the caller's thread, as before. A large one
+masks it here, with the two passes it hands in (``record_serialization._mask_content``).
+A small body is masked with them in the caller's thread, as before. A large one
 (:data:`LARGE_BODY_CHARS` and up):
 
 * is masked ONCE for every caller that asks while the pass runs, and the masked text
@@ -28,10 +29,10 @@ import hashlib
 import logging
 import threading
 from collections import OrderedDict
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 
 from kiro_crew import __version__, artifact_mask_child
-from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 logger = logging.getLogger(__name__)
 
@@ -49,13 +50,6 @@ _LOCK = threading.RLock()
 _CACHE: OrderedDict[tuple[str, tuple[str, ...], str], str] = OrderedDict()
 _CACHED_CHARS = 0
 _IN_FLIGHT: dict[tuple[str, tuple[str, ...], str], Future[str]] = {}
-
-
-def _mask_here(text: str) -> str:
-    """The two passes in this thread: what ``_serialize`` has always run on a body."""
-    cleaned, _ = redact_exfiltration_urls(text)
-    cleaned, _ = redact_credentials(cleaned)
-    return cleaned
 
 
 def _plain_scope() -> bool:
@@ -106,13 +100,14 @@ def _settle(key: tuple[str, tuple[str, ...], str], fut: Future[str]) -> None:
             _keep(key, fut.result())
 
 
-def masked_body(text: str) -> str:
-    """*text* with every credential masked, byte for byte what :func:`_mask_here` gives.
+def masked_body(text: str, mask_here: Callable[[str], str]) -> str:
+    """*text* with every credential masked, byte for byte what ``mask_here(text)`` gives.
 
+    *mask_here* is the caller's two passes (URLs, then credentials) in its own thread.
     Blocks the calling thread (a worker, never the event loop) until the text is ready.
     """
     if len(text) < LARGE_BODY_CHARS or not _plain_scope():
-        return _mask_here(text)
+        return mask_here(text)
     from kiro_crew.security.redaction import _token_param_exempt_prefixes
 
     prefixes = _token_param_exempt_prefixes()

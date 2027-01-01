@@ -12,7 +12,7 @@ import copy
 import itertools
 from typing import Any
 
-from kiro_crew.dashboard.handlers.artifacts_parts.body_masking import masked_body
+from kiro_crew.artifact_body_masking import masked_body
 from kiro_crew.dashboard.state import _normalize_slot_key
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.security import (
@@ -89,6 +89,13 @@ def _redact_audit_metadata(obj: Any) -> Any:
     return obj
 
 
+def _mask_content(text: str) -> str:
+    """The two passes on a body in this thread, as ``_serialize`` has always run them."""
+    cleaned, _ = redact_exfiltration_urls(text)
+    cleaned, _ = redact_credentials(cleaned)
+    return cleaned
+
+
 def _serialize(art: Any, *, include_content: bool = False, state: Any = None) -> dict[str, Any]:
     """Serialize an Artifact for response.
 
@@ -121,8 +128,8 @@ def _serialize(art: Any, *, include_content: bool = False, state: Any = None) ->
     if include_content and out.get("content"):
         original = out["content"]
         # Once per body for every caller at once, and a large one off the gateway's
-        # threads (``body_masking``); the same two passes, byte for byte.
-        cleaned = masked_body(original)
+        # threads (``artifact_body_masking``); the same two passes, byte for byte.
+        cleaned = masked_body(original, _mask_content)
         out["content"] = cleaned
         # Says the shown content is not the stored content, so an editor that
         # saves what it shows (a canvas autosaves the whole document) must not
