@@ -761,8 +761,11 @@ def in_child(
     pool = pool_for(tier, store_name)
     if pool is None or _space_stale(tier):
         return None
+    _probe_t0 = time.monotonic()
     child = pool.acquire(max(0.0, min(WAIT_FOR_CHILD_SECS, left() - MIN_JOB_SECS)))
+    _probe_t1 = time.monotonic()
     if child is None:
+        logger.warning("PROBE seat none wait_ms=%.0f", (_probe_t1 - _probe_t0) * 1000)
         return None
     if left() < MIN_JOB_SECS or (attempt is not None and attempt.cancelled.is_set()):
         pool.release(child, "ok")  # too little time to use it: give it back unused
@@ -788,6 +791,11 @@ def in_child(
         serve["keep"] = _serve_keep(keep)
     try:
         frame = pool.run(child, job, serve)
+        logger.warning(
+            "PROBE seat wait_ms=%.0f hold_ms=%.0f",
+            (_probe_t1 - _probe_t0) * 1000,
+            (time.monotonic() - _probe_t1) * 1000,
+        )
     except ChildUnavailable as exc:
         logger.warning("A recall child was lost (%s); answering in the gateway", exc)
         return None
