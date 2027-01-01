@@ -1,5 +1,6 @@
 ---
 title: Remote work recovery -- what an App's MCP server must provide so Kiro Crew can find its work after a disconnect
+summary: "Nothing built: verified at `310ad48b5f`, an App's remote job leaves no record Kiro Crew can poll after a restart, since nothing under `src/` speaks MCP Tasks. Proposes the gateway as MCP Tasks requestor with a persisted record per task, a reconciler that polls as the starting session, session-only input cards, a repeat guard and an idempotency key, and an explicit no-recovery notice for servers without Tasks. Raised in review of [#19833](https://github.com/kirodotdev/KiroCrew/pull/19833)."
 status: draft
 author: kseam
 created: 2026-10-16
