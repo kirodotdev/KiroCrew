@@ -1134,9 +1134,11 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   Kiro Crew comes with none set up. The model then gets your request, the app's name and the
   text of the window. To have it work in an app that is not in front, write the app's name as
   the app does, such as "in Notes". No permission card shows. Stop ends it. Pause ends it too: the agent takes over and
-  waits until you resume. It types only words from your request. If you ask to send, buy,
-  delete or sign in, the agent does it as usual. If such a step, or one that pushes code, comes up on
-  the way, or the window asks for a password, it stops there, leaves the step to you, and reads Needs you. It never changes
+  waits until you resume. It types only words from your request. When the next step cannot
+  simply be undone, such as Send, Delete or Push, or is a button such as **OK**, it does not press it:
+  the agent goes on from there. On **Normal** and on **Approve for me** you then get a card
+  before **Send**, **Delete** or **Push** is pressed. When the window
+  asks for a password, it stops, leaves that to you, and reads Needs you. It never changes
   System Settings. A request it is not sure about goes to the agent as usual, about a second
   later at most. If it gets stuck, the agent goes on from there. It looks at the
   window once more right before each step: when that shows something else by then, such as the next song or another

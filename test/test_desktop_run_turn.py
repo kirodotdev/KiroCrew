@@ -648,21 +648,32 @@ async def test_a_request_the_agent_goes_on_with_keeps_its_entry(
 
 
 @pytest.mark.asyncio
-async def test_needs_you_ends_the_turn_and_never_reaches_the_agent(held, armed, runs) -> None:
-    ended = loop.Outcome(
-        loop.NEEDS_YOU, "hard_to_undo", "Mail", left='button "Send"', done=("Pressed New",)
-    )
-    runs.outcome = SimpleNamespace(**{**vars(ended), "left_label": "Send", "left_held": ""})
+async def test_a_password_field_ends_the_turn_and_never_reaches_the_agent(
+    held, armed, runs
+) -> None:
+    runs.outcome = loop.Outcome(loop.NEEDS_YOU, "password_field", "Mail", done=("Pressed New",))
     record = await _turn()
     [words] = _replies(record)
-    assert words == (
-        'I didn\'t press "Send" in Mail. It may be hard to undo. Do it yourself, then ask me for '
-        "the rest."
-    )
+    assert words.startswith("I stopped in Mail because the window has a password field.")
     # The panel shows it as neither done nor failed.
     [row] = [row for row in record.window if row.get("content") == words]
     assert row["meta"]["ending"] == "needs-you"
     assert record.provider_calls == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("done", [("Pressed New",), ()])
+async def test_the_agent_goes_on_from_a_step_that_was_not_made(
+    held, armed, runs, done: "tuple[str, ...]"
+) -> None:
+    runs.outcome = loop.Outcome(
+        loop.HANDOVER, "hard_to_undo", "Mail", left='button "Send"', done=done
+    )
+    record = await _turn(setup=_asked(also=_builds_prompts))
+    told = str(record.provider_calls)
+    assert all(line in told for line in done)
+    assert "Send" in told and "Go on from here" in told
+    assert _replies(record) == ["from the agent"]
 
 
 @pytest.mark.asyncio
@@ -742,7 +753,7 @@ def test_the_summary_says_who_goes_on() -> None:
     def ending(kind: str) -> str:
         return desktop_run.summary("do it", loop.Outcome(kind, app="Notes")).splitlines()[-1]
 
-    assert "Do not do that step" in ending(loop.NEEDS_YOU)
+    assert "has to fill it in" in ending(loop.NEEDS_YOU)
     assert "Do not go on" in ending(loop.STOPPED)
     assert "Go on from here" in ending(loop.HANDOVER)
 

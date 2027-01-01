@@ -10,10 +10,11 @@ It ends one of these ways (:class:`Outcome`):
 * ``unfit``: not a task for it, or no answer in time. Nothing was changed, and the ordinary
   turn goes on with the person's words;
 * ``done``;
-* ``needs_you``: the next move is one the person has to make: it may be hard to take back,
-  it is on the closed list, or the window has a password field. Never handed to the agent;
+* ``needs_you``: the window has a password field, which no agent types into either;
 * ``stopped``: the person's Stop, or Computer Use turned off;
-* ``handover``: it could not finish. The ordinary turn goes on, and is told what was done.
+* ``handover``: it could not finish, or the next move is on the closed list or may be hard to
+  take back. The ordinary turn goes on from there under the chat's own mode, and is told what
+  was done and what was left.
 
 A run asks the person nothing and never starts again. It belongs to the hold as it was
 when the ask was accepted, and reads it before each question, around each call and at the end
@@ -120,11 +121,8 @@ class Outcome:
     done: tuple[str, ...] = ()
     #: A move that was sent and whose end nobody saw: it may have happened.
     maybe: str = ""
-    #: The move that was left for the person.
+    #: The move that was not made: the agent's to go on with.
     left: str = ""
-    #: What its control is called and what it holds, where it has them.
-    left_label: str = ""
-    left_held: str = ""
     #: The line of the window that answers the request.
     result: str = ""
     decisions: int = 0
@@ -248,8 +246,8 @@ class _Run:
             # The decision gate counts a late answer, so its own wait ends a little before.
             return max(0.01, until - clock() - GATE_LEAD_S)
 
-        if never.names_hard_act(request) or not request.strip():
-            raise _End(UNFIT, WHY_HARD_TO_UNDO)
+        if not request.strip():
+            raise _End(UNFIT, WHY_UNCLEAR)
         if clock() >= until:
             raise _End(UNFIT, WHY_NO_ANSWER)
         try:
@@ -522,14 +520,14 @@ class _Run:
                     continue
                 raise _End(HANDOVER, WHY_STUCK)
             if moves.never_moves(move):
-                raise _End(NEEDS_YOU, WHY_HARD_TO_UNDO, move)
+                raise _End(HANDOVER, WHY_HARD_TO_UNDO, move)
             judged = await self.answer(decide.judge, self.request, window, space, move)
             if judged is None:
-                # Nobody judged the move, so it is not made here. The agent goes on, with
-                # its own permission cards.
-                raise _End(HANDOVER, WHY_NO_ANSWER)
+                # Nobody judged the move, so it is not made here. The agent goes on, under the
+                # chat's own mode.
+                raise _End(HANDOVER, WHY_NO_ANSWER, move)
             if judged.undoable is not True:
-                raise _End(NEEDS_YOU, WHY_HARD_TO_UNDO, move)
+                raise _End(HANDOVER, WHY_HARD_TO_UNDO, move)
             if move.on is None:
                 window = await self.act(move, window)
             elif judged.wanted is None:
@@ -564,8 +562,6 @@ async def run(
             done=tuple(current.done),
             maybe=current.flying,
             left=end.left.words if end.left else "",
-            left_label=end.left.label if end.left else "",
-            left_held=end.left.held if end.left else "",
             result=result,
             decisions=current.decisions,
             seconds=round(time.monotonic() - started, 2),

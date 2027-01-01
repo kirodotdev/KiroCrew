@@ -7,23 +7,16 @@ Code alone decides these. What a run does with them is ``test_computer_use_deskt
 from __future__ import annotations
 
 from dataclasses import replace
-from types import SimpleNamespace
-from typing import Any
 
 import pytest
-import test_computer_use_desktop_fast_run as fast_run
-from computer_use_api_helpers import home_fixture  # noqa: F401 -- requested by name
-from desktop_fast_run_fakes import MAIL, NOTES, button
-from test_computer_use_desktop_fast_run import FRONT, IN_CALC, NOTE, OPEN, _run, _window
+from desktop_fast_run_fakes import MAIL, button
+from test_computer_use_desktop_fast_run import FRONT, NOTE, OPEN, _window
 
 from kiro_crew.computer_use import structured
 from kiro_crew.computer_use.desktop_agent import moves, never
 from kiro_crew.computer_use.desktop_agent.moves import AppName
 from kiro_crew.computer_use.types import AppRef
 from kiro_crew.testing.fake_computer_use import FakeNode
-
-# The fake Mac, the hold and the scripted model of the runs.
-mac, held, judge = fast_run.mac, fast_run.held, fast_run.judge
 
 
 @pytest.mark.parametrize("text", ["안녕하세요", "Notes에 안녕 모두 라고 써 줘"])
@@ -190,6 +183,22 @@ def test_a_control_with_such_a_name_is_refused(label: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("move", "refused"),
+    [
+        (moves.Move(moves.TYPE, 1, "text field Passwort", "Passwort"), True),
+        # What a field holds is not what is done to it, and what a press reads beside its name is.
+        (moves.Move(moves.TYPE, 1, "text field Betreff = senden", "Betreff"), False),
+        (moves.Move(moves.PRESS, 1, "button arrow = Senden", "arrow"), True),
+        (moves.Move(moves.PRESS, 1, "button Fett", "Fett"), False),
+    ],
+)
+def test_a_press_is_judged_by_its_name_and_words_and_a_field_by_its_label(
+    move: moves.Move, refused: bool
+) -> None:
+    assert moves.never_moves(move) is refused
+
+
+@pytest.mark.parametrize(
     "label",
     [
         *("7", "Add", "Equals", "All Clear", "New Note", "Bold", "Sender"),
@@ -203,9 +212,12 @@ def test_an_ordinary_control_is_not(label: str) -> None:
     assert never.control_refused(label) is False
 
 
-@pytest.mark.parametrize("text", [IN_CALC, NOTE, "在备忘录里写 你好", "write: call mom, I like it"])
-def test_words_that_mean_nothing_in_a_request_do_not_keep_it_from_a_run(text: str) -> None:
-    assert never.names_hard_act(text) is False
+def test_no_run_presses_what_asks_for_a_card_on_approve_for_me() -> None:
+    """A run asks nobody, so each name that the rule for the cards knows is left to the agent."""
+    terms = {*never._HARD, *never._COMMITS, *never._COMMITS_ALONE}
+    cards = {term for term in terms if never.commits(term)}
+    assert {"send", "push", "deactivate", "立即更新", "revoke"} <= cards
+    assert {term for term in cards if not never.control_refused(term)} == set()
 
 
 def test_a_secure_element_keeps_only_its_role() -> None:
@@ -303,72 +315,3 @@ def test_a_key_that_starts_in_the_excerpt_and_ends_past_it_is_not_begun() -> Non
         )
     )
     assert "Ab1Ab1" not in window.rows[1].words
-
-
-#: Marks a value that is the description of its element.
-DESCRIBED = "description: "
-BEDS = "The first bed holds tomatoes, the second bed beans"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("role", "title", "value", "said"),
-    [
-        ("AXButton", "Send", "", 'press "Send" in Notes.'),
-        ("AXButton", 'Say "hi"', "", 'press "Say "hi"" in Notes.'),
-        # An icon has its description and nothing else.
-        ("AXButton", "", DESCRIBED + "Share", 'press "Share" in Notes.'),
-        # A title may hold what the window's text puts between a title and a value.
-        ("AXButton", 'Delete "a" = "b"', "", 'press "Delete "a" = "b"" in Notes.'),
-        ("AXButton", f"Remove {BEDS}", "", f'press "Remove {BEDS}" in Notes.'),
-        ("AXTextField", "To", "", 'type into "To" in Notes.'),
-        ("AXTextArea", "Message", BEDS, 'type into "Message" in Notes.'),
-        (
-            "AXTextArea",
-            "",
-            BEDS,
-            'type into the text field in Notes that already holds "The first bed holds tomatoes, the…".',
-        ),
-        # Never half a character: the last one here is two code points.
-        (
-            "AXTextArea",
-            "",
-            "あ" * 39 + "か\u3099" + "あ" * 9,
-            f'type into the text field in Notes that already holds "{"あ" * 39}…".',
-        ),
-        ("AXTextArea", "", "", "type into a text field in Notes."),
-        # One long run of characters is left out of the window's text.
-        ("AXTextArea", "", "https://example.com/" + "a" * 300, "type into a text field in Notes."),
-        # macOS gives an empty field's description as its value: nobody wrote that in it.
-        ("AXTextArea", "", DESCRIBED + "message body", "type into a text field in Notes."),
-    ],
-)
-async def test_a_step_left_to_the_person_is_named(
-    monkeypatch, mac, held, judge, role, title, value, said
-) -> None:
-    """A run over the window as the dispatcher reads it, and the line the chat ends with."""
-    from kiro_crew.config import live
-    from kiro_crew.dashboard import desktop_replies
-    from kiro_crew.dashboard.state import _ChatSlot
-
-    typed = role != "AXButton"
-    control = FakeNode(
-        role,
-        title=title,
-        value=value.removeprefix(DESCRIBED),
-        actions=("AXPress",),
-        described=value.startswith(DESCRIBED),
-    )
-    if typed:
-        control = replace(control, traits=("editable",))
-    mac.trees[NOTES.key] = FakeNode(role="AXWindow", title="Notes", children=(control,))
-    judge.say[("step", "op")] = "type" if typed else "press"
-    judge.say[("step", "type_target" if typed else "press_target")] = "e1"
-    judge.say[("risk", "hard_to_undo")] = 0.9
-    outcome = await _run(NOTE)
-    cfg = SimpleNamespace(dashboard=SimpleNamespace(preferred_language="en"))
-    monkeypatch.setattr(live, "snapshot", lambda: cfg)
-    turn: Any = SimpleNamespace(slot=_ChatSlot("desk-1"), message=NOTE)
-    assert await desktop_replies.words(turn, outcome) == (
-        f"I didn't {said} It may be hard to undo. Do it yourself, then ask me for the rest."
-    )

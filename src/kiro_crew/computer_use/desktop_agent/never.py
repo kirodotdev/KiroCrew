@@ -1,22 +1,23 @@
 """What a fast desktop run never does, whatever the decision model answers.
 
-Code decides these, from closed lists, before a request goes out and again before a move
-is made:
+Code decides these, from closed lists, before the decision model is asked about a move:
 
 * **apps** (:func:`app_refused`): the ones that hold settings, passwords, purchases or
   installs, and every terminal a launch refuses (``launch_macos.is_terminal``);
-* **a request or a control that names an act that is hard to take back**
-  (:func:`names_hard_act`): sending, buying, deleting, signing in or out, granting,
-  installing. A request that does goes to the ordinary turn, and a control that does
-  stops the run;
-* **a control that only answers a question** ("OK", "Continue"), starts a call, a print or the
-  like, or commits something by its own name ("Push", :func:`commits`), all in
-  :func:`control_refused`: a request may hold those words freely;
+* **a control that names an act that is hard to take back** (:func:`names_hard_act`):
+  sending, buying, deleting, signing in or out, granting, installing;
+* **a control that only answers a question** ("OK", "Continue"), which stands elsewhere in the
+  window, starts a call, a print or the like, or commits something by its own name ("Push",
+  :func:`commits`), all in :func:`control_refused`;
 * **a window with a password field** is refused by the loop from the window itself
   (``structured.Window.secure``).
 
-A chat on Approve for me leaves less to the person: only a control that commits something
+A run that meets such a control hands over to the agent, which goes on under the chat's own
+mode. Nobody looks for these words in the request: what it leads to is judged at each control.
+
+A chat on Approve for me asks the person about less: only a control that commits something
 (:func:`commits`), which a draft, a view and a plain step do not (``items.waits_for_a_click``).
+A run presses none of those either, since it asks nobody.
 
 The lists are strict on purpose: a word in them that means something harmless costs the
 person speed and nothing else. They hold the languages the dashboard speaks. A control
@@ -177,7 +178,7 @@ _STEPS: frozenset[str] = frozenset(
     "next 下一步 次へ 다음 siguiente suivant weiter avanti avançar далее".split()
 )
 
-#: Words that end a run on a control and mean nothing in a request.
+#: English words in a control's name that end a run on it too.
 _CONTROL_WORDS: frozenset[str] = frozenset(
     "archive bin block report call dial facetime join leave follow like record print eject "
     "merge approve deploy run execute import export upload disconnect disable enable".split()
@@ -685,7 +686,8 @@ def only_answers(name: str) -> bool:
 
 
 def control_refused(name: str) -> bool:
-    """Whether a control called *name* is one no run presses."""
+    """Whether a control called *name* is one no run presses, each that asks for a card on
+    Approve for me among them."""
     return (
         _whole(name) in _ANSWERS
         or not _CONTROL_WORDS.isdisjoint(_words(name))

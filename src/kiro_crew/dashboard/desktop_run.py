@@ -12,7 +12,7 @@ A fast run may then do the request, where fast runs are on:
 
 * its steps are the chat's ordinary tool rows, so the panel, the chat page and History show
   them as they show the agent's;
-* a run that is done, that needs the person or that was stopped ends the turn, and
+* a run that is done, that met a password field or that was stopped ends the turn, and
   :func:`take` answers ``True``. Any other run gives the turn back to the agent;
 * what a run did is kept on the slot by itself (``_ChatSlot._desktop_run``), and is
   in each prompt until the agent has kept one that carried it (:func:`tell`,
@@ -335,12 +335,13 @@ async def _settle(turn: Any, outcome: Any) -> bool:
     from kiro_crew.dashboard import desktop_replies
 
     goes_on = outcome.kind == loop.HANDOVER
-    if outcome.kind == loop.UNFIT or goes_on and not (outcome.done or outcome.maybe):
+    began = bool(outcome.done or outcome.maybe)
+    if outcome.kind == loop.UNFIT or goes_on and not (began or outcome.left):
         return False
     told = _keep(turn.slot, turn.message, outcome)
     # Only a prompt the context builder makes carries context. An agent that cannot be told
     # does not go on: it would start over.
-    if goes_on and told and turn.state.context_builder is not None:
+    if goes_on and (not began or told and turn.state.context_builder is not None):
         return False
     _request_is_over(turn.slot)
     words = await desktop_replies.words(turn, outcome)
@@ -364,7 +365,7 @@ def summary(request: str, outcome: Any) -> str:
 
     ending = {
         loop.DONE: "It is done.",
-        loop.NEEDS_YOU: "It stopped before a step the person has to do. Do not do that step.",
+        loop.NEEDS_YOU: "The window has a password field. The person has to fill it in.",
         loop.STOPPED: "The person stopped it. Do not go on with it unless they ask again.",
         loop.HANDOVER: (
             "It is not finished. Go on from here: read the window first, and do not repeat "
@@ -380,7 +381,11 @@ def summary(request: str, outcome: Any) -> str:
     if outcome.maybe:
         lines.append(f"This may have happened, so look first: {outcome.maybe}")
     if outcome.left:
-        lines.append(f"Not done: {outcome.left}")
+        lines.append(
+            "Not done, since it may be hard to undo or agree to something, or that could not be "
+            f"told: {outcome.left}. "
+            "Do it only if the request asks for it."
+        )
     if outcome.result:
         lines.append(f"The window shows: {outcome.result}")
     return "\n".join([*lines, ending])

@@ -84,9 +84,6 @@ class Move:
     on: "bool | None" = None
     #: ``Row.what`` of the control.
     what: "tuple[str, str, str]" = ("", "", "")
-    #: ``Row.label`` and ``Row.held`` of the control.
-    label: str = ""
-    held: str = ""
 
     @property
     def key(self) -> str:
@@ -297,14 +294,10 @@ def offer(
             continue
         if row.role in FIELD_ROLES:
             if text:
-                fields[_key(row)] = Move(
-                    TYPE, row.index, row.words, row.name, label=row.label, held=row.held
-                )
+                fields[_key(row)] = Move(TYPE, row.index, row.words, row.name)
         elif row.name.strip() and PRESS_ACTIONS.intersection(row.actions):
             if row.words not in dropped:
-                press[_key(row)] = Move(
-                    PRESS, row.index, row.words, row.name, row.on, row.what, row.label
-                )
+                press[_key(row)] = Move(PRESS, row.index, row.words, row.name, row.on, row.what)
     if len(press) > MAX_OPTIONS or len(fields) > MAX_OPTIONS:
         return None
     return Space(press, fields)

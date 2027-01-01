@@ -276,7 +276,7 @@ The check is lock-free, never raises, and answers "desktop" whenever it cannot t
 - **No planner (8.2).** One decision request says whether the request fits, and code cuts the text to type out of it; the request itself is the goal. A model turn before the loop would cost more than the loop: on a recorded real Mac the model took about 17 s of a 29 s run, and the calls took 2 s.
 - **Inside the chat turn (8.1, 9).** The loop runs in the turn the person's words start, before an agent session is claimed. So a hand-over is the same turn going on, and the panel needs no new frame. There is no mode setting and no chip: the consent switch turns fast runs on, and they always behave as Auto.
 - **A smaller move set (8.3).** Press, type and wait, and starting the app. No named keys, no set-value and no scroll yet.
-- **Hard to undo (8.5).** Stricter: anything but a clear "it can be undone" stops the run before the move, a missing answer hands it to the agent, and code refuses closed lists of acts and apps first. A request that names such an act does not start a run: it goes to the agent as before, where every gate and permission card applies. "Needs you" is for a move that a run meets on its way.
+- **Hard to undo (8.5).** Stricter: anything but a clear "it can be undone" stops the run before the move, a missing answer hands it to the agent, and code refuses closed lists of controls and apps first. Changed on 2026-12-30 by the owner: no word of the request keeps it from a run, since only the control that would be pressed is judged, by the same closed lists first. Changed on 2026-12-31 by the owner ([the decision](https://github.com/kirodotdev/KiroCrew/pull/63180#issuecomment-8273196329)): a step that may be hard to undo, or a control such as "OK", hands over to the agent, which goes on under the chat's own mode, and "Needs you" is left for a password field. That reverses "never handed to Plan" in 8.5, "A Needs-you stop never hands off" in 9 and exit criterion 2 of Phase 2 (Migration plan) for those steps.
 - **No resume (9).** A pause ends the run and hands it to the agent, which the same pause holds. While the person works in the same app the next call waits (section 10).
 - **Scope (8.4, 13).** `desktop_app_text`, not `desktop_text`. That name was taken in the meantime for what is heard near the Mac, and a yes to one category never covers another.
 - **`dispatch_structured`** wraps `dispatch_tool` rather than splitting `_dispatch`. The rows are collected where the tree becomes text.
@@ -379,7 +379,7 @@ Code stops the run. Each stop has a reason the person sees:
 | Stop | Trigger | Shown as |
 |---|---|---|
 | Done | `done` yes | "Done" |
-| Needs you | `hard_to_undo` ≥ 0.5, the browser's `RISK_STOP` | "Needs you" (never handed to Plan) |
+| Needs you | `hard_to_undo` ≥ 0.5, the browser's `RISK_STOP` | "Needs you" (never handed to Plan). As built since: handed to the agent, and only a password field shows "Needs you" (section 8) |
 | Stuck | no pick, no answer in time, or more than 100 options | "Handed to Plan" in Auto |
 | Off path | `off_path` yes or `as_expected` no | "Handed to Plan" in Auto |
 | Budget | any budget below is exhausted | "Handed to Plan" in Auto |
@@ -413,7 +413,7 @@ Auto is the default mode:
 
 - When Realtime is available, the planner runs. If the plan fits, the loop runs.
 - A stuck, off-path, budget or refusal stop hands the request to Plan as the person's own turn, with the run summary as pending context.
-- A Needs-you stop or a person's stop never hands off.
+- A Needs-you stop or a person's stop never hands off. **As built, changed on 2026-12-31 by the owner:** a step that may be hard to undo does (section 8); a password field and a person's stop do not.
 - When Realtime is unavailable, Auto goes straight to Plan.
 
 ### 10. Stop, pause and takeover
@@ -577,7 +577,7 @@ Exit criteria, on a real Mac, with a data home of its own and every grant clicke
 
 Exit criteria:
 1. "In Calculator, 12 plus 30" shows 42, with the front app unchanged and the pointer unmoved.
-2. A hard-to-undo request stops with "Needs you" and is not handed to Plan.
+2. A hard-to-undo request stops with "Needs you" and is not handed to Plan. **As built, changed on 2026-12-31 by the owner:** the run leaves a hard-to-undo control alone and hands the rest to the agent, whose press of it goes by the approval mode of the chat.
 3. An off-path run in Auto is handed to Plan.
 4. On the session-LLM provider, or without `desktop_text` consent, Realtime is unavailable.
 5. The decisions log holds opaque keys only.

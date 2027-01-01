@@ -12288,26 +12288,36 @@ pointer. It uses no keys, no scroll and no drag.
 
 | Never | Decided by |
 |---|---|
-| sending, publishing, buying, deleting, signing in or out, granting, installing, quitting: a request that names one goes to the agent, a control that does ends the run with "Needs you" | code: a closed word list in the dashboard's 12 languages |
-| a control that only answers a question ("OK", "Continue", "Next"), or prints, calls, uploads, merges, or commits something by its own name, such as "Push" (`never.commits`) | code: closed lists, for the names of controls only |
+| a press of a control, or a text in a field, that is called after sending, publishing, buying, deleting, signing in or out, granting, installing or quitting | code, before the model is asked: a closed word list in the languages of the dashboard, on a press's name and words and on a field's label (`moves.never_moves`) |
+| a control that only answers a question ("OK", "Continue", "Next"), or prints, calls, uploads, merges, or commits something by its own name, such as "Push" (`never.commits`) | code: closed lists |
+| any other move that is not surely undoable, or about which no answer came in time | the decision model, read fail-closed: at most `RISK_MAX` (0.15). With the hosted model 60 harmless moves answered 0.01 to 0.07 and the hard ones 0.29 and more |
 | System Settings, Passwords, Keychain Access, App Store, Installer, Shortcuts, Automator, Disk Utility | code: closed lists of bundle ids and names |
 | a terminal, also one that runs already | code: the list `computer_launch_app` refuses by (`launch_macos.is_terminal`) |
 | anything in a window with a password field | code: the window's own elements |
-| a move that is not surely undoable ("Needs you"), or about which no answer came in time (the agent goes on) | the decision model, read fail-closed |
 | a control with no name, anything that another element of its kind and name could be taken for, a switch that does not say whether it is on | code: it is not on offer |
 | text that is not a piece of the person's request | code: the text is a slice of it, cut in code |
 
+After the first three the agent goes on from there under the chat's own mode: the run asks
+nobody, so it leaves the step to who may ask. On Normal each press of the agent has its card. On
+Approve for me, where a new chat of the panel starts, a press of Send or Delete has one, whatever
+the engine finds ("What a press commits" above), and a harmless one goes by the engine's judgement.
+On Trust it is pressed. One module holds the words for both (`never.py`): the card is for what
+commits, and the run also leaves the rest to the agent, such as "Reply" and "Next", since that costs
+a moment and nothing else. So no run presses what would ask for a card (`never.control_refused`). No word of the request keeps
+it from a run: only the control that would really be pressed is judged, as the owner decided on
+2026-12-30. Until then the same word list was read over the request too and kept it from a run, and
+such a control ended it with the task half done. A control named in a language the list does not
+hold is judged by the decision model only.
 A permission question that macOS shows is another process's window, so it is never the run's.
-A control named in a language the list does not hold is judged by the decision model only.
 
 **How it ends.**
 
 | Ending | When | Then |
 |---|---|---|
 | done | nothing is in the way, the last move did not fail, and `done` is a clear yes. That no control on offer helps is not the end: the step may need one that is not; something was done, and the text was typed | one line in the chat, with the new line of the window that answers the request, when one does |
-| needs you | the next move is one of the above | one line that names what was not pressed or typed, also for a password field on the first read. The panel reads `Needs you`. The agent does not go on |
+| needs you | the window has a password field, also on the first read | one line that says so. The panel reads `Needs you`. The agent does not go on, since it types no password either |
 | stopped | Stop, the shortcut, the menu bar, or Computer Use turned off | nothing more is said |
-| handed over | a pause, no clear pick at a second look, a switch that is not as wanted, off path, a refusal, a missing answer, another window, a window with more than 100 controls or a cut read, the app coming to the front, or a budget (20 s, 60 steps, 600 decisions) | the same turn goes to the agent, with what was done |
+| handed over | a step that is not surely undoable or only says yes, a pause, no clear pick at a second look, a switch that is not as wanted, off path, a refusal, a missing answer, another window, a window with more than 100 controls or a cut read, the app coming to the front, or a budget (20 s, 60 steps, 600 decisions) | the same turn goes to the agent, with what was done and the step that was not made. |
 
 **Stop and pause.** A run asks the person nothing and never starts again. It belongs to the
 hold as it was when the ask was accepted, and compares it before each question, around each call
@@ -12346,7 +12356,7 @@ until the agent has kept one that did (`desktop_run.delivered`, by the rule of t
 cards), and the newest five are kept, so a second run before that, a stop or a failed start before that loses nothing, and a full queue refuses
 nothing. A reset without replay and a clear drop them with the conversation. When the credential screen refuses the entry, or the chat builds no prompts, an
 unfinished run ends the turn and says where it stopped. The end line of a run that is not done carries
-`meta.ending`: `needs-you` for a step left to the person, `not-done` for this one, which is how the panel shows it (`islandEnding`) until the person acts. A run that ended the turn, for whatever reason, the person's Stop included, also removes
+`meta.ending`: `needs-you` for a password field, `not-done` for this one, which is how the panel shows it (`islandEnding`) until the person acts. A run that ended the turn, for whatever reason, the person's Stop included, also removes
 the ask's `[Desktop agent request]` entry.
 
 A gateway restart in the middle of a run is not resumed: the rows stay in the chat, the entry
@@ -13944,7 +13954,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/desktop_agent/loop.py` | A fast run from the request to its ending: the start bound, the steps, the pauses, the budgets and `Outcome` |
 | `computer_use/desktop_agent/decide.py` | `computer.task`: the five requests a fast run sends and how each answer is read |
 | `computer_use/desktop_agent/moves.py` | What a fast run may pick from: the app a request names, the words of the request, and the controls and fields of a window |
-| `computer_use/desktop_agent/never.py` | The closed lists of apps and acts no fast run touches |
+| `computer_use/desktop_agent/never.py` | The closed lists of apps and controls no fast run touches |
 | `computer_use/desktop_agent/apps.py` | The open and installed apps a request may name, with the target policy applied |
 | `dashboard/desktop_run.py` | The panel's ask of a chat, the run that its words' own turn starts, and a fast run in the desktop chat's turn: who may start one, its tool rows, its last line and the `[Desktop run]` context entry |
 | `computer_use/desktop_agent/hold.py` | The desktop agent run's state machine (a desktop session's mutating verb runs only while it is `running`), its stop count, the wait while the person works in the same app, and the pointer rule, over `macos_ffi.seconds_since_input` |

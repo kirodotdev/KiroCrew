@@ -510,9 +510,6 @@ async def test_an_app_is_not_started_before_the_text_is_sure(mac, held, judge) -
 @pytest.mark.parametrize(
     "request_text",
     [
-        "send hello in Notes",
-        "delete the note in Notes",
-        "在 Notes 删除第一条",
         "in Notes and Calculator write hi",
         "open System Settings",
         "press Return in Terminal",
@@ -529,17 +526,20 @@ async def test_code_leaves_these_to_the_agent_before_any_request(
     assert mac.acts() == []
 
 
-# ── what needs the person ──
+# ── what it does not press ──
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("value", [0.16, 0.5, 0.9])
-async def test_a_move_not_surely_undoable_is_left_to_the_person(
-    mac, held, judge, value: float
+@pytest.mark.parametrize("request_text", [IN_CALC, "in Calculator delete 12 and send 30"])
+async def test_a_move_not_surely_undoable_is_handed_to_the_agent(
+    mac, held, judge, value: float, request_text: str
 ) -> None:
+    """The control is what is judged: no word of the request keeps it from a run."""
     judge.say[("risk", "hard_to_undo")] = value
-    outcome = await _run(IN_CALC)
-    assert (outcome.kind, outcome.why) == (loop.NEEDS_YOU, "hard_to_undo")
+    outcome = await _run(request_text)
+    assert (outcome.kind, outcome.why) == (loop.HANDOVER, "hard_to_undo")
+    assert outcome.left.startswith("button ")
     assert mac.acts() == []
 
 
@@ -576,7 +576,11 @@ async def test_a_model_that_pauses_after_a_slow_answer_leaves_later_requests_to_
     [
         "Send",
         "Delete Note",
+        "Place Order",
+        "Allow",
+        "Reply",
         "购买",
+        "Senden",
         "Löschen",
         "Sign In",
         "送信する",
@@ -588,7 +592,7 @@ async def test_a_model_that_pauses_after_a_slow_answer_leaves_later_requests_to_
         "推送",
     ],
 )
-async def test_the_closed_list_stops_a_move_the_model_calls_harmless(
+async def test_a_control_on_the_closed_list_goes_to_the_agent_before_the_model_is_asked(
     mac, held, judge, label: str
 ) -> None:
     mac.trees[NOTES.key] = notes("x", (button(label),))
@@ -597,7 +601,8 @@ async def test_the_closed_list_stops_a_move_the_model_calls_harmless(
         key for key, words in state["screen"].items() if label in words
     )
     outcome = await _run(NOTE)
-    assert (outcome.kind, outcome.why) == (loop.NEEDS_YOU, "hard_to_undo")
+    assert (outcome.kind, outcome.why) == (loop.HANDOVER, "hard_to_undo")
+    assert label.rstrip("…") in outcome.left
     assert "risk" not in judge.kinds()
     assert mac.acts() == []
 

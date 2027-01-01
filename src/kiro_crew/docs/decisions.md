@@ -347,7 +347,7 @@ This needs **Do short desktop tasks without asking at each step**, in the **Desk
 
 With it, the decision model gets the request you sent from the desktop agent's panel, the name of the app and the text of the window it works in, such as an open note. It gets no screenshot. It picks from the window's own buttons and fields, and says whether a step can be undone. It never writes text: what is typed is always a piece of your request. [Computer Use](computer-use.md), "The desktop agent", says what a fast task never does.
 
-A request to send, buy, delete or sign in goes to the agent as usual. If such a step comes up during a fast task, the task stops there and leaves it to you.
+No word of your request decides whether the task is done fast: each button is judged right before it would be pressed. When a step cannot simply be undone, such as Send or Delete, the fast task stops there and the agent goes on from it, under the chat's own approval mode.
 
 Only a decision model that answers within half a second is asked; with a slower one the card shows **Model too slow**. When the model refuses its key, has none or has used up its quota, its rows on the card say so and what to do, and the agent does the task meanwhile. The hosted model is fast enough. Laya on this machine declares enough speed to be asked, but in our tests it was not sure enough to start a task, so the agent did each one, up to half a second later. The decisions log keeps which option was picked, by a short key, and none of the text.
 
