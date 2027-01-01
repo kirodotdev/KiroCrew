@@ -2790,9 +2790,10 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
   open a comment (one after an escaped break, or after a quote that an escape leaves
   doubtful): one with all of them as text, then one for each alone, up to its cap. A
   message-shaped command in which every such `#` sits in one bare quoted value of a
-  message flag, and which holds no live backtick, `$` or open quote, gets only the one
-  with all of them as text beside the command as written (`_in_message_text`): bash's own
-  quotes prove that none opens a comment. Anything else keeps every reading.
+  message flag, and which holds no live `#`, backtick or `$` and no open quote, gets only
+  the one with all of them as text beside the command as written (`_in_message_text`):
+  bash's own quotes prove that none opens a comment. A live `#` may open one, and the
+  quotes in a comment quote nothing. Anything else keeps every reading.
   Bash removes one backslash before `\`, a backtick and `$` each time it enters a
   backtick body, and before `"` too when that body opens inside double quotes.
   `_backtick_body_readings` is the walk's one rule for that, and the walk adds its readings

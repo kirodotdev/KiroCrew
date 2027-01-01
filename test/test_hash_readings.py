@@ -15,6 +15,7 @@ from kiro_crew.security import (
     deny_waiver,
     exfil_bash,
     hash_readings,
+    is_denied,
 )
 from kiro_crew.security.shell_commands import read_commands
 
@@ -106,6 +107,12 @@ def test_hashes_in_the_text_of_a_message_get_one_more_reading(command):
         f'git commit -m "{NOTE} \\\\"x{MARK}#3',
         "git commit -m 'see `#1` and `#2` \\'\\`#3",
         "git commit -m 'see `#1` and `#2` \\'x\\`#3",
+        # A comment: the quotes behind it are its text, and the next line is a command.
+        f"git commit -m x # -m '\n{NOTE}'",
+        f'gh pr create --title x --body y # -b "\n{NOTE}"',
+        f"git tag v1 -m x # --message='\n{NOTE}'",
+        f'git commit #x\\\n -m "{NOTE}"',
+        f'git commit -- -m "{NOTE}"',
         f'git commit -m --message "{NOTE}"',
         f'git commit -m "{MARK}#1{MARK}" --author "{MARK}#2{MARK}"',
         f'git commit -F "{NOTE}"',
@@ -123,6 +130,16 @@ def test_a_hash_after_a_message_still_hides_no_command():
     """The message's own hashes are text; the one behind it stays in doubt with them."""
     command = f'git commit -m "{NOTE}"; echo `true`#b; echo next'
     assert any(_sees_next(text) for text in hash_readings.extra_readings(command))
+
+
+@pytest.mark.parametrize(
+    "first", ["git commit -m x # -m '", "gh pr create --body y # -b '", "git tag v1 # --message='"]
+)
+def test_a_command_behind_a_commented_quote_is_still_refused(first):
+    """Only the reading with the first ``#`` a comment and the second one text shows it."""
+    command = f"{first}\n(:)#\"\necho a\\ #b; kirocrew restart\n# '"
+    assert is_denied(command, denied_regexes=[]) is not None
+    assert is_denied(command.replace("kirocrew restart", "echo b"), denied_regexes=[]) is None
 
 
 def test_an_extra_reading_changes_only_hashes_and_the_readings_are_bounded():

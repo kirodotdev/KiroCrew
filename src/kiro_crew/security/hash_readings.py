@@ -51,7 +51,8 @@ def _in_message_text(command: str, spots: "list[int]") -> bool:
     shell expands: there bash's own quotes decide, and the program stores that value and
     never runs it (``shell_normalizer_walk._message_flag_command_shape``). An escaped
     backtick or ``$`` in the value is text. Anything else, as a live one anywhere, an open
-    quote, ``$'...'``, a carriage return or a value with a piece glued on, proves nothing.
+    quote, ``$'...'``, a comment, a carriage return or a value with a piece glued on, proves
+    nothing.
     """
     from .shell_normalizer_walk import (
         _iter_shell_chars,
@@ -67,6 +68,8 @@ def _in_message_text(command: str, spots: "list[int]") -> bool:
         state = step.state
         if step.ansi or step.trailing_escape or (state != 1 and step.text in "`$"):
             return False
+        if step.active and step.char == "#":
+            return False  # a comment: the quotes behind it are its text and quote nothing
         if state:
             inside.add(step.offset)
     at, takes_next = 0, False
@@ -76,6 +79,8 @@ def _in_message_text(command: str, spots: "list[int]") -> bool:
         start, at = at, at + len(word)
         if takes_next:
             takes_next = False
+        elif word == "--":
+            break  # what follows is a path, not an option
         elif word in flags:
             takes_next = True
             continue
