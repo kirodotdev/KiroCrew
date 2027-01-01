@@ -8933,7 +8933,7 @@ engine for KAS whatever the default backend is. Pinned by
 `test_kas_bundle_route_predicate.py`.
 
 **Engine changes in memory (Runtime Fabric only).** The engine is one minified file, and
-some of its code repeats work it has done already. With the switch on, `_bundle_spawn_plan`
+some of its code does needless work. With the switch on, `_bundle_spawn_plan`
 gives the engine one more `--require` preload, `engines/node-preload/engine-edits.cjs`
 (`acp/kas_engine_edits_fabric.py`). It hooks Node's module loader (`module.registerHooks`)
 and replaces those spots in the text of `acp-server.js` while Node loads it. The installed
@@ -8947,6 +8947,7 @@ install record are not concerned. Each row of `EDITS` is one change:
 | `server-changes-sent-together` | every change of one of a chat's MCP servers sends the state and the tools of all its servers, and makes the tool list, the context breakdown and the slash commands from all of them | changes that come close together are sent once |
 | `model-connection-kept` | a model request (`/v1/responses`) that goes through no proxy gets Node's default agent, which closes a connection after 5 idle seconds, so nearly every message first waits for a new one | the connection is kept for 240 idle seconds, and asked before a message goes over it |
 | `garbage-returned-when-quiet` | V8 collects the garbage of a burst of turns once the engine is quiet, but not after every burst, and then the engine keeps it | an engine that has been quiet for a minute and holds 80 MiB more than the least since the last time collects once and gives the memory back |
+| `delay-timer-off` | a timer of 20 ms measures how late the event loop runs, so an idle engine wakes 50 times a second | the timer is never started |
 
 A row holds the exact text it replaces and the other texts that make the change mean the
 same. It is in force only when the file has each of them exactly once. Otherwise that row
@@ -8994,6 +8995,10 @@ flag for it is on only while the function is made, because Node's compile cache 
 for the V8 flags it was written with. Each collection is a line in the log, with the memory
 before and after it and the time it took.
 
+`delay-timer-off` costs one kind of log line, `kas.eventLoop.delay`, which the engine writes
+for every 10 seconds with a stall of a second or more. Its timer of 250 ms logs the stalls as
+before (`kas.eventLoop.stallEnded`), though it can miss one shorter than 1.25 seconds.
+
 The preload writes one line to the engine's stderr, which the gateway logs:
 `kirocrew.engine.edits` with the rows in force and the rows it did not find. The `edits:` row
 of `kirocrew doctor` says the same from the installed file.
@@ -9002,12 +9007,13 @@ Whoever moves the engine version runs one command on the new file:
 `python -m kiro_crew.acp.kas_engine_edits_fabric <acp-server.js>` (with no argument, on the
 installed engine). It lists every row as in force or left out, with each text that is not
 there exactly once. For a row that is left out, read the new code, then cut its texts anew or
-delete the row when the engine no longer repeats that work. A text must hold no short name of
+delete the row when the engine no longer does that work. A text must hold no short name of
 a top-level function or class, because the engine's build gives those anew in every release.
 `model-connection-kept` rests on the engine sending a reset request again; its two other texts
 are where the engine decides that.
 `test_kas_real_engine.py` asks the same of the pinned engine, so the pin's own pull request
-shows a row that fell out. Pinned by `test_kas_engine_edits_fabric.py`.
+shows a row that fell out. Pinned by `test_kas_engine_edits_fabric.py` and
+`test_kas_engine_connections_fabric.py`.
 
 **Where nothing runs kiro-cli, no reader spawns an installed one.**
 `crewmate_harness.kiro_cli_outside_installation(config=None)` is true when no

@@ -1,9 +1,9 @@
 """Runtime Fabric: known slow spots of Crew's own engine, replaced while Node loads it.
 
-The engine is one minified file. :data:`EDITS` lists its spots that repeat work they
-have done already, each with the text that takes its place. :func:`apply` starts the
-engine with a ``--require`` preload that puts those texts in place in memory; the
-installed file is not touched.
+The engine is one minified file. :data:`EDITS` lists its spots that do needless work,
+each with the text that takes its place. :func:`apply` starts the engine with a
+``--require`` preload that puts those texts in place in memory; the installed file is
+not touched.
 
 A spot is found by its exact text. A row is in force only when its *find* and every
 one of its *needs* are in the file exactly once, so a release that wrote a spot anew
@@ -145,6 +145,18 @@ EDITS = (
             'this.controller.getActiveSubAgentExecutions().length>0&&e.add("turn");',
             '||this.controller.hasQueuedExecution(i))&&e.add("turn"),'
             'this.controller.hasRunningTurn(i)&&e.add("turn"),',
+        ),
+    ),
+    # A timer of 20 ms measures how late the event loop runs, so the engine wakes 50 times a
+    # second. All that comes of it is a log line after a stall of a second or more, and the
+    # timer of 250 ms beside it logs the stalls too.
+    EngineEdit(
+        "delay-timer-off",
+        find=";c.enable();let u=o(),l=s(),d=u,p=l,f=setInterval(()=>{let y=o(),S=s(),b=y-u-r,",
+        put=";let u=o(),l=s(),d=u,p=l,f=setInterval(()=>{let y=o(),S=s(),b=y-u-r,",
+        needs=(
+            'u=y,l=S,b>=e&&i("kas.eventLoop.stallEnded",{stallMs:Math.round(b),',
+            'b>=e&&i("kas.eventLoop.delay",{maxMs:',
         ),
     ),
 )

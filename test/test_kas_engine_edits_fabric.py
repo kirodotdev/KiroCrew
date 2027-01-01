@@ -43,14 +43,14 @@ def _texts(edit: EngineEdit) -> tuple[str, ...]:
 #: two messages before; what two searches of a tool index answer and how often it was built before
 #: and after each; what each chat sent while its servers changed; how long the agent of each model
 #: request keeps an idle connection; at which of its looks, one every 10 s, the engine collected
-#: its garbage.
+#: its garbage; what it logs of an event loop that was late.
 _ENGINE = Template("""
 import { readFileSync } from 'node:fs';
 import { setImmediate as turn } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 const a = () => undefined;
 const input = JSON.parse(readFileSync(process.argv[2], 'utf8'));
-const out = { contexts: [], copies: [], built: [], sent: [], kept: [], collected: [] };
+const out = { contexts: [], copies: [], built: [], sent: [], kept: [], collected: [], late: [] };
 
 let copies = 0, built = 0;
 const Message = class t { static { a$message'made';
@@ -167,6 +167,18 @@ for (const [url, agent] of [['https://model/'], ['https://model/', proxy], ['htt
 const isSentAgain = (e, r = '') => { $reset return !1; };
 const Reset = class { get labels() { $again;
 
+// An event loop that stood still for a second. Like Node's, the measure knows only when it is on.
+clock = 0;
+let still = 0;
+const measure = { max: 0, enable: () => { measure.max = 1000; } };
+const watch = (c, r, e, i, o, s) => { 0$enabled v = 0; $stalled v }); }, r);
+  return () => { const b = c.max; $delayed b }); }; };
+const summary = watch(measure, 250, 1000, (name) => out.late.push(name), () => clock + still, a);
+goTo(250);
+still = 1000;
+goTo(500);
+summary();
+
 // An engine that becomes quiet. A look finds the processor time of the last 10 s and the memory:
 // what is held, and, when it collects, what is left.
 clock = 0;
@@ -205,11 +217,12 @@ process.stdout.write(JSON.stringify(out) + '\\n');
 
 
 def _engine_source() -> str:
-    history, index, servers, model, garbage = EDITS
+    history, index, servers, model, garbage, delay = EDITS
     texts = {"history": history.find, "servers": servers.find}
     texts |= dict(zip(("index", "filled", "searched"), _texts(index), strict=True))
     texts |= dict(zip(("posted", "reset", "again"), _texts(model), strict=True))
     texts |= dict(zip(("closes", "made", "active", "turns"), _texts(garbage), strict=True))
+    texts |= dict(zip(("enabled", "stalled", "delayed"), _texts(delay), strict=True))
     names = ("context", "with_messages", "dedupe", "copied", "message")
     texts |= dict(zip(names, history.needs, strict=True))
     texts |= dict(zip(("status_of", "merged", "listed", "connecting"), servers.needs, strict=True))
@@ -340,6 +353,8 @@ def test_the_changed_engine_answers_the_same_with_the_repeated_work_gone(run, tm
     assert (shipped.out["collected"], changed.out["collected"]) == ([], [6])
     # V8's flag for it is off again, or the next start could not use this one's compile cache.
     assert changed.out["gc"] == "undefined"
+    assert shipped.out["late"] == ["kas.eventLoop.stallEnded", "kas.eventLoop.delay"]
+    assert changed.out["late"] == ["kas.eventLoop.stallEnded"]
 
 
 @pytest.mark.parametrize("edit", ["reworded", "doubled"])
@@ -361,7 +376,8 @@ def test_a_text_that_is_not_there_exactly_once_leaves_its_row_as_shipped(run, tm
     left_out = [row.name for row in hit]
     said = _line([name for name in _NAMES if name not in left_out], left_out)
     assert changed.said == [said, *[_COLLECTED] * ("garbage-returned-when-quiet" not in left_out)]
-    for name, work in zip(_NAMES, ("copies", "built", "sent", "kept", "collected"), strict=True):
+    works = ("copies", "built", "sent", "kept", "collected", "late")
+    for name, work in zip(_NAMES, works, strict=True):
         assert (changed.out[work] == shipped.out[work]) is (name in left_out)
     line = kas_engine_edits_fabric.doctor_line(engine)
     assert line.startswith("⚠️") and line.endswith(", ".join(left_out))
