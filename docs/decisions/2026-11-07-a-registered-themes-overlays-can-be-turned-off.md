@@ -1,5 +1,6 @@
 # A registered theme's decorative overlays can be turned off, per theme, from the Experience section
 
+Summary: A registered theme's decorative overlays get the Experience section's Overlays switch, on by default and shared by light and dark; turned off, they unmount.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-07
 

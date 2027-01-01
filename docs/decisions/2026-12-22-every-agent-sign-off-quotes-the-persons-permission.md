@@ -1,5 +1,6 @@
 # An agent asks, and on the person's yes signs off any overridable review, stating that yes; no grant entry is needed
 
+Summary: An agent asks, and on the person's yes signs off any gate a person can override, for the account it posts from, as a labelled agent sign-off whose `Human permission:` line quotes the yes and the question; it posts it itself, and no grant entry is needed. Supersedes the 2026-12-18 sign-off design.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-22
 Supersedes: 2026-12-18-agents-sign-off-from-the-owners-account-under-a-grant.md

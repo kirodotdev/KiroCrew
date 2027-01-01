@@ -189,7 +189,9 @@ const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, o
     // the browser would silently display the FIRST option and the row would read
     // as if that were the saved setting.
     const unmatched = !selectable(value)
-    const overlay = triggerContent !== undefined && value !== '' && selectable(value)
+    // Plain text is a field's value, so it is drawn the same with and without a pick: a value that
+    // loads or is refused must not replace the select and drop its focus.
+    const overlay = typeof triggerContent === 'string' || (triggerContent !== undefined && value !== '' && selectable(value))
     const control = (
       <NativeSelect
         id={id}
@@ -241,7 +243,7 @@ const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, o
     // is drawn under a transparent select that still takes the tap and opens the OS list.
     if (overlay) {
       // The select is see-through here, so the face shows its keyboard focus and that it
-      // is disabled. A plain string is a field's value, so its face is the native field's.
+      // is disabled. Plain text wears the native field's box.
       const field = typeof triggerContent === 'string'
       return <div style={style} className={cn('relative min-w-0 rounded-md has-[select:focus-visible]:outline-solid has-[select:focus-visible]:outline-2 has-[select:focus-visible]:outline-accent/50', (nativeDisabled || busy) && 'opacity-40')}>
         <div aria-hidden="true" className={cn('pointer-events-none flex min-w-0 items-center', field ? 'justify-between gap-2 rounded-md border border-border bg-bg-elevated px-3 py-2 text-base text-text' : 'gap-1 px-1 text-[15px] font-semibold leading-5')}>

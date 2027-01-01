@@ -35,7 +35,7 @@ Writes: ``_acp_client``, ``_active_turn_session_key``, ``_approval_futures``,
 ``_turn_generation``, ``_turn_in_flight_anchor``, ``_turn_in_flight_generation``,
 ``_turn_in_flight_prompt``, ``_turn_lineage``,
 ``_turn_project_pin``, ``_turn_reply_mids``, ``_turns_started``, ``_unsent_resends``, ``_unstarted_generation``,
-``_wake_starting_task``,
+``_wake_starting_task``, ``_session_starting``,
 ``_window_swap_applying``, ``_window_swap_epoch``, ``credential_evidence``,
 ``event``,
 ``linked_session_key``, ``segment_message_id``, ``segment_raw_text``,
@@ -333,6 +333,8 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # says it. A refused wake leaves its finished task here, which matches no
     # later ``task``.
     self._wake_starting_task = None
+    # The running turn waits for a slow session start (``slot_preparing.slow_start_shown``).
+    self._session_starting = False
     # The directory the running turn's process works in, with the
     # ``_turn_generation`` it belongs to. A project pick made mid-reply moves
     # ``project`` at once, so the summary's ``turn_project`` reads this
@@ -398,6 +400,7 @@ def init_turns_fields(self: _ChatSlot) -> None:
     self._deferred_approvals = {}
     self._late_answers = {}
     self._card_answers_out = 0  # answers the agent is still to be told
+    self._cards_refused = 0  # those cards that ended with no yes, ever
     self._trust = False  # auto-approve tools for this slot
     # True when ``_trust`` came from a Crew Mode conductor's approval card
     # ("Trust this crew member"). It covers what any Trust does, the sessions this slot
@@ -414,6 +417,10 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # The mode the owner picked in this chat (``mode_scope.keep_own_mode``), "" once anything
     # else wrote its mode. A Bot's chat is kept over a restart only while it holds this one.
     self._own_mode = ""
+    # In an Ask Kiro Crew chat, what it goes on with after the app's Quit (``chat_trust_restart``):
+    # Approve for me given as it was made (``seed_panel_chat``) or picked in it, for as long as
+    # the chat is in it; "" for nothing. None in any other chat.
+    self._panel_mode = None
     # SafetyOverride scope key holding an EXPIRING, SEL-audited auto-approve
     # grant, for an unattended app worker with no human present to click
     # "trust this session". Empty on an ordinary session, and empty is what

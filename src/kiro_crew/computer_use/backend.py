@@ -456,6 +456,10 @@ class ComputerUseBackend(abc.ABC):
     #: control may have come on top since.
     point_click_roles: frozenset[str] = frozenset()
 
+    #: True when a point with no control to press by element is posted to the app as an
+    #: event, on the backend's own ``auto`` route. False refuses such a point.
+    posts_points: bool = False
+
     def point_target(
         self,
         app: AppRef,

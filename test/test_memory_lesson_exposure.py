@@ -16,6 +16,7 @@ from types import ModuleType
 import pytest
 
 from kiro_crew import cli_commands_memory as cm
+from kiro_crew import injection_receipts as ir
 from kiro_crew.cli_parser_agent import register_memory_parser
 from kiro_crew.lesson_validation import LESSON_APPLIES_ON_TOPIC
 from kiro_crew.memory_stores import owned_store_path
@@ -183,3 +184,228 @@ def test_cli_prints_the_report_for_the_default_store(
     assert "In no recorded prompt, 1 of 4:" in capsys.readouterr().out
     with pytest.raises(SystemExit):
         _parser().parse_args(["memory", "shown", "--limit", "0"])
+
+
+def _at(hour: int) -> datetime:
+    return datetime(2026, 11, 1, hour, tzinfo=timezone.utc)
+
+
+def _recall(hour: int, ids: list[str], store: str = "default") -> dict:
+    line = ir.build_outcome_line(
+        ir.RECALL, session_key="s1", store=store, ids=ids, lessons=len(ids), now=_at(hour)
+    )
+    assert line is not None
+    return line
+
+
+def _list_line(text: list[str], key: str) -> str:
+    return next(line for line in text if line.startswith(f"  {key}  "))
+
+
+RECALL_FOOTER = (
+    "'recalled Nx' marks a lesson no recorded prompt carried that N memory_recall receipts name. "
+    "A receipt names lessons the recall ranked, not the ones its reply held, so it is not proof "
+    "that the lesson reached the agent or was used. Those receipts are written only while a "
+    "memory stage is on and never for an incognito chat. With no --since, every retained recall "
+    "receipt is counted, also one older than the date in the first line."
+)
+
+
+def test_a_never_shown_lesson_a_recall_receipt_names_is_marked(tmp_path: Path) -> None:
+    keys = _write_store(tmp_path / "m.db")
+    heard, plain, seen = keys["taught"][1], keys["inferred"][0], keys["taught"][0]
+    _shard(tmp_path, [_line(_ts(8), lessons=[seen]), _recall(6, [heard])])
+
+    report = _report(tmp_path)
+    rows = _rows(report)
+    assert (rows[heard]["shown"], rows[heard]["retaught"], rows[heard]["last_shown"]) == (
+        0,
+        0,
+        None,
+    )
+    assert (rows[heard]["recalled"], rows[plain]["recalled"]) == (1, 0)
+    assert (report["receipts"], report["first_receipt"]) == (1, f"{DAY}T08:00:00+00:00")
+
+    text = _module().render_text(report)
+    never = text.index("In no recorded prompt, 5 of 5:")
+    marked = _list_line(text, heard)
+    created = rows[heard]["created_at"][:10]
+    assert marked == f"  {heard}  taught    {created}  recalled 1x  {RULES['taught'][1]}"
+    assert "recalled" not in _list_line(text, plain)
+    assert [line for line in text[:never] if "recalled" in line] == []
+    assert text[-1] == RECALL_FOOTER
+    assert text[-2].startswith("Prompt receipts cover dashboard turns only")
+
+
+def test_two_recall_lines_for_one_lesson_read_recalled_2x(tmp_path: Path) -> None:
+    keys = _write_store(tmp_path / "m.db")
+    heard, seen = keys["inferred"][1], keys["taught"][0]
+    _shard(tmp_path, [_recall(11, [heard]), _line(_ts(8), lessons=[seen]), _recall(9, [heard])])
+
+    row = _rows(_report(tmp_path))[heard]
+    assert row["recalled"] == 2
+    assert _list_line(_module().render_text(_report(tmp_path)), heard).count("recalled 2x") == 1
+
+
+def test_a_shown_and_recalled_lesson_carries_its_count_in_json_only(tmp_path: Path) -> None:
+    keys = _write_store(tmp_path / "m.db")
+    both, seen = keys["taught"][0], keys["taught"][1]
+    _shard(tmp_path, [_line(_ts(8), lessons=[both]), _recall(9, [both]), _recall(10, [both])])
+
+    report = _report(tmp_path)
+    row = _rows(report)[both]
+    assert (row["shown"], row["recalled"]) == (1, 2)
+    assert row["retaught"] == 0 and report["receipts"] == 1
+    text = _module().render_text(report)
+    assert not [line for line in text if "recalled" in line], "a shown lesson is not marked"
+    assert text[-1].startswith("Prompt receipts cover dashboard turns only")
+    assert seen in "\n".join(text)
+
+
+def test_a_recall_line_adds_no_total_and_leaves_the_table_as_it_was(tmp_path: Path) -> None:
+    keys = _write_store(tmp_path / "m.db")
+    shard = [_line(_ts(8), lessons=[keys["taught"][0]]), _line(_ts(9), lessons=[keys["taught"][0]])]
+    _shard(tmp_path, shard)
+    before = _module().render_text(_report(tmp_path))
+    _shard(tmp_path, shard + [_recall(7, [keys["taught"][1], keys["finding"][0]])])
+    report = _report(tmp_path)
+    after = _module().render_text(report)
+
+    assert all(set(total) == {"stored", "shown", "retaught"} for total in report["totals"].values())
+    assert after[:5] == before[:5], "the title and the table do not move"
+    assert (report["receipts"], report["first_receipt"]) == (2, f"{DAY}T08:00:00+00:00")
+    assert len(after) == len(before) + 1, "only the footer sentence is added"
+    rows = _rows(report)
+    assert [rows[k]["recalled"] for k in (keys["taught"][1], keys["finding"][0])] == [1, 1]
+
+
+def test_control_without_a_recall_line_prints_no_marker_and_no_footer(tmp_path: Path) -> None:
+    keys = _write_store(tmp_path / "m.db")
+    _shard(tmp_path, [_line(_ts(8), lessons=[keys["taught"][0]])])
+
+    report = _report(tmp_path)
+    assert {r["recalled"] for r in report["lessons"]} == {0}
+    text = _module().render_text(report)
+    assert not [line for line in text if "recalled" in line]
+    assert text[-1].startswith("Prompt receipts cover dashboard turns only")
+
+
+def test_a_recall_line_outside_the_window_or_the_store_is_not_counted(tmp_path: Path) -> None:
+    keys = _write_store(tmp_path / "m.db")
+    early, inside, other = keys["taught"][0], keys["taught"][1], keys["inferred"][0]
+    lines = [
+        _line(_ts(13), lessons=[keys["finding"][0]]),
+        _recall(8, [early, inside]),
+        _recall(14, [inside]),
+        _recall(15, [other], store="other"),
+    ]
+    _shard(tmp_path, lines)
+
+    report = _report(tmp_path, since=_at(12))
+    rows = _rows(report)
+    assert [rows[k]["recalled"] for k in (early, inside, other)] == [0, 1, 0]
+    text = _module().render_text(report)
+    assert "recalled 1x" in _list_line(text, inside)
+    assert "recalled" not in _list_line(text, early)
+    assert _rows(_report(tmp_path, store="other"))[other]["recalled"] == 1
+
+
+def test_a_recall_line_naming_a_lesson_the_store_lacks_adds_no_row(tmp_path: Path) -> None:
+    keys = _write_store(tmp_path / "m.db")
+    gone = _lesson_key("retire the old pager rota")
+    seen = keys["taught"][0]
+    _shard(tmp_path, [_line(_ts(8), lessons=[seen]), _recall(9, [gone, "lesson.unknown"])])
+
+    report = _report(tmp_path)
+    assert len(report["lessons"]) == 6 and gone not in _rows(report)
+    assert "lesson.unknown" not in _rows(report)
+    assert report["receipts"] == 1
+    assert not [line for line in _module().render_text(report) if "recalled" in line]
+
+
+def test_a_malformed_recall_field_names_nothing(tmp_path: Path) -> None:
+    keys = _write_store(tmp_path / "m.db")
+    one = keys["taught"][1]
+    odd: list[object] = [
+        _line(_ts(8), lessons=[keys["taught"][0]], recall="text"),
+        _line(_ts(9), recall={"ids": one}),
+        _line(_ts(10), recall={"mode": "trace"}),
+        _line(_ts(11), recall={"ids": [7, None, ["x"], one]}),
+        _line(_ts(12), recall={"ids": {keys["taught"][0]: 1}}),
+    ]
+    _shard(tmp_path, odd)
+
+    rows = _rows(_report(tmp_path))
+    assert rows[one]["recalled"] == 1
+    assert sum(r["recalled"] for r in rows.values()) == 1
+
+
+def test_the_recall_sentence_prints_only_beside_a_listed_marker(tmp_path: Path) -> None:
+    keys = _write_store(tmp_path / "m.db")
+    heard = keys["finding"][0]
+    _shard(tmp_path, [_line(_ts(8), lessons=[keys["taught"][0]]), _recall(9, [heard])])
+
+    report = _report(tmp_path)
+    listed = _module().render_text(report)
+    assert listed.count(RECALL_FOOTER) == 1 and listed[-1] == RECALL_FOOTER
+    cut = _module().render_text(report, limit=2)
+    assert "In no recorded prompt, 2 of 5:" in cut
+    assert not [line for line in cut if "recalled" in line], "a marker past the limit is not listed"
+    assert cut[-1].startswith("Prompt receipts cover dashboard turns only")
+
+
+def test_a_window_with_only_a_recall_line_still_has_nothing_to_count(tmp_path: Path) -> None:
+    keys = _write_store(tmp_path / "m.db")
+    _shard(tmp_path, [_recall(9, [keys["taught"][0]])])
+
+    report = _report(tmp_path)
+    text = _module().render_text(report)
+    assert len(text) == 1 and "nothing to count" in text[0]
+    assert text[0].startswith("No prompt or re-teach receipt names a lesson of store default")
+    assert (report["receipts"], report["first_receipt"]) == (0, None)
+    assert _rows(report)[keys["taught"][0]]["recalled"] == 1
+
+
+def test_recalls_are_counted_by_the_same_counter_as_prompt_lines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    keys = _write_store(tmp_path / "m.db")
+    heard = keys["taught"][1]
+    _shard(tmp_path, [_line(_ts(8), lessons=[keys["taught"][0]]), _recall(9, [heard])])
+    module = _module()
+    seen: list[set[str]] = []
+
+    def stand_in(found: dict, names: set[str], at: datetime) -> None:
+        seen.append(set(names))
+        for name in names:
+            found[name] = (41, at)
+
+    monkeypatch.setattr(module, "_count", stand_in)
+    rows = _rows(_report(tmp_path))
+    assert rows[heard]["recalled"] == 41 and rows[heard]["shown"] == 0
+    assert {heard} in seen
+
+
+def test_cli_json_carries_the_recalled_key_on_every_lesson_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    path = owned_store_path("default")
+    assert path is not None
+    keys = _write_store(path)
+    both, heard = keys["taught"][0], keys["inferred"][0]
+    lines = [_line(_ts(8), lessons=[both]), _recall(9, [both, heard])]
+    _shard(tmp_path, lines, sub="usage/injections")
+
+    cm._memory_cmd(_parse("--json"))
+    rows = {row["key"]: row for row in json.loads(capsys.readouterr().out)["lessons"]}
+    assert len(rows) == 6 and all("recalled" in r for r in rows.values())
+    assert (rows[both]["shown"], rows[both]["recalled"]) == (1, 1)
+    assert (rows[heard]["shown"], rows[heard]["recalled"]) == (0, 1)
+    assert rows[keys["finding"][0]]["recalled"] == 0
+
+    cm._memory_cmd(_parse())
+    out = capsys.readouterr().out.splitlines()
+    assert "recalled 1x" in _list_line(out, heard) and "recalled" not in _list_line(
+        out, keys["finding"][0]
+    )

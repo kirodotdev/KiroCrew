@@ -19,8 +19,12 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from kiro_crew.platform_compat import IS_POSIX, try_acquire_lock
+
+if TYPE_CHECKING:
+    from kiro_crew.platform.wheel_engine_layout import ManagedVenvLayout
 
 #: Written by the engine into every tree it builds, naming the layout (the
 #: legacy venv path) that owns it. Only a tree carrying it, for this layout, is
@@ -88,7 +92,7 @@ def adopt_held_lock(fd: int) -> None:
     _HELD_FD = fd
 
 
-def through_stable_link(path: str) -> str:
+def through_stable_link(path: str, layout: ManagedVenvLayout | None = None) -> str:
     """*path*, rewritten through ``crew-venv-current`` when it lies in an engine tree.
 
     For a launch path that is PERSISTED and executed later, outside this
@@ -99,7 +103,8 @@ def through_stable_link(path: str) -> str:
     process's version, and its tree is kept while it holds the liveness lock. Costs a
     few ``stat`` calls for any other path; the engine is imported only for a
     path inside an engine-built tree (see
-    :func:`kiro_crew.platform.wheel_engine.stable_launch_path`).
+    :func:`kiro_crew.platform.wheel_engine.stable_launch_path`). *layout* names
+    the install the path belongs to when it is not this process's own.
     """
     try:
         resolved = Path(os.path.realpath(path))
@@ -113,7 +118,7 @@ def through_stable_link(path: str) -> str:
         if marked:
             from kiro_crew.platform.wheel_engine import stable_launch_path
 
-            return stable_launch_path(path)
+            return stable_launch_path(path) if layout is None else stable_launch_path(path, layout)
     return path
 
 

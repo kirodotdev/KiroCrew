@@ -269,6 +269,13 @@ CODE_COUPLED_DOCS: dict[str, tuple[str, ...]] = {
         "website/src/pages/settings/VoicePanel.tsx",
     ),
     "src/kiro_crew/docs/connections.md": ("website/src/pages/settings/mcpManagementModel.ts",),
+    "src/kiro_crew/docs/dashboard.md": (
+        "website/src/pages/settings/ChatPanel.tsx",
+        "website/src/pages/settings/DisplayPanel.tsx",
+        "website/src/pages/settings/GeneralSettings.tsx",
+        "website/src/pages/settings/NotificationsPanel.tsx",
+        "website/src/pages/settings/SkillsPanel.tsx",
+    ),
     "src/kiro_crew/docs/discord-integration.md": ("website/src/pages/settings/DiscordPanel.tsx",),
     "src/kiro_crew/docs/feishu-integration.md": ("website/src/pages/settings/FeishuPanel.tsx",),
     "src/kiro_crew/docs/imessage-integration.md": ("website/src/pages/settings/IMessagePanel.tsx",),
@@ -891,6 +898,9 @@ def check_reachability(root: Path, docs: list[Path], findings: Findings) -> None
     for doc in docs:
         rel_doc = _rel(doc, root)
         if doc.name in INDEX_NAMES or _is_uncurated(rel_doc):
+            continue
+        # Dated decisions are found by searching their summaries.
+        if re.fullmatch(r"docs/decisions/20\d{2}-\d{2}-\d{2}-[^/]+\.md", rel_doc):
             continue
         if doc.resolve() in linked:
             continue

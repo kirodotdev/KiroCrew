@@ -480,6 +480,7 @@ def test_only_a_vocabulary_the_writer_clamps_is_enforced():
         ("work/recorded", "state"),
         ("work/recorded", "verdict"),
         ("work/recorded", "status"),
+        ("work/recorded", "last_report_status"),
         # A worker's blocked reason: the tool schema and the store both refuse a
         # value outside the vocabulary before the entry is built.
         ("work/recorded", "reason"),

@@ -1,15 +1,16 @@
 /**
- * The open chat's one reply marked unread, for the chat page: which reply it
- * is, and the toggle a reply's Mark as unread / Mark as read entry calls.
+ * The open chat's one reply marked unread, for the chat page and a Bot's chat:
+ * which reply it is, and the toggle a reply's Mark as unread / Mark as read
+ * entry calls.
  *
  * Kept out of the transcript renderers so they stay free of the store, like
  * the pin and quote handlers the page hands them.
  */
 import { useCallback } from 'react'
-import { store, useAppDispatch, useAppSelector } from '../../../store'
-import { markSlotUnreadFrom } from '../../../store/dashboardSlice'
-import type { UnreadFrom } from '../../../store/dashboard/unread'
-import { markSlotReadHere } from '../../../hooks/useSessionActions'
+import { store, useAppDispatch, useAppSelector } from '../../store'
+import { markSlotUnreadFrom } from '../../store/dashboardSlice'
+import type { UnreadFrom } from '../../store/dashboard/unread'
+import { markSlotReadHere } from '../../hooks/useSessionActions'
 
 /** Whether the row with this `ts` and `mid` is the reply *marked* names. The
  *  `mid` decides when both sides have one, since two rows can share a tick. */

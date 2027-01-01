@@ -1,5 +1,6 @@
 # A Split View fork's parent link is its own group behind a divider in the pane's title row
 
+Summary: In a Split View pane, the fork's `↳ <parent>` tag opens the parent, and when it is a link it sits in its own group behind a thin divider in the pane's title row; a plain tag, for a parent the pane cannot open, stays as it is.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-03
 

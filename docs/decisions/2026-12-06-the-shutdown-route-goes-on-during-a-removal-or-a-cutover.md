@@ -1,5 +1,6 @@
 # The shutdown route goes on during a worktree removal or a cutover
 
+Summary: `POST /api/shutdown` stops the gateway for every caller during a worktree removal or a cutover's writes: a person's Quit in the desktop app goes on unchanged, and so do the quit for an update, a relaunch or the operating system ending the session, the desktop Restart and the switch to a remote crew; a caller that must not cut that work asks `held_off` first, as `kirocrew stop` and `kirocrew restart` do.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-06
 

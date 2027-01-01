@@ -67,9 +67,14 @@ STATE_KEYS = {
     "speak_replies",
     "preview",
     "duplex_voice",
+    "voice_converses",
+    "voice_forgotten",
+    "voice_consent",
     "voice_input",
     "routine_due",
     "timed_stop",
+    "waiting",
+    "cleared",
     "slot",
     "session_key",
     "run",
@@ -875,6 +880,23 @@ async def test_a_read_answers_for_an_open_only_when_it_is_asked(panel: _Panel) -
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("count", [4711, None])
+async def test_a_read_for_the_presses_answers_them_and_reads_nothing_else(
+    panel: _Panel, monkeypatch, count: "int | None"
+) -> None:
+    monkeypatch.setattr(hold_mod, "presses_so_far", lambda: count)
+    _status, body = await panel.call("GET", BASE)
+    assert "presses" not in body
+
+    def read_facts() -> None:
+        raise AssertionError("a click waits for this answer")
+
+    monkeypatch.setattr(panel.agent, "read_facts", read_facts)
+    status, body = await panel.call("GET", f"{BASE}?presses=1")
+    assert (status, body) == (200, {"presses": count})
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("front", [None, NOTES_FRONT, "a refused title"])
 async def test_every_ask_carries_the_routing_rule_once(panel: _Panel, monkeypatch, front) -> None:
     """The first ask, the next one in the same chat and one in a new chat; also when the
@@ -1141,8 +1163,8 @@ async def test_a_stop_with_no_run_open_ends_no_work_of_an_earlier_one(
     _s, second = await panel.call("POST", f"{BASE}/ask", body)
     _s, state = await panel.call("POST", f"{BASE}/stop")
     assert (state["run"]["state"], "helpers" in state["run"]) == ("stopped", False)
-    slot = panel.state._slots[second["slot"]]
-    assert await _begins(panel, slot, slot._desktop_ask) is None
+    # The ask is gone, so its words, still on their way, start nothing.
+    assert panel.state._slots[second["slot"]]._desktop_ask is None
 
 
 @pytest.mark.asyncio

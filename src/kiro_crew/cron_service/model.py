@@ -662,8 +662,8 @@ class CronJob:
         self.routine_ended = True
         self.consecutive_failures = 0  # those were the routine's
 
-    def set_run_result(self, value: str) -> None:
-        """Record a result produced by the CURRENT run.
+    def set_run_result(self, value: str, at: float | None = None) -> None:
+        """Record a result produced by the CURRENT run, now or *at* the time it was over.
 
         Sole write path for executor callbacks: pairs the ``last_result``
         assignment with the runtime-only ``result_produced`` marker so the
@@ -677,7 +677,7 @@ class CronJob:
         # Stamped and RENDERED here rather than at injection time so all of a
         # run's injection sites emit one identical header -- see
         # ``last_result_stamp`` for why re-rendering duplicates rows.
-        self.last_result_ts = time.time()
+        self.last_result_ts = time.time() if at is None else at
         self.last_result_stamp = self._render_run_stamp(self.last_result_ts)
 
     def _render_run_stamp(self, when_ts: float) -> str:

@@ -298,11 +298,11 @@ describe('CommandBarOverlay rows', () => {
   })
 
   it('marks a settings row matched by its description in its subtitle', () => {
-    // In the description only: "Enterprise Grid org or workspace IDs to allow (starts with E or T). ..."
+    // In the description only: "... Empty allows all orgs."
     mount()
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'starts with E or T' } })
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'Empty allows all orgs' } })
     const option = screen.getAllByRole('option').find(o => o.textContent?.includes('Allowed enterprise orgs'))!
-    expect(option.querySelector('strong')?.textContent).toBe('starts with E or T')
+    expect(option.querySelector('strong')?.textContent).toBe('Empty allows all orgs')
   })
 
   it('scores settings rows with the scorer the other settings searches share', () => {

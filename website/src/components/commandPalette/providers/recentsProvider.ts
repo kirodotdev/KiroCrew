@@ -19,7 +19,7 @@ import type { Result, ResourceProvider } from '../types'
 import { toolStatusLabel, type ToolStatusDetail } from '../../../utils/toolStatusLabel'
 
 import { i18nT } from '../../../i18n/t'
-import { isBackendPlaceholderTitle, sessionDisplayTitle } from '../../../utils/sessionDisplayTitle'
+import { isBackendPlaceholderTitle, isUntitledSession, sessionDisplayTitle } from '../../../utils/sessionDisplayTitle'
 import { fmtDateFields, fmtRelative, toDate } from '../../../i18n/format'
 import { slotRecency } from '../slotRecency'
 
@@ -106,12 +106,10 @@ export function prepareCurrentSlots(slots: ChatSlot[]): {
 }
 
 /** History rows worth showing: drop sessions that never got past creation —
- * placeholder/blank title AND no preview. They resume into an empty session
+ * no title of their own AND no preview. They resume into an empty session
  * and render as dead "New Session…" rows in the Older group. */
 export function shouldShowHistorySession(s: HistorySession): boolean {
-  const t = (s.title || '').trim()
-  const placeholder = !t || isBackendPlaceholderTitle(t)
-  return !placeholder || Boolean((s.preview || '').trim())
+  return !isUntitledSession({ key: s.key, title: s.title?.trim() }) || Boolean(s.preview?.trim())
 }
 
 function sessionIcon() {

@@ -1,5 +1,6 @@
 # An isolated spawn_run worker gets a detached worktree beside the repository
 
+Summary: `spawn_run`'s opt-in `isolate: "worktree"` gives each task a worktree detached at its checkout's HEAD, beside the repository as `<repo>-wt-<run id>` and only under `subagent_cwd_allowed_roots`; a worktree with commits, changes or ignored files is kept, a clean one is removed with `git worktree remove` (never `--force`) when the run's retention ends.
 Decided by: Bolin Chen (@bolichen97)
 Date: 2026-11-13
 

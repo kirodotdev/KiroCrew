@@ -1165,6 +1165,36 @@ class ChannelServersConfig:
             restart=True,
         ),
     )
+    loops_on_schedule: bool = field(
+        default=False,
+        metadata=_meta(
+            "Loop check-ins on the quiet-time schedule",
+            "When on, a chat's plain Loop check-ins (the Loop button, monitor_start, a "
+            "workflow's ctx.nudge; not PR, gated, judged, work-ledger, patrol or channel "
+            "loops) run on the chat's quiet-time schedule, so a restart or an older build no "
+            "longer stops them; running ones move there at the next restart. Each wake runs "
+            "with the rights of the turn that set it, so one set by a card or an app asks "
+            "before its tools run. Off (the default), new check-ins run as before; ones that "
+            "already moved keep running there until they end or are cleared. Not in an LTS "
+            "build. Takes effect after a restart.",
+            restart=True,
+        ),
+    )
+    wake_policy_at_claim: bool = field(
+        default=False,
+        metadata=_meta(
+            "Recheck scheduled messages that wait",
+            "When on, a message a chat scheduled for itself (a wake-up, from the schedule "
+            "tool) is checked against policy and the chat's profile each time it is handed "
+            "to the chat, also while the chat is closed, and one that is no longer allowed "
+            "does not run. Off (the default), it is checked once, when it is sent at its set "
+            "time; one sent while this was on is still checked each time it is handed to the "
+            "chat. An older build runs "
+            "a waiting wake-up without this check. Not in an LTS build. Takes effect after a "
+            "restart.",
+            restart=True,
+        ),
+    )
     join_waiting_messages: bool = field(
         default=False,
         metadata=_meta(
@@ -1219,6 +1249,8 @@ def build_channel_servers_config(data: dict[str, Any]) -> ChannelServersConfig:
         # gateway refuses it by name (``chat_wakes.entry_error``), not the local default.
         wakes=dict(wakes) if isinstance(wakes, dict) else wakes,
         webhook_inbox=data.get("webhook_inbox") is True,
+        loops_on_schedule=data.get("loops_on_schedule") is True,
+        wake_policy_at_claim=data.get("wake_policy_at_claim") is True,
         join_waiting_messages=data.get("join_waiting_messages") is True,
         join_waiting_max_messages=SectionReader(ChannelServersConfig, data).read(
             "join_waiting_max_messages",

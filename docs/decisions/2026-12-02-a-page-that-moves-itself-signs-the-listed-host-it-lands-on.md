@@ -1,5 +1,6 @@
 # A page that moves itself signs the listed host it lands on
 
+Summary: A tab's main frame that moves itself to a host the agent did not name and is sent to sign in there is signed for that host, when the edition has `page_request_origin` and the host passes both domain lists, the URL gate and the ceiling, starting at the origin with no page-built sign-in URL; a page request's sign during the agent's `navigate` re-runs it, again only after a re-open during which a new host signed, at most three times within the sign-in budget, and the request itself is never re-sent. Its domain-list condition is superseded by the 2026-12-02 no-domain-list entry.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-02
 

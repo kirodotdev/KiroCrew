@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from kiro_crew.computer_use import atspi_tree as at
-from kiro_crew.computer_use import floors
+from kiro_crew.computer_use import card_control, floors
 from kiro_crew.computer_use import snapshot_linux as sl
 from kiro_crew.computer_use import what_changed
 from kiro_crew.computer_use.types import (
@@ -253,9 +253,48 @@ def test_a_box_that_is_ticked_in_part_is_not_off(also: int) -> None:
 def test_a_text_equal_to_the_name_is_printed_once() -> None:
     label = _node(1, at.ROLE_LABEL, parent=0, depth=1, name="42", text="42")
     entry = _node(2, at.ROLE_ENTRY, parent=0, depth=1, name="42", text="42")
-    snap, _refs = _build(_walk(_frame(), label, entry))
-    assert snap.elements[1].value == ""
-    assert snap.elements[2].value == "42"
+    # A combo box holds a text as well, and does not always say that it can be typed in.
+    combo = _node(3, at.ROLE_COMBO_BOX, parent=0, depth=1, name="42", text="42")
+    # So does an editor that an app drew itself, whatever its role.
+    typed = frozenset({at.IFACE_ACCESSIBLE, at.IFACE_COMPONENT, at.IFACE_EDITABLE_TEXT})
+    own = _node(4, at.ROLE_TABLE_CELL, parent=0, depth=1, name="42", text="42", interfaces=typed)
+    snap, _refs = _build(_walk(_frame(), label, entry, combo, own))
+    assert [rec.value for rec in snap.elements[1:]] == ["", "42", "42", "42"]
+
+
+def test_a_field_whose_text_did_not_answer_says_so() -> None:
+    """Its name can be that text. A label's is its own."""
+    roles = (at.ROLE_LABEL, at.ROLE_ENTRY, at.ROLE_COMBO_BOX)
+    nodes = [
+        _node(i, role, parent=0, depth=1, name="see you", text_unread=True)
+        for i, role in enumerate(roles, 1)
+    ]
+    read = _node(4, at.ROLE_ENTRY, parent=0, depth=1, name="Message")
+    snap, _refs = _build(_walk(_frame(), *nodes, read))
+    assert [rec.unread for rec in snap.elements[1:]] == [False, True, True, False]
+
+
+@pytest.mark.parametrize("text", ["", "see you"])
+def test_a_cell_that_only_its_state_says_can_be_edited_has_no_name_for_a_card(text: str) -> None:
+    states = SHOWN | {at.STATE_EDITABLE}
+    typed = frozenset({at.IFACE_ACCESSIBLE, at.IFACE_COMPONENT, at.IFACE_TEXT})
+    cell = _node(1, at.ROLE_TABLE_CELL, parent=0, depth=1, name="see you", text=text, states=states)
+    # A field whose text was read has its own name, also when it offers no way to write it.
+    own = _node(2, at.ROLE_ENTRY, parent=0, depth=1, name="To", states=states, interfaces=typed)
+    snap, _refs = _build(_walk(_frame(), cell, own))
+    assert [card_control._name_of(rec) for rec in snap.elements[1:]] == ["", "To"]
+    assert snap.elements[1].value == ""  # the tree prints it once, as before
+
+
+@pytest.mark.parametrize("role", [at.ROLE_TABLE_CELL, at.ROLE_ENTRY, at.ROLE_COMBO_BOX])
+def test_what_can_be_written_and_not_read_has_no_name_for_a_card(role: int) -> None:
+    writes = frozenset({at.IFACE_ACCESSIBLE, at.IFACE_COMPONENT, at.IFACE_EDITABLE_TEXT})
+    nodes = [
+        _node(i, role, parent=0, depth=1, name="see you", interfaces=writes | also)
+        for i, also in enumerate((frozenset(), {at.IFACE_TEXT}), 1)
+    ]
+    snap, _refs = _build(_walk(_frame(), *nodes))
+    assert [card_control._name_of(rec) for rec in snap.elements[1:]] == ["", "see you"]
 
 
 @pytest.mark.parametrize(
