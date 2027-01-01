@@ -79,9 +79,9 @@ def fall_rate_gb_per_sec(readings: "deque[tuple[float, float]]") -> float | None
     faster and the window itself falls at least :data:`FALL_MIN_GB_PER_SEC`: a build
     that takes back memory one compiler batch just gave up shows no loss over the
     window, so its two-second step is not a rate. The last :data:`RECENT_SECS` claim
-    no more than the whole window lost: free memory at 60, 72, 64, 56 GB lost 4 GB,
-    not the 16 GB of its last two seconds. A fall after a flat spell loses all of the
-    window's loss in those seconds, so it reads at its full speed. None until the
+    no more than the whole window lost: free memory at 60, 60, 72, 64, 56 GB lost
+    4 GB, not the 16 GB of its last two seconds. A fall after a flat spell loses all
+    of the window's loss in those seconds, so it reads at its full speed. None until the
     readings span most of :data:`FALL_WINDOW_SECS`, so one fast step on the first two
     reads is not a rate.
     """
@@ -93,6 +93,9 @@ def fall_rate_gb_per_sec(readings: "deque[tuple[float, float]]") -> float | None
     window = _rate_since(readings, t1 - t0)
     if window < FALL_MIN_GB_PER_SEC:
         return window
+    # shortcut: a fall that starts right after free memory rose inside the window
+    # reads slower until the rise leaves it (about 1 s); measure the fall from the
+    # window's highest reading if such a late signal is ever seen to matter.
     recent = min(_rate_since(readings, RECENT_SECS), window * (t1 - t0) / RECENT_SECS)
     return max(window, recent)
 
