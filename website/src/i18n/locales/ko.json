@@ -135,7 +135,8 @@
     "worker_reopen_failed": "세션을 다시 열지 못했습니다. 다시 시도하세요.",
     "crew_approval_waiting": "도구 결정을 기다리는 크루원: {{count}}",
     "crew_approval_on_card": "{{name}}의 승인 카드에서 결정하세요.",
-    "open_approval_card": "승인 카드 열기"
+    "open_approval_card": "승인 카드 열기",
+    "crew_panel_load_failed": "Crew 패널을 불러올 수 없습니다. 게이트웨이 연결을 확인한 후 다시 시도하세요."
   },
   "terminalTab": {
     "rename": "이름 변경",
@@ -10135,7 +10136,8 @@
         "copy_details": "세부 정보 복사",
         "copy_details_hint": "오류 코드와 시간만 복사합니다",
         "host_sandbox_teammate_named": "이 Crew의 컴퓨터가 지금 채팅을 시작할 수 없어요. {{owner}}(Crew 소유자)에게 확인을 요청하세요.",
-        "repeated_in_a_row_other": "연속 {{count}}번 발생했습니다. 마지막: {{time}}"
+        "repeated_in_a_row_other": "연속 {{count}}번 발생했습니다. 마지막: {{time}}",
+        "load_failed": "이 오류의 세부 정보를 불러올 수 없습니다. 게이트웨이 연결을 확인한 후 다시 시도하세요."
       },
       "folderPanel": {
         "back": "뒤로",
@@ -10804,6 +10806,8 @@
         "webhook_message_waiting": "Webhook 설정을 읽을 수 없어 Webhook 메시지가 대기 중입니다. 설정을 다시 읽을 수 있으면 실행됩니다."
       },
       "turnBlock": {
+        "browser_card_load_failed": "라이브 브라우저 카드를 불러올 수 없습니다. 게이트웨이 연결을 확인한 후 다시 시도하세요.",
+        "desktop_card_load_failed": "라이브 데스크톱 카드를 불러올 수 없습니다. 게이트웨이 연결을 확인한 후 다시 시도하세요.",
         "earlier_step_other": "이전 단계 {{count}}개",
         "folded_message_other": "메시지 {{count}}개",
         "hide_earlier_steps": "이전 단계 숨기기",
@@ -12523,6 +12527,7 @@
       "redirect_address_copied": "복사됨",
       "mint_failure_callback_invalid_scope": "{{provider}}에서 이 로그인이 요청한 권한을 거부했습니다.",
       "mint_failure_callback_unauthorized_client": "{{provider}}에서 이 앱의 로그인을 허용하지 않습니다.",
+      "mint_failure_config_unreadable": "{{file}} 파일을 읽을 수 없습니다. 요청할 권한이 이 파일에 적혀 있을 수 있습니다. 파일을 고친 다음 다시 연결하세요.",
       "mint_failure_callback_refused": "{{provider}}에서 로그인을 완료하지 않았습니다. 다시 연결해 보세요.",
       "mint_failure_callback_port_busy": "로그인에 필요한 로컬 포트 {{port}}을(를) 열 수 없습니다. 다른 프로그램이 사용 중이거나 Windows에서 예약한 포트입니다. 해당 프로그램을 종료하거나, Windows에서는 netsh interface ipv4 show excludedportrange protocol=tcp 명령과 그 ipv6 버전으로 예약된 범위를 확인하세요. 그런 다음 다시 연결하세요.",
       "sign_in_redirect_exact": "이 로그인의 리디렉션 주소",
@@ -13319,7 +13324,8 @@
         "ask_kiro_crew_mac_app_on": "Mac 데스크톱 앱에서 켜짐",
         "ask_kiro_crew_setup": "컴퓨터 사용 열기",
         "decision_cards": "결정 카드",
-        "wecom_v2": "각 Bot에 전용 WeCom Bot ID와 모든 WeCom 도구 제공"
+        "wecom_v2": "각 Bot에 전용 WeCom Bot ID와 모든 WeCom 도구 제공",
+        "bot_channels_tab": "Bot 카드의 채널 탭"
       },
       "kasBundleCard": {
         "installed": "내장 엔진 {{version}}",
@@ -21131,7 +21137,25 @@
       "bot_channels_wecom_add": "추가",
       "bot_channels_status_connecting": "WeCom에 연결하는 중입니다.",
       "bot_channels_status_inbox_unreadable": "연결 안 됨: 이 연결에 저장된 메시지를 읽을 수 없습니다. 다시 시도하는 중입니다.",
-      "bot_channels_status_bot_id_changed": "연결 안 됨: 이 Bot ID는 이 페이지 밖에서 바뀌었습니다. 여기서 Bot ID를 다시 입력하거나, 직접 작성한 항목에 새 이름을 붙이세요."
+      "bot_channels_status_bot_id_changed": "연결 안 됨: 이 Bot ID는 이 페이지 밖에서 바뀌었습니다. 여기서 Bot ID를 다시 입력하거나, 직접 작성한 항목에 새 이름을 붙이세요.",
+      "bot_channels_tab": "채널",
+      "bot_channels_hears_nobody": "연결됨, 아직 아무도 연락할 수 없음",
+      "bot_channels_add_person": "사람 추가",
+      "bot_channels_everyone": "이 채널의 모든 사람",
+      "bot_channels_remove_item": "{{name}} 제거",
+      "bot_channels_chosen": "선택한 채널",
+      "bot_channels_all": "모든 채널",
+      "bot_channels_add_channel": "채널 추가",
+      "bot_channels_add_channel_hint": "먼저 앱을 초대하세요: 채널에서 /invite @와 앱 이름을 입력합니다. 채널 ID는 채널 이름을 클릭하고 About 아래쪽에 있습니다.",
+      "bot_channels_all_title": "앱이 들어가 있는 모든 채널을 사용할까요?",
+      "bot_channels_err_last_channel": "채널을 하나 남기거나 모든 채널을 선택하세요.",
+      "bot_channels_settings": "연결 설정",
+      "bot_channels_saved": "저장됨",
+      "bot_channels_not_set": "설정 안 됨",
+      "bot_channels_people_none": "아직 아무도 연락할 수 없습니다.",
+      "bot_channels_people_none_pending": "목록에 아무도 없습니다. 연결이 이 설정으로 실행되면 적용됩니다.",
+      "bot_channels_all_body": "선택한 채널이 비워집니다.",
+      "bot_channels_reach_title": "연락할 수 있는 사람"
     },
     "tasksCapacityCard": {
       "title": "작업 및 용량",

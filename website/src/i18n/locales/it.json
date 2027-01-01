@@ -153,7 +153,8 @@
     "worker_reopen_failed": "Impossibile riaprire la sessione. Riprova.",
     "crew_approval_waiting": "Membri della squadra in attesa di una decisione su uno strumento: {{count}}",
     "crew_approval_on_card": "Decidi sulla scheda di approvazione in {{name}}.",
-    "open_approval_card": "Apri la scheda di approvazione"
+    "open_approval_card": "Apri la scheda di approvazione",
+    "crew_panel_load_failed": "Impossibile caricare il pannello Crew. Controlla la connessione al gateway e riprova."
   },
   "terminalTab": {
     "rename": "Rinomina",
@@ -10541,7 +10542,8 @@
         "host_sandbox_teammate_named": "Il computer di questa Crew non può avviare chat in questo momento. Chiedi a {{owner}} (proprietario della Crew) di controllare.",
         "repeated_in_a_row_many": "È successo {{count}} volte di seguito, l'ultima il {{time}}",
         "repeated_in_a_row_one": "È successo {{count}} volta di seguito, l'ultima il {{time}}",
-        "repeated_in_a_row_other": "È successo {{count}} volte di seguito, l'ultima il {{time}}"
+        "repeated_in_a_row_other": "È successo {{count}} volte di seguito, l'ultima il {{time}}",
+        "load_failed": "Impossibile caricare i dettagli di questo errore. Controlla la connessione al gateway e riprova."
       },
       "folderPanel": {
         "back": "Indietro",
@@ -11302,6 +11304,8 @@
         "webhook_message_waiting": "Un messaggio webhook è in attesa perché non è possibile leggere le impostazioni dei webhook. Verrà eseguito quando saranno di nuovo leggibili."
       },
       "turnBlock": {
+        "browser_card_load_failed": "Impossibile caricare la scheda del browser dal vivo. Controlla la connessione al gateway e riprova.",
+        "desktop_card_load_failed": "Impossibile caricare la scheda del desktop dal vivo. Controlla la connessione al gateway e riprova.",
         "earlier_step_many": "{{count}} passaggi precedenti",
         "earlier_step_one": "{{count}} passaggio precedente",
         "earlier_step_other": "{{count}} passaggi precedenti",
@@ -13185,6 +13189,7 @@
       "redirect_address_copied": "Copiato",
       "mint_failure_callback_invalid_scope": "{{provider}} ha rifiutato le autorizzazioni richieste da questo accesso.",
       "mint_failure_callback_unauthorized_client": "{{provider}} non consente a questa app di accedere.",
+      "mint_failure_config_unreadable": "Impossibile leggere {{file}}, che potrebbe indicare quali autorizzazioni chiedere. Correggi il file, poi connettiti di nuovo.",
       "mint_failure_callback_refused": "{{provider}} non ha completato l’accesso. Prova a connetterti di nuovo.",
       "mint_failure_callback_port_busy": "L’accesso non è riuscito ad aprire la porta locale {{port}}. Un altro programma la sta usando oppure Windows l’ha riservata. Chiudi quel programma oppure, su Windows, controlla gli intervalli riservati con netsh interface ipv4 show excludedportrange protocol=tcp (e ipv6). Poi connetti di nuovo.",
       "sign_in_redirect_exact": "Indirizzo di reindirizzamento di questo accesso",
@@ -14007,7 +14012,8 @@
         "ask_kiro_crew_mac_app_on": "Attivo nell’app desktop per Mac",
         "ask_kiro_crew_setup": "Apri Computer Use",
         "decision_cards": "Schede di decisione",
-        "wecom_v2": "Dai a ogni Bot il proprio Bot ID WeCom e tutti gli strumenti WeCom"
+        "wecom_v2": "Dai a ogni Bot il proprio Bot ID WeCom e tutti gli strumenti WeCom",
+        "bot_channels_tab": "Scheda Canali nella scheda di un Bot"
       },
       "kasBundleCard": {
         "installed": "Motore integrato {{version}}",
@@ -22147,7 +22153,25 @@
       "bot_channels_wecom_add": "Aggiungi",
       "bot_channels_status_connecting": "Connessione a WeCom in corso.",
       "bot_channels_status_inbox_unreadable": "Non collegato: i messaggi salvati di questa connessione non si possono leggere. Nuovo tentativo in corso.",
-      "bot_channels_status_bot_id_changed": "Non collegato: questo Bot ID è stato cambiato fuori da questa pagina. Inserisci di nuovo qui il Bot ID, oppure dai un nuovo nome a una voce scritta a mano."
+      "bot_channels_status_bot_id_changed": "Non collegato: questo Bot ID è stato cambiato fuori da questa pagina. Inserisci di nuovo qui il Bot ID, oppure dai un nuovo nome a una voce scritta a mano.",
+      "bot_channels_tab": "Canali",
+      "bot_channels_hears_nobody": "Collegato, nessuno può ancora contattarlo",
+      "bot_channels_add_person": "Aggiungi persona",
+      "bot_channels_everyone": "Tutti in questi canali",
+      "bot_channels_remove_item": "Rimuovi {{name}}",
+      "bot_channels_chosen": "Canali scelti",
+      "bot_channels_all": "Tutti i canali",
+      "bot_channels_add_channel": "Aggiungi canale",
+      "bot_channels_add_channel_hint": "Invita prima l'app: scrivi /invite @ e il suo nome nel canale. Per copiare un ID canale, fai clic sul nome e scorri in About.",
+      "bot_channels_all_title": "Usare tutti i canali in cui si trova l'app?",
+      "bot_channels_err_last_channel": "Tieni un canale o scegli Tutti i canali.",
+      "bot_channels_settings": "Impostazioni del collegamento",
+      "bot_channels_saved": "Salvato",
+      "bot_channels_not_set": "Non impostato",
+      "bot_channels_people_none": "Nessuno può ancora contattarlo.",
+      "bot_channels_people_none_pending": "Nessuno in elenco. Vale quando il collegamento usa queste impostazioni.",
+      "bot_channels_all_body": "Questo svuota i canali scelti.",
+      "bot_channels_reach_title": "Chi può contattarlo"
     },
     "tasksCapacityCard": {
       "title": "Attività e capacità",

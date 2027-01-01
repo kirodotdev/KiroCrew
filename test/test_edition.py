@@ -157,6 +157,41 @@ def test_build_py_runs_the_stamper() -> None:
     assert "self._stamp_edition" in calls
 
 
+@pytest.mark.parametrize("built", [True, False])
+def test_build_py_warns_when_static_dist_holds_no_build(
+    built: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An empty static/dist, as a start before the first build may leave, is no dashboard."""
+    shutil.copyfile(_REPO / "setup.py", tmp_path / "setup.py")
+    dist = tmp_path / "src" / "kiro_crew" / "static" / "dist"
+    dist.mkdir(parents=True)
+    if built:
+        (dist / "index.html").write_text("<!doctype html>", encoding="utf-8")
+    # Stand-ins: a test environment need not have setuptools.
+    base = type("build_py", (), {"run": lambda _self: None})
+    fakes = {
+        "setuptools": {"Command": object, "setup": lambda **_kw: None},
+        "setuptools.command": {},
+        "setuptools.command.build_py": {"build_py": base},
+    }
+    for name, attrs in fakes.items():
+        module = ModuleType(name)
+        vars(module).update(attrs)
+        monkeypatch.setitem(sys.modules, name, module)
+    command = _load(tmp_path / "setup.py").BuildWithFrontend()
+    monkeypatch.setattr(command, "_stamp_edition", lambda: None)
+    command.build_lib = str(tmp_path / "build")
+    copied = tmp_path / "build" / "kiro_crew" / "static" / "dist"
+    copied.mkdir(parents=True)
+    (copied / "old.js").write_text("", encoding="utf-8")
+
+    command.run()
+
+    assert ("frontend assets not found" in capsys.readouterr().out) is not built
+    assert (copied / "index.html").is_file() is built
+    assert not (copied / "old.js").exists(), "an earlier build's dashboard stayed in build/"
+
+
 def test_makefile_editions_match_the_module() -> None:
     makefile = (_REPO / "Makefile").read_text(encoding="utf-8")
     assert re.search(

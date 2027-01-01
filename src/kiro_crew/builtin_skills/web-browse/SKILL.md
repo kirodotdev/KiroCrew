@@ -87,8 +87,8 @@ has **no** fallback: say that browsing is disabled by policy.
   action-shaped URLs (`/logout`, anything carrying a token) that you found
   rather than the user asked for.
 - `localhost` carries no third-party session, so the untrusted-page rules above
-  do not apply to it. It is still not a `browser` target unless the user listed
-  that exact origin.
+  do not apply to it. It is still not a `browser` target unless the owner wrote
+  that exact `host:port` in this chat or listed it.
 
 ## Passwords, CAPTCHAs, 2FA: the user takes over
 

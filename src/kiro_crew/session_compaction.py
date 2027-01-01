@@ -1643,7 +1643,7 @@ class CompactionCoordinator:
 
                 status: str | None = None
                 stop_reason = ""
-                async for event in session.provider.stream_command("/compact"):
+                async for event in own.stream():
                     stop_reason = getattr(event, "stop_reason", "") or stop_reason
                     if event.kind == EVENT_COMPACTION_STATUS and event.text in (
                         "completed",
@@ -1654,6 +1654,8 @@ class CompactionCoordinator:
                         # still time out before it ends, and an idle settle must
                         # not then drain for a status it already consumed.
                         reported = status
+                if own.refused:
+                    return
                 if own.cancelled and status is None:
                     status = own.status_after_cancel(stop_reason)
                 if status is None:
@@ -1780,6 +1782,8 @@ class CompactionCoordinator:
                 session.semaphore.release()
                 session.turn_owner = None
 
+        if own.refused:
+            return await _kept.settle_refused(self, key, session, stop_gen)
         escalate = self._owner._settle_compact_cooldown(key, session.provider, pct)
         self._deps.logger.info(
             "Compacted session %s in place (%s)",

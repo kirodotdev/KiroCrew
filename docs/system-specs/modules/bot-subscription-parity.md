@@ -1,8 +1,9 @@
 # Bot subscription parity: what must hold before a Bot owns what it listens to
 
-A Bot can be the target of an MCP event subscription, but the session that subscribed owns
-it. This spec states how messages and events reach a Bot, who may control each path, and
-the test that pins each fact. A change that moves ownership to the Bot, or moves Slack onto
+A Bot can be the target of an MCP event subscription. A row made from the Bot's own thread
+is owned by the Bot's `bot_id`; a row made before that, and every chat's row, is owned by
+the session that subscribed. This spec states how messages and events reach a Bot, who may
+control each path, and the test that pins each fact. A change that moves ownership to the Bot, or moves Slack onto
 the same path, keeps every row here or changes the row and its test in the same commit.
 
 The mechanisms are owned elsewhere: [channel-host.md](channel-host.md) for the channel
@@ -11,9 +12,10 @@ servers, the shims and the Bot handler, and
 
 ## Verdict
 
-- **The address outlives the session. Control does not.** `bot:<slug>` survives a new
-  chat, a restart and a rename. Listing and cancelling need the session key that
-  subscribed.
+- **The address and the owner outlive the session.** `bot:<slug>` survives a new chat, a
+  restart and a rename, and so does the `bot_id` that owns a row sent to it: the same
+  Bot lists and cancels it under any of its session keys. A row made before owners still
+  needs the session key that subscribed.
 - **Slack v2 has a pinned baseline.** Its order (store, then acknowledge), its routing and
   its trust rules each name a test below. What only a live workspace can show is listed at
   the end.
@@ -23,26 +25,77 @@ servers, the shims and the Bot handler, and
 ## Who owns a subscription
 
 `McpSource` in `events/mcp_source.py` holds the rows. `row_id_of` builds a row's id from the
-session key, the address, the server, the event and the arguments.
+maker, the address, the server, the event and the arguments. The maker of a row made from a
+Bot's own thread is the Bot's `bot_id` (`events/bot_rows.py`), alone: `agents.<name>.bot_id`,
+`bot_` and a UUID v4 as 32 hex characters (#55167, any other form reads as unknown), which every
+create writes into the new entry, an adopt included
+(`persist_member_config`). It holds no slug, no `member_id` and no person, so it stays the
+same through a rename or a change of who owns the Bot, and nothing reuses one. A Bot made
+before `bot_id` gets one at its first subscribe (`channel_host/bot_id.py`), written only
+while its entry has none (or the empty one a whole-record save writes) and no live row at
+its address has an owner: then its `bot_id` was lost, and a new one would end those rows, so
+the subscribe is refused until it is put back. An update of the Bot keeps the stored
+`bot_id`, even one written from an older read. The row carries it as `source.owner`; its
+address `bot:<slug>` names the Bot whose `bot_id` it must match, so a Bot that is still there
+with a `bot_id` that cannot be read is told apart from one that is gone. `made_by` is the
+session that made it, which it polls through and is checked as (P3 moves both to the Bot).
+Any other row has no owner and is its session's.
+
+This `bot_id` is the Crew config field. It is not Slack's or WeCom's bot id, nor the Bot name
+the Crew API's `{bot_id}` path segment carries.
 
 | Case | What happens | Kind |
 | --- | --- | --- |
 | The Bot's thread, not linked, same memory store | Same session key, full control | keep |
 | Restart under the same key | The row is listed and can be cancelled | keep |
 | The thread is linked to a channel session, or its memory store changes | Another session key | fact |
-| Changed key, old row | It still delivers to the Bot's inbox. The Bot cannot list or cancel it | **gap** |
-| Changed key, same subscription made again | A second row. One event gives two inbox deliveries, which may share one turn | **gap** |
+| Changed key, the Bot's row | The Bot lists and cancels it, after a restart too | keep |
+| Changed key, the Bot's subscription made again, or made from two keys at once | The same row, its text replaced. It polls on through the session that made it. One event, one delivery | keep |
+| Same key, a live row made before owners, made again after the upgrade | That row, its text replaced, still the session's. Cancelled meanwhile, the call is refused, and the next makes the Bot's own | keep |
+| Changed key, a row made before owners | It still delivers to the Bot's inbox. The Bot cannot list or cancel it | **gap** |
+| Changed key, a row made before owners, made again | A second row. One event gives two inbox deliveries, which may share one turn | **gap** |
+| Another Bot | Lists none of the row, and its cancel answers as for an unknown id | keep |
 | Same subscription, new arguments | A second row. The first keeps listening | **gap** |
 | Same subscription, new text | The row is kept and its text replaced | keep |
-| A Bot is deleted and another adopts its memory store, no fresh check in between | The new Bot inherits the row | **gap** |
-| The same, with a fresh check that finds the Bot gone in between | The row ends | keep |
+| A Bot is deleted, and another adopts its memory store or a new one takes its name | The new Bot has another `bot_id`: it lists none of the row and cannot cancel it. No wake of the row reaches it, one waiting in the Bot's inbox included, and the next check ends the row | keep |
+| The Bot's `bot_id` is missing or not one this build wrote (a hand edit, a whole-file save from an older read) | Its owner cannot be told: the row is kept, holds what it owes and sends nothing; the Bot lists none of it | keep |
+| Two live entries hold the same `bot_id` (one copied by hand) | Neither is its owner: the rows are kept and send nothing, neither lists them, and a subscribe is refused | keep |
+| The Bot is renamed (its display name) | Same `bot_id`, full control | keep |
+| A Bot is deleted and another adopts its memory store, a row made before owners | The new Bot inherits the row unless a fresh check finds no Bot with that id in between | **gap** |
 
-All of these are in `test/test_bot_subscription_parity.py`. A gap is what ownership by the
-Bot is meant to close. The check is `McpSource._may`. It reuses its answer for `CHECK_SECS`
-unless asked for a fresh one. The row ends only when a fresh check finds the Bot gone.
-Nothing schedules that check when the cache expires, so the adoption gap has no time bound.
-Two deliveries need not mean two turns: `BotInbox.read` groups a waiting batch with
+All of these are in `test/test_bot_subscription_parity.py`, the `bot_id`'s own cases in
+`test/test_bot_id.py`, and the inbox's in `test/test_bot_inbox.py`
+(`test_a_waiting_wake_of_a_bots_row_wakes_only_its_bot_id`). A gap is what ownership by
+the Bot is meant to close; the gaps left are rows made before owners, which keep their
+session's rules, and the new-arguments case.
+
+The owner is checked in three places. The check before a poll is `McpSource._may`, which
+reuses its answer for `CHECK_SECS` unless asked for a fresh one, so the owner is also checked
+before every send: an owned row whose owner is not the Bot at its address sends nothing, and
+ends at the next check. A wake already sent carries the owner in its event (`data.owner`,
+unsigned like `source`: removing it gives no more than a wake without one), and `BotInbox`
+drops one whose owner is not the `bot_id` of the Bot at the inbox's address now, at the first
+look, in a batch and at the
+turn's start; while that cannot be told, it waits. It is asked again off the loop just
+before a turn is handed over: in `_receive` for one wake, and through the batcher's `hold`
+hook for several (`bot_inbox._hold`). Chat inboxes never ask it. A config that is not read
+whole, a `bot_id` that cannot be written, one this build did not write, or one two entries
+hold gives no owner: a subscribe to
+the Bot is then refused `unavailable`, and a list or a cancel acts as the session alone. Two
+deliveries need not mean two turns: `BotInbox.read` groups a waiting batch with
 `wake_batch.plan`.
+
+The row limit `ROWS_PER_MAKER` still counts `made_by`: a Bot's rows count toward the session
+that made each, not toward the Bot across its sessions
+(`test_the_row_limit_counts_a_bots_rows_per_session_that_made_them`). The daily wake count is
+keyed by `made_by` too, as before owners.
+
+**A build without owners.** The owner is one more key in the row's `source` JSON and the store
+version stays 1, so a build that does not read it opens the store and treats an owned row as
+the row of the session in `made_by`: that session lists, cancels and polls it, as before
+owners, and an adopting Bot on that thread key inherits it as before
+(`test_a_build_that_does_not_read_owners_opens_the_store_and_sees_a_session_row`). It keeps the
+`bot_id` key in the Bot's config entry, unread.
 
 A same-named Bot created without adopting gets a new id, so it inherits nothing:
 `test_a_same_named_create_without_asking_still_starts_fresh` in

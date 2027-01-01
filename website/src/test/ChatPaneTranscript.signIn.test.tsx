@@ -49,14 +49,15 @@ describe('a chat pane offers Kiro sign-in on a signed-out row', () => {
 
   it('draws the Sign in button, which opens the sign-in dialog in place', async () => {
     renderWithProviders(<Pane />)
-    expect(screen.getByTestId('error-card')).toHaveAttribute('data-auth-required', 'true')
+    // The card loads with the first error row (lazyErrorCard.tsx).
+    expect(await screen.findByTestId('error-card', undefined, { timeout: 5_000 })).toHaveAttribute('data-auth-required', 'true')
     fireEvent.click(screen.getByTestId('kiro-sign-in-open'))
     expect(await screen.findByTestId('kiro-sign-in-dialog')).toBeInTheDocument()
   })
 
-  it('keeps the row as text where the host withholds sign-in (embedded or popout)', () => {
+  it('keeps the row as text where the host withholds sign-in (embedded or popout)', async () => {
     renderWithProviders(<Pane noSignIn />)
+    expect(await screen.findByTestId('error-card', undefined, { timeout: 5_000 })).toHaveTextContent('Not signed in to Kiro.')
     expect(screen.queryByTestId('kiro-sign-in-open')).toBeNull()
-    expect(screen.getByTestId('error-card')).toHaveTextContent('Not signed in to Kiro.')
   })
 })

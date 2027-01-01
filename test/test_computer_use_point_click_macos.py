@@ -10,6 +10,8 @@ the real driver over the fake frameworks:
   the input, at a password field and after a bounded number of levels;
 * the control is answered in the snapshot's terms, so it matches the record of a walk;
 * right before the press the app is asked again, and another control there stops it;
+* where the app says that nothing is to press, and not where that is unknown, the driver names the
+  windows over the point, so the click can go on to ``sky_click``;
 * a click that was posted after all says so and names ``sky_click``.
 
 What the dispatcher does with the answer is pinned in ``test_computer_use_point_click.py``.
@@ -20,7 +22,8 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, NamedTuple
+from typing import Any, Callable, NamedTuple
+from unittest.mock import Mock
 
 import pytest
 from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture is requested by name
@@ -35,6 +38,7 @@ from mcp_computer_helpers import home_fixture  # noqa: F401
 from mcp_computer_helpers import keystone_fixture  # noqa: F401
 from mcp_computer_helpers import _SESSION, _dispatch, _enable
 from test_computer_use_ffi import _H_ELEMENT, _Fakes
+from test_computer_use_macos_release import _FakeSkyLight
 
 from kiro_crew.computer_use import (
     apps_macos,
@@ -48,6 +52,8 @@ from kiro_crew.computer_use import (
     macos_driver,
     macos_driver_texts,
     macos_ffi,
+    macos_skylight,
+    other_space_macos,
     point_click,
     point_hit_macos,
     pointer_toolkit_macos,
@@ -62,10 +68,13 @@ from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
     CLICK_METHOD_AUTO,
+    CLICK_METHOD_SKY_CLICK,
     ERROR_PREFIX,
+    OFF_MINIMIZED,
     TOOL_CLICK,
     TOOL_GET_STATE,
     ClickRequest,
+    ComputerUseError,
     DriverResult,
     Snapshot,
 )
@@ -412,6 +421,83 @@ class TestTheControlAtThePoint:
         )
 
 
+class TestWhereNothingIsToPress:
+    """``nothing_at``: the app says that no control is there, apart from a point nothing is known of."""
+
+    @staticmethod
+    def _nothing() -> bool:
+        return point_hit_macos.nothing_at(_APP, _POINT)
+
+    @pytest.mark.parametrize("role", ["AXSlider", "AXRow", "AXCell", "AXTextArea", "AXWebArea"])
+    def test_a_point_that_is_the_input_itself(self, page: _Page, role: str) -> None:
+        between = page.element(role)
+        page.inside(page.label, between)
+        page.inside(between, page.save)
+        assert self._nothing()
+
+    def test_not_where_a_control_is(self, page: _Page) -> None:
+        assert not self._nothing()
+
+    @pytest.mark.parametrize("around", ["AXWebArea", "", "AXButton"])
+    def test_a_part_of_a_page_that_lists_a_press_is_no_control(
+        self, page: _Page, around: str
+    ) -> None:
+        group = page.element("AXGroup")
+        page.inside(page.label, group)
+        page.fakes.ax.actions[group] = page.fakes.new_array([page.fakes.new_string("AXPress")])
+        if around:
+            page.inside(group, page.element(around))
+        assert self._nothing() is (around == "AXWebArea"), "a control can be around it"
+
+    @pytest.mark.parametrize(
+        "there",
+        [
+            "another window",
+            "no element",
+            "no role",
+            "a password field",
+            "a cut climb",
+            "a cut climb from a press",
+        ],
+    )
+    def test_not_where_it_is_not_known(self, page: _Page, there: str) -> None:
+        if there == "another window":
+            page.put(page.element("AXTextArea"), window=page.fakes.new_element())
+        elif there == "no element":
+            del page.fakes.hit.elements[_POINT]
+        elif there == "no role":
+            page.put(page.fakes.new_element())
+        elif there == "a password field":
+            page.put(page.element("AXTextField", "AXSecureTextField"))
+        else:
+            inner = page.label
+            for _ in range(point_hit_macos.MAX_LEVELS):
+                group = page.element("AXGroup")
+                page.inside(inner, group)
+                inner = group
+            page.inside(inner, page.element("AXWebArea"))
+            if there == "a cut climb from a press":
+                press = page.fakes.new_array([page.fakes.new_string("AXPress")])
+                page.fakes.ax.actions[page.label] = press
+        assert not self._nothing()
+
+    def test_not_when_the_app_stopped_answering(
+        self, page: _Page, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """It stops after its role, before it says that the field is one for a password."""
+        page.put(page.element("AXTextArea"))
+        assert self._nothing()
+        read, asked = macos_ffi.ax_str, []
+
+        def answer(element: object, name: str) -> str:
+            asked.append(name)
+            return read(element, name)
+
+        monkeypatch.setattr(macos_ffi, "ax_str", answer)
+        monkeypatch.setattr(macos_ffi, "ax_read_timed_out", lambda: "AXSubrole" in asked)
+        assert not self._nothing()
+
+
 class TestThePressAtThePoint:
     @staticmethod
     def _press(page: _Page, itself: object = None) -> DriverResult:
@@ -564,6 +650,136 @@ class TestTheCardOfAClick:
         assert page_only is not None and (page_only.name, page_only.at) == ("", None)
         page.put(page.element("AXTextArea"))
         assert look(self._ARGS, session_key=_SESSION) == page_only
+
+    @pytest.mark.parametrize("sent", [0, 5], ids=["nothing", "its first click"])
+    def test_a_double_click_that_another_reading_stops_says_what_it_sent(
+        self, page: _Page, monkeypatch: pytest.MonkeyPatch, manual_clock: Any, sent: int
+    ) -> None:
+        """Another call of the chat reads the window while a ``sky_click`` waits."""
+        args = {**self._ARGS, "click_method": CLICK_METHOD_SKY_CLICK, "click_count": 2}
+        named = cu_tools.control_at_point(args, session_key=_SESSION)
+        cache, spi = cu_index.get_shared_index(), _FakeSkyLight(page.fakes)
+        snap = cache.held(_APP.window_key, session_key=_SESSION)
+        assert named is not None and snap is not None
+        post = spi.post_to_pid
+
+        def read_again(*_window: object) -> bool:
+            if len(spi.posted) == sent:
+                cache.put(replace(snap, walk=snap.walk + 1), session_key=_SESSION)
+            return True
+
+        def posts(pid: object, event: object) -> None:
+            post(pid, event)
+            read_again()
+
+        monkeypatch.setattr(spi, "post_to_pid", posts)
+        monkeypatch.setattr(macos_skylight, "_get_spi", lambda: spi)
+        monkeypatch.setattr(macos_skylight, "_window_is_current", read_again)
+        monkeypatch.setattr(apps_macos, "is_frontmost", lambda _pid: False)
+        monkeypatch.setattr(apps_macos, "window_changed", lambda *_: "")
+        monkeypatch.setattr(pointer_toolkit_macos, "pointer_toolkit", lambda *_: None)
+        manual_clock.install(monkeypatch, macos_ffi)
+        manual_clock.install(monkeypatch, macos_skylight)
+        out = cu_tools.dispatch_tool(TOOL_CLICK, args, session_key=_SESSION, allowed=named)
+        assert len(spi.posted) == sent, out
+        assert out.startswith(ERROR_PREFIX) and "was read again while this call waited." in out
+        assert ("A part of the click was already sent." in out) is bool(sent)
+        assert not (sent and "Nothing was done" in out)
+
+
+class TestTheWindowsOverAPoint:
+    """``under_sky_click``: whether an ``auto`` click may go on to it, and what is over the point."""
+
+    @staticmethod
+    def _over(
+        monkeypatch: pytest.MonkeyPatch,
+        *windows: macos_ffi.WindowInfo,
+        missing: "tuple[str, ...]" = (),
+        off_screen: str = "",
+        nothing: "Callable[..., bool]" = lambda *_: True,
+    ) -> "list[str] | None":
+        able = macos_skylight.SkyLightCapability(missing_symbols=missing)
+        monkeypatch.setattr(macos_skylight, "available", lambda: able)
+        monkeypatch.setattr(macos_ffi, "window_list", lambda *_, **__: list(windows))
+        monkeypatch.setattr(point_hit_macos, "nothing_at", nothing)
+        app = replace(_APP, off_screen=off_screen)
+        over = macos_driver.MacOSBackend().under_sky_click(app, _POINT)
+        return None if over is None else [ref.window_title for ref in over]
+
+    @staticmethod
+    def _window(title: str, **changes: Any) -> macos_ffi.WindowInfo:
+        return replace(_SHOWN, window_id=900 + len(title), pid=77, title=title, **changes)
+
+    def test_those_of_other_apps_that_hold_the_point_in_front_of_the_window(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        over = self._over(
+            monkeypatch,
+            self._window("front"),
+            self._window("beside", bounds=(500.0, 200.0, 50.0, 50.0)),
+            self._window("unknown", bounds=None),
+            replace(_SHOWN, window_id=5, title="its own"),
+            _SHOWN,
+            self._window("behind"),
+        )
+        assert over == ["front", "unknown"]
+
+    @pytest.mark.parametrize(
+        ("listed", "layer", "own", "expected"),
+        [
+            pytest.param("", 0, "(3) Kiro Crew", ["(3) Kiro Crew"], id="no title in the list"),
+            pytest.param("(3) Kiro…", 0, "(3) Kiro Crew", ["(3) Kiro Crew"], id="a short one"),
+            pytest.param("", 0, "", [""], id="it has none"),
+            pytest.param("", 0, None, None, id="it does not say"),
+            pytest.param("", 25, None, [""], id="no window of an app"),
+        ],
+    )
+    def test_one_whose_title_the_list_does_not_have_is_asked(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        listed: str,
+        layer: int,
+        own: "str | None",
+        expected: "list[str] | None",
+    ) -> None:
+        asked: "list[tuple[int, int]]" = []
+        monkeypatch.setattr(
+            other_space_macos, "title_of", lambda *window: asked.append(window) or own
+        )
+        window = self._window(listed, layer=layer)
+        assert self._over(monkeypatch, window, _SHOWN) == expected
+        assert asked == ([] if layer else [(window.window_id, window.pid)])
+
+    def test_none_over_a_window_on_another_space(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        assert self._over(monkeypatch, self._window("front")) == []
+
+    def test_no_second_step_where_it_cannot_be_told_or_done(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assert self._over(monkeypatch, _SHOWN) == []
+        assert self._over(monkeypatch) is None
+        assert self._over(monkeypatch, _SHOWN, missing=("SLEventPostToPid",)) is None
+        assert self._over(monkeypatch, _SHOWN, off_screen=OFF_MINIMIZED) is None
+        assert self._over(monkeypatch, _SHOWN, nothing=lambda *_: False) is None
+        fails = Mock(side_effect=ComputerUseError("the app is gone"))
+        assert self._over(monkeypatch, _SHOWN, nothing=fails) is None
+
+    @pytest.mark.parametrize("asked", [CLICK_METHOD_AUTO, CLICK_METHOD_SKY_CLICK])
+    def test_the_result_of_the_second_step_says_which_way_was_used(
+        self, fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, asked: str
+    ) -> None:
+        sent: "list[tuple[float, float]]" = []
+        monkeypatch.setattr(pointer_toolkit_macos, "pointer_toolkit", lambda *_: None)
+        monkeypatch.setattr(apps_macos, "window_bounds", lambda *_: _WINDOW)
+        monkeypatch.setattr(
+            macos_skylight, "click_at", lambda _app, point, _bounds, **_: sent.append(point)
+        )
+        req = ClickRequest(method=CLICK_METHOD_SKY_CLICK, point=_POINT, requested_method=asked)
+        result = macos_driver.MacOSBackend().click(_APP, None, req)
+        assert result.ok and sent == [_POINT], result.text
+        assert "(sky_click)" in result.text
+        by_itself = result.text.endswith(macos_driver_texts._SECOND_STEP)
+        assert by_itself is (asked == CLICK_METHOD_AUTO)
 
 
 class TestAClickThatWasPosted:

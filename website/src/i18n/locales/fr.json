@@ -153,7 +153,8 @@
     "worker_reopen_failed": "Impossible de rouvrir cette session. Réessaie.",
     "crew_approval_waiting": "Membres de l’équipe en attente d’une décision sur un outil : {{count}}",
     "crew_approval_on_card": "Décide sur la carte d'approbation de {{name}}.",
-    "open_approval_card": "Ouvrir la carte d'approbation"
+    "open_approval_card": "Ouvrir la carte d'approbation",
+    "crew_panel_load_failed": "Impossible de charger le panneau Crew. Vérifie la connexion à la passerelle, puis réessaie."
   },
   "terminalTab": {
     "rename": "Renommer",
@@ -10541,7 +10542,8 @@
         "host_sandbox_teammate_named": "L’ordinateur de cette Crew ne peut pas lancer de chats pour l’instant. Demande à {{owner}} (propriétaire de la Crew) de vérifier.",
         "repeated_in_a_row_many": "S'est produit {{count}} fois de suite, la dernière le {{time}}",
         "repeated_in_a_row_one": "S'est produit {{count}} fois de suite, la dernière le {{time}}",
-        "repeated_in_a_row_other": "S'est produit {{count}} fois de suite, la dernière le {{time}}"
+        "repeated_in_a_row_other": "S'est produit {{count}} fois de suite, la dernière le {{time}}",
+        "load_failed": "Impossible de charger les détails de cette erreur. Vérifie la connexion à la passerelle, puis réessaie."
       },
       "folderPanel": {
         "back": "Retour",
@@ -11302,6 +11304,8 @@
         "webhook_message_waiting": "Un message de webhook attend, car les réglages des webhooks sont illisibles. Il sera exécuté dès qu'ils seront de nouveau lisibles."
       },
       "turnBlock": {
+        "browser_card_load_failed": "Impossible de charger la carte du navigateur en direct. Vérifie la connexion à la passerelle, puis réessaie.",
+        "desktop_card_load_failed": "Impossible de charger la carte du bureau en direct. Vérifie la connexion à la passerelle, puis réessaie.",
         "earlier_step_many": "{{count}} étapes précédentes",
         "earlier_step_one": "{{count}} étape précédente",
         "earlier_step_other": "{{count}} étapes précédentes",
@@ -13185,6 +13189,7 @@
       "redirect_address_copied": "Copié",
       "mint_failure_callback_invalid_scope": "{{provider}} a refusé les autorisations demandées par cette connexion.",
       "mint_failure_callback_unauthorized_client": "{{provider}} n’autorise pas cette application à se connecter.",
+      "mint_failure_config_unreadable": "Impossible de lire {{file}}, qui indique peut-être les autorisations à demander. Répare ce fichier, puis reconnecte-toi.",
       "mint_failure_callback_refused": "{{provider}} n’a pas terminé la connexion. Réessaie de te connecter.",
       "mint_failure_callback_port_busy": "La connexion n’a pas pu ouvrir le port local {{port}}. Un autre programme l’utilise, ou Windows l’a réservé. Ferme ce programme, ou sous Windows vérifie les plages réservées avec netsh interface ipv4 show excludedportrange protocol=tcp (et ipv6). Puis connecte-toi à nouveau.",
       "sign_in_redirect_exact": "Adresse de redirection de cette connexion",
@@ -14007,7 +14012,8 @@
         "ask_kiro_crew_mac_app": "App de bureau Mac uniquement",
         "ask_kiro_crew_mac_app_on": "Activé dans l’app de bureau Mac",
         "ask_kiro_crew_setup": "Ouvrir Computer Use",
-        "decision_cards": "Cartes de décision"
+        "decision_cards": "Cartes de décision",
+        "bot_channels_tab": "Onglet Canaux sur la carte d’un Bot"
       },
       "kasBundleCard": {
         "installed": "Moteur intégré {{version}}",
@@ -22147,7 +22153,25 @@
         "summary_cost": "Utilise des crédits de modèle seulement après un changement dans {{sources}}, au plus {{calls}} appels par heure.",
         "summary_turn_on_tip": "Écrit un court texte à leur sujet sur cette page.",
         "summary_remove_approval": "Retirer l’approbation"
-      }
+      },
+      "bot_channels_tab": "Canaux",
+      "bot_channels_hears_nobody": "Connecté, personne ne peut encore le joindre",
+      "bot_channels_add_person": "Ajouter une personne",
+      "bot_channels_everyone": "Tout le monde dans ces canaux",
+      "bot_channels_remove_item": "Retirer {{name}}",
+      "bot_channels_chosen": "Canaux choisis",
+      "bot_channels_all": "Tous les canaux",
+      "bot_channels_add_channel": "Ajouter un canal",
+      "bot_channels_add_channel_hint": "Invite d’abord l’app : tape /invite @ et son nom dans le canal. Pour copier un ID de canal, clique sur son nom et descends dans About.",
+      "bot_channels_all_title": "Utiliser tous les canaux où se trouve l’app ?",
+      "bot_channels_err_last_channel": "Garde un canal ou choisis Tous les canaux.",
+      "bot_channels_settings": "Réglages de la connexion",
+      "bot_channels_saved": "Enregistré",
+      "bot_channels_not_set": "Non défini",
+      "bot_channels_people_none": "Personne ne peut encore le joindre.",
+      "bot_channels_people_none_pending": "Personne dans la liste. Cela s’applique dès que la connexion utilise ces réglages.",
+      "bot_channels_all_body": "Cela vide les canaux choisis.",
+      "bot_channels_reach_title": "Qui peut le joindre"
     },
     "tasksCapacityCard": {
       "title": "Tâches et capacité",

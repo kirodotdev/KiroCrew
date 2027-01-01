@@ -1110,6 +1110,12 @@ class ClaudeHarness(MembershipHarness):
     #: Whether the process's environment lets its sessions load the user's memory files,
     #: recorded by :meth:`apply_spawn_env` and handed to each in :meth:`session_meta`.
     _process_loads_user_memory: bool = False
+    #: Whether the process's environment names the Claude CLI, recorded and handed on
+    #: as above (``client_claude_file_asks._refuse_settings_past_arg_limit``).
+    _process_names_cli: bool = False
+    #: The adapter package's version when this process was launched, for a handshake
+    #: that reports none: the package on disk can be replaced while the process runs.
+    _launched_version: str | None = None
 
     #: What an ended session's raw SDK state keeps for the next session of the
     #: same id (``raw_sdk_tasks.forget_tasks``): a reload after an MCP change ends
@@ -1155,6 +1161,7 @@ class ClaudeHarness(MembershipHarness):
             await _refuse_claude_without_node(argv, ctx.extra_env)
         except AcpError as exc:
             raise AcpRuntimeError(str(exc)) from exc
+        self._launched_version = await asyncio.to_thread(_claude_adapter_installed_version, argv)
         # The process's own directory, which decides whether a Claude Code
         # settings file there decides thinking (``_apply_claude_env_defaults``).
         self._work_dir = Path(ctx.work_dir) if ctx.work_dir is not None else None
@@ -1182,6 +1189,7 @@ class ClaudeHarness(MembershipHarness):
         self.prompt_cache_lifetime_secs = claude_prompt_cache_lifetime(env)
         self._child_config_dir = claude_config_dir(env)
         self._process_loads_user_memory = _name_claude_code(env)
+        self._process_names_cli = bool(env.get("CLAUDE_CODE_EXECUTABLE"))
 
     @property
     def verifies_agent_activation(self) -> bool:
@@ -1251,7 +1259,8 @@ class ClaudeHarness(MembershipHarness):
         *options* carry the chat's own ``permission_mode``, ``side_read_only`` and
         ``include_memory``, the three a per-chat client takes at construction, and
         its ``model``, which wins over the runtime's *model*. ``restored`` is the
-        runtime's own, set for a ``session/load``: that session keeps its title.
+        runtime's own, set for a ``session/load``: that session keeps its title. So is
+        ``agent_version``, the running adapter's.
 
         On a process-per-session client the seed is written at spawn, which on a
         shared process would seed only the first session: a later one, in another
@@ -1269,6 +1278,7 @@ class ClaudeHarness(MembershipHarness):
         # session tree is the founder's (``ChatRuntimeKey`` leaves it unkeyed).
         model = str(chosen.pop("model", "") or "") or model
         restored = bool(chosen.pop("restored", False))
+        running_version = str(chosen.pop("agent_version", "") or "") or self._launched_version
         # The spec freshness gate the spawn runs for the founder's agent, run for
         # THIS session's agent too: its spec is read per session, not per process.
         try:
@@ -1292,7 +1302,7 @@ class ClaudeHarness(MembershipHarness):
             state._claude_config_dir = Path(work_dir) / self._child_config_dir
         argv = await _resolve_claude_argv()
         try:
-            await state.prepare(argv)
+            await state.prepare(argv, running_version)
         except BaseException:
             await self.end_session(state)
             raise
@@ -1360,6 +1370,7 @@ class ClaudeHarness(MembershipHarness):
             )
         state._claude_held_asks = tuple(dict.fromkeys(held_asks))
         state._claude_process_loads_user_memory = self._process_loads_user_memory
+        state._claude_cli_named = self._process_names_cli
         state._shared_title_advertised = self._advertises_session_title
         meta = state._harness_session_meta(mcp_servers)
         identity = state.session_identity_env(stub_token)

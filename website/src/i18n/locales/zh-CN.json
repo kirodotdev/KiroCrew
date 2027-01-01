@@ -135,7 +135,8 @@
     "worker_reopen_failed": "无法重新打开该会话。请重试。",
     "crew_approval_waiting": "等待工具决定的团队成员：{{count}}",
     "crew_approval_on_card": "请在 {{name}} 的审批卡片上决定。",
-    "open_approval_card": "打开审批卡片"
+    "open_approval_card": "打开审批卡片",
+    "crew_panel_load_failed": "无法加载 Crew 面板。请检查与网关的连接，然后重试。"
   },
   "terminalTab": {
     "rename": "重命名",
@@ -10135,7 +10136,8 @@
         "copy_details": "复制详情",
         "copy_details_hint": "只复制错误代码和时间",
         "host_sandbox_teammate_named": "这个 Crew 的电脑现在无法开始聊天。请让 {{owner}}（Crew 所有者）检查一下。",
-        "repeated_in_a_row_other": "连续发生 {{count}} 次，最近一次在 {{time}}"
+        "repeated_in_a_row_other": "连续发生 {{count}} 次，最近一次在 {{time}}",
+        "load_failed": "无法加载此错误的详细信息。请检查与网关的连接，然后重试。"
       },
       "folderPanel": {
         "back": "后退",
@@ -10804,6 +10806,8 @@
         "webhook_message_waiting": "Webhook 设置无法读取，一条 webhook 消息正在等待。设置恢复可读后会运行。"
       },
       "turnBlock": {
+        "browser_card_load_failed": "无法加载实时浏览器卡片。请检查与网关的连接，然后重试。",
+        "desktop_card_load_failed": "无法加载实时桌面卡片。请检查与网关的连接，然后重试。",
         "earlier_step_other": "之前的 {{count}} 个步骤",
         "folded_message_other": "{{count}} 条消息",
         "hide_earlier_steps": "隐藏之前的步骤",
@@ -12523,6 +12527,7 @@
       "redirect_address_copied": "已复制",
       "mint_failure_callback_invalid_scope": "{{provider}} 拒绝了此次登录请求的权限。",
       "mint_failure_callback_unauthorized_client": "{{provider}} 不允许此应用登录。",
+      "mint_failure_config_unreadable": "无法读取 {{file}}，其中可能写明了要请求哪些权限。请修复该文件，然后重新连接。",
       "mint_failure_callback_refused": "{{provider}} 未完成登录。请重新连接。",
       "mint_failure_callback_port_busy": "登录无法打开本地端口 {{port}}。该端口正被其他程序占用，或已被 Windows 保留。请关闭该程序，或在 Windows 上运行 netsh interface ipv4 show excludedportrange protocol=tcp 及其 ipv6 版本查看保留范围。然后重新连接。",
       "sign_in_redirect_exact": "此次登录的重定向地址",
@@ -13319,7 +13324,8 @@
         "ask_kiro_crew_mac_app_on": "已在 Mac 桌面应用中开启",
         "ask_kiro_crew_setup": "打开 Computer Use",
         "decision_cards": "决定卡片",
-        "wecom_v2": "给每个 Bot 独立的企业微信 Bot ID 和完整的企业微信工具"
+        "wecom_v2": "给每个 Bot 独立的企业微信 Bot ID 和完整的企业微信工具",
+        "bot_channels_tab": "Bot 卡片上的渠道标签页"
       },
       "kasBundleCard": {
         "installed": "内置引擎 {{version}}",
@@ -21131,7 +21137,25 @@
       "bot_channels_wecom_add": "添加",
       "bot_channels_status_connecting": "正在连接企业微信。",
       "bot_channels_status_inbox_unreadable": "未连接：这个连接保存的消息无法读取，正在重试。",
-      "bot_channels_status_bot_id_changed": "未连接：这个 Bot ID 是在本页之外修改的。在这里重新输入 Bot ID，或给手写的条目换一个新名称。"
+      "bot_channels_status_bot_id_changed": "未连接：这个 Bot ID 是在本页之外修改的。在这里重新输入 Bot ID，或给手写的条目换一个新名称。",
+      "bot_channels_tab": "渠道",
+      "bot_channels_hears_nobody": "已连接，还没有人能找它",
+      "bot_channels_add_person": "添加人",
+      "bot_channels_everyone": "这些频道里的所有人",
+      "bot_channels_remove_item": "移除 {{name}}",
+      "bot_channels_chosen": "选定的频道",
+      "bot_channels_all": "所有频道",
+      "bot_channels_add_channel": "添加频道",
+      "bot_channels_add_channel_hint": "先邀请应用：在频道里输入 /invite @ 加应用名称。复制频道 ID：点击频道名称，滚动到 About 底部。",
+      "bot_channels_all_title": "在应用所在的所有频道都能找它？",
+      "bot_channels_err_last_channel": "至少留一个频道，或选择“所有频道”。",
+      "bot_channels_settings": "连接设置",
+      "bot_channels_saved": "已保存",
+      "bot_channels_not_set": "未设置",
+      "bot_channels_people_none": "还没有人能找它。",
+      "bot_channels_people_none_pending": "名单上没有人。连接用上这些设置后才生效。",
+      "bot_channels_all_body": "这会清空选定的频道。",
+      "bot_channels_reach_title": "谁能找它"
     },
     "tasksCapacityCard": {
       "title": "任务与容量",

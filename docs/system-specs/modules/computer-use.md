@@ -1384,13 +1384,18 @@ and `policy.check_app` honours an entry that matched by name only when the drive
 - **macOS and Linux** keep the plain name match for now: the macOS driver will anchor a
   ref on its code signature, and Linux will anchor with the native Linux driver. The
   macOS bundle id is read from the `Info.plist` of the nearest `.app` above the program.
-  A program with no `.app` above it, such as the administrator sign-in prompt's in
+  At each start Chrome makes a copy of itself, `<Name>.app.bundle`, with its program file
+  linked into it, and macOS then names the running program by either. So with no `.app`
+  above the program, a nearest `.bundle` with that ending counts as the app.
+  A program in any other `.bundle`, such as the administrator sign-in prompt's in
   `SecurityAgent.bundle`, keeps an empty `bundle_id`; the id of the nearest `.bundle`
   goes into `AppRef.program_bundle_id`, which only the deny paths read
   (`policy.denied_rule_for`, and the `extra_denied_apps` step of `check_app`). Name
   resolution, the launch lookup and the allow-list do not read it, and the app list
   shows such a program by its name; a program a deny refuses by that id is left out of
-  the list, as any refused app is. So that id can only add a refusal. The
+  the list, as any refused app is. So that id can only add a refusal. A `bundle_id` is
+  kept for 60 seconds, a missing one only for a program in no app, so that one failed
+  read does not hold a deny by id off that long. The
   `verify_anchor` default names those two platforms and refuses every other platform
   and every anchor kind it does not know. A backend with no driver
   (`UnsupportedBackend`, which is also what a built-in driver that fails to load leaves)
@@ -2432,10 +2437,12 @@ reads ask the window server or the OS, never an app:
   then the toolkit read. `macos_skylight.sky_click` then waits at most
   3 s for its dispatch lock, which another session's `sky_click` holds for its whole recipe
   and a keyboard call for its whole borrow, re-checks the window
-  id against the pid, flips the synthetic focus and lets it settle, and reads the rect
-  again right before its first event: any difference refuses with no mouse event sent
-  and the focus released (`_REFUSAL_WINDOW_MOVED`). Both macOS routes are pinned by
-  `test_computer_use_app_post_confine_macos.py`.
+  id against the pid, flips the synthetic focus and lets it settle, and reads the title
+  and the rect again right before its first event: any difference refuses with no mouse event
+  sent and the focus released (`_REFUSALS_WINDOW_CHANGED`). Its first three events take a moment
+  and press nothing in the window, so both are read once more right before the first press at the
+  point. Both macOS routes are pinned by `test_computer_use_app_post_confine_macos.py`, and that
+  press by `test_computer_use_macos_release.py`.
 - **Windows `global`.** `hwnd_owns_point` at every point, then `SendInput`, in one DPI
   scope. Each click is a batch of its own (move, press, release), and before each further one
   `hwnd_owns_point` is asked again: the first of two can close the window over another app's. The
@@ -2470,11 +2477,12 @@ is called, so a gesture refused after the lane wait may already have drawn it.
 | `app_post` | `CGEventCreateMouseEvent` + `CGEventPostToPid` | **no** (verified live: the prototype's cursor position was identical before and after) | all | `x`+`y` inside the target window, an app not built with Tk, VCL or Quartz GDK |
 | `sky_click` | private SkyLight recipe (see below) | **no** | **left only** | `x`+`y` inside the target window, a resolved window id, an app not built with Tk, VCL or Quartz GDK |
 | `global` | `CGWarpMouseCursorPosition` + `CGEventPost(kCGHIDEventTap)` | **YES** | all | `x`+`y`, and the model must NAME the method |
-| `auto` (default) | resolves to `accessibility` when an index was given or a control that can be pressed is at the point, else `app_post` | no | all | none |
+| `auto` (default) | resolves to `accessibility` when an index was given or a control that can be pressed is at the point; for a single left click on macOS where nothing is to press, to `sky_click`; else to `app_post` | no | all | none |
 
 An ok left `app_post` click of one or two clicks on an app not known to be in front says
 that some apps ignore it there and names `sky_click` (`macos_driver_texts._POSTED_BEHIND`).
-A single left `auto` click that found no control to press says so, whichever app is in front, and
+A single left `auto` click that went on to `sky_click` says so (`_SECOND_STEP`). One that was posted
+because no single control was found says that, whichever app is in front, and
 names `sky_click` too (`_POSTED_NO_CONTROL`). An app that did not answer in time gets the same words, so
 they say nothing of the last state. Where a control is that appeared, moved or changed since
 the last state it says that, and to read the window again, in place of a way that would press what the
@@ -2499,10 +2507,30 @@ drift check, the disabled refusal and `policy.check_input_target` ask what they 
   itself says what the click means. So does a secure field. A group is no control, also when its page
   takes clicks on it: that can be the root of the whole page, and a press of it would do nothing and
   still read as done.
-- **A miss is posted, not refused** (`ComputerUseBackend.posts_points`): no control there, one the
-  snapshot does not have, or several that look alike. A canvas or a game has no control and may
-  still take the event. A disabled control refuses, also one the snapshot does not have, and so does
-  a missing or expired state, as on Windows.
+- **Where nothing is to press, the click goes on to `sky_click`**
+  ([decision](../../decisions/2026-12-31-the-default-click-may-use-sky-click-as-its-second-step.md)),
+  as on a canvas, in a text field or on a list row. The app was asked and it answered: the climb
+  ended at a role that is neither a control nor content, and no password field is there, live or in
+  the last state (`point_hit_macos.nothing_at`, `point_click._secure_at`). A field that the last
+  state saw without its place counts as there, as one past the end of a walk that was cut. A part of
+  a page that takes clicks is no control either. A climb that was cut does not say what is there,
+  also when it began in such a part: a control can be further up. It stays a posted event where
+  macOS has no `sky_click`, for a hidden or minimized window, and when a window of Kiro Crew is over
+  the point (`policy.is_ours`, asked of each window the window list has above the target there,
+  `ComputerUseBackend.under_sky_click`) or that cannot be known. Without Screen Recording the list
+  has no titles, so such a window is asked for its own (`other_space_macos.title_of`). The recipe can
+  wait for another call, and its own move can make a button show at the point. So all of this is
+  decided again right before it is sent and right before the press (`point_click.held_to`,
+  `macos_skylight._post_recipe`), and Stop is looked at last: when a control or a window of Kiro
+  Crew is there by then, nothing is pressed (`ERR_POINT_CHANGED`). It is also for the one reading of
+  the window that it was decided in, card or no card: once another call of the chat has read the
+  window, nothing is pressed (`card_control.READ_AGAIN`). A yes to a card that named a control is for
+  that control only, so it never goes on to this step; the yes to one that named none does.
+- **Every other miss is posted, not refused** (`ComputerUseBackend.posts_points`): a password field,
+  another window of the app on top, a window that is not where the last state has it
+  (`point_click.WindowNotThere`), an app that did not answer in time, a climb that was cut, a
+  control the snapshot does not have, or several that look alike. A disabled control refuses, also
+  one the snapshot does not have, and so does a missing or expired state, as on Windows.
 - **A double click is posted as before**: a press is one click, and the event can carry two. Other
   buttons and a named method are as before. Under Approve for me one that asked nobody is held to
   what is at the point all the same ("What a press commits").
@@ -2516,11 +2544,12 @@ Pinned by `test_computer_use_point_click.py` and `test_computer_use_point_click_
 and a scroll by point, still go to the app as events. The card that asks for such a click names the
 control by the same lookup, and its yes is for that control (see "The control a card names").
 
-**`auto` never resolves to `global` or to `sky_click`.** That is an invariant with
+**`auto` never resolves to `global`.** That is an invariant with
 tests, not a preference: an implicit resolution onto the pointer-warping path would
-let a model take the operator's mouse without ever naming the method, and an implicit
-resolution onto the private path would put undocumented ABI on the default route of a
-click, which has public ones. The keyboard verbs have no method to name and do use the
+let a model take the operator's mouse without ever naming the method. The private path is only
+the second step of an `auto` click, on macOS, where nothing is to press at the point: a click
+posted there is one that many apps ignore. `policy.resolve_click_method` resolves to neither. The
+keyboard verbs have no method to name and do use the
 private module by default, for a native app that is not in front
 ([typing there](#the-ctypes-layer-four-findings-from-running-real-code)).
 
@@ -2609,12 +2638,11 @@ press for a click, two for a double click, and the button acted once. TextEdit p
 - it **fails closed with a readable refusal.** `available()` reports which symbols
   are missing, and every entry point refuses in prose naming `app_post`. A future
   macOS that drops one of them costs the model one clear refusal, never a
-  crash and never a mis-delivered click. Only `SLEventPostToPid` has a substitute, below;
-- the click is reachable **only by name.** `auto` never resolves onto it, exactly as with
-  `global`. **The keyboard verbs are the exception to the rule that a model which did not
-  ask for the private path never gets one.** They borrow a key window without being named,
-  because their arguments are frozen and hold no method, every public route damages the
-  text, and a second try comes after the damage. What contains it: this one module, records
+  crash and never a mis-delivered click. Only `SLEventPostToPid` has a substitute, above;
+- a click gets here **by name, or as the second step of `auto`** where nothing is to press at
+  the point, and the result says so. **The keyboard verbs get here without being named too.**
+  They borrow a key window, because their arguments are frozen and hold no method, every public
+  route damages the text, and a second try comes after the damage. What contains it: this one module, records
   to the target process alone, given back inside the call, an audit record for each borrow,
   and the public post where a symbol is missing. Without the `key_window` call in
   `type_text_macos.aimed` the verbs are back on the public route alone;
@@ -2769,15 +2797,16 @@ move went out. A drag Windows accepted none of moved nothing, so it raises
 `ComputerUseUnsupported` and gets no note. A drag whose press went out releases at the
 last point the pointer reached, which is `end` only when the whole path went out (the
 short-count rule in [The Windows driver](#the-windows-driver)). A refusal raised part
-way through, a rejected release or a travel point that cannot be normalized, is a
-`PartialPointerGesture` too.
-It keeps its own message, and `pointer_moved` is set once a move landed: any record
+way through, a rejected release, a travel point that cannot be normalized or a further
+click that is not sent, is a `PartialPointerGesture` too.
+Its `pointer_moved` is set once a move landed: any record
 of the click's batch, whose move is record 0, or any record of the drag, whose press,
 travel calls and aimed release attempts each start with a move. The macOS
-`global` click and drag refuse after the move in one case: a release that cannot be
-posted while its press is out, which comes after the warp and the press went out to
-the system-wide tap. `macos_ffi._post_moving` raises it as a `PartialPointerGesture`
-with `pointer_moved` set and the release's own message. Every other macOS refusal
+`global` click and drag refuse after the move when a release cannot be posted while
+its press is out, with the release's own message, and when they stop part way. A click
+does so too when its first press may not go out, since the warp comes before that
+question. `macos_ffi._post_moving` and `post_mouse_global` raise a
+`PartialPointerGesture` with `pointer_moved` set. Every other macOS refusal
 comes before the warp (an event it could not build) and moved nothing. Pinned by
 `test_computer_use_macos_release.py::test_a_global_gesture_whose_release_cannot_be_posted_says_the_pointer_moved`.
 The native Linux `global` click and drag set `moved_pointer` on a refusal that comes
@@ -2787,6 +2816,22 @@ hook right after that motion, and `linux_driver_keys._Moves` reports it on the
 result. A refusal before it, such as a grab another client holds, moved nothing.
 Pinned by
 `test_computer_use_x11_release_settle.py::test_a_refused_global_gesture_after_its_motion_says_the_pointer_moved`.
+
+**A click or a drag that stops after a part of it went out says so, whatever stopped it**: a
+no to its next press, another reading of the window (`ReadAgain`), a look that failed, an
+event that could not be sent or a lost connection. The reason alone reads as if nothing had
+been done, and the model would click again. Windows and Linux say how many clicks went out
+(`types.ERR_CLICKS_SENT`). A Mac says that a part was sent (`types.ERR_PARTLY_SENT`), since
+its first event can be a move, and so does a drag on every system. `macos_ffi._post_built`,
+`windows_ffi.post_mouse_click` and `post_mouse_drag` raise a `PartialPointerGesture` with it.
+On Linux the driver finds the words for a failure of the X server, so `_Moves.report` adds it
+there, to every refusal once a click or the press of a drag is out. A short `SendInput` batch
+and, on a Mac and on Windows, a release that was not posted say it in texts of their own. What
+stops a gesture with nothing sent keeps its own words. Pinned by
+`test_computer_use_macos_release.py::test_a_gesture_whose_later_post_fails_says_that_a_part_went_out`,
+`test_computer_use_windows_point_click.py::test_a_further_click_that_cannot_be_sent_says_how_many_went_out`
+and
+`test_computer_use_linux_input_guards.py::test_a_connection_lost_after_a_click_says_how_many_went_out`.
 
 The notes survive a failed refresh. When the walk after an action (or after a launch)
 fails, `tools._refreshed` keeps the action's line with its notes and its Effect line,
@@ -7039,12 +7084,12 @@ Every asymmetry below follows from that:
     idempotent, because a cursor position is state rather than an edge.
 
   A raise from `_send` itself leaves the count unknown, so the click, the chord and the
-  drag's press release as if everything went down, then re-raise. In the drag, once the
-  press went out, the release runs in `finally`, so a failed release raises from there
-  and supersedes a travel refusal. That precedence is deliberate: a held button is
-  worse than a failed drag and is the condition the operator has to act on. The
-  held-button message reaches the model as a `PartialPointerGesture` in both gestures,
-  so it still says the pointer moved.
+  drag's press release as if everything went down, then re-raise, a further click with the
+  count of those before it. In the drag, once the press went out, the release runs in
+  `finally`, so a failed release raises from there and supersedes a travel refusal. That
+  precedence is deliberate: a held button is worse than a failed drag and is the condition
+  the operator has to act on. The held-button message reaches the model as a
+  `PartialPointerGesture` in both gestures, so it still says the pointer moved.
 - **Every pointer gesture is confined before it is sent**, and a drag confines BOTH
   endpoints — the release is where a drop lands. A partly-confined drag sends
   nothing at all: a press that already happened is a stuck button, and any later
@@ -10908,7 +10953,7 @@ and tells the person as any job's does. The job's `timeout_secs` ends the run as
 - **Step 5b, the click behind.** A desktop session's single or double left `global`
   click on an app whose `AXFrontmost` is not a known `True` is refused with
   `REFUSAL_CLICK_BEHIND` (`REFUSAL_CLICK_UNSURE` when the app does not say) until the ask
-  has tried a single or double left `sky_click` on that window
+  has tried a single or double left `sky_click` on that window, named or the second step of `auto`
   (`RunState.sky_clicked`, by `window_key`; a Resume keeps it, every ask starts empty).
   Tried means that the driver answered, with a refusal too: where `sky_click` is
   unavailable or the app's toolkit takes none, `global` is what is left. A call stopped
@@ -12556,7 +12601,9 @@ what played (`noteAudible`), and the lines handed to synthesis (`noteSpoken`, by
 What played is the text the audio playing now voices (the oldest PCM chunk not yet
 ended, the audio element's, or the webview's speech once it starts: the `sentence`
 each `voice_chunk` says it voiced, markup taken out, else the request's text) and when
-each stopped. The panel registers its Speak
+each stopped. These are the times of the loudspeaker, which the microphone hears: a
+wireless one can play more than half a second after the player (voice-streaming.md,
+`VoicePcmPlayer.latency`). The panel registers its Speak
 replies `bySentence` (`lib/autoSpeakSlots.ts`), so `enqueueVoiceSynthesis` cuts what
 it is handed where each sentence and code fence ends (`voiceSentences`: a stop, `!` or
 `?` before a space or the end, or a CJK stop; never a line break, a clause or a mark
@@ -12679,6 +12726,23 @@ A line read in the last 8 s also comes off where nothing tells a start: a soft e
 like a person who says it back first, so only the request goes. All this was measured with the local recognizer and
 replies read aloud; the live voice was not measured for it: its frames have no such key, and nothing goes by letters
 while it runs.
+A correction has most of the words of its line ("Don't close the back door." over "Close the back door."), so by its
+words it is an echo. The sound tells them apart: an echo ends with the voice, and a cough or a knock is short. One sound
+of the phrase (`SpeechStart.sounds`, with no break of `BARGE_IN_QUIET_MS` in it) that was still heard for `ECHO_TAIL_MS`
+once the last line read was over is the person's: of someone who talks over a reply, which stops it, and goes on, or who
+speaks once the line is over. Only what was heard and read until its last words came counts, since neither a noise nor a
+line after them is in them. Then only an utterance all of whose words were read since it began, by the recognizer's
+start where it tells one, counts as the echo, and here the words of a number count too ("Three, brown bread." over "3,
+Brown bread."). A sound that a line was read after shows nothing, since it can be a noise before that line. Nor does one
+still going at the endpoint, a noise that does not end or the next phrase, nor any when the endpoint says that the next
+phrase had begun (`next_began`). A correction that ends with the voice, that the meter does not hear, or that does not
+stop the reply is still dropped. The voice's own line, heard with a wrong word, is sent when a long noise went on behind
+it while its words still came. A loudspeaker that plays late does not do it, since a line is over when the loudspeaker
+is surely through with it (`ReadLine.over`, voice-streaming.md); one that plays half a second later than the browser
+says still does. Where the browser says nothing, no sound makes such words the person's. The reverse is no rule: a
+word or two last as long as a short line, so a sound that begins and ends with a line can be the person's too. Only the
+local recognizer was measured. The rule is the same with another speech-to-text, and it is left out while the live voice
+runs.
 What begins after a question the voice read to its end goes though it repeats the question's
 words, as "Mail" after "Notes or Mail?" does, while nothing plays since. When no sound dates such words
 (a voice too quiet for the meter), they go when they came after the question ended, unless they are the whole question, word for word (`isWholeLine`),
@@ -13979,9 +14043,9 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/what_changed.py` | What an action changed in the window it acted on, platform-free: the comparison of the walk after it with the state the model was last shown (`Watch`), the bounded wait for a change, the words for the Effect line, and the answer to a key that confirms an item of a menu that has closed (`menu_closed`). |
 | `computer_use/effect.py` | The Effect line's one owner, platform-free: the closed values and reasons, the downgrade rule (`resolve`), the line, the write-did-not-apply refusal and the bounded reread |
 | `computer_use/windows_driver.py` | `WindowsBackend`: observation + all seven input verbs — the UIA pattern ladder, pointer confinement, verified focus, and the closed `perform_action` vocabulary |
-| `computer_use/point_click.py` | A coordinate `auto` click resolved to the indexed control the backend's live hit test finds on top at the point, platform-free: the cached snapshot, the moved-window check, `PointHit`, the containment check, the match by role, title and frame, each refusal, the `accessibility` request with `resolved_from` set, and the result naming the control and the point (`named`) |
+| `computer_use/point_click.py` | A coordinate `auto` click resolved to the indexed control the backend's live hit test finds on top at the point, platform-free: the cached snapshot, the moved-window check, `PointHit`, the containment check, the match by role, title and frame, each refusal, the `accessibility` request with `resolved_from` set, the `sky_click` one where nothing is to press, and the result naming the control and the point (`named`) |
 | `computer_use/point_click_windows.py` | The Windows half of that: `POINT_CLICK_ROLES` and the rung (a single click on a list or tree item selects it) |
-| `computer_use/point_hit_macos.py` | The macOS half: `POINT_CLICK_ROLES`, the app's own hit test, the bounded climb through `CONTENT_ROLES`, the `PointHit` in the snapshot's terms, and the same-element check at the press |
+| `computer_use/point_hit_macos.py` | The macOS half: `POINT_CLICK_ROLES`, the app's own hit test, the bounded climb through `CONTENT_ROLES`, the `PointHit` in the snapshot's terms, whether the app says that nothing is there (`nothing_at`), and the same-element check at the press |
 | `computer_use/point_hit_windows.py` | The Windows hit test behind it: `ElementFromPointBuildCache`, the bounded climb up the control view with `STOP_ROLES`, the `PointHit` in the snapshot's terms, and the `CompareElements` check at the press |
 | `computer_use/scroll_windows.py` | A Windows scroll through the nearest scroller on the addressed element's path: the per-axis pick, one `LargeIncrement` or `LargeDecrement` per whole page asked for, the result naming what scrolled, the pages sent, and its position before and after, and the Effect fact that position read gives |
 | `computer_use/windows_foreground.py` | The Windows read the take report needs: the root of the foreground window (`GetForegroundWindow`, `GetAncestor` with `GA_ROOT`), `None` when unreadable and read fresh on each call; see [When the target comes to the front](#when-the-target-comes-to-the-front) |
@@ -14044,10 +14108,10 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/macos_ffi_ax.py` | The one send gate (the two root-element creators read `accessibility_trusted` and, without the grant, hand out `AX_NOT_GRANTED`, which every function here answers `kAXErrorAPIDisabled` with no call; `ax_setup_click`, the Run check's exception), accessibility reads, actions and settable writes, with the messaging timeout and the Create Rule, the settable read that tells a failed read from an answer (`ax_settable_opt`), the one AX timeout classifier (`ax_timed_out`), the action or write sent under its element's own timeout (`ax_perform_bounded`, `ax_set_true_bounded`), and the system-wide hit test (`ax_element_at`, under the process default timeout) the point guard asks |
 | `computer_use/macos_ffi_window.py` | The CoreGraphics window list (layer, bounds and alpha per entry), one window's identity by id (`window_identity`), whether this process has a GUI session (`session_dictionary_present`) and whether its screen is locked (`session_screen_locked`), `executable_path`, the bounds of the display under a point, the process facts the responsible-app reading needs (`all_pids`, `process_parent_and_flags`, `responsible_pid`), in-process window capture, the captured image's pixel layout and blank check, and the JPEG size check |
 | `computer_use/session_macos.py` | The macOS desktop-session facts (the console owner, the window server's session dictionary, the screen lock), their closed cause codes and sentences, the setup and dispatch readings of them, and the locked-screen sentence an empty window read gives |
-| `computer_use/apps_macos.py` | Window-list app enumeration + pid resolution (never `pgrep`), an app-modal dialog listed first for its app (`is_modal_panel`) and told apart by window id (`is_modal_dialog`), the one frontmost probe (`is_frontmost`, the app's `AXFrontmost`), and `bundle_of`, the `.app` a pid runs from, read fresh. Bundle `Info.plist` reads honour `security.is_sensitive_path`, so a bundle planted under a protected directory resolves to "identity unknown" rather than being opened. Re-exports the point guard below, and stays its import path |
+| `computer_use/apps_macos.py` | Window-list app enumeration + pid resolution (never `pgrep`), an app-modal dialog listed first for its app (`is_modal_panel`) and told apart by window id (`is_modal_dialog`), the one frontmost probe (`is_frontmost`, the app's `AXFrontmost`), and `bundle_of`, the app folder a pid runs from, read fresh. Bundle `Info.plist` reads honour `security.is_sensitive_path`, so a bundle planted under a protected directory resolves to "identity unknown" rather than being opened. Re-exports the point guard below, and stays its import path |
 | `computer_use/macos_keyboard_layout.py` | The current macOS keyboard layout as a `LayoutTable` (`current_table()`, read through Carbon's Text Input Sources and `UCKeyTranslate` under one lock, cached per input source id), and the key a character goes on: `parse_key()` for `press_key`, `shortcut_key()` for a menu item's character; `secure_entry()`, whether secure keyboard entry is on, for the drawing rule; fails closed with `ComputerUseError` |
 | `computer_use/menu_bar_macos.py` | The one reader of a macOS app's `AXMenuBar`: which menu item a Cmd chord reaches (`find_menu_item`, `item_chord`, skipping the Apple menu and bounded in items, depth and time), whether a browser or an Electron app keeps the key route (`keeps_key_route`), which item a background native app's chord is the shortcut of (`background_item`), which ones are never sent there (`leaves`), and the refusal (`refusal`) `macos_driver.press_key` asks before a Cmd chord is sent |
-| `computer_use/point_guard_macos.py` | The real-pointer confinement verdict for `global` (`point_verdict`): one window-list snapshot per gesture without the agent cursor's own window (`on_screen_windows`), read again with the button state once accessibility has answered, the walk with its look past the identified Dock and Notification Center backing windows and its award to the target window, never to the window-sharing indicator (`sharing_indicator_ids`, which `apps_macos.list_apps` also reads), the accessibility hit test that must agree, and the held-button and display-corner refusals; for `app_post`, whether another window of the app covers a point above the target (`window_above_target`); and, before a later press of a `global` click, whether the window on top there is another app's (`no_other_app_at`) |
+| `computer_use/point_guard_macos.py` | The real-pointer confinement verdict for `global` (`point_verdict`): one window-list snapshot per gesture without the agent cursor's own window (`on_screen_windows`), read again with the button state once accessibility has answered, the walk with its look past the identified Dock and Notification Center backing windows and its award to the target window, never to the window-sharing indicator (`sharing_indicator_ids`, which `apps_macos.list_apps` also reads), the accessibility hit test that must agree, and the held-button and display-corner refusals; for `app_post`, whether another window of the app covers a point above the target (`window_above_target`); the other apps' windows over a point (`windows_over`); and, before a later press of a `global` click, whether the window on top there is another app's (`no_other_app_at`) |
 | `computer_use/chromium_page_macos.py` | Makes a page in a Chromium browser or an Electron app take a press: the switch to the complete accessibility mode before the first one, and whether a live element lists it |
 | `computer_use/snapshot_macos.py` | Iterative AX walk, `AXManualAccessibility` and Chromium `AXEnhancedUserInterface` retries, secure detection |
 | `computer_use/capture_macos.py` | In-process capture between two reads of its window + ImageIO encode (`capture_window_frame`, in memory) + `0o700` persistence + ring trim |

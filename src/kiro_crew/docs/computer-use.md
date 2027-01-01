@@ -212,8 +212,9 @@ left out too, and the agent is told so.
 macOS delivers a click to the target application alone, so your own pointer does
 not move while the agent drives another window. A click at a point presses the button, link, check
 box or menu item there when the agent last read one at that point, and says which one. Where there is
-none, as on a drawing, the app gets the click as an event, which many apps ignore: the result says so
-and names the way that reaches them. Such a click or drag must stay
+none, as on a drawing, many apps ignore a click sent to them, so the agent uses a way of macOS that
+Apple does not document: the app has the keyboard for about a third of a second, and the result says
+which way was used. Such a click or drag must stay
 inside the window the agent read: a point outside it is refused, because the app
 would get the click somewhere the agent has not seen, and so is a point under a
 popup or another window the app opened over it, such as a browser's address-bar
@@ -1062,6 +1063,8 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   out, so "Kiro, what is Kiro Crew?" asks "what is Kiro Crew?".
   Only speech that repeats what it
   just said is not sent, since it may be its own voice: the ghost pulses once, and you can say it again.
+  With the local speech-to-text you can correct a sentence in its own words ("Don't close the back door") while you
+  hear it or after it. Say it aloud: when you talk for half a second after the voice stopped, it is usually sent.
   The local speech-to-text (the default) can hear a reply read aloud so softly that it writes up to a minute of
   it at once. The sentences it just read are then taken off the start, and what you said after them is sent. When
   it misheard one of them, such as a short item of a numbered list, and you said nothing after it, it is still not

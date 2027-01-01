@@ -2099,7 +2099,9 @@ it keeps; the time lives in cron instead of the inbox store.
 **Rights.** When a turn sets a schedule, the gateway signs a grant for it
 (`wake_rights.sign_grant`): the inbox, the job's name, its text and time rule, and what
 that turn may pass on (`setter_follows`, and the running turn has the
-call open, `agent_sdk/open_calls.py`, as #59436 does): the chat's mode when it followed it,
+call open, `agent_sdk/open_calls.py`, as #59436 does; a claude chat with its own client and no
+session handle keeps that record in `acp/chat_open_calls.py`, and another backend's keeps none; on both, a claude call counts only
+once its own update names the session and only for the request that names its own call id (`claudecode/toolUseId`), and no call counts once its turn ended): the chat's mode when it followed it,
 `LISTED` when it was a listed sender's own turn (Whose message, above;
 `deny_override.turn_is_listed_senders`), else nothing. The answer is read again once the grant
 is signed, for a schedule and for a resource subscription: text of someone else that entered
@@ -2174,9 +2176,19 @@ inbox stays and is tried again. Its rows end through the source's `gone` check. 
 subscribe that names a server its own chat does not have is refused naming it: its kit's and its
 workers' servers are never used, so until the gateway-owned `kirocrew-watch` server lands a Bot
 has few servers to subscribe to. It starts with MCP event subscriptions, so it is off
-while `mcp_gateway.event_subscriptions.enabled` is. Known limit: rows are listed and cancelled
-by the session that made them; after a memory-store generation change the older rows still
-wake the Bot.
+while `mcp_gateway.event_subscriptions.enabled` is. A `to="bot"` row is owned by the Bot's
+`bot_id` alone (`channel_host/bot_id.py`, `events/bot_rows.py`): `agents.<name>.bot_id`, a
+random value each create writes (a Bot made before `bot_id` gets one at its first subscribe),
+kept through a rename and never reused. The same Bot lists and cancels it from any of its
+session keys; another Bot, or one that adopted a deleted Bot's kept memory and so has its
+`member_id`, never does. The row sends nothing once its owner is not the `bot_id` of the Bot
+at its address, and a wake of it already in the Bot's inbox carries the owner
+(`data.owner`), so the handler drops it there too (`foreign`, given the inbox's address,
+checked at the first look, in a batch and at the turn's start). A Bot still there whose
+`bot_id` cannot be read, or shares it with another entry, keeps its rows and wakes: they
+wait. This `bot_id` is not Slack's or WeCom's bot id. Known limit: a row made before owners is still
+its session's, so after a memory-store generation change it still wakes the Bot and cannot be
+listed or cancelled from the new thread.
 
 **Held text** (`channel_host/held_text.py`). The inbox file is readable inside the sandbox
 (`sandbox_leaves.py`: `channel-host` is read-only, not hidden), so a sender whose text came
@@ -2572,6 +2584,34 @@ host takes that grant: a list the host rejects reads as empty. The entry carries
 without that mark is hand-written, listed read-only, and never edited or removed
 from the page. A write from anywhere but the gateway's own machine is refused
 (`403 local_only`), as every channel settings save is.
+
+**The Channels tab** (`dashboard.feature_previews.bot_channels_tab`, default off).
+While it is on, the card has a Channels tab between Goals and Profile
+(`website/src/pages/members/BotChannelsTab.tsx`, its pages in
+`BotChannelPages.tsx`) and the Profile tab has no Channels group, so a connection is
+never editable in two places; off, the card is as above. The tab lists the same
+connections the read returns, one row each, then one Connect row per chat app the
+Bot does not have yet, also when it has none. A row pushes the connection's page
+over the card: its status row (the door to **Connection settings**: tokens, the
+Slack owner id, the connection's restart and its removal), one list of the people it
+hears (the entry's one `allow_senders`, which covers direct messages and channels
+alike, with each Slack sender's name and role as the read gives them) and, on Slack,
+its channels: **Chosen channels** with the listed ids, or **All channels** (an empty
+list). Only what the entry does today is drawn. Each edit sends only what it changes:
+`add_senders` / `remove_senders`, and `add_conversations` / `remove_conversations`,
+which `build_entry` applies under the config lock to the list as it is then, so
+nothing else in the entry moves. Taking out the last channel is refused
+`400 last_conversation` (an empty list is every channel, so it would widen the
+Bot), and the page offers no remove on it; **All channels** asks first and saves
+`allow_conversations: []`. While the preview is on, `parse_request` and
+`build_entry` take `senders_optional=True`: a save may list nobody, for Slack too,
+and such a connection hears nobody, a one-to-one direct message included, since
+the inbox drops every sender no Bot lists (`dropped_sender`). The Connect page asks
+only for the tokens (and over the relay one channel id) and saves
+`allow_senders: []`, so a new connection hears nobody until a person is added on
+its page. Off, a Slack save with no sender is still refused
+`400 missing_allow_senders`. Tests: `test/test_bot_channels_tab.py`,
+`website/src/pages/members/BotChannelsTab.test.tsx`.
 
 While a host runs, a save or a remove is applied at once (`boot.apply_config`). A
 change saved any other way (a hand edit, an agent's settings change) is applied the

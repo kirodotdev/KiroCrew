@@ -55,6 +55,8 @@ class BaselineGate:
     max_drop: float
     #: Scenarios the saved run holds but did not evaluate (``not_evaluated``), so no score.
     unscored: frozenset[str] = frozenset()
+    #: The saved run's scenario rows as read; ``--paired`` takes each scenario's runs there.
+    rows: list[Any] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -144,23 +146,23 @@ def _not_evaluated_names(doc: object) -> frozenset[str]:
     )
 
 
-def _read_baseline(path: str) -> tuple[dict[str, float] | None, frozenset[str], str]:
-    """``load_baseline``, plus the names the saved run holds but did not evaluate."""
+def _read_baseline(path: str) -> tuple[dict[str, float] | None, frozenset[str], str, list[Any]]:
+    """``load_baseline``, plus the names the saved run did not evaluate and its scenario rows."""
     from kiro_crew.hooks import safe_read_file
 
     try:
         text = safe_read_file(path)
     except (OSError, UnicodeDecodeError) as exc:
-        return None, frozenset(), _read_failure_class(exc)
+        return None, frozenset(), _read_failure_class(exc), []
     # A saved run re-saved "UTF-8 with BOM" (Windows PowerShell 5.1, Notepad) starts
     # with U+FEFF, which plain json.loads refuses; loads_user_json drops that one mark.
     try:
         doc = loads_user_json(text)
     except (ValueError, RecursionError):
-        return None, frozenset(), "it is not an eval result file"
+        return None, frozenset(), "it is not an eval result file", []
     unscored = _not_evaluated_names(doc)
     try:
-        return scores_by_name(doc), unscored, ""
+        return scores_by_name(doc), unscored, "", doc["scenarios"]
     except ValueError:
         # A run of only judge-only scenarios without --judge is a result file with no score;
         # a row that is neither scored nor a named unevaluated scenario makes it unreadable.
@@ -173,12 +175,12 @@ def _read_baseline(path: str) -> tuple[dict[str, float] | None, frozenset[str], 
             if only_unscored
             else "it is not an eval result file"
         )
-        return None, frozenset(), why
+        return None, frozenset(), why, []
 
 
 def load_baseline(path: str) -> tuple[dict[str, float] | None, str]:
     """Read a saved run through the sensitive-path gate: ``(scores, "")`` or ``(None, reason)``."""
-    scores, _, why = _read_baseline(path)
+    scores, _, why, _ = _read_baseline(path)
     return scores, why
 
 
@@ -198,17 +200,19 @@ def gate_from_args(args: Any) -> BaselineGate | None:
     if not path:
         if raw is not None:
             _warn("--max-drop ignored: it needs --baseline.")
+        if getattr(args, "paired", False):
+            _warn("--paired ignored: it needs --baseline.")
         return None
     name = safe_terminal_line(Path(path).name or "baseline")
     drop = 0.0 if raw is None else parse_max_drop(raw)
     if drop is None:
         _warn(f"--baseline {name} ignored: --max-drop must be a number from 0 to 1.")
         return None
-    scores, unscored, why = _read_baseline(path)
+    scores, unscored, why, rows = _read_baseline(path)
     if scores is None:
         _warn(f"--baseline {name} ignored: {why}.")
         return None
-    return BaselineGate(scores, drop, unscored)
+    return BaselineGate(scores, drop, unscored, rows)
 
 
 def compare(gate: BaselineGate, scenarios: list[dict[str, Any]]) -> Comparison:
@@ -251,6 +255,17 @@ def print_comparison(result: Comparison, max_drop: float) -> None:
         print(safe_terminal_line(f"Not compared: {name} (not in this run)"))
     for name in result.not_evaluated_in_baseline:
         print(safe_terminal_line(f"Not compared: {name} (not evaluated in the baseline)"))
+
+
+def print_paired(gate: BaselineGate, scenarios: list[dict[str, Any]]) -> None:
+    """``--paired``: the paired section, or one warning that says why there is none."""
+    from kiro_crew.eval import paired
+
+    found = paired.compare(gate.rows, scenarios)
+    if isinstance(found, str):
+        _warn(f"--paired ignored: {found}.")
+    else:
+        print(paired.section(found))
 
 
 def _xml_char(c: str) -> bool:

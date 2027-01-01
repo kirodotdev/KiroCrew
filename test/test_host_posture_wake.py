@@ -921,7 +921,7 @@ def test_the_watchdog_hands_over_only_own_runtime_sizes(monkeypatch):
     from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
 
     seen: list[dict] = []
-    monkeypatch.setattr(rp, "note_session_rss", lambda sizes: seen.append(dict(sizes)))
+    monkeypatch.setattr(rp, "note_session_rss", lambda sizes, _unmeasured: seen.append(dict(sizes)))
     monkeypatch.setattr(RUNTIME_OWNERSHIP, "leases_on_pid", lambda pid: 3 if pid == 12 else 1)
     sessions = [("chat-a", 11, None), ("chat-b", 12, None), ("chat-c", 13, None)]
     rp.note_watchdog_sizes(sessions, {11: 900, 12: 5000})

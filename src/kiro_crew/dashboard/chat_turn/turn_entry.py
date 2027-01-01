@@ -240,6 +240,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # Every new turn passes here, whichever way its words came in, and at any depth: a
         # monitor's wake starts at depth 1 with no other turn around it.
         run_mode.taken_over(slot.key)
+    from kiro_crew.dashboard import mate_limited_reports
+
+    mate_limited_reports.turn_opens(turn)
     if _prompt_depth == 0:
         responsive_chat.begin_turn(slot, protected=_responsive_protected)
         # Before this turn can be steered: a take-back still offered on a row now
@@ -1255,6 +1258,8 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # Set by _queue_recovery: this turn queued its own retry or continuation, whose
     # reply still belongs to the item a held section marker closes.
     turn._queued_own_recovery = False
+    # That entry, and the note to ring if the queue drops it before it runs.
+    turn._queued_recovery = None
     turn._landed_end_row = None
     # Set when the L1 run for this slot ran out of attempts and the turn was
     # given up. Distinct from _recovering_infra, which also marks the turn

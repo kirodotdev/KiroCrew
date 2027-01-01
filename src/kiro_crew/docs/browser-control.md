@@ -350,8 +350,10 @@ count, for that chat, until you close it or Kiro Crew restarts. What you write o
 or a quote. Only you, on your own computer, can name one. A page, a file, a scheduled job, a
 teammate, an app or the agent itself cannot do it for you: when
 the message field holds text you did not write, such as an option you clicked or a draft brought
-back, the agent asks you to write the address yourself. It asks too when you wrote the address while
-it was still working; answer once it has stopped.
+back, the agent asks you to write the address yourself. It asks too when your words went into the
+turn that was still running (Steer); answer once it has stopped. Once named, the address is open to every turn of
+that chat, also one that a teammate, a linked Slack chat or a scheduled job starts, and to the turn
+that already runs while your message waits.
 
 Otherwise the agent cannot navigate to `localhost`, a loopback address, or a literal
 private-network, link-local or cloud metadata IP address. Those are where your own control

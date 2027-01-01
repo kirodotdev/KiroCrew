@@ -58,7 +58,7 @@ import logging
 import random
 import threading
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -141,6 +141,7 @@ class _TaskBinding:
     listener: Callable[[float], None] | None
     watch: tuple[Callable[[], None], Callable[[float], None]] | None
     expiry: tuple[Callable[[], float], Callable[[], None]] | None = None
+    send: tuple[Callable[[], Awaitable[None]], Callable[[], None]] | None = None
 
 
 #: A task copies its parent's context when it starts, so a task that a bound chat
@@ -241,6 +242,7 @@ def bind(
     listener: Callable[[float], None] | None = None,
     watch: tuple[Callable[[], None], Callable[[float], None]] | None = None,
     expiry: tuple[Callable[[], float], Callable[[], None]] | None = None,
+    send: tuple[Callable[[], Awaitable[None]], Callable[[], None]] | None = None,
 ) -> contextvars.Token[_TaskBinding | None]:
     """Set this task's priority, hold listener, wait watch and wait expiry until :func:`unbind`.
 
@@ -250,11 +252,15 @@ def bind(
     reaches the gate and gives the seconds that a wait can last. When none are left
     then, or they pass before the gate lets the prompt go, ``expired()`` is called and
     the admission ends as an aborted :class:`Ticket`, so nothing is sent. A gate that
-    is off reads no expiry. Only the calling task reads
+    is off reads no expiry. *send* is ``(before, going_out)``: what the transport awaits last
+    before it writes a prompt (:func:`before_send`), and what it calls as the frame goes out
+    (:func:`going_out`). Only the calling task reads
     these values. A task it starts gets the values it would get without them, so a
     background call never shows this caller's row.
     """
-    return _task_binding.set(_TaskBinding(_running_task(), int(level), listener, watch, expiry))
+    return _task_binding.set(
+        _TaskBinding(_running_task(), int(level), listener, watch, expiry, send)
+    )
 
 
 def unbind(token: contextvars.Token[_TaskBinding | None]) -> None:
@@ -708,6 +714,29 @@ async def admit(owner: object, backend: str) -> Ticket:
     if current is None:
         return Ticket(None)
     return await current.admit(owner, backend)
+
+
+async def before_send() -> None:
+    """Await what :func:`bind` set for this task's prompt, if anything; the prompt is not
+    sent when it raises.
+
+    Both transports call it as their last wait before the write, on every backend: the
+    prompt is built, and nothing is left that can hold it.
+    """
+    bound = _bound_here()
+    if bound is not None and bound.send is not None:
+        await bound.send[0]()
+
+
+def going_out() -> None:
+    """Tell what :func:`bind` set for this task's prompt that its frame is written now.
+
+    Both transports call it under the write lock, as their last step before the write: a
+    prompt stopped while it waited for that lock never got here, and was not sent.
+    """
+    bound = _bound_here()
+    if bound is not None and bound.send is not None:
+        bound.send[1]()
 
 
 @contextlib.asynccontextmanager
