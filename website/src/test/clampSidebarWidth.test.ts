@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { clampSidebarWidth, sidebarRoomWidth, parseStoredSidebarWidth, sidebarPaintWidth, SIDEBAR_MIN, SIDEBAR_MAX } from '../pages/chat/sidebarWidth'
+import { clampSidebarWidth, flyoutPanelWidth, sidebarRoomWidth, parseStoredSidebarWidth, sidebarPaintWidth, SIDEBAR_MIN, SIDEBAR_MAX } from '../pages/chat/sidebarWidth'
 
 describe('clampSidebarWidth', () => {
   // The clamp reserves no chat pane: ChatPage hands it the width the sidebar
@@ -101,5 +101,18 @@ describe('sidebarPaintWidth', () => {
     const stored = 4726, winW = 3440, railW = 236, chatMin = 320
     const drawer = clampSidebarWidth({ stored: sidebarPaintWidth({ stored, winW, railW, chatMin }), winW, railW })
     expect(winW - railW - drawer).toBe(chatMin)
+  })
+})
+
+describe('flyoutPanelWidth', () => {
+  // The inline list beside a right dock on a fold can paint at 0 (chat-first);
+  // the flyout overlays the chat, so it still opens at a usable width.
+  it('opens a list squeezed to 0 at the usable minimum', () => {
+    expect(flyoutPanelWidth(0)).toBe(SIDEBAR_MIN)
+    expect(flyoutPanelWidth(137)).toBe(SIDEBAR_MIN)
+  })
+  it('keeps a usable list width and caps a board view report', () => {
+    expect(flyoutPanelWidth(300)).toBe(300)
+    expect(flyoutPanelWidth(2884)).toBe(SIDEBAR_MAX)
   })
 })

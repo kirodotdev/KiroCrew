@@ -264,6 +264,12 @@ const listeners = new Set<() => void>()
 
 function emit() { for (const cb of listeners) cb() }
 
+/* The width a closing right dock still takes in the chat row until its exit
+ * animation completes (0 when none is exiting). Kept apart from the persisted
+ * state so it never reaches storage or other windows. */
+let rightDockExitWidth = 0
+const exitListeners = new Set<() => void>()
+
 /* ── Hydrate-time reconciliation ──
  * `loadPersisted` restores the tab LIST, not the shells: a tab is only a session
  * id, and the backend is the one that knows whether a PTY still answers to it.
@@ -338,7 +344,9 @@ if (typeof window !== 'undefined') {
       if (e.key === null) volatileNames.clear()
       const wasOpen = state.open
       const wasFullscreen = state.fullscreen
+      const prev = state
       state = loadPersisted(wasOpen, wasFullscreen)
+      reserveExitWidth(prev, state.open)
       if (state.open !== wasOpen) persistOpen(state.open)
       // Fullscreen is this window's flag, like `open`, but it can only be
       // settled down: the adopted layout emptying the panel (open→false) drops
@@ -382,6 +390,10 @@ function set(next: BottomTerminalState) {
   for (const id of removed) volatileNames.delete(id)
   const wasOpen = state.open
   const wasFullscreen = state.fullscreen
+  // Every close path (the close action, the last tab removed, another window's
+  // state) reserves a right dock's width while its exit animation runs;
+  // BottomTerminalPanel releases it when that exit completes. A reopen clears it.
+  reserveExitWidth(state, next.open)
   // A hidden panel cannot be fullscreen: closing it clears the flag so a later
   // reopen is at the grip size, not maximized unasked.
   state = { ...next, fullscreen: next.open ? next.fullscreen : false, tabs: withLiveNames(next.tabs) }
@@ -411,6 +423,26 @@ export function openBottomTerminal(cwd?: string): void {
 export function closeBottomTerminal(): void {
   if (!state.open) return
   set({ ...state, open: false })
+}
+
+/** The reserve for a change from `prev` to a state that is `nextOpen`: a
+ *  closing right dock (not fullscreen) keeps its width, a reopen clears it. */
+function reserveExitWidth(prev: BottomTerminalState, nextOpen: boolean): void {
+  if (nextOpen) setRightDockExitWidth(0)
+  else if (prev.open) setRightDockExitWidth(prev.position === 'right' && !prev.fullscreen ? clampToViewport(prev.width, 'width') : 0)
+}
+
+function setRightDockExitWidth(px: number): void {
+  if (px === rightDockExitWidth) return
+  rightDockExitWidth = px
+  for (const cb of exitListeners) cb()
+}
+/** Called by BottomTerminalPanel once the right dock's exit has finished. */
+export function releaseRightDockExit(): void { setRightDockExitWidth(0) }
+function subscribeExit(cb: () => void): () => void { exitListeners.add(cb); return () => { exitListeners.delete(cb) } }
+function getExitWidth(): number { return rightDockExitWidth }
+export function useRightDockExitWidth(): number {
+  return useSyncExternalStore(subscribeExit, getExitWidth, getExitWidth)
 }
 
 export function toggleBottomTerminal(cwd?: string): void {
@@ -654,6 +686,7 @@ export function useTerminalHydratePending(): boolean {
 /** Test-only: reset the module store and its persisted copy. */
 export function __resetBottomTerminal(): void {
   volatileNames.clear()
+  setRightDockExitWidth(0)
   state = { open: false, fullscreen: false, height: DEFAULT_HEIGHT, width: DEFAULT_WIDTH, position: 'bottom', tabs: [], activeId: null }
   restoredIds = new Set()
   ruling = newRuling(restoredIds)

@@ -72,6 +72,8 @@ let reducedMotion = false
 const changeListeners = new Set<() => void>()
 const queryMatches = (query: string) => {
   if (query.includes('prefers-reduced-motion')) return reducedMotion
+  // These poses report no fold (one viewport segment); useIsMobile.foldTwoPane covers one that does.
+  if (query.includes('viewport-segments')) return false
   const max = /\(max-width:\s*(\d+)px\)/.exec(query)
   if (max) return viewportWidth <= Number(max[1])
   const min = /\(min-width:\s*(\d+)px\)/.exec(query)
@@ -109,6 +111,16 @@ const shellIsPhone = () =>
 
 const LAZY_ROUTE = { timeout: 5000 }
 
+/** Renders App on the chat route and waits until its lazy chunks have all
+ *  loaded, inside act: a suspended chunk resolving after the test's last
+ *  barrier would update App outside act. */
+async function renderChatSettled() {
+  renderWithProviders(<App />, { route: '/chat/slot-a' })
+  const page = await screen.findByTestId('chat-page', undefined, LAZY_ROUTE)
+  await act(async () => { await vi.dynamicImportSettled() })
+  return page
+}
+
 describe('folding a foldable phone with a chat open', () => {
   beforeEach(() => {
     lifecycle.mounts = 0
@@ -118,8 +130,7 @@ describe('folding a foldable phone with a chat open', () => {
 
   it('switches the shell between phone and desktop forms in place and keeps the chat page', async () => {
     setWidth(951)
-    renderWithProviders(<App />, { route: '/chat/slot-a' })
-    const page = await screen.findByTestId('chat-page', undefined, LAZY_ROUTE)
+    const page = await renderChatSettled()
     const shell = screen.getByTestId('dashboard-shell')
     expect(shellIsPhone()).toBe(false)
     fireEvent.change(screen.getByLabelText('draft'), { target: { value: 'half-written reply' } })
@@ -159,8 +170,7 @@ describe('folding a foldable phone with a chat open', () => {
 
     const walk = async () => {
       setWidth(951)
-      renderWithProviders(<App />, { route: '/chat/slot-a' })
-      await screen.findByTestId('chat-page', undefined, LAZY_ROUTE)
+      await renderChatSettled()
       fireEvent.change(screen.getByLabelText('draft'), { target: { value: 'half-written reply' } })
       const seen: Array<[number, boolean]> = []
       for (const w of [594, 385, 669, 382, 951]) {

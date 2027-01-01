@@ -31,7 +31,7 @@ import {
   renameTab, capTerminalName,
   openBottomTerminal, closeBottomTerminal, setBottomTerminalHeight, setBottomTerminalWidth,
   toggleTerminalPosition, toggleTerminalFullscreen, setTerminalFullscreen, useTerminalFullscreen, MIN_WIDTH, MAX_VH, MAX_VW,
-  setTerminalCloseFailed, useTerminalCloseFailed,
+  setTerminalCloseFailed, useTerminalCloseFailed, releaseRightDockExit, isBottomTerminalOpen,
   type TermTab,
 } from '../hooks/useBottomTerminal'
 import { OWNS_SCROLL_X_PROPS } from '../hooks/useTrackpadSwipe'
@@ -857,6 +857,13 @@ export function TerminalDetachedBar() {
  */
 export default function BottomTerminalPanel() {
   const { open, fullscreen, height, width, position, tabs, activeId } = useBottomTerminal()
+  // No exit can complete for a panel that mounts closed (the close happened
+  // while it was unmounted) or one cut short by unmounting, so release the
+  // reserved width on both.
+  useLayoutEffect(() => {
+    if (!isBottomTerminalOpen()) releaseRightDockExit()
+    return releaseRightDockExit
+  }, [])
   // On a phone, a tab restored from an earlier visit has no xterm yet, and
   // building it is the largest block of work in the tap that opens the dock.
   // Build it off screen while the app is idle, only when such a tab exists:
@@ -994,7 +1001,7 @@ export default function BottomTerminalPanel() {
         className={isRight ? 'shrink-0 flex' : 'flex flex-col min-h-0'}
         style={keyboardLift > 0 ? { paddingBottom: keyboardLift } : undefined}
       >
-      <AnimatePresence initial={false} onExitComplete={() => setSliding(false)}>
+      <AnimatePresence initial={false} onExitComplete={() => { setSliding(false); releaseRightDockExit() }}>
       {open && (
         <motion.div
           key={motionKey}

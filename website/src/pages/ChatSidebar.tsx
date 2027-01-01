@@ -1,6 +1,11 @@
 import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 import { useState, useRef, useEffect, memo, useMemo, useCallback, useContext, useId, type SyntheticEvent, type Dispatch, type SetStateAction } from 'react'
 import { readsOffline, readsOfflineNow } from '../lib/offlineReading'
+import { focusComposerElement, queryComposer } from './chat/composerFocus'
+
+// shortcut: React 18 drops a boolean `inert` prop, so it is set as the empty-string
+// attribute; switch to `inert` once the app is on React 19.
+const SQUEEZED_LIST_PROPS = { inert: '', 'aria-hidden': true } as unknown as Record<string, unknown>
 import { LayoutGroup, AnimatePresence } from 'framer-motion'
 import { X, Tag as TagIcon } from 'lucide-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -166,7 +171,7 @@ function ChatSidebarBody({
   // only the binding is scoped, which forces every call site inside this file
   // to say which collection it means.
   slots: slotsProp, history, historyHasMore,
-  defaultAgent, installedAgents, rowAgents, rowChoices, mode, onWidthChange, onDragChange, fillsHost, onSelectSlot, onOpenSlotInNewTab, onOpenSource, onOpenPeerSession, collapsible,
+  defaultAgent, installedAgents, rowAgents, rowChoices, mode, onWidthChange, onDragChange, onFoldLockChange, fillsHost, embedded, onSelectSlot, onOpenSlotInNewTab, onOpenSource, onOpenPeerSession, collapsible,
   onDropSessionRef, onShowSessionInPane, staticRows,
 }: ChatSidebarBodyProps) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
@@ -562,8 +567,8 @@ function ChatSidebarBody({
   } = useBoardColumns()
   // After the columns: only board view may widen the sidebar past SIDEBAR_MAX.
   const {
-    paintedSidebarWidth, rootStyle, sidebarMax, paintedWidthRef, sidebarResize, nudgeSidebar, widenForBoard, restorePreBoardWidth,
-  } = useSidebarResize({ onWidthChange, onDragChange, fillsHost, boardActive: orderedColumns.length > 0 })
+    paintedSidebarWidth, foldLocked, listSqueezed, rootStyle, sidebarMax, paintedWidthRef, sidebarResize, nudgeSidebar, widenForBoard, restorePreBoardWidth,
+  } = useSidebarResize({ onWidthChange, onDragChange, onFoldLockChange, fillsHost, embedded, boardActive: orderedColumns.length > 0 })
   const fullTitlesOnScroll = useFullTitlesOnScrollSetting()
   const needsMeHoverCard = useNeedsMeHoverCardSetting()
   // Which edges of the board's lane strip hide lanes. A window too narrow for
@@ -873,6 +878,30 @@ function ChatSidebarBody({
   } = useLaneCycle({ lineageAvailable, boardLaneActive, folders, lane, setLanePersisted })
 
   const sidebarRootRef = useRef<HTMLDivElement>(null)
+  // A list made inert while focus sat inside it would strand that focus on a
+  // hidden control: hand it to the chat composer, or release it to the page.
+  // When the list is usable again, focus goes back to that control unless the
+  // person has moved it somewhere else, or typed or clicked, in the meantime:
+  // a draft they are writing keeps its focus.
+  useEffect(() => {
+    if (!listSqueezed) return
+    const active = document.activeElement
+    if (!(active instanceof HTMLElement) || !sidebarRootRef.current?.contains(active)) return
+    const composer = queryComposer()
+    if (composer) focusComposerElement(composer)
+    else active.blur()
+    const handedTo = document.activeElement
+    let used = false
+    const markUsed = () => { used = true }
+    document.addEventListener('input', markUsed, true)
+    document.addEventListener('pointerdown', markUsed, true)
+    return () => {
+      document.removeEventListener('input', markUsed, true)
+      document.removeEventListener('pointerdown', markUsed, true)
+      const now = document.activeElement
+      if (!used && (now === handedTo || now === document.body || now === null) && active.isConnected) active.focus()
+    }
+  }, [listSqueezed])
   // Scroll peek (list lanes of a sidebar with a chat beside it); see
   // chat-sidebar/scrollPeek. Desktop-only by design (the
   // narrow-viewport-required exemption): the peek draws a clipped title in
@@ -1246,7 +1275,7 @@ function ChatSidebarBody({
     <>
       <span className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="slot-rename-status">{renameAnnouncement}</span>
       <span className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="folder-rename-status">{folderRenameAnnouncement}</span>
-      <div role="region" aria-label={i18nT('pages.chatSidebar.sessions')} {...uiLocation('sessions.list', sidebarRootRef)} data-row-anim={rowAnimSettled ? 'settled' : 'holding'} onPointerOver={onRootPointerOver} onPointerEnter={() => { pointerInListRef.current = true; if (holdUnreadOrder) setListHovered(true) }} onPointerLeave={e => { pointerInListRef.current = false; releaseHoverPin(); if (holdUnreadOrder || listHovered) setListHovered(false); if (listPressed && e.pointerType !== 'touch') setListPressed(false) }} onPointerDownCapture={e => { if (e.pointerType === 'touch') pressListInside(e) }} onKeyDownCapture={pressListInside} className={`${LIST_SHELL_CLS} flex flex-col shrink-0 relative h-full`} style={rootStyle}>
+      <div role="region" aria-label={i18nT('pages.chatSidebar.sessions')} {...uiLocation('sessions.list', sidebarRootRef)} data-row-anim={rowAnimSettled ? 'settled' : 'holding'} onPointerOver={onRootPointerOver} onPointerEnter={() => { pointerInListRef.current = true; if (holdUnreadOrder) setListHovered(true) }} onPointerLeave={e => { pointerInListRef.current = false; releaseHoverPin(); if (holdUnreadOrder || listHovered) setListHovered(false); if (listPressed && e.pointerType !== 'touch') setListPressed(false) }} onPointerDownCapture={e => { if (e.pointerType === 'touch') pressListInside(e) }} onKeyDownCapture={pressListInside} className={`${LIST_SHELL_CLS} flex flex-col shrink-0 relative h-full`} style={rootStyle} {...(listSqueezed ? SQUEEZED_LIST_PROPS : {})}>
       {/* Scroll peek: full titles in a floating, click-through layer. The
           card itself keeps `sidebarWidth`. */}
       <ScrollPeekLayer titles={peekTitles} />
@@ -1273,6 +1302,7 @@ function ChatSidebarBody({
           rounded-xl radius so the accent bar spans exactly the straight
           segment of the border. `sidebar-resize-handle` stays as the hook the
           mobile overlay and the split-pane host use to hide it. */}
+      {!foldLocked && (
       <ResizeHandle
         handleProps={sidebarResize}
         label={i18nT('pages.chatSidebar.resize_sidebar')}
@@ -1286,6 +1316,7 @@ function ChatSidebarBody({
         // width, and at z-10 it took the inner half of the grip's 6px strip.
         className="sidebar-resize-handle absolute top-0 -right-[3px] h-full z-40"
       />
+      )}
 
       {/* Header — all elements ("Sessions" title, kebab, New button) centered
           on one line 23px from the panel top (1px card border + mt-0.5, then
