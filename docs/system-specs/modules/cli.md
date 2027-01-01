@@ -4130,6 +4130,17 @@ pins the contract.
     line is filed at the stream's own priority, its text unchanged. An
     installed unit keeps its text until `kirocrew service install` re-renders
     it.
+  - **A Windows and a WSL gateway cannot hold one home together.** File locks do
+    not cross between the two systems, so `GatewayLock.acquire` also holds
+    `<home>/gateway-system.lock` open (`gateway_system_guard.py`). Windows opens
+    it for reading and shares reads only, which refuses WSL's open for writing;
+    WSL holds it open for writing, which refuses that open on Windows. The hold ends
+    with the process. Windows always takes it. WSL takes it unless the home is
+    positively on a local Linux disk. No other host does. A start waits up to 3
+    seconds for the file, because another program can have it open for a moment, and
+    then exits 1 with the other system's name. A gateway from before this file
+    existed does not hold it. Deleting the file while a WSL gateway runs ends its
+    protection.
   - **A home another gateway already serves is not retried.** `kirocrew
     gateway` takes `<home>/gateway.lock` before it binds anything. One
     predicate decides whether a refusal is the kind a restart cannot heal:
@@ -4198,7 +4209,8 @@ pins the contract.
     usual), a lock file that cannot be opened or measured or a home that cannot
     be created (a permission gap, a read-only or full filesystem;
     `kirocrew app uninstall` reports this as a failed pointer clear, never as a
-    running gateway), a home that cannot be opened or
+    running gateway), a home the gateway of the other system holds (Windows and
+    WSL on one Windows-drive home, below), a home that cannot be opened or
     measured for directory locks, an flock whose acquirer is gone (a wedged
     inheritor holds it until that process dies), a live acquirer that does not
     hold the port (a sibling still starting, or one shutting down that has

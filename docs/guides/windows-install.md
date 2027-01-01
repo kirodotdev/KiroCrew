@@ -745,6 +745,13 @@ The WSL gateway listens on port 5476, the same default as the Windows desktop
 app. Quit the desktop app first, or start the WSL gateway on another port with
 `KIROCREW_PORT=5477 kirocrew gateway`.
 
+Each install keeps its own data home by default. If you point both at one folder on a
+Windows drive with `KIROCREW_HOME`, only one gateway can run at a time. The second one
+does not start, and says which system has the folder. Stop the first gateway to change
+over, or give each install its own folder. A WSL service that gave up while Windows had
+the folder stays stopped until you start it again. Update both installs: an older one does not
+check. This was tested with WSL 2 on Windows Server 2025, not on Windows 11.
+
 ### Windows interop in the WSL install
 
 WSL 2 lets Linux programs start Windows programs. The sandbox of the Linux
