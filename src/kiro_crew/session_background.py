@@ -43,11 +43,13 @@ from kiro_crew.metrics.sessions import (
 )
 from kiro_crew.session_allocation_parts.companions import sandbox_tier_tightened
 from kiro_crew.session_cleanup import SessionCleanup
+from kiro_crew.session_cleanup_leftovers import spawned_start_id
 from kiro_crew.session_rss_rebound import (
     RSS_SETTLE_SECS,
     RssFootprint,
     RssRecycle,
     judge_rss_reading,
+    own_footprint,
     prune_rss_records,
 )
 from kiro_crew.start_priority import PrioritySemaphore, StartPriority
@@ -1338,7 +1340,8 @@ class BackgroundSessionRuntime:
             return None
         now = time.monotonic()
         prune_rss_records(self.state, now, {pid})
-        footprint = self.state.rss_footprints.get(pid)
+        start_id = spawned_start_id(self._owner._sessions.get(background_key))
+        footprint = own_footprint(self.state, pid, start_id)
         if (
             footprint is not None
             and not footprint.settled
@@ -1351,6 +1354,7 @@ class BackgroundSessionRuntime:
             pid,
             rss,
             ceiling,
+            start_id,
             now=now,
             tick=SessionCleanup.MAX_TICK_INTERVAL_SECS,
             logger=self._deps.logger,
