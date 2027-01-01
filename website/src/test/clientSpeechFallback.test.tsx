@@ -315,6 +315,30 @@ describe('playback owner client fallback (#22710)', () => {
     expect(playedSince(Infinity)).not.toContain('The reply said on the client.')
   })
 
+  it.each(['ends it', 'begins the next'])('notes its line as the loudspeaker plays it: over when the engine %s, and surely as late as that one is', how => {
+    _resetSpoken()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.stubGlobal('AudioContext', class { state = 'running'; baseLatency = 0.25; outputLatency = 0.5; close = vi.fn().mockResolvedValue(undefined) })
+      const { spoken } = installSpeechSynthesis()
+      const ws = mount({ slot: ACTIVE, request_id: 'rq-late', clientFallback: true, text: 'The reply said on the client.' })
+      const fails = (request_id: string) => act(() => { ws.simulateMessage({ type: 'voice_error', data: { slot: ACTIVE, request_id, code: 'voice_unavailable' } }) })
+      fails('rq-late')
+      const began = Date.now()
+      act(() => { spoken[0].onstart?.() })
+      vi.setSystemTime(began + 2_000)
+      if (how === 'begins the next') {
+        act(() => { window.dispatchEvent(new CustomEvent('voice-synthesis-start', { detail: { slot: ACTIVE, request_id: 'rq-next', clientFallback: true, text: 'And another one.' } })) })
+        fails('rq-next')
+      }
+      act(() => { if (how === 'ends it') spoken[0].onend?.(); else spoken[1].onstart?.() })
+      expect(linesSince(began + 2_000)[0]).toMatchObject({ forms: ['The reply said on the client.'], from: began + 750, over: began + 2_750 })
+      expect(linesSince(began + 2_001).map(({ said }) => said)).toEqual(how === 'ends it' ? [] : ['And another one.'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps how the gateway reads it also where the HTTP failure comes first', async () => {
     _resetSpoken()
     const { spoken } = installSpeechSynthesis()

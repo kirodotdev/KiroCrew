@@ -5,9 +5,9 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from '@testing-library/react'
-import { deliver, disarmForSend, endHandsFreeSessionCase, field, flush, mount, openSession, replyPlayed, resetHandsFreeSessionCase, say, startsPlaying, stopsPlaying, stopVoice, voice } from '../../test/handsFreeSessionSetup'
+import { deliver, disarmForSend, endHandsFreeSessionCase, field, flush, fx, mount, openSession, replyPlayed, resetHandsFreeSessionCase, say, startsPlaying, stopsPlaying, stopVoice, voice } from '../../test/handsFreeSessionSetup'
 import { noteReplyComplete, noteSpoken, noteVoiceCut, noteVoiceIdle, noteWords, PERSON_WAIT_MS, personPauses } from '../../lib/spokenLines'
-import { BARGE_IN_LEVEL, ECHO_TAIL_MS, LATE_WORDS_MS, ROLL_AFTER_MS, ROLL_LATEST_MS, SOUND_WITHOUT_WORDS_MS, SPEECH_ONSET_LEVEL } from './handsFree'
+import { BARGE_IN_LEVEL, BARGE_IN_SPEECH_MS, BARGE_IN_STOP_MS, ECHO_TAIL_MS, LATE_WORDS_MS, ROLL_AFTER_MS, ROLL_LATEST_MS, SOUND_WITHOUT_WORDS_MS, SPEECH_ONSET_LEVEL } from './handsFree'
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
@@ -130,10 +130,10 @@ describe('hands-free session: the agent\'s own voice is never sent by itself', (
     act(() => noteVoiceIdle())
   }
   /** *words* come and end now; the recognizer says that their sound began at *began*. */
-  const hears = async (view: ReturnType<typeof mount>, words: string, began?: number) => {
+  const hears = async (view: ReturnType<typeof mount>, words: string, began?: number, nextBegan = false) => {
     act(() => voice.setPartial(words))
     field.current = words
-    act(() => view.result.current.onEndpoint(false, began))
+    act(() => view.result.current.onEndpoint(nextBegan, began))
     await flush()
   }
 
@@ -417,6 +417,157 @@ describe('hands-free session: the agent\'s own voice is never sent by itself', (
     stopsPlaying(view)
     await hears(view, said)
     expect(deliver.mock.calls).toEqual([[said]])
+  })
+
+  // A correction has most of the words of its line. Times are from the line's end: when each of its sounds began and
+  // ended, when its words came (*came*, else with the endpoint), and when the next line was read (*next*). The
+  // loudspeaker plays *late* ms after the player, as the browser says, and null where it does not. The player may
+  // have *waited* for it.
+  const DOOR = 'Close the back door.'
+  const CORRECTION = "Don't close the back door."
+  const MISHEARD = 'Lows the back door.'
+  const LATE = 700
+  it.each<[string, string, [number, number][], boolean, { came?: number; next?: number; nextBegan?: boolean; late?: number | null; waited?: boolean }?]>([
+    ['goes when its sound went on after the voice ended', CORRECTION, [[-800, ECHO_TAIL_MS + 1]], true],
+    ['goes when it began once the voice had ended', CORRECTION, [[100, ECHO_TAIL_MS + 100]], true],
+    ['goes with pauses in it, when one part of it is long enough', CORRECTION, [[-800, -500], [200, ECHO_TAIL_MS + 200], [1_000, 1_100]], true],
+    ['goes when the next line is read before its endpoint', CORRECTION, [[-800, ECHO_TAIL_MS + 100]], true, { came: ECHO_TAIL_MS + 150, next: ECHO_TAIL_MS + 200 }],
+    ['is taken for the voice when its sound ended with it', CORRECTION, [[-800, ECHO_TAIL_MS]], false],
+    ['is taken for it when the meter did not hear it', CORRECTION, [], false],
+    ['heard wrongly, with a short noise behind it, is the voice', MISHEARD, [[-800, 0], [400, ECHO_TAIL_MS + 399]], false],
+    ['heard wrongly, with a long noise before it, is the voice', MISHEARD, [[-3_000, -2_100]], false],
+    ['heard wrongly, in a noise that does not end, is the voice', MISHEARD, [[-800, Infinity]], false],
+    ['heard wrongly, with a long noise that goes on once its words came, is the voice', MISHEARD, [[-800, ECHO_TAIL_MS + 200]], false, { came: 100 }],
+    ['heard wrongly, with a noise behind it that was short when its words came, is the voice', MISHEARD, [[-800, 0], [300, 1_000]], false, { came: 600 }],
+    ['heard wrongly, with the next phrase begun behind it, is the voice', MISHEARD, [[-800, 0], [800, 1_500]], false, { nextBegan: true }],
+    ['with no other word in it is the voice', 'The back door.', [[-800, ECHO_TAIL_MS + 200]], false],
+    ['heard wrongly, from a loudspeaker that plays late, is the voice', MISHEARD, [[LATE - 2_000, LATE]], false, { late: LATE }],
+    ['heard wrongly, where nothing says how late it plays, is the voice', MISHEARD, [[LATE - 2_000, LATE]], false, { late: null }],
+    ['heard wrongly, where the player did not wait for a late loudspeaker, is the voice', MISHEARD, [[LATE - 2_000, LATE]], false, { late: LATE, waited: true }],
+    ['goes when its sound went on after the voice ended in a late loudspeaker', CORRECTION, [[LATE - 800, LATE + ECHO_TAIL_MS + 1]], true, { late: LATE }],
+    ['in part, as a phrase of its own from a late loudspeaker, is the voice', 'The back door.', [[ECHO_TAIL_MS + 50, LATE]], false, { late: LATE }],
+  ])('what is said over a line %s', async (_what, words, sounds, goes, { came, next, nextBegan, late, waited } = {}) => {
+    const view = mount()
+    await openSession(view)
+    const end = Date.now() + 4_000
+    const events: [number, () => void][] = [[-2_000, () => startsPlaying(view, DOOR, late)], [0, () => stopsPlaying(view, late, waited)]]
+    for (const [from, until] of sounds) {
+      events.push([from, () => act(() => voice.setLevel(SPEECH_ONSET_LEVEL))])
+      if (until < Infinity) events.push([until, () => act(() => voice.setLevel(0))])
+    }
+    if (came !== undefined) events.push([came, () => act(() => voice.setPartial(words))])
+    if (next !== undefined) events.push([next, () => startsPlaying(view, 'Lock the gate.')])
+    for (const [when, run] of events.sort(([a], [b]) => a - b)) {
+      wait(end + when - Date.now())
+      run()
+    }
+    wait(700)
+    await hears(view, words, undefined, nextBegan)
+    expect(deliver.mock.calls).toEqual(goes ? [[words]] : [])
+  })
+
+  it.each(['One, pull weeds, two, Sunday.', '1, pull weeds, 2, Sunday.'])('a list with a long noise behind it is the voice, its numbers in words or not: %s', async heard => {
+    const view = mount()
+    await openSession(view)
+    for (const [line, words] of [['1, Pull weeds.', 'one, Pull weeds.'], ['2, Sunday.', 'two, Sunday.']]) {
+      noteWords(line, words, 'reading')
+      startsPlaying(view, line)
+      wait(1_000)
+      act(() => voice.setPartial('One,'))
+    }
+    stopsPlaying(view)
+    wait(300)
+    act(() => voice.setLevel(SPEECH_ONSET_LEVEL))
+    wait(ECHO_TAIL_MS + 100)
+    act(() => voice.setLevel(0))
+    wait(700)
+    await hears(view, heard)
+    expect(deliver).not.toHaveBeenCalled()
+  })
+
+  it('two lines heard as one sentence are the voice, though the meter hears only a long noise over the end of the second', async () => {
+    const view = mount()
+    await openSession(view)
+    const began = Date.now()
+    startsPlaying(view, 'Please.')
+    wait(1_000)
+    startsPlaying(view, DOOR)
+    wait(ECHO_TAIL_MS + 100)
+    act(() => voice.setLevel(SPEECH_ONSET_LEVEL))
+    wait(1_000)
+    stopsPlaying(view)
+    wait(ECHO_TAIL_MS + 100)
+    act(() => voice.setLevel(0))
+    wait(700)
+    await hears(view, 'Please close the back door.', began)
+    expect(deliver).not.toHaveBeenCalled()
+  })
+
+  it.each([[ECHO_TAIL_MS + 100, true], [100, false]])('a correction that stops the voice and goes on for %i ms more is sent: %s', async (more, goes) => {
+    const view = mount()
+    await openSession(view)
+    startsPlaying(view, DOOR)
+    wait(700)
+    act(() => voice.setLevel(BARGE_IN_LEVEL))
+    wait(BARGE_IN_SPEECH_MS + BARGE_IN_STOP_MS)
+    expect(fx.stopSpeaking).toHaveBeenCalledTimes(1)
+    noteVoiceCut(true)
+    stopsPlaying(view)
+    wait(more)
+    act(() => voice.setLevel(0))
+    wait(700)
+    await hears(view, CORRECTION)
+    expect(deliver.mock.calls).toEqual(goes ? [[CORRECTION]] : [])
+  })
+
+  it('a line that a late loudspeaker still plays does not stop the next one', async () => {
+    const view = mount()
+    await openSession(view)
+    startsPlaying(view, DOOR, LATE)
+    wait(2_000)
+    startsPlaying(view, 'Lock the gate.', LATE)
+    wait(300)
+    act(() => voice.setLevel(BARGE_IN_LEVEL))
+    wait(ECHO_TAIL_MS - 200)
+    act(() => voice.setPartial('the back door'))
+    wait(BARGE_IN_SPEECH_MS + BARGE_IN_STOP_MS)
+    expect(fx.stopSpeaking).not.toHaveBeenCalled()
+  })
+
+  it('the words of a line that a late loudspeaker has yet to play are the person\'s, and stop the voice', async () => {
+    const view = mount()
+    await openSession(view)
+    startsPlaying(view, 'Lock the gate.', LATE)
+    wait(2_000)
+    startsPlaying(view, DOOR, LATE)
+    act(() => voice.setLevel(BARGE_IN_LEVEL))
+    wait(BARGE_IN_SPEECH_MS)
+    act(() => voice.setPartial('the back door'))
+    wait(BARGE_IN_STOP_MS)
+    expect(fx.stopSpeaking).toHaveBeenCalledTimes(1)
+  })
+
+  // A media element says that it ended once the loudspeaker is through (Chromium's), the PCM player before that.
+  it.each([
+    ['PCM player', 0, 100, true],
+    ['media element', 0, 100, true],
+    ['media element', LATE, 100, true],
+    ['PCM player', LATE, LATE + 100, true],
+    ['PCM player', LATE, LATE, true],
+    ['PCM player', LATE, 100, false],
+  ])('a question that the %s ended, with the loudspeaker %i ms late, is answered with a word of its own %i ms after: %s', async (player, late, began, goes) => {
+    const view = mount()
+    await openSession(view)
+    noteSpoken('Notes or Mail?')
+    noteReplyComplete()
+    startsPlaying(view, 'Notes or Mail?', late)
+    wait(2_000)
+    stopsPlaying(view, late, player === 'media element')
+    act(() => noteVoiceIdle())
+    wait(began)
+    act(() => voice.setLevel(SPEECH_ONSET_LEVEL))
+    await hears(view, 'Mail')
+    expect(deliver.mock.calls).toEqual(goes ? [['Mail']] : [])
   })
 
   it('an answer that sounds like the question goes, as it began after it', async () => {
