@@ -447,3 +447,5 @@ src/kiro_crew/workflows/runner_errors.py	L4
 src/kiro_crew/workflows/service.py	L4
 src/kiro_crew/workflows/shared_nodes.py	L4
 src/kiro_crew/start_priority.py	L3
+src/kiro_crew/session_peer_lookup_fabric.py	L7b
+src/kiro_crew/dashboard/token_auth_callers.py	L9
