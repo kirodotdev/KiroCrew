@@ -503,6 +503,16 @@ exposure above until the move is safe for that writer (item 3 of
 `test_sqlite_wal.py::TestNetworkFilesystem` and `TestMemoryStoreOpen`, and by
 `test_vector_memory_wal_split.py`.
 
+**Page cache for `memory.db` on a network filesystem.** In rollback-journal mode every
+statement takes a file lock, and an NFS client empties its cache of the file when a lock
+is taken. SQLite's default page cache (about 2 MB) then fetches a statement's pages from
+the server again, one round trip per page. So a memory store that is not in WAL and sits on
+a network mount raises its shared connection's `cache_size` to
+`sqlite_wal.NETWORK_PAGE_CACHE_KIB` (256 MiB, allocated only as pages are read). SQLite
+checks the file's change counter before it trusts a cached page, so a commit by another
+connection or process empties the cache and the next read goes back to the server.
+Pinned by `test_sqlite_wal.py::TestMemoryStoreOpen`.
+
 ### Named stores and backup paths
 
 Named V1 keeps its existing Markdown, JSONL and separate derived FTS layout.
