@@ -101,7 +101,9 @@ class _Chat:
     def start_turn(self) -> None:
         before = frozenset(row["ts"] for row in self.rows)
         self.turns = [
-            SimpleNamespace(slot=slot, client=self.client, _rows_before_turn=before)
+            SimpleNamespace(
+                slot=slot, client=self.client, _rows_before_turn=before, _turn_tool_calls=0
+            )
             for slot in self.slots
         ]
 
@@ -267,16 +269,21 @@ def test_the_table_answers_as_the_walks_over_a_chat_s_life(seed, monkeypatch) ->
             chat.check(rng.choice(CALLS))
 
 
-def test_a_turn_that_looks_up_no_call_is_noted_without_a_table(monkeypatch) -> None:
-    """Its rows are those of a refused approval, say, and are noted once, at its end."""
+def test_a_turn_that_makes_no_call_is_noted_without_a_table(monkeypatch) -> None:
+    """Its rows are those of a refused approval, say, and are noted once, at its end. The
+    noting of its first call makes the table the call's questions then read."""
     chat = _Chat(monkeypatch, rows=6)
     chat.rows.append(chat.row())
     chat.both(tool_rows._note_turn_tool_rows)
     walk, table = (slot._tool_row_sessions for slot in chat.slots)
     assert table == walk and len(walk) == 1
     assert tool_rows_fabric._TABLE not in vars(chat.turns[1])
-    chat.check(CALLS[0])
+    chat.rows.append(chat.row())
+    for turn in chat.turns:
+        turn._turn_tool_calls = 1
+    chat.both(tool_rows._note_turn_tool_rows)
     assert tool_rows_fabric._TABLE in vars(chat.turns[1])
+    chat.check(CALLS[0])
 
 
 @pytest.mark.parametrize("mids", [None, [], ["m1"], ["m1", "m3"], ["m3", "left the chat"]])
