@@ -17,6 +17,9 @@
  * answers the next card at once, and is not spent on bringing them back. So the presses on
  * this computer are counted as the keys go, and again as such a click goes down: it is the
  * only one since, or the keys were elsewhere. With no count, they were.
+ *
+ * A press that brought the keys and has no use for them, a drag of the icon's grip, has them
+ * on loan (`lend`): they go back as it ends, whatever is up here, with the count of its own press.
  */
 import { useCallback, useEffect, useRef } from 'react'
 import { api } from '../../api/client'
@@ -52,11 +55,16 @@ export interface KeysBackInputs {
 /** Whether the click that brings the keys now does what any click does. Null when the panel
  *  did not give them back since they were here. */
 export type KeysStillHere = () => Promise<boolean> | null
+/** Called as the press that brought the keys goes down. What it answers gives them back; *more*: how
+ *  often the person pressed here since. */
+export type LendKeys = () => (more: number) => void
 
-export function useKeysBack({ works, cardUp, words, sent, attention: { attended, held, letGo }, giveKeys }: KeysBackInputs): KeysStillHere {
+export function useKeysBack({ works, cardUp, words, sent, attention: { attended, held, letGo }, giveKeys }: KeysBackInputs): { keysStillHere: KeysStillHere; lendKeys: LendKeys } {
   const free = works && !cardUp && !held && !words
   const now = useRef(free)
   now.current = free
+  const working = useRef(works)
+  working.current = works
   /** The keys that are down, by their code: their repeats, an Enter's too, would go to the
    *  other window. */
   const down = useRef(new Map<string, string>())
@@ -136,9 +144,20 @@ export function useKeysBack({ works, cardUp, words, sent, attention: { attended,
     if (free && !(went && last.current === 'key')) void give()
   }, [free, cardUp, works, words, letGo, give])
   useEffect(() => { if (!attended) void give() }, [attended, give])
-  return useCallback(() => {
+  const keysStillHere = useCallback(() => {
     const before = until.current
     until.current = null
     return before === null ? null : presses().then(count => count === before + 1)
   }, [])
+  const lendKeys = useCallback(() => {
+    until.current = null
+    let count: number | null = null
+    if (working.current) void presses().then(now => { count = now })
+    return (more: number) => {
+      // One that is not here by now could hold a press elsewhere, too.
+      until.current = count === null ? null : count + more
+      giveKeys?.()
+    }
+  }, [giveKeys])
+  return { keysStillHere, lendKeys }
 }

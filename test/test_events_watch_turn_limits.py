@@ -84,6 +84,7 @@ def _restart(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     for kept in (
         mcp_watch_turns._RUNNING,
         mcp_watch_turns._KEPT,
+        mcp_watch_turns._ENDED,
         mcp_watch_turns._SOURCE,
         mcp_watch_turns._HELD,
         mcp_watch_turns._HELD_READ,

@@ -1083,11 +1083,17 @@ def _client_factory(url: str) -> ClientFactory:
     async def make() -> Any:
         import aiohttp
 
-        from kiro_crew.mcp_gateway.resource_holder_http import vetted_connector
+        from kiro_crew.mcp_gateway.resource_holder_http import (
+            _bounded_cookie_jar,
+            vetted_connector,
+        )
 
         connector = (await vetted_connector(url, limit=_CONNECTIONS))()
         return aiohttp.ClientSession(
             connector=connector,
+            # One client serves every chat on the share: what the server sets is kept
+            # within the same bound as the resource holder's own link.
+            cookie_jar=_bounded_cookie_jar(aiohttp),
             timeout=aiohttp.ClientTimeout(total=None, sock_read=READ_TIMEOUT_SECS),
         )
 

@@ -10003,6 +10003,11 @@ chat meanwhile wins. A Stop, or Computer Use turned off, meanwhile is still answ
   calls the engine judges as the chat's. A routine opens its chat in `desktop_routine`, on the default
   model and on Normal or its own Trust, and a job refuses Approve for me. Pinned by
   `test_desktop_chat_defaults.py`.
+- *After the app's Quit.* A chat in Approve for me goes on in it, given here or picked in the
+  chat, whatever new chats start on by then ([security](security.md), "What ends them"; decision
+  [2026-12-31](../../decisions/2026-12-31-after-the-app-quits-an-ask-kiro-crew-chat-goes-on-in-approve-for-me.md)).
+  A policy, a governance profile or an engine that holds the mode off at the Quit or at a later
+  start ends it for good. Any other mode, Reads given here included, ends as any chat's does.
 
 An ask while the desktop chat's turn runs
 answers 409 `desktop_agent_busy`; with Computer Use off, 409 `computer_use_off`. With
@@ -10022,8 +10027,7 @@ the person speaks: the saved session is resumed, else (after a reset, or when no
 the last start before it expired) a fresh one is started. That is the case of a person who
 stays in one chat and comes back after `session.timeout_secs`. It is the chat's own session under its own key, never a pooled one,
 so its first tool list holds the desktop agent's tools. It sends no prompt, seats no
-context, starts no run and opens no chat: a first ask and New open theirs at the ask, and it starts there. A summon with
-`{"new": true}`, which the panel sends while New is chosen, starts nothing. The start runs
+context and starts no run. The start runs
 in the background, so the summon's answer never waits for it. Nothing starts
 while Computer Use or the preview is off, once a newer summon arrived, or while the chat's
 session is live or starting or its turn runs, and the eager start's own limits hold (the
@@ -10031,6 +10035,50 @@ host's memory, the memory-pressure hold, the back-off, and the 10-minute end of 
 session nobody used). On kiro-cli with Tool Search on a saved session is not resumed ahead
 (`resume_takes_tool_search_replay`). A request that a fast run finishes ("Fast runs" below)
 claims no session: one started ahead stays idle for the next request, or ends as above.
+
+**The next chat is made and started as New is chosen** (`dashboard/desktop_next_chat.py`). The
+panel summons with `{"new": true}` when the person presses New, and at every summon while New
+is chosen. Such a summon, and one with no desktop chat yet, makes the chat that the next ask
+opens and starts its session in the background, as above, so that the five seconds of a start
+pass while the words are typed or said. `ask` takes that chat, with nothing left to read or to
+save, and the person's words are the first thing sent in it. So does an `ask` for a new chat that
+waits its turn: the panel then stays with the run that goes on. There is one at a time: a second
+New finds it and keeps it.
+
+Until it is taken it is in no list. It stands among the conductors' ready workers
+([session control](session-control.md)), so the session list, the pushed rows, the session
+tools and the open-tab snapshot leave it out, a model or a mode picked for all chats passes it
+over, its title names nothing, a restart does not bring it back, and the panel's current chat is
+still the one before. Its start writes its transcript's first line, and an agent's `list_sessions`
+and Recents in the command palette leave out every chat that was never used (no title and no
+message). That line is deleted as the chat is closed unused and as the gateway stops
+(`ready_worker.forget`), so there is nothing for an agent to revive. Only a gateway that is killed
+leaves it, and with `dashboard.restore_sessions` on, which opens every recent transcript, the
+next one brings it back as an empty chat. It is made with the panel's defaults and its
+mode is on record first (`desktop_chat_defaults.opening`), because Approve for me belongs to
+the engine's process and cannot be added to a running one. The model can: where only this
+chat's own start brought the account's model list, the session is put on the model the panel
+prefers as the start ends (`desktop_chat_defaults.model_now`), and nobody takes the chat
+meanwhile. A question that comes before that start ends runs on the default model, as the
+first one after a start of the gateway does without this.
+
+It is closed, with its engine, when
+- what it was made with has changed: the config or the policy in force (the folder, the
+  agent, the memory mode, the harness and the panel's defaults come from there), a mode set
+  for every chat, the signed-in account or an MCP server (`usable`; the last two by
+  `SessionManager.prestart_stamp`). The ask judges this, so a changed one is never taken, and
+  so does a look every 30 s;
+- New was chosen last 10 minutes ago (`KEPT_SECS`), or Computer Use was turned off;
+- its start gave no session: the host was short of memory by the eager start's own limits, or
+  the engine did not come up;
+- its session could not be put on the panel's model, or the account's list lacks the one the
+  person set.
+The ask then opens a chat as it does without one. A row that the gateway writes into it unasked,
+a notice or an error, is no use of it: it is then closed and not taken (`ready_worker.is_unused`).
+A close that fails, or that somebody else has begun, is tried again, and the chat stays in no
+list until it is gone. Only a message that reached it makes it an ordinary chat. None is made while `session.eager_spawn` is off, with
+`MAX_LIVE_SLOTS` chats open, or once a question came first (`DesktopAgent.asks`), one that waits
+included.
 
 **The chat that New leaves is given up soon.** A new chat has an engine and servers of its
 own, and the old ones would wait for `session.timeout_secs`. So the ask that opens it marks
@@ -10611,9 +10659,9 @@ loop. Each change of the run or its session pushes
 (`deliver_ws_host_owners`, the envelope every owner frame uses); a teammate's socket
 gets none. The frame carries no pixels and no window text beyond the app name.
 
-**The panel** (`website/src/pages/desktop-agent/`) is a round icon of 112 pt and, beside
+**The panel** (`website/src/pages/desktop-agent/`) is a round icon, 112 pt until the person gives it another size, and, beside
 it, a pill that comes and goes, on a transparent window that takes the size of what it
-shows. The icon has one size and one place: it never moves and never changes its size. The pill
+shows. The icon has one place, and no face changes its size: only the person does. The pill
 starts 8 pt to its right, 44 pt tall and centered on it; one taller than the icon starts at the window's top and
 makes the window as tall as itself. The pill shows one of four faces (`useIslandView`):
 
@@ -10626,6 +10674,28 @@ makes the window as tall as itself. The pill shows one of four faces (`useIsland
 
 The repository owner decided this shape on 2026-12-29, in place of a smaller icon inside the faces, a Stop in view through a whole run and
 a list of the run's steps. A run's steps are in the chat on the dashboard and nowhere on the panel.
+
+**The icon's size.** The person drags a small grip at the icon's lower right edge
+(`DesktopAgentIconGrip.tsx`), inside its round, or over the edge of one below 68 so that it is clear of the
+ghost. It shows while the pointer is on the icon, with its name as a tooltip where macOS draws one (the active app's): outward the
+icon is larger, inward smaller, from 36 to 224 of the page's pixels and never more than the display
+holds with Stop beside it, and it stays centered where it is. Its top stays too; one lower than the pill's row of 44 shrinks
+toward the middle of that row, so it stays level with the words beside it. A double press gives 112 back. The grip is a slider with a name and a
+value, the stop after the icon for Tab, and the arrow keys, Home and End change it; Settings has no row for it. What is
+pressed on the grip is never pressed on the icon: it opens, stops and answers nothing. The pill keeps its size and its place
+beside the icon. The owner asked for it on 2026-12-31.
+The shell keeps the one number (`desktopAgent.iconSize`, for every display; `orbSize` reads anything but a whole
+number from 36 to 224 as 112). The page asks for it before it draws, and is answered at once, the panel alone
+(`desktopAgentAPI.iconSize()`), and it tells with each size of the panel how large it draws the icon
+(`icon`), which is what the shell centers. A page that tells none is centered for 112, and on a shell that
+says none the page draws 112 and has no grip.
+Another size moves the window's left edge, which the shell and the page draw in two processes, so a drag
+does not move it at each step. As one begins the window takes the room of the largest icon and the widest
+pill, once, the page draws the icon in the middle of the largest one's place, and only the page
+draws the steps (`iconSizer.ts`). The clear part still lets clicks through. However the drag ends (released, the pointer
+lost, Escape, which gives the size from before back, the panel hidden, a display changed) the window takes the icon's own size again.
+Known limit: as it does, one frame can show the icon and the pill beside their place, with the window at one
+size and the page at the other (seen in 3 of 12 drags on a Mac, about 14 ms).
 
 **When a face shows.** One hook rules it (`useAttention`, `attended`), and
 every other rule reads that. The person attends while
@@ -10711,8 +10781,8 @@ During a run the button is the word `Hide`, a little apart from Stop and Pause, 
 A person who hides the panel during one can still stop it with the shortcut (while only sub-agents work, the first press shows the run and the next stops) or with Stop in the menu bar's menu; a card that waits puts the bell on the menu bar item, and Ask in its
 menu brings the panel back, where pointing at it or pressing it opens the card. The click that
 activates the panel, while the keys are elsewhere, does nothing on the page but on this
-button, on the icon and a run's line, which open what they stand for, and on the field, which takes the keys (`write`), since a hover brings the field before the panel has them: a person may click only to get to the panel, and Send, a choice or Allow under the
-pointer would act. macOS hands the window that click (`acceptFirstMouse`), and
+button, on the icon and a run's line, which open what they stand for, on the icon's grip, which it drags, on the field, which takes the keys (`write`), since a hover brings the field before the panel has them, and on a card the person had in sight and went to (below): a person may click only to get to the panel, and Send, or a choice or Allow that just came under the
+pointer, would act. macOS hands the window that click (`acceptFirstMouse`), and
 `panel-window.js` stops its press (`before-mouse-event`), one each time the panel gets the
 keys by a click, heard without them or within 200 ms after them; keys the shell gave itself
 (`show`) stop none. Both the contents and the window tell of the keys, since either can stay
@@ -10730,8 +10800,19 @@ release once it came, as a click of its own (`sendInputEvent`, `panel-window.js`
 does what any click does, so the time in which a new card takes no click holds for it, and a control in that time
 is not pressed. When another control stands at that place by then, or the same one with another name (Resume where Pause was), it is not sent. The app answers whether it sent it; if not, the page does what a click that only activates does. Any other count, no answer, or one that comes after 800 ms leaves the keys elsewhere,
 and the click only activates. So it does when the person clicks or presses a key on the panel before the answer: that press is the page's own at once, and the one before does nothing any more, neither as a click nor as the act of the control it was on. The click keeps its count, so the rest of a double-click that began on the card before is known as that (`usePressArm`). A busy computer needed up to 431 ms for the count, so the wait is no shorter; the keys go back that much later too, 800 ms at most. An event the gateway posted to the whole session counts, and one it
-posted to an app does not. A click that brings the keys to a panel that had not given them up by itself reads no count.
- It marks the press as input on the
+posted to an app does not. A click that brings the keys to a panel that had not given them up by itself reads no count, but one on the icon's grip, for the click after it.
+**A card in sight takes the activating click**, wherever the keys were: on an approval and on a question it is
+sent to the page in the same way, and does what any click does, once the card was in sight as it is for more than a
+second (`IN_SIGHT_MS`) at the press and the pointer came onto it since, early or late in that time or after it (`firstClickCounts` in `pressArm.tsx`, which `useFirstClick`
+asks before any count). The second starts over with the time in which a card takes no press (`usePressArm`,
+below), so also at the end of the surface's growth, and at a change of any word on the card or of the place of a choice. A card
+that came, moved, scrolled, changed its words, took another's place or came back into view under the pointer
+takes no such click until the pointer went off it and came back. A pointer that goes to a card while the surface still grows to it
+came onto it, unless it rested where the card slides to. The page hears nothing of a pointer that rests, so it asks
+the app where it is (`desktop-agent:pointer-at`, `panel-window.js` `pointerAt`) as a card comes or changes, and
+as the pointer moves off it. With no answer, or an older app, the click only activates. So it does on the permissions card, on
+Send and on the rest of the panel.
+The page marks the activating press as input on the
 panel, or the takeover check would pause a run for it, and does what the control does if both places
 are on it (`useFirstClick`), on the still copy too while that covers a face that waits. An older page hears nothing and an older app sends nothing,
 so there such a click only activates the panel. While a recording the shortcut sent is still
@@ -10764,7 +10845,7 @@ button's accessible description, and the face's last row once the pointer or a k
 focus was on the button for 500 ms (`HIDE_TIP_MS`). It is a row and not a tooltip: a bubble
 of the page is cut at the small window's edge, and macOS shows a native one only for the
 active app, which Kiro Crew is not while the panel rests over another. It is no wider than
-its face, so the button stays under the pointer. The pill keeps its top from the moment the pointer comes onto the button (`HideTip.top`), and grows down for the line. Beside two other buttons of the row, or the voice's stop, a hairline drawn with the button sets it apart.
+its face, so the button stays under the pointer. The pill keeps its top from the moment the pointer comes onto the button (`HideTip.top`), and grows down for the line; another size of the icon centers it again. A pill that grows tall in that place can pass the window's 360 pt, and its end is cut. Beside two other buttons of the row, or the voice's stop, a hairline drawn with the button sets it apart.
 
 A click on the panel makes Kiro Crew the active app, whatever it lands on. macOS lets a click
 pass without that only on a real `NSPanel`, whose own start sets the window server's bit for
@@ -10800,7 +10881,8 @@ runs and a request that waits: once it is through it lets go of the field, unles
 used the field again meanwhile. Never while the person asked for the panel or is in its
 field (`useAttention` `held`), while the field has words, while a card is up, or while a key is down, since the
 repeats of an Enter would go to the other app. A card that was answered by a key or a screen reader gives nothing back,
-so who uses no pointer answers the next one the same way. That holds from the second card on: the first one after a
+so who uses no pointer answers the next one the same way. A press on the icon's grip that brought the keys gives them back as it ends,
+whatever is up (`lendKeys`), and the next click, on Stop or a card, is a click as any other, as after the rest here. That holds from the second card on: the first one after a
 message comes when the keys went back with that message (Known limits). What the person does in the panel while the count is read, or while macOS is asked for that app, keeps the keys. `front-return.js` `giving` knows where they go:
 
 | The panel got its keys by | Then |
@@ -10873,8 +10955,8 @@ tinted 28 pt circle with no edge); then come the words, at 14 pt, and the field'
 The page has one number for the icon, `--da-orb-zoom` (`desktopAgentIsland.css`): what is
 in it is drawn for 36 pt and zoomed (`zoom`, so it is laid out and drawn sharp at its size,
 its moves included), and the icon's size follows as `--da-orb`. The
-lengths of the ring and the art below are the ones before the zoom. The shell has its own,
-`PANEL_ORB_SIZE` (112), and a test holds the two together. A page and a shell of different ages stand off the display's center by at most half the difference of their icons, and the page's size counts: a page from before has a window as small as its own icon in a new app, and an old app's first window, 36 pt, grows to the new icon with the first size the page tells.
+lengths of the ring and the art below are the ones before the zoom. The number in the style sheet is the usual size, the shell's
+`PANEL_ORB_SIZE` (112), and a test holds the two together; the page sets another on the document. A page and a shell of different ages stand off the display's center by at most half the difference of their icons, and the page's size counts: a page from before has a window as small as its own icon in a new app, and an old app's first window, 36 pt, grows to the new icon with the first size the page tells.
 The icon's ring, the slot and the menu bar item's face read one ruling
 (`orbRuling.ts` `orbRing`, `orbSlot`, the glyph where no stop stands, and `trayFace`), so they never disagree. The
 ring is a 2 pt circle of radius 14.5 pt around the ghost, 1.5 pt inside the icon's
@@ -11071,15 +11153,16 @@ the place of the one waiting for its turn in the panel's queue, and of the one a
 gate on its turn (the newer takes the gate's answer for the same document, with no probe of its own), and the older answers `false` and
 is never set, so a burst costs one resize and a shrink told just before a grow is
 never drawn. Under reduced motion the same holds with no fades. The shell clamps
-each size (`panel-window.js` `clampPanelSize`, width 36 to 480, height 36 to 360,
-rounded up; 36 is the icon of a page from before it grew). The widest face takes 472 of the 480 (112, 8 and 352). Its first size, before the page told one, is the
-112 by 112 icon (`PANEL_ORB_SIZE`). Those are CSS pixels, and the page has the dashboard's zoom, which
+each size (`panel-window.js` `clampPanelSize`, width 36 to 584, height 36 to 360,
+rounded up). The widest face beside the largest icon takes all of it (224, 8 and 352), so a lower
+cap has to lower `PANEL_ORB_MOST` with it: a larger size the app kept then reads as 112. Its first size, before the page told one, is the
+icon alone, as large as the person chose it. Those are CSS pixels, and the page has the dashboard's zoom, which
 Chromium keeps for the whole origin, so the shell turns them into points at the page's
 zoom in one place (`inPoints`), the orb it centers too, and the page tells its size again
 when its zoom changes, or when the room its window has of that size is not the one
 the shell answered (a display that got smaller or larger). A display that holds less than the size at that zoom answers the
 room the page has in CSS pixels in `true`'s place, and the face keeps to it as to a room
-after a `false`. It keeps the window's top-left corner where it placed it, so a
+after a `false`. It keeps the window's top-left corner where it placed it while the icon keeps its size, so a
 face grows right and down and the icon never moves, and sets the bounds at once: the
 window never animates. The preload says so with a literal flag
 (`desktopAgentAPI.pinsPanelOrigin: true`, as `linuxAppMenu` does for the Linux menu),
@@ -12778,7 +12861,16 @@ when it does not come within 25 s the card is told for a click.
   ending but that of a text or a program (a closed list), so a key, a setting and a build pipeline;
   one whose name or folder starts with a dot, says "secret", "credential", "password", "token" or
   "key", or is one that programs or agents obey (`_RESERVED`: `vite.config.ts`, `setup.py`,
-  `Package.swift`, `AGENTS.md`, `SOUL.md`, `sitecustomize.py`); a write that brings no text, since it empties the file or takes something out
+  `Package.swift`, `AGENTS.md`, `SOUL.md`, `HEARTBEAT.md`, `sitecustomize.py`) or lies in a `memory`
+  folder; one that Kiro Crew or an agent's program loads from a place of its own (`_is_crews_own`):
+  anything below `kiro_state_roots()` but a chat's work in a workspace, anything below a folder that starts
+  with a dot but a worktree, also when that folder is the chat's project; anything in a folder
+  that a chat folder names as `steering_dirs`; and a file that the chat's agent definition loads by its
+  `file://` resources or prompt, or that a `CLAUDE.md` brings in (`steering_plan.may_load`). Each is looked
+  for as its loader looks for it, so what a link of the loader leads to counts, and the project folder's own
+  name is no pattern. A new file is in no listing: it counts when a `CLAUDE.md` names it, or when it is below
+  the folder where an entry's wildcards start and has the entry's ending. When it can not be told which definition the agent has (a pinned one, or one in the
+  project), or the disk does not answer, every file needs a click. Any other document is an ordinary file; a write that brings no text, since it empties the file or takes something out
   (`own_text`, read from the call itself, since the card shows an edit as a diff). A file that is a folder, a pipe, a socket or a
   device, or is under a link, and a folder or a file that a command names and that is or is under a link, since another
   project's scripts can be behind it: looked at when the card is offered and again before a yes. A card with a mark this
@@ -12839,7 +12931,8 @@ when it does not come within 25 s the card is told for a click.
   conversation. Other news waits 8 s for the answer, and once it is told a yes no longer means the card.
 
 **True words.** `create_task` answers "started, not finished" and `send_message` "passed on, not
-done yet". As the person begins to speak the model gets the ids and states of now, when they changed. Neither
+done yet". A task whose chat was closed is told as "closed, and nothing shows that it was finished" unless
+it was seen to finish, by the voice or by a tool, and got no message since: the model said of a bare "closed" that the task is done. As the person begins to speak the model gets the ids and states of now, when they changed. Neither
 that note nor the instructions hold a name: it can be a title that anybody wrote, and what the note
 leads to can come after the person's words. A
 sentence that seems to say that something is finished, with no tool answer or news in the turn and
