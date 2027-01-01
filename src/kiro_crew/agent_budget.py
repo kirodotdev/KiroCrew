@@ -824,9 +824,6 @@ class AgentBudget(ThrottleLine):
             over = _Held(1, weight=weight, overdraft=True, throttle=throttle)
             self._grant(key, _priced(over, own_engine))
             return
-        if or_raise is not None:
-            self._drop_marks(key)
-            raise or_raise
         loop = asyncio.get_running_loop()
         future: asyncio.Future[None] = loop.create_future()
         waiter = _Waiter(
@@ -837,7 +834,7 @@ class AgentBudget(ThrottleLine):
         self._waiters.sort()
         # The limit read above may have grown: admit whoever now fits, in line order.
         self._wake()
-        if not future.done():
+        if not future.done() and or_raise is None:
             # The parenthesis keeps its whole-number shape for every reader that
             # greps it; the weight sum, the lean holders and what holds the line follow it.
             logger.info(
@@ -852,6 +849,8 @@ class AgentBudget(ThrottleLine):
             self._arm_recheck(loop)
         try:
             if not future.done():
+                if or_raise is not None:
+                    raise or_raise
                 with self.waits.note(key, lambda: budget_wait(self, waiter), parent):
                     await future
         except BaseException:
@@ -864,15 +863,11 @@ class AgentBudget(ThrottleLine):
                     # It may have held others back: one pass for all cancelled together.
                     self._recheck_handle.cancel()
                     self._recheck_handle = loop.call_later(0, self._recheck, loop)
-            self._drop_marks(key)
+            if key not in self._held and all(w.key != key for w in self._waiters):
+                self._person_keys.discard(key)
+                self._person_children.discard(key)
+                self._share_of.pop(key, None)
             raise
-
-    def _drop_marks(self, key: str) -> None:
-        """Forget *key*'s class and share, unless a claim of it holds a slot or waits."""
-        if key not in self._held and all(w.key != key for w in self._waiters):
-            self._person_keys.discard(key)
-            self._person_children.discard(key)
-            self._share_of.pop(key, None)
 
     def take_now(self, key: str, own_engine: "OwnEngine" = False) -> None:
         """Count a claim on *key* without waiting, over a full budget if need be, at the

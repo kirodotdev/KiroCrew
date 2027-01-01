@@ -9849,8 +9849,9 @@ disabled it does nothing. The budget runs only with the runtime fabric on; it ha
 its own.
 
 **A chat opens one session and stands in the line once** (`claims_fabric.get_or_create`, fabric on only). A
-chat's early start (`chat_turn.eager_spawn`) takes a free place or ends: where it would wait in the line it
-raises `SpeculativeResumeRefused` (`AgentBudget.acquire`'s `or_raise`), which counts as no failed start, and the
+chat's early start (`chat_turn.eager_spawn`) is let in wherever a claim is let in at once, past whoever waits for
+a throttle, a cap or a heavy claim's own line. Where it would wait in the line it raises
+`SpeculativeResumeRefused` (`AgentBudget.acquire`'s `or_raise`), which counts as no failed start, and the
 chat's turn opens the session. An early start that has its place and finds the chat's turn claiming the session
 ends the same way (`_turn_claims`, asked right before the allocation); a turn that claims after that look joins
 the early start. Two kinds of claim wait in the line although they are `speculative`: a start a person is about

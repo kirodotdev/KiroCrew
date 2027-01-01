@@ -23,15 +23,23 @@ from eager_spawn_helpers import (  # noqa: F401 -- the fixtures run by being her
     _mock_state,
     _native_resume_cfg,
     _pin_prewarm_allowance,
+    _prime,
 )
 from session_helpers import _mock_provider_factory, cfg_fixture  # noqa: F401 -- used by name
 
 from kiro_crew import agent_budget, claims_fabric
-from kiro_crew.agent_budget import PERSON_OVERDRAFT, PRIORITY_PERSON, AgentBudget
+from kiro_crew.agent_budget import (
+    EVERY_SERVER_WEIGHT,
+    PERSON_OVERDRAFT,
+    PRIORITY_PERSON,
+    AgentBudget,
+)
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX
 from kiro_crew.dashboard import chat_eager_spawn_fabric, chat_runner
 from kiro_crew.dashboard.chat_runner import _eager_spawn
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.state import _ChatSlot
+from kiro_crew.fabric_engine_capacity import MIN_SLOTS, ThrottleKey
 from kiro_crew.session import SessionManager
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.wait import async_wait_until, finished
@@ -50,6 +58,7 @@ def budget(monkeypatch: pytest.MonkeyPatch) -> AgentBudget:
         read_free=lambda: 1000,
         read_machine=lambda: 1,
         floor=0,
+        clock=lambda: 1000.0,
         cap_enabled=lambda: False,
         memory_lifted=lambda: False,
         engine_shares=lambda: True,
@@ -134,6 +143,36 @@ def _claims(budget: AgentBudget, key: str) -> int:
     return budget._held[key].claims if budget.holds(key) else 0
 
 
+class _EveryServer:
+    """The price of a claim that keeps every server."""
+
+    floor = EVERY_SERVER_WEIGHT
+
+    def __call__(self) -> bool:
+        return False
+
+
+def _nobody_waits(budget: AgentBudget) -> None:
+    budget.end_claim(OTHER)
+
+
+def _another_harness_is_throttled(budget: AgentBudget) -> Any:
+    _prime(True)  # so the worker's own harness is known
+    theirs = ThrottleKey(backend=ACP_BACKEND_CODEX)
+    budget.bind_throttle(OTHER, theirs)
+    budget.note_throttle(key=OTHER)
+    budget.end_claim(OTHER)
+    return budget.acquire("dashboard:throttled", throttle=theirs)
+
+
+def _a_heavy_claim_waits(budget: AgentBudget) -> Any:
+    """Half the places are taken, which is as far as heavy claims may fill them."""
+    budget._read_free = budget._read_machine = lambda: 2 * MIN_SLOTS
+    for n in range(MIN_SLOTS - 1):
+        budget.take_now(f"dashboard:w{n}")
+    return budget.acquire("dashboard:heavy", own_engine=_EveryServer())
+
+
 async def _fill_past_the_budget(budget: AgentBudget) -> None:
     """Take every place a person's turn may take over the full budget."""
     for n in range(PERSON_OVERDRAFT):
@@ -165,7 +204,7 @@ async def test_with_every_place_taken_the_first_turn_opens_the_only_session(budg
 async def test_an_early_start_with_no_place_leaves_quietly(budget, chat, caplog):
     """Nothing of it stays in the line, and nothing counts as a start that failed."""
     ended: list[Exception | None] = []
-    with caplog.at_level(logging.INFO, logger=chat_runner.logger.name):
+    with caplog.at_level(logging.INFO, logger="kiro_crew"):
         await finished(chat.early_start(on_ended=ended.append), "the early start")
 
     assert chat.opened == [] and ended == [None]
@@ -174,11 +213,19 @@ async def test_an_early_start_with_no_place_leaves_quietly(budget, chat, caplog)
     assert chat.slot._eager_spawn_failures == 0 and not chat.slot._eager_spawn_retry_at
     said = [r for r in caplog.records if r.name == chat_runner.logger.name]
     assert said and all(r.levelno < logging.WARNING for r in said)
+    assert not [r for r in caplog.records if r.name == agent_budget.logger.name]
 
 
 @pytest.mark.asyncio
-async def test_a_chat_with_no_message_yet_opens_early_while_there_is_room(budget, chat):
-    budget.end_claim(OTHER)
+@pytest.mark.parametrize(
+    "line", [_nobody_waits, _another_harness_is_throttled, _a_heavy_claim_waits]
+)
+async def test_a_chat_with_no_message_yet_opens_early_while_there_is_room(budget, chat, line):
+    """Also past someone who waits for something else than a place."""
+    other = line(budget)
+    if other is not None:
+        chat.tasks.append(asyncio.create_task(other))
+        await async_wait_until(lambda: _waiting(budget))
     chat.checked.set()
     chat.engine.set()
     await finished(chat.early_start(), "the early start")
