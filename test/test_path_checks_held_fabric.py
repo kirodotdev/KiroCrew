@@ -24,6 +24,7 @@ from kiro_crew import crew_log as lg
 from kiro_crew import platform_compat, resolved_pass_fabric
 from kiro_crew import session_ledger as sl
 from kiro_crew import work_ledger as wl
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.config import paths
 from kiro_crew.config.paths import data_home
 from kiro_crew.crew_log import CrewLog, projection, store_paths
@@ -196,7 +197,7 @@ def test_through_a_linked_home_the_next_pass_resolves_again(ask, through_a_link,
 @pytest.mark.parametrize("moved", ["crew-log", "crew-log/sessions"])
 def test_a_crew_log_root_moved_away_and_linked_back_is_refused_at_once(moved, home, tmp_path):
     lg.crew_log_dir(lg.KIND_SESSION, UNIT)
-    (home / moved).rename(tmp_path / "away")
+    rename_with_retry(home / moved, tmp_path / "away")
     (home / moved).symlink_to(tmp_path / "away", target_is_directory=True)
     for _ in range(2):
         with pytest.raises(CrewLogError) as refused:
@@ -213,7 +214,7 @@ def test_windows_takes_the_full_check_of_the_crew_log_root(resolves):
 @requires_symlinks
 def test_a_unit_folder_swapped_for_a_link_is_refused_at_once(tmp_path):
     folder = lg.crew_log_dir(lg.KIND_SESSION, UNIT)
-    folder.rename(tmp_path / "away")
+    rename_with_retry(folder, tmp_path / "away")
     folder.symlink_to(tmp_path / "away", target_is_directory=True)
     with pytest.raises(CrewLogError) as refused:
         lg.crew_log_dir(lg.KIND_SESSION, UNIT)
@@ -224,7 +225,7 @@ def test_a_unit_folder_swapped_for_a_link_is_refused_at_once(tmp_path):
 @pytest.mark.parametrize("ask", [CHECKS["ledger"], CHECKS["control"]], ids=["ledger", "control"])
 def test_a_ledger_folder_swapped_for_a_link_is_refused_at_once(ask, tmp_path):
     folder = ask()
-    folder.rename(tmp_path / "away")
+    rename_with_retry(folder, tmp_path / "away")
     folder.symlink_to(tmp_path / "away", target_is_directory=True)
     with pytest.raises(ValueError, match="Path traversal blocked"):
         ask()
@@ -256,7 +257,7 @@ def test_a_folder_made_during_a_pass_is_checked_when_it_is_first_seen(
 ):
     ask = CHECKS[check]
     folder = ask() if made is None else home / made
-    folder.rename(tmp_path / "away")
+    rename_with_retry(folder, tmp_path / "away")
     with resolved_pass():
         answer = ask()
         folder.symlink_to(tmp_path / "away", target_is_directory=True)
@@ -277,7 +278,7 @@ def test_a_root_swapped_between_two_records_of_one_drain_is_refused_for_the_seco
 
     def asks_and_swaps() -> None:
         asks()
-        root.rename(tmp_path / "away")
+        rename_with_retry(root, tmp_path / "away")
         root.symlink_to(tmp_path / "away", target_is_directory=True)
 
     writer = CrewLogWriter(lambda _unit: None, executor=None)
@@ -408,7 +409,7 @@ def test_every_disk_gives_the_answer_main_gives(
     for state in STATES:
         away = tmp_path.resolve() / f"away{state.__name__}"
         away.mkdir()
-        named.rename(away / "moved")
+        rename_with_retry(named, away / "moved")
         state(named, away)
         # A folder moved away and linked back is still the folder that was proved, by its
         # id: the memo then gives the path it gave before, not the one through the link.
@@ -426,7 +427,7 @@ def test_every_disk_gives_the_answer_main_gives(
         # And back: the answer that was kept is given again.
         monkeypatch.setenv(RUNTIME_FABRIC_ENV, "1")
         _clear(named)
-        (away / "moved").rename(named)
+        rename_with_retry(away / "moved", named)
         assert _verdict(ask) == warm, state.__name__
 
 
