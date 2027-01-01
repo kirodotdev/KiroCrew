@@ -1,5 +1,6 @@
 ---
 title: Retry after a give-up — an opt-in, bounded retry of a chat turn that ended on a transient failure
+summary: "Nothing built; it changes no code. Acceptance requested from a maintainer. Verified at `fe4d56725e`: a dashboard turn whose retries before the first token run out on a provider 5xx or a connection failure ends on the plain `Error:` card with no structural mark (`_on_acp_error_card` in `dashboard/chat_turn/turn_failures.py`), and no caller of `continue_slot_turn` or `start_resume_all` is started by a give-up row. Proposes an opt-in retry through the Resume path after two endings, only for a request that has produced no reply and no tool row, at most twice per chat until a person acts, behind a key that ships off. Nothing acts at boot, and decision D1 of [rfc-subagent-wakes.md](rfc-subagent-wakes.md) is unchanged."
 status: draft
 author: hickoxd
 created: 2026-12-31
