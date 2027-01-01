@@ -311,6 +311,11 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # The reason is shown only as a row label of the card preview, built by
         # `change_card_catalog_plans.py`, the registered sink.
         "dashboard/memory_send_caller.py",
+        # Capture-side the same way: a skill.install card's reader redacts the file
+        # names a registry's bundle lists as it reads them into the card's snapshot. It
+        # serves nothing; the names leave as preview rows built through
+        # `change_card_catalog_plans.py`, the registered sink.
+        "dashboard/skill_card_readers.py",
         # Inbound / gate-side: redacts what comes IN or what a gate logs, not what
         # goes out to a human.
         "context.py",

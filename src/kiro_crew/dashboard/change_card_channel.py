@@ -110,7 +110,7 @@ _RESTART_TEXT = (
 )
 #: The dashboard's own warnings (``components.changeCards.risk_widen``, ``risk_code_exec``).
 _WIDEN_TEXT = "This lets bots do more without asking you."
-_CODE_EXEC_TEXT = "This runs third-party code on this machine."
+_CODE_EXEC_TEXT = "This runs third-party code on the computer that runs Kiro Crew."
 #: The dashboard's labels for a card's reason (``components.changeCards.reason_label``,
 #: ``reason_why``) and the author it names outside a crewmate's own chat
 #: (``website/src/cards/cardAuthor.ts``).
@@ -138,6 +138,7 @@ _TOO_LONG_TEXT = "This card is too long to show here:"
 _TOO_LONG_THERE_TEXT = "This card is too long to show here. Open it in the dashboard."
 _DETAILS_TEXT = "More details:"
 _DETAILS_THERE_TEXT = "The dashboard shows more details."
+_ROWS_THERE_TEXT = "Answer this card in the dashboard, which shows all of it:"
 
 #: The dashboard page that takes a secret card's value (``CardSecretPage``): one field,
 #: behind the dashboard's own sign-in, posting the card's ``secret.save`` step.
@@ -205,13 +206,19 @@ def needs_dashboard(
     card: dict[str, Any], op: str = OP_APPLY, *, channel: str | None = None
 ) -> bool:
     """Whether *channel* cannot run *card*'s *op*: no press reaches this gateway, the
-    op's plan takes a value or a sign-in a channel cannot, or it is the Apply of a card
-    that widens on a channel whose button cannot ask first (:data:`CONFIRMING_CHANNELS`;
-    ``None`` names none)."""
+    op's plan takes a value or a sign-in a channel cannot, the card has rows only the
+    dashboard words (``change_card_channel_rows.dashboard_only_rows``), so an Apply or
+    an Undo there would act on rows the person did not read, or it is the Apply of a
+    card that widens on a channel whose button cannot ask first
+    (:data:`CONFIRMING_CHANNELS`; ``None`` names none)."""
+    from kiro_crew.dashboard.change_card_channel_rows import dashboard_only_rows
+
     if _no_press_reaches():
         return True
     if op == OP_DECLINE:
         return False
+    if dashboard_only_rows(card):
+        return True
     if op == OP_APPLY and _confirm_missing(card, channel):
         return True
     plan = card.get("plan") or {}
@@ -226,10 +233,13 @@ def _confirm_missing(card: dict[str, Any], channel: str | None) -> bool:
 def apply_waits_for_a_confirm(card: dict[str, Any], channel: str | None) -> bool:
     """Whether the one thing that keeps *card*'s Apply off *channel* is that the
     dashboard asks first and *channel* cannot (:func:`needs_dashboard`)."""
+    from kiro_crew.dashboard.change_card_channel_rows import dashboard_only_rows
+
     plan = card.get("plan") or {}
     return (
         not _no_press_reaches()
         and not _needs_a_person(plan.get("apply"))
+        and not dashboard_only_rows(card)
         and _confirm_missing(card, channel)
     )
 
@@ -470,12 +480,16 @@ def _answer_there(
 ) -> tuple[str, Link | None]:
     """The line, and its link, that send the owner to the dashboard for a pending card
     *channel* cannot apply (:func:`needs_dashboard`)."""
+    from kiro_crew.dashboard.change_card_channel_rows import dashboard_only_rows
+
     if _asks_for_a_value(card):
         return _VALUE_TEXT, links.secret
     if _needs_a_person((card.get("plan") or {}).get("apply")):
         return _SIGN_IN_TEXT, links.chat
     if apply_waits_for_a_confirm(card, channel):
         return _WIDEN_THERE_TEXT, links.chat
+    if dashboard_only_rows(card):
+        return _ROWS_THERE_TEXT, links.chat
     # No press reaches this gateway.
     return _ANSWER_THERE_LINK_TEXT, links.chat
 

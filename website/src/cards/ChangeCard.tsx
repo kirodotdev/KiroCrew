@@ -20,7 +20,8 @@ import { i18nT } from '../i18n/t'
 import { fmtUnit, toDate, type FormatUnit } from '../i18n/format'
 import { cardsApi, CARD_FINISHED_STATUSES, HOOKS_QUERY_KEY, WORKFLOW_DEFINITIONS_QUERY_KEY, type Card, type CardChange } from '../api/cards'
 import { CardChanges, reachNames } from './CardChanges'
-import { cardChanges, cardTitle, FALLBACK_ICON, scopeRepeatsTitle, specFor } from './cardRegistry'
+import { cardChanges, cardTitle, FALLBACK_ICON, scopeRepeatsTitle, selfChangeName, specFor } from './cardRegistry'
+import { knownUndoUnavailableText } from './undoUnavailable'
 import { oneShotRunAt } from './oneShot'
 import { CardRow, UserInputs } from './kindBodies'
 import CardResultLine from './CardResultLine'
@@ -81,11 +82,14 @@ function safeHttpUrl(value: string): string {
 }
 
 
-/** The widen warning; an import card names the servers it would run unasked. */
+/** The widen warning; an import card names the servers it would run unasked, and a
+ *  card that trusts an app to run code says that, as its row does. */
 function widenText(card: Card): string {
   const row = card.kind === 'crewmate.import' ? card.changes.find(c => c.field === 'template_auto_approve') : undefined
   const servers = row ? reachNames(row.after) : ''
   if (servers) return i18nT('components.changeCards.risk_widen_import', { servers })
+  const name = card.changes.some(c => c.field === 'app_trust') ? selfChangeName(card) : ''
+  if (name) return i18nT('components.changeCards.risk_widen_trust_app', { name })
   return i18nT('components.changeCards.risk_widen')
 }
 
@@ -218,6 +222,8 @@ export default function ChangeCard({ card, store, refresh, remove, slot }: Chang
   // reads `risk: 'code_exec'` while still expanding auto-approval. `risk ===
   // 'widen'` always implies the flag for every other kind.
   const widen = card.widen === true || card.risk === 'widen'
+  // The consent box in the kind's own words, which then stands for the warning.
+  const ackText = card.risk === 'widen' ? spec?.widenAck?.(card) ?? null : null
   // Applying a widen card is the machine owner's (`OWNER_RULES` change_card.widen_press).
   const widenHeld = useOwnerOnlyAction('change_card.widen_press') && widen
   const acknowledged = !widen || ackRevision === card.revision
@@ -357,7 +363,12 @@ export default function ChangeCard({ card, store, refresh, remove, slot }: Chang
   const rows = cardChanges(card)
   const leadFields = spec?.leadFields ?? []
   const lead = leadFields.flatMap(f => rows.filter(c => c.field === f))
-  const rest = rows.filter(c => !c.field || !leadFields.includes(c.field))
+  // A trust row naming only the app says what the widen warning, or the consent box
+  // standing for it, says above it (see widenText, `widenAck`), so that carries it
+  // alone; one naming a repository stays.
+  const trusted = card.risk === 'widen' ? selfChangeName(card) : ''
+  const saidByWarning = (c: CardChange) => !!trusted && c.field === 'app_trust' && c.after === trusted
+  const rest = rows.filter(c => (!c.field || !leadFields.includes(c.field)) && !saidByWarning(c))
   const shownProblem: CardProblem | null = failure && failureKey !== closedProblem ? failure : null
   // A terminal refusal (the bot or folder is gone) leaves no press to make, even
   // once its line is closed; the line asks for a new card.
@@ -453,26 +464,29 @@ export default function ChangeCard({ card, store, refresh, remove, slot }: Chang
 
             {(card.risk === 'widen' || card.risk === 'code_exec') && (
               <div className="mt-3 rounded-md border border-warn/30 bg-warn-subtle px-3 py-2 text-[13px] leading-5 text-text" data-testid="change-card-risk">
-                <div className="flex items-start gap-2">
-                  <AlertTriangle size={14} className="mt-[3px] shrink-0 text-warn" aria-hidden="true" />
-                  <span className="min-w-0 [overflow-wrap:anywhere]">{card.risk === 'widen' ? widenText(card) : (spec?.riskNote?.(card) ?? i18nT('components.changeCards.risk_code_exec'))}</span>
-                </div>
+                {/* A consent box in the kind's own words says the warning itself. */}
+                {!ackText && (
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle size={14} className="mt-[3px] shrink-0 text-warn" aria-hidden="true" />
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{card.risk === 'widen' ? widenText(card) : (spec?.riskNote?.(card) ?? i18nT('components.changeCards.risk_code_exec'))}</span>
+                  </div>
+                )}
                 {/* What the press does, read beside the warning, before any code. */}
                 {spec?.pressNote && card.status === 'pending' && !expired && (
                   <p className="m-0 mt-1 pl-[22px]" data-testid="change-card-press-note">{spec.pressNote(card)}</p>
                 )}
                 {widen && (
-                  <label className="mt-1 flex min-h-11 items-center gap-2 cursor-pointer">
+                  <label className={`${ackText ? '' : 'mt-1 '}flex min-h-11 items-center gap-2 cursor-pointer`}>
                     <input
                       type="checkbox"
-                      aria-label={i18nT('components.changeCards.risk_widen_ack')}
+                      aria-label={ackText ?? i18nT('components.changeCards.risk_widen_ack')}
                       data-testid="change-card-widen-ack"
                       checked={ackRevision === card.revision}
                       disabled={expired || busy}
                       onChange={e => setAckRevision(e.target.checked ? card.revision : null)}
                       className="h-5 w-5 shrink-0 accent-[var(--accent)]"
                     />
-                    {i18nT('components.changeCards.risk_widen_ack')}
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{ackText ?? i18nT('components.changeCards.risk_widen_ack')}</span>
                   </label>
                 )}
               </div>
@@ -575,6 +589,14 @@ export default function ChangeCard({ card, store, refresh, remove, slot }: Chang
               <div className="mt-3" data-testid="change-card-owner-only">
                 <OwnerOnlyNotice message={i18nT('components.changeCards.refusal_owner_only')} />
               </div>
+            )}
+            {/* Read before the press: what this card's change cannot take back, styled as
+                the warning it is, so a quiet line does not read like a reversible press. */}
+            {card.status === 'pending' && !expired && knownUndoUnavailableText(card.undo_unavailable_reason) && (
+              <p className="mt-3 mb-0 flex items-start gap-2 rounded-md border border-warn/30 bg-warn-subtle px-3 py-2 text-[13px] leading-5 text-text" data-testid="change-card-no-undo">
+                <AlertTriangle size={14} className="mt-[3px] shrink-0 text-warn" aria-hidden="true" />
+                <span>{knownUndoUnavailableText(card.undo_unavailable_reason)}</span>
+              </p>
             )}
             {expired && <p className="mt-3 mb-0 text-[12px] text-muted" data-testid="change-card-expired">{i18nT('components.changeCards.expired', { name: author })}</p>}
 
