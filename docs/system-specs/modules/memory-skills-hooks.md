@@ -12151,6 +12151,12 @@ warning on `kiro_crew.hooks` rather than dropped silently. Pinned by
 client, a dashboard turn, a channel turn, a subagent run) builds `tool_response` with
 `hook_output.bounded_hook_output` from the redacted full output: `output` cut to its
 first 2,000 characters, `truncated`, and `output_length`, the length it was cut from.
+A result the ACP reader dropped as oversize (`tool_output_dropped`) is handed as its
+notice, after any output the call already streamed on a dashboard, channel or
+sub-agent turn (a native KAS child's call keeps no earlier output, and neither does the
+ACP client's own audit-source fire, so those get the notice alone), with `truncated`
+true at every site and in the Stop hook's `turn_transcript`. Where the cap cuts, it cuts
+the earlier output and keeps the whole notice (`join_dropped_output`'s *cap*).
 The hooks Crew runs in kiro-cli's place (the `extra_hooks`: an agent spec's own, the
 bundled `kirocrew` audit hook and an autoimported `~/.kiro/hooks/*.sh` script among them,
 and a `~/.kiro/hooks/*.json` file) are the exception, as kiro-cli hands the hooks it runs

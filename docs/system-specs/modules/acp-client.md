@@ -8685,6 +8685,40 @@ servers). A frame whose head or tail names no
 pending request keeps the timeout path, and the warning still lists the ids in
 flight.
 
+A dropped frame can also be a tool's result: a `tool_call_update` whose output
+passes the limit. Its call would otherwise close with empty output and no notice,
+while the agent, which saw the output, talks about it. When the head is a
+notification envelope (`method` first, then `params`) under this host's
+`session_update` spelling, the leading members (those ahead of any nested value,
+strings skipped whole) of `params` name a `sessionId` with `update` as its first
+nested value, those of the update name `sessionUpdate: tool_call_update`, a
+`toolCallId` and a finished call's `status` (`completed` or `failed`: a pending
+update is oversize for its input, an in-progress one is output still coming), and
+the tail holds the whole `_meta` that closes the update, the reader routes a
+stand-in in the dropped line's place (`_oversize_tool_result_stand_in`): the same
+method, `sessionId`, `toolCallId`, `status` and `_meta`, and one text block saying
+the result was too large to show, with the frame's size and the limit in MB. It
+goes through the ordinary routing below, so it reaches the call's session, or a
+child's owner, as the update would have. The `_meta` is required because it can
+route the update (a sub-agent's `agentSubtaskId`) or mark it replayed (`replay`),
+and only the one that closes the update is known to be its last word: the engine
+writes it last, so a line without one there may hold one in the dropped middle.
+Such a line gets no stand-in, and neither does a `_meta` longer than the tail, an
+update from a host that writes `_meta` first (claude-agent-acp, whose output sits
+inside it) or ahead of the output (codex), or any other dropped notification. The
+stand-in is Crew's own frame, so the frame recorder does not record it, and the
+reader marks its parsed message `JsonRpcMessage.output_dropped`, which nothing on
+the wire sets. The session handle hands the mark to `parse_session_update`, and
+`_build_tool_result_event` turns a marked update into a result with
+`tool_output_dropped`: the notice shows on the call's row (and a sub-agent's card)
+after any output the call already streamed in this turn, whole within the row's cap, PostToolUse hooks and the
+Stop hook's `turn_transcript` are handed it as cut output (`truncated` true), the
+crew log's `tool/completed` carries no result digest or size, and the repeat-loop
+tracker does not compare it. Earlier output is looked up by the native child's
+session as well as the call id, so a child's call that reuses its parent's id takes
+none of the parent's, and a channel turn logs once when it lets a call's earlier
+output go past its newest 64 calls.
+
 Because this reader is a standalone task with no deadline, an endlessly
 unterminated stream still needs a terminal state, so the drain carries a budget of
 `_OVERSIZE_DRAIN_MAX_BYTES` (160 MB) and raises `OversizeLineUnrecoverable` past
