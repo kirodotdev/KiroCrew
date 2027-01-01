@@ -7516,6 +7516,7 @@
       "select_the_only_one_app": "Abre el menú ⋯ de “{{name}}”, la única app de esta lista. La guía sigue en cuanto su menú esté abierto."
     },
     "changeCards": {
+      "card_load_failed": "No se pudo cargar esta tarjeta. Comprueba la conexión con el gateway y vuelve a intentarlo.",
       "added": "Añadido",
       "apply_fallback": "Aplicar",
       "becomes": "pasa a",

@@ -7381,6 +7381,7 @@
       "select_the_only_one_app": "Öffne das ⋯-Menü von „{{name}}“, der einzigen App in dieser Liste. Die Anleitung geht weiter, sobald das Menü offen ist."
     },
     "changeCards": {
+      "card_load_failed": "Diese Karte konnte nicht geladen werden. Prüfe die Verbindung zum Gateway und versuche es dann erneut.",
       "added": "Hinzugefügt",
       "apply_fallback": "Anwenden",
       "becomes": "wird zu",

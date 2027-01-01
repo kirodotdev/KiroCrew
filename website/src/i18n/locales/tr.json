@@ -2530,6 +2530,7 @@
       "zoom_percent": "%{{percent}}"
     },
     "changeCards": {
+      "card_load_failed": "Bu kart yüklenemedi. Ağ geçidi bağlantısını kontrol edip yeniden deneyin.",
       "added": "Eklendi",
       "addition_from_card": "Bu kartta yalnızca {{name}} için kurulur.",
       "addition_from_gateway": "Bu ağ geçidi bunu zaten çalıştırıyor. Yeni kod gelmez.",

@@ -4380,6 +4380,7 @@
       "select_the_only_one_app": "Open the ⋯ menu on “{{name}}”, the only app in this list. The guide goes on once its menu is open."
     },
     "changeCards": {
+      "card_load_failed": "This card couldn't load. Check the connection to the gateway, then try again.",
       "added": "Added",
       "apply_fallback": "Apply",
       "becomes": "becomes",
