@@ -61,7 +61,13 @@ def read_head(path: Path) -> "tuple[dict[str, Any] | None, Entry | None, bool]":
     between the caller's ``stat`` and this open). The caller decides whether
     that is a retry next pass or a unit that is gone.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
     with open(path, "rb") as source:
+        if runtime_fabric_on():
+            from kiro_crew.crew_log import segment_head_fabric  # noqa: PLC0415 -- on only
+
+            source = segment_head_fabric.head_lines(source)
         records = iter(strict_raw_records(source, path, cap=MAX_ENTRY_BYTES))
         try:
             raw_header = next(records, b"").strip()
@@ -509,8 +515,14 @@ def _read_header_line(path: Path) -> bytes | None:
     instead becomes ``None`` here, and ``None`` is what the caller reports as a
     bad header, so an unreadable line 1 fails closed on the identity of the unit.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
     try:
         with open(path, "rb") as source:
+            if runtime_fabric_on():
+                from kiro_crew.crew_log import segment_head_fabric  # noqa: PLC0415 -- on only
+
+                source = segment_head_fabric.head_lines(source)
             for raw in strict_raw_records(source, path, cap=MAX_ENTRY_BYTES):
                 return raw.strip()
     except FileNotFoundError:
@@ -527,8 +539,14 @@ def _read_first_entry_seq(path: Path) -> int | None:
     damaged first record has no sequence claim to compare and remains subject to
     the same per-record skip posture as any later damaged record.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
     try:
         with open(path, "rb") as source:
+            if runtime_fabric_on():
+                from kiro_crew.crew_log import segment_head_fabric  # noqa: PLC0415 -- on only
+
+                source = segment_head_fabric.head_lines(source)
             records = iter(strict_raw_records(source, path, cap=MAX_ENTRY_BYTES))
             next(records, None)  # header
             raw = next(records, b"").strip()
