@@ -72,6 +72,8 @@ class _Engine:
         self.closed: set[str] = set()
         #: How many looks still find a closed session's lease: the engine lets go later.
         self.lets_go_after = 1
+        #: Whether another program takes the chat at the moment it does.
+        self.taken_then = False
         self.answering = asyncio.Event()
         self.answering.set()
         runtime._process = SimpleNamespace(returncode=None)  # type: ignore[assignment]
@@ -90,7 +92,7 @@ class _Engine:
     def lease(self, sid: str = _SID, *, touched: float = _NOW, **fields) -> Path:
         path = self.home / "session-leases" / f"{sid}.lease"
         path.parent.mkdir(exist_ok=True)
-        data = {"v": 1, "pid": os.getpid(), "hostId": socket.gethostname()} | fields
+        data = {"v": 1, "pid": os.getpid(), "hostId": socket.gethostname(), "token": "1"} | fields
         path.write_text(json.dumps(data))
         os.utime(path, (touched, touched))
         return path
@@ -106,12 +108,14 @@ class _Engine:
         files = [p for p in self.home.rglob("*") if p.is_file() and p.suffix != ".lease"]
         return [p.name for p in files if sid in p.read_text()]
 
-    def look(self, sid: str, held) -> bool:
+    def look(self, sid: str, read):
         if sid in self.closed:
             if self.lets_go_after == 0:
                 (self.home / "session-leases" / f"{sid}.lease").unlink(missing_ok=True)
+                if self.taken_then:
+                    self.lease(sid, token="2")
             self.lets_go_after = max(0, self.lets_go_after - 1)
-        return held(sid)
+        return read(sid)
 
     def on_its_own_wire(self) -> tuple[asyncio.StreamReader, list[dict]]:
         """Give the runtime its real requests back: the pipe of the answers, what it writes."""
@@ -160,8 +164,9 @@ def engine(tmp_path, monkeypatch, runtime_fabric_on, clock) -> _Engine:
     monkeypatch.setattr(kas_record_files, "kiro_home", lambda: home)
     monkeypatch.setattr(kas_session_end_fabric, "_PAUSES", (0.0,) * 4)
     one = _Engine(home, _kas(tmp_path))
-    held = kas_record_files._held
-    monkeypatch.setattr(kas_record_files, "_held", lambda sid: one.look(sid, held))
+    for module, name in ((kas_record_files, "_held"), (kas_session_end_fabric, "_lease")):
+        read = getattr(module, name)
+        monkeypatch.setattr(module, name, lambda sid, _read=read: one.look(sid, _read))
     return one
 
 
@@ -188,7 +193,7 @@ async def _sweep(engine: _Engine) -> None:
 
 def _ending() -> asyncio.Task[bool]:
     """The one ending under way."""
-    [task] = kas_session_end_fabric._ENDING.values()
+    [(task, _held)] = kas_session_end_fabric._ENDING.values()
     return task
 
 
@@ -284,6 +289,7 @@ async def test_no_way_of_ending_a_session_asks_the_engine_to_list(engine, clock,
     sibling = engine.start(_OTHER)
 
     await _WAYS[way](engine, monkeypatch)
+    await async_wait_until(lambda: not kas_session_end_fabric._ENDING)
     clock["now"] += _DAY
     await _sweep(engine)
 
@@ -318,21 +324,22 @@ async def test_a_session_that_is_only_closed_keeps_its_record(engine, clock):
 async def test_the_record_goes_off_the_loop_once_the_engine_has_let_go(engine, monkeypatch):
     record = engine.start()
     engine.lets_go_after = 3
-    on: dict[str, list[threading.Thread]] = {"_locate": [], "_held": [], "rmtree_force": []}
+    on: dict[str, list[threading.Thread]] = {"_locate": [], "_lease": [], "rmtree_force": []}
     for name, threads in on.items():
-        call = getattr(kas_record_files, name)
+        module = kas_session_end_fabric if name == "_lease" else kas_record_files
+        call = getattr(module, name)
 
         def watched(*args, _call=call, _threads=threads, **kwargs):
             _threads.append(threading.current_thread())
             return _call(*args, **kwargs)
 
-        monkeypatch.setattr(kas_record_files, name, watched)
+        monkeypatch.setattr(module, name, watched)
 
     await engine.runtime.terminate_session(_SID)
 
     assert not record.exists()
     assert engine.sent == [_CLOSE]
-    assert len(on["_held"]) > 3 and len(on["rmtree_force"]) == 1
+    assert len(on["_lease"]) > 3 and len(on["rmtree_force"]) == 1
     assert not any(threading.main_thread() in threads for threads in on.values())
     assert _SID not in engine.runtime._unconfirmed_teardowns
 
@@ -458,6 +465,114 @@ async def test_a_close_the_engine_refuses_is_followed_by_its_own_delete(engine, 
     assert list(_entries()) == [_SID]  # the sweep asks again, or finds nothing and drops it
 
 
+@pytest.fixture
+def sleeps(monkeypatch) -> SimpleNamespace:
+    """An ending's waits: written down, and each after the third over once ``go`` is set. A
+    caller's own bound is past the end of the test."""
+    waits = SimpleNamespace(slept=[], go=asyncio.Event())
+
+    async def sleep(secs: float) -> None:
+        waits.slept.append(secs)
+        if len(waits.slept) > 3:
+            await waits.go.wait()
+
+    monkeypatch.setattr(kas_session_end_fabric, "asyncio", _asyncio_with(sleep=sleep))
+    monkeypatch.setattr(kas_session_end_fabric, "_PAUSES", _PAUSES)
+    late = 9 * default_timeout()
+    monkeypatch.setattr(runtime_session_registry, "_TERMINATE_TIMEOUT", late)
+    monkeypatch.setitem(AcpRuntime.delete_session_record.__kwdefaults__, "timeout", late)
+    return waits
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "why",
+    ["another program takes it then", "another program has it already", "a file of it is open"],
+)
+async def test_a_caller_does_not_wait_for_another_program(engine, monkeypatch, sleeps, why):
+    """That may be for good. The ending tries for 5 s and leaves the record to the sweep."""
+    record = engine.start()
+    call = engine.runtime.terminate_session
+    if why == "another program takes it then":
+        engine.taken_then = True
+    elif why == "another program has it already":
+        engine.lets_go_after = 10**6
+        call = engine.runtime.delete_session_record  # a cleanup's, of a session it need not hold
+    else:
+        monkeypatch.setattr(kas_record_files, "rmtree_force", lambda *_a, **_k: False)
+
+    await finished(call(_SID), "the caller")
+    await finished(call(_SID), "one that joins it now")
+
+    assert sum(sleeps.slept) < 0.05
+    assert list(_entries()) == [_SID]  # an exit at this moment leaves it to the sweep
+    ending = _ending()
+    sleeps.go.set()
+    assert await finished(ending, "the ending") is False
+    assert 5.0 < sum(sleeps.slept) < 10.0
+    assert record.exists() and list(_entries()) == [_SID]
+    assert _SID not in engine.runtime._unconfirmed_teardowns
+    assert engine.sent == [_CLOSE]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("then", ["lets go", "dies", "never does"])
+@pytest.mark.parametrize("by", ["its chat", "a cleanup"])
+async def test_a_caller_waits_until_its_own_engine_has_let_go(engine, sleeps, gone_pid, by, then):
+    """One of many that end at once is let go long after its answer, and whoever ended them
+    may exit next, as a stop of Kiro Crew does: nothing of the chat stays behind."""
+    record = engine.start()
+    engine.lets_go_after = 6 if then == "lets go" else 10**6
+    if then == "dies":  # its lease stays as it is
+        engine.lease(pid=gone_pid)
+    call = engine.runtime.terminate_session
+    if by == "a cleanup":  # before the engine's own kill, of a session still registered there
+        _handle(engine)
+        call = engine.runtime.delete_session_record
+    caller = asyncio.create_task(call(_SID))
+    await async_wait_until(lambda: len(sleeps.slept) == 4)
+    assert not caller.done()
+
+    if then == "dies":
+        engine.runtime._process.returncode = -9
+    sleeps.go.set()
+    gone = await finished(caller, "the caller")
+
+    kept = then == "never does"  # the engine tries that once; the sweep has the record then
+    assert record.exists() is kept
+    assert list(_entries()) == [_SID] * kept
+    assert gone is (None if by == "its chat" else not kept)
+    assert _SID not in engine.runtime._unconfirmed_teardowns
+
+
+@pytest.mark.asyncio
+async def test_a_look_at_a_lease_shares_it_with_the_engine_that_deletes_it(engine, monkeypatch):
+    """The engine tries that once, and Windows refuses it while an ordinary reader is there."""
+    engine.start()
+    engine.lets_go_after = 3
+    opened: list[str] = []
+    shared = kas_session_end_fabric.open_file_for_shared_read
+    monkeypatch.setattr(
+        kas_session_end_fabric,
+        "open_file_for_shared_read",
+        lambda path: opened.append(path.suffix) or shared(path),
+    )
+    held = kas_record_files._held
+    plain: list[bool] = []
+    monkeypatch.setattr(
+        kas_record_files,
+        "_held",
+        lambda sid: plain.append((engine.home / "session-leases" / f"{sid}.lease").exists())
+        or held(sid),
+    )
+
+    await engine.runtime.terminate_session(_SID)
+
+    assert opened.count(".lease") == 5
+    assert plain == [False]
+    assert engine.left_of() == []
+
+
 @pytest.mark.asyncio
 async def test_a_wave_of_endings_takes_one_step_at_their_files_at_a_time(engine, monkeypatch):
     """The steps hold the interpreter lock: 64 in as many threads keep the loop from it."""
@@ -572,7 +687,7 @@ async def test_an_ending_joined_after_its_close_leaves_the_session_confirmed(eng
     marked = engine.runtime._unconfirmed_teardowns
     go, remove = threading.Event(), kas_session_end_fabric._remove
     monkeypatch.setattr(
-        kas_session_end_fabric, "_remove", lambda sid: go.wait(default_timeout()) and remove(sid)
+        kas_session_end_fabric, "_remove", lambda *a: go.wait(default_timeout()) and remove(*a)
     )
     first = asyncio.create_task(engine.runtime.terminate_session(_SID))
     await async_wait_until(lambda: _SID in engine.closed and _SID not in marked)
@@ -614,7 +729,7 @@ class _Killed(BaseException):
     """Nothing after this line runs, as in a process that is killed there."""
 
 
-def _raise_killed(_sid: str) -> str:
+def _raise_killed(*_args) -> str:
     raise _Killed
 
 
@@ -747,6 +862,7 @@ async def test_a_file_still_open_is_tried_again_and_never_sent_to_the_engine(
     )
 
     await engine.runtime.terminate_session(_SID)
+    await async_wait_until(lambda: not kas_session_end_fabric._ENDING)
     assert not record.exists()
 
     refusals.append(False)

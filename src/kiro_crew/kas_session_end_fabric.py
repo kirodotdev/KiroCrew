@@ -46,8 +46,8 @@ _ITS_LIFE_SECS = 1e9
 _SWEEP_AFTER_SECS = 60.0
 
 #: The waits between two tries at a record, 5 s in all. The engine lets a session go a few
-#: milliseconds after it answered the close, and on Windows another program (a virus
-#: scanner) can hold a file of it for a moment.
+#: milliseconds after it answered the close, one of many that end at once up to 2.5 s after,
+#: and on Windows another program (a virus scanner) can hold a file for a moment.
 _PAUSES = tuple(0.005 * 2**n for n in range(10))
 
 #: A live engine touches its lease every 30 s, and takes over another's after 135 s.
@@ -59,8 +59,9 @@ _LEFT_BEHIND_SECS = 3600.0
 _SUBAGENTS_PREVIEW = "kas_subagents"
 _HELPER = b'"kirocrew-helper"'
 
-#: The endings under way, by engine (its ``id``: the task holds the engine) and session id.
-_ENDING: dict[tuple[int, str], asyncio.Task[bool]] = {}
+#: The endings under way, by engine (its ``id``: the task holds the engine) and session id,
+#: each with what tells its callers that another program has the record.
+_ENDING: dict[tuple[int, str], tuple[asyncio.Task[bool], asyncio.Future[bool]]] = {}
 
 #: Held for each step at a record's files. In threads of their own the steps of 64 endings
 #: at once keep the loop from the interpreter lock for 90 ms at a time, and take longer.
@@ -71,20 +72,25 @@ async def end(runtime: Any, session_id: str, timeout: float) -> bool | None:
     """End *session_id* on *runtime* and have its record gone, *timeout* seconds at most.
 
     True once the record is gone. False when it is not, or not yet: the ending goes on
-    without its caller. None when the engine's delete is to be sent as it is: to an engine
+    without its caller, which waits for this engine alone and not for another program that
+    has the record open. None when the engine's delete is to be sent as it is: to an engine
     without ``session/close``, and for the ending itself, whose own request comes through
     here.
     """
     if not runtime.can_release():
         return None
     key = (id(runtime), session_id)
-    ending = _ENDING.get(key)
-    if ending is None:
-        ending = _ENDING[key] = cpu_lane.outliving_task(_end(runtime, session_id))
+    if key not in _ENDING:
+        held: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        ending = cpu_lane.outliving_task(_end(runtime, session_id, held))
         ending.add_done_callback(lambda _ending: _ENDING.pop(key, None))
-    elif ending is asyncio.current_task():
+        _ENDING[key] = ending, held
+    ending, held = _ENDING[key]
+    if ending is asyncio.current_task():
         return None
-    answered, _ = await asyncio.wait({ending}, timeout=timeout)
+    answered, _ = await asyncio.wait(
+        {ending, held}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED
+    )
     if not answered:
         logger.warning(
             "session %s has not ended after %gs; its ending goes on", session_id, timeout
@@ -96,18 +102,24 @@ async def end(runtime: Any, session_id: str, timeout: float) -> bool | None:
 def close_bound(runtime: Any, session_id: str, bound: float) -> float:
     """How long a ``session/close`` is waited for: *bound*, or its engine's life by an ending."""
     ending = _ENDING.get((id(runtime), session_id))
-    return _ITS_LIFE_SECS if ending is asyncio.current_task() else bound
+    return _ITS_LIFE_SECS if ending and ending[0] is asyncio.current_task() else bound
 
 
-async def _end(runtime: Any, session_id: str) -> bool:
-    answer = kas_record_files.ENGINE
-    if await _off_loop(_claim, session_id) and await runtime.evict_session(session_id):
-        answer = await _off_loop(_remove, session_id)
-        for pause in _PAUSES:
-            if answer != kas_record_files.LATER:
-                break
+async def _end(runtime: Any, session_id: str, held: asyncio.Future[bool]) -> bool:
+    answer: str | None = kas_record_files.ENGINE
+    # Whether the lease can be this engine's: a cleanup also asks one without the session.
+    its = session_id in runtime._session_queues or session_id in runtime._unconfirmed_teardowns
+    lease = await _off_loop(_claim, session_id)
+    if lease is not None and await runtime.evict_session(session_id):
+        for pause in (0.0, *_PAUSES):
             await asyncio.sleep(pause)
-            answer = await _off_loop(_remove, session_id)
+            # One that has died lets nothing go, and its lease names a dead process.
+            lets_go = its and runtime.is_alive()
+            answer = await _off_loop(_remove, session_id, lease if lets_go else b"")
+            if answer == kas_record_files.LATER and not held.done():
+                held.set_result(True)
+            if answer not in (None, kas_record_files.LATER):
+                break
     if answer == kas_record_files.ENGINE and not await runtime.delete_session_record(
         session_id, timeout=_ITS_LIFE_SECS
     ):
@@ -115,7 +127,7 @@ async def _end(runtime: Any, session_id: str) -> bool:
     # The engine has let the session go. A caller that joined this ending marked it again.
     runtime._unconfirmed_teardowns.discard(session_id)
     logger.debug("the record of %s as its session ended: %s", session_id, answer)
-    return answer != kas_record_files.LATER
+    return answer not in (None, kas_record_files.LATER)
 
 
 async def _off_loop(step: Callable[..., _T], *args: Any) -> _T:
@@ -123,10 +135,13 @@ async def _off_loop(step: Callable[..., _T], *args: Any) -> _T:
         return await asyncio.to_thread(step, *args)
 
 
-def _claim(session_id: str) -> bool:
-    """Whether Kiro Crew's own code is to remove this record; named for the sweep if so."""
+def _claim(session_id: str) -> bytes | None:
+    """The record's lease if Kiro Crew's own code is to remove the record, else None.
+
+    The record is then named for the sweep.
+    """
     if not kas_record_files._SESSION_ID_RE.fullmatch(session_id):
-        return False
+        return None
     try:
         located = kas_record_files._locate(kas_record_files._sessions_root(), [session_id])
         bucket = located[0].get(session_id) if located else None
@@ -135,19 +150,33 @@ def _claim(session_id: str) -> bool:
             or (bucket / ".index" / "index.json").exists()
             or kas_record_files._owns_dependents(bucket, session_id)
         ):
-            return False
+            return None
         # An entry it has already keeps its due time: whoever wrote it reads that back.
         if not (released_sessions.released_sessions_dir() / f"{session_id}.json").exists():
             _schedule(session_id, delay_secs=_SWEEP_AFTER_SECS)
     except OSError:
-        return False
-    return True
+        return None
+    return _lease(session_id)
 
 
-def _remove(session_id: str) -> str:
-    """One try at the record. The store is searched only once the engine has let go of it."""
-    if kas_record_files._held(session_id):
-        return kas_record_files.LATER
+def _lease(session_id: str) -> bytes:
+    """What the record's lease says, nothing if there is none.
+
+    Its engine deletes it at about this moment and tries that once, and on Windows a reader
+    that does not share the file would be in its way.
+    """
+    try:
+        path = kas_record_files._leases_dir() / f"{session_id}.lease"
+        with open(open_file_for_shared_read(path), "rb") as lease:
+            return lease.read()
+    except OSError:
+        return b""
+
+
+def _remove(session_id: str, lease: bytes) -> str | None:
+    """One try at the record, None while the engine with *lease* has not let go of it yet."""
+    if lease and _lease(session_id) == lease:
+        return None
     answer = kas_record_files.delete_unheld([session_id])[session_id]
     if answer in (kas_record_files.DELETED, kas_record_files.ABSENT):
         released_sessions.forget(session_id)
