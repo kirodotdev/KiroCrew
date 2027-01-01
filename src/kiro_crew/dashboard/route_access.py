@@ -279,6 +279,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("DELETE", "/api/apps/{name}/artifacts/{slug}"): RouteAccess(
         "apps.artifacts.delete_own", UNSTABLE
     ),
+    # Owner dashboard only: 403 for an app token and an internal caller
+    # (apps/routes_import_plugin.py). Installs the converted plugin turned off.
+    ("POST", "/api/apps/import-plugin"): RouteAccess("apps.import_plugin", UNSTABLE),
     # Owner dashboard only (apps/browser_recipes_routes.py); only narrows the approvals.
     ("POST", "/api/browser/recipe-watch-off"): RouteAccess(
         "apps.browser_recipes.watch_off", UNSTABLE

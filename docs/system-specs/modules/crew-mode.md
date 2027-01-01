@@ -1727,16 +1727,22 @@ so it compares the immutable `member_id` the card's own create returned against 
 crew's own, re-read inside the config deletion lock before the row is removed: an owner
 who deleted and recreated the same name between apply and Undo leaves a different Bot
 wearing it, so the Undo answers `409 changed_since_apply` and keeps the replacement and
-its crew log rather than erasing it. The remaining destructive reverses get no Undo at
-all: an `mcp.install` or `mcp.add_custom` (uninstall), a `connection.connect`
-(disconnect), a `trust.app` (revoke) and a `denied_command` add (rule delete) all delete
-through stores that take no revision or fingerprint, so an Undo could not tell the entry
-the card wrote from one the owner put back under the same name. Those cards still apply;
-their preview and result carry `undo_unavailable_reason: no_identity_check`
-(`change_card_catalog.offers_no_undo`), and the change is reversed from its settings page.
-A `denied_command` toggle keeps its Undo, which is a `PATCH` rather than a delete.
-A `schedule.update` also offers no Undo (`no_identity_check`): its inverse is a cron
-`PATCH`, which writes unconditionally and could overwrite an edit another tab saved. A
+its crew log rather than erasing it. A `trust.app` (revoke), a `denied_command` add (rule
+delete), a `workflow.save` (remove) and a `hook.create` (delete) Undo is a delete guarded
+by the fingerprint the post-apply read recorded (`change_card_undo_plans`,
+`dashboard/guarded_undo_readers.py`): the route recomputes it under the lock it deletes
+under and answers `409 changed_since_apply`, deleting nothing, when the grant, rule,
+workflow or hook changed since the apply, and a step with no recorded fingerprint fails
+closed. A `schedule.update` Undo is a cron `PATCH` of the old fields pinned to the
+`after.revision` its apply read, compared under the cron store's lock, so another tab's
+edit since is kept. The remaining destructive reverses get no Undo at all: an
+`mcp.install` or `mcp.add_custom` (uninstall) and a `connection.connect` (disconnect)
+delete by name through writes that check no revision under their lock, so an Undo could
+not tell the entry the card wrote from one the owner put back under the same name. Those
+cards still apply; their preview and result carry `undo_unavailable_reason:
+no_identity_check` (`change_card_catalog.offers_no_undo`), and the change is reversed
+from its settings page. A `denied_command` toggle keeps its Undo, which is a `PATCH`
+rather than a delete. A
 `crewmate.update` Undo is a `PUT` of the old fields armed with the `member_id` its apply
 snapshot recorded; the update route compares it with the live crew's under its config lock
 and answers `409 changed_since_apply` when the name now belongs to a different mate.

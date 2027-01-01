@@ -14,7 +14,7 @@ import os
 import threading
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -1239,9 +1239,18 @@ class ScriptHookStore:
             self._save()
         return hook
 
-    def delete(self, hook_id: str) -> bool:
+    def delete(
+        self, hook_id: str, still: Callable[[ScriptHook], bool] | None = None
+    ) -> bool | None:
+        """Delete *hook_id*; ``False`` when no such hook.
+
+        With *still*, the hook goes only while ``still(hook)`` holds, judged under the
+        same lock as the delete; one that fails it stays, and ``None`` says so.
+        """
         with self._mutex, self._atomic_mutation():
             if hook_id in self._hooks:
+                if still is not None and not still(self._hooks[hook_id]):
+                    return None
                 del self._hooks[hook_id]
                 self._save()
                 return True

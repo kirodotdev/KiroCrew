@@ -6308,6 +6308,14 @@ and reject a note containing `DENY_REASON_MATCH_PREFIX` (`note_forges_reason`), 
 `hooks.resolve_denied_notes` drops any note that still carries the prefix, which
 is the guard that holds for a keystone file edited by hand.
 
+`DELETE /api/security/denied-commands/user/{id}` from the Security page deletes the
+rule as it stands. A `denied_command` add card's Undo reaches the same route with the
+rule's fingerprint armed by its step (`undo_identity_guard.denied_rule_fingerprint`:
+id, pattern, note, on/off and the rule's scope stop from the file's `scope` map,
+normalized as the denied-commands snapshot reads them),
+and the delete runs only when the rule read under the file lock still has it;
+otherwise the route audits `changed_since_apply` and answers 409 with the rule kept.
+
 The file is on `_SENSITIVE_HOME_DIRS` (read+write block) AND the governance
 boot-integrity `required` tuple, so the agent's file tools can neither READ nor
 WRITE its own deny ceiling — they inherit the mature `is_sensitive_path`
