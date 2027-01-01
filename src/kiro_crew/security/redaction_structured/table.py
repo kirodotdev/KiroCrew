@@ -110,6 +110,27 @@ ROWS: tuple[Mapping[str, Any], ...] = (
         "boundary": "word_dash",
     },
     {
+        # The same vendor's key with no marker in it: the prefix and one run. It is the
+        # shape ``credential_patterns.SK_VENDOR_TOKEN`` already spells for the standalone
+        # builder's scan, under the label ``vendor-key`` that ``RULE_TIERS`` already tiers
+        # a secret; this row is what lets the live pass read it too. Ordered after the
+        # marker row above so a key carrying the marker keeps that row's id.
+        #
+        # The floor is the spelling's own 20. Below it the run carries too little to be a
+        # key, and a short run after the prefix is common in ordinary text (``sk-learn``,
+        # a spinner's class name, a path segment). The word left boundary is what keeps
+        # ``ask-``/``task-`` out, and the dashed right boundary keeps a prefix of a longer
+        # dashed identifier out. The marker-bearing and project- and vendor-scoped keys are
+        # unaffected: their run stops at the ``-`` inside them, far below the floor.
+        "id": "openai.vendor_key",
+        "tier": SECRET,
+        "detector": "token_format",
+        "prefixes": ["sk-"],
+        "body": [{"alphabet": "base62", "min": 20, "max": 256}],
+        "left_boundary": "word",
+        "right_boundary": "word_dash",
+    },
+    {
         "id": "stripe.key",
         "tier": SECRET,
         "detector": "token_format",
