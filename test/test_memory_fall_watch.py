@@ -22,7 +22,6 @@ from kiro_crew.notifications.memory_fall_watch import (
     SIGNAL_FALL,
     SIGNAL_SAMPLE,
     MemoryFallWatch,
-    levelled_off,
     verdict,
 )
 
@@ -176,19 +175,19 @@ def test_a_fall_after_a_flat_spell_reads_its_own_speed() -> None:
 
 def test_levelled_off_needs_a_measured_window_that_stopped_falling() -> None:
     going = _series([(float(t), 50.0 - 3.0 * t) for t in range(6)])  # critical in ~10 s
-    assert not levelled_off(going, critical_gb=6.15)
+    assert not mfw.levelled_off(going, critical_gb=6.15)
     # The same window, but the last 2 s are flat: the fall has levelled off.
     levelled = _series(
         [(0.0, 40.0), (1.0, 35.0), (2.0, 30.0), (3.0, 25.0), (4.0, 25.0), (5.0, 25.0)]
     )
     assert verdict(levelled, None, 0.0, 6.15) is not None
-    assert levelled_off(levelled, critical_gb=6.15)
-    # Far from critical: no fall any more.
+    assert mfw.levelled_off(levelled, critical_gb=6.15)
+    # Far from critical: the rule does not call for ``fall``.
     far = _series([(float(t), 120.0 - 1.0 * t) for t in range(6)])
-    assert levelled_off(far, critical_gb=6.15)
+    assert mfw.levelled_off(far, critical_gb=6.15)
     # Nothing measured, or the guard off: nothing is shown, so the guard goes on.
-    assert not levelled_off(_series([(0.0, 10.0)]), critical_gb=6.15)
-    assert not levelled_off(levelled, critical_gb=0.0)
+    assert not mfw.levelled_off(_series([(0.0, 10.0)]), critical_gb=6.15)
+    assert not mfw.levelled_off(levelled, critical_gb=0.0)
 
 
 def test_levelled_off_follows_each_reading_and_never_outlives_one() -> None:
