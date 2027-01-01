@@ -213,7 +213,9 @@ async def _send_claim_frame(socket_path: str, frame: dict) -> bool:
         writer.write(json.dumps(frame).encode("utf-8") + b"\n")
         await writer.drain()
         raw = await reader.readline()
-        resp = json.loads(raw.decode("utf-8")) if raw else {}
+        if not raw:
+            raise ConnectionResetError("the daemon closed the connection before it answered")
+        resp = json.loads(raw.decode("utf-8"))
         kind = resp.get("type") if isinstance(resp, dict) else None
         if kind == "claimed":
             # The per-turn reclaim() re-sends a binding gatewayd already holds,
@@ -647,7 +649,9 @@ async def _send_agent_binding_inner(
         writer.write(json.dumps(frame).encode("utf-8") + b"\n")
         await writer.drain()
         raw = await reader.readline()
-        resp = json.loads(raw.decode("utf-8")) if raw else {}
+        if not raw:
+            raise ConnectionResetError("the daemon closed the connection before it answered")
+        resp = json.loads(raw.decode("utf-8"))
         if isinstance(resp, dict) and resp.get("type") == "agent-bound":
             return True
         logger.warning("agent binding not acknowledged: pid=%d resp=%r", pid, resp)
@@ -760,14 +764,14 @@ def _new_generation(recorded: Optional[str], current: Optional[str]) -> bool:
     return recorded is not None and current is not None and recorded != current
 
 
-def remembered_claim_tokens() -> set[str]:
-    """The session tokens whose claim :func:`replay_claims` would send now."""
-    return set(_SENT_CLAIMS)
+def remembered_claims() -> dict[str, dict]:
+    """Each remembered claim frame by session token; a rekey stores a new frame object."""
+    return dict(_SENT_CLAIMS)
 
 
-def remembered_binding_tokens() -> set[str]:
-    """The session tokens whose binding :func:`replay_agent_bindings` would send now."""
-    return set(_BOUND_AGENTS)
+def remembered_bindings() -> dict[str, tuple]:
+    """Each remembered binding by session token; a rebind stores a new tuple."""
+    return dict(_BOUND_AGENTS)
 
 
 async def replay_agent_bindings(
@@ -885,8 +889,10 @@ async def replay_claims(
                     _send_claim_frame(socket_path, frame), timeout=_CLAIM_TIMEOUT_SECS
                 )
             except asyncio.TimeoutError:
-                logger.warning("claim replay stopped: the daemon did not answer in time")
-                if failed is not None:
+                if failed is None:
+                    logger.warning("claim replay stopped: the daemon did not answer in time")
+                else:
+                    logger.debug("claim replay stopped: the daemon did not answer in time")
                     failed.update(pending[index:])
                 return sent
             except (OSError, ValueError) as exc:

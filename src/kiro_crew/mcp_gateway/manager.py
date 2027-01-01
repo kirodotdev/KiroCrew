@@ -291,6 +291,7 @@ class GatewayManager:
     _unowned_adoption_warned: bool = False
     #: Whether a socket path too long to bind was already logged at WARNING.
     _socket_refusal_warned: bool = False
+    _replay_task: Optional[asyncio.Task[None]] = None
 
     def __init__(self, spec: GatewaySpec) -> None:
         self._spec = spec
@@ -864,6 +865,8 @@ class GatewayManager:
     async def _shutdown_locked(self) -> None:
         """Inner shutdown implementation, called under ``_lifecycle_lock``."""
         self._stopping = True
+        if self._replay_task is not None:
+            self._replay_task.cancel()
         if self._watchdog is not None:
             self._watchdog.cancel()
             try:
@@ -1064,7 +1067,7 @@ class GatewayManager:
         owner-port announce. A foreign daemon we did not spawn refuses the
         bindings (it is not our owner), so a stray replay is a harmless no-op.
         """
-        task = asyncio.ensure_future(self._replay_bindings_when_ready())
+        task = self._replay_task = asyncio.ensure_future(self._replay_bindings_when_ready())
         self._telemetry_tasks.add(task)
         task.add_done_callback(self._telemetry_tasks.discard)
 

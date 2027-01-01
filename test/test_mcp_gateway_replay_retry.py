@@ -32,6 +32,7 @@ class _Daemon:
 
     def __init__(self) -> None:
         self.claims: list[str] = []
+        self.claim_keys: list[tuple[str, str]] = []  # (token, session key) as delivered
         self.bindings: list[str] = []
         # token -> how many more frames of each kind to refuse; "*" names every token.
         self.refuse_claims: dict[str, int] = {}
@@ -49,6 +50,7 @@ class _Daemon:
         token = next(t for t, pid in _TOKENS.items() if pid == frame["pid"])
         self._refuse(self.refuse_claims, token)
         self.claims.append(token)
+        self.claim_keys.append((token, frame["caller"]["session_key"]))
         return True
 
     async def binding(self, _socket_path, pid, token, _agents, _start, confined=False) -> bool:
@@ -80,6 +82,7 @@ def manager(monkeypatch: pytest.MonkeyPatch) -> manager_mod.GatewayManager:
     monkeypatch.setattr(claim_replay, "RETRY_MAX_SECS", 0.02)  # flake-ok: shrinks the backoff
     mgr = manager_mod.GatewayManager.__new__(manager_mod.GatewayManager)
     mgr._spec = SimpleNamespace(socket_path=Path("/s"))
+    mgr._adopted, mgr._watchdog, mgr._telemetry_tasks = True, None, set()
 
     async def _socket_is_up(_path: Path, _timeout: float) -> bool:
         return True
@@ -293,7 +296,7 @@ async def test_a_daemon_that_answers_no_is_not_retried(
 
 @pytest.mark.asyncio
 async def test_a_timeout_leaves_the_unsent_claims_for_the_retry(
-    daemon: _Daemon, monkeypatch: pytest.MonkeyPatch
+    daemon: _Daemon, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A daemon that stops answering ends the pass, and the tokens it never reached are failed."""
     await _remember_sessions("tok-a", "tok-b", "tok-c")
@@ -305,6 +308,99 @@ async def test_a_timeout_leaves_the_unsent_claims_for_the_retry(
     monkeypatch.setattr(claim_mod, "_send_claim_frame", _hang)
     monkeypatch.setattr(claim_mod, "_CLAIM_TIMEOUT_SECS", 0.05)  # flake-ok: shrinks the backoff
     failed: set[str] = set()
+    caplog.set_level(logging.WARNING)
 
     assert await claim_mod.replay_claims("/s", failed=failed) == 0
     assert failed == {"tok-a", "tok-b", "tok-c"}
+    assert [r for r in caplog.records if "stopped" in r.getMessage()] == []
+
+
+@pytest.mark.asyncio
+async def test_a_claim_rekeyed_while_the_daemon_refuses_is_sent_again(
+    daemon: _Daemon, manager: manager_mod.GatewayManager
+) -> None:
+    """A token the first pass delivered is rekeyed, and the rekey is refused: the retry sends it."""
+    await _remember_sessions("tok-a", "tok-b")
+    daemon.claims.clear()
+    daemon.claim_keys.clear()
+    daemon.refuse_claims = {"tok-b": 10_000}
+    refused = asyncio.Event()
+    daemon.on_refusal = lambda _token: refused.set()
+    replay = asyncio.ensure_future(manager._replay_bindings_when_ready())
+
+    await asyncio.wait_for(refused.wait(), timeout=30)
+    daemon.refuse_claims["tok-a"] = 1
+    await claim_mod.send_claim("/s", _PID_A, "dashboard:rekeyed", None, "tok-a")
+    assert ("tok-a", "dashboard:rekeyed") not in daemon.claim_keys
+    daemon.refuse_claims = {}
+    await asyncio.wait_for(replay, timeout=30)
+
+    assert ("tok-a", "dashboard:rekeyed") in daemon.claim_keys
+
+
+@pytest.mark.asyncio
+async def test_a_connection_closed_before_the_answer_is_a_failure_to_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """EOF with no answer is a reset, not a refusal the daemon answered."""
+
+    class _Closed:
+        async def readline(self) -> bytes:
+            return b""
+
+        def write(self, _data: bytes) -> None:
+            pass
+
+        async def drain(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+        async def wait_closed(self) -> None:
+            pass
+
+    async def _connect(_path: str) -> tuple[Any, Any]:
+        return _Closed(), _Closed()
+
+    monkeypatch.setattr(claim_mod.transport, "connect", _connect)
+
+    with pytest.raises(ConnectionResetError):
+        await claim_mod._send_claim_frame("/s", {"pid": 1, "caller": {"session_key": "k"}})
+    with pytest.raises(ConnectionResetError):
+        await claim_mod._send_agent_binding_inner("/s", 2, "tok", frozenset({"a"}), None)
+
+
+@pytest.mark.asyncio
+async def test_the_last_wait_ends_at_the_deadline_and_gets_a_final_pass(
+    daemon: _Daemon, manager: manager_mod.GatewayManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A backoff longer than the time left is cut to it, so a daemon ready then is served."""
+    await _remember_sessions("tok-a")
+    daemon.claims.clear()
+    daemon.refuse_claims = {"*": 1}
+    monkeypatch.setattr(claim_replay, "RETRY_FIRST_SECS", 0.3)  # flake-ok: shrinks the backoff
+    monkeypatch.setattr(claim_replay, "GIVE_UP_SECS", 0.1)  # flake-ok: shrinks the backoff
+
+    await manager._replay_bindings_when_ready()
+
+    assert daemon.claims == ["tok-a"]
+
+
+@pytest.mark.asyncio
+async def test_a_shutdown_cancels_the_replay_still_retrying(
+    daemon: _Daemon, manager: manager_mod.GatewayManager
+) -> None:
+    """A stopped manager must not keep sending to the daemon that replaces its own."""
+    await _remember_sessions("tok-a")
+    daemon.refuse_claims = {"*": 10_000}
+    refused = asyncio.Event()
+    daemon.on_refusal = lambda _token: refused.set()
+    manager._schedule_binding_replay()
+    task = manager._replay_task
+    await asyncio.wait_for(refused.wait(), timeout=30)
+
+    await manager._shutdown_locked()
+
+    await asyncio.gather(task, return_exceptions=True)
+    assert task.cancelled()
