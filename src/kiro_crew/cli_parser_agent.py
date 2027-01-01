@@ -820,7 +820,7 @@ Examples:
     # Nothing in `kirocrew run` reads --port: the task runner reports to this
     # terminal, never to a dashboard. It is still accepted so a script that
     # passes it keeps parsing, and help does not offer it.
-    run_parser.add_argument("--port", type=port_number, default=None, help=argparse.SUPPRESS)
+    run_parser.add_argument("--port", type=int, default=None, help=argparse.SUPPRESS)
 
 
 def register_knowledge_parser(sub: _Commands) -> None:

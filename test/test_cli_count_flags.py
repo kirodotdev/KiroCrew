@@ -165,6 +165,7 @@ def test_the_parser_modules_share_one_positive_int_type() -> None:
     assert cli_parser_agent.positive_int is cli_arg_types.positive_int
     assert cli_parser_admin.positive_int is cli_arg_types.positive_int
 
+
 def _port_parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(prog="kirocrew")
     sub = root.add_subparsers(dest="command")
@@ -199,3 +200,12 @@ def test_a_client_port_outside_1_to_65535_is_refused(
 @pytest.mark.parametrize("raw", ["1", "47994", "65535"])
 def test_a_client_port_in_range_parses(raw: str) -> None:
     assert _port_parser().parse_args(["status", "--port", raw]).port == int(raw)
+
+
+def test_run_keeps_parsing_its_hidden_port_flag() -> None:
+    """``run`` never reads --port, so its hidden compat flag stays unvalidated."""
+    root = argparse.ArgumentParser(prog="kirocrew")
+    cli_parser_agent.register_run_parser(
+        root.add_subparsers(dest="command"), argparse.ArgumentParser(add_help=False)
+    )
+    assert root.parse_args(["run", "TASK.md", "--port", "0"]).port == 0
