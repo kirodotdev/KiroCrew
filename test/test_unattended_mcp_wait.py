@@ -1082,7 +1082,7 @@ def spawn_facade(monkeypatch):
 async def _acquire(client: _FakeClient, *, shared: bool, is_new: bool = True) -> None:
     from kiro_crew.subagent_manager import turn_session
 
-    info = MagicMock(id="sub1", parent_session_key="parent")
+    info = MagicMock(id="sub1", parent_session_key="parent", root_session_key="")
     await turn_session.acquire_session(
         _spawn_coordinator(client, is_new=is_new),
         info,

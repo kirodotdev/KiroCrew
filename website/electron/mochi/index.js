@@ -987,8 +987,9 @@ async function reconcileMochi() {
     handedToHost = state === "hosted" && (handedToHost || handOffToHost());
     if (areMochiShortcutsRegistered()) releaseMochiShortcuts(shortcutsOf(machineStore));
     mochiWindowsHidden = false;
-    // Re-arm the first-open chat panel for the next enable.
+    // Re-arm the first-open chat panel for the next enable, which a person asks for.
     mochiPanelAutoOpened = false;
+    openedBehind = false;
     // SETTLED: host Mochi is off (or served by the window host) and no remote
     // pet is being kept alive, so re-asserting this teardown changes nothing
     // until a human re-enables the app or its record changes. This is the ONLY
@@ -1077,10 +1078,12 @@ async function reconcileMochi() {
   // One-shot (re-armed on disable / instance switch) so we never reopen a panel
   // the user then closes; restorePanelOnEnable already covers the disable→enable
   // restore, and the isPanelWindowOpen() guard avoids a double-open.
+  // A start that nobody waits for (opened-behind.js) leaves it out: the panel takes the keyboard.
   if (!mochiPanelAutoOpened) {
     mochiPanelAutoOpened = true;
     const panel = require("./panelWindow");
-    if (!panel.isPanelWindowOpen()) {
+    if (openedBehind) openedBehind = false;
+    else if (!panel.isPanelWindowOpen()) {
       panel.openPanelWindow(mochiPetBaseUrl, mochiPetToken);
     }
   }
@@ -1124,6 +1127,8 @@ let mochiWindowsHidden = false;
  * an instance switch (a genuinely new "first open").
  */
 let mochiPanelAutoOpened = false;
+// The app came back by itself, behind the other windows (initMochi). Holds for one panel.
+let openedBehind = false;
 let panelWasVisibleBeforeHideAll = false;
 
 /** CMD+SHIFT+H — hide, then restore, all Mochi windows (pet + chat panel). */
@@ -1505,7 +1510,8 @@ function handOffToHost() {
  * resolveGatewayAuth and gateway-session-token.js) and answers
  * `{ value, viaCookie }`, and the gateway-launch logger. `hostStores` are the
  * desktop window host's gateway-choice and binding stores, seeded from Mochi's
- * own (hostHandOff.js) before main.js creates the host.
+ * own (hostHandOff.js) before main.js creates the host. `openedBehind` is a start that
+ * nobody waits for (opened-behind.js).
  */
 function initMochi(deps) {
   BACKEND_URL = deps.backendUrl;
@@ -1513,6 +1519,7 @@ function initMochi(deps) {
   glog = deps.glog;
   for (const line of pendingGlogs.splice(0)) glog(line);
   hostStores = deps.hostStores || {};
+  openedBehind = deps.openedBehind === true;
   handOffToHost();
   try {
     require("./panelWindow").setMainWindowGetter(deps.getMainWindow);

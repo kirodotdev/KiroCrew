@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import inspect
 from dataclasses import replace
 from pathlib import Path
@@ -26,7 +27,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from teammate_caller import enable_teammates, publish_teammate
 
-from kiro_crew import crew_pause
+from kiro_crew import crew_pause, platform_compat
 from kiro_crew.computer_use import desktop_agent, policy
 from kiro_crew.computer_use.desktop_agent import hold as hold_mod
 from kiro_crew.computer_use.desktop_agent import identity
@@ -55,7 +56,6 @@ ROUTES = (
     ("POST", f"{BASE}/pause"),
     ("POST", f"{BASE}/resume"),
     ("POST", f"{BASE}/panel-input"),
-    ("POST", f"{BASE}/addressed"),
     ("GET", f"{BASE}/settings-window"),
 )
 ON = mod.Facts(computer_use_on=True, screenshots=False, speak_replies=True, preview=True)
@@ -67,7 +67,14 @@ STATE_KEYS = {
     "speak_replies",
     "preview",
     "duplex_voice",
+    "voice_converses",
+    "voice_forgotten",
+    "voice_consent",
     "voice_input",
+    "routine_due",
+    "timed_stop",
+    "waiting",
+    "cleared",
     "slot",
     "session_key",
     "run",
@@ -99,6 +106,9 @@ class _State:
         slot.created_at = f"2026-12-15T00:00:{n:02d}+00:00"
         self._slots[slot.key] = slot
         return slot
+
+    def suspend_slots_push(self) -> Any:
+        return contextlib.nullcontext()
 
     def push_slots_update(self) -> None:
         self.slot_pushes += 1
@@ -194,7 +204,6 @@ def _app(who: _Who, state: _State, *, macos: bool = True) -> web.Application:
     app.router.add_post(f"{BASE}/pause", mod.api_desktop_agent_pause)
     app.router.add_post(f"{BASE}/resume", mod.api_desktop_agent_resume)
     app.router.add_post(f"{BASE}/panel-input", mod.api_desktop_agent_panel_input)
-    app.router.add_post(f"{BASE}/addressed", mod.api_desktop_agent_addressed)
     app.router.add_get(f"{BASE}/settings-window", settings_window.api_desktop_agent_settings_window)
     mod.bind_desktop_agent(app, is_macos=lambda: macos)
     return app
@@ -577,7 +586,8 @@ async def test_a_stop_that_lands_while_the_ask_is_answered_wins(panel: _Panel) -
 def test_only_an_ask_starts_a_run() -> None:
     """Its words' own turn does (``desktop_run``), or an older panel's ask. A turn the chat page, a channel or an injected
     event (a sub-agent's completion, a cron notification, an auto-nudge) runs on the
-    desktop chat finds the hold idle, which refuses every mutating verb."""
+    desktop chat finds the hold idle, which refuses every mutating verb. The second place puts
+    back a run that was set aside at its card (``goes_on``), and starts none of its own."""
     root = Path(mod.__file__).resolve().parents[2]
     # ``agent.hold.start_run(`` and ``get_hold().start_run(`` both read as the first.
     starters = sorted(
@@ -587,7 +597,7 @@ def test_only_an_ask_starts_a_run() -> None:
     )
     assert starters == ["dashboard/handlers/computer_use_desktop_agent.py"]
     source = Path(mod.__file__).read_text(encoding="utf-8")
-    assert source.count("hold.start_run(") == 1
+    assert source.count("hold.start_run(") == 2
 
 
 @pytest.mark.asyncio
@@ -870,6 +880,23 @@ async def test_a_read_answers_for_an_open_only_when_it_is_asked(panel: _Panel) -
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("count", [4711, None])
+async def test_a_read_for_the_presses_answers_them_and_reads_nothing_else(
+    panel: _Panel, monkeypatch, count: "int | None"
+) -> None:
+    monkeypatch.setattr(hold_mod, "presses_so_far", lambda: count)
+    _status, body = await panel.call("GET", BASE)
+    assert "presses" not in body
+
+    def read_facts() -> None:
+        raise AssertionError("a click waits for this answer")
+
+    monkeypatch.setattr(panel.agent, "read_facts", read_facts)
+    status, body = await panel.call("GET", f"{BASE}?presses=1")
+    assert (status, body) == (200, {"presses": count})
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("front", [None, NOTES_FRONT, "a refused title"])
 async def test_every_ask_carries_the_routing_rule_once(panel: _Panel, monkeypatch, front) -> None:
     """The first ask, the next one in the same chat and one in a new chat; also when the
@@ -919,6 +946,7 @@ def test_the_request_entry_names_the_app_window_and_screen_mode(monkeypatch) -> 
         mod.DESKTOP_AGENT_SESSIONS_ROUTING,
         mod.DESKTOP_AGENT_DRAWING,
         mod.DESKTOP_AGENT_HELPERS,
+        mod.DESKTOP_AGENT_ROUTINES,
     ]
     assert "when the person asks" in lines[8] and "for no other answer" in lines[8]
 
@@ -1044,6 +1072,36 @@ async def test_stop_with_no_turn_running_closes_the_run(panel: _Panel, monkeypat
 
 
 @pytest.mark.asyncio
+async def test_resume_all_does_not_continue_the_turn_on_screen_a_stop_ended(
+    panel: _Panel, monkeypatch
+) -> None:
+    from kiro_crew.dashboard import chat_handlers
+
+    _s, asked = await panel.call("POST", f"{BASE}/ask")
+    slot = panel.state._slots[asked["slot"]]
+    sources: list[str] = []
+
+    async def stop_slot_turn(_state: Any, _slot: Any, **kwargs: Any) -> dict[str, Any]:
+        sources.append(kwargs["source"])
+        return {"ok": True}
+
+    monkeypatch.setattr(chat_handlers, "stop_slot_turn", stop_slot_turn)
+    await panel.call("POST", f"{BASE}/stop")  # ends the run, so the panel owns no turn now
+    crew_pause.forget_stop(slot)
+    sources.clear()
+    await panel.call("POST", f"{BASE}/stop")  # a pause may have stopped its turn already
+    assert sources == [] and crew_pause.stop_pressed(slot)
+    crew_pause.forget_stop(slot)
+    slot._task = asyncio.get_running_loop().create_future()  # type: ignore[assignment]
+    try:
+        status, _body = await panel.call("POST", f"{BASE}/stop")
+    finally:
+        slot._task = None
+    assert status == 200 and sources == ["desktop_agent"]
+    assert crew_pause.stop_pressed(slot)
+
+
+@pytest.mark.asyncio
 async def test_no_ask_is_taken_until_a_stop_has_ended_all_of_its_run(
     panel: _Panel, monkeypatch
 ) -> None:
@@ -1105,8 +1163,15 @@ async def test_a_stop_with_no_run_open_ends_no_work_of_an_earlier_one(
     _s, second = await panel.call("POST", f"{BASE}/ask", body)
     _s, state = await panel.call("POST", f"{BASE}/stop")
     assert (state["run"]["state"], "helpers" in state["run"]) == ("stopped", False)
-    slot = panel.state._slots[second["slot"]]
-    assert await _begins(panel, slot, slot._desktop_ask) is None
+    # The ask is gone, so its words, still on their way, start nothing.
+    assert panel.state._slots[second["slot"]]._desktop_ask is None
+
+
+@pytest.mark.asyncio
+async def test_a_stop_with_no_run_is_one_of_a_routine_that_waits(panel: _Panel) -> None:
+    before = platform_compat.awake_now()
+    status, _state = await panel.call("POST", f"{BASE}/stop")
+    assert status == 200 and panel.agent.stopped_at >= before
 
 
 @pytest.mark.asyncio
@@ -1524,7 +1589,7 @@ def test_the_desktop_agent_section_parses(raw: Any, speak: bool) -> None:
 def test_the_desktop_agent_section_holds_no_mode() -> None:
     """A mode ships with the code that reads it, so no key promises one before then."""
     fields = set(ComputerUseDesktopAgentConfig.__dataclass_fields__)
-    assert fields == {"speak_replies"}
+    assert fields == {"speak_replies", "start_mode"}
     section = _build_computer_use_config({"desktop_agent": {"mode": "realtime"}}).desktop_agent
     assert not hasattr(section, "mode")
 

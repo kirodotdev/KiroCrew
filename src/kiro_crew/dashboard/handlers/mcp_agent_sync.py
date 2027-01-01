@@ -31,15 +31,18 @@ from kiro_crew.agent import (
 )
 from kiro_crew.dashboard.handlers.mcp_config_entries import (
     _get_kirocrew_entry,
+    _kiro_global_key_for_row,
     _kirocrew_entry_is_muted,
     _scope_has_entry,
 )
 from kiro_crew.dashboard.handlers.mcp_config_files import (
+    AmbiguousServerKey,
     _config_entry_for,
     _extra_mcp_scopes,
     _global_mcp_json,
+    _read_global_mcp_text,
 )
-from kiro_crew.mcp_hot_reload import live_sessions_apply_mcp_live, mark_sessions_for_mcp_change
+from kiro_crew.mcp_hot_reload import mark_sessions_for_mcp_change, sessions_apply_mcp_live
 from kiro_crew.mcp_provenance import COPIED_KEY, WITHHELD_KEY
 from kiro_crew.mcp_utils import mcp_server_alias, without_mcp_refs
 from kiro_crew.platform.governance import may_skip_gate_now
@@ -388,17 +391,18 @@ def _page_withholds_grant(
     ``mcpServers``, and *mounts* the agent spec's ``mcpServers``. Answers ``(withheld, stamped)``. Three cases withhold the grant
     (``mcp_sources.sync_shared_server_refs``): the MCP page's placeholder (a per-tool
     disable or a mute for a server another file supplies), which installs nothing and
-    is no server to copy into the spec; a row that may stand for more than one
-    server (:func:`~kiro_crew.mcp_page_grant.row_maps_to_one_mount`); and an entry a change
+    is no server to copy into the spec; a row whose mount is not its own copy of its
+    one config entry (:func:`~kiro_crew.mcp_page_grant.row_maps_to_one_mount`); and an entry a change
     card added, stamped ``MOUNT_ONLY_KEY`` in either file or on the mount. The mount
     counts because the rebuild merges entries with one launch onto one alias and keeps
     the stamp there. *stamped* is that last case: the rebuild strips a whole-server
-    grant such a server already holds, and so does an enable. Any other server the
-    Kiro Crew store installs under the same name keeps its whole-server grant.
+    grant such a server already holds, and so does an enable. A store server beside
+    a per-tool or mute stub in the global is still the row's one entry and keeps its
+    grant.
     """
     from kiro_crew.dashboard.handlers.mcp_config_files import (
         _kirocrew_mcp_json,
-        _load_json_or_empty,
+        _load_config_or_reason,
     )
     from kiro_crew.mcp_cleanup import mcp_entry_installs_server
     from kiro_crew.mcp_page_grant import row_maps_to_one_mount
@@ -408,7 +412,8 @@ def _page_withholds_grant(
     mounted = mounts.get(mcp_server_alias(name))
     if mount_only_entry_names({name: spec}, {name: crew_entry}, {name: mounted}):
         return True, True
-    store = _load_json_or_empty(_kirocrew_mcp_json()).get("mcpServers")
+    loaded = _load_config_or_reason(_kirocrew_mcp_json())
+    store = loaded["mcpServers"] if isinstance(loaded, dict) else None  # None: unreadable
     if not row_maps_to_one_mount(name, mounts, global_servers, store):
         return True, False
     placeholder = (
@@ -464,16 +469,20 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
         # The global mcp.json entry, by the one key the row stands for (a listed
         # ``ns-notes`` reads the file's ``ns/notes``). The user's
         # hand-edited file: unreadable (permissions) or not UTF-8 (a legacy
-        # code-page save) reads as no entry.
+        # code-page save) reads as no entry, and as no file read for the grant.
         gservers: Any = {}
         try:
-            gdata = loads_mcp_config(
-                _global_mcp_json().read_text(encoding="utf-8"), jsonc=True, blank_ok=True
-            )
+            gdata = loads_mcp_config(_read_global_mcp_text(), jsonc=True, blank_ok=True)
             gservers = gdata.get("mcpServers", {})
-            spec: Any = _config_entry_for(gservers, name)
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            # The key the server switch resolves: a raw key aliasing onto a name
+            # the store declares is another server, so nothing is copied for it.
+            key = _kiro_global_key_for_row(gservers, name, server=True)
+            spec: Any = gservers.get(key) if key is not None else None
+            spec = spec if isinstance(spec, dict) else None
+        except (FileNotFoundError, AmbiguousServerKey):
             spec = None
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            gservers, spec = None, None
         placeholder, stamped = _page_withholds_grant(
             name, spec, mounts=mcp_servers, global_servers=gservers
         )
@@ -673,10 +682,12 @@ def _sync_mcp_to_agent_batch_unlocked(names: list[str], enabled: bool) -> None:
     if enabled:
         # Ensure all servers exist in kirocrew.json mcpServers
         mcp_servers = cfg.setdefault("mcpServers", {})
+        gread: Any = None  # the global's servers for the grant; None when unreadable
         try:
-            gdata = loads_mcp_config(
-                _global_mcp_json().read_text(encoding="utf-8"), jsonc=True, blank_ok=True
-            )
+            gdata = loads_mcp_config(_read_global_mcp_text(), jsonc=True, blank_ok=True)
+            gread = gdata.get("mcpServers", {})
+        except FileNotFoundError:
+            gdata, gread = {}, {}
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):  # see the single path
             gdata = {}
         granted_refs: list[str] = []
@@ -686,7 +697,7 @@ def _sync_mcp_to_agent_batch_unlocked(names: list[str], enabled: bool) -> None:
             alias = mcp_server_alias(name)
             spec: Any = _config_entry_for(gdata.get("mcpServers", {}), name)
             placeholder, stamped = _page_withholds_grant(
-                name, spec, mounts=mcp_servers, global_servers=gdata.get("mcpServers", {})
+                name, spec, mounts=mcp_servers, global_servers=gread
             )
             if alias not in mcp_servers:
                 if not mcp_entry_installs_server(spec):
@@ -819,21 +830,18 @@ def _mcp_hot_reload_active(request: web.Request) -> bool:
     falls back to the reset that was always correct — a skipped reset is the
     one outcome a user cannot see.
 
-    A True answer is also the moment the re-injecting and relaunching providers are MARKED:
+    The re-injecting and relaunching providers are MARKED here, whatever the answer:
     nothing in their engine watches the file, so the skip is only correct if
-    each of them is told a change is due. Marking is a flag per provider, never
+    each of them is told a change is due, and the reset leaves one alone whose turn
+    or background job still runs. Marking is a flag per provider, never
     on the wire, so it runs here under the writer's own locks.
     """
     try:
         sessions = request.app["state"].sessions
-        providers = list(sessions.active_providers()) + list(sessions.warm_providers())
-        if not live_sessions_apply_mcp_live(providers):
-            return False
-        mark_sessions_for_mcp_change(sessions)
-        return True
     except Exception:
         logger.warning("MCP hot-reload gate failed; resetting sessions instead", exc_info=True)
         return False
+    return sessions_apply_mcp_live(sessions)
 
 
 def _mark_live_sessions(request: web.Request) -> None:

@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Search } from 'lucide-react'
 
@@ -155,6 +155,12 @@ export function NewWatchDialog({ view, onClose, onCreated }: {
   const seconds = Math.max(interval, source?.min_interval_seconds ?? 0)
 
   const test = useMutation({ mutationFn: () => api.testWatch({ source: kind, params: filled(params) }) })
+  const outcome = useRef<HTMLDivElement>(null)
+  const tested = test.isSuccess || test.isError
+  useEffect(() => {
+    // Optional call: jsdom has no scrollIntoView.
+    if (tested) outcome.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [tested, test.submittedAt])
   const create = useMutation({
     mutationFn: () => api.createWatch({
       label: name.trim(),
@@ -278,7 +284,10 @@ export function NewWatchDialog({ view, onClose, onCreated }: {
         <Field label={i18nT('pages.settings.watchesSection.name_optional')} htmlFor={`${id}-name`}>
           <Input id={`${id}-name`} className="w-full" maxLength={NAME_MAX} value={name} onChange={e => setName(e.target.value)} />
         </Field>
-        <WatchTestOutcome result={test.data} error={connectionErrorText(test.error)} />
+        {/* Below the last field: brought into view, or on a short window it is under the footer. */}
+        <div ref={outcome} className="empty:hidden">
+          <WatchTestOutcome result={test.data} error={connectionErrorText(test.error)} />
+        </div>
         {/* No hand-off: what was typed so far would be lost. */}
         <ErrorNotice title={i18nT('pages.settings.watchesSection.could_not_create')} message={connectionErrorText(create.error)} />
       </div>

@@ -61,6 +61,16 @@ class FakeApp:
         self.can_borrow = True
         self.drops_behind = 1
         self.takes = True
+        #: A character it takes for nothing, in front too.
+        self.loses = ""
+        #: A suggestion is open for the last word: it uses up one break, and changes the word to this.
+        self.suggests: "str | None" = None
+        #: How many characters of the field are selected; ``None`` when it does not say.
+        self.selected: "int | None" = 0
+        #: It does not say where its focus is.
+        self.unsure = False
+        #: It sends on a line break, and is empty then.
+        self.sends = False
         self.per_read = 1000
         self.shows = str
         self.readable = True
@@ -92,6 +102,11 @@ class FakeApp:
 
     def post_text(self, pid: int, text: str, **_how: object) -> None:
         self.events.append("text")
+        text = text.replace(self.loses, "")
+        if self.suggests is not None and text[:1] == "\n":
+            self.own, self.suggests, text = self.suggests, None, text[1:]
+        if self.sends and text[:1] == "\n":
+            self.own, self.text, text = "", "", text[1:]
         if self.takes:
             self.queue += text if self.key or self.front else text[self.drops_behind :]
 
@@ -109,7 +124,9 @@ class FakeApp:
 
     def read_own(self, element: object, typed: str) -> object:
         self._work()
-        return None if self.own is None else _typing()._measure((self.own + self.text,), typed)
+        if self.own is None:
+            return None
+        return _typing()._measure((self.shows(self.own + self.text),), typed)
 
     def focus(self, app: AppRef, element: object) -> "tuple[int, bool]":
         self.events.append("focus")
@@ -139,6 +156,11 @@ def app(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> FakeApp:
     monkeypatch.setattr(macos_ffi, "post_key", fake.post_key)
     monkeypatch.setattr(_typing(), "_read_window", fake.read_window)
     monkeypatch.setattr(_typing(), "_read_own", fake.read_own)
+    monkeypatch.setattr(macos_ffi, "ax_range_length", lambda *_a: fake.selected)
+    monkeypatch.setattr(
+        _typing().snapshot_macos, "holds_focus", lambda *_a: not (fake.moved or fake.unsure)
+    )
+    monkeypatch.setattr(_typing(), "_focus_elsewhere", lambda *_a: fake.moved, raising=False)
     monkeypatch.setattr(_typing(), "focus", fake.focus)
     monkeypatch.setattr(
         _typing(), "_moved_on", lambda target, *_held: fake.moved or not fake.has_keys(target)
@@ -201,10 +223,48 @@ def test_the_window_is_kept_until_a_slow_app_has_the_last_character(app: FakeApp
     assert app.text == "Watering times"
 
 
-def test_an_app_that_shows_the_text_otherwise_still_gets_all_of_it(app: FakeApp):
-    app.per_read, app.shows = 1, lambda text: text.replace("'", "\u2019")
-    assert _type("the bed's plan") == _typing().NOTE_NOT_VERIFIED
-    assert app.text == "the bed's plan"
+@pytest.mark.parametrize(
+    "text, shows",
+    [
+        ("the bed's plan", lambda text: text.replace("'", "\u2019")),
+        ('say "hello"', lambda text: text.replace(' "', " \u201c").replace('o"', "o\u201d")),
+        ('"Hallo"', lambda text: text.replace('"H', "\u201eH").replace('o"', "o\u201c")),
+        ("good morning", str.capitalize),
+    ],
+)
+def test_capitals_and_quotes_the_app_changes_are_no_missing_text(app: FakeApp, text, shows):
+    """TextEdit does both by itself. A text said to be in doubt is typed a second time."""
+    app.per_read, app.shows = 1, shows
+    note = _type(text)
+    assert note == _typing().NOTE_OTHER_LETTERS
+    assert "do not type them again" in note
+    assert app.text == text
+
+
+@pytest.mark.parametrize(
+    "text, shows",
+    [
+        ("good morning", lambda text: text.capitalize()[:-1]),
+        ("Ma\u00dfe", lambda text: text.replace("\u00df", "ss")),
+    ],
+)
+def test_a_lost_letter_and_another_spelling_stay_in_doubt(app: FakeApp, text, shows):
+    app.shows = shows
+    assert _type(text) == _typing().NOTE_NOT_VERIFIED
+
+
+def test_the_same_text_there_before_in_other_capitals_proves_nothing(app: FakeApp):
+    app.text, app.takes, app.shows = "GOOD MORNING ", False, lambda text: f"{text}{next(ticks)}"
+    ticks = iter(range(10**6))
+    assert _type("good morning") == _typing().NOTE_NOT_VERIFIED
+
+
+def test_a_long_text_says_once_that_the_app_changed_capitals(app: FakeApp):
+    text = "good morning, all. " * 25
+    assert len(text) > 2 * _typing().PART_CHARS
+    app.shows = str.capitalize
+    assert _type(text) == _typing().NOTE_OTHER_LETTERS
+    assert app.text == text
 
 
 def test_an_app_in_front_gets_the_text_as_before(app: FakeApp):
@@ -212,6 +272,232 @@ def test_an_app_in_front_gets_the_text_as_before(app: FakeApp):
     assert _type("abc") == ""
     assert app.text == "abc"
     assert app.events == ["plain", "focus", "text"]
+
+
+def test_a_field_in_front_that_lost_a_character_asks_for_a_check(app: FakeApp):
+    """TextEdit took "two" and not the line break before it, and the result was silent."""
+    app.front, app.own, app.loses = True, "One", "\n"
+    assert _type("\ntwo") == _typing().NOTE_NOT_VERIFIED
+    assert app.text == "two"
+
+
+@pytest.mark.parametrize("word", ["One", "o'ne"])
+@pytest.mark.parametrize("text", ["\ntwo", "\n\ntwo", "\n"])
+def test_a_break_that_an_open_suggestion_used_up_goes_in(app: FakeApp, word: str, text: str):
+    """TextEdit: "one", Command and Down, a break and "two" became "Onetwo"."""
+    app.front, app.own, app.suggests = True, "one", word
+    assert _type(text) == ""
+    assert app.own + app.text == word + text
+
+
+@pytest.mark.parametrize("own", ["", "one", "one\n"])
+def test_a_break_that_went_in_is_not_sent_again(app: FakeApp, clock, own: str):
+    app.front, app.own = True, own
+    started = clock.monotonic()
+    assert _type("\ntwo") == ""
+    assert app.text == "\ntwo"
+    assert clock.monotonic() == started, "nothing to wait for"
+
+
+def test_a_break_that_shows_nowhere_is_not_sent_again(app: FakeApp):
+    """A field can be late, or not show all of its text. The result asks for a check."""
+    app.front, app.own, app.suggests = True, "one", "one"
+    assert _type("\ntwo") == _typing().NOTE_NOT_VERIFIED
+    assert app.text == "two"
+
+
+@pytest.mark.parametrize("sign", ["\r", "\r\n", "\u2028", "\u2029"])
+def test_a_break_the_app_writes_as_another_sign_is_not_sent_again(app: FakeApp, sign: str):
+    app.front, app.own, app.shows = True, "one", lambda text: text.replace("\n", sign)
+    assert _type("\ntwo") == ""
+    assert app.text == "\ntwo"
+
+
+def test_a_field_that_sends_on_a_break_gets_no_second_one(app: FakeApp):
+    app.front, app.own, app.sends = True, "hello", True
+    _type("\ntwo")
+    assert app.events.count("text") == 2, "the break, and then the rest without it"
+    assert (app.own, app.text) == ("", "two")
+
+
+@pytest.mark.parametrize("word", ["One", "one"])
+def test_a_break_that_moved_the_focus_ends_the_typing(app: FakeApp, monkeypatch, word: str):
+    """The next field gets neither a Return nor the rest."""
+    app.front, app.own, app.suggests = True, "one", word
+    moved = lambda *_a: "text" in app.events  # noqa: E731
+    monkeypatch.setattr(_typing().snapshot_macos, "holds_focus", lambda *_a: not moved())
+    monkeypatch.setattr(_typing(), "_focus_elsewhere", moved, raising=False)
+    sent, note = _sent("\ntwo", _typing().look(_SHEETS, _ELEMENT, "\ntwo"))
+    assert (sent, note) == (1, _typing().NOTE_REST_MOVED.format(next=2))
+    assert app.events.count("text") == 1
+
+
+def test_a_field_that_lost_the_focus_before_the_break_gets_nothing(app: FakeApp):
+    """The field that has it now would get the text."""
+    app.front, app.own, app.moved = True, "one", True
+    sent, note = _sent("\ntwo", _typing().look(_SHEETS, _ELEMENT, "\ntwo"))
+    assert (sent, note) == (0, _typing().NOTE_REST_MOVED.format(next=1))
+    assert "text" not in app.events
+
+
+def test_an_app_that_does_not_say_where_its_focus_is_gets_the_text_in_one_go(app: FakeApp):
+    app.front, app.own, app.unsure = True, "one", True
+    assert _type("\ntwo") == ""
+    assert app.text == "\ntwo"
+    assert app.events.count("text") == 1
+
+
+def test_a_used_up_break_is_not_sent_again_to_a_focus_that_is_not_seen(app: FakeApp, monkeypatch):
+    """The rest goes out, as it always did, and the result asks for a check."""
+    app.front, app.own, app.suggests = True, "one", "One"
+    focus = lambda *_a: "text" not in app.events  # noqa: E731
+    monkeypatch.setattr(_typing().snapshot_macos, "holds_focus", focus)
+    assert _type("\ntwo") == _typing().NOTE_NOT_VERIFIED
+    assert app.own + app.text == "Onetwo"
+
+
+@pytest.mark.parametrize("after", [(3, 0), (None,)])
+def test_a_selection_that_does_not_stay_or_is_not_known_ends_nothing(
+    app: FakeApp, monkeypatch, after
+):
+    app.front, app.own, app.suggests = True, "one", "One"
+    lengths = iter([0, *after])
+    monkeypatch.setattr(macos_ffi, "ax_range_length", lambda *_a: next(lengths))
+    assert _type("\ntwo") == ""
+    assert app.own + app.text == "One\ntwo"
+
+
+def test_a_focus_that_moves_while_the_selection_is_looked_at_ends_the_typing(
+    app: FakeApp, monkeypatch
+):
+    """The click on another field takes the selection away, so that alone looks like a caret."""
+    app.front, app.own = True, "one"
+    lengths = iter([0, 3])
+
+    def length(*_a: object) -> int:
+        now = next(lengths, None)
+        app.moved = now is None
+        return now or 0
+
+    monkeypatch.setattr(macos_ffi, "ax_range_length", length)
+    sent, note = _sent("\ntwo", _typing().look(_SHEETS, _ELEMENT, "\ntwo"))
+    assert (sent, note) == (1, _typing().NOTE_REST_MOVED.format(next=2))
+    assert app.text == "\n"
+
+
+@pytest.mark.parametrize("word", ["One", None])
+def test_a_selection_made_after_the_break_is_not_replaced(app: FakeApp, monkeypatch, word):
+    """A person can select a word while the field is read, after a break that was used up too."""
+    app.front, app.own, app.suggests = True, "one", word
+    selected = lambda *_a: 3 if "text" in app.events else 0  # noqa: E731
+    monkeypatch.setattr(macos_ffi, "ax_range_length", selected)
+    sent, note = _sent("\ntwo", _typing().look(_SHEETS, _ELEMENT, "\ntwo"))
+    assert (sent, note) == (1, _typing().NOTE_REST_MOVED.format(next=2))
+    assert app.events.count("text") == 1
+
+
+def _refuse_after_the_first(app: FakeApp, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fast run that was stopped after the first text is refused before a key of the next."""
+
+    def post(pid: int, text: str, **how: object) -> None:
+        if "text" in app.events:
+            raise ComputerUseError("The run is over.")
+        app.post_text(pid, text, **how)
+
+    monkeypatch.setattr(macos_ffi, "post_text", post)
+
+
+def test_a_stop_after_the_break_says_that_the_break_was_typed(app: FakeApp, monkeypatch):
+    app.front, app.own = True, "one"
+    _refuse_after_the_first(app, monkeypatch)
+    with pytest.raises(ComputerUseError, match=r"^The run is over\. 1 of 4 character\(s\) had"):
+        _type("\ntwo")
+    assert app.text == "\n"
+
+
+def test_a_break_alone_is_done_once_it_went_in(app: FakeApp, monkeypatch):
+    """Nothing is left to send, so nothing can be refused after it."""
+    app.front, app.own = True, "one"
+    _refuse_after_the_first(app, monkeypatch)
+    assert _type("\n") == ""
+    assert app.text == "\n"
+
+
+@pytest.mark.parametrize("units", [3, None])
+def test_a_break_over_a_selection_is_sent_with_the_text(app: FakeApp, units):
+    app.front, app.own, app.selected = True, "a\nb", units
+    _type("\ntwo")
+    assert app.events.count("text") == 1
+
+
+def test_a_field_that_stops_answering_gets_the_break_once(app: FakeApp):
+    app.front, app.own = True, "one"
+    seen = _typing().look(_SHEETS, _ELEMENT, "\ntwo")
+    answers = iter([seen.read("\ntwo"), seen.read("\n")])
+    note = _send("\ntwo", seen._replace(read=lambda _typed: next(answers, None)))
+    assert app.queue == list("\ntwo")
+    assert note == _typing().NOTE_NOT_VERIFIED
+
+
+@pytest.mark.parametrize("gone", [True, False])
+def test_a_field_in_front_that_cannot_be_read_after_asks_for_a_check(app: FakeApp, clock, gone):
+    app.front, app.own = True, "one"
+    seen = _typing().look(_SHEETS, _ELEMENT, "two")
+    answers = iter([seen.read("two")])
+    last = _typing()._GONE if gone else None
+    started = clock.monotonic()
+    note = _send("two", seen._replace(read=lambda _typed: next(answers, last)))
+    assert note == _typing().NOTE_NOT_VERIFIED
+    assert clock.monotonic() == started, "nothing to wait for"
+
+
+def test_an_older_copy_of_the_text_does_not_stand_for_the_typed_one(app: FakeApp):
+    app.front, app.own, app.loses = True, "One\ntwo", "\n"
+    assert _type("\ntwo") == _typing().NOTE_NOT_VERIFIED
+    assert app.text == "two"
+
+
+def test_the_same_text_over_a_selection_is_not_doubted(app: FakeApp, monkeypatch):
+    """The field had it once and has it once, and a part of the old text is gone."""
+    app.front, app.selected = True, 9
+    texts = iter(["Now or two", "Now or two"])
+    monkeypatch.setattr(
+        _typing(), "_read_own", lambda _e, typed: _typing()._measure((next(texts, "two"),), typed)
+    )
+    assert _type("two") == ""
+
+
+def test_a_field_in_front_is_waited_for_while_it_still_changes(app: FakeApp, clock):
+    app.front, app.own, app.per_read = True, "", 1
+    started = clock.monotonic()
+    assert _type("Watering times") == ""
+    assert clock.monotonic() - started < _typing().QUIET_SECS
+
+
+def test_a_slow_field_in_front_is_waited_for_no_longer_than_the_call_lasts(
+    app: FakeApp, clock, monkeypatch
+):
+    """The caller gives up after 90 s, and the next keyboard call waits for this one."""
+    app.front, app.own, app.per_read = True, "", 1
+    real = app.read_own
+
+    def slow(element: object, typed: str) -> object:
+        clock.sleep(0.05)
+        return real(element, typed)
+
+    monkeypatch.setattr(_typing(), "_read_own", slow)
+    started = clock.monotonic()
+    assert _type("x" * 2000) == _typing().NOTE_NOT_VERIFIED
+    assert clock.monotonic() - started < _typing().TYPING_BUDGET_SECS + 1
+
+
+@pytest.mark.parametrize("own", ["", "Two and two. "])
+def test_a_field_in_front_that_has_the_text_is_not_doubted(app: FakeApp, clock, own: str):
+    """The app's own capitals and quotes, and a text that stood there before, are no loss."""
+    app.front, app.own = True, own
+    started = clock.monotonic()
+    assert _type("two") == ""
+    assert clock.monotonic() == started, "nothing to wait for"
 
 
 def test_without_a_way_to_borrow_the_text_is_still_posted(app: FakeApp):
@@ -407,8 +693,8 @@ def test_what_was_sent_before_a_failure_still_arrives(app: FakeApp, monkeypatch)
 
 
 def test_a_text_the_editor_changed_is_not_taken_for_the_typed_one(app: FakeApp):
-    app.shows = str.capitalize
-    assert _type("hello") == _typing().NOTE_NOT_VERIFIED
+    app.shows = lambda text: text.replace("...", "\u2026")
+    assert _type("wait...") == _typing().NOTE_NOT_VERIFIED
 
 
 def test_a_reading_keeps_no_text(app: FakeApp):
@@ -486,6 +772,31 @@ def test_nothing_is_typed_when_the_app_names_no_focus(app: FakeApp, monkeypatch)
     with pytest.raises(ComputerUseError, match="nothing was sent: .* did not say which"):
         _type("abc")
     assert app.text == "" and app.events[-1] == "give back"
+
+
+@pytest.mark.parametrize(
+    ("focused", "elsewhere"),
+    [("other", True), ("field", False), ("part", False), ("window", False), (None, False)],
+)
+def test_the_focus_is_elsewhere_only_when_it_is_seen_there(fakes: _Fakes, focused, elsewhere):
+    window = _stage_element(fakes, {"role": "AXWindow"})
+    there = {None: macos_ffi.AX_ERR_NO_VALUE, "window": window}
+    for name, above in (("field", "window"), ("part", "field"), ("other", "window")):
+        there[name] = _stage_element(fakes, {"role": "AXTextArea"})
+        fakes.ax.attrs[(there[name], "AXParent")] = there[above]
+    fakes.ax.attrs[(_H_ELEMENT, "AXFocusedUIElement")] = there[focused]
+    assert _typing()._focus_elsewhere(_APP, there["field"]) is elsewhere
+
+
+@pytest.mark.parametrize("cut", ["field", "other"])
+def test_a_focus_whose_parents_cannot_be_read_is_not_elsewhere(fakes: _Fakes, cut: str):
+    window = _stage_element(fakes, {"role": "AXWindow"})
+    both = {name: _stage_element(fakes, {"role": "AXTextArea"}) for name in ("field", "other")}
+    for name, element in both.items():
+        unread = macos_ffi.AX_ERR_CANNOT_COMPLETE
+        fakes.ax.attrs[(element, "AXParent")] = unread if name == cut else window
+    fakes.ax.attrs[(_H_ELEMENT, "AXFocusedUIElement")] = both["other"]
+    assert _typing()._focus_elsewhere(_APP, both["field"]) is False
 
 
 def test_an_element_without_the_focus_is_given_it(fakes: _Fakes):

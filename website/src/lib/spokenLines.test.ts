@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  KEEP_AUDIBLE_MS,
+  PERSON_WAIT_MS,
   _resetSpoken,
-  lastHeard,
   noteAudible,
   noteReplyComplete,
   noteReplyStart,
@@ -9,34 +10,11 @@ import {
   noteVoiceCut,
   noteVoiceIdle,
   onReplyPlayed,
+  personPauses,
   playedSince,
+  setPersonSpeaks,
   type ReplyPlayed,
 } from './spokenLines'
-
-describe('spokenLines', () => {
-  afterEach(() => _resetSpoken())
-
-  it('what the agent said last is its last line handed to speech, trimmed, until one plays', () => {
-    noteSpoken('  First line. ')
-    noteSpoken('Second line?')
-    expect(lastHeard()).toBe('Second line?')
-    noteAudible('First line.', 1_000)
-    expect(lastHeard()).toBe('First line.')
-  })
-
-  it('ignores a blank line', () => {
-    noteSpoken('Kept.')
-    noteSpoken('   ')
-    noteSpoken('')
-    expect(lastHeard()).toBe('Kept.')
-  })
-
-  it('says nothing before a reply\'s first line', () => {
-    noteSpoken('Old reply.')
-    noteReplyStart()
-    expect(lastHeard()).toBeNull()
-  })
-})
 
 describe('spokenLines: what plays', () => {
   afterEach(() => _resetSpoken())
@@ -46,7 +24,6 @@ describe('spokenLines: what plays', () => {
     noteAudible('Line 1.', 1_000)
     for (let i = 2; i <= 12; i++) noteSpoken(`Line ${i}.`)
     expect(playedSince(1_500)).toEqual(['Line 1.'])
-    expect(lastHeard()).toBe('Line 1.')
   })
 
   it('a line only queued has not played', () => {
@@ -71,6 +48,17 @@ describe('spokenLines: what plays', () => {
     noteAudible('Line 2.', 3_000)
     expect(playedSince(3_000)).toEqual(['Line 1.', 'Line 2.'])
     expect(playedSince(3_001)).toEqual(['Line 2.'])
+  })
+
+  it('keeps every line for as long as a phrase over it can last, however many there are', () => {
+    for (let i = 0; i < 40; i++) noteAudible(`Line ${i}.`, i * 3_000)
+    expect(playedSince(0)).toHaveLength(40)
+    // Line 0 stopped at 3 s: it goes once that is longer ago than the limit.
+    noteAudible('A later one.', 3_000 + KEEP_AUDIBLE_MS)
+    expect(playedSince(0)).toHaveLength(41)
+    noteAudible('And the next.', 3_001 + KEEP_AUDIBLE_MS)
+    expect(playedSince(0)).not.toContain('Line 0.')
+    expect(playedSince(0)).toContain('Line 1.')
   })
 
   it('the same line noted again while it plays is one stretch', () => {
@@ -241,5 +229,22 @@ describe('spokenLines: a reply that played to its end', () => {
     noteVoiceIdle(1_000)
     expect(listener).not.toHaveBeenCalled()
     expect(heard).toHaveLength(1)
+  })
+})
+
+describe('spokenLines: the wait for the end of a phrase', () => {
+  afterEach(() => { setPersonSpeaks(null); vi.useRealTimers() })
+
+  it('spokenLines ends the longest wait at one deadline, though its looks come late', async () => {
+    vi.useFakeTimers()
+    setPersonSpeaks(() => true)
+    const over = vi.fn()
+    void personPauses()?.then(over)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(over).not.toHaveBeenCalled()
+    // The page was busy for the rest of the wait, and looks once more.
+    vi.setSystemTime(Date.now() + PERSON_WAIT_MS)
+    await vi.advanceTimersByTimeAsync(200)
+    expect(over).toHaveBeenCalledWith(false)
   })
 })

@@ -113,7 +113,7 @@ def _adopt_member_store(config, member: str, store: str) -> str:
     record = config.memory_stores[store]
     owner_id = record.owner_member_id
     try:
-        identity = read_member_database_identity(target / MEMORY_DB_FILE)
+        identity = read_member_database_identity(target / MEMORY_DB_FILE, full=True)
     except (OSError, ValueError, sqlite3.Error) as exc:
         raise UnknownMemoryStore(
             f"Memory store {store!r} is unreadable; nothing was adopted"

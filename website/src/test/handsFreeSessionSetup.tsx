@@ -1,7 +1,7 @@
 /**
  * The fake voice input, the field and the helpers that the hands-free session's
  * own tests share (`useHandsFreeSession.test.tsx`,
- * `useHandsFreeSession.decisions.test.tsx`). Each imports this module first,
+ * `useHandsFreeSession.sendsAtOnce.test.tsx`). Each imports this module first,
  * ahead of the session: vitest hoists the vi.mock factory below, so it is
  * registered before the module it stubs loads. A case fakes its own clock
  * and restores it in its own `afterEach`, around `resetHandsFreeSessionCase`
@@ -14,7 +14,6 @@ import { useState } from 'react'
 const fx = vi.hoisted(() => ({ stopSpeaking: vi.fn() }))
 vi.mock('../pages/chat/speakReply', () => ({ stopSpeaking: () => fx.stopSpeaking() }))
 
-import { api } from '../api/client'
 import type { ComposerVoice, DictationWriteRun } from '../chat-core/composer/useComposerVoice'
 import { setVoicePlaying } from '../store/chatSlice'
 import { createTestStore, renderHookWithProviders } from './helpers'
@@ -155,7 +154,6 @@ export function mount(available = { current: true }) {
       textRef,
       setText: value => { textRef.others(value) },
       deliver,
-      lastLine: () => 'Written last line',
       available: available.current,
       onLost,
     })
@@ -198,9 +196,6 @@ export async function openSession(view: ReturnType<typeof mount>) {
   await flush()
 }
 
-/** The addressee check, answering none unless a case says otherwise. */
-export let addressed: ReturnType<typeof vi.spyOn>
-
 export function resetHandsFreeSessionCase() {
   fake.startOutcome = 'record'
   fake.canCut = true
@@ -213,7 +208,6 @@ export function resetHandsFreeSessionCase() {
   cutUtterance.mockReset()
   deliver.mockReset()
   onLost.mockReset()
-  addressed = vi.spyOn(api, 'desktopAgentAddressed').mockResolvedValue('none')
 }
 
 export function endHandsFreeSessionCase() {

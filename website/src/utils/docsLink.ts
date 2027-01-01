@@ -28,6 +28,13 @@ export const SECRETS_GUIDE_URL = 'https://github.com/kirodotdev/KiroCrew/blob/ma
  *  one place a `secret://` value resolves. */
 export const SECRETS_GUIDE_ROUTING_URL = `${SECRETS_GUIDE_URL}#route-the-server-through-the-gateway`
 
+/** The Slack setup guide, in the same guides tree. */
+export const SLACK_SETUP_GUIDE_URL = 'https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/slack-setup.md'
+
+/** Its section on the Slack Code switches: what each one needs in the Slack app. */
+export const SLACK_CODE_GUIDE_URL =
+  `${SLACK_SETUP_GUIDE_URL}#slack-code-agent-sessions-code-channels-and-slack-tools`
+
 /** The guide section that shows the oauth_endpoints.json entry a refused
  *  approval address needs. The Connections card and the MCP table's Sign in
  *  link it when they name a `mint_url_rejected` endpoint, so the remedy ends in
@@ -41,6 +48,12 @@ export const OAUTH_ENDPOINT_ALLOWLIST_GUIDE_URL =
 export const LINUX_SANDBOX_GUIDE_URL =
   'https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/install.md' +
   '#linux-the-agent-sandbox-and-unprivileged-user-namespaces'
+
+/** The Docker guide's section on the AppArmor profile a container needs on a host
+ *  that restricts user namespaces. The steps to replace a running container follow it. */
+export const CONTAINER_HOST_PROFILE_GUIDE_URL =
+  'https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/docker.md' +
+  '#hosts-that-restrict-user-namespaces'
 
 /** The shipped security model's section on the OS sandbox: what a host without
  *  one does instead, on each platform. */

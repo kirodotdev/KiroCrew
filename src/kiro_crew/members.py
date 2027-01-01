@@ -137,6 +137,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         MemberNameTaken,
         MemberSlugError,
         NewCrewKey,
+        _keys_folding_to,
         _read_member_record,
         _stable_member_slug,
         _write_member_record,
@@ -220,7 +221,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     import re  # noqa: F401
     import stat  # noqa: F401
     import threading  # noqa: F401
-    from collections.abc import Container, Mapping  # noqa: F401
+    from collections.abc import Iterable, Mapping  # noqa: F401
     from dataclasses import dataclass  # noqa: F401
     from datetime import datetime, timezone  # noqa: F401
     from enum import Enum  # noqa: F401

@@ -9,7 +9,8 @@ chat has:
 * ``!jobs stop all`` stops every running job.
 
 A stop is KAS's own ``_kiro/job/cancel``, sent through
-``agent_sdk.background_settle.stop_running``, so KAS records it as a person's stop.
+``dashboard.background_stop_notices.stop_for_person``, which tells the model that a person
+stopped the job.
 The dispatcher in :mod:`kiro_crew.slack.handler_runtime.commands` admits exactly the
 people it admits to ``!stop`` (the owner, an allowed user, and a shared user on a
 session that is not a code channel's), because a person who may stop the thread's
@@ -25,8 +26,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from kiro_crew.agent_sdk import background_settle
 from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.dashboard.background_stop_notices import stop_for_person
 
 #: Most ended jobs one ``!jobs`` reply lists; the rest are counted. Every running job
 #: is listed, so each one's id is there for ``!jobs stop <id>``.
@@ -111,10 +112,10 @@ def _stopped_text(tasks: list[bt.BackgroundTask], results: dict[str, str]) -> st
     id (two jobs can run the same command) and its description."""
     by_id = {t.id: t for t in tasks}
 
-    def named(end: str) -> list[str]:
+    def named(*ends: str) -> list[str]:
         out = []
         for job_id, got in results.items():
-            if got != end:
+            if got not in ends:
                 continue
             task = by_id.get(job_id)
             what = _slack_safe(task.description) if task and task.description else ""
@@ -128,7 +129,7 @@ def _stopped_text(tasks: list[bt.BackgroundTask], results: dict[str, str]) -> st
         parts.append(
             f"The engine refused to stop {len(refused)} background job(s): {', '.join(refused)}."
         )
-    if pending := named("unanswered"):
+    if pending := named("unanswered", "unconfirmed"):
         parts.append(
             f"Asked to stop {len(pending)} background job(s), but the engine did not "
             f"confirm it yet: {', '.join(pending)}."
@@ -165,14 +166,12 @@ async def _handle(args: str, *, sessions: Any, session_key: str, linked: bool) -
     if target.lower() == "all":
         if not bt.STORE.running(session_id):
             return NO_RUNNING_TEXT, "not_running"
-        results: dict[str, str] = {}
-        await background_settle.stop_running(provider, "", reason=None, results=results)
+        results = await stop_for_person(provider)
         return _stopped_text(tasks, results), _outcome(results)
     task = next((t for t in tasks if t.id == target), None)
     if task is None:
         return f"No background job `{_id_safe(target)}` in this thread.", "not_running"
     if task.status != bt.STATUS_RUNNING:
         return f"Background job `{_id_safe(target)}` is not running.", "not_running"
-    one: dict[str, str] = {}
-    await background_settle.stop_running(provider, "", reason=None, only=task.id, results=one)
+    one = await stop_for_person(provider, only=task.id)
     return _stopped_text(tasks, one), _outcome(one)

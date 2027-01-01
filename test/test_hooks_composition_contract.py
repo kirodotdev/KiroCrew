@@ -224,7 +224,11 @@ _NEW_OWNER_DEFS: dict[str, tuple[str, ...]] = {
         _tier_spec_builtin_grant grant_spec_builtin
         """.split()),
     "gate_table": ("shell_rules", "gate_tier_problems"),
-    "safe_reads": ("screen_windows_linked_ancestors", "_note_validated_read_refusal"),
+    "safe_reads": (
+        "screen_windows_linked_ancestors",
+        "_note_validated_read_refusal",
+        "open_file_nolink",
+    ),
     "script_hooks": ("_script_hook_enabled_from", "_hook_path"),
     "tool_identity": ("ToolCall",),
     "hook_dispatch": ("hook_tool_input",),
@@ -315,6 +319,7 @@ _FACADE_DEFS = (
     # The ``app-browser-sites`` gate row: a thin row whose body is imported at call time
     # from ``apps.browser_sites``. It stays here because ``gate_tiers`` was at its line
     # cap then and a new owner module would add one to every MCP listing's import count.
+    "_tier_app_browser_read_only",
     "_tier_app_browser_sites",
     # The ``app-own-tools`` gate row, kept here for the same two reasons: its body is
     # imported at call time from ``apps.own_agent_tools``.

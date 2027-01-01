@@ -282,6 +282,18 @@ describe('a first-use AWS card, whose account and role only the chat shows', () 
     expect(requests.some((r) => r.method === 'POST')).toBe(false)
   })
 
+  it('treats a call the safety check flagged the same, with a sentence of its own', async () => {
+    const { aws_first_use: _, ...info } = AWS_SLOTS[0].pending_approval_info
+    const { result } = external(DOCUMENTED, [{ ...AWS_SLOTS[0], pending_approval_info: { ...info, safety_flagged: '1' } }])
+    await waitFor(() => expect(result.current.sessions).not.toBeNull())
+    const { pendingApproval } = result.current.sessions![0]
+    expect(pendingApproval!.rejectOnly).toBe(true)
+    let outcome: unknown
+    await act(async () => { outcome = await result.current.decide(pendingApproval!, 'approve') })
+    expect(outcome).toEqual({ outcome: 'reject-only', message: 'This can only be answered in its chat.' })
+    expect(requests.some((r) => r.method === 'POST')).toBe(false)
+  })
+
   it('still sends a reject on either route', async () => {
     const { result } = external(DOCUMENTED, AWS_SLOTS)
     await waitFor(() => expect(result.current.sessions).not.toBeNull())

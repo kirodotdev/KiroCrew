@@ -40,9 +40,15 @@ OWNER_SERVED = {
     "chat_close",
     "chat_create",
     "chat_edit",
+    "chat_message_files",
+    "chat_queue",
     "file_uploads",
+    "gateway_settings",
+    "gateway_settings_change",
     "inbound_webhooks",
     "mid_turn_question",
+    "owner_bot_mcp_servers",
+    "owner_bot_mcp_servers_change",
     "tool_call_details",
 }
 _SPEC = Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api"
@@ -369,7 +375,8 @@ async def test_an_apps_capabilities_come_from_its_grant_and_read_no_owner_catalo
     assert body == {
         "api_version": {"current": "1.0"},
         # POST /v1/files is served; no turn takes a file yet, so input stays text. What a
-        # chat's tool calls carry, and creating and closing a chat, are the owner's alone.
+        # chat's tool calls carry, creating and closing a chat, and a chat message with
+        # files are the owner's alone.
         "features": {name: name in {"background", "file_uploads"} for name in instance.FEATURES},
         # A grant runs nothing today, so GET /v1/models gives it an empty list too.
         "agents": {},

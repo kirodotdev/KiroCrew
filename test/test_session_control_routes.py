@@ -302,7 +302,7 @@ class TestTheRoutesRequireTheInternalSecret:
 
         async def _revive(_state, _caller, target, *, caller_fenced=None):
             seen["caller_fenced"] = caller_fenced
-            return target
+            return target, False
 
         async def _send(_state, **_kw):
             return {"ok": True, "target": "chat-2"}

@@ -12,6 +12,48 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _names_an_installed_agent(job: Any) -> bool:
+    """Whether *job* selects no Bot and names an agent of the person or its project. BLOCKING.
+
+    Asked of the files themselves: the snapshot a run resolves from also holds the deleted
+    Bot's own file, which stays, and the name of a spec that cannot be read. A Bot's
+    private copy (``private_to``) is no agent of the person either.
+    """
+    from kiro_crew.agent_discovery import list_agents
+    from kiro_crew.execution_context import execution_from_record
+
+    if job.member_id:
+        return False
+    if job.execution_context is not None:
+        # As a run reads it: a record that chose a Bot of the older sync, since pruned,
+        # reads as its agent, and one that cannot be read cannot run.
+        try:
+            captured = execution_from_record({"execution_context": job.execution_context})
+        except ValueError:
+            return False
+        if captured.selection_kind == "member":
+            return False
+    name = (job.agent_id or "").strip()
+    agents = list_agents(project_dir=job.project_path or None)
+    return any(info.name == name and not info.private_to for info in agents)
+
+
+async def _runs_without_the_bot(job: Any) -> bool:
+    """Whether *job*'s runs still start with the Bot gone: it stays on. Never raises: a
+    question that fails is a no, so the schedule is paused."""
+    try:
+        if not await asyncio.to_thread(_names_an_installed_agent, job):
+            return False
+        from kiro_crew.dashboard import crew_api_schedule_runs
+
+        if crew_api_schedule_runs.is_schedule_job(job):
+            return await crew_api_schedule_runs.may_run(job)
+        return True
+    except Exception:
+        logger.warning("crew delete: could not judge schedule %s", job.id, exc_info=True)
+        return False
+
+
 async def pause_member_schedules(
     crons: Any, name: str, cfg: KiroCrewConfig
 ) -> tuple[list[str], bool]:
@@ -22,9 +64,11 @@ async def pause_member_schedules(
     check-ins are, and a slug another live crew still derives keeps its schedules on.
 
     What runs as the Bot is what its pause holds (``bot_pause.runs_as_bot_alone``): the
-    Bot's id, or its name on a schedule that stores no id, as the Crew API's do. A
-    reminder, a script and a command run no agent, so they still work and stay on; so
-    does an app's schedule, which never runs as a Bot and can name a template alike.
+    Bot's id, or its name on a schedule that stores no id, as the Crew API's do. One
+    whose name is also an installed agent's runs that agent, and stays on
+    (:func:`_runs_without_the_bot`). A reminder, a script and a command run no agent, so
+    they still work and stay on; so does an app's schedule, which never runs as a Bot and
+    can name a template alike.
 
     Returns ``(paused, done)``: the name of each schedule turned off, and False when
     the store could not be read or a schedule could not be turned off.
@@ -55,6 +99,8 @@ async def pause_member_schedules(
         ):
             continue
         try:
+            if await _runs_without_the_bot(job):
+                continue
             # In a worker thread, as the check-ins' removal is, and for its reason.
             if await asyncio.to_thread(crons.enable_job, job.id, False):
                 paused.append(job.name or job.id)

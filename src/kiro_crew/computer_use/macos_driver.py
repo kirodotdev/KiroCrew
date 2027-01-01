@@ -42,19 +42,22 @@ import logging
 import time
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
-from typing import Callable, Iterator, NamedTuple, Sequence
+from functools import partial
+from typing import Callable, Final, Iterator, NamedTuple, Sequence
 
 from kiro_crew.computer_use import (
     apps_macos,
     ax_select_macos,
     capture_macos,
     chromium_page_macos,
+    credential_fields,
     cursor_motion,
     disabled_target,
     effect,
     floors,
     keymap,
     launch_macos,
+    line_breaks,
     live_capture_macos,
     lookup_drift,
     macos_ffi,
@@ -63,6 +66,8 @@ from kiro_crew.computer_use import (
     menu_bar_macos,
     other_space_macos,
     permissions,
+    point_click,
+    point_hit_macos,
     point_refusals_macos,
     pointer_toolkit_macos,
     render,
@@ -71,7 +76,10 @@ from kiro_crew.computer_use import (
     set_value_macos,
     snapshot_macos,
     structured,
+    stuck_windows,
     type_text_macos,
+    web_text_macos,
+    what_changed,
     window_name_macos,
     window_state_macos,
 )
@@ -80,7 +88,9 @@ from kiro_crew.computer_use.backend import run_guarded as _guarded
 from kiro_crew.computer_use.backend import run_launch
 from kiro_crew.computer_use.macos_driver_texts import (  # noqa: F401 - the import path
     _DELIVERY_UNCONFIRMED,
+    _POSTED_ANOTHER,
     _POSTED_BEHIND,
+    _POSTED_NO_CONTROL,
     _REASON_AX_ERROR,
     _REASON_FOCUS_FAILED,
     _REASON_NO_WINDOW_OPEN,
@@ -100,6 +110,7 @@ from kiro_crew.computer_use.macos_driver_texts import (  # noqa: F401 - the impo
     _shortcut_text,
     _timed_out_press,
 )
+from kiro_crew.computer_use.point_click import PointHit
 from kiro_crew.computer_use.types import (
     AX_ENABLED,
     AX_ENABLED_GOVERNED_ACTIONS,
@@ -109,6 +120,7 @@ from kiro_crew.computer_use.types import (
     AX_VALUE,
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
+    CLICK_METHOD_AUTO,
     CLICK_METHOD_GLOBAL,
     CLICK_METHOD_SKY_CLICK,
     DEFAULT_DRAG_PATH,
@@ -136,9 +148,13 @@ from kiro_crew.computer_use.types import (
     SCROLL_LEFT,
     SCROLL_RIGHT,
     SCROLL_UP,
+    SURFACE_DOCUMENT,
+    SURFACE_NATIVE,
+    SURFACE_WEB,
     AppRef,
     BackendStatus,
     ClickRequest,
+    ComputerUseError,
     DragRequest,
     DriverResult,
     EffectFact,
@@ -232,6 +248,46 @@ _REASON_SKY_WINDOW_GONE = (
 )
 
 
+#: Text fields of one line, a search field and a web page's input included.
+_ONE_LINE_ROLES: Final = ("AXTextField", "AXComboBox")
+
+
+class _Keys(NamedTuple):
+    """What goes into a field, what the answer says of the rest, and how its line breaks go in."""
+
+    words: str
+    said: str
+    #: As one write of the whole field: a web page drops a typed one.
+    page: bool = False
+    #: As Option+Return: the character counts as Return in an app's own text view, which sends in
+    #: a chat. A document keeps the character: it sends nothing, and was measured to take it.
+    soft: bool = False
+
+
+def _to_type(app: AppRef, rec: ElementRec, element: object, text: str) -> _Keys:
+    if rec.role in _ONE_LINE_ROLES:
+        return _Keys(*line_breaks.for_one_line(text, rec.index))
+    if not line_breaks.any_in(text):
+        return _Keys(text, "")
+    if launch_macos.is_terminal(app.name, app.bundle_id):
+        words, said = line_breaks.without_edges(text, line_breaks.WHY_TERMINAL)
+        return _Keys(words, said + line_breaks.as_characters(words))
+    surface, lines = type_text_macos.surface(element), "\n" in text
+    if surface is None and lines:  # Option+Return runs a cell in some notebooks on a web page
+        raise ComputerUseError(line_breaks.ERR_PAGE_FIELD_UNREAD.format(index=rec.index))
+    if surface == SURFACE_WEB and lines:
+        return _Keys(text, "", page=True)
+    soft = surface == SURFACE_NATIVE
+    # The screen of a terminal inside an app is text nobody can write, and it has the role and the
+    # window of a text field. So only a field that says its text can be written gets one at an end.
+    if surface in (SURFACE_NATIVE, SURFACE_DOCUMENT) and macos_ffi.ax_is_settable(
+        element, AX_VALUE
+    ):
+        return _Keys(text, "", soft=soft)
+    words, said = line_breaks.without_edges(text, line_breaks.WHY_MAY_BE_KEY)
+    return _Keys(words, said + line_breaks.as_characters(words), soft=soft)
+
+
 class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
     """Accessibility + CoreGraphics driver for macOS.
 
@@ -248,6 +304,9 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
     #: A coordinate gesture is aimed from this session's snapshot of the window and
     #: refused once :meth:`window_bounds` differs from the rect it recorded.
     binds_points_to_snapshot = True
+    #: ``auto`` at a point presses the control there, and posts the click when there is none.
+    point_click_roles = point_hit_macos.POINT_CLICK_ROLES
+    posts_points = True
     #: A ``global`` click or drag holds the process's pointer lane from the
     #: ``point_verdict`` window-list read to its last posted event, so the guard's one
     #: snapshot is the screen the gesture is posted to and two sessions never
@@ -255,6 +314,8 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
     serializes_real_pointer = True
     #: Every element verb's lookup compares the record it finds first (``_addressed``).
     lookup_checks_drift = True
+    #: No read of a walk is sent after its end (``macos_ffi.ax_read_scope``).
+    ends_walk_in_time = True
     #: Rows keep their index across walks of an unchanged window (``refresh_diff``).
     diffs_refresh = True
 
@@ -344,6 +405,29 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
             return window_state_macos.frame(app)
         return apps_macos.window_bounds(app.window_id, app.pid)
 
+    def point_target(
+        self,
+        app: AppRef,
+        point: "tuple[float, float]",
+        *,
+        origin: "tuple[float, float, float, float]",
+    ) -> "PointHit | str":
+        """The control of *app*'s window at *point* (:mod:`point_hit_macos`), or why not."""
+        found: "list[PointHit]" = []
+
+        def run() -> DriverResult:
+            control = point_hit_macos.hit(app, point, origin=origin)
+            if control is None:
+                text = point_click.ERR_NO_CONTROL_AT_POINT
+                x, y = point
+                text = text.format(app=app.bundle_id or app.name, x=int(x), y=int(y))
+                return DriverResult(ok=False, text=text)
+            found.append(control)
+            return DriverResult(ok=True)
+
+        result = _guarded("click", run)
+        return found[0] if found else result.text
+
     def window_bounds_refusal(self, app: AppRef) -> "str | None":
         """The dialog's refusal when *app* names an app-modal dialog, which has no rect."""
         return point_refusals_macos.modal_dialog(app)
@@ -404,7 +488,7 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
 
         return _guarded("snapshot", run)
 
-    def app_windows(self, app: AppRef) -> DriverResult:
+    def app_windows(self, app: AppRef, *, max_secs: "float | None" = None) -> DriverResult:
         """The pid's windows from its own ``AXWindows`` (:func:`snapshot_macos.app_windows`).
 
         Panels another process draws for the app (the system open and save panels) are
@@ -412,7 +496,9 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
         """
 
         def run() -> DriverResult:
-            windows = snapshot_macos.app_windows(app)
+            ends = None if max_secs is None else time.monotonic() + max_secs
+            with macos_ffi.ax_read_scope(ends):
+                windows = snapshot_macos.app_windows(app)
             return DriverResult(ok=windows is not None, apps=windows or ())
 
         return _guarded("app_windows", run)
@@ -439,9 +525,13 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
 
         def run() -> DriverResult:
             if req.method == CLICK_METHOD_ACCESSIBILITY:
-                return self._click_accessibility(
-                    app, rec, req.button, count=req.count, budget=budget
+                at = req.resolved_from
+                result = self._click_accessibility(
+                    app, rec, req.button, count=req.count, budget=budget, at=at
                 )
+                if rec is None or at is None:
+                    return result
+                return point_click.named(result, rec, *at)
             if req.point is None:
                 return DriverResult(ok=False, text=ERR_POINT_REQUIRED.format(method=req.method))
             if req.method == CLICK_METHOD_APP_POST:
@@ -478,6 +568,9 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                     count=req.count,
                 )
                 note = _POSTED_BEHIND if behind else ""
+                if sky and req.count == 1 and req.requested_method == CLICK_METHOD_AUTO:
+                    # ``point_click`` looked for one
+                    note = _POSTED_ANOTHER if req.another_there else _POSTED_NO_CONTROL
                 return DriverResult(ok=True, text=_click_text(req, app) + note, app=app)
             if req.method == CLICK_METHOD_SKY_CLICK:
                 # The PRIVATE background-window path. Reached only when the model
@@ -651,8 +744,14 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
         *,
         count: int = 1,
         budget: "SnapshotRequest | None",
+        press_only: bool = False,
+        at: "tuple[float, float] | None" = None,
     ) -> DriverResult:
         """Activate the addressed element through accessibility — no pointer at all.
+
+        *press_only*: one ``AXPress`` of this very element and nothing in its place.
+        *at*: the point the element was found at. Nothing is sent when another control is
+        there by now.
 
         Tries a LADDER of actions rather than ``AXPress`` alone. A single press was
         the biggest avoidable refusal in the driver: ``AXPress`` returns
@@ -699,7 +798,7 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
             return DriverResult(ok=False, text=REFUSAL_ACCESSIBILITY_NEEDS_INDEX)
         ladder = AX_MENU_LADDER if button == MOUSE_BUTTON_RIGHT else AX_PRESS_LADDER
         # What was judged for a fast run is one press of this very element.
-        press_only = structured.guarded()
+        press_only = press_only or structured.guarded()
         if press_only:
             ladder = (AX_PRESS_ACTION,)
         with _for_a_press(app, rec, budget, button != MOUSE_BUTTON_RIGHT) as (
@@ -725,6 +824,8 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
             first = _first_ladder_action(ladder, advertised)
             if _refuses_while_disabled(element, first):
                 return disabled_target.refusal(app, rec, first)
+            if at is not None and (another := point_hit_macos.confirm(app, at, element, rec)):
+                return DriverResult(ok=False, text=another)
             last_action, last_err = ladder[0], macos_ffi.AX_ERR_ACTION_UNSUPPORTED
             for action in ladder:
                 if (page or advertised) and action not in advertised:
@@ -812,18 +913,31 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
             # is layout-independent and can emit characters the US layout cannot
             # reach in one keystroke. Verified byte-identical round-trip.
             if rec is None:
-                type_text_macos.type_unaddressed(app, text)
+                words, left_out = line_breaks.without_edges(
+                    line_breaks.typed(text), line_breaks.WHY_LINES_UNKNOWN
+                )
+                type_text_macos.type_unaddressed(app, words)
                 return DriverResult(
                     ok=True,
-                    text=f"typed {len(text)} character(s) into the focused element",
+                    text=f"typed {len(words)} character(s) into the focused element"
+                    f"{left_out}{line_breaks.as_characters(words)}",
                     app=app,
                 )
             with (
                 _addressed(app, rec, budget) as element,
+                # Once the live element is known to be the one that was named, and before a
+                # window is shown: this can refuse.
+                nullcontext(
+                    _Keys("", "")
+                    if isinstance(element, DriverResult)
+                    else _to_type(app, rec, element, line_breaks.typed(text))
+                ) as keys,
                 window_state_macos.as_it_was(app, shown, show=_keys_need_screen(app, rec, element)),
             ):
                 if isinstance(element, DriverResult):
                     return element
+                words = keys.words
+                counted = line_breaks.counted(text, words)
                 # A web page is typed into without the window, unless another window of its
                 # app has the keys, or its window just came out of the Dock and takes no
                 # keys before it is the key window (measured).
@@ -832,7 +946,7 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                     or _keys_need_screen(app, rec, element)
                     or not other_space_macos.has_keys(app)
                 )
-                seen = type_text_macos.look(app, element, text, budget) if borrow else None
+                seen = type_text_macos.look(app, element, words, budget) if borrow else None
                 # Focus the addressed element first, so the keystrokes land
                 # where the model aimed rather than wherever the target app
                 # last had focus.
@@ -849,10 +963,23 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                         return _focus_failed(app, rec, aim.err)
                     focused = aim.wrote
                     # Inside both blocks: the element stays live for the reading.
-                    sent, note = type_text_macos.type_into(app, text, seen, aim.borrowed)
+                    try:
+                        if keys.page:
+                            note = web_text_macos.put(app, rec, element, words, aim.borrowed)
+                            sent = len(words)
+                        else:
+                            sent, note = type_text_macos.type_into(
+                                app, words, seen, aim.borrowed, soft_breaks=keys.soft
+                            )
+                    except ComputerUseError as cut:
+                        if counted:
+                            raise ComputerUseError(f"{cut} {counted}.") from cut
+                        raise
+            if counted and sent < len(words):
+                note += f". {counted}"
             return DriverResult(
                 ok=True,
-                text=f"typed {sent} character(s) into element {rec.index}{note}",
+                text=f"typed {sent} character(s) into element {rec.index}{keys.said}{note}",
                 app=app,
             )
 
@@ -907,6 +1034,17 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                     probed = not focused
                     type_text_macos.press(app, keycode, flags, key, borrowed=True)
             return DriverResult(ok=True, text=_shortcut_text(app, key, item.label), app=app)
+
+        if rec is not None and what_changed.picks(key, rec):
+            # What the key is for, and a press reaches the item whichever app is in front.
+            press = partial(self._click_accessibility, app, rec, budget=budget, press_only=True)
+            act = partial(_in_place, "press_key", app, press)
+            picked = _guarded("press_key", lambda: type_text_macos.in_turn(act))
+            if picked.ok:
+                return replace(picked, text=f"{picked.text}, as {key} does in an open menu")
+            if not picked.unsupported:
+                return picked
+            # It takes no press, so nothing was done, and it gets the key.
 
         def run() -> DriverResult:
             nonlocal focused, command, probed, front
@@ -1266,7 +1404,17 @@ def _addressed(
         if element is None or found is None:
             yield lookup_drift.refused(rec.index, None)
             return
-        if render.fingerprint(found) != render.fingerprint(rec):
+        same = render.fingerprint(found) == render.fingerprint(rec)
+        if same and not rec.title.strip() and (rec.described or what_changed.is_menu_item(rec)):
+            # An icon button is known by its description alone, so that is its title, and an
+            # item of a page's list by its value. It is read for itself: a field that was
+            # filled in shows its text instead.
+            attribute = snapshot_macos.AX_DESCRIPTION if rec.described else AX_VALUE
+            text = macos_ffi.ax_str(element, attribute)
+            if macos_ffi.ax_read_timed_out():
+                raise stuck_windows.not_responding(app.bundle_id or app.name)
+            same = credential_fields.text_key(text) == render.known_by(rec)[1]
+        if not same:
             yield lookup_drift.refused(rec.index, found)
             return
         aim = structured.Aimed(

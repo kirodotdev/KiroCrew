@@ -1238,7 +1238,7 @@ def test_a_browser_that_failed_to_start_is_not_started_again(monkeypatch):
     monkeypatch.setattr(dashboard_verify, "_UNUSABLE", {})
     calls: list[str] = []
 
-    def drive(_python: str, browser: str, *_a: Any):
+    def drive(_python: str, browser: str, *_a: Any, **_k: Any):
         calls.append(browser)
         raise dashboard_verify._BrowserGone("no usable sandbox", failed_to_start=True)
 
@@ -1259,7 +1259,7 @@ def test_a_browser_that_died_mid_run_is_tried_again_next_time(monkeypatch):
     monkeypatch.setattr(dashboard_verify, "_UNUSABLE", {})
     calls: list[str] = []
 
-    def drive(_python: str, browser: str, *_a: Any):
+    def drive(_python: str, browser: str, *_a: Any, **_k: Any):
         calls.append(browser)
         raise dashboard_verify._BrowserGone("went away", failed_to_start=False)
 

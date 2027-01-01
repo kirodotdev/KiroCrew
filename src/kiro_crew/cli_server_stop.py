@@ -887,7 +887,7 @@ def _stop(
             # A quoted executable path ("C:\Program Files\...\python.exe") is one
             # token, so its basename is reported rather than the fragment before the
             # first space. This only names the holder; the gateway check splits a
-            # Windows command line by the C runtime's rules (_windows_argv).
+            # Windows command line by the C runtime's rules.
             try:
                 tokens = shlex.split(cmdline, posix=not platform_compat.IS_WINDOWS)
             except ValueError:
@@ -971,9 +971,21 @@ def _stop(
                         sent.add(pid)
                     print(f"⚠️  {exc}")
             continue
+        start_id = platform_compat.get_process_start_id(pid)
         try:
             os.kill(pid, signal.SIGTERM)
             sent.add(pid)
+            # A gateway suspended with Ctrl+Z acts on the SIGTERM only once it runs again. After
+            # a long pause its own watchdog may end it instead. A running one ignores this.
+            # Under `stty tostop` its shutdown output can suspend it again. That is left so on
+            # purpose: this command only sends signals, it does not change how a gateway ends.
+            if platform_compat.IS_POSIX and start_id:
+                # A pidfd holds the process across the check and the signal. None: the gateway is
+                # gone and another process may have its number, so nothing is sent by number.
+                # False: no pidfd (every host but Linux), or refused. Only then by number.
+                resumed = platform_compat.signal_pid_pinned(pid, start_id, signal.SIGCONT)
+                if resumed is False:
+                    platform_compat._signal_pinned_pid(pid, start_id, signal.SIGCONT)
         except ProcessLookupError:
             pass
         except PermissionError:

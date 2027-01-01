@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING, AsyncGenerator, AsyncIterator, Callable
 
 from kiro_crew import platform_compat
 from kiro_crew.acp import (
+    antigravity_mcp_failure,
     batch_guard,
     claude_queued_steer,
     client_mimocode_session,
@@ -89,6 +90,7 @@ from kiro_crew.acp.prompt_blocks import (
     build_prompt_blocks,
     command_drops_pictures,
 )
+from kiro_crew.acp.request_limit_admission import gated_send, gated_stream
 from kiro_crew.acp.session_handle_native_children import (
     NATIVE_CHILD_ROSTER_CAP,
     closed_child_sid,
@@ -143,6 +145,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_PROMPT_COMMAND_ALLOWLIST,
     ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR,
     ACP_BACKENDS_INLINE_COMPACTION,
+    ACP_BACKENDS_MCP_FAILURE_ENDS_TURN,
     ACP_BACKENDS_RELOAD_DISPOSED_SESSION,
     prompt_command_issue,
 )
@@ -659,6 +662,8 @@ async def _prompt_loop(
             if self._settle_steering_answer(msg):
                 continue
 
+            if self.backend in ACP_BACKENDS_MCP_FAILURE_ENDS_TURN:  # a server that did not load
+                await antigravity_mcp_failure.raise_if_turn_ends_on_it(self, msg, req_id, remaining)
             action = self._process_message(msg, req_id)
             if self.backend == ACP_BACKEND_MIMOCODE:
                 # A grant ``approve_tool`` refused under an ``mcp`` control installed
@@ -776,6 +781,7 @@ async def _consult_liveness_model_wait(self: AcpClient) -> tuple[str, str]:
 # ── Public API ──
 
 
+@gated_send
 async def send_message(self: AcpClient, message: str, timeout: float | None = None) -> str:
     """Send a prompt and return the full response text."""
     timeout = await _effective_prompt_timeout_async(timeout)
@@ -903,7 +909,7 @@ async def send_message_stream(
                     # guess about bare prose, so dropping it here would let
                     # one wrong guess erase a real answer with nothing left
                     # to recover it from.
-                    self._harness_compaction_event(chunk)
+                    self._harness_text_notice(chunk, msg)
                     self.last_prompt_stats.text_chunks += 1
                     yield chunk
                     if _is_tool_interrupted_marker(chunk):
@@ -945,6 +951,7 @@ async def send_message_stream(
 _ANSWER_KINDS = frozenset({EVENT_TEXT_CHUNK, EVENT_THINKING_CHUNK, EVENT_TOOL_CALL, EVENT_COMPLETE})
 
 
+@gated_stream
 async def stream_events(
     self: AcpClient,
     message: str,
@@ -1403,7 +1410,7 @@ async def _dispatch_events(
                 if _mode_notice is not None:
                     yield _mode_notice
                 chunk, is_thinking, _notice = harness_notices.text_chunk(self, msg)
-                _notice_chunk = False
+                _text_notice = None
                 if chunk and not is_thinking:
                     # The claude backend reports compaction as plain assistant
                     # text. Emit the compaction status event every consumer
@@ -1412,10 +1419,9 @@ async def _dispatch_events(
                     # The chunk carries ``control_notice`` so a consumer can show
                     # it without counting it as the turn's answer — the ACP layer
                     # owns the classification, and nothing downstream re-parses.
-                    _compaction_event = self._harness_compaction_event(chunk)
-                    if _compaction_event is not None:
-                        yield _compaction_event
-                        _notice_chunk = True
+                    _text_notice = self._harness_text_notice(chunk, msg)
+                    if _text_notice is not None and _text_notice.event is not None:
+                        yield _text_notice.event
                 if chunk:
                     # Before yielding text, check for tool results from JSONL
                     for tr_event in await self._read_new_tool_results():
@@ -1425,10 +1431,13 @@ async def _dispatch_events(
                         self.last_prompt_stats.text_chunks += 1
                         self._stale_eligible = not self._active_tool_calls.possibly_open
                         self._prompt_or_tool_seen = True
+                    else:
+                        self.last_prompt_stats.thinking_chunks += 1
                     yield AcpEvent(
                         kind=kind,
                         text=chunk,
-                        control_notice=_notice_chunk,
+                        control_notice=_text_notice is not None and _text_notice.control,
+                        notice_proven=_text_notice is not None and _text_notice.proven,
                         message_id=parse_message_id((msg.params or {}).get("update")),
                         harness_notice=_notice,
                     )
@@ -1923,7 +1932,7 @@ async def _read_prompt_response(self: AcpClient, req_id: int, timeout: float) ->
                     # that string subtracts it with
                     # strip_claude_compaction_notices; dropping it here would
                     # silently truncate a real answer on a misclassification.
-                    self._harness_compaction_event(chunk)
+                    self._harness_text_notice(chunk, msg)
                     output.append(chunk)
                     self.last_prompt_stats.text_chunks += 1
                     if _is_tool_interrupted_marker(chunk):

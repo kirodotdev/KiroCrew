@@ -109,6 +109,9 @@ class _GateTally:
         # Unresolved calls the batch guard did not defer: what a clean run names.
         self.lost = 0
         self.lost_calls: list[tuple[str, str]] = []
+        # A lost call asked for approval and got none: only such a call has no
+        # reason, or the one of a card still open when the turn ended.
+        self.asked_in_vain = False
         # An approved call whose bare tool name is ``send_message``. Titles
         # arrive as ``Running: @server/send_message`` (kiro-cli) or
         # ``mcp__server__send_message`` (ACP); ``_bare_tool_name`` strips
@@ -146,8 +149,13 @@ class _GateTally:
                 self.hook_refused += 1
                 self._keep(self.hook_refused_calls, title, reason)
             if not deferred:
+                # Imported here: this module's functions run on the gateway's globals.
+                from kiro_crew.llm_helpers import WAITING_FOR_APPROVAL
+
                 self.lost += 1
                 self._keep(self.lost_calls, title, reason)
+                if reason in ("", WAITING_FOR_APPROVAL):
+                    self.asked_in_vain = True
 
     def note_deny_hit(self, title: str, reason: str, waivable: bool) -> None:
         """Keep the first refused call of each deny rule. One entry per rule, so the
@@ -402,6 +410,8 @@ def _annotate_partial_block(result_text: str, tally: _GateTally) -> str:
     security-blocked (``none_approved``) is prefixed the same way, naming its
     unresolved calls, and so is a run that lost calls to a hook a policy refused
     to run while another call ran (``hook_refused_some``), naming those calls.
+    The first also names the job's Approval field when one of its calls asked
+    and nobody approved it (``asked_in_vain``).
     A clean run that lost a call to a rejected or unanswered approval or a
     governance denial, beside a call that ran, is prefixed too, without the
     ``Blocked:`` head and without naming a batch-guard deferral: it stays
@@ -410,7 +420,13 @@ def _annotate_partial_block(result_text: str, tally: _GateTally) -> str:
     right, and a tool-free or fully approved run has nothing to name.
     """
     if tally.partially_blocked or tally.none_approved or tally.hook_refused_some:
-        return f"Blocked: {tally.refusal_summary()} — that work did not happen.\n\n{result_text}"
+        line = f"Blocked: {tally.refusal_summary()} — that work did not happen."
+        if tally.none_approved and tally.asked_in_vain:
+            # Says where the setting is, not that a change there lets this call run.
+            # So it stands too while Trust is off (Reads may still help) and over a
+            # call that a policy or a Bot's limit holds for a person in every mode.
+            line += " This job's Approval field on the Schedule page sets which calls ask."
+        return f"{line}\n\n{result_text}"
     if tally.clean and tally.lost:
         # Only the named calls are known not to have run: a later approved retry
         # may have done the same work, so this line claims nothing about it.

@@ -25,6 +25,7 @@ import asyncio
 import json
 import logging
 import os
+import sys
 from collections.abc import Mapping
 from contextlib import contextmanager
 from types import MappingProxyType
@@ -610,6 +611,7 @@ def _load(self: CronService, _preread: bytes | None = None) -> None:
         with self._held_run_records_guard:
             self._apply_held_run_records_to(document.jobs)
             self._jobs = document.jobs
+        _tell_running_routines(document.jobs)
         self._read_held = False
         self._announced_pauses = disk_pauses
         self._keep_store_document(document)
@@ -687,11 +689,21 @@ def _sync_for_write(self: CronService) -> None:
         raise self._unreadable_error()
 
 
+def _tell_running_routines(jobs: list[CronJob]) -> None:
+    """Once *jobs* are what the store holds: a routine's run follows them
+    (``run_mode.jobs_stored``). Only a process that runs one has that module loaded; a helper
+    process stays without it."""
+    run_mode = sys.modules.get("kiro_crew.cron_service.run_mode")
+    if run_mode is not None:
+        run_mode.jobs_stored(jobs)
+
+
 def _save(self: CronService, jobs: list[CronJob] | None = None) -> None:
     """Atomic write (tmp → rename) and update mtime tracking.
 
     ``jobs`` is the list to write, ``self._jobs`` by default; the held-record
-    save passes copies so a running job is written without being changed.
+    save passes copies so a running job is written without being changed, and a
+    batch removal passes the list as it will be, so memory changes after the disk.
 
     RAISES :exc:`CronStoreUnreadable` when the last :meth:`_load` could not
     read the store: that load left an empty list, and writing it would wipe a
@@ -722,6 +734,7 @@ def _save(self: CronService, jobs: list[CronJob] | None = None) -> None:
     _ack_job_locked                 _file_lock  ack_job_async → to_thread; sync
     _unack_job_locked               _file_lock  unack_job_async → to_thread; sync
     _record_crew_api_stop_locked    _file_lock  record_crew_api_stop_async → to_thread
+    _take_later_success_locked      _file_lock  take_later_success → to_thread
     _merge_job_result               _file_lock  _run_job_isolated → to_thread; BACKGROUND
     _merge_terminal_state_locked    _file_lock  _force_reap / cancel → to_thread; BACKGROUND
     _drain_pending_removals_locked    (caller)  _tick_scan_locked holds _file_lock; BACKGROUND
@@ -788,6 +801,7 @@ def _save(self: CronService, jobs: list[CronJob] | None = None) -> None:
     # Refresh the (mtime_ns, size) fingerprint so _sync recognizes this as
     # our own write and does not reload it back over the in-memory state.
     self._record_fingerprint()
+    _tell_running_routines(written)
     if unchecked and vouch_digest(self._dir) != record_before:
         # This save changed the approval record its load could not check, so it may
         # have dropped what stopped the check (a stale pending mark): the next sync

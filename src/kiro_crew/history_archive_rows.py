@@ -23,6 +23,7 @@ import threading
 from array import array
 from pathlib import Path
 
+from kiro_crew import history_late_results as late
 from kiro_crew.history_archive_text import (
     _ENTRY_LENGTHS,
     _load_record,
@@ -165,6 +166,7 @@ def read_rotated_range(base_dir: Path, live: Path, start: int, end: int) -> list
         return None
     _head, known = _load_record(_record_file(base_dir, stem))
     rows: list[dict] = []
+    after: list[tuple[Path, int]] = []  # the files that hold the rows after these
     first = 0
     for path in rotated_segment_paths(base_dir, stem):
         entry = known.get(path.name)
@@ -186,8 +188,17 @@ def read_rotated_range(base_dir: Path, live: Path, start: int, end: int) -> list
                         rows.append(row)
             except (OSError, ValueError, RecursionError):
                 return None
+            after = [(path, ends[min(end - first, count) - 1])]
+        elif count and first >= end:
+            after.append((path, 0))
         first += count
-    return rows if len(rows) == min(end, first) - start else None
+    if len(rows) != min(end, first) - start:
+        return None
+    try:
+        # An earlier release archived rows without the results that later rows carry for them.
+        return late.completed_from(rows, [*after, (live, 0)])
+    except OSError:
+        return None
 
 
 __all__ = ["read_rotated_range", "warm_newest_offsets", "warm_row_offsets"]

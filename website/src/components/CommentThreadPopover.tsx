@@ -214,6 +214,7 @@ export function CommentThreadPopover({
         className="fixed z-[1000] w-[360px] max-w-[calc(100vw-16px)] max-h-[70vh] flex flex-col rounded-xl border-2 border-border-strong bg-bg-elevated shadow-2xl ring-1 ring-accent/30 overflow-hidden"
         style={{ top: pos?.top ?? -9999, left: pos?.left ?? -9999 }}
         role="dialog"
+        data-escape-owner=""
         aria-label={i18nT('components.commentThreadPopover.comment_thread')}
       >
         <div className="flex items-center gap-2 px-3 py-2 border-b border-border bg-bg-elevated shrink-0">
