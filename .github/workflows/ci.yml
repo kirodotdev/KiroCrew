@@ -3775,6 +3775,7 @@ jobs:
             test/test_pinned_order_real_sandbox.py \
             test/test_update_approval_real_sandbox.py \
             test/test_channel_host_state_real_sandbox.py \
+            test/test_channel_host_proof_real_sandbox.py \
             test/test_deployed_hosts_real_sandbox.py \
             test/test_md_notebook_real_sandbox.py \
             test/test_app_backend_secret_files_real_sandbox.py \

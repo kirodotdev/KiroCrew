@@ -1697,7 +1697,7 @@ A chat app served as a channel MCP server for your bots, beside the built-in cha
 | `channel_servers.join_waiting_messages` | When on, the Slack messages that waited while a Bot's chat ran a turn start the next turn together, oldest first, each under its own header, instead of one turn each. A turn joins one sender's messages in one thread whose turns would take the same Trust. A message of more than 2,000 characters runs alone, and one turn holds at most 8,000 characters of message text. With it on, every Slack turn, one message's too, starts at once or waits in the server's queue, never in the chat's own. Read per message; no restart. | off |
 | `channel_servers.join_waiting_max_messages` | With `channel_servers.join_waiting_messages` on, how many waiting messages one turn may take, 1 to 50. A value outside that range is clamped on load. Read live; no restart. | `5` |
 
-On a Bot's chat set to Trust or YOLO, a live one-to-one WeCom message from a person whose id is written in `allow_senders` runs tools with no approval, as a listed Slack sender's does. On macOS and Windows every Slack and WeCom message still asks for each tool, the text reply included, whatever the setting.
+On a Bot's chat set to Trust or YOLO, a live one-to-one WeCom message from a person whose id is written in `allow_senders` runs tools with no approval, as a listed Slack sender's does. This works the same on Linux, macOS and Windows; on the last two the check that a message is genuine is weaker (see [WeCom](wecom-integration.md#each-bot-its-own-ai-bot-wecom-v2-preview)).
 
 #### Chat inbox for events
 

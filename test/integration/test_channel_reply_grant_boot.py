@@ -46,13 +46,15 @@ def _renames_when_not_dumpable(tmp: Path) -> bool:
     """The Slack server turns dumping off before it saves its inbox (``owner.host_secret``);
     some agent sandboxes refuse every rename after that."""
     if sys.platform != "linux":
-        return False
+        return True
     return (
         subprocess.run([sys.executable, "-c", _RENAME_PROBE, str(tmp)], check=False).returncode == 0
     )
 
 
-pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="the proof secret is Linux only")
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="the fake agent backend is started by a shell script"
+)
 
 
 def _waited(pred: Any) -> bool:
