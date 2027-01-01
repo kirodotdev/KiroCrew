@@ -135,6 +135,15 @@ async def crew(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
             await ws.close()
 
 
+def test_the_page_knows_each_state_by_one_word() -> None:
+    states = (mod.RUNNING, mod.PAUSED, *mod._ENDED, *mod._WAITS, mod.JOB)
+    words = {mod._SHOWN.get(state, state) for state in states}
+    assert words == {
+        *("running", "paused", "finished", "failed", "stopped", "closed"),
+        *("permission", "question", "job"),
+    }
+
+
 def _prompt(crew: _Desk) -> str:
     return crew.engine.prompts[-1]
 
@@ -220,6 +229,8 @@ async def test_a_card_is_told_and_no_message_answers_it(crew: _Desk) -> None:
     )
     (news,) = await crew.desk.look()
     assert news.waits and crew.state_of(task_id) == mod.PERMISSION
+    row = {"id": task_id, "slot": slot.key, "identity": mod.sessions.slot_identity(slot)}
+    assert crew.desk.shown() == [{**row, "name": "Fix the link.", "state": "permission"}]
     answer = await crew.call("send_message", "yes, allow it", task_id=task_id, message="Allow it.")
     assert "once the permission is answered" in answer["state"]
     assert not card.done() and crew.engine.steers == [] and len(slot._queue) == 1
@@ -925,7 +936,7 @@ async def test_a_session_that_turns_private_is_read_and_told_no_more(crew: _Desk
     assert same["task_id"] == "task 1" and len(crew.book.tasks) == 1, "one chat, one task"
     slot.append("assistant", "private words", "msg msg-a")
     slot.memory_mode = "incognito"
-    assert crew.state_of("task 1") == mod.CLOSED
+    assert crew.state_of("task 1").startswith(mod.CLOSED)
     assert "private words" not in json.dumps(await crew.call("get_task_status", task_id="task 1"))
     assert "error" in await crew.call("send_message", task_id="task 1", message="x")
 
@@ -990,7 +1001,7 @@ async def test_a_transcript_another_gateway_made_private_is_read_no_more(
     slot.append("assistant", "private words", "msg msg-a")
     monkeypatch.setattr(sessions, "open_files", lambda _log, _keys, _shared: ({}, {}))
     told = [await crew.call("get_task_status", task_id=task_id), await crew.desk.look()]
-    assert crew.state_of(task_id) == mod.CLOSED and "private words" not in str(told)
+    assert crew.state_of(task_id).startswith(mod.CLOSED) and "private words" not in str(told)
 
 
 @pytest.mark.asyncio
@@ -1406,7 +1417,7 @@ async def test_the_conversation_that_took_a_tasks_chat_over_is_listed(crew: _Des
     assert (await crew.call("list_tasks"))["other_sessions"] == [], "a task is no other session"
     crew.book.tasks[task_id].identity = "the conversation that was there before"
     listed = await crew.call("list_tasks")
-    assert crew.state_of(task_id) == mod.CLOSED and len(listed["other_sessions"]) == 1
+    assert crew.state_of(task_id).startswith(mod.CLOSED) and len(listed["other_sessions"]) == 1
 
 
 @pytest.mark.asyncio

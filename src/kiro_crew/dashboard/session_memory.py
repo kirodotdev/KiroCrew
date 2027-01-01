@@ -34,6 +34,7 @@ import sys
 import time
 from collections import deque
 from collections.abc import Iterable, Mapping
+from concurrent.futures import Executor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional
@@ -1065,6 +1066,7 @@ class SessionMemorySampler:
         spend_slot_by_session: Optional[dict[str, str]] = None,
         mcp_gateway: object = None,
         breakdown: bool = False,
+        executor: Optional[Executor] = None,
     ) -> dict[str, object]:
         """Build the full payload: session rows, task rows, totals, history.
 
@@ -1075,7 +1077,8 @@ class SessionMemorySampler:
         a 5s poll and spawns ``ps`` on platforms without ``/proc``, so parking it
         in the shared pool is what let a slow sample stall unrelated requests;
         task rows are read from samples the reaper already took, so they need no
-        offload.
+        offload. ``executor`` replaces that pool for a caller that must not queue
+        behind spawns and teardowns (``/api/spawn/session-memory``).
         ``get_slot`` resolves display titles (see :func:`session_title`); without
         it rows fall back to their raw keys.
 
@@ -1104,15 +1107,16 @@ class SessionMemorySampler:
         for source_pids in sources.values():
             claimed_pids.update(source_pids)
         tasks_out = subagents.task_memory_rows() if subagents is not None else []
+        pool = executor if executor is not None else subprocess_executor()
         # In the same pool: the process's first read starts two ``sysctl`` children on macOS.
         static_info = await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(), _get_static_system_info
+            pool, _get_static_system_info
         )
         host_total_gb = static_info.get("mem_total_gb")
         host_mb = float(host_total_gb) * 1024 if isinstance(host_total_gb, (int, float)) else None
         inputs = _breakdown_inputs(sources, tasks_out, mcp_gateway, host_mb) if breakdown else None
         samples = await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(), self._blocking_sample, rows, claimed_pids, inputs
+            pool, self._blocking_sample, rows, claimed_pids, inputs
         )
         per_pid = samples["per_pid"]
         assert isinstance(per_pid, dict)

@@ -124,6 +124,7 @@ class _ChatSlot:
         "_handoff_mark",
         "_unsent_resends",
         "_wake_starting_task",
+        "_session_starting",
         "_turn_project_pin",
         "_chunk_seq",
         "event",
@@ -144,11 +145,13 @@ class _ChatSlot:
         "_deferred_approvals",
         "_late_answers",
         "_card_answers_out",
+        "_cards_refused",
         "_trust_held",
         "_trust_card_scoped",
         "_trust_owner_set",
         "_mode_own_pick",
         "_own_mode",
+        "_panel_mode",
         "_trust_scope",
         "_trust_reads_held",
         "_posture_inherited",
@@ -190,6 +193,7 @@ class _ChatSlot:
         "_saved_created_by",
         "_unconfirmed_creator",
         "_lineage_minted",
+        "_workspace_from_bot",
         "_nest_parent",
         "_nest_minted",
         "_reports_to_creator",
@@ -616,6 +620,7 @@ class _ChatSlot:
     _saved_created_by: str
     _unconfirmed_creator: str
     _lineage_minted: bool
+    _workspace_from_bot: bool
     _nest_parent: str
     _nest_minted: bool
     _reports_to_creator: bool
@@ -738,6 +743,7 @@ class _ChatSlot:
     _handoff_mark: asyncio.Future[None] | None
     _unsent_resends: tuple[dict[str, Any], str, dict[str, Any]] | None
     _wake_starting_task: asyncio.Task[Any] | None
+    _session_starting: bool
     _turn_project_pin: tuple[int, str, str] | None
     _chunk_seq: int
     event: asyncio.Event
@@ -758,11 +764,13 @@ class _ChatSlot:
     _deferred_approvals: dict[str, DeferredApproval]
     _late_answers: dict[str, LateAnswer]
     _card_answers_out: int
+    _cards_refused: int
     _trust_held: bool
     _trust_card_scoped: bool
     _trust_owner_set: bool
     _mode_own_pick: bool
     _own_mode: str
+    _panel_mode: str | None
     _trust_scope: str
     _trust_reads_held: bool
     _posture_inherited: bool
@@ -1234,6 +1242,7 @@ class _ChatSlot:
     @workspace.setter
     def workspace(self, value: str) -> None:
         self._binding.workspace = value
+        self._workspace_from_bot = False
 
     @property
     def memory_store(self) -> str:

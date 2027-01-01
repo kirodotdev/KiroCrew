@@ -1,5 +1,5 @@
 /**
- * The shape checks behind "Learn when to ping from my answers": stored notes
+ * The shape checks behind "Let me choose how bots notify me": stored notes
  * and the rules read are untrusted, so a malformed field reads as absent and a
  * malformed rule row is dropped, never rendered.
  */

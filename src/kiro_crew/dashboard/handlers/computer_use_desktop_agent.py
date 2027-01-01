@@ -10,7 +10,8 @@ permission guide reads one more:
   during the read. The panel posts an ask only once its newest summon answered. It also
   starts the session of the chat a follow-up would use (:func:`_start_ahead`), so that
   start overlaps with the person's words; ``{"new": true}`` says that New is chosen, and
-  then nothing is started. With the app comes what "this" can mean there
+  then, as with no chat yet, the next chat is made and started
+  (:mod:`kiro_crew.dashboard.desktop_next_chat`). With the app comes what "this" can mean there
   (:class:`FrontContext`), which the panel names to the person; ``{"forget": read}`` drops
   that and reads nothing;
 * ``POST .../ask`` (``desktop_agent.ask``): ensure the desktop chat (a slot of origin
@@ -21,13 +22,17 @@ permission guide reads one more:
   meanwhile (``dashboard.desktop_run``). Only an ask starts a run, and a desktop session's
   mutating verb runs only inside one. With the chat's turn over and sub-agents of the run
   still at work, an ask joins that run, and one for a new chat is refused (409
-  ``desktop_agent_busy``). So is every ask until a Stop has ended all that it stops. The
+  ``desktop_agent_busy``). So is every ask until a Stop has ended all that it stops. With
+  ``"waits": true`` none of these is refused: the answer says ``waits`` too, the words the
+  panel sends next stand in their chat's queue, and they start by themselves once nothing
+  before them goes on (``dashboard.desktop_queue``); the ``State`` counts them (``waiting``). The
   entry carries of the summon's context only what the ask says the panel showed and the
   person left in, once;
 * ``POST .../stop``, ``.../pause``, ``.../resume``: move the hold
   (:mod:`kiro_crew.computer_use.desktop_agent.hold`). Stop also ends the chat's turn,
   every sub-agent of it and their cards (:mod:`kiro_crew.dashboard.desktop_run_end`), and
-  the ``State`` says ``helpers`` while that still goes on;
+  the ``State`` says ``helpers`` while that still goes on. It ends every request that waits
+  too, and says how many (``cleared``);
 * ``POST .../panel-input`` (``desktop_agent.panel_input``): a click or key down on the
   panel, so the hold's takeover check does not read it as the person taking the
   target app back. It takes no body and answers ``{"ok": true}``;
@@ -60,6 +65,7 @@ carries pixels or window text beyond the app name.
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import json
 import logging
@@ -202,8 +208,8 @@ SCREEN_SCREENSHOTS_ON = "screenshots on"
 
 #: How long the session of the chat that New left stays idle before the sweep ends it.
 LEFT_CHAT_IDLE_SECS = 300
-#: The ask body is ``{"new": bool, "send_id": str, "context": {"id", "selection",
-#: "document"}}`` at most.
+#: The ask body is ``{"new": bool, "waits": bool, "clicked": bool, "send_id": str, "context":
+#: {"id", "selection", "document"}}`` at most.
 MAX_BODY_BYTES = 4 * 1024
 
 SUBAGENT_PREFIX = "subagent:"
@@ -299,6 +305,8 @@ class Facts:
     preview: bool = False
     #: The duplex voice provider the owner picked, by name, while this edition registers it.
     duplex_voice: str = ""
+    #: The owner lets that provider's model talk by itself.
+    voice_converses: bool = False
     #: Transcription is not switched off, and who may listen could be read.
     voice_input: bool = False
 
@@ -334,6 +342,15 @@ def duplex_voice_picked() -> Any:
     return speech_providers.duplex_provider(voice_choice.read().name)
 
 
+def voice_converses(provider: Any) -> bool:
+    """BLOCKING. Whether the owner lets the picked *provider*'s model talk by itself. Raises
+    ``OSError`` when the choice can not be read."""
+    from kiro_crew import speech_providers
+    from kiro_crew.computer_use.desktop_agent import voice_choice
+
+    return speech_providers.converses(provider) and voice_choice.read().converse
+
+
 def voice_input(cfg: Any) -> bool:
     """Whether *cfg* says that voice input is on. What could not be read may hold the owner's
     off, so it is a no."""
@@ -361,8 +378,10 @@ def read_facts() -> Facts:
     except Exception:
         logger.debug("desktop agent keystone read failed", exc_info=True)
     heard = voice_input(_live_config())
+    converses = False
     try:
-        duplex = getattr(duplex_voice_picked(), "name", "")
+        picked = duplex_voice_picked()
+        duplex, converses = getattr(picked, "name", ""), voice_converses(picked)
     except OSError:  # nobody knows who may listen, so nobody does
         logger.debug("duplex voice choice read failed", exc_info=True)
         duplex, heard = "", False
@@ -372,6 +391,7 @@ def read_facts() -> Facts:
         speak_replies=_speak_replies(),
         preview=preview_on(),
         duplex_voice=duplex,
+        voice_converses=converses,
         voice_input=heard,
     )
 
@@ -414,13 +434,35 @@ class DesktopAgent:
         self.stop: Any = None
         #: The run stopped last, still told once the hold is on the next one.
         self.stopped_run: Any = None
-        #: When the newest request was made, on the loop's clock: its run starts later.
+        #: When what goes on was first asked for, by this computer's clock: its run starts later,
+        #: and an ask that joins a run is no other.
         self.asked_at = -math.inf
+        #: How many asks were taken, those that wait and those that join a run included.
+        self.asks = 0
         self._pushes: set[asyncio.Task[Any]] = set()
-        #: Presses of the duplex voice choice so far: one that waited for its provider's
-        #: status writes nothing once a later one came. One writes and ends sessions at a time.
-        self.voice_presses = 0
+        #: Presses of the duplex voice choice so far: one that waited, for its provider's status
+        #: here or for AWS in the page, writes nothing once a later one came. One writes and ends
+        #: sessions at a time. It starts at the clock: a page never takes it for an earlier run's.
+        self.voice_presses = time.time_ns() // 1_000_000
         self.voice_commit = asyncio.Lock()
+        #: Another number each time what was said to the voice that talks by itself is forgotten.
+        #: It starts at the clock: a gateway that starts anew knows nothing of it either.
+        self.voice_forgotten = time.time_ns() // 1_000_000
+        #: Another number each time the AWS confirmation of core's own voice changes. A start
+        #: carries the one seen at the press. At the clock too: never one of an earlier run.
+        self.voice_consent = self.voice_forgotten
+        #: The chat made and started ahead for the next new one (``desktop_next_chat``). One is
+        #: made or closed at a time.
+        self.next_chat: Any = None
+        self.next_chat_lock = asyncio.Lock()
+
+    @functools.cached_property
+    def line(self) -> Any:
+        """The person's requests that wait for the run that goes on (``desktop_queue.Line``).
+        Made with its first use, not as the gateway starts."""
+        from kiro_crew.dashboard.desktop_queue import Line
+
+        return Line(self)
 
     def drop_front(self) -> None:
         """Keep nothing of the front app, a read that is still out included."""
@@ -430,12 +472,17 @@ class DesktopAgent:
     # ── the current chat ──
 
     def current_slot(self) -> Any:
-        """The current desktop chat: the one the last ask used, else the newest one."""
+        """The current desktop chat: the one the last ask used, else the newest one. Not the
+        one kept for the next new chat."""
+        from kiro_crew.dashboard.ready_worker import unlisted
+
         slots = getattr(self.state, "_slots", None) or {}
         named = slots.get(self.slot_name) if self.slot_name else None
         if named is not None and _is_desktop_slot(named):
             return named
-        return max(self.desktop_slots(), key=_created_at, default=None)
+        kept = unlisted(self.state)
+        listed = [slot for slot in self.desktop_slots() if slot.key not in kept]
+        return max(listed, key=_created_at, default=None)
 
     def desktop_slots(self) -> list[Any]:
         """The open desktop chats, oldest first as the directory keeps them."""
@@ -462,6 +509,7 @@ class DesktopAgent:
 
     def payload_from(self, facts: Facts) -> dict[str, Any]:
         """The ``State`` for *facts*. Never raises."""
+        from kiro_crew import speech_providers
         from kiro_crew.dashboard.desktop_routine import due_soon  # not at each start
 
         available, reason = True, ""
@@ -477,10 +525,19 @@ class DesktopAgent:
             "speak_replies": facts.speak_replies,
             "preview": facts.preview,
             "duplex_voice": facts.duplex_voice,
+            "voice_converses": facts.voice_converses,
+            "voice_forgotten": self.voice_forgotten,
+            # No voice but core's own runs on that confirmation, and dictation does not either.
+            "voice_consent": (
+                self.voice_consent if facts.duplex_voice == speech_providers.DUPLEX_BUILTIN else 0
+            ),
             "voice_input": facts.voice_input,
             "routine_due": available
             and facts.preview
             and (self.routines > 0 or due_soon(self.state)),
+            # The requests that wait, and how many of them the last Stop ended.
+            "waiting": len(self.line),
+            "cleared": self.line.ended(),
             "slot": str(getattr(slot, "key", "") or "") if slot is not None else "",
             "session_key": _session_key(slot) if slot is not None else "",
             "run": self.hold.snapshot().as_payload(),
@@ -544,7 +601,7 @@ class DesktopAgent:
             return None
         self.slot_name = str(slot.key)
         if routine:
-            self.asked_at = asyncio.get_running_loop().time()
+            self.asked_at = time.time()
         if not _seat_request(slot, front, screenshots=screenshots, routine=routine):
             logger.info("desktop agent request context was not seated")
         return run
@@ -566,7 +623,7 @@ class DesktopAgent:
             if run.session_key == session_key:
                 self.slot_name = str(slot.key)
                 # A Stop pressed before, sent again only now, was for the other one.
-                self.asked_at = asyncio.get_running_loop().time()
+                self.asked_at = time.time()
 
     def person_stopped(self, slot: Any) -> None:
         """The person pressed Stop on the chat page in *slot*, which counts as the panel's does
@@ -769,13 +826,16 @@ def bound_agent(state: Any) -> "DesktopAgent | None":
     return agent if isinstance(agent, DesktopAgent) else None
 
 
-def computer_use_turned_off() -> None:
-    """On the loop. Computer Use was turned off: a running or paused run is stopped, a
-    drawing goes, and an open voice session ends. Never raises."""
+def computer_use_turned_off(state: Any = None) -> None:
+    """On the loop. Computer Use was turned off: a running or paused run is stopped and no
+    request of *state*'s panel waits any more, a drawing goes, and an open voice session ends.
+    Never raises."""
     try:
         from kiro_crew.computer_use import desktop_agent
         from kiro_crew.computer_use.desktop_agent import hold
 
+        if (agent := bound_agent(state)) is not None:
+            agent.line.clear()  # turned on again, none starts that was asked for before
         hold.get_hold().computer_use_off()
         desktop_agent.end_drawings("Computer Use is off")
     except Exception:
@@ -851,10 +911,16 @@ async def _gate(
 
 async def api_desktop_agent_read(request: web.Request) -> web.Response:
     """GET /api/computer-use/desktop-agent: the ``State``. With ``?open=<id>`` the shell also
-    asks whether that ``open_in_app`` may show now (``open``)."""
+    asks whether that ``open_in_app`` may show now (``open``). With ``?presses=1`` the panel
+    asks only how often anything was pressed until now (``presses``, null when unknown): a
+    click waits for that answer, so no ``State`` is read for it."""
     agent, refused = await _gate(request, OP_READ)
     if refused is not None or agent is None:
         return refused if refused is not None else _error("not_found", 404)
+    if "presses" in request.query:
+        from kiro_crew.computer_use.desktop_agent.hold import presses_so_far
+
+        return web.json_response({"presses": await asyncio.to_thread(presses_so_far)})
     payload = await agent.payload()
     if open_id := request.query.get("open", ""):
         from kiro_crew.dashboard.handlers.desktop_agent_sessions_routes import may_still_open
@@ -886,7 +952,11 @@ async def api_desktop_agent_summon(request: web.Request) -> web.Response:
     mine = agent.summons
     agent.front = None
     agent.warm_decisions()
-    if not fresh:
+    if fresh or agent.current_slot() is None:
+        from kiro_crew.dashboard import desktop_next_chat
+
+        agent.in_background(desktop_next_chat.prepare(agent, request, mine))
+    else:
         agent.in_background(_start_ahead(agent, request, mine))
     front = await _read_front_app()
     if not await _preview_admits():
@@ -913,7 +983,7 @@ async def api_desktop_agent_ask(request: web.Request) -> web.Response:
     Computer Use turned off) wins, here with a 409 ``desktop_agent_stopped``. The ask of an
     older panel, whose id has no ``desktop-`` start, starts the run itself.
     """
-    seen = _stops_now(request)
+    before, made = _stops_now(request), time.time()
     agent, refused = await _gate(request, OP_ASK)
     if refused is not None or agent is None:
         return refused if refused is not None else _error("not_found", 404)
@@ -923,7 +993,9 @@ async def api_desktop_agent_ask(request: web.Request) -> web.Response:
     fresh = body.get("new", False)
     if not isinstance(fresh, bool):
         return _error("invalid_new", 400)
-    from kiro_crew.dashboard import desktop_chat_defaults, desktop_run
+    if not isinstance(body.get("waits", False), bool):
+        return _error("invalid_waits", 400)
+    from kiro_crew.dashboard import desktop_chat_defaults, desktop_next_chat, desktop_run
     from kiro_crew.dashboard.chat_delivery import normalize_send_id
 
     send_id = normalize_send_id(body.get("send_id")) or ""
@@ -935,16 +1007,24 @@ async def api_desktop_agent_ask(request: web.Request) -> web.Response:
     if not facts.computer_use_on:
         return _error(ERR_COMPUTER_USE_OFF, 409)
     if fresh or agent.current_slot() is None:
+        if desktop_next_chat.usable(agent):  # it has its defaults: nothing to read or save
+            answer = await _take_ask(
+                request, agent, body, send_id, before, made, named, facts, ahead=True
+            )
+            if answer is not None:
+                return answer
         for _ in range(2):  # once more when what the chat rests on changed meanwhile
             async with desktop_chat_defaults.opening(agent.state, request) as start:
                 facts = await asyncio.to_thread(agent.read_facts)
                 if not facts.computer_use_on:
                     return _error(ERR_COMPUTER_USE_OFF, 409)
-                answer = await _take_ask(request, agent, body, send_id, seen, named, facts, start)
+                answer = await _take_ask(
+                    request, agent, body, send_id, before, made, named, facts, start
+                )
             if answer is not None:
                 return answer
     # The chat in use, or one on today's defaults: with no start there is always an answer.
-    answer = await _take_ask(request, agent, body, send_id, seen, named, facts)
+    answer = await _take_ask(request, agent, body, send_id, before, made, named, facts)
     return answer if answer is not None else _error(ERR_BUSY, 409)
 
 
@@ -953,15 +1033,18 @@ async def _take_ask(
     agent: DesktopAgent,
     body: dict[str, Any],
     send_id: str,
-    seen: "tuple[int, int]",
+    before: "tuple[int, int, float]",
+    made: float,
     named: PromptFront,
     facts: Facts,
     start: Any = None,
+    ahead: bool = False,
 ) -> web.Response | None:
     """:func:`api_desktop_agent_ask` once all it reads is there. *start* is what a new chat
-    starts with (``desktop_chat_defaults.Start``), ``None`` for today's defaults. ``None``, with
-    nothing made, when what *start* rests on has changed."""
-    from kiro_crew.dashboard import desktop_chat_defaults, desktop_run
+    starts with (``desktop_chat_defaults.Start``), ``None`` for today's defaults. The chat made
+    ahead for it goes first, and is the only one with *ahead*. ``None``, with nothing made, when
+    what *start* rests on has changed, or with *ahead* that chat is gone."""
+    from kiro_crew.dashboard import desktop_chat_defaults, desktop_next_chat, desktop_run
 
     fresh = body.get("new", False)
     older = not send_id.startswith(desktop_run.REQUEST_ID_PREFIX)
@@ -969,15 +1052,26 @@ async def _take_ask(
     # be old by now. Nothing else runs from here to the answer.
     if (off := await _preview_refusal(request, OP_ASK)) is not None:
         return off
+    if agent.line.was_ended(send_id):
+        return _error(ERR_STOPPED, 409)
+    if again := agent.line.asked(send_id):  # its answer was lost: the ask stands as it was made
+        slot, waits = again
+        return _taken(slot, waits, before[0])
     current = agent.current_slot()
-    if current is not None and current.running:
+    # An older panel starts the run itself, so none of its asks can wait.
+    may_wait = body.get("waits", False) and not older
+    if not may_wait and (len(agent.line) > 0 or current is not None and current.running):
         return _error(ERR_BUSY, 409)
     if (chat := request.get(CHAT_KEY)) is not None:
         # Nor in the place of a request that was taken and whose words are still to come.
         if chat is not current or chat._desktop_ask is not None:
             return _error(ERR_BUSY, 409)
-    if _stops_now(request) != seen:
+    stops, pauses, pressed = _stops_now(request)
+    # The app's Stop can come behind an ask that was made after its press.
+    stopped = (stops, pressed) != (before[0], before[2]) and pressed >= made
+    if stopped or pauses != before[1]:
         return _error(ERR_STOPPED, 409)
+    seen = (stops, pauses)
     from kiro_crew.computer_use.desktop_agent import hold
 
     # Sub-agents of the run still work: a new chat's run would leave them without one. And
@@ -985,51 +1079,76 @@ async def _take_ask(
     run = agent.hold.snapshot()
     other = current is None or _session_key(current) != run.session_key
     # An older panel stops the run when its words were not sent, so it cannot join one.
-    if run.helpers and (fresh or other or older or run.state == hold.RUN_STOPPED):
+    apart = fresh or other or older or run.state == hold.RUN_STOPPED
+    if run.helpers and apart and not may_wait:
+        return _error(ERR_BUSY, 409)
+    joins = run.helpers and not apart and not (current is not None and current.running)
+    # Who waits already goes first, also before one that could join the run, and so does one
+    # whose words are on their way there.
+    at_once = joins and not agent.line.expects_words(current)
+    waits = may_wait and (len(agent.line) > 0 or (not at_once and agent.line.in_use()))
+    if waits and agent.line.is_full():
         return _error(ERR_BUSY, 409)
     slot = current
     created = False
     if slot is None or fresh:
-        if start is not None and not desktop_chat_defaults.still_holds(start):
-            return None
-        try:
-            slot = _new_desktop_slot(request, start)
-        except ValueError:
-            return _error(ERR_BUSY, 409)
+        slot = desktop_next_chat.take(agent)
+        if slot is None:
+            if ahead or (start is not None and not desktop_chat_defaults.still_holds(start)):
+                return None
+            try:
+                slot = _new_desktop_slot(request, start)
+            except ValueError:
+                return _error(ERR_BUSY, 409)
         created = True
-    agent.go_to(slot, current)
+    # A request that waits leaves the panel with the run that goes on.
+    agent.go_to(current if waits and current is not None else slot, current)
     if created:
         _push_slots(agent.state)
     front = _shown_front(agent.front, body.get("context"))
     if agent.front is not None:  # its context is this ask's alone
         agent.front = replace(agent.front, context=None)
-    slot._desktop_ask = None
-    agent.asked_at = asyncio.get_running_loop().time()
+    agent.asks += 1
+    agent.line.asked_anew()
+    if not waits:
+        slot._desktop_ask = None
+        if not joins:  # a Stop pressed before an ask that joins is still for that run
+            agent.asked_at = made
     if not older:
         # A fast run does not read a selection. A document alone keeps no ask from it: nearly
         # every app has one in front.
         selected = front is not None and front.context is not None and front.context.selection
-        slot._desktop_ask = desktop_run.Ask(
+        ask = desktop_run.Ask(
             agent=agent,
             send_id=send_id,
             seen=seen,
-            at=agent.asked_at,
+            at=asyncio.get_running_loop().time(),
+            made=made,
             front=front,
             fast=body.get("clicked") is not True and not selected,
         )
+        if waits:
+            agent.line.add(slot, ask)
+        else:
+            slot._desktop_ask = ask
     elif not agent.start(slot, seen, named, screenshots=facts.screenshots, older_panel=True):
         return _error(ERR_STOPPED, 409)
     _audit(request, OP_ASK, "ok")
-    answer = {"slot": str(slot.key), "session_key": _session_key(slot), "stops": seen[0]}
-    return web.json_response(answer)
+    return _taken(slot, waits, stops)
 
 
-def _pressed_ago(request: web.Request) -> float:
-    """How many seconds ago the Stop of *request* was pressed; 0 when it does not say."""
+def _taken(slot: Any, waits: bool, stops: int) -> web.Response:
+    answer = {"slot": str(slot.key), "session_key": _session_key(slot), "stops": stops}
+    return web.json_response({**answer, "waits": True} if waits else answer)
+
+
+def _pressed_at(request: web.Request) -> float:
+    """When the Stop of *request* was pressed, by this computer's clock; infinite when it does not
+    say: it is for all that was asked for."""
     pressed = request.query.get("pressed", "")
     if not (pressed.isascii() and pressed.isdigit() and len(pressed) < 15):
-        return 0.0
-    return max(0.0, time.time() - int(pressed) / 1000)
+        return math.inf
+    return int(pressed) / 1000
 
 
 def _another_run(request: web.Request, agent: DesktopAgent) -> bool:
@@ -1041,9 +1160,11 @@ def _another_run(request: web.Request, agent: DesktopAgent) -> bool:
 async def api_desktop_agent_stop(request: web.Request) -> web.Response:
     """POST .../stop: set the latch, then end the chat's turn and all the run started. With
     ``?lost=1`` the desktop app sends it for a panel whose page is gone, and nobody pressed.
-    A stop that is sent again says when that was, by this computer's clock (``?pressed=<ms>``):
-    what was asked for later is not stopped, and what was drawn later stays. With ``?drawn=1`` the
-    run it was for is over, and only what was drawn until then goes."""
+    The app says when it was pressed, by this computer's clock (``?pressed=<ms>``): what was asked
+    for since is not stopped. One that goes out later than that (no ``?fresh=1``) leaves what was
+    drawn since. Neither that one nor ``lost`` is a second press, which ends the turn the hard
+    way. With ``?drawn=1`` the run it was
+    for is over, and only what waited and what was drawn at the press goes."""
     agent, refused = await _gate(request, OP_STOP)
     if refused is not None or agent is None:
         return refused if refused is not None else _error("not_found", 404)
@@ -1056,25 +1177,35 @@ async def api_desktop_agent_stop(request: web.Request) -> web.Response:
     # The live voice's stop is for one run. Once that is over, what is asked for is another's.
     if _another_run(request, agent) or (voice and not now.turn_open):
         return _error(ERR_BUSY, 409)
-    ago = _pressed_ago(request)
+    pressed = _pressed_at(request)
     # An app from before ``lost`` marks neither. That counts as the person's: a Stop of theirs that
     # leaves a drawing is worse than a drawing lost in a crash of a panel that old.
-    if request.query.get("lost") != "1":
+    lost = request.query.get("lost") == "1"
+    late = "pressed" in request.query and request.query.get("fresh") != "1"
+    if not lost:
         only = now.session_key if voice else ""  # what other chats drew stays
-        desktop_agent.end_drawings("the person pressed Stop", only, ago=ago)
+        desktop_agent.end_drawings(
+            "the person pressed Stop", only, ago=max(0.0, time.time() - pressed) if late else 0.0
+        )
+    if not voice:  # that one is for its run alone
+        agent.line.clear(pressed)  # nothing of what waited then starts behind the Stop
+    # The live voice's is for its run alone: an ask that is being read goes on.
+    at = 0.0 if voice else min(pressed, time.time())
     # The request counts, not its run: that one starts once the app in front and the settings are
     # read, so a press can come between the two.
-    if request.query.get("drawn") == "1" or (
-        ago and asyncio.get_running_loop().time() - agent.asked_at < ago
-    ):
+    if request.query.get("drawn") == "1" or agent.asked_at > pressed:
+        agent.hold.stop_pressed(at)  # an ask that is still being read can be from before it
         _audit(request, OP_STOP, "ok")
         return web.json_response(await agent.payload())
     agent.stopped_at = platform_compat.awake_now()
+    if not (voice or late):
+        agent.line.pauses = ""  # what was asked for since is not of a pause from before
     # Every Stop also ends an ask whose words have not started. With no run open it owns
     # nothing else: what a chat did since is not the panel's, but for the turn on screen.
     owns = agent.hold.snapshot().turn_open
-    run = agent.hold.stop(hold.REASON_PERSON, ending=owns)
-    escalate = request.get(ONCE_KEY) is not True
+    run = agent.hold.stop(hold.REASON_PERSON, ending=owns, pressed=at)
+    # Only a press of this moment can be the person's second.
+    escalate = not (lost or late or request.get(ONCE_KEY))
     if owns:
         if agent.stop is None or agent.stop.work.done():
             begin_stop(agent, run, escalate=escalate)
@@ -1099,11 +1230,11 @@ def stop_run(agent: DesktopAgent) -> None:
     """Stop the run that goes on, with nobody at a button: a routine's time is over."""
     from kiro_crew.computer_use.desktop_agent import hold
 
-    begin_stop(agent, agent.hold.stop(hold.REASON_PERSON, ending=True))
+    begin_stop(agent, agent.hold.stop(hold.REASON_PERSON, ending=True, pressed=0.0))
 
 
 async def api_desktop_agent_pause(request: web.Request) -> web.Response:
-    """POST .../pause: pause a running run."""
+    """POST .../pause: pause a running run, and what waits behind it."""
     agent, refused = await _gate(request, OP_PAUSE)
     if refused is not None or agent is None:
         return refused if refused is not None else _error("not_found", 404)
@@ -1112,7 +1243,7 @@ async def api_desktop_agent_pause(request: web.Request) -> web.Response:
 
     if _another_run(request, agent):
         return _error(ERR_BUSY, 409)
-    agent.hold.pause(hold.REASON_VOICE if request.get(ONCE_KEY) is True else hold.REASON_PERSON)
+    agent.line.pause(hold.REASON_VOICE if request.get(ONCE_KEY) is True else hold.REASON_PERSON)
     _audit(request, OP_PAUSE, "ok")
     return web.json_response(await agent.payload())
 
@@ -1124,7 +1255,7 @@ async def api_desktop_agent_resume(request: web.Request) -> web.Response:
         return refused if refused is not None else _error("not_found", 404)
     if _another_run(request, agent):
         return _error(ERR_BUSY, 409)
-    agent.hold.resume()
+    agent.line.resume()
     _audit(request, OP_RESUME, "ok")
     return web.json_response(await agent.payload())
 
@@ -1145,11 +1276,12 @@ async def api_desktop_agent_panel_input(request: web.Request) -> web.Response:
 # ── helpers ──
 
 
-def _stops_now(request: web.Request) -> tuple[int, int]:
-    """The hold's counts of stops and pauses now; zeros before the desktop agent is bound."""
+def _stops_now(request: web.Request) -> tuple[int, int, float]:
+    """The hold's counts of stops and pauses now, and when the newest Stop was pressed; zeros
+    before the desktop agent is bound."""
     agent = request.app.get(_AGENT_KEY)
     run = agent.hold.snapshot() if isinstance(agent, DesktopAgent) else None
-    return (run.stops, run.pauses) if run is not None else (0, 0)
+    return (run.stops, run.pauses, run.pressed) if run is not None else (0, 0, 0.0)
 
 
 def _new_desktop_slot(request: web.Request, start: Any = None) -> Any:
@@ -1170,6 +1302,7 @@ def _new_desktop_slot(request: web.Request, start: Any = None) -> Any:
             reasoning_effort=start.effort,
             origin=SlotOrigin.DESKTOP_AGENT,
         )
+        slot._panel_mode = ""  # the panel's own chat (``chat_trust_restart``)
         if start.mode:
             seed_panel_chat(state, request, slot, start.mode, order=start.order)
         try:
@@ -1262,6 +1395,7 @@ def _forget_context(agent: DesktopAgent, read: object) -> None:
     for slot in agent.state._slots.values():
         if slot._desktop_ask is not None and goes(slot._desktop_ask.front):
             slot._desktop_ask = None
+    agent.line.forget(goes)
 
 
 def _document_name(document: str) -> str:
@@ -1417,12 +1551,15 @@ async def _stop_turn(state: Any, slot: Any, *, escalate: bool = True) -> None:
     """The slot stop path for the desktop chat's turn. Never raises."""
     try:
         from kiro_crew import crew_pause
+        from kiro_crew.dashboard import desktop_run
         from kiro_crew.dashboard.chat_handlers import _cancel_target, stop_slot_turn
 
         if not bool(getattr(slot, "turn_running", False)):
             crew_pause.note_idle_stop(slot)
             await crew_pause.save_stops(slot)
             return
+        # A request of the panel stays queued: its turn says that it was not started.
+        asked = [entry for entry in slot._queue if desktop_run.is_request(slot, entry)]
         # A person's Stop: Resume all does not continue this turn.
         await crew_pause.stop_for_person(
             slot,
@@ -1432,6 +1569,7 @@ async def _stop_turn(state: Any, slot: Any, *, escalate: bool = True) -> None:
                 cancel_key=_cancel_target(slot),
                 source="desktop_agent",
                 escalate=escalate,
+                spare={entry.get("id") for entry in asked},
             ),
         )
     except Exception:

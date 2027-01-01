@@ -93,6 +93,7 @@ from kiro_crew.computer_use.macos_ffi_bind import (
     DRAG_STEP_DELAY_SECS,
     DRAG_STEPS,
     INPUT_SOURCE_STATES,
+    K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION,
     K_CG_HID_EVENT_TAP,
     K_CG_MOUSE_EVENT_CLICK_STATE,
     K_CG_SCROLL_DELTA_AXIS_1,
@@ -888,6 +889,18 @@ def seconds_since_input(event_type: int) -> float:
     return min(ages)
 
 
+def inputs_so_far(event_type: int) -> int:
+    """How many events of *event_type* this login session has had.
+
+    ``CGEventSourceCounterForEventType`` on the combined session table, which has what is
+    done at this Mac and over Screen Sharing. A key that repeats counts once. What a gateway
+    posted to the HID event tap counts as well, and what it posted to a pid does not
+    (:data:`INPUT_SOURCE_STATES`). Raises when the frameworks cannot be bound.
+    """
+    count = _frameworks().cg.CGEventSourceCounterForEventType
+    return int(count(K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION, int(event_type)))
+
+
 def post_mouse_drag_global(
     start: tuple[float, float],
     end: tuple[float, float],
@@ -993,6 +1006,7 @@ __all__ = [
     "event_source",
     "executable_path",
     "frameworks",
+    "inputs_so_far",
     "jpeg_dimensions",
     "mouse_button_codes",
     "post_key",
@@ -1049,6 +1063,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ax_value_point,
         _ax_value_size,
         _bounded,
+        _copied_at,
         _hit_window_id,
         _may_send,
         _NotGranted,
@@ -1058,6 +1073,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         accessibility_trusted,
         ax_actions,
         ax_app_element,
+        ax_app_element_at,
         ax_application,
         ax_array_part,
         ax_attr,
@@ -1157,7 +1173,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         K_CG_EVENT_RIGHT_MOUSE_DOWN,
         K_CG_EVENT_RIGHT_MOUSE_DRAGGED,
         K_CG_EVENT_RIGHT_MOUSE_UP,
-        K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION,
         K_CG_EVENT_SOURCE_STATE_HID_SYSTEM,
         K_CG_EVENT_SOURCE_STATE_PRIVATE,
         K_CG_MOUSE_BUTTON_CENTER,

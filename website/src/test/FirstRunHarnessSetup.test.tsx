@@ -220,6 +220,23 @@ describe('FirstRunHarnessSetup', () => {
     expect(fix).toHaveTextContent('kirocrew service install')
   })
 
+  it('names the host profile, not service install, when the harness runs in a container', async () => {
+    renderStep({
+      installed: true,
+      authenticated: true,
+      sandbox_backend_available: false,
+      sandbox_blocked_backends: ['strands'],
+      sandbox_remedy: 'container_apparmor_userns',
+    })
+    fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
+    fireEvent.click(await screen.findByRole('radio', { name: /Strands/ }, WAIT))
+    const fix = await screen.findByTestId('sandbox-blocked-container-fix', {}, WAIT)
+    // The profile, then one way to start the container for Compose and one for docker run.
+    expect(within(fix).getAllByRole('button', { name: /copy/i })).toHaveLength(3)
+    expect(within(fix).getByText(/--security-opt apparmor=kirocrew-docker/).tagName).toBe('CODE')
+    expect(screen.queryByText('kirocrew service install')).not.toBeInTheDocument()
+  })
+
   it('names the WSL 2 switch on a harness the WSL user-namespace block refuses', async () => {
     renderStep({
       installed: true,

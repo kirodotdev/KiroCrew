@@ -21,7 +21,6 @@ from kiro_crew.mcp_dashboard_tool_list import (  # noqa: F401 - served as this m
 )
 from kiro_crew.mcp_session_once import (
     CREW_CLOSE_MAY_STILL_LAND,
-    LOST_REPLY_ATTEMPTS,
     _post_once,
     lost_reply_error,
     possible_double,
@@ -63,7 +62,7 @@ def _unknown_outcome(
     outcome: str,
     check: str,
     *,
-    tries: int = LOST_REPLY_ATTEMPTS,
+    tries: int | None = None,
 ) -> str:
     """The reply for a crew *verb* that may still have happened, or "" for a refusal.
 

@@ -39,8 +39,10 @@ from kiro_crew.acp_backends import (
     selectable_stored_backend_values,
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_of
+from kiro_crew.agent_sdk.drivers.acp import is_tool_interrupted_marker
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
     EVENT_COMPLETE,
+    EVENT_MODEL_FALLBACK,
     EVENT_TEXT_CHUNK,
     EVENT_THINKING_CHUNK,
     EVENT_TOOL_CALL,
@@ -199,14 +201,18 @@ def step_on_event(
         if event.runtime_global:
             return  # another session's frame on a shared process, as the sub-agent card skips it
         kind = _TRANSCRIPT_TEXT_KINDS.get(event.kind)
+        if event.kind in (EVENT_COMPLETE, EVENT_MODEL_FALLBACK) or (
+            kind == "text" and is_tool_interrupted_marker(event.text)
+        ):
+            # What comes next is a continuation's or another model's answer, or the backend's
+            # report of an interrupted tool: an entry of its own, so a steering note cut
+            # before it does not take it in. The redactors flush what they hold.
+            transcript.close()
         for other, stream in streams.items():
             if other != kind:
                 # Any frame between two chunks is a boundary: release, never flush, so
-                # a credential split around it is still read whole. The turn's end flushes.
-                held = (
-                    stream.flush() if event.kind == EVENT_COMPLETE else stream.release_at_boundary()
-                )
-                transcript.add_text(other, held, tail=True)
+                # a credential split around it is still read whole.
+                transcript.add_text(other, stream.release_at_boundary(), tail=True)
         if kind is not None:
             if kind not in streams:
                 streams[kind] = StreamRedactor()

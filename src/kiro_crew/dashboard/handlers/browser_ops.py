@@ -134,6 +134,7 @@ from kiro_crew.browser_harness.supervisor import (
 )
 from kiro_crew.browser_harness.upload_copy import COPY_ARG
 from kiro_crew.config.paths import config_dir
+from kiro_crew.dashboard import browser_continue
 from kiro_crew.dashboard.handlers import browser_windows
 from kiro_crew.dashboard.handlers.browser_op_pin import other_contexts, pin_to_judged_browser
 from kiro_crew.dashboard.handlers.browser_own_origins import _own_origins
@@ -1343,6 +1344,7 @@ async def run_browser_op(
         # turn the Bot has open and never opens one, since nothing would end it,
         # and opening one would wipe what the person said for the Bot.
         _open_turn(hub, key)
+        browser_continue.began(state, key)
     try:
         supervisor = await _supervisor(hub, key)
     except BrowsingDenied:
@@ -1647,6 +1649,7 @@ async def api_browser_handback(request: web.Request) -> web.Response:
                 "hold_over": True,
                 "hold_timeout_s": HOLD_TIMEOUT_S,
                 "handed_back": said,
+                "continues": browser_continue.owe(_request_state(request), key),
             }
         )
     answer: dict[str, Any] = {"released": released, "hold_timeout_s": HOLD_TIMEOUT_S}

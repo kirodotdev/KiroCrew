@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import json
 import threading
 from types import SimpleNamespace
@@ -118,12 +119,16 @@ def _app(state: Any) -> web.Application:
     return app
 
 
+#: No two asks have one id: the second would be the first, sent again.
+_SENT = itertools.count(100)
+
+
 async def _ask(state: Any, *bodies: dict[str, Any]) -> list[Any]:
     """The chats that the panel's asks with *bodies* are on."""
     slots = []
     async with TestClient(TestServer(as_owner(_app(state)))) as client:
-        for n, body in enumerate(bodies):
-            answer = await client.post(ASK, json={"send_id": f"desktop-{n}", **body})
+        for body in bodies:
+            answer = await client.post(ASK, json={"send_id": f"desktop-{next(_SENT)}", **body})
             assert answer.status == 200, await answer.text()
             slots.append(state._slots[(await answer.json())["slot"]])
     return slots
@@ -165,6 +170,36 @@ async def test_a_model_that_is_not_listed_leaves_model_and_effort_alone(
     (slot,) = await _ask(state, {})
     assert (slot.model, slot.reasoning_effort) == ("", "")
     assert _mode(state, slot) == "approve_for_me"
+
+
+@pytest.mark.parametrize(
+    ("made_with", "why", "now"),
+    [
+        ([], "", (SONNET, "low")),  # the list came in after the chat was made
+        (["auto", SONNET], "", None),
+        ([], "no list yet", None),
+        (["auto", SONNET], "the list is gone", None),
+        ([], "auto chosen", None),
+        ([], "theirs is not in it", ("", "")),
+        ([], "unreadable", None),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_chat_made_ahead_learns_the_model_its_list_named_since(
+    cfg, lists, state, monkeypatch, made_with, why, now
+) -> None:
+    if why == "auto chosen":
+        cfg.agent.role_models = {"ask_panel": "auto"}
+    elif why == "theirs is not in it":
+        cfg.agent.role_models = {"ask_panel": "claude-opus-9.9"}
+    lists["me"] = made_with
+    asked, _ = await asyncio.to_thread(desktop_chat_defaults._read_blocking)
+    model, effort = await desktop_chat_defaults._model_and_effort(state, None, asked)
+    start = desktop_chat_defaults.Start(model=model, effort=effort)
+    lists["me"] = [] if why in ("no list yet", "the list is gone") else ["auto", SONNET]
+    if why == "unreadable":
+        monkeypatch.setattr(desktop_chat_defaults, "_read_blocking", lambda: 1 / 0)
+    assert await desktop_chat_defaults.model_now(state, None, start) == now
 
 
 @pytest.mark.asyncio
@@ -265,6 +300,8 @@ async def test_the_stricter_of_the_panels_mode_and_every_chats_wins(
     cfg.dashboard.default_approval_mode = every_chat
     (slot,) = await _ask(state, {})
     assert (_mode(state, slot), slot.model) == (mode, SONNET)
+    # The gateway notes that it is the panel's, also on a mode that ends with the app's Quit.
+    assert slot._panel_mode == (mode if mode == "approve_for_me" else "")
 
 
 @pytest.mark.parametrize(
@@ -351,6 +388,7 @@ def test_a_routines_chat_takes_none_of_it(cfg, lists, state) -> None:
     )
     assert (slot.model, slot.reasoning_effort) == ("", "")
     assert _mode(state, slot) == "normal"
+    assert slot._panel_mode is None
 
 
 @pytest.mark.asyncio

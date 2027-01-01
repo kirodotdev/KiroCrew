@@ -361,6 +361,7 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
     _isolate_kas_model_catalog_recording,
     _kas_projection_relays_no_runner_auth_env,
     _no_request_limit_gate,
+    _reset_given_up_engines,
     _reset_kas_agent_config_error_reports,
     _reset_kas_parent_notes,
     _reset_kas_secret_storage_unknown_kind_warnings,
@@ -517,6 +518,7 @@ from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and
     _forget_discord_component_registries,
     _forget_discord_intent_answers,
 )
+from conftest_resets_duplex_nova import _forget_nova_sign_ins  # noqa: E402,F401
 from conftest_resets_essential_delivery import (  # noqa: E402,F401 -- bound for pytest
     _forget_retained_essential_receipts,
 )
@@ -654,6 +656,7 @@ from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pyt
     _reset_restart_pending_holds,
 )
 from conftest_resets_result_tool import _forget_result_tools  # noqa: E402,F401
+from conftest_resets_run_dirs import _reset_deferred_work_dir_reclaims  # noqa: E402,F401
 from conftest_resets_run_scope import _fresh_run_cleanups_in_flight  # noqa: E402,F401
 from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_first_policy_reads,

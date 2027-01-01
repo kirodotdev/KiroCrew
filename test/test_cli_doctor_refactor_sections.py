@@ -368,6 +368,22 @@ def test_a_named_linux_refusal_is_an_issue(monkeypatch, capsys, guidance) -> Non
     assert issues == ["sandbox backend"]
 
 
+def test_a_restricted_host_of_a_container_gets_the_host_profile_step(monkeypatch, capsys) -> None:
+    """`kirocrew service install` cannot reach the host, so doctor must not name it."""
+    remedy = cli_doctor.sandbox.REMEDY_CONTAINER_APPARMOR_USERNS
+    _backend(monkeypatch, kind="permanent", remedy=remedy)
+    monkeypatch.setattr(cli_doctor, "_process_userns_vantage_confined", lambda: None)
+    issues: list[str] = []
+
+    cli_doctor._doctor_sandbox_backend(issues)
+
+    out = capsys.readouterr().out
+    assert "--security-opt apparmor=kirocrew-docker" in out
+    assert cli_doctor.sandbox.CONTAINER_APPARMOR_GUIDE_URL in out
+    assert "service install" not in out
+    assert issues == ["sandbox backend"]
+
+
 def test_the_wsl_switch_command_prints_on_one_line(monkeypatch, capsys) -> None:
     """The 80-column wrap must not split `wsl --set-version <name> 2` from its arguments."""
     monkeypatch.delenv("WSL_DISTRO_NAME", raising=False)
