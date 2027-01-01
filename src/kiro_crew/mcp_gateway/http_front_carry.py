@@ -230,15 +230,15 @@ def _note_state(grant: Any, session: Any) -> None:
     """Write down whether *session*'s chat would lose state with this daemon.
 
     Called before the client is given the answer that changed it (:func:`on_file`,
-    ``http_per_chat.PerChatSession.on_state_changed``).
+    ``http_per_chat.PerChatSession.on_state_changed``): one that made state, or the one that
+    says it is gone. A copy that ends changes no row, so the next daemon tells a chat that this
+    one did not.
     """
     named, key = _names(grant, session.session_id)
     row = _FILE.rows.get(named, {}).get(key)
-    # State a copy lost and its chat was not told of yet is owed on the next daemon too.
-    had_state = session.stateful or session.state_lost
-    if row is None or row.had_state == had_state:
+    if row is None or row.had_state == session.stateful:
         return
-    _FILE.rows[named][key] = row._replace(had_state=had_state)
+    _FILE.rows[named][key] = row._replace(had_state=session.stateful)
     session.noted = _FILE.add(named, key)
 
 
