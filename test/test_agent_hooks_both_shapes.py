@@ -17,6 +17,7 @@ from hook_root_helpers import (  # noqa: F401
     admitted_tmp_path_fixture,
     hook_plant_root_fixture,
     no_git_bash_fixture,
+    spec_hook_lines,
 )
 
 from kiro_crew import agent as agent_mod
@@ -49,7 +50,7 @@ def _apply(kiro_hooks: object, *, bundled: dict | None = None) -> dict:
     """Run the merge over *kiro_hooks* and return the resulting hooks object."""
     config: dict = {"hooks": dict(bundled or {})}
     _apply_user_kiro_hooks(config, _mc_cfg(kiro_hooks))
-    return config["hooks"]
+    return spec_hook_lines(config["hooks"])
 
 
 @pytest.fixture()
@@ -529,7 +530,7 @@ class TestOffStaysOffThroughAutoimport:
             }
         }
         _apply_user_kiro_hooks(config, mc_cfg)
-        return config["hooks"]
+        return spec_hook_lines(config["hooks"])
 
     def _script(self, tmp_path: Path) -> Path:
         script = tmp_path / "hooks" / "guard.sh"
@@ -558,7 +559,8 @@ class TestOffStaysOffThroughAutoimport:
         config: dict = {"hooks": {}}
         mc_cfg = {"agent": {"kiro_hooks_autoimport": True, "kiro_hooks_dir": str(script.parent)}}
         _apply_user_kiro_hooks(config, mc_cfg)
-        assert config["hooks"].get("preToolUse") == [{"command": str(script)}]
+        hooks = spec_hook_lines(config["hooks"])
+        assert hooks.get("preToolUse") == [{"command": str(script)}]
 
     def test_autoimport_arms_the_script_when_the_hook_is_on(self, tmp_path: Path) -> None:
         script = self._script(tmp_path)

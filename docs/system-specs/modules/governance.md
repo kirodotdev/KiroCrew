@@ -3087,9 +3087,15 @@ read-your-writes should add it deliberately, with its own tests.
   written; for an agent spec hook that is the form `_spec_hook_command` writes
   into the spec (a `.sh` script as `<System32>\cmd.exe /d /c call "<bash>"
   "<path>"` when Git for Windows' bash is in its install folder), not the bare
-  script path. `~user`, `$HOME`, `%VAR%` and a quoted
+  script path, and without the `exit` line (`_WINDOWS_EXIT_CODE_LINE`) that follows it for
+  PowerShell (`_spec_hook_line`). `~user`, `$HOME`, `%VAR%` and a quoted
   `~` match only as written, any added word, separator, space or newline is
-  another command, and `*`, `?` and `[` match themselves. It ANDs with the `hooks` list: neither lifts a refusal of the
+  another command, and `*`, `?` and `[` match themselves. The single exception
+  is that trailing `exit` line on Windows: `_hook` strips exactly
+  that suffix (`_spec_hook_line`) before it vets or matches the command, for
+  agent spec hooks and `~/.kiro/hooks` files, so for those the entry is the whole
+  command without that generated line. A Hooks-page hook goes from `ScriptHookStore.fire` to
+  `run_script_hook` unchanged, so its entry is the command exactly as saved. It ANDs with the `hooks` list: neither lifts a refusal of the
   other. `run_script_hook` hands it the command it read once and spawns. The
   refusal names the hook and `capabilities.script_hooks.scopes.commands`, never
   the command. Each command decision writes one audit row

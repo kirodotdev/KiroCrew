@@ -102,6 +102,21 @@ def _canon(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
 
 
+def hook_entry_key(entry: Any) -> str:
+    """*entry* canonical, its command read without the generated Windows exit line.
+
+    A worker base rebuilt on Windows writes that line into its copy of a hook a
+    saved crewmate spec holds without it; both must read as the one hook.
+    """
+    command = entry.get("command") if isinstance(entry, dict) else None
+    if isinstance(command, str):
+        # Here, not at the top: the agent facade imports this module's callers.
+        from kiro_crew.agent import _spec_hook_line
+
+        entry = {**entry, "command": _spec_hook_line(command)}
+    return _canon(entry)
+
+
 def policy_of(spec: dict[str, Any]) -> dict[str, Any]:
     """The policy fields *spec* sets, each a copy; a field set to nothing is left out."""
     out: dict[str, Any] = {}
@@ -133,9 +148,9 @@ def without_held(policy: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]
                 held_entries = [have]
             else:
                 held_entries = []
-            seen = {_canon(e) for e in held_entries}
+            seen = {hook_entry_key(e) for e in held_entries}
             listed = entries if isinstance(entries, list) else [entries]
-            rest = [e for e in listed if _canon(e) not in seen]
+            rest = [e for e in listed if hook_entry_key(e) not in seen]
             if rest:
                 kept_hooks[event] = rest
         if kept_hooks:
@@ -274,11 +289,11 @@ def _layer_hooks(
     merged = {event: list(v) if isinstance(v, list) else [v] for event, v in have.items()}
     for event, entries in hooks.items():
         listed = merged.setdefault(str(event), [])
-        seen = {_canon(e) for e in listed}
+        seen = {hook_entry_key(e) for e in listed}
         for entry in entries if isinstance(entries, list) else [entries]:
-            if _canon(entry) not in seen:
+            if hook_entry_key(entry) not in seen:
                 listed.append(copy_json_document(entry))
-                seen.add(_canon(entry))
+                seen.add(hook_entry_key(entry))
     # Crew fires at most this many spec hooks and drops the rest, so a hook
     # layered past the cap would be written but never run.
     from kiro_crew.agent_sdk.spec_hooks import _MAX_SPEC_HOOKS

@@ -853,11 +853,17 @@ matches the same text in the agent file or the full path to your home folder.
 Otherwise write the full path. Nothing else is expanded (a bare `~`, `$HOME`
 and `~user` match only as written), and `*`, `?` and `[` are plain
 characters. On Windows `~` is not expanded: write the entry exactly as the
-hook's command is written. A command with anything added (`; other`, a second line, an extra
+hook's command is written. On Windows the agent file spells each hook with a
+second line, `$ok = $?; exit $(if ($ok) { 0 } elseif ($LASTEXITCODE) { $LASTEXITCODE } else { 1 })`,
+so kiro-cli's PowerShell passes the hook's exit code back (0 when it
+succeeded, else its nonzero code or 1): write the entry as the whole command
+without that generated line. A Hooks-page hook's entry is its command exactly as saved.
+A command with anything else added (`; other`, any other second line, an extra
 space) is another command and is refused, and a refused `preToolUse` hook
 blocks the call. Both lists must let a hook run when both are present. The
 list checks the command, not the program it starts, so list only programs you
-trust, and write the command as the agent file spells it. Use it as an allow
+trust, and write the command as the agent file spells it (on Windows, without
+the generated exit line). Use it as an allow
 list: in `deny` mode it refuses only that exact string, and a trailing space
 gets past it. It names a command wherever it appears, so a Hooks-page hook or
 another event's hook with the same command runs too; add an `events` list

@@ -748,7 +748,14 @@ def _hook_entries(spec: dict[str, Any]) -> set[tuple[str, str]]:
         for entry in entries if isinstance(entries, list) else [entries]:
             name = entry.get(CARRIED_NAME_KEY) if isinstance(entry, dict) else None
             tail = {CARRIED_NAME_KEY: name.partition("/")[2] if isinstance(name, str) else None}
-            out.add((str(event), _canon({**entry, **tail} if isinstance(entry, dict) else entry)))
+            from kiro_crew.mate_spec_policy import hook_entry_key
+
+            out.add(
+                (
+                    str(event),
+                    hook_entry_key({**entry, **tail} if isinstance(entry, dict) else entry),
+                )
+            )
     return out
 
 
