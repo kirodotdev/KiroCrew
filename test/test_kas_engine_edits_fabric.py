@@ -443,6 +443,18 @@ _UP, _DOWN, _START = "connected", "failed", "connecting"
             id="a server that starts again is told before its next failure",
         ),
         pytest.param(
+            [
+                (0, {"a": _START, "b": _START, "c": _START}),
+                (10, {"a": _UP}),
+                (20, {"b": _DOWN}),
+                (60, {"b": _START}),
+                (61, {"b": _DOWN}),
+            ],
+            [0, 50, 60, 110],
+            [150],
+            id="so is one whose failure went out with an earlier change",
+        ),
+        pytest.param(
             [(0, {"a": _UP}), (10, {"a": _UP}), (20, {"a": _UP})],
             [0, 50],
             [0, 160],
@@ -655,8 +667,8 @@ async def test_with_the_switch_off_the_engine_starts_as_main_starts_it(
 async def test_with_the_switch_on_the_engine_and_its_prewarm_start_with_the_preload(
     monkeypatch, tmp_path, runtime_fabric_on
 ):
+    preload = _write(kas_key_preload.preload_dir() / PRELOAD_NAME, "// of an earlier release\n")
     argv, prewarmed = await _plan(monkeypatch, tmp_path)
-    preload = kas_key_preload.preload_dir() / PRELOAD_NAME
     assert argv[:3] == [str(tmp_path / "node"), "--require", str(preload)]
     assert argv == prewarmed
     assert argv.index(str(tmp_path / "acp-server.js")) > 2

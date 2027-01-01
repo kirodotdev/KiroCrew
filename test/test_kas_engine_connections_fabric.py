@@ -241,6 +241,11 @@ def test_after_one_dead_connection_no_other_that_was_idle_is_tried(play, asked):
     ]
 
 
+def test_after_an_answer_the_others_that_were_idle_are_still_used(play):
+    ran = play({}, {"idle": 30}, {"together": 4}, {"idle": 30}, {"together": 4})
+    assert [one for one in ran.log if "open" in str(one)] == [f"open {at}" for at in range(1, 5)]
+
+
 def test_an_engine_that_was_busy_reads_an_answer_that_came_in_time(play):
     ran = play({}, {"idle": 30, "asked": "late"})
     assert ran.log == ["open 1", "head + message 1", "ask", "late", "message 2"]
