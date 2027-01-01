@@ -244,6 +244,7 @@ from conftest_opt_in import (  # noqa: E402,F401 -- bound for pytest and importe
     plant_day_link,
     posix_test_shell,
     rss_runtimes_read_under_ceiling,
+    sessions_hold_their_runtimes,
     short_sock_dir,
     umask_022,
 )

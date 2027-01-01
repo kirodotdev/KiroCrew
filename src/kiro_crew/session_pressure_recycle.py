@@ -21,6 +21,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
+from kiro_crew import session_cleanup_leftovers as _leftovers
 from kiro_crew.messaging.link import canonical_key, is_channel_session_key
 from kiro_crew.resource_status import POSTURE_CRITICAL, POSTURE_TIGHT
 from kiro_crew.session_background_hold import background_hold_secs
@@ -201,6 +202,9 @@ def _gathered(manager: Any, cleanup: Any, settings: Settings, now: float) -> lis
     limit = int(settings.min_idle_secs)
     rows: list[Tenant] = []
     for key, pid, session in cleanup.session_runtime_pids():
+        own = _leftovers.holds_own_runtime(pid, session)
+        if own is False:
+            continue  # another process has the number: no tenant of the runtime on it
         idle = max(0.0, now - float(last_activity(session, limit)))
         launch = cleanup._harness_background_launch(session)
         candidate = not (
@@ -209,6 +213,7 @@ def _gathered(manager: Any, cleanup: Any, settings: Settings, now: float) -> lis
             or is_channel_session_key(key)
             or key in held
             or canonical_key(key) in turns
+            or not own
             or session.semaphore.locked()
             or cleanup._injection_pending(key)
             or idle < settings.min_idle_secs

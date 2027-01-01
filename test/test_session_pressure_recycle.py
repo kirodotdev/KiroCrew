@@ -17,6 +17,8 @@ from kiro_crew import session_pressure_recycle as pr
 from kiro_crew.config.sections_session import SessionConfig
 from kiro_crew.resource_status import POSTURE_AMPLE, POSTURE_CRITICAL, POSTURE_TIGHT
 
+pytestmark = pytest.mark.usefixtures("sessions_hold_their_runtimes")
+
 _REAL_HOLDS = pr.holds_open_ledger_item
 IDLE = 3600.0  # past the default 1800 s idle floor
 NOW = 100_000.0
