@@ -22923,14 +22923,18 @@ SOFTWARE.
 ### GNU OpenMP runtime (libgomp)
 
 - License: GPL-3.0-or-later WITH GCC-exception-3.1
-- Homepage: https://gcc.gnu.org/onlinedocs/libgomp/
+- Homepage: https://gcc.gnu.org/onlinedocs/libgomp/, https://gcc.gnu.org/onlinedocs/libstdc++/
 - Where: the OpenMP runtime the Linux ggml libraries link, copied by
   auditwheel from the manylinux2014 build image into each Linux library
   directory of `kiro_crew/_vendor/llama_cpp_libs/` as
   `libgomp-<hash>.so.1.0.0`. The repository's
   `scripts/vendor_manifest.sha256` records each file's name and SHA-256.
+- Also, under the same license: `linux_x86_64/libggml-cpu-<hash>.so.0` has
+  GCC 13.4's libstdc++ and libgcc (conda-forge `libstdcxx-devel_linux-64`
+  and `libgcc-devel_linux-64`) linked into it statically by
+  `scripts/build-vendored-libggml-cpu.sh`.
 
-Copyright (C) Free Software Foundation, Inc. The library is covered by the
+Copyright (C) Free Software Foundation, Inc. These libraries are covered by the
 GNU General Public License, version 3 or later, with the GCC Runtime Library
 Exception, version 3.1. Both texts follow.
 
