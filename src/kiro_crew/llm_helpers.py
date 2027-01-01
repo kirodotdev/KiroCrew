@@ -231,6 +231,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _discard_failed_prompt,
         _ended_well,
         _join_continued,
+        _paragraph_break,
         _without_retried_stalls,
         retry_refused_model,
         stream_and_collect,
@@ -307,6 +308,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         STOP_RECOVERY_MAX_RETRIES,
         AcpTimeoutError,
         RefusalHopText,
+        ends_text,
         engine_served_model,
         same_model,
         timed_out_continuation,
@@ -368,6 +370,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.messaging.link import (  # noqa: F401
         canonical_key,
     )
+    from kiro_crew.messaging.steer_ack import close_open_ack  # noqa: F401
     from kiro_crew.metrics.usage_attrs import (  # noqa: F401
         TRIGGER_SYSTEM,
     )

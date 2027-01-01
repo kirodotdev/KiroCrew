@@ -393,8 +393,7 @@ component was being replaced.
 
 A replace keeps this install's live `config.json`, `config.local.json` and
 `hooks.json` unless you pass `--include-config`, because a running gateway applies
-them within seconds (`agent.approval_mode`, `agent.jail` and
-`agent.dangerously_skip_permissions` need a restart). The command prints which of the
+them within seconds (`agent.jail` needs a restart). The command prints which of the
 three it kept; `--dry-run` prints the same notice. A file that does not exist yet is
 still installed from the bundle, and the notice names it, except `config.local.json`
 while `config.json` is kept: that overlay outranks `config.json`, so the notice names it

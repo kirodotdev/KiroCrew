@@ -1,5 +1,6 @@
 # A Bot whose page has hand-written fields that go stale gets one Heartbeat hint per page version
 
+Summary: On a Heartbeat, a Bot whose applied page still has hand-written fields that go stale gets one hint to move to a new page version, at most once per version.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-24
 

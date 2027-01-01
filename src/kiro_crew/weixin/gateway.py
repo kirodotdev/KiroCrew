@@ -14,11 +14,12 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING
 
+from kiro_crew.approval_mode_live import transport_approval_mode as _resolve_approval_mode
 from kiro_crew.config.paths import data_home
-from kiro_crew.messaging.driver import APPROVAL_AUTO, APPROVAL_INTERACTIVE
 from kiro_crew.weixin.client import (
     ILINK_BASE_URL,
     ContextTokenStore,
+    SyncCursorStore,
     TypingTicketCache,
     WeixinClient,
     _resolve_proxy,
@@ -30,13 +31,6 @@ if TYPE_CHECKING:
     from kiro_crew.slack.gateway import GatewayOrchestrator
 
 logger = logging.getLogger(__name__)
-
-
-def _resolve_approval_mode(orch: "GatewayOrchestrator") -> str:
-    if getattr(orch, "_approval_mode", None) == "yolo":
-        return APPROVAL_AUTO
-    mode = getattr(orch, "_approval_mode", None) or orch._cfg.agent.approval_mode
-    return APPROVAL_AUTO if mode == APPROVAL_AUTO else APPROVAL_INTERACTIVE
 
 
 async def maybe_start_weixin(orch: "GatewayOrchestrator") -> "WeixinClient | None":
@@ -81,7 +75,7 @@ async def maybe_start_weixin(orch: "GatewayOrchestrator") -> "WeixinClient | Non
             ctx_store=ctx_store,
             typing_cache=typing_cache,
             conv_log=getattr(orch, "conv_log", None),
-            approval_mode=_resolve_approval_mode(orch),
+            approval_mode=lambda: _resolve_approval_mode(orch),
         )
         dispatcher.client = client
         transport = WeixinTransport(
@@ -91,6 +85,10 @@ async def maybe_start_weixin(orch: "GatewayOrchestrator") -> "WeixinClient | Non
             allowed_user_ids=allowed,
             dm_policy=dm_policy,
             dispatch=dispatcher.handle_message,
+            cursor_store=SyncCursorStore(home),
+            # A steered message is answered once the session it was folded into
+            # is idle; the session manager counts every channel's turns.
+            session_busy=orch.sessions.is_busy,
         )
         # The dispatcher's config applier pushes reloaded authorization fields at
         # the transport; wired after construction, like ``client``, and BEFORE

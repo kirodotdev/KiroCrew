@@ -19,6 +19,9 @@ export interface QuestionCardBrief {
 /** Option level: what choosing it leads to, including what it commits the person to later. */
 export interface QuestionOptionBrief {
   consequence?: string
+  /** A browser step's card: what the desktop agent's panel shows in place of the description,
+   *  nothing when empty. */
+  short?: string
 }
 
 /** Question level: the option the asker recommends, and why. */

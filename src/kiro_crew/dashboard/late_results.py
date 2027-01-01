@@ -39,8 +39,8 @@ from kiro_crew.dashboard.state import row_mid
 from kiro_crew.jsonl_util import RECORD_CAP
 
 if TYPE_CHECKING:
-    from kiro_crew.dashboard.slot_persistence.transcript_merge import PrefixSource
     from kiro_crew.dashboard.state import _ChatSlot
+    from kiro_crew.dashboard.streamed_prefix import PrefixSource
 
 #: The keys a result may always change on the saved row. Another changed or removed key can be
 #: an edit or a redaction, and then the old value must leave the file: see :func:`_repeats`.
@@ -356,7 +356,7 @@ def carry_over(
     if isinstance(prefix, str):
         start = _late.end_of(prefix, path)
     else:
-        start = prefix.offset + prefix.size
+        start = prefix.end
     kept_lines = {line.strip() for line in foreign}
     theirs = [mid for line in foreign if (mid := _late.open_mid(_late.parsed(line)))]
     here = Counter([*map(row_mid, entries), *theirs])
@@ -400,9 +400,7 @@ def carry_over(
     if not results:
         return prefix
     if not isinstance(prefix, str):
-        with open(prefix.path, "rb") as handle:
-            handle.seek(prefix.offset)
-            prefix = handle.read(prefix.size).decode("utf-8")
+        prefix = prefix.text()
     return _late.put_in_text(prefix, results)
 
 

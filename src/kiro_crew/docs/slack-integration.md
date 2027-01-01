@@ -122,9 +122,13 @@ When Kiro Crew needs to run a tool (file write, bash command, etc.):
    set to interactive to it, and `!yolo off` switches back. While YOLO is off
    in the dashboard, as it is by default, `!yolo on` is refused; turn YOLO on in
    Settings > Security first. A `--slack-only` gateway has no Settings page and takes `!yolo on`.
-2. **Interactive mode** (opt in with `agent.approval_mode: "interactive"` or
-   `kirocrew gateway --approval interactive`, then restart the gateway): posts
-   Approve / Trust session / Reject buttons
+2. **Interactive mode** (opt in with `agent.approval_mode: "interactive"`, which
+   applies with no restart, or start with `kirocrew gateway --approval interactive`): posts
+   Approve / Trust session / Deny buttons. For a request that takes a reason,
+   socket mode adds **Deny with reason**, which opens a box for one; relay mode
+   cannot open it, so it shows Deny alone. A channel in `review` mode, or a
+   gateway with `messaging.use_transport` off, uses the older card instead:
+   Approve / Trust session (DMs only) / Reject, with no reason button
 3. In interactive mode, a prompt nobody clicks is auto-rejected after
    `agent.tool_approval_timeout_secs` (default 600 seconds). Discord reads the
    same setting; the other four channels that prompt at all wait five minutes,
@@ -384,8 +388,10 @@ this Crew remembers (lessons and memories feed the owner's later sessions too). 
 own cron, task and spawn tools also still run as the owner in their turns, even
 though the `run` and cron keywords are refused to them, and a schedule they set
 up that way keeps running as the owner after they are removed: to stop one, open
-**Schedule** in the dashboard and delete it. Only add people you trust. The page
-shows this warning, and turning the switch on needs an explicit confirm. With
+**Schedule** in the dashboard and delete it. Only add people you trust. While
+sharing is off, the page shows a short form of this warning. Turning the switch on
+needs an explicit confirm that shows all of it, and it stays on the page while
+sharing is on. With
 `verify_with_slack` on, the page doesn't turn it on while anyone on the list isn't
 confirmed by Slack: remove them, or fix what their row says, first.
 
@@ -491,7 +497,7 @@ confirmed by Slack: remove them, or fix what their row says, first.
   included; Trust and worker cards there stay the owner's; their turns in it
   follow the approval setting you gave that thread), answer
   question cards, answer the tool-approval
-  prompts their own turns post (Approve, Reject, and **Trust session** where
+  prompts their own turns post (Approve, Deny or Reject, and **Trust session** where
   the card offers it; the audit log names who clicked), and send or edit the review-mode draft of their own
   turn. That button covers only their own messages in that thread, exactly as
   the `!trust` command above does for them: your messages, other people's and
@@ -518,10 +524,12 @@ confirmed by Slack: remove them, or fix what their row says, first.
   agent's own commands such as `/agent`, `/model` or `/tools`); the other `/kirocrew`
   slash commands; the Home tab and the `sessions` list; the `spawn`, `status`, cron and `run`
   keywords (the agent's own schedule tools are not narrowed, see below); Slack
-  settings and the manifest; and code channels (a shared
-  user's messages and card answers in one are refused, quietly in a bound channel
-  and with a private "not authorized" note in one not yet bound, and they cannot
-  open one). Other buttons answer a shared user with "Only the bot owner can do
+  settings and the manifest; and the code channels you opened (a shared user's
+  messages and card answers in one are refused, and a private note can say why).
+  While **Code channels** is on, a shared user can ask for a code channel of their
+  own and works in that one. Its settings stay yours: **Trust this channel**, the
+  approval-mode and agent pickers, starting helper agents, its slash commands and
+  **Archive**. Other buttons answer a shared user with "Only the bot owner can do
   that."
 - **Memory by role.** Each person on the list is a **Member** or a **Guest** (a
   guest unless you say otherwise). A session a shared person writes in is refused
@@ -633,7 +641,9 @@ The steps below are the manual path.
    `users:read.email`. Add `groups:history` only if the bot should read the
    private channels it is in: without it an @mention there is still answered,
    but a thread reply with no @mention is not heard and earlier messages cannot
-   be read.
+   be read. While Code channels is off, the manifest the Settings page generates has
+   both lines commented out: remove the `#` before `groups:history` and
+   `message.groups`, then create or update the app with your copy.
 3. **No user token scopes.** The gateway uses only the bot token. **Slack tools
    for your agents** (`slack.slack_mcp`, below) adds the user scopes Slack's MCP
    server needs.
@@ -700,6 +710,66 @@ until you choose here, and no thread opens as a Conductor thread. The switch is 
 and the line under it says only new code channels follow it so far. **Cover new Slack
 threads too**, then Save, covers both. Turning the switch off, then Save, stops it for
 code channels in one step.
+
+What each setting does:
+
+- **Slack bot token**: From OAuth & Permissions after installing the app (starts with xoxb-).
+- **Slack app token**: App-level token required for Socket Mode (starts with xapp-).
+- **Allowed enterprise orgs**: Enterprise Grid org or workspace IDs to allow (starts with E or
+  T). On Enterprise Grid, list the org's E… ID and the T… ID of each further workspace: the
+  start is checked by org, and each message by workspace. Leave empty to allow all orgs.
+- **Tracked channels**: Channel IDs, starting with C or G. Open the channel's details: the ID is
+  at the bottom. You can also add channels with /kirocrew channels, where you also set each
+  channel's activation mode and agent.
+- **Slash command**: Trigger word for the slash command (without the leading /). After you change
+  it, update the app with the new manifest.
+- **Phase reactions**: Add 👀 to a message while it is answered (only where no thread status
+  shows) and 😱 if the turn fails.
+- **Show thinking**: Post the model's reasoning as a thread reply, where everyone in the thread
+  can read it. Disable to keep responses concise. A channel can have its own choice.
+- **Always use conductor mode**: The conductor plans the work and hands it to helper agents.
+  Which threads and code channels start with it is under
+  [Always use conductor mode](#always-use-conductor-mode). In a code channel, the conductor can
+  start helpers only while “Let code channels start helper agents” is on.
+- **Connect new sessions to Slack automatically**: Every new dashboard session gets a thread on
+  its first message, in the owner's private direct message with the bot, also when a teammate
+  starts it. Sessions started by cron, apps or sub-agents, sessions that began in a messaging
+  app, and incognito or temporary sessions are left alone. The folder setting below leaves a
+  session connected this way where it is in the sidebar, and files only conversations that
+  start in Slack.
+- **Show Slack conversations in the session list**: Off by default. They stay out of the
+  session list then, except one that is open or waits for you; History and search still have
+  them. Turn this on to list them: new ones go into the folder below. Code channels and sessions
+  you start in the dashboard are always listed.
+- **File sessions in a different folder**: While these conversations are listed, new ones go
+  into a “Slack” folder. Turn this on to file them in a folder you name instead.
+- **Slack Code**: Run your coding work natively in Slack. Agent sessions give every thread a
+  live status and a Stop button; code channels give each coding task its own channel. Turning a
+  switch on needs a few more permissions for the app, which you add with the steps below.
+  You can turn code channels off and remove their permissions later.
+- **Agent sessions**: Threads show a live status and title, and a button that ends the agent's
+  current reply. Until the app is set up for it, turning this on only adds to the app manifest,
+  the setup text you copy in the steps below.
+- **Default agent**: The agent a new code channel starts with. Pick Inherited to use the
+  folder's default agent, or Slack's when the folder has none. While Always use conductor mode
+  covers code channels, it picks the agent.
+- **Model**: Pick Inherited to keep the agent's own model.
+- **Reasoning effort**: Pick Inherited to keep the agent's own effort. Ignored on models without
+  effort levels.
+- **Code channels**: On: lets the agent open a channel for each coding task, with a
+  context bar and a diff tab, invite you to it, and post and pin messages and keep notes there
+  under its own name. The app gets 7 permissions for this. Off: it opens none, and you can
+  remove the permissions later. Slack is rolling code channels out gradually, so
+  your workspace may not have them yet.
+- **Let code channels start helper agents**: On by default when you first turn on Code channels.
+  Helpers work in the code channel's folder and ask you before changing files, unless that
+  channel is set to approve automatically (Trust).
+- **Slack tools for your agents**: Lets your agents search and read Slack, read-only, for each
+  person who connects their own account. Disconnect on the Slack card stops the reading at
+  any time.
+- **New code channels start with**: Pick a folder, an agent, or both. With no folder picked,
+  they go into a “Code channels” folder. With no agent picked, they use the folder's agent, or
+  else Slack's.
 
 ## Slack Code: agent sessions, code channels and Slack tools
 

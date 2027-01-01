@@ -1,4 +1,4 @@
-"""Put an updated app's files on disk before its record names them.
+"""Put an installed or updated app's files on disk before its record names them.
 
 A copy lives in the page cache first, and a file system may commit a new file's name
 long before its bytes. A power cut in between leaves every file there and empty, the
@@ -7,6 +7,7 @@ app's own record included, so the app is gone from the list and no later start r
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 from collections.abc import Callable, Iterator
@@ -21,6 +22,12 @@ from kiro_crew.atomic_write import fsync_dir
 _WORKERS = 8
 #: Entries handed to the workers at a time, so a huge tree is never listed in memory.
 _BATCH = 256
+
+#: What a file system without ``fsync`` (some network and FUSE mounts) answers, as
+#: ``fsync_dir`` allows for folders. A disk that failed answers something else (``EIO``).
+_UNSUPPORTED = frozenset(
+    getattr(errno, name, errno.EINVAL) for name in ("EINVAL", "ENOTSUP", "EOPNOTSUPP", "ENOSYS")
+)
 
 _Job = tuple[Callable[[str], None], str]
 
@@ -50,6 +57,9 @@ def _sync_file(path: str) -> None:
     fd = _open_for_sync(path)
     try:
         os.fsync(fd)
+    except OSError as exc:
+        if exc.errno not in _UNSUPPORTED:
+            raise
     finally:
         os.close(fd)
 
@@ -65,22 +75,27 @@ def _jobs(folder: str) -> Iterator[_Job]:
     yield fsync_dir, folder
 
 
-def sync_tree(root: Path) -> None:
+def sync_tree(root: Path, before_batch: Callable[[], None] | None = None) -> None:
     """Sync every file and folder under *root*, and the entry that names *root*.
 
     Links are left alone: their target is text in the folder entry. Blocking. Raises
     ``OSError`` when the disk refuses a write or no worker can start, before the caller
-    records the app.
+    records the app. *before_batch* runs before each batch and once at the end; what it
+    raises stops the sync.
     """
     jobs = _jobs(str(root))
     try:
         with ThreadPoolExecutor(max_workers=_WORKERS, thread_name_prefix="app-tree-sync") as pool:
             while batch := list(islice(jobs, _BATCH)):
+                if before_batch is not None:
+                    before_batch()
                 for _ in pool.map(lambda job: job[0](job[1]), batch):
                     pass
     except RuntimeError as exc:
         raise OSError(f"cannot sync the app files to disk: {exc}") from exc
     fsync_dir(root.parent)
+    if before_batch is not None:
+        before_batch()
 
 
 def sync_record(path: Path) -> None:

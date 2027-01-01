@@ -22,6 +22,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     is_sandbox_init_failure,
 )
 from kiro_crew.agent_sdk.host_auth import for_terminal
+from kiro_crew.agent_sdk.start_tries import given_up_engines_ended
 from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_USER
 from kiro_crew.cli_chat_result import BACKEND, SANDBOX, TIMEOUT, ChatResult, ChatTurnFailed
 from kiro_crew.cli_chat_run_session import CLI_SESSION_KEY as _CLI_SESSION_KEY
@@ -1597,6 +1598,7 @@ async def _send_and_print(
     first of a session, which fires ``AgentSpawn`` and prints the spec's notices.
     """
     from kiro_crew.cli_chat_spec_hooks import start, stop, switched
+    from kiro_crew.messaging.driver import _SteeringMarkerFilter, drop_steering_acks
 
     session_key = gate.session_key if gate is not None else _CLI_SESSION_KEY
     hooks, message = await start(
@@ -1614,6 +1616,7 @@ async def _send_and_print(
     undelivered: list[str] = []
     # A quoted directive marker line is protocol: held to its newline, then dropped.
     quoted = QuotedDirectiveFilter()
+    notes = _SteeringMarkerFilter()
     # Printed, the reply goes without its control codes; ``--json`` gets it as written.
     # A code a chunk leaves running is held for the next one (``streamed_terminal_text``).
     held = ""
@@ -1630,9 +1633,10 @@ async def _send_and_print(
     try:
         # A call whose own silence timer ends the prompt is handed back to the
         # model inside this turn, on the same session (``acp.timed_out_continuation``).
-        # Each prompt's opening alternation placeholder is dropped (``drop_echo``).
+        # Each prompt's opening alternation placeholder is dropped (``drop_echo``), and
+        # so is the backend's note on a message it took mid-turn (``drop_steering_acks``).
         async for event in continue_timed_out_calls(
-            lambda prompt: drop_echo(provider.stream(prompt)), message
+            lambda prompt: drop_steering_acks(drop_echo(provider.stream(prompt)), notes), message
         ):
             before = reply
             reply = refusal.fold(event, reply)
@@ -1698,6 +1702,7 @@ async def _send_and_print(
     except AcpTimeoutError as e:
         if e.partial_output and result is None:
             held = ""  # a code the stream left unfinished must not run into this text
+            quoted = QuotedDirectiveFilter()  # and a line it held is in this text
             emit(e.partial_output + "\n", end=True)
         print("\n⏱️  Response timed out.", file=sys.stderr)
         if result is not None:
@@ -1710,8 +1715,9 @@ async def _send_and_print(
             raise result.fail(kind, str(e)) from None
         sys.exit(1)
     finally:
-        if result is not None:  # the held text arrived too; the model is read as the turn ends
-            emit(quoted.flush())
+        # The held text arrived too, also when Ctrl-C ends the turn.
+        emit(quoted.feed(notes.finish()) + quoted.flush())
+        if result is not None:  # the model is read as the turn ends
             result.note_model(provider)
     if undelivered:
         print(
@@ -1776,6 +1782,8 @@ async def _interactive(
         # would race for the user's keystrokes, so the session ends here instead
         # of silently losing lines to it.
         _require_usable_stdin()
+        # The prompt blocks this loop, and with it the end of an engine a start gave up.
+        await given_up_engines_ended()
         try:
             message = input("you> ").strip()
         except (EOFError, KeyboardInterrupt):

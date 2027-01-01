@@ -1,5 +1,6 @@
 # A scheduled job picks its own Telegram destination on the Schedule page
 
+Summary: A scheduled job can carry one Telegram destination (the private chat or a topic the bot already talks in), picked on the Schedule form and saved as `send_message`'s `channel_type`/`target_id` pair beside its Slack `channel`; there is no shared default setting, and a batch action points selected jobs at one topic.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-07
 

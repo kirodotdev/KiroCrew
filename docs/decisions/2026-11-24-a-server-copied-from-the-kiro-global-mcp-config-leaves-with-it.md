@@ -1,5 +1,6 @@
 # A server copied from the Kiro global MCP config leaves the agent spec with it
 
+Summary: An entry Kiro Crew copies into the default agent spec from `~/.kiro/settings/mcp.json` is stamped `x-kirocrew-copied`, and a rebuild removes it once no MCP config launches that server; an entry the user writes there is never removed, nothing is removed while an MCP config cannot be read, and a copy an older build made stays until deleted by hand.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-24
 

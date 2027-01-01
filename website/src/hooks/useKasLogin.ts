@@ -194,6 +194,8 @@ export function useSignInCacheReset() {
     void queryClient.invalidateQueries({ queryKey: ['sttConfig'] })
     // Team Crews are listed for the account: the new one's list, not the old one's.
     void queryClient.resetQueries({ queryKey: RELAY_VIEWER_CREWS_KEY })
+    // The Remote Crew launch form picks a new Crew's sign-in from this account.
+    void queryClient.resetQueries({ queryKey: ['cloud-identity'] })
   }, [queryClient])
 }
 
@@ -389,12 +391,15 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
   // SAME provider on the device flow, unless a code would fail too (isDeadEnd).
   const pollCode = pollQuery.data?.code
   const pollStatus = pollQuery.data?.status
+  const pollAwsChoice = pollQuery.data?.aws_choice === true
   useEffect(() => {
     if (session?.kind !== 'loopback' || settling) return
     // No device flow exists for the organization sign-in: its terminal answer is
     // a problem screen, never a restart on another transport.
     if (session.provider === 'external_idp') return
     if (pollStatus !== 'expired' && pollStatus !== 'error') return
+    // Nor for an AWS account picked on the Kiro page: this provider's code would not finish it.
+    if (pollAwsChoice) return
     if (isDeadEnd(pollCode)) return
     const { provider, extra } = session
     setFellBack(
@@ -408,7 +413,7 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     beginDevice.mutate({ provider, extra })
     // beginDevice is a stable mutation handle; listing it would re-fire on every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session, pollStatus, pollCode, settling])
+  }, [session, pollStatus, pollCode, pollAwsChoice, settling])
 
   const status = statusQuery.data
 

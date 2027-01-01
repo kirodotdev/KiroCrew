@@ -1,7 +1,8 @@
 """Run one cron job: its waits, its deadline, the callback, and the merge of its result.
 
 A run of an app's job first waits for that app (:func:`_once_its_app_is_up`), then sleeps
-its jitter, then runs against its deadline.
+its jitter, then, a routine that works in apps, for the person's screen
+(``set_routine_gate``), then runs against its deadline.
 
 The deadline is the job's wake budget plus the pool-queue, gate and vet
 allowances; a run that outlives it is cancelled and recorded as timed out. It
@@ -15,8 +16,9 @@ it on each call (``seams``).
 
 Instance fields written: ``_history``, ``_interrupt_alerts``, ``_timeout_alerts``.
 
-Instance fields read: ``_app_starter``, ``_dir``, ``_interrupt_alert``, ``_load_failed``, ``_on_job``,
-``_push_refresh``, ``_run_ending_alert``, ``_running``, ``_runs``, ``_timeout_alert``.
+Instance fields read: ``_app_hook_runner``, ``_app_starter``, ``_dir``, ``_interrupt_alert``, ``_load_failed``, ``_on_job``,
+``_push_refresh``, ``_routine_gate``, ``_run_ending_alert``, ``_running``, ``_runs``,
+``_timeout_alert``.
 """
 
 from __future__ import annotations
@@ -26,12 +28,14 @@ import copy
 import functools
 import logging
 from contextlib import AbstractContextManager
+from datetime import timezone
 from typing import TYPE_CHECKING
 
 from kiro_crew import cron_inflight, feature_days, platform_compat
 from kiro_crew.cron_history import CronRunRecord
 from kiro_crew.cron_service.claims import RUN_CLAIM, _RunClaim
 from kiro_crew.cron_service.execution import (
+    _hook_run_allowance,
     auto_pause_failed_one_shot,
     close_run,
     interruption_note,
@@ -39,7 +43,9 @@ from kiro_crew.cron_service.execution import (
     run_parks_one_shot,
     starts_before_due,
 )
+from kiro_crew.cron_service.fields import take_owner_edits
 from kiro_crew.cron_service.model import CronJob
+from kiro_crew.cron_service.schedule import LATE_ROUTINE_SECS
 from kiro_crew.cron_service.service.wake_timer import _reread_store
 from kiro_crew.cron_service.store import CronStoreBusy
 from kiro_crew.cron_service.store_location import CronStoreMigrationError
@@ -47,7 +53,7 @@ from kiro_crew.metrics.events import CRON_FIRES
 from kiro_crew.tracing import surfaces as trace_surfaces
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable
+    from collections.abc import Awaitable, Callable
     from pathlib import Path
 
     from kiro_crew.cron import CronService
@@ -58,10 +64,21 @@ logger = logging.getLogger("kiro_crew.cron")
 JOB_KIND_SCRIPT = "script"
 JOB_KIND_COMMAND = "command"
 JOB_KIND_AGENT = "agent"
+JOB_KIND_HOOK = "hook"
+
+#: The failure a hook job's run records outside the gateway, whose cron service is
+#: the only one that runs app hooks (no app starts in any other process).
+HOOK_JOB_GATEWAY_ONLY = (
+    "This job runs its app's on_schedule hook, which runs in the gateway: start Kiro Crew "
+    "and run it from the Schedule page or with `kirocrew cron trigger`"
+)
 
 
 def job_kind(job: CronJob) -> str:
-    """What a run of *job* executes: a Python script, a shell command, or an agent turn."""
+    """What a run of *job* executes: its app's hook, a Python script, a shell command, or
+    an agent turn."""
+    if job.hook:
+        return JOB_KIND_HOOK
     if job.script:
         return JOB_KIND_SCRIPT
     if job.command:
@@ -245,7 +262,6 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
     # Set when the job was paused or removed during this run's jitter wait or its
     # wait for a cron worker, so the run starts nothing (_withdrawal).
     withdrawn = ""
-    marker_write: "asyncio.Future[None] | None" = None
     # The phase of the marker last written, which a cut run's rewrite keeps.
     marker_phase = cron_inflight.JITTER_PHASE
     # The finally below is the claim's only release (the timer path never
@@ -263,6 +279,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
         # Compared with the store's by the merge and the reaper, so a resume
         # issued mid-run is not written back over.
         job.auto_paused_at_start = job.auto_paused
+        job.routine_at_start = job.works_in_apps
         # Counted before the jitter sleep, so a run cancelled in jitter still
         # counts. ``script`` and ``command`` cost no tokens; ``agent`` does.
         kind = job_kind(job)
@@ -287,76 +304,81 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
         # must still reach the finally.
         if jitter > 0:
             logger.debug("Cron: applying %.0fs jitter to job '%s'", jitter, job.name)
-            # Read by the Schedule page, which shows this run as waiting until
-            # then; the refresh shows it without a reload.
-            claim.waiting_until = seams.time.time() + jitter
-            # Only what changes DURING the wait withdraws the run.
-            runnable_before_wait = not _withdrawal(
-                self.get_job(job.id), load_failed=self._load_failed
+            until = seams.time.time() + jitter
+            withdrawn = await _wait_to_start(
+                self, job, claim, until, lambda: seams._sleep_out_jitter(jitter)
             )
+        gate = self._routine_gate if job.works_in_apps else None
+        by_hand_once = trigger == "manual" and job.schedule.kind == "at"
+        while not withdrawn:
+            if gate is not None:
+                # A routine waits for the person's screen, again where it found it taken after
+                # all (``waits_again``). The reaper leaves it alone meanwhile, and counts none
+                # of that as run time.
+                claim.waits_again = claim.outcome_reset = False
+                job.run_never_started = True  # a restart in here cuts no work
+                marker_phase = cron_inflight.JITTER_PHASE
+                claim.jitter = _awake_since(claim) + LATE_ROUTINE_SECS
+                due_at = claim.due_at or started_at
+                withdrawn = await _wait_to_start(
+                    self,
+                    job,
+                    claim,
+                    due_at + LATE_ROUTINE_SECS,
+                    lambda: gate(job, claim),
+                )
+                claim.jitter = _awake_since(claim)
+                if withdrawn:
+                    break
+                take_owner_edits(job, self.get_job(job.id))
+            exec_started_at = seams.time.time()
+
+            async def begins() -> None:
+                """The record a hard exit leaves behind: an os._exit from the loop-stall
+                watchdog skips the finally, so without it the job would look never
+                fired and nothing could say what the gateway was running. Kept as a
+                task so the finally can wait for it before clearing. One file per run,
+                named by the claim's token, so the clear never removes a replacement
+                run's marker (cron_inflight.clear_marker)."""
+                nonlocal marker_phase
+                claim.marker_write = asyncio.ensure_future(
+                    asyncio.to_thread(
+                        cron_inflight.write_marker,
+                        self._dir,
+                        job.id,
+                        job.name,
+                        # Of a one-time job a run by hand is an extra one, also where its wait
+                        # outlasted the job's own time, which is still to come after a hard exit.
+                        started_at if by_hand_once else exec_started_at,
+                        run=claim.marker_run,
+                        trigger=trigger,
+                        routine=job.routine_at_start,
+                    )
+                )
+                marker_phase = "running"
+                await asyncio.shield(claim.marker_write)
+
+            if gate is None:
+                await begins()
+            else:
+                claim.begins = begins  # once its panel is there; the wait's marker stands
+            # Shows the dashboard's running badge without a reload.
             try:
                 if self._push_refresh:
                     self._push_refresh("crons")
             except Exception:
-                logger.debug("push_refresh failed on jitter wait start", exc_info=True)
-            # The same marker, written before the wait so a hard exit in it
-            # still leaves the claimed run on disk; the write below replaces it.
-            marker_write = asyncio.ensure_future(
-                asyncio.to_thread(
-                    cron_inflight.write_marker,
-                    self._dir,
-                    job.id,
-                    job.name,
-                    started_at,
-                    run=claim.marker_run,
-                    trigger=trigger,
-                    phase=cron_inflight.JITTER_PHASE,
-                )
-            )
-            await asyncio.shield(marker_write)
-            await seams._sleep_out_jitter(jitter)
-            claim.waiting_until = None
-            # The wait yielded the loop for up to 59 minutes: the job may have
-            # been paused or removed meanwhile, and either is the user saying
-            # "do not run this". The timer path re-reads the live jobs after
-            # its own await for the same reason (_on_timer).
-            if runnable_before_wait:
-                withdrawn = _withdrawal(self.get_job(job.id), load_failed=self._load_failed)
-            if withdrawn:
-                logger.info(
-                    "Cron: job '%s' was %s while its run waited to start; not running it",
-                    job.name,
-                    withdrawn,
-                )
-                return
-        exec_started_at = seams.time.time()
-        # The record a hard exit leaves behind: an os._exit from the loop-stall
-        # watchdog skips the finally, so without it the job would look never
-        # fired and nothing could say what the gateway was running. Kept as a
-        # task so the finally can wait for it before clearing. One file per run,
-        # named by the claim's token, so the clear never removes a replacement
-        # run's marker (cron_inflight.clear_marker).
-        marker_write = asyncio.ensure_future(
-            asyncio.to_thread(
-                cron_inflight.write_marker,
-                self._dir,
-                job.id,
+                logger.debug("push_refresh failed on job start", exc_info=True)
+            claim.withdraw = functools.partial(_withdraw_at_worker, self, job, claim)
+            await self._execute_with_timeout(job, claim)
+            if gate is None or claim.withdrawn or not claim.waits_again:
+                break
+        if withdrawn:
+            logger.info(
+                "Cron: job '%s' was %s while its run waited to start; not running it",
                 job.name,
-                exec_started_at,
-                run=claim.marker_run,
-                trigger=trigger,
+                withdrawn,
             )
-        )
-        marker_phase = "running"
-        await asyncio.shield(marker_write)
-        # Shows the dashboard's running badge without a reload.
-        try:
-            if self._push_refresh:
-                self._push_refresh("crons")
-        except Exception:
-            logger.debug("push_refresh failed on job start", exc_info=True)
-        claim.withdraw = functools.partial(_withdraw_at_worker, self, job, claim)
-        await self._execute_with_timeout(job, claim)
+            return
         withdrawn = claim.withdrawn
     except asyncio.CancelledError:
         # stop() cancels this task WITHOUT setting claim.cancelled, so the
@@ -369,8 +391,8 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
         # The write that may still be publishing the marker lands before the
         # rewrite and the clear below.
         try:
-            if marker_write is not None and not marker_write.done():
-                await asyncio.shield(marker_write)
+            if claim.marker_write is not None and not claim.marker_write.done():
+                await asyncio.shield(claim.marker_write)
         except (asyncio.CancelledError, Exception):
             pass  # the write is best-effort; the clear below still runs
         # Off this run's own claim: cancel() and the reaper flag the claim
@@ -386,9 +408,12 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
         # A removed job has no row to carry a record and its history went with
         # it, so its withdrawn run files nothing.
         if not reaped and not cancelled and withdrawn != WITHDRAWN_REMOVED:
+            # An interval counts from here. A routine's counts from when it had the screen, so
+            # that the times it waited through start no second run.
+            began = exec_started_at if job.works_in_apps else started_at
             terminal, status, run_result = close_run(
                 job,
-                started_at=started_at,
+                started_at=began,
                 generation=claim.generation,
                 # A withdrawn run ran nothing, like one stop() cancelled in its
                 # wait, wherever it waited: its row is ``cancelled`` and the job
@@ -399,9 +424,11 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                 prior_error_kind=prior_error_kind,
                 dispatched=claim.outcome_reset and not withdrawn,
             )
-            if withdrawn:
-                # close_run stamps an interval job with this run's start, and a resumed job
-                # would then wait an interval for a run that never was.
+            waited = job.works_in_apps and marker_phase == cron_inflight.JITTER_PHASE
+            if withdrawn or claim.superseded or (being_cancelled and waited):
+                # close_run stamps an interval job with this run's start, and a resumed or
+                # rescheduled job, or a routine that a restart cut in its wait, would then
+                # wait an interval for a run that never was.
                 for held in (job, terminal):
                     held.last_run_ts, held.last_retry_run_ts = prior_stamps
         interrupted = terminal is not None and being_cancelled and status == "cancelled"
@@ -427,7 +454,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
             # drain an absent id, which it drops. A FAILED run is parked
             # instead, by the auto-pause in the held run record.
             if one_shot_consume_owed(terminal, self.get_job(terminal.id)):
-                self.defer_removal(terminal.id, terminal.schedule)
+                self.defer_removal(terminal.id, terminal)
         self._runs.release(job.id, claim)
         try:
             if self._push_refresh:
@@ -435,7 +462,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
         except Exception:
             logger.debug("push_refresh failed on job end", exc_info=True)
         if terminal is not None:
-            if interrupted and terminal.delete_after_run and marker_write is not None:
+            if interrupted and terminal.delete_after_run and claim.marker_write is not None:
                 # The merge below may delete this one-shot, and with it all a
                 # next start could file this run from. The marker carries that,
                 # for a process that ends before the row below is written.
@@ -445,10 +472,11 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                         self._dir,
                         job.id,
                         job.name,
-                        exec_started_at,
+                        started_at if trigger == "manual" else exec_started_at,
                         run=claim.marker_run,
                         trigger=trigger,
                         phase=marker_phase,
+                        routine=terminal.routine_at_start,
                         notice=cron_inflight.CutRunNotice(
                             dispatched=claim.outcome_reset,
                             silent=terminal.silent,
@@ -541,6 +569,57 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
             self._arm_timer()
 
 
+def _awake_since(claim: _RunClaim) -> float:
+    """How long ago the run of *claim* began to wait or work, on the reaper's clock."""
+    return platform_compat.awake_now() - (claim.started_monotonic or 0.0)
+
+
+async def _wait_to_start(
+    service: CronService,
+    job: CronJob,
+    claim: _RunClaim,
+    until: float,
+    wait: "Callable[[], Awaitable[object]]",
+) -> str:
+    """Await *wait*, which ends at *until* at the latest, before *job*'s run begins, and say why
+    the run is withdrawn then (:func:`_withdrawal`), or ``""``. Only what came since the run was
+    claimed withdraws it (``claim.was_on``)."""
+    # Read by the Schedule page, which shows this run as waiting until
+    # then; the refresh shows it without a reload.
+    claim.waiting_until = until
+    try:
+        if service._push_refresh:
+            service._push_refresh("crons")
+    except Exception:
+        logger.debug("push_refresh failed as a run waits to start", exc_info=True)
+    # The run's marker, written before the wait so a hard exit in it
+    # still leaves the claimed run on disk; the one written as it begins replaces it.
+    claim.marker_write = asyncio.ensure_future(
+        asyncio.to_thread(
+            cron_inflight.write_marker,
+            service._dir,
+            job.id,
+            job.name,
+            claim.claimed_at,
+            run=claim.marker_run,
+            trigger=claim.trigger,
+            phase=cron_inflight.JITTER_PHASE,
+            routine=job.routine_at_start,
+        )
+    )
+    await asyncio.shield(claim.marker_write)
+    await wait()
+    claim.waiting_until = None
+    # The wait yielded the loop, for minutes or hours: the job may have
+    # been paused or removed meanwhile, and either is the user saying
+    # "do not run this". The timer path re-reads the live jobs after
+    # its own await for the same reason (_on_timer).
+    if claim.was_on is None:
+        return ""
+    withdrawn = _withdrawal(service.get_job(job.id), load_failed=service._load_failed)
+    return "" if withdrawn == WITHDRAWN_PAUSED and not claim.was_on else withdrawn
+
+
 async def _clear_run_marker(base_dir: Path, job_id: str, run: str) -> None:
     """Remove one run's in-flight marker. Best-effort.
 
@@ -604,6 +683,7 @@ async def _execute_with_timeout(
         + seams._pool_queue_allowance(job)
         + seams._gate_budget_allowance(job)
         + seams._vet_allowance(job)
+        + _hook_run_allowance(job)
     )
     # Read by the timeout handler, so a failure is not counted twice.
     job.failure_recorded = False
@@ -732,6 +812,34 @@ def _alert_interrupt(self: CronService, job: CronJob, detail: str) -> None:
     task.add_done_callback(self._interrupt_alerts.discard)
 
 
+def _iso_utc(ts: float) -> str:
+    from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
+
+    when = seams.datetime.fromtimestamp(ts, tz=timezone.utc)
+    return when.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def schedule_event(job: CronJob, claim: _RunClaim | None) -> dict[str, str]:
+    """The event a hook job's run hands its app's ``on_schedule(ctx, event)``.
+
+    ``scheduled_at`` is when the run was claimed (its slot, or the Run press),
+    ``fired_at`` now, after any start delay; both ISO 8601 UTC. ``run_id`` is the
+    run's id in the job's history.
+    """
+    from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
+
+    now = seams.time.time()
+    return {
+        "event": "schedule",
+        "job_id": job.id,
+        "job_name": job.name,
+        "scheduled_at": _iso_utc(claim.claimed_at if claim is not None else now),
+        "fired_at": _iso_utc(now),
+        "run_id": claim.marker_run if claim is not None else "",
+        "trigger": "manual" if claim is not None and claim.trigger == "manual" else "schedule",
+    }
+
+
 def _error_kind(exc: Exception) -> str:
     """``CronJob.last_error_kind`` for a run that raised *exc*.
 
@@ -774,7 +882,15 @@ async def _execute(self: CronService, job: CronJob, claim: _RunClaim | None = No
     # half-spent retry budget into the next run.
     retries = 0
     try:
-        if self._on_job:
+        if job_kind(job) == JOB_KIND_HOOK:
+            # Never the gateway's job callback: the run is the app's hook and nothing
+            # else, and the runner records its own failure and alert.
+            if self._app_hook_runner is None:
+                job.last_status, job.last_error = "error", HOOK_JOB_GATEWAY_ONLY
+                job.record_failure()
+            else:
+                await self._app_hook_runner(job, schedule_event(job, claim))
+        elif self._on_job:
             # The callback asks which teardown took this run (``run_teardown``).
             run_claim = RUN_CLAIM.set((job.id, claim) if claim is not None else None)
             try:
@@ -783,7 +899,9 @@ async def _execute(self: CronService, job: CronJob, claim: _RunClaim | None = No
                 RUN_CLAIM.reset(run_claim)
                 retries = int(getattr(job, "_transient_attempts", 0) or 0)
                 job._transient_attempts = 0  # type: ignore[attr-defined]
-        if claim is not None and claim.withdrawn:
+        if claim is not None and claim.superseded:
+            job.run_never_started = True  # skipped, and a one-shot is kept as it is now
+        if claim is not None and (claim.withdrawn or claim.waits_again):
             # Nothing ran: the last run's outcome and its time stand, so a resumed job is
             # due as if this run had not been, and a one-shot stays due.
             job.run_never_started = True

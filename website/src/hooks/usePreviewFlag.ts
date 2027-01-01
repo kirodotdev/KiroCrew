@@ -86,9 +86,10 @@ export function usePreviewFlagRevision(): number {
     window.addEventListener(PREVIEW_FLAG_EVENT, onChange)
     // Cross-tab: a `storage` event carries the key that changed, and only
     // preview keys are relevant. `mc-preview-` prefix rather than a list of
-    // known flags, so a new flag needs no change here.
+    // known flags, so a new flag needs no change here. A null key is a cleared
+    // storage, which takes every flag with it.
     const onStorage = (e: StorageEvent) => {
-      if (e.key?.startsWith(PREVIEW_FLAG_PREFIX)) bump(n => n + 1)
+      if (e.key === null || e.key.startsWith(PREVIEW_FLAG_PREFIX)) bump(n => n + 1)
     }
     window.addEventListener('storage', onStorage)
     return () => {

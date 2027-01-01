@@ -1,5 +1,6 @@
 # No scrollbar in the dashboard is visible at rest
 
+Summary: No scrollbar in the dashboard is visible at rest: a scroll box either hides it entirely or shows a thin thumb only while it is being scrolled, in a column it already reserves so the reveal moves no content.
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-10-23
 

@@ -928,11 +928,18 @@ def preview(member: str, body: Any) -> dict[str, Any]:
     ``changes`` lists each net-new item (``added``) and each item left out
     because the crewmate already has it (``skipped``).
     """
+    return preview_reporting(member, body)[0]
+
+
+def preview_reporting(member: str, body: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """:func:`preview`, plus the ``mcpServers`` entries the add would write, by name, as
+    :func:`apply_reporting` reports the ones it wrote."""
     from kiro_crew.mate_spec_policy import conditional_denies, unjudged_denies
 
     _path, spec, new_spec, template, tkit = _plan(member, body)
     base = _worker_base_or_none()
     current = slot_directions(spec, base, member)
+    added = {n: new_spec["mcpServers"][n] for n in tkit["added_servers"]}
     return {
         "member": member,
         "template": template,
@@ -962,7 +969,7 @@ def preview(member: str, body: Any) -> dict[str, Any]:
             ],
             tkit,
         ),
-    }
+    }, added
 
 
 def _plan_revision(spec: dict[str, Any], new_spec: dict[str, Any]) -> str:

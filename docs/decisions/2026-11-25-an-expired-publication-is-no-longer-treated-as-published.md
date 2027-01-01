@@ -1,5 +1,6 @@
 # An expired publication is no longer treated as published
 
+Summary: A first publish to a destination that offers expiry periods records its expiry (publish time plus the chosen period); the artifact page shows the date, a 7-day warning and then that the publication expired, and the library badges say "Expired"; an expired publication gets no auto-sync push, and a new publish must choose an expiry, first withdraws the old copy (stopping unless the destination confirms) and publishes a new link on the same destination.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-25
 

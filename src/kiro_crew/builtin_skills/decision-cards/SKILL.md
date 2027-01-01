@@ -5,76 +5,72 @@ description: "Load when one decision should wait for the person as a card in the
 
 # Decision cards
 
-A decision card puts one question to the person in their dashboard. They answer with one
-press or in their own words, often hours later, and the answer reaches you as a message in
-this chat. Nothing waits on it: keep working on what does not depend on it.
+A decision card puts one question to the person in their dashboard, to answer when they can.
 
 ## What people want to see
 
-They open the card on a phone, between other things. They have not read this chat and do
-not remember the task. In a few seconds they should understand it, trust it and know what
-to press. Three things do that:
+They open the card on a phone and have not read this chat. In seconds they should understand
+it, trust it and know what to press.
 
-1. **The story.** What is this about, why do you ask now, and what follows from each
-   answer? Say it in their words, not in the names you work with. If they would want to
-   press again after learning a fact, that fact is on the card. It nearly always is when it
-   says what cannot be taken back, what it costs, what stays protected or blocked, or what
-   nobody has tested.
+1. **The story.** What is this about, why now, and what follows from each answer? Two short
+   sentences at most, in their words. A fact that could change their answer is on the card:
+   what cannot be taken back, what it costs, what stays protected or blocked, what nobody
+   has tested.
 2. **A picture that does the work.** Draw the thing the decision turns on, so they see how
    the answers differ before they read it. If the card says as much with the picture
-   covered, the picture is decoration: find another idea. Every shape and length is true to
-   a fact you read. When the question is about a real picture, show that picture (`images`):
-   one that is only in this chat does not count.
+   covered, find another idea. One thing is largest: the fact that decides it. Every shape,
+   length and number is true to a fact you read. When the question is about a real picture,
+   show that picture (`images`). A `chart` is a plain list, for rows that are the whole
+   story; when the answers differ in size, time, place or risk, draw that.
 3. **Clear guidance.** Which answer would you give? Say why in a few words they can see: the
-   badge gives no reason. Where do the answers differ? What happens when they press? Nobody
-   should have to ask you back.
+   badge gives no reason.
 
-Then make it short: the whole card, buttons too, fits a small phone at one look, about 450px.
-The story is two short sentences at most. Each fact is said once: what the picture shows, no
-words repeat. What an answer leads to stands beside it in the picture or in its `effect`,
-never in both. Cut words, not a fact that could change the answer.
+**Picture and answers are one thought.** Settle the answers, then draw them. What can be
+chosen in the picture has an answer of the same name, in the same order, left to right. What
+only explains does not look pressable.
 
-How you do it is yours. You know this project, so make a card that could only come from it:
-your Dashboard page's look, and the question's own world in the picture. If it would suit
-another question with the words changed, it is not done.
+**The card belongs to its question.** With a Dashboard page of your own, leave `look` out:
+the card wears that page's colours by itself. The `look` field says which themes cannot
+give them: then give a `look` in the page's colours. Without a page, always give a `look`,
+found in the question: where does this happen, at what hour, on what material? Take the
+ground, ink, accent, corners and title type from there, and a quiet `art` that stays clear of
+the words. Draw the picture in that world. The card brings its own ground, so it reads on any
+page.
 
-Your first call shows you the card before they see it. Look at it as someone who knows
-nothing of this. Not pleased? Change it, the idea too and not only the spacing. To see
-another version first, withdraw the draft and send the new one without `draft`. Sent with
-`draft`, the card opens; left alone, it opens by itself after 5 minutes. When the first call
-says the card is opened, it is with them already: do not send it again.
+**Asked for a sample,** ask what this chat or project could really raise, from its own
+facts. In chat, not on the card, name it by its title as a sample and say a press only sends
+a practice answer. Do nothing that answer says. For several, change the question, the
+picture's idea and, without a page, the look.
 
-Between the title and the answers there is room for 300px and about 100 Chinese characters
-or 65 English words. It is a still picture: no script, link, form or anything loaded from
-elsewhere. SVG takes plain shapes, text and gradients, and dashes written on the shape: no
-clip path, mask, filter or `<use>`, and draw hatching as lines, not as a `<pattern>`. Each
-`effect` adds about 60px below the drawing, which the picture you get does not show. Without a
-Dashboard page of your own, leave `look` out and colour with the four variables only, so it
-reads in light and dark.
+The whole card fits a common phone, about 600px; over 680px it is refused, and each `effect`
+adds about 60px. Say each fact once. Cut words, not facts.
+
+Not pleased with the picture you get? Change the idea too, not only the spacing. To see the
+new version first, withdraw the draft and send it without `draft`. An opened card is with
+them: do not send it again.
+
+SVG takes plain shapes, text, gradients, and dashes as an attribute on the shape, never on a
+`<g>`: no clip path, mask, filter, `<use>` or `<pattern>`.
 
 ## When a card
 
 - Whatever waits on the person gets a card: a decision, a go-ahead, a step they must do.
-  Also when you cannot go on without it (open the card, end your turn), when it follows from
-  what they just said, and when the answer is free text (offer the likeliest ones). A line in
-  chat, `needs_you` or `[OPTIONS:]` does not replace it.
 - Never for a tool approval, a permission, a sign-in or a credential, which have their own
   prompts, nor for a command they must run in their own terminal. Never have anyone type a
   password, a token or another secret into a card.
-- Decide what is yours to decide, and say so in your report.
-- One decision per card. Call `decision_card_list` first, also after a compaction or a
-  restart: never open a second card for an open question.
-- Each `needs_you` line that waits on them has its open card. Update the line in the turn
-  the card is answered or withdrawn.
+- One decision per card. Call `decision_card_list` first: never open a second card for an
+  open question.
 
 ## The answers
 
 - `title` is the question as you would say it aloud. No ids, paths or hashes. A `label` is
   what the person says by pressing it, never "OK" or "Yes".
+- An `effect` or a `hint` says only what happens, never "I" or "you" in any language: "Opens
+  a pull request; it merges after review". Who acts, if it matters, goes by name.
 - `final: true` on every answer that makes you delete something, send something to other
-  people or spend money. Kiro Crew does not guess it. They then pick and press Send.
+  people or spend money.
 - `recommended: true` on the one you would give, never on a card with a `final` answer.
-- Write in their language. Every number is one you read.
+- Write in their language.
 
 ## After it is open
 
@@ -84,9 +80,8 @@ reads in light and dark.
   it, do not open that card again, and go on with the rest.
 - A typed message never closes a card. Withdraw one that a message has settled, that no
   longer matters, or whose picture has changed (then open it again).
-- A card expires after seven days. If the question still matters, open it again.
+- A card expires after seven days; open it again if the question still matters.
 - A card still `sending` after a restart may have lost its answer. If none came, withdraw it
   and ask again.
-- A refused card is not open. The refusal says what to change: change it and call again,
-  without dropping the evidence. Only when a card cannot be opened at all, ask in chat and
-  say why.
+- A refused card is not open. Change what the refusal says and call again, without dropping
+  the evidence. Only when a card cannot be opened at all, ask in chat and say why.

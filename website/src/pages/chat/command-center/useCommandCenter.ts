@@ -142,6 +142,7 @@ export function useCommandCenter(root: string | null, enabled = true, scope: 'ta
   const scoped = useMemo(() => fleetView ? fleetView.slots : root ? scopedSlots(slots, root) : [], [fleetView, slots, root])
   const crewWaiting = fleetView?.crewWaiting
   const mateWaiting = fleetView?.mateWaiting
+  const flaggedBehind = fleetView?.flaggedBehind
   // These slots' subagent runs are drawn here, finished ones included, so the
   // gateway's durable replay is asked for them (it covers only named slots).
   const scopedKeys = useMemo(() => scoped.map(s => s.key).join('\n'), [scoped])
@@ -291,8 +292,8 @@ export function useCommandCenter(root: string | null, enabled = true, scope: 'ta
         session_key: r.sessionKey || runs.get(r.run_id)?.session_key || '', error: r.error })
     }
     return buildCommandCenter({ root: fleet ? null : root, slots: scoped, subagents, approvalMode, workflows: [...runs.values()],
-      questions: visibleQuestions, dismissed, approvals: approvals.data || [], work: work.isEnabled ? work.data?.value : undefined, crewWaiting, mateWaiting })
-  }, [crewWaiting, mateWaiting, root, scoped, activeSlot, liveAgents, background, liveWorkflows, workflows.data, visibleQuestions, dismissed, approvals.data, work.data, work.isEnabled, approvalMode, fleet])
+      questions: visibleQuestions, dismissed, approvals: approvals.data || [], work: work.isEnabled ? work.data?.value : undefined, crewWaiting, mateWaiting, flaggedBehind })
+  }, [crewWaiting, mateWaiting, flaggedBehind, root, scoped, activeSlot, liveAgents, background, liveWorkflows, workflows.data, visibleQuestions, dismissed, approvals.data, work.data, work.isEnabled, approvalMode, fleet])
   // A pick in a trailing `[OPTIONS:]` ask is unsent text only while that ask is
   // offered; once the session moves on the card is gone and so is its draft,
   // never restored to the composer (the labels are the agent's, not typed text).

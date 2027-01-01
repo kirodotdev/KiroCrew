@@ -82,9 +82,9 @@ async def test_a_large_file_is_compared_by_size_and_time(tmp_path: Path, monkeyp
     monkeypatch.setattr(local_sources, "HASH_MAX_BYTES", 4)
     path = tmp_path / "f"
     path.write_text("12345")
-    os.utime(path, ns=(1, 10**9))
+    os.utime(path, ns=(1_600_000_000 * 10**9, 1_600_000_000 * 10**9))
     first = await FileSource().poll({"path": str(path)}, "")
-    os.utime(path, ns=(1, 2 * 10**9))
+    os.utime(path, ns=(1_600_000_002 * 10**9, 1_600_000_002 * 10**9))
     second = await FileSource().poll({"path": str(path)}, first.cursor)
     assert _version(first) != _version(second)
 

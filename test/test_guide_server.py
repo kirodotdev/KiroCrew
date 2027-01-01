@@ -405,9 +405,11 @@ def test_every_gateway_admission_refusal_is_said_as_off_the_dashboard(
     """How the MCP side words each refusal the admission returns.
 
     Which caller gets which refusal is pinned against the real admission in
-    ``test_guide_admission.py``; this pins only the wording of the result.
+    ``test_guide_admission.py``; this pins only the wording of the result. A change
+    card no person asked for is told that only a person can ask for one.
     """
     from kiro_crew import mcp_guide
+    from kiro_crew.change_card_asks import NO_PERSON_ASKED, NO_PERSON_ASKED_CODES
 
     reply = {"error": "this message came from a messaging channel", "code": code}
     monkeypatch.setattr(mcp_guide, "_strict_session_key", lambda: ("dashboard:c", ""))
@@ -420,6 +422,9 @@ def test_every_gateway_admission_refusal_is_said_as_off_the_dashboard(
         "propose_change": {"kind": "setting.change", "params": {}},
     }[tool]
     out = mcp_guide._call_tool_inner(tool, args)
+    if tool == "propose_change" and code in NO_PERSON_ASKED_CODES:
+        assert out == f"Error: {NO_PERSON_ASKED} No card was shown."
+        return
     assert out.startswith(f"Error: {tool} needs the dashboard: ")
     assert "Nothing" in out
 

@@ -17,7 +17,18 @@ import { store as globalStore } from '../store'
 import chatReducer, { setActiveSlot, clearMessages, sseChatMessage, setVoicePreparing } from '../store/chatSlice'
 import { recentErrors } from '../utils/errorReport'
 import { ACTIVE, BACKGROUND, WS_INSTANCES, MockWebSocket, MockAudio, mirrorVoiceFlagsToSingleton } from './UseWebSocketCoverageTestUtils'
-import { _resetSpoken, lastHeard, noteSpoken, onReplyPlayed, playedSince } from '../lib/spokenLines'
+import { _resetSpoken, noteAudible, noteReplyComplete, noteSpoken, noteVoiceIdle, onReplyPlayed, playedSince } from '../lib/spokenLines'
+
+/** Whether a reply was handed to speech: then playing to its end is told. */
+function replyNoted(): boolean {
+  const played = vi.fn()
+  const end = onReplyPlayed(played)
+  noteAudible('its line')
+  noteReplyComplete()
+  noteVoiceIdle()
+  end()
+  return played.mock.calls.length === 1
+}
 
 vi.mock('../api/client', () => ({
   ApiError: class ApiError extends Error { status = 500 },
@@ -562,7 +573,7 @@ describe('useWebSocket frame router', () => {
     expect(api.voiceSynthesize).toHaveBeenCalledWith(ACTIVE, 'This sentence is long enough.', expect.objectContaining({ request_id: expect.any(String) }))
   })
 
-  it('notes each line it reads aloud, for the desktop agent to tell its own voice', async () => {
+  it('notes that a reply is read aloud', async () => {
     _resetSpoken()
     ;(api.voiceConfig as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ autoSpeak: true })
     const { ws } = mount()
@@ -577,7 +588,7 @@ describe('useWebSocket frame router', () => {
     })
     await act(async () => { rafCbs[0](0) })
 
-    expect(lastHeard()).toBe('This sentence is long enough.')
+    expect(replyNoted()).toBe(true)
   })
 
   it('notes a manual Read aloud it did not request itself', () => {
@@ -588,7 +599,7 @@ describe('useWebSocket frame router', () => {
         detail: { slot: ACTIVE, request_id: 'manual-read', text: 'The whole reply, read on request.' },
       }))
     })
-    expect(lastHeard()).toBe('The whole reply, read on request.')
+    expect(replyNoted()).toBe(true)
   })
 
   describe('what plays, apart from the lines queued after it', () => {
@@ -667,7 +678,6 @@ describe('useWebSocket frame router', () => {
       if (audioMime) await vi.waitFor(() => expect(sources).toHaveLength(1))
       expect(playedSince(Infinity)).toContain(voiced)
       expect(playedSince(Infinity)).not.toContain(read)
-      expect(lastHeard()).toBe(voiced)
     })
   })
 

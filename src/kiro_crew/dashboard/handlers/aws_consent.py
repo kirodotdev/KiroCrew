@@ -29,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import datetime as _dt
 import logging
+import threading
 
 from aiohttp import web
 
@@ -218,6 +219,29 @@ class _TargetConflict(Exception):
         self.held = held
 
 
+class _Superseded(Exception):
+    """Internal: the live conversation's account was confirmed or withdrawn once more meanwhile."""
+
+
+#: How often that was asked for, counted on the event loop. AWS can answer an older confirmation
+#: last, and it must not bring the account back that the person left.
+_voice_asks = 0
+#: Held by the worker over that comparison and its write, and over a withdrawal: one is through
+#: before the other begins.
+_VOICE_WRITE_LOCK = threading.Lock()
+
+
+def _ask_for_voice() -> int:
+    global _voice_asks
+    _voice_asks += 1
+    return _voice_asks
+
+
+def _withdraw(service: str) -> bool:
+    with _VOICE_WRITE_LOCK:
+        return aws_consent.revoke(service)
+
+
 class _TargetLookupFailed(Exception):
     """Internal: the one-account lookup itself failed inside the locked write.
 
@@ -403,6 +427,8 @@ async def api_aws_consent_post(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "unknown service", "code": _CODE_UNKNOWN_SERVICE}, status=400
         )
+    # Before any wait below, so that a withdrawal made during one counts as the newer.
+    voice_ask = _ask_for_voice() if service == aws_consent.SERVICE_BEDROCK_VOICE else None
 
     profile, region = await _effective_target(
         service, requested=_requested_target_from_body(body, service)
@@ -490,17 +516,28 @@ async def api_aws_consent_post(request: web.Request) -> web.Response:
                     arn=identity.arn,
                     granted_at=granted_at,
                 )
-        return aws_consent.record_grant(
-            service,
-            profile=profile,
-            region=region,
-            account=identity.account,
-            arn=identity.arn,
-            granted_at=granted_at,
-        )
+        with _VOICE_WRITE_LOCK:
+            if voice_ask is not None and voice_ask != _voice_asks:
+                raise _Superseded
+            return aws_consent.record_grant(
+                service,
+                profile=profile,
+                region=region,
+                account=identity.account,
+                arn=identity.arn,
+                granted_at=granted_at,
+            )
 
     try:
         grant = await asyncio.to_thread(_record)
+    except _Superseded:
+        return web.json_response(
+            {
+                "error": "A newer choice was made meanwhile. Review the account and confirm again.",
+                "code": _CODE_STALE_CONFIRMATION,
+            },
+            status=409,
+        )
     except _TargetConflict as tc:
         return web.json_response(
             {
@@ -533,7 +570,7 @@ async def api_aws_consent_post(request: web.Request) -> web.Response:
             },
             status=503,
         )
-    _end_voice_sessions(service)
+    _end_voice_sessions(request, service)
     logger.info(
         "operator confirmed %s use for account %s via %s",
         aws_consent.SERVICE_LABELS[service],
@@ -543,12 +580,14 @@ async def api_aws_consent_post(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "grant": grant.to_dict()})
 
 
-def _end_voice_sessions(service: str) -> None:
-    """A changed confirmation of the live conversation service ends what listens under the old one."""
+def _end_voice_sessions(request: web.Request, service: str) -> None:
+    """A changed confirmation of the live conversation service ends what listens under the old one,
+    and what was asked for under it."""
     if service == aws_consent.SERVICE_BEDROCK_VOICE:
+        from kiro_crew.dashboard.handlers import computer_use_desktop_agent as panel
         from kiro_crew.dashboard.handlers.desktop_agent_voice import end_nova_sessions
 
-        end_nova_sessions()
+        end_nova_sessions(panel.desktop_agent_for(request.app))
 
 
 async def api_aws_consent_delete(request: web.Request) -> web.Response:
@@ -561,6 +600,8 @@ async def api_aws_consent_delete(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "unknown service", "code": _CODE_UNKNOWN_SERVICE}, status=400
         )
-    removed = await asyncio.to_thread(aws_consent.revoke, service)
-    _end_voice_sessions(service)
+    if service == aws_consent.SERVICE_BEDROCK_VOICE:
+        _ask_for_voice()
+    removed = await asyncio.to_thread(_withdraw, service)
+    _end_voice_sessions(request, service)
     return web.json_response({"ok": True, "removed": removed})

@@ -1160,6 +1160,21 @@ describe('KasLoginGate', () => {
   })
 
   it.each([
+    ['failed', { status: 'error', code: 'loopback_failed', error: 'AWS sign-in cannot open here: bad start URL', aws_choice: true }],
+    ['timed out', { status: 'expired', code: 'loopback_timeout', aws_choice: true }],
+  ] as const)('an AWS account picked on the Kiro page that %s gets the problem screen, not a Google code', async (_how, answer) => {
+    loopbackShape()
+    kasLoginPoll.mockResolvedValue(answer)
+    renderWithProviders(<KasLoginGate />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue with Google' }))
+    expect(await screen.findByRole('button', { name: 'Start over' })).toBeInTheDocument()
+    if ('error' in answer) expect(screen.getByText(answer.error, { exact: false })).toBeInTheDocument()
+    expect(kasLoginBeginDevice).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('kas-login-user-code')).toBeNull()
+    expect(screen.queryByText('The code expired')).not.toBeInTheDocument()
+  })
+
+  it.each([
     ['loopback_exchange_failed', { status: 'error', code: 'loopback_exchange_failed', error: 'x' }, "The sign-in service couldn't finish signing you in. Sign in with the code below instead.", 'alert'],
     ['loopback_timeout', { status: 'expired', code: 'loopback_timeout' }, "The sign-in couldn't come back to this computer directly. Sign in with the code below instead.", 'status'],
   ] as const)('in card chrome a loopback that ends in %s says why on the code screen too', async (_code, answer, line, role) => {
@@ -1574,16 +1589,12 @@ describe('KasLoginGate', () => {
     expect(choice).not.toHaveAccessibleDescription()
     fireEvent.click(choice)
     const form = await screen.findByTestId('kas-login-org-form', {}, { timeout: CHUNK_SETTLE_TIMEOUT_MS })
-    // The form is titled with the same name the button and the stored sign-in
-    // use, and the browser instruction stands on its own line.
+    // The form is titled with the same name the button and the stored sign-in use.
     expect(
       screen.getByRole('form', { name: 'Work account' }),
     ).toBe(form)
     expect(
       screen.getByText("Signs in directly with your organization's identity provider, not through AWS IAM Identity Center"),
-    ).toBeInTheDocument()
-    expect(
-      screen.getByText('Finish the sign-in in a browser on this computer.'),
     ).toBeInTheDocument()
     fireEvent.change(
       screen.getByLabelText('Work email domain or Kiro start URL (optional)'),

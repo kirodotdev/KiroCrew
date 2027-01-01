@@ -813,6 +813,15 @@ class _Patched:
 
 class TestRoute:
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("proves_live", [True, False])
+    async def test_read_reports_whether_the_host_proves_messages_live(self, proves_live):
+        with _Patched(), patch("kiro_crew.channel_host.host._HANDS_SECRET", proves_live):
+            async with TestClient(TestServer(_app())) as client:
+                response = await client.get(f"/api/members/{MOMO}/channels?member={MOMO}")
+                assert response.status == 200
+                assert (await response.json())["proves_live"] is proves_live
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("server", ["slack-momo", "slack-shared-old"])
     @pytest.mark.parametrize(
         ("outcome", "status", "code"),

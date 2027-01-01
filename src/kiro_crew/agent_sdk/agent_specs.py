@@ -399,6 +399,14 @@ def deferred_call_arguments(params: Any, server: str, tool: str) -> tuple[Any, b
     return _workspace_call_arguments(params, server, tool)
 
 
+def engine_tool_tags() -> frozenset[str]:
+    """The names after ``@`` in a ``tools`` entry that the engine reads as its own tag,
+    never as an MCP server (``acp.kas_engine_subagent_target``)."""
+    from kiro_crew.acp import kas_engine_subagent_target
+
+    return kas_engine_subagent_target._ENGINE_TAGS
+
+
 def remote_bridge_url(url: str) -> str:
     """*url* as KAS's header bridge dials it: a plain ``http`` loopback host in its
     canonical spelling, userinfo dropped (``acp.kas_env_launch.bridge_url``)."""

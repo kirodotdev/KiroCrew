@@ -18,6 +18,11 @@ Ownership is split on purpose:
   after the store pruned the record still shows where the card was and how it
   ended.
 
+A restart card is shown in every chat that asked for it
+(``change_card_restart.shown_in``), so each of those chats holds a row of it, and
+every status the store publishes, and a revision's new title, is folded into each
+of them, with each chat's crew log told once.
+
 The row is display-only (``history_projection.DISPLAY_ONLY_ROLES``): no
 model-bound reader carries it. The transcript is agent-writable, so nothing here
 READS authority back from a row -- the crew-log session id a status is written
@@ -63,19 +68,19 @@ _GUIDE_LIVE = frozenset({"offered", "active", "target_missing"})
 _TITLE_MAX = 300
 _SUMMARY_MAX = 300
 
-#: Which crew-log unit each proposal was written into, keyed ``(surface, id)``.
+#: Which crew-log unit each proposal was written into, keyed ``(surface, id, slot)``.
 #: Held in process ONLY: a row's meta lives in an agent-writable file, and a
 #: session id read back from it would aim a gateway-authored entry at another
 #: conversation's log. After a restart the slot's live session is used instead.
-_SIDS: OrderedDict[tuple[str, str], str] = OrderedDict()
+_SIDS: OrderedDict[tuple[str, str, str], str] = OrderedDict()
 _SIDS_MAX = 1024
 
-#: The status this process last logged per ``(surface, id)``, and whether a guide
-#: has been started. Bounded like ``_SIDS``; what it forgets falls back to the row.
-_LOGGED: OrderedDict[tuple[str, str], tuple[str, bool]] = OrderedDict()
+#: The status this process last logged per ``(surface, id, slot)``, and whether a
+#: guide has been started. Bounded like ``_SIDS``; what it forgets falls back to the row.
+_LOGGED: OrderedDict[tuple[str, str, str], tuple[str, bool]] = OrderedDict()
 
 
-def _note_logged(key: tuple[str, str], status: str, started: bool) -> None:
+def _note_logged(key: tuple[str, str, str], status: str, started: bool) -> None:
     _LOGGED[key] = (status, started)
     _LOGGED.move_to_end(key)
     while len(_LOGGED) > _SIDS_MAX:
@@ -88,11 +93,11 @@ def reset() -> None:
     _LOGGED.clear()
 
 
-def _remember_sid(surface: str, item_id: str, sid: str) -> None:
+def _remember_sid(key: tuple[str, str, str], sid: str) -> None:
     if not sid:
         return
-    _SIDS[(surface, item_id)] = sid
-    _SIDS.move_to_end((surface, item_id))
+    _SIDS[key] = sid
+    _SIDS.move_to_end(key)
     while len(_SIDS) > _SIDS_MAX:
         _SIDS.popitem(last=False)
 
@@ -103,8 +108,8 @@ def _slot_sid(slot: Any) -> str:
     return crew_log_emit.session_id_of(getattr(slot, "_acp_client", None))
 
 
-def _sid_for(surface: str, item_id: str, slot: Any) -> str:
-    return _SIDS.get((surface, item_id)) or (_slot_sid(slot) if slot is not None else "")
+def _sid_for(key: tuple[str, str, str], slot: Any) -> str:
+    return _SIDS.get(key) or (_slot_sid(slot) if slot is not None else "")
 
 
 def _clean(text: Any, limit: int) -> str:
@@ -132,10 +137,17 @@ def _get_slot(state: Any, slot_key: str) -> Any:
         return None
 
 
-async def load_conversation_window(state: Any, public: dict[str, Any]) -> None:
-    """Load the window of a card's or guide's conversation, with the read off the loop.
+def _shown_in(public: dict[str, Any]) -> list[str]:
+    """The chats holding a row of *public*: its own, and for a restart card each asker."""
+    from kiro_crew.change_card_restart import shown_in
 
-    Every ``record_*`` below reads that conversation's rows, so the async route
+    return sorted(key for key in shown_in(public) if key)
+
+
+async def load_conversation_window(state: Any, public: dict[str, Any]) -> None:
+    """Load the window of each conversation a card or guide is in, off the loop.
+
+    Every ``record_*`` below reads those conversations' rows, so the async route
     that calls one awaits this first: a tab restored as a sidebar row loads on a
     worker thread instead of inline on the loop. The record resolves the slot
     again afterwards, so a tab closed or replaced during the await is never the
@@ -143,14 +155,15 @@ async def load_conversation_window(state: Any, public: dict[str, Any]) -> None:
     """
     from kiro_crew.dashboard.state import load_window_off_loop
 
-    slot = _get_slot(state, str(public.get("slot_key") or ""))
-    if slot is None:
-        return
-    try:
-        await load_window_off_loop(slot)
-    except Exception:
-        # The record's own read retries the load and fails closed.
-        logger.warning("could not load a card's conversation off the loop", exc_info=True)
+    for key in _shown_in(public):
+        slot = _get_slot(state, key)
+        if slot is None:
+            continue
+        try:
+            await load_window_off_loop(slot)
+        except Exception:
+            # The record's own read retries the load and fails closed.
+            logger.warning("could not load a card's conversation off the loop", exc_info=True)
 
 
 def find_row(slot: Any, surface: str, item_id: str) -> dict[str, Any] | None:
@@ -239,6 +252,26 @@ def record_change_status(state: Any, card: dict[str, Any]) -> None:
         logger.warning("could not record a change card outcome", exc_info=True)
 
 
+def record_change_left(state: Any, card: dict[str, Any], slot_key: str, title: str) -> None:
+    """Fold the Decline of *slot_key*'s own lines of a joined restart card into that
+    chat's row, titled *title* (those lines); the card goes on in the other chats.
+    Never raises."""
+    try:
+        _record_status_in(
+            state,
+            SURFACE_CHANGE,
+            card,
+            slot_key,
+            str(card.get("id") or ""),
+            "cancelled",
+            None,
+            reason=None,
+            title=_clean(title, _TITLE_MAX),
+        )
+    except Exception:
+        logger.warning("could not record a declined restart card line", exc_info=True)
+
+
 # ── guides ──
 
 
@@ -310,8 +343,8 @@ def _record_proposed(
     meta = _row_meta(surface, item_id, slot_key, title=title, status=status, **fields)
     mid = _append_row(slot, title or str(fields.get("kind") or "") or item_id, meta)
     sid = _slot_sid(slot)
-    _remember_sid(surface, item_id, sid)
-    _note_logged((surface, item_id), status, False)
+    _remember_sid((surface, item_id, slot_key), sid)
+    _note_logged((surface, item_id, slot_key), status, False)
     if surface == SURFACE_CHANGE:
         crew_log_emit.on_card_proposed(
             sid,
@@ -353,6 +386,24 @@ def record_change_shown_again(state: Any, card: dict[str, Any]) -> str:
         return ""
 
 
+def record_change_asked_again(state: Any, card: dict[str, Any]) -> None:
+    """Show a pending card at the end of the conversation of a chat that asked for it
+    again (a join of the restart card): a first row there, else the row again below
+    the ask, as a repeated proposal does (``record_change_shown_again``). The earlier
+    row stays as it stands, a declined one too; a later outcome folds into the newest
+    row. Never raises."""
+    try:
+        slot = _get_slot(state, str(card.get("slot_key") or ""))
+        held = slot is not None and find_row(slot, SURFACE_CHANGE, str(card.get("id") or ""))
+    except Exception:
+        logger.warning("could not read a change card's row in its conversation", exc_info=True)
+        return
+    if held:
+        record_change_shown_again(state, card)
+    else:
+        record_change_proposed(state, card)
+
+
 def _record_status(
     state: Any,
     surface: str,
@@ -363,26 +414,53 @@ def _record_status(
     *,
     reason: str | None = None,
 ) -> None:
+    # A change card's row also redraws its title: a joined restart card's grows.
+    title = _clean(public.get("title"), _TITLE_MAX) if surface == SURFACE_CHANGE else None
+    for slot_key in _shown_in(public) if item_id else ():
+        _record_status_in(
+            state, surface, public, slot_key, item_id, status, summary, reason=reason, title=title
+        )
+
+
+def _record_status_in(
+    state: Any,
+    surface: str,
+    public: dict[str, Any],
+    slot_key: str,
+    item_id: str,
+    status: str,
+    summary: str | None,
+    *,
+    reason: str | None,
+    title: str | None,
+) -> None:
+    """Fold *status* into *slot_key*'s row of the card or guide, and its crew log."""
     from kiro_crew.crew_log import emit as crew_log_emit
 
-    slot = _get_slot(state, str(public.get("slot_key") or ""))
-    row = find_row(slot, surface, item_id) if slot is not None and item_id else None
-    row_status = (((row or {}).get("meta") or {}).get("card") or {}).get("status")
-    if row is not None and row_status != status:
-        _patch_row(state, slot, row, {"status": status, "summary": summary, "reason": reason})
+    slot = _get_slot(state, slot_key)
+    row = find_row(slot, surface, item_id) if slot is not None else None
+    held = ((row or {}).get("meta") or {}).get("card") or {}
+    row_status = held.get("status")
+    if row is not None and (row_status != status or (title and held.get("title") != title)):
+        _patch_row(
+            state,
+            slot,
+            row,
+            {"status": status, "summary": summary, "reason": reason, "title": title or None},
+        )
     # The log records what the STORE reported, row or no row: a conversation whose
     # live window does not hold the row still has a log the outcome belongs in.
     # Deduplicated against what this process last logged (or, after a restart, what
     # the row last recorded), so a re-broadcast of a finished card -- a dismiss, a
     # re-read -- is not a second outcome.
-    key = (surface, item_id)
+    key = (surface, item_id, slot_key)
     logged = _LOGGED.get(key)
     last = logged[0] if logged else row_status
     started = logged[1] if logged else row_status not in (None, _PROPOSED[surface])
     if last == status:
         return
     _note_logged(key, status, started or status == "active")
-    sid = _sid_for(surface, item_id, slot)
+    sid = _sid_for(key, slot)
     if surface == SURFACE_CHANGE:
         if status in _CHANGE_FINISHED:
             revision = public.get("revision")

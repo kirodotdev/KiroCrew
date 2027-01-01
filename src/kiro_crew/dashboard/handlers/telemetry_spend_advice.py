@@ -30,6 +30,13 @@ MIN_MODEL_TURNS = 5
 MIN_PRICE_RATIO = 2.0
 
 
+def _share_pct(share: float) -> float:
+    """``share`` to one decimal, kept under 100 while it is: rounding alone sends 99.95% up
+    as ``100.0``, the one value that says every credit in the window went there."""
+    pct = round(share, 1)
+    return 99.9 if pct >= 100 > share else pct
+
+
 def spend_advice(
     total: float,
     high_context: float,
@@ -47,9 +54,7 @@ def spend_advice(
 
     share = high_context / total * 100
     if share >= MIN_SHARE_PCT:
-        out.append(
-            {"id": "high_context", "share_pct": round(share, 1), "tokens": HIGH_CONTEXT_TOKENS}
-        )
+        out.append({"id": "high_context", "share_pct": share, "tokens": HIGH_CONTEXT_TOKENS})
 
     # A blank model is recorded as "unknown": not a model a person could pick.
     priced = {
@@ -66,11 +71,12 @@ def spend_advice(
                 out.append(
                     {
                         "id": "costly_model",
-                        "share_pct": round(share, 1),
+                        "share_pct": share,
                         "model": dearest,
                         "cheaper_model": cheapest,
                         "ratio": round(priced[dearest] / priced[cheapest], 1),
                     }
                 )
 
-    return sorted(out, key=lambda a: -float(a["share_pct"]))
+    out.sort(key=lambda a: -float(a["share_pct"]))
+    return [{**a, "share_pct": _share_pct(a["share_pct"])} for a in out]

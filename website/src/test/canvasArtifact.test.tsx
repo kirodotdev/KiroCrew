@@ -524,6 +524,25 @@ describe('a canvas never loses or overwrites work', () => {
     expect(answer).toBe(true)
   })
 
+  it('an exit that asked about a failed save goes on once its edits are discarded', async () => {
+    updateArtifact.mockRejectedValueOnce(new Error('offline'))
+    const goOn = vi.fn()
+    let mayLeave: (resume?: () => void) => boolean = () => true
+    function Probe() { mayLeave = useMayLeaveForNavigation(); return null }
+    render(wrap(
+      <NavigationLeaveGuardProvider>
+        <CanvasArtifactBody artifact={art(serializeCanvas(emptyCanvas()))} isCurrent />
+        <Probe />
+      </NavigationLeaveGuardProvider>,
+    ))
+    addSticky()
+    await act(async () => { await vi.advanceTimersByTimeAsync(800) })
+    act(() => { mayLeave(goOn) })
+    expect(goOn).not.toHaveBeenCalled()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Discard changes' })) })
+    expect(goOn).toHaveBeenCalledTimes(1)
+  })
+
   it('undo after the canvas changed elsewhere cannot write the old canvas back', async () => {
     updateArtifact.mockResolvedValueOnce({ content_token: 't2' })
     const { rerender } = render(wrap(<CanvasArtifactBody artifact={art(serializeCanvas(emptyCanvas()))} isCurrent />))

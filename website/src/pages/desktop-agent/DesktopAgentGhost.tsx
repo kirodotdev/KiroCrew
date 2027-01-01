@@ -11,29 +11,19 @@
  * (`ringPlays`, played through `desktopAgentMotion.ts`); each animated ring
  * rests in a still form under reduced motion.
  *
- * The art and the ring are one element on the panel's surface
- * (`SurfaceGhost`), in the orb's 36 pt spot at the surface's top left, so
- * they stay put while the surface changes around them. Each face puts its own
- * control in that spot, under the art (`OrbButton`): the icon's own,
- * which opens what it stands for, Type instead while it listens, and Steps on a run's
- * faces, which opens the run, or closes it once open. The typing face has
- * room only there. A face whose orb opens the run says so with a small
- * chevron after its words (`OpenCue`).
+ * The art and the ring are one element on the icon (`SurfaceGhost`), over its
+ * button (`OrbButton`), which opens what the icon stands for. The icon is there
+ * whatever stands beside it, so they stay put while the pill changes.
  */
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react'
 import { AnimatePresence, motion, useAnimationControls, useIsPresent } from 'framer-motion'
-import { ArrowUp, Bell, Check, ChevronDown, ChevronUp, Circle, Mic, Pause, Square, TriangleAlert, Volume2, type LucideIcon } from 'lucide-react'
+import { Bell, Check, Circle, Mic, Pause, Square, TriangleAlert, Volume2, type LucideIcon } from 'lucide-react'
 import { GHOST_POSE_URLS } from '../../components/GhostPoses'
-import { Btn, IconButton } from '../../components/ui'
-import { useReducedMotion } from '../../hooks/useReducedMotion'
-import { fmtUnit } from '../../i18n/format'
-import { i18nT } from '../../i18n/t'
+import { IconButton } from '../../components/ui'
 import { GHOST_POSE, type GhostMood } from './desktopAgentIsland'
 import type { IconMark, OrbRing as OrbRingKind } from './orbRuling'
-import { FOLLOW_UP_MS } from './handsFree'
 import { SET_AT_ONCE, useMotionPlays, useSummonEntrance, type MotionPlay } from './desktopAgentMotion'
 import { actAs, type Act } from './desktopAgentActs'
-import { carryAs } from './useFocusCarry'
 
 /** How the ghost moves while nothing else says it. */
 export type GhostLife = 'none' | 'rest' | 'work' | 'voice' | 'joy'
@@ -108,15 +98,10 @@ function useStir(root: { readonly current: HTMLElement | null }, life: GhostLife
 
 /** The light around the icon's edge: with each stir it swells, and one soft
  *  glint goes round. Behind the ghost and inside the edge, so the window needs
- *  no room around the icon for it. The ground comes in once a face that closes
- *  over it has drawn back. */
-const GROUND_IN: readonly MotionPlay[] = [{ frames: { opacity: [0, 1] }, options: { duration: 0.2, delay: 0.22, ease: 'easeOut' } }]
-const PLAIN: readonly MotionPlay[] = [{ frames: { opacity: 1 }, options: SET_AT_ONCE }]
-const lightPlays = (still: boolean): readonly MotionPlay[] => (still ? PLAIN : GROUND_IN)
-function EdgeLight({ still, glint }: { still: boolean; glint: boolean }) {
-  const scope = useMotionPlays<HTMLSpanElement, boolean>(lightPlays, still)
+ *  no room around the icon for it. */
+function EdgeLight({ glint }: { glint: boolean }) {
   return (
-    <span ref={scope} className={`pointer-events-none absolute inset-0 rounded-full ${still ? '' : 'opacity-0'}`} data-desktop-agent-light="" data-testid="desktop-agent-light">
+    <span className="pointer-events-none absolute inset-0 rounded-full" data-desktop-agent-light="" data-testid="desktop-agent-light">
       <i data-tint="" />{glint && <><i data-glow="" data-stirs="glow" /><i data-glint="" data-stirs="glint" /></>}
     </span>
   )
@@ -282,7 +267,7 @@ export function OrbRing({ ring, level = 0, still }: { ring: OrbRingKind; level?:
   const plays: RingMotion = still ? 'still' : ring
   const scope = useMotionPlays<HTMLSpanElement, RingMotion>(ringPlays, plays)
   if (ring === 'none') return null
-  const style = ring === 'hearing' ? ({ '--da-ring-w': `${hearingWidth(level)}px` } as CSSProperties) : undefined
+  const style = ring === 'hearing' || ring === 'speaking' ? ({ '--da-ring-w': `${hearingWidth(level)}px` } as CSSProperties) : undefined
   // The done ring starts open, so its first frame does not show it closed
   // before it draws: its circle takes the offset from the box.
   return (
@@ -310,8 +295,6 @@ export interface SurfaceGhostProps {
   life?: GhostLife
   /** The icon's mark; none on a face, whose words and controls say it. */
   mark?: IconMark
-  /** The icon's own ground and, at rest, the light around its edge. */
-  light?: boolean
   /** Counts the pulses asked for; 0 is none. */
   pulse?: number
   ring?: OrbRingKind
@@ -321,19 +304,19 @@ export interface SurfaceGhostProps {
   summons?: number
 }
 
-/** The ghost and its ring on the surface, over each face's control in the
- *  orb's spot. Clicks go through them to that control. Each summons brings
+/** The ghost and its ring on the icon, over its button. Clicks go through them
+ *  to it. Each summons brings
  *  them in, 6 pt down and from .6 of their size about the orb's center
- *  (`useSummonEntrance`), while the surface takes the face's size. Nothing
+ *  (`useSummonEntrance`), while the pill takes its face's size. Nothing
  *  measures this spot, so the move never changes the size the window is
  *  told. */
-export function SurfaceGhost({ mood, still, life = 'none', mark = 'none', light = false, pulse = 0, ring = 'none', level = 0, summons = 0 }: SurfaceGhostProps) {
+export function SurfaceGhost({ mood, still, life = 'none', mark = 'none', pulse = 0, ring = 'none', level = 0, summons = 0 }: SurfaceGhostProps) {
   const entrance = useSummonEntrance<HTMLSpanElement>(summons, still)
-  const lit = light && ring === 'none'
+  const lit = ring === 'none'
   const away = useStir(entrance, life, !still && (life === 'rest' || (life === 'none' && lit)))
   return (
-    <span ref={entrance} aria-hidden="true" className="pointer-events-none absolute top-0 left-0 z-10 inline-flex size-9 items-center justify-center" data-testid="desktop-agent-ghost-spot" data-desktop-agent-ghost-spot="">
-      {light && <EdgeLight still={still} glint={lit} />}
+    <span ref={entrance} aria-hidden="true" className="pointer-events-none absolute top-0 left-0 z-10 inline-flex size-9 [zoom:var(--da-orb-zoom)] items-center justify-center" data-testid="desktop-agent-ghost-spot" data-desktop-agent-ghost-spot="">
+      <EdgeLight glint={lit} />
       <OrbRing ring={ring} level={level} still={still} />
       {/* The art gives the mark its room. */}
       <span className="inline-flex transition-transform duration-200 motion-reduce:transition-none" style={{ transform: mark === 'none' || mark === 'draft' ? 'none' : 'translate(-1.5px, -1.5px) scale(0.94)' }}>
@@ -344,141 +327,22 @@ export function SurfaceGhost({ mood, still, life = 'none', mark = 'none', light 
   )
 }
 
-/** A control in the orb's spot: a 36 pt circle under the ghost's art, named
- *  for what a press does. It sits at the face's top left by position, so it
- *  can come last in the face's order (after Stop). *wide*: it is its whole row
- *  (an `isolate` box), under the row's other controls. Its press is its own,
- *  and the second click of a double-click, whose first changed the face, is
- *  none. */
-export function OrbButton({ label, onPress, act, note, expanded, wide = false, orbRef, testId }: { label: string; note?: string; onPress: () => void; act: Act; expanded?: boolean; wide?: boolean; orbRef?: Ref<HTMLButtonElement>; testId: string }) {
+/** The icon's button: a circle as large as the icon under the ghost's art, named
+ *  for what a press does. Its press is its own, and the second click of a
+ *  double-click, whose first changed the face, is none. */
+export function OrbButton({ label, onPress, act, note, orbRef, testId }: { label: string; note?: string; onPress: () => void; act: Act; orbRef?: Ref<HTMLButtonElement>; testId: string }) {
   return (
     <IconButton
       ref={orbRef}
       aria-label={label}
       aria-description={note}
-      aria-expanded={expanded}
       title={label}
       onPointerDown={e => e.stopPropagation()}
       onClick={e => { e.stopPropagation(); if (e.detail !== 2) onPress() }}
-      className={`absolute top-0 left-0 rounded-full p-0 hover:bg-transparent ${wide ? '-z-10 size-full' : 'size-9'}`}
+      className="absolute top-0 left-0 size-(--da-orb) rounded-full p-0 hover:bg-transparent"
       {...actAs(act)}
       data-desktop-agent-orb=""
       data-testid={testId}
     />
-  )
-}
-
-/** The small chevron after a face's words that says a press opens the run:
- *  on every face whose orb opens it. Pointing up (*open*) at the
- *  end of the opened run's head row, it says a press on that row closes it.
- *  Decorative: the orb's name and its `aria-expanded` say the same. */
-export function OpenCue({ open = false, className = '' }: { open?: boolean; className?: string }) {
-  const Chevron = open ? ChevronUp : ChevronDown
-  return <Chevron size={11} className={`pointer-events-none shrink-0 text-muted ${className}`} aria-hidden="true" data-testid="desktop-agent-open-cue" />
-}
-
-/** The time words kept until *until* have left, in ms. */
-const keptFor = (until: number) => Math.min(FOLLOW_UP_MS, Math.max(0, until - Date.now()))
-
-/** The kept-words line runs out as the words go at *until*, from as much of it
- *  as their time left is of `FOLLOW_UP_MS`. */
-const drainPlays = (until: number): MotionPlay[] => [
-  { frames: { scaleX: [keptFor(until) / FOLLOW_UP_MS, 0] }, options: { duration: keptFor(until) / 1000, ease: 'linear' } },
-]
-
-/** The 2 pt line under kept words. Decorative, and never drawn under reduced
- *  motion. */
-function DrainLine({ until }: { until: number }) {
-  const scope = useMotionPlays<HTMLSpanElement, number>(drainPlays, until)
-  return (
-    <span
-      ref={scope}
-      aria-hidden="true"
-      className="pointer-events-none absolute inset-x-2 -bottom-1 h-0.5 origin-left rounded-full bg-accent/45"
-      data-desktop-agent-drain=""
-      data-testid="desktop-agent-take-heard-expiry"
-    />
-  )
-}
-
-/** What becomes of kept words, and when: they go away, counted down to
- *  *until*, a part of a second as a whole one. */
-function GoesAway({ until }: { until: number }) {
-  // Counts the looks, so a look a moment early is followed by another.
-  const [look, setLook] = useState(0)
-  const left = Math.max(1, Math.ceil(keptFor(until) / 1000))
-  useEffect(() => {
-    if (left <= 1) return
-    const timer = setTimeout(() => setLook(n => n + 1), Math.max(1, keptFor(until) - (left - 1) * 1000))
-    return () => clearTimeout(timer)
-  }, [look, left, until])
-  return <span aria-hidden="true" className="tabular-nums" data-testid="desktop-agent-take-heard-left">{i18nT('desktopAgent.panel.kept_goes', { time: fmtUnit(left, 'second') })}</span>
-}
-
-/** While words the session judged not meant for the agent are kept, the one
- *  control that takes them as meant for it: Send with the kept words, quoted,
- *  which are its name, so the press sends words the person can read, and a
- *  small accent arrow. It is as wide as its row and takes two lines, so a
- *  sentence reads in full; a longer one is cut there, whole in the name and
- *  the native tooltip. Not sent, over it, is its status: what the words are
- *  now, and in its name and its tooltip what becomes of them. After it stands
- *  the same in words, with the seconds left (`GoesAway`), so nobody takes the
- *  end of the time for the moment they are sent. A 2 pt line under it runs out
- *  over the time they have left. Both read *until*, when the words go: a face
- *  that comes meanwhile draws them anew, and goes on where the last one was
- *  (each *until* is a hold of its own). Under reduced motion no line is drawn. Its press is its own,
- *  so a face's own press does not open the run under it. Gone with its press,
- *  it leaves its keys to the voice's stop, and it never takes another's
- *  (`useFocusCarry`). */
-export function TakeHeard({ words, until, onTake }: { words: string; until: number; onTake: () => void }) {
-  const still = useReducedMotion()
-  const name = i18nT('desktopAgent.panel.take_heard_words', { words })
-  const dropped = i18nT('desktopAgent.panel.not_sent_dropped')
-  // Only words just heard come in; the same words on another face are there.
-  const [comesIn] = useState(() => !still && keptFor(until) > FOLLOW_UP_MS - POSE_CHANGE.duration * 1000)
-  return (
-    <>
-      <div className="flex items-center gap-1 pb-1 pl-1.5 text-[11px] leading-4 text-muted">
-        <span
-          role="status"
-          aria-label={dropped}
-          title={dropped}
-          className="shrink-0 whitespace-nowrap"
-          data-testid="desktop-agent-take-heard-held"
-        >
-          <span className="sr-only">{dropped}</span>
-          <span aria-hidden="true">{i18nT('desktopAgent.panel.not_sent')}</span>
-        </span>
-        <span aria-hidden="true">·</span>
-        <GoesAway key={until} until={until} />
-      </div>
-      <div className="relative">
-        <Btn
-          type="button"
-          title={name}
-          aria-label={name}
-          onPointerDown={e => e.stopPropagation()}
-          onClick={e => { e.stopPropagation(); onTake() }}
-          className="min-h-6.5 w-full justify-between gap-1.5 rounded-[13px] border-none bg-accent-subtle py-0.75 pr-1 pl-2.75 text-left text-[13px] leading-4.5 font-medium whitespace-normal text-accent hover:bg-accent-subtle"
-          {...carryAs('take')}
-          {...actAs('send-heard', until)}
-          data-testid="desktop-agent-take-heard"
-        >
-          <motion.span
-            className="line-clamp-4 min-w-0 break-words"
-            initial={comesIn ? { opacity: 0, x: -4 } : false}
-            animate={{ opacity: 1, x: 0 }}
-            transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-            data-testid="desktop-agent-take-heard-words"
-          >
-            {name}
-          </motion.span>
-          <span aria-hidden="true" className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-accent text-accent-fg">
-            <ArrowUp size={11} strokeWidth={2.5} />
-          </span>
-        </Btn>
-        {!still && <DrainLine key={until} until={until} />}
-      </div>
-    </>
   )
 }

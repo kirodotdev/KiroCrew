@@ -470,7 +470,7 @@ class TestRunYoloCommand:
         monkeypatch.setattr(
             grant,
             "activate",
-            lambda source: ActivationResult(
+            lambda source, **_kw: ActivationResult(
                 active=False, ttl=0, source=source, activated_at_iso=""
             ),
         )
@@ -534,9 +534,9 @@ class TestRunYoloCommand:
         ran_on: list[int] = []
         original = grant.activate
 
-        def _recording(source: str) -> Any:
+        def _recording(source: str, **kwargs: Any) -> Any:
             ran_on.append(threading.get_ident())
-            return original(source)
+            return original(source, **kwargs)
 
         monkeypatch.setattr(grant, "activate", _recording)
 

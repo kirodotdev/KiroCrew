@@ -19,7 +19,11 @@ The choice of proxy is made here, from the environment the engine gets or the Wi
 macOS settings (:func:`kiro_crew.http_proxy.child_proxy`). It reaches the preload in one
 variable, :data:`CONFIG_ENV`, which the preload deletes before the engine runs, so what
 the engine starts inherits the same environment as without a proxy. With no proxy, a
-SOCKS proxy only, or an operator's own ``NODE_USE_ENV_PROXY=1``, nothing is added.
+SOCKS proxy only, or an operator's own ``NODE_USE_ENV_PROXY=1``, no preload is added.
+
+The engine's service client reads the proxy variables itself, and takes a value written
+``host:port`` for an ``https`` proxy. So the engine gets such a value with ``http://`` in
+front (:func:`kiro_crew.http_proxy.with_proxy_scheme`), and what it starts inherits that.
 """
 
 from __future__ import annotations
@@ -31,7 +35,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote_to_bytes, urlsplit
 
 from kiro_crew.acp.kas_key_preload import preload_dir, with_preload, write_preload
-from kiro_crew.http_proxy import child_proxy, proxy_label
+from kiro_crew.http_proxy import child_proxy, proxy_label, with_proxy_scheme
 from kiro_crew.mcp_remote_route import LOCAL_HOST_SUFFIXES, LOCAL_LOOKUP_SECS
 
 if TYPE_CHECKING:
@@ -234,7 +238,9 @@ __IS_INNER__
 def apply(
     argv: list[str], ctx: SpawnContext, machine: MachineAuth | None = None
 ) -> tuple[list[str], dict[str, str]]:
-    """*argv* with the preload, and the variable it reads; *argv* and ``{}`` without a proxy.
+    """*argv* with the preload, and the variables to set for it and the engine's own client.
+
+    Without a proxy, *argv* and ``{}``.
 
     Judged on the environment the launch builds for the child: the gateway's, ``agent.env``,
     then the runtime's own, less the names *machine* drops. Blocking (config, OS proxy
@@ -248,17 +254,19 @@ def apply(
     env = {**ctx.environ, **agent_env, **(ctx.extra_env or {})}
     if machine is not None:
         drop_engine_env(env, machine)
+    schemes = with_proxy_scheme(env)
+    env.update(schemes)
     if env.get(_NODE_USE_ENV_PROXY) == "1":
-        return argv, {}
+        return argv, schemes
     chosen = child_proxy(env)
     if chosen is None:
-        return argv, {}
+        return argv, schemes
     proxy, bypass = chosen
     try:
         preload = write_preload(preload_dir() / PRELOAD_NAME, _PRELOAD)
     except OSError as exc:
         logger.warning("the engine starts without the HTTP proxy: %s", exc)
-        return argv, {}
+        return argv, schemes
     try:
         config = _config(proxy, bypass)
     except ValueError as exc:  # its text can hold a part of the password
@@ -266,8 +274,8 @@ def apply(
             "the engine starts without the HTTP proxy: its address cannot be read (%s)",
             type(exc).__name__,
         )
-        return argv, {}
-    return with_preload(argv, preload), {CONFIG_ENV: json.dumps(config)}
+        return argv, schemes
+    return with_preload(argv, preload), {**schemes, CONFIG_ENV: json.dumps(config)}
 
 
 def _config(proxy: str, bypass: list[dict[str, Any]]) -> dict[str, Any]:

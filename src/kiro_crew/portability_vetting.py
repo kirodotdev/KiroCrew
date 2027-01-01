@@ -369,7 +369,7 @@ def _sanitize_imported_crons(
        the job, and so does the vet itself raising — an unverifiable command must
        not be scheduled.
 
-    3. A job that survives with a ``command``, and any job naming a ``script``,
+    3. A job that survives with a ``command``, and any job naming a ``script`` or app ``hook``,
        is imported DISABLED (``user_paused``) rather than live, and reported as
        PAUSED, not rejected. The vet bounds what a command may do, not whether the
        user asked for THIS command on THIS machine, and a ``script`` cannot be
@@ -580,7 +580,7 @@ def _sanitize_cron_text(
         # that works in apps, as an ordinary job: the person's yes was given to that install.
         in_apps = job.pop("works_in_apps", None)
         changed = changed or in_apps is not None
-        if (command or script or in_apps) and not job.get("user_paused", False):
+        if (command or script or job.get("hook") or in_apps) and not job.get("user_paused", False):
             job["user_paused"] = True
             job["user_pause_requested"] = True
             job["enabled"] = False
@@ -590,7 +590,7 @@ def _sanitize_cron_text(
             _log_cron_denial(
                 "settings_import",
                 refusal
-                or "Error: an imported job that runs a command or script, or works in apps, is "
+                or "Error: an imported job that runs a command, script or hook, or works in apps, is "
                 "restored paused until it is enabled by hand",
             )
         # A message-only job stays live because it only prompts an agent; its env

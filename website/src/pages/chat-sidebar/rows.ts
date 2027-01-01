@@ -689,11 +689,12 @@ function makeDimensions(
     const container = folderOf(slot)
     if (search.scope && !(container && search.scope.has(container))) return false
     if (!searching) return true
-    const q = search.text.toLowerCase()
+    const text = search.text.trim()
+    const q = text.toLowerCase()
     // The row's own CONTAINER matched by name: the query named the folder, so
     // everything filed in it is what was asked for.
     if (search.folderMatches && container && search.folderMatches.has(container)) return true
-    const titleMatch = includesFolded(slot.title || '', search.text)
+    const titleMatch = includesFolded(slot.title || '', text)
     // Both id spellings match by PREFIX, so progressive typing works while an
     // interior run of the digits -- an accident, not an id -- does not.
     const sourceMatch = (slot.source_links ?? []).some(link =>
@@ -705,7 +706,7 @@ function makeDimensions(
       return (key !== null && searchRanks.has(key)) || titleMatch || sourceMatch
     }
     return sourceMatch
-      || includesFolded((slot.title || '') + slot.key + (slot.agent || ''), search.text)
+      || includesFolded((slot.title || '') + slot.key + (slot.agent || ''), text)
   }
   // While searching, the tag and status `hides` answer only for a row the SEARCH
   // drops. List membership (`excluded`) is the wrong test there: the model, creator

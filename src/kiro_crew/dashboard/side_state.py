@@ -73,10 +73,11 @@ class SideState:
     gen: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     #: The binding the live side session was created under, as
     #: ``(derived agent name, cwd, derived-spec digest)``, plus
-    #: ``"memory_withheld"`` while the parent chat is incognito or temporary —
+    #: ``"memory_withheld"`` while the parent chat is incognito or temporary, plus
+    #: the chat's model and effort where it has them (``side_model_pick``) —
     #: set by ``_run_side_turn`` after ``get_or_create``. A later turn whose
-    #: binding differs (the slot's project or agent changed, the base spec changed
-    #: so the derived spec's content did, or the parent was tightened) destroys
+    #: binding differs (the slot's project, agent, model or effort changed, the base
+    #: spec changed so the derived spec's content did, or the parent was tightened) destroys
     #: the session first: kiro-cli loads the spec at spawn, so a retained
     #: session would keep running under the old agent, in the old cwd, with the
     #: old grants. ``None`` = no live session has been bound through this

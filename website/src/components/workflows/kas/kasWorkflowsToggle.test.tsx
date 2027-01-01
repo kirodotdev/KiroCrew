@@ -149,9 +149,6 @@ describe('Kiro Workflows on Kiro Agent — the single Feature Previews toggle', 
     renderSection()
     expect(await openSwitch()).toBeInTheDocument()
   })
-  it('says open chats pick up the change on their next session', () => {
-    expect(i18nT('pages.developer.featurePreviewsTab.kas_workflows_desc')).toMatch(/next session/i)
-  })
 })
 
 describe('useKasWorkflowsEnabled — gateway answer, no localStorage', () => {

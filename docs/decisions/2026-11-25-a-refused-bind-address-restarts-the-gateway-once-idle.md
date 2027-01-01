@@ -1,5 +1,6 @@
 # A live policy refresh that refuses the gateway's bind address restarts the gateway once it is idle
 
+Summary: When a policy refresh no longer permits the address the gateway listens on, the gateway keeps serving until it is idle and then restarts so the narrowed address applies, never forcing it while work runs and checking again on a capped backoff; if, once idle, that restart cannot run, it stops with status 77. Supersedes, in part, the 2026-11-10 entry's rule that no unattended path restarts a running gateway, for this restart only.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-25
 Supersedes: 2026-11-10-updates-never-restart-a-running-gateway.md (in part, for its rule that no unattended path restarts a running gateway, and only for the restart below once the gateway is idle after a policy refresh refuses its bind address; an update a person armed applies at that start, as at any start; every other rule of that entry stands, and no update path restarts a running gateway)

@@ -33,7 +33,7 @@ function enString(path: string): string {
  * cannot creep back.
  */
 const FEATURE_NAME_KEYS = [
-  'pages.developer.featurePreviewsTab.kas_workflows_desc',
+  'pages.developer.featurePreviewsTab.kas_workflows',
 ] as const
 
 /** The old feature-name forms, in any case: "Kiro Agent workflow(s)" and

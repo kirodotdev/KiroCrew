@@ -1,5 +1,6 @@
 # A session card can hide its agent name, and the rest of that line moves beside the title where it fits
 
+Summary: Settings > Chat > Sessions has "Show Agent Name on Session Cards", on by default and kept per browser; off drops the agent name, and where the rest of that line fits beside the title it moves there with the time, so the card loses a row; Conductor mode, crewmate, remote, Members-page, conductor and code-channel rows and rows with linked items keep that line.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-28
 
