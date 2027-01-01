@@ -27,6 +27,11 @@ _REASON_NO_WINDOW_OPEN = (
     "'{app}' is running and has no window open, so there is nothing to read or to act on. "
     "computer_launch_app opens one in most apps; else ask the user to open the window"
 )
+#: Ends the answer to a launch of an app that is open and not in front.
+LAUNCH_STAYED = (
+    " It was not brought to the front. If the user asked to open it, to see it or to go back to "
+    "it, run AXRaise on its window with computer_perform_action."
+)
 # Keyboard input whose addressed element could not be focused. ACTIONABLE on purpose
 # (it names the fix) because the alternative — typing into whatever the app happened
 # to have focused — is how a keystroke reaches a password field that

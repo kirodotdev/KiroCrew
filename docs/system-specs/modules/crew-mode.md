@@ -4528,7 +4528,7 @@ view: a stage opened for another of its sessions closes the older one.
   `member_goals.HEARTBEAT_INTERVALS` (10, 30, 60, 120, 240 minutes; anything
   else is refused `invalid_interval`, and a stored value outside the list reads
   as 60), and its one schedule (`goal-heartbeat:<slug>`, removed with the
-  Bot by `crew_removal._remove_goal_check_ins` like the others) runs on the
+  Bot like the others) runs on the
   clock's marks (`goal_reminder.cron_expr_for`: `*/10 * * * *`, `*/30 * * * *`,
   `0 * * * *`, `0 */2 * * *`, `0 */4 * * *`), never at the shared time of day. Its active
   hours (`member_goals_hours.active_hours`), `active_from` (a whole hour, 0-23)
@@ -4709,9 +4709,15 @@ scrubs every reading the record holds. The goal
 and key-results compare-and-sets accept the scrubbed form the page was shown as
 `expected`, and a saved string that is exactly the scrubbed form of the stored one
 keeps the stored text (`member_goals.keep_unscrubbed`), so saving one milestone
-never replaces another's real text with redaction placeholders. Deleting a Bot removes its check-in schedules
-(`crew_removal._remove_goal_check_ins`) unless another live crew still derives
-the slug; the goal record stays, like the rules file. The other schedules that wake the
+never replaces another's real text with redaction placeholders. With a cron store, when each step works
+and no other live crew derives the slug, deleting a Bot removes those of its check-in schedules
+that the delete's listing of the store holds
+(`crew_removal._remove_goal_check_ins`, or for the route's delete the step inside
+`crew_removal._delete_crew_member` described below). A check-in or another schedule of the
+deleted Bot can stay after a delete, for one when the cron store is busy for the whole delete; see
+`_remove_slug_things` inside `crew_removal._delete_crew_member`, `crew_removal._remove_goal_check_ins`
+and `member_schedules.pause_member_schedules`. The goal record stays,
+like the rules file. The other schedules that wake the
 Bot (`bot_pause.runs_as_bot_alone`, so a Crew API schedule that stores only its name too) are
 paused and kept (`member_schedules.pause_member_schedules`, by the same rule about the
 slug): every run would fail. One that selects no Bot and whose name is also an agent the
@@ -4719,12 +4725,26 @@ person or its project has installed, readable now and no Bot's private copy, run
 stays on (`member_schedules._runs_without_the_bot`), as a schedule made for a Bot of the older
 agent sync does; a Crew API schedule must also pass the judgement each of its runs starts
 with. The deleted Bot's own file, which stays in `mates/agents`, never counts. A reminder, a
-script, a command and an app's schedule run no turn of the Bot and stay on. One that cannot be paused does not keep the others on. Every removal of a Bot
-runs both through `crew_removal._remove_member_leftovers`: the route,
-`kirocrew agent delete`, the `POST /api/agents/sync` prune of a package Bot
-whose spec is gone, the startup prune of never-chatted generated mates, and an
-app retiring a Bot of its own (`ctx.members.retire`), which runs the route's own
-delete (`crew_removal._delete_crew_member`) armed with the Bot's `member_id`.
+script, a command and an app's schedule run no turn of the Bot and stay on. One that cannot be paused does not keep the others on. Which code runs
+the two steps depends on who removes the Bot. `kirocrew agent delete`, the
+`POST /api/agents/sync` prune of a package Bot whose spec is gone and the startup prune of
+never-chatted generated mates run both through `crew_removal._remove_member_leftovers`.
+The route (`DELETE /api/agents/{name}`) and an app retiring a Bot of its own
+(`ctx.members.retire`, which runs the route's own delete armed with the Bot's `member_id`)
+run both in `crew_removal._delete_crew_member`. With a cron store, when each step works and
+no other live crew derives the slug, the worker that removes the record lists the store and
+removes the Bot's check-in schedules that listing holds
+before it gives `memory_store_namespace_lock` back: a `kirocrew agent create` in another process
+commits its record under that lock (`memory_stores.persist_member_config`), so it cannot
+land between the record's removal and the removal of the schedules. With a cron store, when
+that listing worked, the route's delete hands the ids the listing held (`only=`) to a
+`pause_member_schedules` call it makes after the lock is given back, so that pause turns off no
+schedule whose id is not among them: one made later may belong to
+a Bot made since on the same slug. With a cron store, the route's delete hands no ids
+(`only=None`) to a pause call it makes when that listing was not made or did not work,
+so that pause leaves no schedule out by its id. The route's delete hands no cron store to a
+`_remove_member_leftovers` call it makes, so that teardown runs neither the check-in removal nor
+the pause. With no cron store, no delete runs either step.
 
 Since such a Bot has a goal and no description, the Profile card's About
 shows its first goal, marked **From the goal**, while the description is

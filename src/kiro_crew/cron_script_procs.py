@@ -591,7 +591,7 @@ def _once_more_after_a_config_save(run: Callable[_P, dict]) -> Callable[_P, dict
         result = run(*args, **kwargs)
         if result.pop(_CONFIG_SAVE_REFUSED, False):
             logger.info(
-                "Cron run's launch was refused by a config save under its sandbox pin; "
+                "Cron run's launch was refused by a save of a file its sandbox pins; "
                 "running it once more"
             )
             result = run(*args, **kwargs)

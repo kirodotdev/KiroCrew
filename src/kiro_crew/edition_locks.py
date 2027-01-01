@@ -52,7 +52,10 @@ UNKEYED_LOCKS: Dict[str, str] = {
     # is separate work.
     "developer_mode": "KIROCREW_DEV_MODE is ignored; developer-only features stay off",
     # RFC D12: an LTS build ships no unreleased surface.
-    "feature_previews": "dashboard.feature_previews is ignored; every Feature Preview reads off",
+    "feature_previews": (
+        "dashboard.feature_previews and agent.kas_workflows are ignored; every Feature Preview "
+        "reads off"
+    ),
     # RFC D12: the dashboard hides Settings > Developer > Debug tools. Browser-only;
     # the config read lists it in ``locked_controls`` so the dashboard learns of it.
     "debug_tools": "Settings > Developer > Debug tools is hidden; its overlays stay off",
@@ -75,6 +78,7 @@ CONFIG_PATH_LOCKS: Dict[str, str] = {
     "telemetry.traces_otlp_endpoint": "telemetry.otlp_hosts",
     "telemetry.traces_otlp_headers_secret": "telemetry.otlp_hosts",
     "telemetry.traces_otlp_headers_env": "telemetry.otlp_hosts",
+    "agent.kas_workflows": "feature_previews",
 }
 
 _logged: "set[str]" = set()

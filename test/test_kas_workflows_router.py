@@ -362,13 +362,31 @@ def test_note_chat_session_ignores_a_non_kas_provider_and_stays_bounded(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_a_held_file_request_names_its_file_on_the_card(tmp_path):
+    # Given: a step's Read File request as Kiro Agent sends it, whose title and
+    # rawInput do not name the file (fixtures/acp_frames/kas/side-read-only-live.jsonl)
+    router, _, sink, _ = await _started(tmp_path)
+    ask = _perm(None)
+    ask["toolCall"] = {"title": "Read File"}
+    consent = {"capability": "fs_read", "resource": "docs/no\u202ete.txt", "askType": "implicit"}
+    ask["_meta"] = {"kiro": {"toolId": "read_file", "consent": consent}}
+    # When: the request is held for a person
+    sink.on_step_request(11, "step-1", PERM, ask)
+    await async_wait_until(lambda: router.approvals())
+    # Then: its card carries the file, with the text-direction control taken out
+    [approval] = router.approvals("w1")
+    assert (approval["title"], approval["command"]) == ("Read File", None)
+    assert approval["path"] == "docs/no te.txt"
+
+
+@pytest.mark.asyncio
 async def test_step_permission_is_held_and_answered_on_its_own_process(tmp_path):
     router, chat_rt, sink, _ = await _started(tmp_path)
     sink.on_step_request(11, "step-1", PERM, _perm())
     await async_wait_until(lambda: router.approvals())
     [approval] = router.approvals("w1")
     assert approval["nodeId"] == "a"
-    assert approval["command"] == "ls"
+    assert approval["command"] == "ls" and approval["path"] is None
     assert chat_rt.responses == [], "nothing is answered before a person decides"
     with pytest.raises(KasWorkflowError):
         await router.answer(approval["key"], "not-offered")

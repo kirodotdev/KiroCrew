@@ -1745,7 +1745,9 @@ folded. A turn that was cut and goes on (a `recovery` or `user_replay` row,
 is attached to the first `browser` call of the newest part that has one; what the agent
 browsed before the cut stays in the big view's turn list. In a Bot's chat such a row ends
 the card, as an answer does, and the next `browser` call gets a new one; the ended card
-then claims no record any more and keeps the one it has. A browser row is recognised by the stamped `tool_name` when there is one
+then claims no record any more and keeps the one it has. The end of a run (`meta.turn_end`,
+`endsRunTurn`) starts a part too, and ends a Bot's card, as a turn that the agent or the
+gateway starts shows no row before its first. A browser row is recognised by the stamped `tool_name` when there is one
 (`browser` or a server-qualified `…/browser`, `…::browser`, `…___browser`) and
 otherwise by its pill text, which for the managed-MCP tool reads
 `Tool: @kirocrew-core/browser` (or the older wrench lead) -- the `@server/tool` form every MCP call arrives in; a new `turn_id` closes the previous record as done. Takeover grows the

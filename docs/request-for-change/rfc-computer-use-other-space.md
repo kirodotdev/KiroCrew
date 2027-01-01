@@ -328,6 +328,11 @@ It differs from §3 in these points:
 - **`sky_click` and the key-window borrow are allowed (§3.1, §7).** Both land and switch no
   Space, so `_window_is_current` accepts such a window. Without the borrow PowerPoint takes no
   text there.
+- **`AXRaise` on a window activates its app and shows the window's Space (§3.3,
+  [decision](../decisions/2026-12-31-an-app-that-is-already-open-comes-to-the-front-when-the-person-asks-to-open-it.md)).** That is for a
+  person who asked to see it: the agent names the action, the result says that the user's keys go
+  there now, and nothing else here switches a Space ("A macOS window comes to the front when the
+  agent asks for it" in `computer-use.md`).
 - **`window_above_target` skips the app's windows on no Space (§3.1).** They are drawn nowhere,
   and counting them would refuse every `app_post` click in an app that keeps hidden helpers.
 - **A denied title there refuses its window and not the app (§3.1, §5).** The owner decided on

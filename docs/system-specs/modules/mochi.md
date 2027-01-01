@@ -192,6 +192,8 @@ filenames containing a literal backslash retain that character.
 Shortcut hints resolve `CommandOrControl` for the current platform via
 `website/src/apps/mochi/src/shared/shortcut.ts` (⌘ on macOS, `Ctrl` on
 Windows/Linux) — the pet's Hide hint is the only recovery path once hidden, so a
-wrong glyph there strands the user. Route/pageUrl and window discovery are
+wrong glyph there strands the user. The time in the same menu's quiet row is
+written in the language of its words (`fmtDateFields`), not in the computer's
+format. Route/pageUrl and window discovery are
 generic App Kit mechanisms (`/app-windows/<app>/<name>.html`), carrying no
 mochi-specific branching in core.

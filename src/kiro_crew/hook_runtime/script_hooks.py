@@ -161,7 +161,8 @@ def _hook_subprocess_env(
     A strict allowlist over ``os.environ`` (``_HOOK_BASE_ENV_KEYS``) plus the two
     hook-metadata variables the hook contract exposes — never a copy of the whole
     gateway environment, which would leak the gateway's credentials to every hook
-    command (see ``_HOOK_BASE_ENV_KEYS``). The metadata variables are set LAST so
+    command (see ``_HOOK_BASE_ENV_KEYS``). A ``KIROCREW_HOME`` written with a ``~``
+    or as a relative path is passed as the folder the gateway resolves it to. The metadata variables are set LAST so
     a same-named ambient variable can never shadow them.
 
     ``KIROCREW_HOOK_CONTEXT`` is capped at 500 chars on every event: the env
@@ -185,6 +186,14 @@ def _hook_subprocess_env(
     Kiro Crew's. Unknown, it stays unset.
     """
     env = {k: v for k, v in os.environ.items() if k in _HOOK_BASE_ENV_KEYS}
+    # A hook reads this value as text. ``sh`` does not expand a ``~`` that came from a
+    # variable, and a relative path would start at the hook's own working folder.
+    home = env.get("KIROCREW_HOME")
+    # Not ``os.path.isabs``: on Windows with Python 3.12 it accepts ``\\crew``, with no drive.
+    if home and not Path(home).is_absolute():
+        from kiro_crew.config.paths import data_home
+
+        env["KIROCREW_HOME"] = str(data_home())
     env["KIROCREW_HOOK_EVENT"] = hook.event
     env["KIROCREW_HOOK_CONTEXT"] = context[:500]
     if acp_session_id:

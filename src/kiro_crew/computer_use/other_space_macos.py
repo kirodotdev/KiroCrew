@@ -433,6 +433,18 @@ def has_keys(app: AppRef) -> bool:
             return now is not None and macos_ffi.same_element(now, window)
 
 
+def is_key(app: AppRef) -> "bool | None":
+    """Is the window of the call itself the one its app gives the keys to, and no sheet on it?
+    ``None`` when the app does not say."""
+    with (
+        macos_ffi.ax_read_scope(),
+        macos_ffi.ax_application(app.pid) as app_elem,
+        _window_of(app_elem, AX_FOCUSED_WINDOW) as window,
+    ):
+        found = 0 if window is None else macos_ffi.ax_window_id(window)
+        return found == app.window_id if found and app.window_id else None
+
+
 def _is_on(sheet: Any, app: AppRef) -> "bool | None":
     """Is *sheet* on *app*'s window, and may that very window be driven?"""
     with _window_of(sheet, _AX_PARENT) as parent:

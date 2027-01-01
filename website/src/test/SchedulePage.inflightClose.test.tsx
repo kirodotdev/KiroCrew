@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { useState } from 'react'
-import { screen, fireEvent, waitFor, within, act } from '@testing-library/react'
+import { screen, fireEvent, createEvent, waitFor, within, act } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import SchedulePage from '../pages/SchedulePage'
 import { NavigationLeaveGuardProvider, useMayLeaveForNavigation, useNavigationStakeNow } from '../components/NavigationLeaveGuard'
@@ -295,7 +295,7 @@ describe('SchedulePage job dialog while a save is in flight', () => {
 
     crons.mockResolvedValue({ jobs: [mkJob(before)] })
     fireEvent.change(name, { target: { value: 'Nightly report' } })
-    fireEvent.click(await within(dialog).findByRole('button', { name: then }))
+    fireEvent.click(await within(dialog).findByRole('button', { name: then }), { detail: 1 })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 
@@ -323,8 +323,17 @@ describe('SchedulePage job dialog while a save is in flight', () => {
     await act(async () => { older({ jobs: [mkJob()] }) })
     const run = within(dialog).getByRole('button', { name: 'Run Now' })
     run.focus()
-    fireEvent.click(run)
-    expect(await within(dialog).findByRole('button', { name: 'Cancel Run' })).toHaveFocus()
+    const enterAt = (button: HTMLElement, ms: number) => {
+      const click = createEvent.click(button)
+      Object.defineProperty(click, 'timeStamp', { value: ms })
+      fireEvent(button, click)
+    }
+    enterAt(run, 1000)
+    const cancelRun = await within(dialog).findByRole('button', { name: 'Cancel Run' })
+    expect(cancelRun).toHaveFocus()
+    const cancels = vi.mocked(api).cancelCron.mock.calls.length
+    enterAt(cancelRun, 1400) // a second quick Enter does not cancel the run it started
+    expect(vi.mocked(api).cancelCron.mock.calls.length).toBe(cancels)
     fireEvent.click(within(dialog).getByRole('button', { name: 'Resume' }))
     expect(toggle.mock.calls).toEqual([['job-1', false], ['job-1', true]])
     await within(dialog).findByRole('button', { name: 'Pause' })
