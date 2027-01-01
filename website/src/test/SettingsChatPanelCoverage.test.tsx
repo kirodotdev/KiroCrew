@@ -1428,6 +1428,62 @@ describe('ChatPanel — Compaction Wait Budget', () => {
   })
 })
 
+describe('ChatPanel — typed numbers with no Save button', () => {
+  it.each([
+    ['Turn Time Limit (seconds)', 'advanced', 'agent.chat_turn_timeout_secs', 7200],
+    ['Compaction Time Limit (seconds)', 'advanced', 'session.compact_wait_secs', 600],
+    ['Completion event characters', 'advanced', 'agent.completion_keep_chars', 8000],
+    ['Soft-stop budget (seconds)', 'composer', 'agent.soft_stop_budget_secs', 12],
+  ] as const)('saves %s on Enter, once', async (label, tab, path, value) => {
+    wrap(tab)
+    const input = await settledInput(label)
+    input.focus()
+    fireEvent.change(input, { target: { value: String(value) } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(patchConfigMock).toHaveBeenCalledWith(path, value))
+    expect(patchConfigMock).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['Completion event characters', 'advanced', 'agent.completion_keep_chars', 8000],
+    ['Soft-stop budget (seconds)', 'composer', 'agent.soft_stop_budget_secs', 12],
+  ] as const)('saves %s only when edited, and locks it while the save runs', async (label, tab, path, value) => {
+    let failSave!: (err: Error) => void
+    patchConfigMock.mockImplementationOnce(() => new Promise((_resolve, reject) => { failSave = reject }))
+    wrap(tab)
+    const input = await settledInput(label)
+    const enter = () => { input.focus(); fireEvent.keyDown(input, { key: 'Enter' }) }
+    enter() // untouched: a save here would be the first call below
+    fireEvent.change(input, { target: { value: String(value) } })
+    enter()
+    await waitFor(() => expect(patchConfigMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(input).toBeDisabled())
+    failSave(new Error('boom'))
+    await screen.findByText(/Failed to save/)
+    await waitFor(() => expect(input).toBeEnabled())
+    expect(input).toHaveValue(value)
+    enter() // the failed edit goes again
+    await waitFor(() => expect(patchConfigMock).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(input).toBeEnabled())
+    enter() // saved: nothing left to send
+    fireEvent.change(input, { target: { value: String(value + 1) } })
+    enter()
+    await waitFor(() => expect(patchConfigMock).toHaveBeenLastCalledWith(path, value + 1))
+    expect(patchConfigMock.mock.calls).toEqual([[path, value], [path, value], [path, value + 1]])
+  })
+
+  it('leaves the Enter that commits an IME composition to the IME', async () => {
+    wrap('advanced')
+    const input = await settledInput('Turn Time Limit (seconds)')
+    input.focus()
+    fireEvent.compositionStart(input)
+    fireEvent.change(input, { target: { value: '7200' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(input).toHaveFocus()
+    expect(patchConfigMock).not.toHaveBeenCalled()
+  })
+})
+
 describe('ChatPanel — Subagents', () => {
   it('PATCHes the completion-keep mode on selection', async () => {
     wrap('advanced')
