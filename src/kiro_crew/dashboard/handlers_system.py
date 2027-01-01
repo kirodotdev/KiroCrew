@@ -337,6 +337,8 @@ async def api_status(request: web.Request) -> web.Response:
             "dev_switches_at_start": dev_switches_at_start.at_start(),
             # Whether those switches have a chat wake inbox on this running gateway.
             "dev_switches_wake_inbox": dev_switches_at_start.wake_inbox_set(),
+            # The one row that needs a chat inbox on this computer (webhook messages).
+            "dev_switches_local_wake_inbox": dev_switches_at_start.local_wake_inbox_set(),
             # Whether config names a Slack v2 server: until it does, a restart starts none.
             "slack_v2_configured": slack_v2_configured,
             # Why the entry port was closed while the gateway runs; "" when it was not.

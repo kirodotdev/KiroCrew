@@ -409,6 +409,172 @@ async def test_a_busy_chat_hands_nothing_over(key: None, home: Path, chat: Chat)
     assert box["waiting"] == 1 and box["first"]["reason"] == "the session runs a turn"
 
 
+def _webhook(event_id: str) -> dict[str, Any]:
+    return wake_rights.signed_event(
+        CHAT.inbox, event_id, NOW, "x", follows=False, kind=wake_batch.WEBHOOK_TYPE, own=False
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("answer", "acked"), [(None, True), (NotNow("queued"), False)])
+async def test_a_busy_chats_head_webhook_message_goes_in_as_its_card(
+    key: None, home: Path, chat: Chat, answer: NotNow | None, acked: bool
+) -> None:
+    """A webhook message keeps its own rules: at the head of a busy chat it is handed over,
+    so it shows as the chat's webhook card and a cancel can drop it."""
+    store, address = _store(home)
+    store.send(address=address, event=_webhook("whk_1"))
+    batcher = wake_batch.Batcher(build(_orch(_busy_slot()), ENTRY), CHAT)
+    handed: list[Any] = []
+
+    async def receive(message: Any) -> NotNow | None:
+        handed.append(message.event["id"])
+        return answer
+
+    assert await batcher.dispatch(store, address, receive) is acked
+    assert handed == ["whk_1"]
+    assert _left(store, address) == ((0, 0) if acked else (1, 0))
+
+
+@pytest.mark.asyncio
+async def test_a_webhook_message_the_chat_holds_still_goes_to_its_hand_over(
+    key: None, home: Path, chat: Chat
+) -> None:
+    """The chat's row in memory is no proof it is saved: the webhook hand-over saves it
+    before it lets the row go, so the batch never drops one as already run."""
+    store, address = _store(home)
+    store.send(address=address, event=_webhook("whk_1"))
+    slot = _idle_slot()
+    slot.messages = [{"role": "user", "meta": {DELIVERY_ID_META_KEY: "whk_1"}}]
+    batcher = wake_batch.Batcher(build(_orch(slot), ENTRY), CHAT)
+    handed: list[str] = []
+
+    async def receive(message: Any) -> NotNow | None:
+        handed.append(message.event["id"])
+        return None
+
+    await batcher.dispatch(store, address, receive)
+    assert handed == ["whk_1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("why", ["webhook messages are not started", "its chat is closing"])
+async def test_a_webhook_message_that_waits_holds_no_schedule_behind_it(
+    key: None, home: Path, chat: Chat, why: str
+) -> None:
+    """A webhook row that cannot be handed over now (its side not up, or any other wait)
+    holds only the webhook messages behind it: the chat's schedule behind it still runs,
+    though both rows are signed and untrusted alike."""
+    store, address = _store(home)
+    store.send(address=address, event=_webhook("whk_1"))
+    store.send(address=address, event=_webhook("whk_2"))
+    job = wake_rights.wake_event(CHAT.inbox, "sch_j1_60", NOW, "check", follows=False)
+    store.send(address=address, event=job)
+    batcher = wake_batch.Batcher(build(_orch(), ENTRY), CHAT)
+    tried: list[str] = []
+
+    async def receive(message: Any) -> NotNow | None:
+        tried.append(message.event["id"])
+        return NotNow(why) if message.event["type"] == wake_batch.WEBHOOK_TYPE else None
+
+    assert await batcher.dispatch(store, address, receive) is True
+    # The second webhook message waits behind the first, in order, never tried before it.
+    assert tried == ["whk_1", "sch_j1_60"]
+    assert _left(store, address) == (2, 0)
+    first = store.backlog(address=address)["inboxes"][0]["first"]
+    assert first["reason"] == why
+
+
+@pytest.mark.asyncio
+async def test_a_webhook_message_that_waits_alone_is_tried_again_with_the_short_backoff(
+    key: None, home: Path, chat: Chat
+) -> None:
+    """Only a webhook row waits, for its own side: the look answers False, so the reader
+    tries again after its backoff from 1 s, not the idle look's 30 s."""
+    store, address = _store(home)
+    store.send(address=address, event=_webhook("whk_1"))
+    batcher = wake_batch.Batcher(build(_orch(), ENTRY), CHAT)
+
+    async def receive(message: Any) -> NotNow | None:
+        return NotNow("webhook messages are not started")
+
+    assert await batcher.dispatch(store, address, receive) is False
+    assert _left(store, address) == (1, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_webhook_hand_over_that_raises_holds_no_schedule_behind_it(
+    key: None, home: Path, chat: Chat
+) -> None:
+    """A webhook row whose own rules raised (an app refusal, a chat not there) is set aside
+    with its try counted; the chat's schedule behind it still starts."""
+    store, address = _store(home)
+    store.send(address=address, event=_webhook("whk_1"))
+    job = wake_rights.wake_event(CHAT.inbox, "sch_j1_60", NOW, "check", follows=False)
+    store.send(address=address, event=job)
+    batcher = wake_batch.Batcher(build(_orch(), ENTRY), CHAT)
+    taken: list[str] = []
+
+    async def receive(message: Any) -> NotNow | None:
+        if message.event["type"] == wake_batch.WEBHOOK_TYPE:
+            raise RuntimeError("chat unavailable")
+        taken.append(message.event["id"])
+        return None
+
+    assert await batcher.dispatch(store, address, receive) is True
+    assert taken == ["sch_j1_60"]
+    assert _left(store, address) == (1, 0)
+    assert list(batcher._tries.values()) == [1]
+
+
+@pytest.mark.asyncio
+async def test_an_unsigned_webhook_type_row_is_not_handed_over_in_a_busy_chat(
+    key: None, home: Path, chat: Chat
+) -> None:
+    """Only a webhook row this gateway signed goes in as a busy chat's card: one of the
+    type that no key signed waits for the turn as any other row does."""
+    store, address = _store(home)
+    store.send(
+        address=address,
+        event={"id": "whk_1", "type": wake_batch.WEBHOOK_TYPE, "data": {"text": "x"}},
+    )
+    batcher = wake_batch.Batcher(build(_orch(_busy_slot()), ENTRY), CHAT)
+
+    async def receive(message: Any) -> NotNow | None:
+        raise AssertionError("not handed over")
+
+    assert await batcher.dispatch(store, address, receive) is False
+    box = store.backlog(address=address)["inboxes"][0]
+    assert box["waiting"] == 1 and box["first"]["reason"] == "the session runs a turn"
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_webhook_row_takes_its_text_with_it(
+    key: None, home: Path, chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A look that acks a webhook row with no hand-over removes its text too."""
+    store, address = _store(home)
+    store.send(address=address, event=_webhook("whk_1"))
+    lease = store.claim(address=address)
+    store.park(delivery_id=lease["delivery_id"], lease=lease["lease"], reason=wake_batch.HELD)
+    batcher = wake_batch.Batcher(build(_orch(), ENTRY), CHAT)
+    gone: list[list[str]] = []
+
+    async def texts_gone(ids: list[str]) -> None:
+        gone.append(ids)
+
+    monkeypatch.setattr("kiro_crew.dashboard.webhook_wake_inbox_boot.texts_gone", texts_gone)
+    row = wake_batch.Row(lease["delivery_id"], lease["sender"], lease["event"], False)
+    assert await batcher._drop(store, address, row) is True
+    assert gone == [["whk_1"]]
+    assert _left(store, address) == (0, 0)
+
+
+def test_a_webhook_message_never_shares_a_turn() -> None:
+    rows = [_row(_ev("evt_a_1")), _row(_webhook("whk_1"), signed=False), _row(_ev("evt_a_2"))]
+    assert [len(turn) for turn in wake_batch.plan(rows, NOW).turns] == [1, 1, 1]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("follows", [True, False])
 async def test_a_refusal_of_one_kind_lets_another_kind_start(

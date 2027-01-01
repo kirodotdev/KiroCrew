@@ -32,6 +32,7 @@ const DURABLE = { name: /File and page updates wait safely for a busy chat/ }
 const INBOX = { name: /Messages from other programs wait safely for a busy chat/ }
 const LOOPS = { name: /Keep a chat's Loop check-ins running through a restart/ }
 const CLAIM = { name: /Recheck scheduled messages that wait/ }
+const WAKE = { name: /Keep waiting messages with the chat's scheduled wake-ups/ }
 const NEEDS_PARENT = 'Needs the switch above: it works only while that switch is on.'
 const NEEDS_PARENT_SAVED_ON = 'Off for now: saved on, but it works only while the switch above is on.'
 const NEEDS_SETUP = 'Setup needed: it cannot work until a one-time setup is done.'
@@ -49,6 +50,7 @@ const ALL_OFF = {
   'channel_servers.webhook_inbox': false,
   'channel_servers.loops_on_schedule': false,
   'channel_servers.wake_policy_at_claim': false,
+  'channel_servers.webhook_wake_inbox': false,
 }
 
 let qc: QueryClient
@@ -69,7 +71,7 @@ beforeEach(() => {
   vi.mocked(api.patchConfig).mockResolvedValue({ ok: true })
   // The owner's own tab, unless a test says otherwise.
   vi.mocked(api.viewerOwnerOk).mockResolvedValue(true)
-  vi.mocked(api.status).mockResolvedValue({ dev_switches_at_start: ALL_OFF, dev_switches_wake_inbox: true })
+  vi.mocked(api.status).mockResolvedValue({ dev_switches_at_start: ALL_OFF, dev_switches_wake_inbox: true, dev_switches_local_wake_inbox: true })
   // The edition is known, as it is once the schema has answered.
   __setFeaturePreviewLockKnownForTests(true)
 })
@@ -101,6 +103,52 @@ describe('DevSwitchesSection', () => {
       fireEvent.click(toggle)
       await waitFor(() => expect(api.patchConfig).toHaveBeenCalledWith(key, true))
     }
+  })
+
+  it('writes the wake inbox switch to its own key, and says what on and off do and that it waits for a restart', async () => {
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ channel_servers: { webhook_inbox: true } })
+    wrap(<DevSwitchesSection />)
+    const toggle = await screen.findByRole('switch', WAKE)
+    await waitFor(() => expect(toggle).not.toHaveAttribute('aria-disabled'))
+    expect(rowOf(toggle)).toHaveAttribute('data-setting-key', 'channel_servers.webhook_wake_inbox')
+    expect(within(areaOf(toggle)).getByText(/^On, waiting messages wait with the chat's scheduled wake-ups\.$/)).toBeInTheDocument()
+    fireEvent.click(toggle)
+    await waitFor(() => expect(api.patchConfig).toHaveBeenCalledWith('channel_servers.webhook_wake_inbox', true))
+  })
+
+  it.each([[true, 'turns on at restart'], [false, 'turns off at restart']] as const)(
+    'tags the wake inbox switch saved %s with the way it goes at the next restart',
+    async (savedOn, tag) => {
+      vi.mocked(api.kirocrewConfig).mockResolvedValue({ channel_servers: { webhook_inbox: true, webhook_wake_inbox: savedOn } })
+      vi.mocked(api.status).mockResolvedValue({ dev_switches_at_start: { ...ALL_OFF, 'channel_servers.webhook_inbox': true, 'channel_servers.webhook_wake_inbox': !savedOn }, dev_switches_wake_inbox: true, dev_switches_local_wake_inbox: true })
+      wrap(<DevSwitchesSection />)
+      const wake = await screen.findByRole('switch', WAKE)
+      await waitFor(() => expect(within(areaOf(wake)).getByTestId('restart-required-badge')).toHaveTextContent(tag))
+    },
+  )
+
+  it('tags no restart change on the wake inbox switch while its parent is off: nothing turns on', async () => {
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ channel_servers: { webhook_inbox: false, webhook_wake_inbox: true } })
+    vi.mocked(api.status).mockResolvedValue({ dev_switches_at_start: ALL_OFF, dev_switches_wake_inbox: true, dev_switches_local_wake_inbox: true })
+    wrap(<DevSwitchesSection />)
+    const wake = await screen.findByRole('switch', WAKE)
+    await waitFor(() => expect(within(areaOf(wake)).getByText(/^Saved on, but off until/)).toBeInTheDocument())
+    expect(within(areaOf(wake)).queryByTestId('restart-required-badge')).toBeNull()
+  })
+
+  it('on an LTS build holds the wake inbox switch off, says why, and turns a saved on off from its own button', async () => {
+    applyLockedControls([LOCKED_FEATURE_PREVIEWS])
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ channel_servers: { webhook_wake_inbox: true } })
+    wrap(<DevSwitchesSection />)
+    const wake = await screen.findByRole('switch', WAKE)
+    expect(wake).toHaveAttribute('aria-disabled', 'true')
+    const row = within(areaOf(wake))
+    expect(row.getByText('Not in this edition: this edition does not run it. It is still saved on; Turn off clears that saved value.')).toBeInTheDocument()
+    expect(row.queryByText(EFFECT)).toBeNull()
+    const off = screen.getByTestId('dev-switches-lts-off-channel_servers.webhook_wake_inbox')
+    await waitFor(() => expect(off).not.toBeDisabled())
+    fireEvent.click(off)
+    await waitFor(() => expect(api.patchConfig).toHaveBeenCalledWith('channel_servers.webhook_wake_inbox', false))
   })
 
   it('shows the restart badge only on a switch saved unlike the gateway started', async () => {
@@ -312,7 +360,9 @@ describe('DevSwitchesSection', () => {
     wrap(<DevSwitchesSection />)
     const loops = await screen.findByRole('switch', LOOPS)
     await waitFor(() => expect(loops.closest('fieldset')).toBeDisabled())
-    expect(screen.getAllByTestId('owner-only-notice').length).toBeGreaterThan(0)
+    // The webhook messages row, nested under its parent, is the owner's too, with its own notice.
+    expect(screen.getAllByTestId('owner-only-notice').length).toBeGreaterThan(1)
+    expect(screen.getByRole('switch', WAKE).closest('fieldset')).toBeDisabled()
     expect(screen.getByRole('switch', INBOX).closest('fieldset')).toBeNull()
   })
 
@@ -350,6 +400,63 @@ describe('DevSwitchesSection', () => {
     await waitFor(() => expect(claim.closest('fieldset')).toBeDisabled())
     expect(screen.getAllByTestId('owner-only-notice').length).toBeGreaterThan(0)
     expect(screen.getByRole('switch', INBOX).closest('fieldset')).toBeNull()
+  })
+
+  it.each([
+    [false, /^Needs “Messages from other programs wait safely for a busy chat” on: it is a choice under that switch\.$/],
+    [true, /^Saved on, but off until “Messages from other programs wait safely for a busy chat” is on\.$/],
+  ] as const)('holds the webhook messages row under its parent while that is off (saved on: %s), with that one reason only', async (savedOn, reason) => {
+    // No chat inbox either: only the first missing step shows.
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ channel_servers: { webhook_inbox: false, webhook_wake_inbox: savedOn } })
+    vi.mocked(api.status).mockResolvedValue({ dev_switches_at_start: ALL_OFF, dev_switches_wake_inbox: false, dev_switches_local_wake_inbox: false })
+    wrap(<DevSwitchesSection />)
+    const wake = await screen.findByRole('switch', WAKE)
+    await waitFor(() => expect(within(areaOf(wake)).getByText(reason)).toBeInTheDocument())
+    expect(areaOf(wake)).not.toHaveTextContent(NEEDS_SETUP)
+    expect(within(areaOf(wake)).queryByText(/scheduled wake-ups\./)).toBeNull()
+    expect(wake).toHaveAttribute('aria-checked', String(savedOn))
+    expect(wake).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(wake)
+    expect(api.patchConfig).not.toHaveBeenCalled()
+    // Drawn nested, right under its parent.
+    const child = screen.getByTestId('dev-switches-webhook-wake-inbox-child')
+    expect(child).toContainElement(wake)
+  })
+
+  it.each([
+    // A remote inbox: the event rows have theirs, this row has none on this computer.
+    ['a remote chat inbox', true, false],
+    // Schedules off: neither.
+    ['schedules off', false, false],
+  ] as const)('with %s the webhook messages row shows one reason, takes no "on" and promises nothing', async (_case, events, local) => {
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ mcp_gateway: { resource_subscriptions: { enabled: true } }, channel_servers: { webhook_inbox: true } })
+    vi.mocked(api.status).mockResolvedValue({ dev_switches_at_start: ALL_OFF, dev_switches_wake_inbox: events, dev_switches_local_wake_inbox: local })
+    wrap(<DevSwitchesSection />)
+    const wake = await screen.findByRole('switch', WAKE)
+    // On another computer no setup fits: it says so. With none at all, the setup line.
+    const reason = events ? /works only with one on this computer/ : NEEDS_SETUP
+    await waitFor(() => expect(areaOf(wake)).toHaveTextContent(reason))
+    expect(within(areaOf(wake)).queryAllByText(/Setup needed/)).toHaveLength(events ? 0 : 1)
+    expect(within(areaOf(wake)).queryByText(/scheduled wake-ups\./)).toBeNull()
+    expect(wake).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(wake)
+    expect(api.patchConfig).not.toHaveBeenCalled()
+    // The event row reads its own status, not this one.
+    if (events) expect(screen.getByRole('switch', EVENTS)).not.toHaveAttribute('aria-disabled', 'true')
+    else expect(screen.getByRole('switch', EVENTS)).toHaveAttribute('aria-disabled', 'true')
+  })
+
+  it('with the default local chat inbox only, the webhook messages row takes an "on" while the event rows point at the setup', async () => {
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ channel_servers: { webhook_inbox: true } })
+    vi.mocked(api.status).mockResolvedValue({ dev_switches_at_start: ALL_OFF, dev_switches_wake_inbox: false, dev_switches_local_wake_inbox: true })
+    wrap(<DevSwitchesSection />)
+    const wake = await screen.findByRole('switch', WAKE)
+    await waitFor(() => expect(wake).not.toHaveAttribute('aria-disabled', 'true'))
+    expect(areaOf(wake)).not.toHaveTextContent(NEEDS_SETUP)
+    expect(within(areaOf(wake)).getByText(/scheduled wake-ups\./)).toBeInTheDocument()
+    expect(areaOf(screen.getByRole('switch', EVENTS))).toHaveTextContent(NEEDS_SETUP)
+    fireEvent.click(wake)
+    await waitFor(() => expect(api.patchConfig).toHaveBeenCalledWith('channel_servers.webhook_wake_inbox', true))
   })
 
   it('takes no "on" on an inbox row before the edition is known', async () => {

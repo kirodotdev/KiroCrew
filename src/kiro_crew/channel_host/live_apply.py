@@ -4,7 +4,8 @@
 task of its own because a server start may take :data:`boot.APPLY_WAIT_SECS`;
 ``auto_event_subscriptions`` and ``auto_event_sessions`` go to the auto events
 supervisor (:func:`auto_boot.apply_auto_events`); ``inboxes`` to the inbox pumps
-(:func:`inbox_worker.apply_inboxes`). ``wakes`` and ``webhook_inbox`` are read at start.
+(:func:`inbox_worker.apply_inboxes`). ``wakes``, ``webhook_inbox`` and
+``webhook_wake_inbox`` are read at start.
 
 Until the gateway's boot has started the channel servers a change is deferred: the
 boot starts them from the config it loaded, and the watcher's retry then applies what
