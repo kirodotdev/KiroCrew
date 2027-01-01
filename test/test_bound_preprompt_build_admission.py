@@ -332,6 +332,11 @@ def _waiting_notes(slot) -> list[dict]:
     return [m for m in slot.messages if "Waiting for memory" in str(m.get("content") or "")]
 
 
+def _tiny_admission_deadline(monkeypatch) -> None:
+    """Make a saturated pool pass the turn's admission deadline at once."""
+    monkeypatch.setattr(chat_runner, "_BUILD_ADMISSION_TIMEOUT_SECS", 0.05)
+
+
 @pytest.mark.asyncio
 async def test_turn_waits_for_a_slot_and_runs_once_when_the_pool_was_full(tmp_path, monkeypatch):
     """A saturated pool makes the turn wait in its place, never drop, and run once.
@@ -341,7 +346,7 @@ async def test_turn_waits_for_a_slot_and_runs_once_when_the_pool_was_full(tmp_pa
     shows no error card and consumes no one-shot input while it waits. When a slot
     frees, the same turn builds exactly once and drains each one-shot once.
     """
-    monkeypatch.setattr(chat_runner, "_BUILD_ADMISSION_TIMEOUT_SECS", 0.05)
+    _tiny_admission_deadline(monkeypatch)
     state = _turn_state(tmp_path, monkeypatch)
     slot = state.get_or_create_slot(SLOT_NAME)
     # One-shot inputs that the build would otherwise consume.
@@ -354,8 +359,9 @@ async def test_turn_waits_for_a_slot_and_runs_once_when_the_pool_was_full(tmp_pa
     turn = asyncio.create_task(_run_turn(state, slot))
     try:
         # Past the deadline the turn is still alive, waiting, with a note and no card.
-        await async_wait_until(lambda: bool(_waiting_notes(slot)), timeout=10.0)
-        await asyncio.sleep(0.2)
+        await async_wait_until(lambda: bool(_waiting_notes(slot)))
+        # Parked on the pool's semaphore, past its deadline: waiting, not ended.
+        await until_parked(admission)
         assert not turn.done(), "a saturated pool must not end the turn"
         assert _error_cards(slot) == []
         state.context_builder.build_message.assert_not_called()
@@ -382,7 +388,7 @@ async def test_turn_waits_for_a_slot_and_runs_once_when_the_pool_was_full(tmp_pa
 @pytest.mark.asyncio
 async def test_stop_ends_a_turn_that_waits_for_memory_and_frees_no_slot(tmp_path, monkeypatch):
     """Cancelling a turn that waits for memory ends it and takes no slot from the pool."""
-    monkeypatch.setattr(chat_runner, "_BUILD_ADMISSION_TIMEOUT_SECS", 0.05)
+    _tiny_admission_deadline(monkeypatch)
     state = _turn_state(tmp_path, monkeypatch)
     slot = state.get_or_create_slot(SLOT_NAME)
     loop = asyncio.get_running_loop()
@@ -390,7 +396,7 @@ async def test_stop_ends_a_turn_that_waits_for_memory_and_frees_no_slot(tmp_path
     held = [await _acquire(admission) for _ in range(_MAX_EMBED_WORKERS)]
     turn = asyncio.create_task(_run_turn(state, slot))
     try:
-        await async_wait_until(lambda: bool(_waiting_notes(slot)), timeout=10.0)
+        await async_wait_until(lambda: bool(_waiting_notes(slot)))
         turn.cancel()
         # The runner settles a stopped turn itself or lets the cancel through.
         await asyncio.wait_for(asyncio.gather(turn, return_exceptions=True), 30)
