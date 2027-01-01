@@ -17263,6 +17263,8 @@
         "loops_on_schedule_effect": "끄면 새로운 것만 바뀝니다.",
         "wake_policy_at_claim": "대기 중인 예약 메시지 다시 확인",
         "wake_policy_at_claim_effect": "켜면 더 이상 허용되지 않는 것은 실행되지 않습니다.",
+        "missed_minute_at_start": "{{productName}} 중지 중에 놓친 반복 메시지 보내기",
+        "missed_minute_at_start_effect": "켜면 {{productName}} 시작 전 10분 안에 예정된 메시지가 늦게 한 번 옵니다. 끄면 건너뜁니다.",
         "failed_to_confirm": "‘{{name}}’이(가) 저장되었는지 확인하지 못했습니다.",
         "lts_unavailable": "이 에디션에 없음: 이 에디션에서는 실행되지 않습니다.",
         "lts_saved_on": "이 에디션에 없음: 이 에디션에서는 실행되지 않습니다. 켜짐으로 저장된 상태는 그대로이며, 끄기를 누르면 저장된 값이 지워집니다.",
