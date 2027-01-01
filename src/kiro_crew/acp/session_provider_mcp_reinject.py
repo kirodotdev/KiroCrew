@@ -454,6 +454,11 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
     # handle defaults to the fail-closed False, which would auto-reject a routed
     # child permission request the dashboard can present.
     new_handle.child_fidelity_aware = old.child_fidelity_aware
+    if runtime_fabric_on():
+        # Set by the same admission: this turn can show a person what a server asks. A chat
+        # is also loaded again with no config change (``front_upgrade_fabric``), and the
+        # question after it must not be declined for that.
+        new_handle.accepts_elicitation = getattr(old, "accepts_elicitation", False)
     # The keepalive route's mark: the registry holds this provider, not the handle.
     new_handle.keepalive_routed = getattr(old, "keepalive_routed", False) is True
     # The load restores the session's model; the mark that it was inherited, not

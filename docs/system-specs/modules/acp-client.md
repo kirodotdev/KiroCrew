@@ -2965,6 +2965,12 @@ takes the change here with those servers held back
 (`acp.engine_native_leave`; [runtime-ownership](runtime-ownership.md), "A chat on a shared
 engine whose agent turns to such servers").
 
+The turn's two opt-ins sit on the handle, so a handle the load returns starts without them.
+`child_fidelity_aware` is copied from the one it replaces. With the runtime fabric on
+`accepts_elicitation` is copied too: a chat is then also loaded again when nobody changed a
+server, as it leaves its stubs for the loopback front, and what a server asks in that turn
+is shown, not declined (`test_kas_mcp_reinject_question_fabric.py`).
+
 Step 3 (`set_mode`) is **conditional**: sent for all kiro-cli backend agents.
 Skipped for claude-agent-acp, whose `session/set_mode` takes permission modes
 (`default`, `acceptEdits`, `plan`, ...) rather than agent names. A claude
