@@ -43,7 +43,8 @@ from kiro_crew.events.api import (
     SOURCE_WATCH,
     Refused,
 )
-from kiro_crew.events.local import LocalEvents, match_event
+from kiro_crew.events.local import LocalEvents, match_event, revision_of
+from kiro_crew.events.mcp_row_changes import RowChanges
 from kiro_crew.events.mcp_source_listing import (  # noqa: F401 - facade re-exports
     ASKED,
     _bounded_schema,
@@ -346,7 +347,7 @@ class _RowLock:
             self._locks.pop(self._id, None)
 
 
-class McpSource(WatchRows):
+class McpSource(WatchRows, RowChanges):
     """The event rows of one data home, and the listener of their holders."""
 
     def __init__(
@@ -918,9 +919,10 @@ class McpSource(WatchRows):
         state: Optional[dict[str, Any]] = None,
         owner: str = "",
         restart: str = "",
+        owner_turn: bot_rows.OwnerTurn = bot_rows.never_owners_turn,
     ) -> dict[str, Any]:
         """Hold one subscription for *session_key*, sending to *to*. ``Refused`` in words.
-        *owner*, a ``bot_id`` from a Bot's own thread, makes it that Bot's (``bot_rows``).
+        *owner*, a ``bot_id`` from a Bot's own thread, makes it that Bot's; *owner_turn* decides.
         *restart*, the watch row a Restart arms again: refused once that row is gone.
 
         *kind* :data:`SOURCE_WATCH` holds a pull request watch, starting from *state*
@@ -935,6 +937,9 @@ class McpSource(WatchRows):
         # A watch row is judged by the tool that armed it (``mcp_owned_watch``).
         tool = (state or {}).get("tool") if kind == SOURCE_WATCH else None
         tool = tool if isinstance(tool, str) else None
+        if owner and kind == SOURCE_MCP:  # Asked before the server is (``bot_rows.may_make``).
+            legacy = row_id_of(session_key, to, server, event, _digest(arguments))
+            await asyncio.to_thread(bot_rows.may_make, self._events, legacy, owner, owner_turn)
         check = self._hold_check(session_key, server, binding, tool=tool)
         entry = await self._entry(session_key, server, event, binding, keep=check, tool=tool)
         try:
@@ -953,6 +958,7 @@ class McpSource(WatchRows):
                 state or {},
                 owner,
                 restart,
+                owner_turn,
             )
         finally:
             await self._held().release(session_key, server, held=True, check=check)
@@ -973,6 +979,7 @@ class McpSource(WatchRows):
         initial: Optional[dict[str, Any]] = None,
         owner: str = "",
         restart: str = "",
+        owner_turn: bot_rows.OwnerTurn = bot_rows.never_owners_turn,
     ) -> dict[str, Any]:
         if not _readable(entry):
             raise Refused("unsupported_delivery", f"{event!r} is not offered by poll or push")
@@ -998,6 +1005,7 @@ class McpSource(WatchRows):
         if kind == SOURCE_WATCH and not restart:  # An edited watch is the same watch.
             look = functools.partial(watch_identity.edited_row, self._events, session_key)
             row_id = await asyncio.to_thread(look, row_id, maker, to, server, named, digest)
+        bot_rows.may_change(owner, owner_turn)
         holder = await self._held().ensure(session_key, server)
         try:
             # Saved before the row polls, so an answered subscribe registers again after
@@ -1018,6 +1026,7 @@ class McpSource(WatchRows):
             if took_legacy and (kept is None or _terminal(kept) or bot_rows.owner_of(kept)):
                 # Cancelled or ended since it was found: the next call makes the Bot's own.
                 raise Refused("unavailable", "the subscription changed meanwhile; try again")
+            bot_rows.may_change(owner or (bot_rows.owner_of(kept) if kept else ""), owner_turn)
             if kept is not None and not _terminal(kept) and kept["made_by"] != session_key:
                 # A Bot's live row made again from another of its sessions: only its text
                 # and grant change, and it polls on through the session that made it.
@@ -1225,25 +1234,17 @@ class McpSource(WatchRows):
                 "reason": row["reason"],
                 "wakes_today": wakes.get(_wake_key(row), 0),
                 **watch_identity.listed(row),
+                "revision": revision_of(row),  # What ``LocalEvents.revise`` swaps on.
             }
             for row in page["rows"]
         ]
         return {"rows": rows, "next": page["next"]}
 
-    async def cancel(self, session_key: str, to: str, row_id: str, owner: str = "") -> bool:
-        """Whether *row_id* was this session's row for *to* (with *owner*, or the row of
-        that ``bot_id``), and is gone now, with everything its outbox still held: nothing
-        more from it wakes the chat."""
-        row = await asyncio.to_thread(self._events.get, row_id)
-        if (
-            row is None
-            or not bot_rows.controls(row, session_key, owner)
-            or row["to"] != to
-            or source_kind(row) not in POLLED_KINDS
-        ):
-            return False
-        await self._end(row)
-        return True
+    async def update(
+        self, session_key: str, to: str, row_id: str, revision: str, instruction: str, **kw: Any
+    ) -> Optional[dict[str, Any]]:
+        """``RowChanges._update``, *instruction* redacted as a subscribe's text is."""
+        return await self._update(session_key, to, row_id, revision, redacted(instruction), **kw)
 
     def owns_rows(self, to: str) -> bool:
         """Whether a live row sent to *to* has an owner (``bot_rows``). Blocking."""
@@ -1258,10 +1259,13 @@ class McpSource(WatchRows):
             await self._gone(row["to"]) or await bot_rows.owner_lost(row, self._owner_now) is True
         )
 
-    async def _end(self, row: dict[str, Any]) -> None:
+    async def _end(self, row: dict[str, Any], check: Optional[Callable[[], None]] = None) -> None:
+        """End *row*; *check*, a requested cancel's question, is asked under the lock last."""
         async with self._lock(row["id"]):
             # The session it polls through now: an ended row made again may have another.
             now = await asyncio.to_thread(self._events.get, row["id"])
+            if check is not None:
+                check()  # The last await is behind it: nothing runs before the delete.
             await asyncio.to_thread(self._events.delete, id=row["id"])
             if self.holders is not None:
                 self.holders.remove(row["id"])

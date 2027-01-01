@@ -102,6 +102,23 @@ def _row(raw: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def revision_of(row: dict[str, Any]) -> str:
+    """The revision an update names: the row's ``generation``, which every save of its
+    subscription raises, and its ``created``, which a row ended and made again under the
+    same id does not share, so an old revision never names the new row."""
+    return f"{row['generation']}:{row['created']!r}"
+
+
+def _revision_read(revision: str) -> tuple[int, float] | None:
+    generation, _, created = revision.partition(":")
+    try:
+        read = (int(generation), float(created))
+    except ValueError:
+        return None
+    # SQLite's INTEGER is signed 64-bit: a larger number names no row.
+    return read if 0 <= read[0] < 2**63 else None
+
+
 def _text(value: Any, name: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise Refused("bad_arguments", f"{name} must be text")
@@ -225,6 +242,30 @@ class LocalEvents:
                 ),
             )
             raw = db.execute("SELECT * FROM subscription WHERE id=?", (row_id,)).fetchone()
+        return _row(raw)
+
+    def revise(self, id: str, *, revision: str, instruction: str) -> dict[str, Any] | None:
+        """Set live row *id*'s ``source.instruction`` only while :func:`revision_of` it is
+        still *revision*, read and written in the one write transaction: the row after, or
+        None when it is gone, ended, made again or changed since *revision* was read, or
+        *revision* is not one :func:`revision_of` gives."""
+        read = _revision_read(revision)
+        if read is None:
+            return None
+        with self._db() as db:
+            raw = db.execute(
+                f"""SELECT * FROM subscription WHERE id=? AND generation=? AND created=?
+                    AND health NOT IN ({",".join("?" * len(HEALTHS_ENDED))})""",
+                (id, *read, *HEALTHS_ENDED),
+            ).fetchone()
+            if raw is None:
+                return None
+            source = {**json.loads(raw["source"]), "instruction": instruction}
+            db.execute(
+                "UPDATE subscription SET source=?, generation=generation+1 WHERE id=?",
+                (json.dumps(source, sort_keys=True), id),
+            )
+            raw = db.execute("SELECT * FROM subscription WHERE id=?", (id,)).fetchone()
         return _row(raw)
 
     def delete(self, *, id: str) -> None:

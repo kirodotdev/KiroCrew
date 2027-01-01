@@ -321,9 +321,31 @@ async def api_automation(request: web.Request) -> web.Response:
             # The MCP event calls read the same one copy of the arguments.
             call = {**args, "op": op}
             if _is_event_call(call):
+                from kiro_crew.dashboard import owner_turn as _owner
                 from kiro_crew.dashboard.mcp_event_sink import answer, binding_of
 
-                text = await answer(state, session_key, chat, call, binding=binding_of(slot))
+                caller = slot
+
+                # A late call of the turn before comes with the same session: the owner's
+                # rights go only to one of this turn's own open calls.
+                ask = await _owner.call_asker(
+                    slot,
+                    turn,
+                    op,
+                    body.get("tool"),
+                    lambda: _is_its_call(
+                        state,
+                        session_key,
+                        str(op),
+                        args,
+                        alive=lambda: caller.task is turn,
+                        # A claude call's frame counts only under its own harness id.
+                        request_id=body.get("tool_call_id"),
+                    ),
+                )
+                text = await answer(
+                    state, session_key, chat, call, binding=binding_of(slot), owner_turn=ask
+                )
             else:
                 caller = slot
 
