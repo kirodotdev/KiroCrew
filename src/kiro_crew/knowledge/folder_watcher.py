@@ -487,11 +487,15 @@ class FolderWatcher:
             logger.warning("Folder source %s path missing: %r", source_id, uri)
             return {"error": f"Directory not found: {uri}"}
 
-        # An int cap is used as stored, 0 included. Any other shape (a string, a
-        # float, null) would raise in the comparison or the slice below, so it
-        # reads through max_files_prop, as the preview and spend estimate do.
+        # A non-negative int cap is used as stored, 0 included. Any other value
+        # reads through max_files_prop, as the preview and spend estimate do: a
+        # string, float or null would raise in the comparison or the slice below,
+        # and a negative int would slice from the end and drop the oldest files.
         raw_cap = props.get("max_files", DEFAULT_MAX_FILES)
-        max_files = raw_cap if isinstance(raw_cap, int) else max_files_prop(props)
+        if isinstance(raw_cap, int) and not isinstance(raw_cap, bool) and raw_cap >= 0:
+            max_files = raw_cap
+        else:
+            max_files = max_files_prop(props)
         source_type = source.get("source_type", "local_folder")
         filters = walk_filters(props, source_type)
 

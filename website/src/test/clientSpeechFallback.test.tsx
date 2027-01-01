@@ -64,6 +64,20 @@ describe('clientSpeech helper', () => {
     expect(onPlaying).not.toHaveBeenCalled()
   })
 
+  it('does not wake the engine to say it is there, nor to stop it when nothing plays', () => {
+    // The first read of `speechSynthesis` loads the system's voices on the browser's main thread.
+    const { getCancelCount } = installSpeechSynthesis()
+    const engine = window.speechSynthesis
+    let reads = 0
+    Object.defineProperty(window, 'speechSynthesis', { configurable: true, get: () => { reads += 1; return engine } })
+    expect(clientSpeechAvailable()).toBe(true)
+    stopClientSpeech()
+    expect([reads, getCancelCount()]).toEqual([0, 0])
+    expect(speakOnClient('x', { onPlaying: vi.fn(), onError: vi.fn() })).toBe(true)
+    stopClientSpeech()
+    expect(getCancelCount()).toBe(1)
+  })
+
   it('speaks on the client and brackets playback with onPlaying', () => {
     const { spoken } = installSpeechSynthesis()
     expect(clientSpeechAvailable()).toBe(true)
@@ -307,6 +321,21 @@ describe('playback owner client fallback (#22710)', () => {
     // The cleaned text is spoken, not the raw fenced markdown.
     expect(spoken.map(u => u.text)).toContain('Here is code: (code block)')
     expect(spoken.map(u => u.text)).not.toContain('```js')
+  })
+
+  it("a new turn of the chat silences its own fallback speech, and not the live voice's", () => {
+    const { getCancelCount } = installSpeechSynthesis()
+    const ws = mount({ slot: ACTIVE, request_id: 'rq-before', clientFallback: true, text: 'a reply' })
+    const turn = (mid: string) => act(() => { ws.simulateMessage({ type: 'chat_message', data: { slot: ACTIVE, role: 'user', content: 'and now?', mid } }) })
+    act(() => { speakOnClient('What the live voice says.', { onPlaying: () => {}, onError: () => {} }) })
+    turn('m1')
+    expect(getCancelCount()).toBe(0)
+    stopClientSpeech()
+    const before = getCancelCount()
+    act(() => { window.dispatchEvent(new CustomEvent('voice-synthesis-start', { detail: { slot: ACTIVE, request_id: 'rq-own', clientFallback: true, text: 'a reply' } })) })
+    act(() => { ws.simulateMessage({ type: 'voice_error', data: { slot: ACTIVE, request_id: 'rq-own', code: 'voice_unavailable' } }) })
+    turn('m2')
+    expect(getCancelCount()).toBe(before + 1)
   })
 
   describe('pause and resume of the client speech', () => {

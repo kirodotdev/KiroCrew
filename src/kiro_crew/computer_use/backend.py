@@ -44,6 +44,7 @@ from kiro_crew.computer_use.types import (
     ERR_LAUNCH_FAILED,
     ERR_LAUNCH_NOT_INSTALLED,
     ERR_LAUNCH_NOT_INSTALLED_NEAR,
+    ERR_LAUNCH_RUNNING_OFF_SCREEN,
     ERR_LAUNCH_RUNNING_OTHER_SPACE,
     LAUNCH_POLL_INTERVAL_SECS,
     LAUNCH_RESULT,
@@ -161,6 +162,14 @@ class ComputerUseBackend(abc.ABC):
     @abc.abstractmethod
     def list_apps(self) -> DriverResult:
         """Applications with an on-screen window, resolved from the window list."""
+
+    def with_windows(self, apps: "tuple[AppRef, ...]") -> "tuple[AppRef, ...]":
+        """*apps* of :meth:`list_apps`, each followed by its windows that ``app`` can name.
+
+        Apart from the list, since it asks each app and only a model that chooses needs it.
+        This default names none.
+        """
+        return apps
 
     @abc.abstractmethod
     def resolve_app(self, query: str) -> DriverResult:
@@ -437,6 +446,10 @@ class ComputerUseBackend(abc.ABC):
     #: is still checked.
     lookup_checks_drift: bool = False
 
+    #: True when a snapshot ends its walk after ``SnapshotRequest.max_secs``. Only then is the
+    #: window walked again for a change that comes a moment later (``what_changed``).
+    ends_walk_in_time: bool = False
+
     #: True when two walks of a window that did not change give each row the same
     #: index, role, subrole and depth: the walk reads the window the snapshot names and
     #: numbers rows in containment order (the native macOS and Windows drivers). With
@@ -454,6 +467,10 @@ class ComputerUseBackend(abc.ABC):
     #: control there is still the one resolved, before it acts: another window or
     #: control may have come on top since.
     point_click_roles: frozenset[str] = frozenset()
+
+    #: True when a point with no control to press by element is posted to the app as an
+    #: event, on the backend's own ``auto`` route. False refuses such a point.
+    posts_points: bool = False
 
     def point_target(
         self,
@@ -501,7 +518,7 @@ class ComputerUseBackend(abc.ABC):
         """
         return None
 
-    def app_windows(self, app: AppRef) -> DriverResult:
+    def app_windows(self, app: AppRef, *, max_secs: "float | None" = None) -> DriverResult:
         """*app*'s top-level windows on screen, front to back, as ``apps``.
 
         Read before and after every mutating action by ``window_change``, which says
@@ -511,6 +528,9 @@ class ComputerUseBackend(abc.ABC):
         title, and the window acted on is listed while it is on screen. ``ok=False`` is
         "unknown" and reports nothing. Must never raise. The default answers unknown, so
         a backend that does not list its windows keeps its replies as they are.
+
+        With *max_secs* what is not read by then is unknown, also when the app hangs. Only a
+        backend that :attr:`ends_walk_in_time` is asked for that.
         """
         return DriverResult(ok=False)
 
@@ -746,15 +766,21 @@ class RunningResult(DriverResult):
     fact: str = ""
 
 
-def running_refusal(name: str, running: AppRef) -> RunningResult:
-    """The refusal for a launch of *name* while it has the window *running*."""
+def _shown_title(app: AppRef) -> str:
+    """The window title of *app* as a reply shows it, with no credential in it."""
     # Imported here: the MCP servers load this module before their tool list.
     from kiro_crew.computer_use import credential_fields
 
-    title = credential_fields.clean(running.window_title)
+    return credential_fields.clean(app.window_title)
+
+
+def running_refusal(name: str, running: AppRef) -> RunningResult:
+    """The refusal for a launch of *name* while it has the window *running*."""
     fact = (
-        ERR_LAUNCH_RUNNING_OTHER_SPACE if running.other_space else ERR_LAUNCH_ALREADY_RUNNING
-    ).format(app=name, title=title)
+        ERR_LAUNCH_RUNNING_OFF_SCREEN
+        if running.off_screen
+        else ERR_LAUNCH_RUNNING_OTHER_SPACE if running.other_space else ERR_LAUNCH_ALREADY_RUNNING
+    ).format(app=name, title=_shown_title(running), state=running.off_screen)
     return RunningResult(
         ok=False,
         text=f"{fact} {READ_RUNNING.format(tool=TOOL_GET_STATE)}",
@@ -955,7 +981,7 @@ def run_launch(
         ok=True,
         app=appeared,
         text=(LAUNCH_RESULT_OTHER_SPACE if appeared.other_space else LAUNCH_RESULT).format(
-            app=name, title=appeared.window_title, secs=waited
+            app=name, title=_shown_title(appeared), secs=waited
         ),
     )
 

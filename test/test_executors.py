@@ -293,8 +293,13 @@ async def test_starved_pool_reports_queued_never_ran_not_a_timeout(single_worker
     saturation reads as N separate jobs that each overran, which is what makes
     it cost days to spot.
     """
-    with pytest.raises(ex.CronQueueTimeout) as excinfo:
-        await ex.run_in_cron_pool(lambda: "ran", timeout=30, queue_timeout=0.3)
+    release = single_worker_cron_pool
+    try:
+        with pytest.raises(ex.CronQueueTimeout) as excinfo:
+            await ex.run_in_cron_pool(lambda: "ran", timeout=30, queue_timeout=0.3)
+    finally:
+        # Free the worker here: the teardown's pool join runs before the fixture's finally.
+        release.set()
 
     assert "never ran" in str(excinfo.value)
     assert excinfo.value.waited >= 0.3
@@ -331,6 +336,8 @@ async def test_waited_still_covers_the_budget_when_the_timer_fires_early(
             await ex.run_in_cron_pool(lambda: "ran", timeout=30, queue_timeout=0.3)
     finally:
         selector.select = original_select
+        # Free the worker here: the teardown's pool join runs before the fixture's finally.
+        single_worker_cron_pool.set()
 
     # The invariant, held by construction rather than by tolerance.
     assert excinfo.value.waited >= 0.3

@@ -22,6 +22,7 @@ import ErrorNotice from '../ErrorNotice'
 import SimpleSelect from '../SimpleSelect'
 import { SettingsLink } from '../SettingsLink'
 import { useConfigSchemaQuery } from '../settingRef/useConfigSchema'
+import { PartRestartConsequence, PartRestartPill, partRestartWords } from '../settingRef/RestartRequiredBadge'
 import type { AllSettingsRecord, SchemaEntry } from '../settingRef/resolveSettingRef'
 import { SETTINGS_REGISTRY } from '../commandPalette/settingsRegistry.gen'
 import { settingsTabLabel } from '../commandPalette/settingsTabLabel'
@@ -232,6 +233,7 @@ function SettingRow({ row, value }: { row: Row; value: unknown }) {
   const changed = row.default !== undefined && !sameValue(value, row.default)
   const readOnly = rec.mode === 'readonly'
   const resettable = editable && rec.resettable === true
+  const partWords = partRestartWords(row.restartsComponent)
   return (
     // The label column keeps a floor and the control column a ceiling: a long
     // value wraps inside its half instead of squeezing the label to one letter.
@@ -242,9 +244,13 @@ function SettingRow({ row, value }: { row: Row; value: unknown }) {
           {/* Restart only matters for a value this row can change; a linked key's
               own page says it there. */}
           {row.requiresRestart && editable && <Badge variant="warn">{i18nT('settings.advanced.restart')}</Badge>}
+          {/* The same pill the owning pages show; its label wraps on a phone. */}
+          {partWords && editable && <PartRestartPill words={partWords} />}
           {readOnly && <Badge variant="muted">{i18nT('settings.advanced.read_only')}</Badge>}
         </div>
         <code className="text-[12px] font-mono text-muted break-all">{row.path}</code>
+        {/* What the part's restart costs, readable without a hover. */}
+        {partWords && editable && <p className="mt-0.5"><PartRestartConsequence words={partWords} /></p>}
         {readOnly && <p className="text-[12px] text-text mt-0.5">{readOnlyReason(rec.reason)}</p>}
         {row.help && <p className="text-[12px] text-muted mt-0.5">{row.help}</p>}
         <div className="text-[12px] text-muted mt-0.5">{i18nT('settings.advanced.default_label', { value: shown(row.default) })}</div>

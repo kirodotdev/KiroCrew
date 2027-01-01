@@ -1,7 +1,7 @@
 """Startup guard that WARNS when the served SPA bundle is stale.
 
 The gateway serves the dashboard from a gitignored, build-copied ``dist/``
-(``handlers/core.py``). Nothing verifies that the served bundle was built from
+(``page_files.py``). Nothing verifies that the served bundle was built from
 the same frontend source as the running backend, so a restart that did NOT
 rebuild/copy the frontend keeps serving an OLD bundle — the dashboard renders
 (assets are *present*), so the gap is silent until a behavioral test fails.

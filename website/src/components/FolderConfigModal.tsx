@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
+import { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react'
 import { Zap, FolderOpen, ChevronRight, Check, Plus, Send, X, Loader2, MessageSquareText, Timer } from 'lucide-react'
 import Modal from './Modal'
 import ErrorNotice from './ErrorNotice'
@@ -230,7 +230,9 @@ export default function FolderConfigModal({
   const availableTagsRef = useRef(availableTags)
   availableTagsRef.current = availableTags
   const seedKey = mode === 'edit' ? folder?.id : ''
-  useEffect(() => {
+  // A layout effect: the modal can mount already open (it loads on first use), and a
+  // passive effect would let one frame show, and act on, empty fields.
+  useLayoutEffect(() => {
     if (!open) return
     const f = folderRef.current
     // Seed only ids that exist in the current vocabulary — but ONLY when the

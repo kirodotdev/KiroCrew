@@ -75,6 +75,17 @@ export default [
       // named-boundary idiom as `folderColorPaint.ts` above; copy added here
       // would not be reported. Its consumer `McpLoadingBar.tsx` stays covered.
       'src/pages/chat/mcpRingPaint.ts',
+      // The decision tray's paint: mask gradients, a clip polygon and a transition of
+      // lengths and theme-free colours, never read as words. Same named-boundary idiom
+      // as `folderColorPaint.ts` above; copy added here would not be reported. Its
+      // consumers `liftShadows.ts`, `realCard.ts`, `rowFade.ts` and `trayHold.ts` stay covered.
+      'src/decisionCards/tray/trayPaint.ts',
+      // A decision card's paint: the base stylesheet of its page, font stacks, system
+      // colour names, a clip polygon and the SVG markup of a filter, never read as
+      // words. Same named-boundary idiom as `folderColorPaint.ts` above; copy added here
+      // would not be reported. Verified copy-free -- no imports, no render path; its
+      // consumers `CardFrame.tsx` and `cardLook.ts` stay covered.
+      'src/decisionCards/cardPaint.ts',
       // The MCP App (SEP-1865) host theme token map: every string is a CSS custom
       // property name (`--bg`), a protocol variable key (`--color-text-primary`), a
       // CSS value (`400`, `9999px`) or the `color-mix()` wash template that derives
@@ -506,6 +517,11 @@ export default [
               // Translating it would turn a retained credential into a new value.
               String.raw`^\[REDACTED\]$`,
 
+              // What the gateway answers in place of a saved MCP header or env value
+              // (`MCP_REDACTED_HEADER_VALUE`), compared to tell a kept value from a typed
+              // one. Never shown: a translated one would save the mark as the value.
+              String.raw`^\[REDACTED: credential\]$`,
+
               // The open prefix every server redaction mark starts with (`[REDACTED: credential]`
               // and the like), matched with `startsWith`/`includes` to tell a masked text from
               // a plain one, e.g. `REDACTION_MARK` in store/chat/crewApiItems.ts. Never shown:
@@ -712,6 +728,10 @@ export default [
               // that also holds a bracketed term is exempt. Copy does not take that
               // shape — a bracket in copy sits inside a phrase, not as a list member.
               '^(?=[^\\[]*\\[)(?:[a-z][a-z0-9]*|\\[[a-z\\-]+(?:[~|^$*]?=(?:"[^"]*"|\'[^\']*\'))?\\])(?:\\s*,\\s*(?:[a-z][a-z0-9]*|\\[[a-z\\-]+(?:[~|^$*]?=(?:"[^"]*"|\'[^\']*\'))?\\]))*$',
+              // A RESERVED MACHINE ID, e.g. `_typed`: one lowercase word behind an
+              // underscore, which marks a value no user-chosen id may take. Copy
+              // never opens with an underscore.
+              '^_[a-z]+$',
               // Identifiers, paths, URLs, mime types, storage keys.
               // camelCase identifiers only. A plain lowercase word must NOT be excluded
               // here: `saved`, `active` and `done` are all real UI copy, and a pattern of
@@ -1355,6 +1375,9 @@ export default [
               // LexicalComposerInput.tsx), zero baseline entries touched, so the
               // exemption hands back no other file's debt.
               'namespace',
+              // `namedCurve: 'P-256'` -- the Web Crypto name of an elliptic curve,
+              // matched by value. One occurrence in the tree, no baseline entry.
+              'namedCurve',
               // `error` on a VALIDATION RESULT object (`{ ok: false, error }`) — the
               // same class as `errors.push` in `callees` above, and exempt for the same
               // reason. A user-facing failure message belongs in a toast or a rendered

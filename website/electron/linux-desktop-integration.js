@@ -180,8 +180,8 @@ function parseDesktopEntry(text) {
  *      as `\\$`, exactly as the spec's own examples show.
  * Independently, a literal percent is written `%%` so it is not read as a field
  * code (`%f`, `%U`, ...). We always quote (the value is a filesystem path), so
- * an AppImage path containing `"`, `$`, backtick, `%` or `\` still serializes
- * to a launcher that starts.
+ * an AppImage path containing `"`, `$`, backtick or `\` still serializes
+ * to a launcher that starts. One with `%` needs `rewriteExec` too.
  */
 function escapeExecArg(arg) {
   const quoted = String(arg).replace(/(["`$\\])/g, "\\$1"); // layer 1: Exec quoting
@@ -204,16 +204,19 @@ function escapeExecArg(arg) {
  * never consulted. A non-empty `fusermountProg` (see `carriedFusermountProg`)
  * is set through `bins.env`, since a Desktop Entry has no environment key. `env`
  * reads an operand containing `=` as an assignment, so an AppImage path with
- * one is started by `bins.sh`, which receives it as an argument. Both are
- * absolute paths from `resolveSystemBinary`; without one the line needs, the
- * variable is left out, since a bare name would be looked up on the PATH.
+ * one is started by `bins.sh`, which receives it as an argument. A path with
+ * `%` is started through `bins.env` too: GLib looks for the program before it
+ * turns `%%` back into `%`, finds none and refuses the whole entry. Both are
+ * absolute paths from `resolveSystemBinary`; without one the line needs, it
+ * starts with the AppImage, since a bare name would be looked up on the PATH.
  */
 function rewriteExec(bundledExec, appImagePath, appDir = "", fusermountProg = "", bins = {}) {
   let quoted = escapeExecArg(appImagePath);
   const needsShell = appImagePath.includes("=");
-  if (fusermountProg && bins.env && (bins.sh || !needsShell)) {
+  if ((fusermountProg || appImagePath.includes("%")) && bins.env && (bins.sh || !needsShell)) {
+    const variable = fusermountProg ? `${escapeExecArg(`FUSERMOUNT_PROG=${fusermountProg}`)} ` : "";
     const viaShell = needsShell ? `${bins.sh} -c ${escapeExecArg('exec "$0" "$@"')} ` : "";
-    quoted = `${bins.env} ${escapeExecArg(`FUSERMOUNT_PROG=${fusermountProg}`)} ${viaShell}${quoted}`;
+    quoted = `${bins.env} ${variable}${viaShell}${quoted}`;
   }
   const tokens = String(bundledExec || "").trim().split(/\s+/).filter(Boolean);
   let args = tokens.slice(1).filter((token) => token !== "--no-sandbox");

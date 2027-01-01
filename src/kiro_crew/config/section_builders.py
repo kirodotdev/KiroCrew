@@ -27,15 +27,20 @@ from typing import Any
 # Computer-use ceilings come from the feature's constants module rather than
 # being re-spelled here (docs/system-specs/common/code-style.md: no hardcoded
 # values in business logic); its defaults are the ComputerUseConfig fields'.
-# ``computer_use.types`` is deliberately dependency-free — it imports nothing from
-# ``kiro_crew`` — so this cannot create an import cycle with the config package, and the
-# ``computer_use`` package's ``__init__`` pulls in only ``platform_compat`` /
-# ``executors`` (both stdlib-only), never ``config``.
-from kiro_crew.computer_use.types import MAX_SCREENSHOT_MAX_PX as _CU_MAX_SCREENSHOT_MAX_PX
-from kiro_crew.computer_use.types import MAX_TEXT_LIMIT as _CU_MAX_TEXT_LIMIT
-from kiro_crew.computer_use.types import MAX_TREE_DEPTH_LIMIT as _CU_MAX_TREE_DEPTH
-from kiro_crew.computer_use.types import MAX_TREE_NODES_LIMIT as _CU_MAX_TREE_NODES
-from kiro_crew.computer_use.types import MIN_SCREENSHOT_MAX_PX as _CU_MIN_SCREENSHOT_MAX_PX
+# They are read from the owners ``computer_use.types_tools`` and ``types_screenshot``,
+# not the ``computer_use.types`` facade: the owners import nothing, so every process
+# that loads config (each MCP helper among them) skips the facade's dataclasses. No
+# import cycle with the config package is possible, and the ``computer_use`` package's
+# ``__init__`` imports its members only on first attribute access, never ``config``.
+from kiro_crew.computer_use.types_screenshot import (
+    MAX_SCREENSHOT_MAX_PX as _CU_MAX_SCREENSHOT_MAX_PX,
+)
+from kiro_crew.computer_use.types_screenshot import (
+    MIN_SCREENSHOT_MAX_PX as _CU_MIN_SCREENSHOT_MAX_PX,
+)
+from kiro_crew.computer_use.types_tools import MAX_TEXT_LIMIT as _CU_MAX_TEXT_LIMIT
+from kiro_crew.computer_use.types_tools import MAX_TREE_DEPTH_LIMIT as _CU_MAX_TREE_DEPTH
+from kiro_crew.computer_use.types_tools import MAX_TREE_NODES_LIMIT as _CU_MAX_TREE_NODES
 from kiro_crew.config import sections as _sections
 from kiro_crew.config.fields import (
     _coerce_int,
@@ -735,6 +740,10 @@ def _build_mcp_gateway_config(mcp_gateway_data: dict) -> McpGatewayConfig:
                 # wake timer's deadline, so it falls back to the default like a negative.
                 lambda value, default: _safe_nonnegative_float(value, default, hi=86400.0),
             ),
+            # 0 means no daily limit, so a negative falls back to the default
+            # instead of clamping to 0 and lifting the limit.
+            wakes_per_day=subscriptions.read("wakes_per_day", _safe_nonnegative_int),
+            remote_enabled=subscriptions_data.get("remote_enabled") is True,
         ),
         event_subscriptions=McpEventSubscriptionsConfig(
             enabled=_section_dict(mcp_gateway_data, "event_subscriptions").get("enabled") is True,

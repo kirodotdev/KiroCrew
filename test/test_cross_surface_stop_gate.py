@@ -29,7 +29,7 @@ from kiro_crew.providers.base import (
     EVENT_PERMISSION_REQUEST,
     LLMEvent,
 )
-from kiro_crew.session import SessionManager
+from kiro_crew.session import SessionManager, _Session
 from kiro_crew.testing.wait import await_until
 
 LINKED_KEY = "slack:1700000000.000100"
@@ -153,6 +153,48 @@ class TestStopTurnRecordsASessionScopedStop:
 
         assert mgr.stop_generation(LINKED_KEY) == 0
         assert mgr.note_stop(LINKED_KEY) is False
+        assert mgr.stop_generation(LINKED_KEY) == 0
+        await mgr.close_all()
+
+    @pytest.mark.asyncio
+    async def test_a_stop_after_the_reset_is_recorded_when_a_retry_asked_for_it(self, cfg):
+        """The dashboard's retry runs in another task, so no gap is held for it: a
+        linked channel's Stop during the teardown must still move the count."""
+        mgr = SessionManager(cfg, provider_factory=_provider_factory())
+        await mgr.get_or_create(LINKED_KEY)
+        mgr.release(LINKED_KEY)
+
+        mgr.keep_stops_recordable(LINKED_KEY)
+        assert mgr.stop_generation(LINKED_KEY) == 0
+        await mgr.reset(LINKED_KEY)
+
+        assert not mgr.has_session(LINKED_KEY)
+        assert not mgr.has_open_replay_gap(LINKED_KEY)
+        assert mgr.note_stop(LINKED_KEY) is True
+        assert mgr.stop_generation(LINKED_KEY) == 1
+        mgr.keep_stops_recordable(LINKED_KEY)
+        assert mgr.stop_generation(LINKED_KEY) == 1
+        await mgr.close_all()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("live_under", ["bare", "canonical"])
+    async def test_a_slack_thread_has_one_stop_count_under_both_its_keys(self, cfg, live_under):
+        """A Stop pressed before the reset, while the session still lives under the bare
+        thread ts, must stay visible once the key resolves without a session."""
+        bare = LINKED_KEY.split(":", 1)[1]
+        live = bare if live_under == "bare" else LINKED_KEY
+        mgr = SessionManager(cfg, provider_factory=_provider_factory())
+        provider = _provider_factory()()
+        mgr._sessions[live] = _Session(provider=provider)
+
+        mgr.keep_stops_recordable(LINKED_KEY)
+        assert mgr.note_stop(LINKED_KEY) is True
+        assert mgr.note_stop(bare) is True
+        await mgr.reset(LINKED_KEY)
+
+        assert not mgr.has_session(LINKED_KEY)
+        assert mgr.stop_generation(LINKED_KEY) == mgr.stop_generation(bare) == 2
+        await mgr.remove(bare)
         assert mgr.stop_generation(LINKED_KEY) == 0
         await mgr.close_all()
 

@@ -8,6 +8,7 @@ the unit start.
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,6 +24,8 @@ from service_helpers import (  # noqa: F401 -- fixtures are found by name
     _restart_settle_without_waiting,
     durable_dir_fixture,
 )
+
+from kiro_crew.platform.tree_liveness import TREE_MARKER
 
 
 class TestAppArmorGate:
@@ -76,6 +79,94 @@ class TestAppArmorGate:
         needed, reason = aa.should_install()
         assert needed is False
         assert "older than 4.x" in reason
+
+    @pytest.mark.parametrize(
+        ("kwargs", "text"),
+        [
+            ({"parser": None}, "apparmor_parser is not installed"),
+            ({"version": (3, 1)}, "older than 4.x"),
+            ({"version": None}, "could not read the version"),
+        ],
+    )
+    def test_restricted_host_without_usable_parser_is_a_failure(self, monkeypatch, kwargs, text):
+        """Needed but impossible must not read as "not needed" or exit 0."""
+        aa = self._gate(monkeypatch, **kwargs)
+        needed, reason = aa.should_install()
+        assert needed is False
+        monkeypatch.setattr(aa, "installed_attachment", lambda *a, **k: None)
+        nop = None
+        outcomes = (
+            aa.install_launcher(nop, nop, nop, 1000, 1000, "/opt/kiro/App.AppImage"),
+            aa.install(nop, nop, nop, 1000, 1000, "/opt/kiro/App.AppImage"),
+        )
+        for outcome in outcomes:
+            assert outcome.ok is False
+            assert "not needed" not in outcome.message
+            assert text in outcome.message
+            assert "apparmor package" in outcome.message
+        status_ok, status = aa.launcher_status("/opt/kiro/App.AppImage")
+        assert status_ok is False
+        assert "apparmor package" in status
+        assert "Run `kirocrew sandbox install-profile`" not in status
+        # No target (a CLI user): the prerequisite is named before the service advice.
+        monkeypatch.delenv("APPIMAGE", raising=False)
+        _, bare = aa.launcher_status(None)
+        assert bare.index("apparmor package") < bare.index("kirocrew service install")
+        # A moved app has a stale attachment; the prerequisite is still named.
+        monkeypatch.setattr(aa, "installed_attachment", lambda *a, **k: "/old/App.AppImage")
+        monkeypatch.setattr(aa, "validate_exec_path", lambda p, **k: (p, None))
+        stale_ok, stale = aa.launcher_status("/opt/kiro/App.AppImage")
+        assert stale_ok is False
+        assert "apparmor package" in stale
+        assert "then install the launcher profile" in stale
+
+    def test_install_remedy_says_to_repeat_the_command(self, monkeypatch):
+        """An install cannot know how it was started, so it never names a bare command."""
+        aa = self._gate(monkeypatch, parser=None)
+        nop = None
+        for outcome in (
+            aa.install(nop, nop, nop, 1000, 1000, "/opt/kiro/App.AppImage"),
+            aa.install_launcher(nop, nop, nop, 1000, 1000, "/opt/kiro/App.AppImage"),
+        ):
+            assert "run the same command again" in outcome.message
+            assert "`kirocrew" not in outcome.message
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+    def test_parser_symlink_loop_reads_as_not_installed(self, monkeypatch, tmp_path):
+        """Python 3.12 raises RuntimeError for a loop; it must not crash status."""
+        from kiro_crew.service import apparmor as aa
+
+        (tmp_path / "apparmor_parser").symlink_to(tmp_path / "apparmor_parser")
+        monkeypatch.setattr(aa, "_TRUSTED_BIN_DIRS", (str(tmp_path),))
+        assert aa._resolve_trusted("apparmor_parser") is None
+
+    def test_parser_version_survives_non_utf8_output(self, monkeypatch):
+        from kiro_crew.service import apparmor as aa
+
+        def fake_run(*_a, **kw):
+            raw = b"AppArmor parser version 4.0.1 \xff\n"
+            out = raw.decode(kw["encoding"], kw.get("errors", "strict"))
+            return subprocess.CompletedProcess([], 0, stdout=out, stderr="")
+
+        monkeypatch.setattr(aa.subprocess, "run", fake_run)
+        assert aa.parser_version("/usr/sbin/apparmor_parser") == (4, 0)
+
+    def test_status_of_a_covered_launch_skips_the_parser_check(self, monkeypatch):
+        aa = self._gate(monkeypatch)
+        monkeypatch.setattr(aa, "installed_attachment", lambda *a, **k: "/opt/kiro/App.AppImage")
+        monkeypatch.setattr(aa, "validate_exec_path", lambda p, **k: (p, None))
+
+        def no_probe():
+            raise AssertionError("parser probed for a covered launch")
+
+        monkeypatch.setattr(aa, "should_install", no_probe)
+        assert aa.launcher_status("/opt/kiro/App.AppImage")[0] is True
+
+    def test_unrestricted_host_stays_not_needed(self, monkeypatch):
+        aa = self._gate(monkeypatch, sysctl="0", parser=None)
+        outcome = aa.install_launcher(None, None, None, 1000, 1000, "/opt/kiro/App.AppImage")
+        assert outcome.ok is True
+        assert "not needed" in outcome.message
 
     def test_proceeds_when_every_condition_holds(self, monkeypatch):
         aa = self._gate(monkeypatch)
@@ -1276,6 +1367,7 @@ class TestAUnitFromTheInstallerVenvFollowsUpdates:
         if linked == "update-tree":
             target = layout.versioned_tree("0.14.0")
             self._trees._launcher(target / "bin" / "kirocrew")
+            (target / TREE_MARKER).write_text(f"{layout.legacy}\n", encoding="utf-8")
         layout.stable_link.symlink_to(target)
 
         assert self._exec_start(monkeypatch, launcher) == self._started(
@@ -1369,3 +1461,115 @@ class TestAttachmentCovers:
 
         assert not aa.attachment_covers("/a/{b,c}/kirocrew", "/a/b/kirocrew")
         assert not aa.attachment_covers("/a/[bc]/kirocrew", "/a/b/kirocrew")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the service profile is Linux-only")
+class TestInstallWithoutSudo:
+    """What ``service install`` says when sudo refuses on a host that needs the profile."""
+
+    @pytest.fixture
+    def host(self, monkeypatch, durable_dir):
+        """A restricted host with no profile; a parser that logs its arguments."""
+        from kiro_crew.service import apparmor as aa
+        from kiro_crew.service import linux as svc_linux
+
+        launcher, parser = durable_dir / "my venv" / "kirocrew", durable_dir / "my parser"
+        launcher.parent.mkdir()
+        launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+        log = durable_dir / "loaded"
+        parser.write_text(f'#!/bin/sh\necho "$@" > "{log}"\n', encoding="utf-8")
+        parser.chmod(0o755)
+        monkeypatch.setenv("USER", "tester")
+        monkeypatch.setenv("KIROCREW_SERVICE_BIN", str(launcher))
+        uid = durable_dir.stat().st_uid or 1000  # the files' owner; never root's 0
+        monkeypatch.setattr(svc_linux, "_current_uid", lambda _user: uid)
+        monkeypatch.setattr(svc_linux, "_require_privilege", lambda: None)
+        monkeypatch.setattr(aa, "should_install", lambda: (True, "restricted"))
+        monkeypatch.setattr(aa, "parser_path", lambda: str(parser))
+        monkeypatch.setattr(aa, "validate", lambda _p, _t: (True, ""))
+        monkeypatch.setattr(aa, "PROFILE_PATH", durable_dir / "kirocrew-userns")
+        monkeypatch.setattr(aa, "LAUNCHER_PROFILE_PATH", durable_dir / "kirocrew-launcher")
+        return aa, launcher, log
+
+    @staticmethod
+    def _message() -> str:
+        from kiro_crew.service import linux as svc_linux
+
+        refused = MagicMock(returncode=1, stdout="", stderr="sudo: 3 incorrect password attempts")
+        with (
+            patch("kiro_crew.service.linux.subprocess.run", return_value=refused),
+            pytest.raises(svc_linux.ServiceInstallError) as exc_info,
+        ):
+            svc_linux.install()
+        return str(exc_info.value)
+
+    @staticmethod
+    def _paste(msg: str, cwd: Path) -> int:
+        """Run the printed command in a real shell that finds no tool by name; sudo is a stand-in."""
+        from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+        command = msg[msg.index("sudo /bin/sh") : msg.index("\n\n   After that")]
+        return subprocess.run(
+            ["/bin/sh", "-c", 'umask 077; sudo() { "$@"; }\n' + command],
+            timeout=FALLBACK_TIMEOUT_SECS,
+            env={"PATH": "/nonexistent"},
+            cwd=cwd,
+        ).returncode
+
+    def test_the_printed_command_writes_and_loads_the_missing_profile(self, host):
+        aa, launcher, log = host
+        msg = self._message()
+        assert "profile for this launcher is missing" in msg and "Without sudo rights" not in msg
+        # Root must never run a file this account can edit.
+        assert str(launcher) not in msg[msg.index("sudo /bin/sh") : msg.index("# By Kiro Crew")]
+
+        assert self._paste(msg, log.parent) == 0
+        assert aa.installed_attachment(aa.PROFILE_PATH, aa.PROFILE_NAME) == str(launcher.resolve())
+        assert aa.PROFILE_PATH.stat().st_mode & 0o777 == 0o644
+        assert log.read_text(encoding="utf-8") == f"-r -W {aa.PROFILE_PATH}\n"
+
+    @pytest.mark.parametrize(
+        ("name", "text"),
+        [
+            ("kirocrew-userns", "another install\n"),
+            ("kirocrew-launcher", "another install\n"),
+            ("by-hand", 'profile own "{}" flags=(unconfined) {{ userns, }}\n'),
+        ],
+    )
+    def test_a_profile_on_disk_keeps_the_tmux_advice(self, host, name, text):
+        aa, launcher, _log = host
+        profile = aa.PROFILE_PATH.with_name(name)
+        profile.write_text(text.format(launcher.resolve()), encoding="utf-8")
+        msg = self._message()
+        assert "Without sudo rights, keep `kirocrew gateway` running" in msg
+        assert "AppArmor" not in msg
+
+    def test_a_late_paste_replaces_no_profile(self, host):
+        aa, _launcher, log = host
+        msg = self._message()
+        aa.PROFILE_PATH.write_text("another install\n", encoding="utf-8")
+        assert self._paste(msg, log.parent) != 0
+        assert aa.PROFILE_PATH.read_text(encoding="utf-8") == "another install\n"
+        assert not log.exists()
+
+    def test_a_failed_load_leaves_no_file_in_the_way_of_the_next_paste(self, host):
+        aa, _launcher, log = host
+        msg, parser = self._message(), Path(aa.parser_path())
+        parser.chmod(0o644)  # it cannot start
+        assert self._paste(msg, log.parent) != 0
+        assert self._message() == msg
+        parser.chmod(0o755)
+        assert self._paste(msg, log.parent) == 0
+
+    @pytest.mark.parametrize("check", ["validate_exec_path", "validate"])
+    def test_a_failed_check_gives_its_reason_and_no_command(self, host, monkeypatch, check):
+        aa, _launcher, _log = host
+        monkeypatch.setattr(aa, check, lambda *_a, **_k: (None, "THE REASON"))
+        msg = self._message()
+        assert "profile for this launcher is missing" in msg and msg.endswith("   THE REASON")
+
+    def test_a_launcher_link_that_points_at_itself_is_a_reason_too(self, host):
+        _aa, launcher, _log = host
+        launcher.unlink()
+        launcher.symlink_to(launcher)
+        assert "could not be resolved" in self._message()

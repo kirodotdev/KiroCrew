@@ -14,6 +14,7 @@ import { DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
 import { openScreenRecordingWatch, sawScreenRecordingTurnOn, watchScreenRecording } from '../settings/computerUseSetup'
 import { DesktopAgentShortcutRow } from './DesktopAgentShortcutRow'
 import { useAskAppOpen } from './DesktopAgentAskAppOpen'
+import DesktopAgentStartModeRow from './DesktopAgentStartModeRow'
 import DuplexVoiceRow from './DuplexVoiceRow'
 import PermissionsCard from './PermissionsCard'
 import { i18nT } from '../../i18n/t'
@@ -26,30 +27,22 @@ export interface DesktopAgentCardProps {
   /** When the panel's config query last answered, for the Screen Recording restart. */
   configReadAt: number
   saving: boolean
-  /** The panel's keystone write (`PUT /api/computer-use/config`), the one the
-   *  Computer Use switch makes too. */
+  /** The panel's keystone write (`PUT /api/computer-use/config`). */
   onSave: (patch: Partial<ComputerUseConfigSave>) => void
-  /** A policy holds Computer Use off, so its switch is greyed out. */
-  computerUseLocked: boolean
   /** A System Settings pane opened or macOS asked: the panel restarts its grant poll. */
   onOpenSystemSettings: () => void
 }
 
-/** One setup step: its title (and a hint line under it), a check once done,
- *  and its buttons: *children* while it is not done, *undo* once it is. */
-function Step({ title, hint, done, testId, undo, children }: { title: string; hint?: string; done: boolean; testId: string; undo?: ReactNode; children?: ReactNode }) {
-  const actions = done ? undo : children
+/** One setup step: its title, and a check once done or its buttons until then. */
+function Step({ title, done, testId, children }: { title: string; done: boolean; testId: string; children: ReactNode }) {
   return (
     <div className="flex items-center justify-between gap-2 py-1.5" data-testid={testId} data-done={done ? 'true' : 'false'}>
       <div className="flex min-w-0 items-center gap-1.5 text-[13px] text-text">
         {done && <Check size={14} className="shrink-0 text-ok-text" aria-hidden="true" />}
-        <div className="min-w-0">
-          <div>{title}</div>
-          {hint && <div className="text-[12px] text-muted" data-testid={`${testId}-hint`}>{hint}</div>}
-        </div>
+        <div className="min-w-0">{title}</div>
         {done && <span className="sr-only">{i18nT('desktopAgent.card.done')}</span>}
       </div>
-      {actions && <span className="flex shrink-0 items-center gap-2">{actions}</span>}
+      {!done && <span className="flex shrink-0 items-center gap-2">{children}</span>}
     </div>
   )
 }
@@ -105,22 +98,6 @@ function useScreenRecordingRestart(permissions: ComputerUsePermissions, configRe
   return sawScreenRecordingTurnOn(watched, permissions)
 }
 
-/** Turns Computer Use on, or back off once it is on, with the same write its
- *  switch makes. */
-function SetComputerUse({ on, saving, locked, onSave }: { on: boolean; saving: boolean; locked: boolean; onSave: DesktopAgentCardProps['onSave'] }) {
-  const [asked, setAsked] = useState(false)
-  return (
-    <Btn
-      onClick={() => { setAsked(true); onSave({ enabled: on }) }}
-      disabled={saving || locked}
-      busy={saving && asked}
-      data-testid={on ? 'desktop-agent-turn-on-computer-use' : 'desktop-agent-turn-off-computer-use'}
-    >
-      {i18nT(on ? 'desktopAgent.turn_on' : 'pages.settings.remoteControlCard.turn_off')}
-    </Btn>
-  )
-}
-
 /**
  * Settings > Computer Use: the desktop agent's setup, as steps. Shown only in
  * the macOS desktop app that started this gateway (`desktopAgentAPI` with
@@ -142,7 +119,7 @@ export default function DesktopAgentCard(props: DesktopAgentCardProps) {
     onSettled: () => { void queryClient.invalidateQueries({ queryKey: DESKTOP_AGENT_STATE_QUERY_KEY }) },
   })
   if (!offered) return null
-  const { computerUseOn, computerUseLocked, saving, onSave, onOpenSystemSettings } = props
+  const { computerUseOn, saving, onSave, onOpenSystemSettings } = props
   const screenshots = state?.screenshots === true
   const reread = () => {
     setRereading(true)
@@ -157,15 +134,9 @@ export default function DesktopAgentCard(props: DesktopAgentCardProps) {
       {askApp.error}
       <SettingsCard>
         <div data-testid="desktop-agent-card">
-          <Step
-            title={i18nT('desktopAgent.card.step_computer_use')}
-            hint={i18nT('desktopAgent.card.step_computer_use_hint')}
-            done={computerUseOn}
-            testId="desktop-agent-step-computer-use"
-            undo={<SetComputerUse on={false} saving={saving} locked={computerUseLocked} onSave={onSave} />}
-          >
-            <SetComputerUse on saving={saving} locked={computerUseLocked} onSave={onSave} />
-          </Step>
+          {/* A state, not a second way to turn it on: the page's switch does that. The
+              rows below work without it, so setup can come first. */}
+          {!computerUseOn && <div className="py-1.5 text-[13px] text-muted" data-testid="desktop-agent-needs-computer-use">{i18nT('desktopAgent.card.needs_computer_use')}</div>}
           <div className="py-1.5">
             {/* No hand-off: the limit fields under More on this page hold drafts that commit on blur. */}
             <DesktopAgentShortcutRow label={i18nT('desktopAgent.card.step_shortcut')} step handoff={false} />
@@ -189,7 +160,6 @@ export default function DesktopAgentCard(props: DesktopAgentCardProps) {
             {/* no-config-key: keystone computer_use.json leaf, not a config path */}
             <SettingsToggle
               label={i18nT('desktopAgent.card.screenshots')}
-              hint={i18nT('desktopAgent.card.screenshots_tip')}
               checked={screenshots}
               onChange={setScreenshots}
               disabled={saving || !state}
@@ -205,6 +175,7 @@ export default function DesktopAgentCard(props: DesktopAgentCardProps) {
           />
           {/* No hand-off: the limit fields under More on this page hold drafts that commit on blur. */}
           <ErrorNotice variant="inline" message={speak.isError ? i18nT('desktopAgent.card.save_failed') : null} testId="desktop-agent-speak-error" className="pb-1" />
+          <DesktopAgentStartModeRow />
           <DuplexVoiceRow />
         </div>
       </SettingsCard>

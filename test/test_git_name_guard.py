@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Iterator, NamedTuple
 
 import pytest
+import source_corpus
 from skill_script_helpers import load_skill_script
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -85,7 +86,13 @@ SAFE_SITES: dict[str, str] = {
     "src/kiro_crew/dashboard/file_api/editor.py::api_file_diff._run::names:status": (
         "the `??` status code only"
     ),
+    "scripts/check_commit_subjects.py::_checker_source::names:ls-tree": (
+        "existence only; ls-tree takes its paths literally"
+    ),
     # Shown to a person or a model as git prints it; nothing compares the names.
+    ".github/scripts/portability_scan.py::added_lines::patch-header": (
+        "printed beside the finding; the hunk counts say which lines are headers"
+    ),
     "src/kiro_crew/cli_server_update.py::_update::names:status": (
         "a count and the first ten lines, shown as git prints them"
     ),
@@ -421,12 +428,14 @@ def scan_source(rel: str, source: str) -> list[Site]:
     return sites
 
 
+@source_corpus.untraced()
 def scan(paths: list[str]) -> list[Site]:
     return [
         site for rel in paths for site in scan_source(rel, (ROOT / rel).read_text(encoding="utf-8"))
     ]
 
 
+@pytest.mark.xdist_group(name="tree_scan_test_git_name_guard")
 def test_every_git_name_reader_reads_names_safely() -> None:
     adopted = _adopted_copies()
     sites = scan([path for path in _tracked() if in_scope(path, adopted)])

@@ -50,6 +50,7 @@ callers run it off the event loop.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import hashlib
 import hmac
 import json
@@ -367,7 +368,7 @@ def _holds_exactly(path: Path, data: bytes) -> bool:
 
 #: The version a refused launch carries. ``secrets.token_hex`` only yields hex, so
 #: no written snapshot can ever be named with it, and the launcher refuses it.
-_UNWRITTEN_VERSION = "unwritten"
+UNWRITTEN_VERSION = "unwritten"
 
 
 def _shim_entry(
@@ -457,7 +458,7 @@ def relay_withheld_env(
             exc_info=True,
         )
         return (
-            _shim_entry(projected, session_key, agent_id, server, _UNWRITTEN_VERSION),
+            _shim_entry(projected, session_key, agent_id, server, UNWRITTEN_VERSION),
             False,
             False,
         )
@@ -565,6 +566,27 @@ def bridgeable(entry: Mapping[str, Any]) -> bool:
     return not refuses_plain_http_headers()
 
 
+def _helper_argv(value: Any) -> list[str] | None:
+    """A ``headersHelper`` as the argv the bridge runs, or ``None``: the one parser
+    the holder uses too (:func:`kiro_crew.mcp_gateway.remote_sign_in.helper_argv`),
+    so the engine and the holder agree on which entries sign in through a helper."""
+    from kiro_crew.mcp_gateway.remote_sign_in import helper_argv
+
+    argv = helper_argv(value)
+    return None if argv is None else list(argv)
+
+
+def relayable_headers(original_headers: Any) -> dict[str, str]:
+    """The headers of a remote entry the snapshot can take: a map's scalar values."""
+    if not isinstance(original_headers, dict):
+        return {}
+    return {
+        k: str(v)
+        for k, v in original_headers.items()
+        if isinstance(k, str) and k and isinstance(v, (str, int, float))
+    }
+
+
 def relay_withheld_headers(
     projected: dict[str, Any],
     original_headers: Any,
@@ -572,9 +594,15 @@ def relay_withheld_headers(
     session_key: str,
     agent_id: str,
     server: str,
+    headers_helper: Any = None,
 ) -> tuple[dict[str, Any], bool]:
     """``(entry, relayed)``: a remote *projected* entry with withheld headers,
     rewritten to start the launcher as a local stdio bridge, else unchanged.
+
+    A ``headersHelper`` (*headers_helper*, an argv list) is bridged too: the
+    bridge runs it on this machine for its headers, before the first request and
+    once more after a 401 (:mod:`kiro_crew.kas_http_bridge`). A helper that cannot
+    run here (a string on Windows) is not bridged and stays withheld.
 
     The snapshot holds the url and the header values; the engine gets the same
     launcher reference a stdio server does, so the values never cross the wire.
@@ -583,24 +611,32 @@ def relay_withheld_headers(
     so the server reports why it did not start instead of connecting without its
     headers and falling into a sign-in it never needs.
     """
-    if not session_key or not isinstance(original_headers, dict) or not bridgeable(projected):
+    helper = _helper_argv(headers_helper)
+    if not session_key or not bridgeable(projected):
         return projected, False
-    headers = {
-        k: str(v)
-        for k, v in original_headers.items()
-        if isinstance(k, str) and k and isinstance(v, (str, int, float))
-    }
-    if not headers:
+    headers = relayable_headers(original_headers)
+    if not headers and helper is None:
         return projected, False
     from kiro_crew.mcp_gateway.rewriter_env import _expand_env_map
 
-    stdio = {k: v for k, v in projected.items() if k not in ("url", "type", "headers", "env")}
+    stdio = {
+        k: v
+        for k, v in projected.items()
+        if k not in ("url", "type", "headers", "env", "headersHelper")
+    }
+    snapshot: dict[str, Any] = {
+        "url": bridge_url(projected["url"]),
+        "headers": dict(_expand_env_map(headers, server=server)),
+    }
+    if helper is not None:
+        snapshot["headers_helper"] = helper
+        # The share speaks Streamable HTTP only: an entry declared as the legacy
+        # ``sse`` transport keeps its own bridge, which negotiates that transport.
+        if not headers and str(projected.get("type") or "").lower() != "sse":
+            snapshot = _shared_snapshot(snapshot, server) or snapshot
     try:
         version = _write_snapshot(
-            {
-                "url": bridge_url(projected["url"]),
-                "headers": dict(_expand_env_map(headers, server=server)),
-            },
+            snapshot,
             session_key=SHARED_SESSION,
             agent_id=agent_id,
             server=server,
@@ -614,8 +650,108 @@ def relay_withheld_headers(
             server,
             exc_info=True,
         )
-        return _shim_entry(stdio, session_key, agent_id, server, _UNWRITTEN_VERSION), False
+        return _shim_entry(stdio, session_key, agent_id, server, UNWRITTEN_VERSION), False
     return _shim_entry(stdio, SHARED_SESSION, agent_id, server, version), True
+
+
+#: Whether the session being projected may attach to the gateway's shared remote
+#: session. The harness sets it per projection (:func:`share_scope`); a caller that
+#: sets nothing projects as an unconfined session.
+_SHARE_ALLOWED: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "kas_remote_share_allowed", default=True
+)
+
+
+@contextlib.contextmanager
+def share_scope(allowed: bool) -> Any:
+    """Project the session in this block as one that may (*allowed*) or may not share.
+
+    A session confined beyond the ``standard`` sandbox tier keeps its per-chat bridge, as
+    it keeps its per-chat stdio servers (``session_confinement.uses_shared_backends``)."""
+    token = _SHARE_ALLOWED.set(allowed)
+    try:
+        yield
+    finally:
+        _SHARE_ALLOWED.reset(token)
+
+
+def _shared_snapshot(snapshot: dict[str, Any], server: str) -> dict[str, Any] | None:
+    """*snapshot* (a ``headersHelper`` bridge) as a gateway ``share`` one, or ``None``.
+
+    Only for a url an edition sign-in provider serves (the gateway person's own
+    sign-in), and only in the gateway, which serves the share route: every agent
+    runtime then reaches the server over the one upstream session the gateway keeps
+    (:mod:`kiro_crew.mcp_gateway.remote_share`) instead of a session of its own. The
+    snapshot carries no ``headersHelper``: only the gateway holds the sign-in, and no
+    runtime runs the helper or reads the login it reads (:mod:`kiro_crew.kas_share_bridge`).
+    """
+    from kiro_crew.acp.kas_app_identity import gateway_bound_port
+    from kiro_crew.mcp_gateway import remote_share
+
+    if not _SHARE_ALLOWED.get():
+        return None
+    port = gateway_bound_port()
+    if not port or not _gateway_reachable(int(port)):
+        return None
+    if not _server_sharing_on(server):
+        return None
+    if not remote_share.edition_serves(server, snapshot["url"], tuple(snapshot["headers_helper"])):
+        return None
+    sign_in = remote_share.sign_in_for(snapshot["url"])
+    if not sign_in or remote_share.needs_proxy(snapshot["url"]):
+        return None
+    share, token = remote_share.register(snapshot["url"], server, sign_in)
+    return {
+        "share": share,
+        "share_token": token,
+        "port": int(port),
+        "url": snapshot["url"],
+    }
+
+
+def _server_sharing_on(server: str) -> bool:
+    """Whether the operator's sharing switches leave *server* shared: sharing is on for
+    the whole Kiro Crew (``mcp_gateway.enabled``) and this server is not turned off
+    (``stub_overrides``), kept one per chat (``cwd_use``), kept per chat by the edition
+    or never pooled. The same reads the stdio pooling path makes; an unreadable layer or
+    degraded ``mcp_gateway`` section reads as defaults, so it shares nothing."""
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
+    from kiro_crew.mcp_gateway import remote_share
+    from kiro_crew.mcp_gateway.folder_use import edition_per_chat
+
+    try:
+        cfg = KiroCrewConfig.load()
+        if (
+            cfg._base_unreadable
+            or cfg._overlay_unreadable
+            or cfg._config_layer_unread
+            or DEGRADED_WHOLE_CONFIG in cfg.degraded_sections
+            or "mcp_gateway" in cfg.degraded_sections
+        ):
+            logger.debug("the MCP sharing switches were read degraded; not sharing")
+            return False
+        return server not in edition_per_chat((server,)) and remote_share.switches_allow(
+            cfg.mcp_gateway, server
+        )
+    except Exception:  # noqa: BLE001 - an unreadable config keeps the per-chat bridge
+        logger.debug("could not read the MCP sharing switches", exc_info=True)
+        return False
+
+
+def _gateway_reachable(port: int) -> bool:
+    """Whether a runtime's share bridge can reach this gateway: on POSIX it connects
+    only to the dashboard's Unix socket, which a gateway whose socket path was too long
+    never opened (it serves TCP alone); then each runtime keeps its own bridge."""
+    if platform_compat.IS_WINDOWS:
+        return True
+    from kiro_crew.config.paths import config_dir
+    from kiro_crew.dashboard.urls import dashboard_socket_name
+
+    try:
+        return (config_dir() / dashboard_socket_name(port)).is_socket()
+    except OSError:
+        return False
 
 
 def crew_connection_slug(name: str, entry: Mapping[str, Any], backend: str) -> str:
@@ -770,7 +906,7 @@ def relay_crew_connection(
             server,
             exc_info=True,
         )
-        return _shim_entry(stdio, session_key, agent_id, server, _UNWRITTEN_VERSION)
+        return _shim_entry(stdio, session_key, agent_id, server, UNWRITTEN_VERSION)
     name = snapshot_name(session_key, agent_id, server, version)
     if not crew_oauth_proxy.register_bridge(
         version=version,
@@ -789,7 +925,7 @@ def relay_crew_connection(
             server,
         )
         _remove([snapshot_dir(BRIDGE_LEAF) / name])
-        return _shim_entry(stdio, session_key, agent_id, server, _UNWRITTEN_VERSION)
+        return _shim_entry(stdio, session_key, agent_id, server, UNWRITTEN_VERSION)
     return _shim_entry(stdio, session_key, agent_id, server, version)
 
 
@@ -866,6 +1002,59 @@ def is_crew_bridge_launch(element: Any) -> bool:
     return server == element.get("name") and crew_oauth_proxy.bridge_matches(
         version, session, server
     )
+
+
+def launched_from(entry: Any) -> dict[str, Any] | None:
+    """The ``command``, ``args`` and ``env`` an entry that starts through the launcher
+    runs, read from the snapshot its reference names, or ``None`` for any other entry.
+
+    The entry must be exactly what :func:`_shim_entry` writes for this gateway (the
+    launcher's executable, its arguments and nothing else, this data home), and the
+    snapshot an owner-only regular file for that same reference. Blocking."""
+    from kiro_crew.config.loosening_provenance import read_regular_with_retry
+
+    args = entry.get("args") if isinstance(entry, dict) else None
+    if not isinstance(args, list) or SHIM_MODULE not in args:
+        return None
+    ref = [_flag(args, f) for f in ("--session", "--agent", "--server", "--version")]
+    if not all(ref):
+        return None
+    home = str(snapshot_dir().parent)
+    shim = _shim_entry({"env": {}}, ref[0], ref[1], ref[2], ref[3])
+    raw_env = entry.get("env")
+    # A map in a block entry; ``[{"name", "value"}]`` pairs once hoisted to the array.
+    env = (
+        raw_env
+        if isinstance(raw_env, dict)
+        else {
+            str(p["name"]): p.get("value")
+            for p in (raw_env if isinstance(raw_env, list) else [])
+            if isinstance(p, dict) and isinstance(p.get("name"), str)
+        }
+    )
+    if (
+        entry.get("command") != shim["command"]
+        or args != shim["args"]
+        or env.get("KIROCREW_HOME") != home
+    ):
+        return None
+    path = snapshot_dir() / snapshot_name(*ref)
+    try:
+        info = path.lstat()
+        if os.name == "posix" and (
+            info.st_uid != platform_compat.effective_uid() or info.st_mode & 0o077
+        ):
+            return None
+        doc = json.loads(read_regular_with_retry(path))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(doc, dict):
+        return None
+    if [doc.get("session"), doc.get("agent"), doc.get("server"), doc.get("version")] != ref:
+        return None
+    launch_env = doc.get("env")
+    merged = {**env, **(launch_env if isinstance(launch_env, dict) else {})}
+    return {"command": doc.get("command"), "args": doc.get("args"), "env": merged}
 
 
 def batch_snapshot_names(custom_agents: Any) -> list[str]:

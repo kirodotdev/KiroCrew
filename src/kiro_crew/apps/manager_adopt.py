@@ -1,10 +1,11 @@
-"""Adopting a builtin-owned record onto its own repository, and recovering an interrupted one.
+"""Adopting a builtin-owned record onto its repository, and recovering interrupted updates.
 
 :func:`adopt_builtin_record` is ``update_app`` with an adoption provenance: the
 tree, ``data/``, ``.app_secret`` and approved grants are carried exactly as an
 update carries them, and the record becomes a registry record in the same file
 transaction (``manager_install.update_app``). :func:`recover_interrupted_adoption`
-puts back the old tree a hard kill in the middle of that transaction left beside it, and
+puts back the old version a hard kill in the middle of that transaction left beside it, for
+an update of any app (``interrupted_updates.recover_all``), and
 :func:`sweep_completed_swap_leftovers` removes what a kill after its record was
 durable left behind, for any update of any app.
 
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import logging
 import os
 import re
@@ -45,6 +47,7 @@ from kiro_crew.apps.manager_records import (
     holds_app_record_locks,
 )
 from kiro_crew.apps.manager_tree import (
+    _keep_mark,
     _owned_data_dir,
     _pin,
     _pinned_app_dir,
@@ -53,7 +56,7 @@ from kiro_crew.apps.manager_tree import (
     _update_trees,
 )
 from kiro_crew.atomic_write import rename_with_retry
-from kiro_crew.platform_compat import is_link_or_junction, pid_exists
+from kiro_crew.platform_compat import is_link_or_junction, pid_exists, pinned_directory
 
 if TYPE_CHECKING:
     from kiro_crew.apps.builtin_adoption_baseline import GrantBaseline
@@ -94,6 +97,43 @@ def adopt_builtin_record(
         expected_name=name,
         source_repository=repository,
         _adoption=AdoptionProvenance(repository=repository, commit=commit, baseline=baseline),
+    )
+
+
+@holds_app_record_locks
+def readopt_record(
+    name: str,
+    source: Path,
+    *,
+    repository: str,
+    commit: str,
+    baseline: GrantBaseline | None = None,
+    keep_old: Path,
+    kept: list[str],
+) -> AppResult:
+    """:func:`adopt_builtin_record` again, for a record already on *repository*. Blocking.
+
+    For ``builtin_adoption_heal``: the record lost its trust, and the verified tree
+    replaces whatever its directory holds before it is granted again. The old app files
+    are moved to *keep_old*; *kept* receives the path they ended up at.
+    """
+    from kiro_crew.apps.builtin_adoption import record_is_adopted_from
+
+    hold_app_record_lock(name)
+    if not record_is_adopted_from(_read_installed(name), repository):
+        return AppResult(
+            ok=False,
+            name=name,
+            error=f"app {name!r} is not installed from its pinned repository",
+            error_code="not_adopted_record",
+        )
+    return update_app(
+        source,
+        expected_name=name,
+        source_repository=repository,
+        _adoption=AdoptionProvenance(
+            repository=repository, commit=commit, baseline=baseline, keep_old=keep_old, kept=kept
+        ),
     )
 
 
@@ -146,12 +186,15 @@ def _tree_stem(tree: Path) -> str:
 
 @holds_app_record_locks
 def recover_interrupted_adoption(name: str) -> bool:
-    """Restore the tree a hard-killed adoption swap left beside it. Blocking.
+    """Restore the version a hard-killed update or adoption swap was replacing. Blocking.
 
-    The caller has already established that an adoption of *name* was in flight
-    (a ``granting`` marker). Acts only when an update marker is present and the
+    Acts only when an update marker is present and the
     live record is gone, and only on an unambiguous state: exactly one ``out`` or
-    ``old`` tree holding the old record. The old entries go back by the swap's own
+    ``old`` tree holding the old record. An update still running in another process
+    holds the app's record lock, so this waits for it and then finds its record.
+    What the update had replaced outside the app's folder (approved permissions, startup
+    approval, the owner's disable, the UI script copy) goes back first, since the
+    record that ends the recovery comes back last. The old entries go back by the swap's own
     restore (``data/`` and ``.app_secret`` stay where they are); a swap of the
     earlier shape, which moved the whole tree and set ``data/`` aside, is put back
     by the branch below it. Returns True when it restored anything; an ambiguous
@@ -187,6 +230,13 @@ def recover_interrupted_adoption(name: str) -> bool:
     if is_link_or_junction(dest) or is_link_or_junction(retired[0]):
         logger.warning("recovery_ambiguous: %s or its retired tree is a link", name)
         return False
+    from kiro_crew.apps import interrupted_updates  # noqa: PLC0415 - the listing's import budget
+
+    try:
+        interrupted_updates.restore_outside_the_tree(name)
+    except (OSError, ValueError, KeyError, TypeError):
+        logger.warning("The approvals of %s could not be put back", name, exc_info=True)
+        return False
     # ``out``: the old entries were still moving out, so none of the new are in.
     moving_out = retired[0].name.startswith(_update_tree_prefix(name, "out"))
     set_aside = os.path.lexists(tmp_data) or os.path.lexists(tmp_secret)
@@ -213,7 +263,7 @@ def recover_interrupted_adoption(name: str) -> bool:
     shutil.rmtree(_update_marker_dir(name), ignore_errors=True)
     with contextlib.suppress(OSError):
         protected_app_state.write_update_stem(name, None)
-    logger.info("Recovered the tree of an interrupted adoption of %s", name)
+    logger.info("Put back the version of %s that an interrupted update was replacing", name)
     return True
 
 
@@ -295,7 +345,8 @@ def sweep_completed_swap_leftovers(name: str) -> bool:
     token of a live process remains. A sibling tree (``new``, ``out`` or ``old``)
     is removed only beside a readable live record in a directory that is not a
     link: none then holds anything the live app needs, and removing an ``old`` one
-    is the step ``update_app`` would have run next. Without a record no tree is
+    is the step ``update_app`` would have run next. The UI script copy the update set
+    aside goes with them. Without a record no tree is
     removed, and the marker goes only when nothing is set aside (no ``out`` or
     ``old`` tree, ``.<name>-data-tmp`` or ``.<name>-secret-tmp``), since it is
     what keeps ``register_builtin_apps`` and a later update off a killed swap's
@@ -319,7 +370,8 @@ def _sweep_dead_leftovers(name: str) -> bool:
     retired = _retired_trees(name) + _retired_trees(name, legacy=True)
     if is_link_or_junction(dest):
         return False
-    if _read_installed(name) is None:
+    stands = _read_installed(name) is not None
+    if not stands:
         set_aside = (dest.parent / f".{name}-data-tmp", dest.parent / f".{name}-secret-tmp")
         if (
             _retired_trees(name, ("out", "old"), strict=True)
@@ -342,6 +394,10 @@ def _sweep_dead_leftovers(name: str) -> bool:
         except OSError:
             return removed  # a live update still holds a token: it owns the rest
         removed = True
+    if stands:
+        from kiro_crew.apps import protected_app_ui  # noqa: PLC0415 - the listing's import budget
+
+        protected_app_ui.discard_set_aside(name)
     for tree in retired:
         # Re-checked at deletion: the folder a tree was listed from must still be ours.
         # shortcut: a path check, not a pinned dir fd; the staging name is sealed from
@@ -349,11 +405,48 @@ def _sweep_dead_leftovers(name: str) -> bool:
         if is_link_or_junction(tree.parent):
             continue
         if _leftover_owner_dead(_tree_stem(tree)):
-            _remove_any_shape(tree)
+            # "new" is the fetched tree; under a mark the others are the only copy.
+            mark = _keep_mark(tree.parent, name, _tree_stem(tree))
+            if os.path.lexists(mark) and not tree.name.startswith(_update_tree_prefix(name, "new")):
+                # Phase and stem only: the full tree name would read as a leftover again.
+                phase = "old" if tree.name.startswith(_update_tree_prefix(name, "old")) else "out"
+                kept = tree.with_name(f".{name}-kept-{phase}-{_tree_stem(tree)}")
+                rename_with_retry(tree, kept)
+                logger.warning("The old files of %s are kept in %s", name, kept)
+            else:
+                _remove_any_shape(tree)
             removed = True
+    _sweep_dead_keep_marks(name)
     if removed:
         logger.info("Removed what an interrupted update of %s left beside its directory", name)
     return removed
+
+
+def _sweep_dead_keep_marks(name: str) -> None:
+    """Remove *name*'s keep marks that no dead or live swap's old tree needs any more."""
+    staging = app_dir(name).parent / UPDATE_STAGING_DIRNAME
+    try:
+        # Held open across the listing and the deletes: both act on this folder, not its name.
+        pin = pinned_directory(staging, links_only=True)
+    except OSError as exc:
+        # Absent, or a link at the name (the errno differs by platform): nothing of ours.
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.EMLINK):
+            return
+        raise
+    with pin:
+        entries = pin.names()
+        held = {
+            entry[len(tree) :]
+            for tree in (_update_tree_prefix(name, phase) for phase in ("out", "old"))
+            for entry in entries
+            if entry.startswith(tree) and _LEFTOVER_STEM_RE.fullmatch(entry[len(tree) :])
+        }
+        prefix = _keep_mark(staging, name, "").name
+        for entry in entries:
+            stem = entry[len(prefix) :]
+            if entry.startswith(prefix) and stem not in held and _leftover_owner_dead(stem):
+                with contextlib.suppress(FileNotFoundError):
+                    pin.unlink(entry)
 
 
 async def sweep_interrupted_updates(names: Iterable[str] | None = None) -> None:

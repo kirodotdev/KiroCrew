@@ -42,7 +42,8 @@ WORKER = {
 GATEWAY_ROWS = [
     SimpleNamespace(name="jira", status="ok", tools=["search"]),
     SimpleNamespace(name="github", status="ok", tools=["list_prs", "merge_pr"]),
-    SimpleNamespace(name="slack", status="disabled", tools=[]),
+    # As the config reader gives it: a switch-off leaves the last probe's status.
+    SimpleNamespace(name="slack", status="ok", disabled=True, tools=[]),
 ]
 GITHUB_ENTRY = {
     "command": "gh-mcp",

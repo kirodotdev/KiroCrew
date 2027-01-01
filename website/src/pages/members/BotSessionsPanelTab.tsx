@@ -40,6 +40,7 @@ import { coordinatorTarget, nativeTarget } from '../../types/approvalTarget'
 import { ApprovalInputText } from '../../components/ApprovalInputText'
 import { COMMAND_WRAP, CuedScrollBox } from '../../components/chat-input/CuedScrollBox'
 import { SoftConfirmWarning } from '../../components/chat-input/SoftConfirmCard'
+import { SafetyFlagLine } from '../../components/SafetyFlagLine'
 import { allowLabel, asNamed } from '../../components/chat-input/sessionAllow'
 import { Btn } from '../../components/ui'
 import MateSessionsList, { MATE_SESSIONS_POLL_MS, MateSessionRecap, mateRecapQueryKey, recapGone, useMateSessionWorkers } from './MateSessionsList'
@@ -89,7 +90,7 @@ export default function BotSessionsPanelTab({ root, mateName, liveSlots, slotsLo
   // since it may name a session closed since the cached one.
   const recap = useQuery({
     queryKey: mateRecapQueryKey(root, linkKey || ''),
-    queryFn: () => api.crewWorkerRecap(root, linkKey || ''),
+    queryFn: ({ signal }) => api.crewWorkerRecap(root, linkKey || '', signal),
     enabled: !!linkKey && !listedLink && slotsLoaded && !listRestoring && !listed.isPending && !listed.isFetching,
     staleTime: 0,
     refetchInterval: q => (recapGone(q.state.error) ? false : MATE_SESSIONS_POLL_MS),
@@ -166,7 +167,7 @@ function BotSessionView({ root, mateName, sessionKey, liveSlots, slotsLoaded, on
   const [reopenFailed, setReopenFailed] = useState(false)
   // A closed session past the list's page is named by the recap a link read:
   // watched, never fetched here, so the cache keeps it while the view is open.
-  const linkRecap = useQuery({ queryKey: mateRecapQueryKey(root, sessionKey), queryFn: () => api.crewWorkerRecap(root, sessionKey), enabled: false })
+  const linkRecap = useQuery({ queryKey: mateRecapQueryKey(root, sessionKey), queryFn: ({ signal }) => api.crewWorkerRecap(root, sessionKey, signal), enabled: false })
   const knownTitle = worker?.title || slot?.title || linkRecap.data?.title || ''
   const title = sessionDisplayTitle({ key: sessionKey, title: knownTitle })
   const group = worker?.group ?? (slot ? crewWorkerGroupOfRow(slot) : undefined)
@@ -430,6 +431,7 @@ function WakeApproval({ sessionKey, app, approval }: { sessionKey: string; app: 
         </CuedScrollBox>
       )}
       {softConfirm && <SoftConfirmWarning why={approval.soft_confirm_why} sessionAllow={approval.session_allow} />}
+      <SafetyFlagLine flagged={approval.safety_flagged} />
       {!approvable && <p className="m-0 text-[12px] text-muted" data-testid="bot-session-wake-blocked">{t('pages.membersPage.sessions_panel_wake_blocked', { app })}</p>}
       {/* No hand-off: the Members page holds unsaved Profile, schedule and crew-editor drafts. */}
       <StatusNotice tone="info" message={settled ? t('components.approvalCard.approval_no_longer_pending') : null} />

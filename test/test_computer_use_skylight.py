@@ -306,6 +306,52 @@ class TestTheBorrowedKeyWindow:
         assert sky.apps_macos.is_frontmost(5) is False
         assert sky.apps_macos.borrowed_fronts == {}, "nothing is left once the app agrees"
 
+    @pytest.mark.parametrize(
+        "keys_of, refused, told",
+        [
+            (7, 0, ["release", "activate"]),
+            (7, 1, ["release", "activate", "activate"]),
+            (5, 0, []),
+            (0, 0, []),
+        ],
+        ids=["a panel", "a panel, refused once", "it", "?"],
+    )
+    def test_an_app_in_front_without_the_keyboard_hears_that_it_is_active(
+        self, spi, monkeypatch, keys_of, refused, told
+    ):
+        """Chrome in front drops the click while a panel that took no front has the keys."""
+        self.frontmost[0] = True
+        real, answers = spi.post_event_record, iter([0] + [1] * refused)
+        monkeypatch.setattr(
+            spi, "post_event_record", lambda psn, record: real(psn, record) or next(answers, 0)
+        )
+        monkeypatch.setattr(sky, "_built_recipe", lambda *a, **k: nullcontext([]))
+        monkeypatch.setattr(sky, "_post_recipe", lambda *a, **k: spi.sent.append("click"))
+        monkeypatch.setattr(sky.apps_macos, "window_changed", lambda *_: "")
+        asked: list[tuple[object, str]] = []
+
+        def focused(elem, name):
+            asked.append((elem, name))
+            return nullcontext((keys_of, 0))
+
+        monkeypatch.setattr(macos_ffi, "ax_system_wide", lambda: nullcontext("every app"))
+        monkeypatch.setattr(macos_ffi, "ax_owned_attr", focused)
+        monkeypatch.setattr(macos_ffi, "ax_pid", lambda app: app)
+        sky.sky_click(
+            pid=5,
+            window_id=9,
+            screen_x=10,
+            screen_y=10,
+            window_x=5,
+            window_y=5,
+            window_width=100,
+            window_height=100,
+            window_origin=(5.0, 5.0),
+        )
+        assert spi.sent == [*told, "click"], "it stays active, and nothing is taken from it"
+        assert asked == [("every app", "AXFocusedApplication")]
+        assert sky.apps_macos.borrowed_fronts == {}
+
     def test_a_borrow_that_fails_keeps_the_answer_of_the_one_before(self, spi, monkeypatch):
         """The app still calls itself in front from the first borrow."""
         monkeypatch.setattr(macos_ffi, "executable_path", lambda pid: "/an/app")
@@ -561,6 +607,7 @@ PRIVATE_SYMBOL_FILES: dict[str, str] = {
     "SLSCopySpacesForWindows": _SKYLIGHT_FILE,
     "SLSGetActiveSpace": _SKYLIGHT_FILE,
     "SLSMainConnectionID": _SKYLIGHT_FILE,
+    "_AXUIElementCreateWithRemoteToken": _BIND_FILE,
     "_AXUIElementGetWindow": _BIND_FILE,
     "responsibility_get_pid_responsible_for_pid": _BIND_FILE,
 }

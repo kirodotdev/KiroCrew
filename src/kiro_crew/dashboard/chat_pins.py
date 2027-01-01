@@ -315,7 +315,7 @@ async def api_chat_pins_delete(request: web.Request) -> web.Response:
 
 
 async def api_chat_pins_delete_by_query(request: web.Request) -> web.Response:
-    """DELETE /api/chat/pins?slot=<slot_key>&mid=<mid> — unpin by slot + mid.
+    """DELETE /api/chat/pins/by-query?slot=<slot_key>&mid=<mid> — unpin by slot + mid.
 
     Falls back to message_ts matching for legacy compatibility.
     """

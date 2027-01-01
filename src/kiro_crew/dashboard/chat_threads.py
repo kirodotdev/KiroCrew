@@ -39,9 +39,11 @@ from kiro_crew.agent_sdk.drivers.acp import (
     claude_adapter_honours_session_options,
     goose_side_home_supported,
 )
+from kiro_crew.agent_sdk.drivers.acp_vocab import ends_text
 from kiro_crew.agent_sdk.host_auth import signs_in_separately
 from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.config.loader import KiroCrewConfig, rescan_before_refusal, resolve_agent_bindings
+from kiro_crew.dashboard import tab_waits
 from kiro_crew.dashboard.chat_utils import (
     blocked_links_for_workspace,
     drop_records_without_placeholders,
@@ -72,6 +74,7 @@ from kiro_crew.llm_helpers import (
     stream_and_collect,
 )
 from kiro_crew.members import DM_SLOT_MODE
+from kiro_crew.messaging.driver import _SteeringMarkerFilter
 from kiro_crew.security import StreamRedactor, redact
 from kiro_crew.sel import sel
 from kiro_crew.session_directive import strip_quoted_markers
@@ -599,6 +602,10 @@ async def api_chat_threads_summary(request: web.Request) -> web.Response:
     if not await threads_enabled():
         return _feature_off()
     state: DashboardState = request.app["state"]
+    if (
+        loading := await tab_waits.hold_for_chat(request, request.query.get("slot", ""))
+    ) is not None:
+        return loading
     slot, refused = _resolve_slot(
         request, state, request.query.get("slot", ""), "chat.threads_summary"
     )
@@ -620,6 +627,10 @@ async def api_chat_thread_detail(request: web.Request) -> web.Response:
     mid = request.match_info["mid"]
     if not _valid_mid(mid):
         return web.json_response({"error": "invalid mid", "code": "invalid_mid"}, status=400)
+    if (
+        loading := await tab_waits.hold_for_chat(request, request.query.get("slot", ""))
+    ) is not None:
+        return loading
     slot, refused = _resolve_slot(
         request, state, request.query.get("slot", ""), "chat.thread_detail"
     )
@@ -709,6 +720,8 @@ async def api_chat_thread_reply(request: web.Request) -> web.Response:
             },
             status=413,
         )
+    if (loading := await tab_waits.hold_for_chat(request, slot_key)) is not None:
+        return loading
     slot, refused = _resolve_slot(request, state, slot_key, "chat.thread_reply")
     if refused is not None:
         return refused
@@ -1111,13 +1124,24 @@ async def _thread_turn_body(
     # redaction alone misses a secret split across chunk boundaries.
     wsred = StreamRedactor()
 
-    def _on_chunk(text: str) -> None:
+    # The backend's note on a message it took mid-turn is no part of what is said. Cut
+    # open, it would take in the interruption marker or the next model's answer.
+    notes = _SteeringMarkerFilter()
+
+    def _said(text: str) -> None:
         chunks.append(text)
         safe = wsred.feed(text)
         if safe:
             broadcast_thread_reply(
                 state, slot_key=slot.key, mid=mid, run_id=run_id, role=ROLE_ASSISTANT, content=safe
             )
+
+    def _on_chunk(text: str) -> None:
+        _said("".join(said for kind, said in notes.feed(text) if kind == "text"))
+
+    async def _on_event(event: Any) -> None:
+        if ends_text(event):
+            _said(notes.finish())
 
     def _final(
         content: str, *, is_error: bool = False, reply: dict[str, Any] | None = None
@@ -1274,6 +1298,7 @@ async def _thread_turn_body(
                 agent=slot_agent or "kirocrew",
                 app=slot._app or "",
                 on_chunk=_on_chunk,
+                on_event=_on_event,
                 # The spec PreToolUse hooks, asked first as on a Side Chat turn.
                 spec_hooks=SessionSpecGate(provider, session_key),
             )
@@ -1291,7 +1316,7 @@ async def _thread_turn_body(
             return
         # The returned text, not the streamed chunks: a prompt-busy retry starts its
         # text over, so chunks from an earlier attempt can stand beside an empty answer.
-        if not response_text:
+        if not response_text.strip():
             response_text = (
                 _NO_TEXT_FALLBACK_TOOLS if tools_available else _NO_TEXT_FALLBACK_NO_TOOLS
             )
@@ -1348,6 +1373,7 @@ async def _thread_turn_body(
         # cancel landed on the final write and the whole answer committed: the
         # thread already holds it, and a row saying it was interrupted would lie.
         if not answer_committed:
+            chunks.append(notes.finish())
             await _persist_interrupted(state, slot, mid, history_key, chunks, identity)
         raise
     except ThreadStoreUnreadable:

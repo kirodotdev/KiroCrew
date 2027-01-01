@@ -319,7 +319,9 @@ def test_gateway_boot_sizes_only_after_the_socket_binds():
 
     src = inspect.getsource(GatewayOrchestrator.run)
     assert "await self._log_session_start_sizing()" not in src
-    schedule_at = src.index("self._schedule_session_start_sizing()")
+    behind = inspect.getsource(GatewayOrchestrator._start_behind_saved_chats)
+    assert "self._schedule_session_start_sizing()" in behind
+    schedule_at = src.index("self._start_behind_saved_chats()")
     assert schedule_at > src.index("await self._init_dashboard()")
     assert schedule_at > src.index("await self._init_api_server()")
 

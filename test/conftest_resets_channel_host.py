@@ -25,10 +25,13 @@ def _forget_channel_host_start():
         boot = sys.modules.get("kiro_crew.channel_host.boot")
         if boot is not None:
             boot.started_with_preview = False
+            boot.started_previews = frozenset()
             boot.host_entries = {}
             boot.host_denied = frozenset()
             boot.host_grants = {}
             boot.host_shared = {}
+            boot.host_held = {}
+            boot.host_held_by = {}
             boot._apply = None
             boot._listens = None
         auto_boot = sys.modules.get("kiro_crew.channel_host.auto_boot")

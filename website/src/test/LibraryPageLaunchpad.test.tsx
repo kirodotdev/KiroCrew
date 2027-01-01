@@ -36,7 +36,7 @@
  * the pin contract lives at App level (App.appNavHiddenFilter.test.tsx).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { createConnectedTestStore } from './helpers'
@@ -165,6 +165,35 @@ describe('LibraryPage — launchpad grid', () => {
     expect(await tile('secretary')).toBeInTheDocument()
     expect(await tile('oncall-radar')).toBeInTheDocument()
     expect(screen.getAllByTestId(/^launchpad-tile-/)).toHaveLength(2)
+  })
+
+  it('reads the app list again when it opens, so a server that ended shows on its tile', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    qc.setQueryData(['apps'], [SECRETARY])
+    listApps.mockResolvedValue([{ ...SECRETARY, backend_status: { running: false } }])
+    renderLibrary(qc)
+    expect(await screen.findByText('Server not running')).toBeInTheDocument()
+  })
+
+  it('reads the app list again while a server starts, so its tile says how that ended', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      listApps.mockResolvedValue([
+        { ...SECRETARY, backend_status: { running: false, starting: true } },
+        { ...RADAR, backend_status: { running: false, starting: true } },
+      ])
+      renderLibrary()
+      expect(await screen.findAllByText('Server starting…')).toHaveLength(2)
+      listApps.mockResolvedValue([
+        { ...SECRETARY, backend_status: { running: true } },
+        { ...RADAR, backend_status: { running: false } },
+      ])
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
+      expect(await within(await tile('oncall-radar')).findByText('Server not running')).toBeInTheDocument()
+      expect(within(await tile('secretary')).getByText('In sidebar')).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('search filters tiles down to the matches', async () => {

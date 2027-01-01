@@ -33,7 +33,9 @@ from kiro_crew.apps import protected_app_state
 from kiro_crew.apps.execution import APP_NAME_RE
 from kiro_crew.apps.host_exec_grants import revoke_host_exec
 from kiro_crew.apps.manifest import AppManifest, Permissions
-from kiro_crew.apps.manifest_sections import BOT_GRANT_FAMILY
+from kiro_crew.apps.owner_approved_families import (
+    OWNER_APPROVED_FAMILIES as _OWNER_APPROVED_FAMILIES,
+)
 from kiro_crew.apps.point_grants import (
     explicit_only_grant_families,
     grant_source,
@@ -71,15 +73,15 @@ def apps_dir() -> Path:
 def app_dir(name: str) -> Path:
     """Return the directory for a specific installed app.
 
-    Raises ``ValueError`` for a name that is not one plain segment
-    (``manifest_names.is_app_dir_name``): joined onto the apps folder it would name
-    another app's tree or a path outside it.
+    Raises ``InvalidNameError`` unless *name* is one plain segment (``is_app_dir_name``):
+    joined onto the apps folder it would name another app's tree or a path outside it.
     """
     # Function-local: a module-level name here is served by the manager facade.
     from kiro_crew.apps.manifest_names import is_app_dir_name
+    from kiro_crew.invalid_name import InvalidNameError
 
     if not is_app_dir_name(name):
-        raise ValueError(f"not an app name: {name!r}")
+        raise InvalidNameError(f"not an app name: {name!r}")
     return apps_dir() / name
 
 
@@ -580,15 +582,17 @@ def _read_installed(
     ``check_consent=False`` skips the consent check, and with it the manifest
     read that check can make, so ``sessionApprovalConsentPending`` is only the
     value decoded from the file, not the effective one (a record with no key
-    reads False). Only ``builtin_owns_installed``, the frame-sources scan, the
-    app-loop disabled check and the skills catalog's disabled-app read pass it;
-    they never read that flag. The owner's disable still applies.
+    reads False). It is for a caller that never reads that flag and hands the
+    record to nobody who does: one that asks who owns the app, whether it is
+    enabled, or its name. The owner's disable still applies.
     """
+    from kiro_crew.apps import app_file_reads  # noqa: PLC0415 - not a facade name
+
     meta_path = app_dir(name) / INSTALLED_META_FILENAME
     if not meta_path.is_file():
         return None
     try:
-        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        data = app_file_reads.record_json(meta_path)
         meta = InstalledApp.from_dict(data)
     except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
         logger.warning("Failed to read %s: %s", meta_path, exc)
@@ -792,6 +796,7 @@ def _write_installed(
     *,
     session_approval_consent: bool = False,
     on_written: Callable[[], None] = lambda: None,
+    synced: bool = False,
 ) -> None:
     """Write credential-free installed.json metadata for an app.
 
@@ -815,7 +820,8 @@ def _write_installed(
     writer holding a record read before the set was stored cannot clear it. A
     write that turns an enabled record off first records the owner's disable in
     the protected store. That write, the record and the folder's entry are synced to
-    disk before this returns, so a power loss cannot turn the app back on.
+    disk before this returns, so a power loss cannot turn the app back on. *synced*
+    syncs the record and the folder's entry for any other write.
 
     The import is deferred because ``apps.registry`` imports this module.
     """
@@ -857,7 +863,7 @@ def _write_installed(
             # sees the app off on disk yet on in the protected store.
             protected_app_state.set_owner_disabled(name, True)
         meta_path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write(meta_path, json.dumps(body, indent=2) + "\n", fsync=turning_off)
+        atomic_write(meta_path, json.dumps(body, indent=2) + "\n", fsync=turning_off or synced)
         on_written()
         # A record written into an existing entry does not move the apps folder's
         # mtime, which is what other processes key their listing on. Cached scans
@@ -905,7 +911,7 @@ def _write_installed(
         from kiro_crew.apps.hidden_sessions import request_hiding_refresh
 
         request_hiding_refresh()
-        if turning_off:
+        if turning_off or synced:
             fsync_dir(meta_path.parent)
 
 
@@ -1278,35 +1284,6 @@ def _declared_grant_entries(permissions: Any) -> dict[str, list[str]]:
     return declared
 
 
-#: Families an install or a first registration never approves on its own: the install
-#: prompt does not show them, so they wait for the owner on the app's page like an
-#: update's new entries. ``bots``: the owner decides which Bots an app reaches.
-#: ``browserSites``: the pages the app's own agent drives the browser on unasked.
-#: ``browser``: the verbs ``ctx.browser`` and ``BrowserView`` use on its own slots' tabs.
-#: ``browserRecipes``: the fixed clicks Crew runs on the app's own agent's tab.
-#: ``browserRecipeWatch``: the separate yes for a watch recipe to run by itself.
-#: ``agentTools``: a third-party app's agent tools. An install approves only the
-#: entries its trust card listed (``install_app(agent_tools_consent=...)``).
-#: ``harnessRequirements``: the guarantees an app's runs may require, which may move
-#: such a run off the owner's default harness.
-#: ``hosts``: machines the app launches in the owner's cloud account, which bill them. An
-#: install approves it only where its card showed it (``hosts_grant.approved_on_install``).
-#: ``ownerActions``: what an app's tools may ask the owner to do. An install approves only
-#: the kinds its card listed (``owner_actions_manifest.approved_kinds_on_install``).
-_OWNER_APPROVED_FAMILIES = (
-    BOT_GRANT_FAMILY,
-    "browserSites",
-    "browser",
-    "kiroOperations",
-    "browserRecipes",
-    "browserRecipeWatch",
-    "agentTools",
-    "harnessRequirements",
-    "hosts",
-    "ownerActions",
-)
-
-
 def _turned_off(name: str, tools: Any) -> frozenset[str] | None:
     """What the owner of *name* turned off: from *tools* when the caller has it, else read."""
     if tools is not None:
@@ -1387,6 +1364,12 @@ def _approved_grants_after_manifest_change(
         baseline = old_declared
     declared = _declared_grant_entries(new_permissions)
     baseline_sets = {family: set(baseline.get(family, ())) for family in STAGED_GRANT_FAMILIES}
+    from kiro_crew.apps import browser_sites
+
+    sites = baseline_sets[browser_sites.GRANT_FAMILY]
+    sites.update(
+        browser_sites.grant_form(e, True) for e in tuple(sites) if e.startswith("https://")
+    )
     return {
         family: [e for e in declared[family] if e in baseline_sets[family]]
         for family in STAGED_GRANT_FAMILIES
@@ -1915,11 +1898,13 @@ class AppResult:
 
 def get_app_manifest(name: str) -> AppManifest | None:
     """Return the parsed manifest for an installed app, or None."""
+    from kiro_crew.apps import app_file_reads  # noqa: PLC0415 - not a facade name
+
     manifest_path = app_dir(name) / APP_MANIFEST_FILENAME
     if not manifest_path.is_file():
         return None
     try:
-        return AppManifest.from_json_file(manifest_path)
+        return app_file_reads.manifest_at(manifest_path)
     except Exception:
         return None
 
@@ -1953,22 +1938,26 @@ _config_keys_refresh_lock = threading.Lock()
 
 def _scan_installed_app_config_keys(root: Path) -> frozenset[str]:
     keys: set[str] = set()
-    for entry in (root / name for name in _recorded_app_names(root)):
-        manifest = get_app_manifest(entry.name)
-        try:
-            installed = _read_installed(entry.name, manifest=manifest)
-        except Exception:
-            # InstalledApp.from_dict performs real coercion and can raise for a
-            # malformed field. One damaged record must not freeze every other
-            # app's last published declarations.
-            logger.warning(
-                "Skipping malformed installed-app record for %s", entry.name, exc_info=True
-            )
-            continue
-        if installed is None:
-            continue
-        if manifest is not None and not manifest.config_keys_error:
-            keys.update(manifest.config_keys)
+    from kiro_crew.apps.app_file_reads import may_declare  # noqa: PLC0415 - not a facade name
+    from kiro_crew.gate_walk import one_walk  # noqa: PLC0415 - not a facade name
+
+    with one_walk():
+        for name in _recorded_app_names(root):
+            try:
+                installed = _read_installed(name, check_consent=False)
+            except Exception:
+                # InstalledApp.from_dict performs real coercion and can raise for a
+                # malformed field. One damaged record must not freeze every other
+                # app's last published declarations.
+                logger.warning(
+                    "Skipping malformed installed-app record for %s", name, exc_info=True
+                )
+                continue
+            if installed is None or not may_declare(name, "config_keys"):
+                continue
+            manifest = get_app_manifest(name)
+            if manifest is not None and not manifest.config_keys_error:
+                keys.update(manifest.config_keys)
     return frozenset(keys)
 
 

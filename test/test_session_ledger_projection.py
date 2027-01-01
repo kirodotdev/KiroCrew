@@ -270,7 +270,9 @@ def test_the_injected_snapshot_is_byte_identical_to_the_stored_document_s():
     )
 
     assert sl.render_snapshot(SLOT).splitlines() == [
-        "[work ledger — durable state for this session; authoritative over memory of prior cycles]",
+        f"[session ledger — what this session last recorded, saved {sl.read_state(SLOT)['last_progress_at']}; "
+        "the goal may be older. If you have a work ledger, work_ledger_read has the current goal, "
+        "if one is set]",
         "goal: ship it",
         "phase: implementing",
         "next: add the fold test",

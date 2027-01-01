@@ -7,13 +7,14 @@ import { isComposerLocked, noteComposerLocked } from '../../../api/typingLease'
 import type { CapacityResponse } from '../../../api/sharedCrew'
 import type { UseMessageQuote } from '../../../chat-core/composer/useMessageQuote'
 import { store, type AppDispatch } from '../../../store'
+import { slotRowByKey } from '../../../store/slotIndex'
 import type { ChatMessage, ChatSlot } from '../../../types'
 import { expandAll as expandPasteTokens, carryPastes, mergeCarriedDraft, restoreMissingBlocks, type PasteBlock } from '../../../utils/pasteTokens'
 import { appendSessionRefLinks, formatSessionRefLink, mergeSessionRefs, sanitizeSessionRefs, type SessionRef } from '../../../utils/sessionRefs'
 import { sanitizePasteBlocks } from '../../../utils/chatPasteDrafts'
 import type { PickedFileTokens } from './composerFileMentions'
 import { queuedSendStash } from '../../../hooks/useQueuedMessageActions'
-import { syncSlotRunningFromServer, capturePendingAskId, createSlot, appendMessage, selectComposerBusy, selectSlotTurnRunning, startLocalTurn, endLocalTurn, appendSlotMessage, setSlotRunning, selectPendingTurn, selectSendConfirmed, selectSlotRunEpoch, selectSlotStreamState, markSendUnconfirmed, confirmOptimisticSend, resolveOptimisticSteer, recordSendAttempt, ageFolderSuggestion } from '../../../store/chatSlice'
+import { syncSlotRunningFromServer, capturePendingAskId, createSlot, appendMessage, selectComposerBusy, selectSlotTurnRunning, startLocalTurn, endLocalTurn, appendSlotMessage, setSlotRunning, selectPendingTurn, selectSendConfirmed, selectSlotRunEpoch, selectSlotStreamState, markSendUnconfirmed, confirmOptimisticSend, resolveOptimisticSteer, recordSendAttempt, ageFolderSuggestion, selectNewChatOpening } from '../../../store/chatSlice'
 import { confirmedDelivered } from '../../../utils/sendDelivery'
 import { warnDeliveryUnconfirmed } from '../../../utils/deliveryWarning'
 import { forgetSendRecovery, markSendRecoveryResent } from '../../../utils/sendRecoveryStore'
@@ -378,12 +379,19 @@ export function useComposerSend({
       composerRef.current?.voice()?.disarmForSend()
       return false
     }
+    // The person asked for a new chat and it is still being made. What they typed since moves there
+    // when it opens (create-carry in composerDrafts.ts); a send now would go to the chat they are leaving.
+    if (!isolated && !optionText && activeSendSlot && selectNewChatOpening(store.getState())) {
+      composerRef.current?.voice()?.disarmForSend()
+      return false
+    }
     // Text an external link put in the composer goes out only through the review dialog.
     // The held send is never isolated, so it carries no `launchOrigin` (read only on an isolated send).
     if (!isolated && !optionText && !passExternalPrefillReview([activeSendSlot, composerSendSlot], () => send(optionText, targetSlot, steerNow, false, sendNow, onUndelivered, reportConfirmed, ownFiles), inputRef.current)) {
       composerRef.current?.voice()?.disarmForSend()
       return false
     }
+    const typed = isolated || optionText ? undefined : composerRef.current?.ownText(inputRef.current)
     const raw = (isolated ? optionText ?? '' : optionText || inputRef.current).trim()
     // App launches own only their explicit text, not the composer's staged data.
     const widgetOrigin = !isolated && !!widgetPrefillRef.current && raw.includes(widgetPrefillRef.current)
@@ -964,6 +972,7 @@ export function useComposerSend({
       race: { baseRevision, sendNow, idempotencyKey: sendIdempotencyKey(sendId) },
       stopHold,
       ...(isolated && launchOrigin ? { launchOrigin } : {}),
+      ...(typed ? { typed } : {}),
     })
     const { body } = receipt
     // - `transport-error`: the fetch rejected. Restore and report only when
@@ -1105,6 +1114,9 @@ export function useComposerSend({
       return false
     }
     if (receipt.status !== 'refused' && slot) clearSendRaceNotice(slot)
+    // Queued with no turn running: a paused crew holds the send, so nothing is under way
+    // and Stop would stop nothing. A turn that did start marks the slot itself.
+    if (receipt.status === 'queued' && slot && !turnRunning && !slotRowByKey(store.getState().dashboard.slots, slot)?.running) endOwnLocalTurn()
     if (receipt.status === 'refused') {
       // FRAMED like the steer's refusal (and ChatEmbed's): a raw backend reason
       // ("slot agent mismatch") reads as the agent erroring mid-work, not as

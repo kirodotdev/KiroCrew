@@ -419,11 +419,14 @@ class TestAWideningPickIsSavedBeforeItTakesEffect:
             await _settle(state)
 
     @pytest.mark.asyncio
-    async def test_a_trust_pick_before_the_boot_arms_the_record_is_refused(self) -> None:
+    async def test_a_trust_pick_before_the_boot_arms_the_record_is_refused(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         from types import SimpleNamespace
 
-        from kiro_crew.dashboard import chat_trust_restart, mode_scope
+        from kiro_crew.dashboard import chat_trust_restart, mode_scope, owed_tabs
 
+        monkeypatch.setattr(owed_tabs, "CHANGE_WAIT_SECONDS", 0)
         slot = SimpleNamespace(key="chat-1", memory_mode="persistent", _app="", _trust=False)
         state = SimpleNamespace(_slots={"chat-1": slot})
         chat_trust_restart.expect_record(state)  # the gateway serves; arm has not run

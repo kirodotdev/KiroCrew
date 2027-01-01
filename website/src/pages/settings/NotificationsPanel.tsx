@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Lock, Check, RadioTower, Bell, Volume2, ListMusic, Music } from 'lucide-react'
-import { SettingsSection, SettingsCard, SettingsToggle, SettingsSelect } from '../../components/settings'
+import { SettingsSection, SettingsCard, SettingsToggle, SettingsSelect, SettingsLearnMore } from '../../components/settings'
 import { SettingsSubNav, type SubNavItem } from '../../components/SettingsSubNav'
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from '../../components/ui/select'
 import SimpleSelect from '../../components/SimpleSelect'
@@ -20,6 +20,8 @@ import { putSoundFile, getSoundFile, deleteSoundFile, newSoundFileKey } from '..
 import { CustomSoundsSection, type UndoResult } from './CustomSoundsSection'
 import { PushSection } from './NotificationsPushSection'
 import { AppSessionMuteSection } from './AppSessionMuteSection'
+import { LearnedRulesSection } from './NotificationsLearnedRules'
+import { channelLabel } from '../../components/notifications/notificationChannels'
 import { DeliverToControl, type BridgePatch } from './NotificationsBridgeRoute'
 import { BatteryLevelSelect } from './NotificationsBatteryLevel'
 import { CREW_API_CHANNEL } from '../../components/notifications/crewApiNote'
@@ -131,18 +133,9 @@ const CATEGORY_LABEL_KEY: Record<SoundCategory, string> = {
   taskrunner: 'pages.settings.notificationsPanel.category_taskrunner',
   skills: 'pages.settings.notificationsPanel.category_skills',
 }
-const CATEGORY_DESCRIPTION_KEY: Record<SoundCategory, string> = {
-  all: 'pages.settings.notificationsPanel.category_all_description',
+const CATEGORY_DESCRIPTION_KEY: Partial<Record<SoundCategory, string>> = {
   turn: 'pages.settings.notificationsPanel.category_turn_description',
-  dictation: 'pages.settings.notificationsPanel.category_dictation_description',
-  agent: 'pages.settings.notificationsPanel.category_agent_description',
-  cron: 'pages.settings.notificationsPanel.category_cron_description',
   approval: 'pages.settings.notificationsPanel.category_approval_description',
-  hook: 'pages.settings.notificationsPanel.category_hook_description',
-  heartbeat: 'pages.settings.notificationsPanel.category_heartbeat_description',
-  subagent: 'pages.settings.notificationsPanel.category_subagent_description',
-  taskrunner: 'pages.settings.notificationsPanel.category_taskrunner_description',
-  skills: 'pages.settings.notificationsPanel.category_skills_description',
 }
 
 /** Sentinel for "this channel has no priority override". It is the select's
@@ -214,35 +207,6 @@ const minTurnLabel = (seconds: number): string => {
  *  visually identical, so both compose from this one string. */
 const TEST_BTN_CLASS = 'px-3 py-1.5 rounded-md border border-border text-[12px] font-medium cursor-pointer bg-transparent text-muted hover:text-text hover:border-border-strong disabled:opacity-40 disabled:cursor-not-allowed transition-all font-body'
 
-/** Channels whose bare id is not a word a user would look for. A crewmate's
- *  messages arrive on `system.member`, but the product calls them crewmates. */
-const CHANNEL_LABELS: Record<string, () => string> = {
-  'system.member': () => i18nT('pages.settings.notificationsPanel.channel_member'),
-  // The bare id is "apps", which reads as "every app's notifications" -- the
-  // opposite of what muting it does, which is silence only the gateway's
-  // "a newer version is published" notes.
-  'system.apps': () => i18nT('pages.settings.notificationsPanel.channel_apps'),
-  // The bare id "update" reads as a button; this channel carries the product's
-  // own update notices, from the gateway and from an agent asking to update.
-  'system.update': () => i18nT('pages.settings.notificationsPanel.channel_update'),
-  // The bare id is "turn", which reads as the "turn" sound category (conversation
-  // handoffs) and is jargon besides -- this channel carries the bell entry a chat
-  // raises when it STOPS with an error, so it is labelled in task language.
-  'system.turn': () => i18nT('pages.settings.notificationsPanel.channel_turn'),
-  // The bare id is "memory", which reads as memory in general; this channel
-  // carries only the opt-in weekly note that tool failures keep coming back.
-  'system.memory': () => i18nT('pages.settings.notificationsPanel.channel_memory'),
-  // The bare id is "relay", which names the transport; this channel carries only
-  // the note that a team Crew can now be opened, so it is named for that list.
-  'system.relay': () => i18nT('components.relayCrews.group_team_crews'),
-  // The bare id is "battery", which reads as the phone's own battery; this
-  // channel carries only the note that the computer running the gateway is low.
-  'system.battery': () => i18nT('pages.settings.notificationsPanel.channel_battery'),
-  // The bare id is "crew_api", the API's name; this channel carries the notes apps
-  // connected through it send, so it is named for those apps.
-  'system.crew_api': () => i18nT('pages.settings.notificationsPanel.channel_crew_api'),
-}
-
 /** Catalog KEY for each system channel's "when does this fire?" tip, one entry
  *  per id in the backend's `SYSTEM_CHANNELS` (notifications/bus.py), pinned by
  *  test/test_notification_channel_tips.py. A channel with no entry (an app's,
@@ -270,14 +234,6 @@ const CHANNEL_TIP_KEY: Record<string, string> = {
   'system.relay': 'pages.settings.notificationsPanel.channel_tip_relay',
   'system.battery': 'pages.settings.notificationsPanel.channel_tip_battery',
   'system.crew_api': 'pages.settings.notificationsPanel.channel_tip_crew_api',
-}
-
-/** Human label for a channel within its group (drop the source prefix apps
- *  and system channels share with their group header). */
-function channelLabel(c: NotificationChannel): string {
-  const named = CHANNEL_LABELS[c.channel]
-  if (named) return named()
-  return c.channel.startsWith(`${c.source}.`) ? c.channel.slice(c.source.length + 1) : c.channel
 }
 
 /** `bridge_transports`: the chat apps the bridge has a sink for, the only ones a
@@ -350,7 +306,7 @@ function ChannelsSection({ patch }: { patch: (channel: string, settings: Channel
     .sort((a, b) => (a === 'system' ? -1 : b === 'system' ? 1 : compareText(a, b)))
 
   return (
-    <SettingsSection title={i18nT('pages.settings.notificationsPanel.sources')} hint={i18nT('pages.settings.notificationsPanel.mute_notification_sources_or_override_their_prio')}>
+    <SettingsSection title={i18nT('pages.settings.notificationsPanel.sources')}>
       <div className="text-[12px] text-muted -mt-1 mb-2" data-setting-label={i18nT('pages.settings.notificationsPanel.sources')}>{i18nT('pages.settings.notificationsPanel.mute_notification_sources_or_override_their_prio_summary')}</div>
       {sources.map((source, i) => (
         <Fragment key={source}>
@@ -933,6 +889,7 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
       railWidth={220}
       listLabel={i18nT('settings.tabs.notifications.label')}
       banner={banner}
+      footer={<SettingsLearnMore doc="dashboard.md#notifications" />}
     >
       {(active, select) => {
         switch (active) {
@@ -943,6 +900,7 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
               <SmartNotificationSetting />
               <ChannelsSection patch={patchChannel} />
               <AppSessionMuteSection />
+              <LearnedRulesSection />
             </>
           )
 
@@ -957,7 +915,6 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
               never shows a value that vanishes on reload. */}
           <SettingsToggle
             label={i18nT('pages.settings.notificationsPanel.show_banner_for_new_notifications')}
-            hint={i18nT('pages.settings.notificationsPanel.show_banner_for_new_notifications_description')}
             checked={bannerEnabled}
             onChange={v => { if (saveBannerEnabled(v)) setBannerEnabled(v) }}
           />
@@ -967,13 +924,12 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
               "Allow" row above. */}
           <SettingsToggle
             label={i18nT('pages.settings.notificationsPanel.notify_when_a_background_chat_finishes')}
-            hint={i18nT('pages.settings.notificationsPanel.notify_when_a_background_chat_finishes_description')}
             checked={notifyChatComplete}
             onChange={saveChatCompleteNotify}
           />
           <SettingsSelect
             label={i18nT('pages.settings.notificationsPanel.notify_min_turn')}
-            hint={i18nT('pages.settings.notificationsPanel.notify_min_turn_description')}
+            description={notifyChatComplete ? undefined : i18nT('pages.settings.notificationsPanel.notify_min_turn_locked')}
             value={String(minTurnSeconds)}
             options={minTurnChoices.map(String)}
             optionLabels={minTurnChoices.map(minTurnLabel)}
@@ -989,7 +945,6 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
           />
           <SettingsToggle
             label={i18nT('pages.settings.notificationsPanel.unread_only_when_done_or_waiting')}
-            hint={i18nT('pages.settings.notificationsPanel.unread_only_when_done_or_waiting_description')}
             checked={unreadOnAttention}
             onChange={v => { if (saveUnreadOnAttention(v)) setUnreadOnAttention(v) }}
           />
@@ -1010,7 +965,6 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
           />
           <SettingsSelect
             label={i18nT('pages.settings.notificationsPanel.mute_sounds')}
-            hint={i18nT('pages.settings.notificationsPanel.mute_sounds_description')}
             value={muted ? MUTED_NOW : 'off'}
             options={[...(muted ? [MUTED_NOW] : []), ...MUTE_CHOICES]}
             optionLabels={[
@@ -1025,7 +979,6 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
           />
           <SettingsToggle
             label={i18nT('pages.settings.notificationsPanel.sound_hours')}
-            hint={i18nT('pages.settings.notificationsPanel.sound_hours_description')}
             checked={settings.schedule?.on ?? false}
             onChange={on => applySetting(current => ({ ...current, schedule: { on, days: current.schedule?.days ?? DEFAULT_SOUND_DAYS } }))}
             disabled={!settings.enabled}
@@ -1108,7 +1061,7 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
                 <div className="flex-1 min-w-0">
                   <SettingsSelect
                     label={i18nT(CATEGORY_LABEL_KEY[cat])}
-                    hint={i18nT(CATEGORY_DESCRIPTION_KEY[cat])}
+                    hint={CATEGORY_DESCRIPTION_KEY[cat] && i18nT(CATEGORY_DESCRIPTION_KEY[cat])}
                     value={selectValue}
                     options={opts}
                     optionLabels={optLabels}

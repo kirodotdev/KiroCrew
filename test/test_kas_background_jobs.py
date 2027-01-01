@@ -72,7 +72,7 @@ def test_auto_background_is_on_when_the_config_cannot_be_read(monkeypatch):
 
 def test_the_settings_switch_can_save_the_auto_background_key():
     """The Settings row PATCHes this key; with no rule the route answers 400."""
-    from kiro_crew.dashboard.handlers.core_config_schema import _editable_config_spec
+    from kiro_crew.dashboard.core_config_schema import _editable_config_spec
 
     assert _editable_config_spec("agent.kas_auto_background") == {"type": "bool"}
 
@@ -187,18 +187,32 @@ def test_wake_reason_reads_only_agent_initiated_chunks():
     assert jobs.wake_reason(chunk()) is None
 
 
+_HEX = "0123456789abcdef" * 2
+
+
+@pytest.mark.parametrize(
+    ("key", "backend", "decision"),
+    [
+        # A pooled KAS session stated jobs off for no session key; a plain chat
+        # cold-starts so its own start states them on.
+        ("chat-1", "kas", "bypass_kas_jobs"),
+        # An API turn gets no jobs, but its result tool is on its own session's list only.
+        (f"resp-{_HEX}", "kas", "bypass_one_turn"),
+        (f"resp-g-{_HEX}", "kas", "bypass_one_turn"),
+        (f"resp-r-{_HEX}", "kas", "bypass_one_turn"),
+        (f"oai-chatcmpl-{_HEX}", "kas", "bypass_one_turn"),
+        (f"resp-{_HEX}", "claude", "bypass_one_turn"),
+    ],
+)
 @pytest.mark.asyncio
-async def test_a_kas_chat_that_gets_jobs_skips_the_warm_pool(monkeypatch):
-    # A pooled KAS session stated jobs off for no session key; a plain chat
-    # cold-starts so its own start states them on.
+async def test_a_chat_the_warm_pool_cannot_serve_skips_it(monkeypatch, key, backend, decision):
     from test_aws_project_profiles import _cfg, _recording_factory
 
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
     from kiro_crew.session import SessionManager
 
     monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: True)
     cfg = _cfg({}, pool_size=2)
-    cfg.agent.acp_backend = ACP_BACKEND_KAS
+    cfg.agent.acp_backend = backend
     manager = SessionManager(cfg, provider_factory=_recording_factory([]))
     claim = AsyncMock(return_value=None)
     manager._drain_and_claim = claim
@@ -206,10 +220,10 @@ async def test_a_kas_chat_that_gets_jobs_skips_the_warm_pool(monkeypatch):
     decisions: list[str] = []
     manager._record_pool_decision = lambda decision, _key: decisions.append(decision)
     try:
-        await manager.get_or_create("dashboard:chat-1")
+        await manager.get_or_create(f"dashboard:{key}")
     finally:
         await manager.close_all()
-    assert decisions == ["bypass_kas_jobs"]
+    assert decisions == [decision]
     assert claim.await_count == 0
 
 
@@ -424,7 +438,7 @@ def test_wake_origin_names_the_job_whose_notification_came_before_the_wake():
     assert store.wake_origin("s") == {"reason": "check_in", "task_id": None}
 
 
-def test_an_engine_turn_with_no_job_notification_right_before_it_is_no_wake():
+def test_an_engine_turn_with_no_job_notification_waiting_is_no_wake():
     store = _store()
     store.upsert("s", bt.BACKEND_KAS, "done", status=bt.STATUS_COMPLETED)
     store.upsert("s", bt.BACKEND_KAS, "live", status=bt.STATUS_RUNNING)
@@ -432,14 +446,12 @@ def test_an_engine_turn_with_no_job_notification_right_before_it_is_no_wake():
     # A running job alone is no reason: a workflow step's turn would pass.
     assert store.note_wake_start("s", frame) is False
     assert store.is_job_wake("s", frame) is False
-    # A notification with another frame after it is no reason either.
-    store.note_wake_notification("s", "done")
-    store.disarm_wake("s")
-    assert store.note_wake_start("s", frame) is False
     store.note_wake_notification("s", "done")
     assert store.note_wake_start("s", frame) is True
     assert store.is_job_wake("s", frame) is True
     assert store.is_job_wake("s", frame) is False  # read once
+    # One notification gives one wake: the engine's next turn is no wake.
+    assert store.note_wake_start("s", object()) is False
 
 
 def test_a_job_the_model_stopped_arms_no_wake():
@@ -843,17 +855,16 @@ async def test_a_turn_the_engine_starts_with_no_job_behind_it_stays_unread(_fres
 
 @pytest.mark.asyncio
 async def test_a_turn_started_while_a_job_runs_with_no_notification_stays_unread(_fresh_store):
-    # Only the frame right after a job's notification opens a wake: a running job
-    # alone does not, or a workflow step's turn would take the chat's Trust.
+    # Only a job's notification opens a wake: a running job alone does not, or a
+    # workflow step's turn would take the chat's Trust.
     rt, reader, proc, handle, task = await _session(KasJobsFrameQueue())
     calls: list[str] = []
     try:
         handle.watch_agent_turns(lambda: calls.append("turn"))
         _feed(reader, _job_update("running"))
-        _feed(reader, _notification())
-        _feed(reader, _card())  # another frame between the notification and the turn
+        _feed(reader, _card())
         _feed(reader, _info("turn_start", turnStart=True))
-        await async_wait_until(lambda: handle._queue.qsize() >= 4, describe=lambda: "4 queued")
+        await async_wait_until(lambda: handle._queue.qsize() >= 3, describe=lambda: "3 queued")
     finally:
         await _stop(task)
     assert calls == [] and not handle.agent_turn_pending()
@@ -1392,12 +1403,15 @@ def test_rss_relief_stops_the_heaviest_job_even_when_it_is_the_newer_one(monkeyp
     monkeypatch.setattr(
         dash_bt, "crew_stop", lambda _s, _sid, task, _r, _n: stopped.append(task.id) or True
     )
+    # Each job's call is named, as KAS names it at once: a job whose call is not
+    # named yet matches no group (``relief.job_start``).
     _fresh_store.upsert(
         "sid-1",
         bt.BACKEND_KAS,
         "small",
         status=bt.STATUS_RUNNING,
         started_at="2026-12-16T10:00:00.000Z",
+        tool_call_id="call-small",
     )
     _fresh_store.upsert(
         "sid-1",
@@ -1405,15 +1419,16 @@ def test_rss_relief_stops_the_heaviest_job_even_when_it_is_the_newer_one(monkeyp
         "heavy",
         status=bt.STATUS_RUNNING,
         started_at="2026-12-16T10:05:00.000Z",
+        tool_call_id="call-heavy",
     )
     _fresh_store.bind("sid-1", "dashboard:chat-1", lambda _sid, _task: None)
     base = relief._epoch("2026-12-16T10:00:00.000Z")
     asked: list[int] = []
 
-    def groups(pid: int) -> list[tuple[float, int]]:
+    def groups(pid: int) -> list[relief.JobGroup]:
         asked.append(pid)
         # Each job's process group starts just after the job: 10 MiB, then 2059 MiB.
-        return [(base + 0.4, 10), (base + 300.3, 2059)]
+        return [(base + 0.4, 10, 10), (base + 300.3, 2059, 2059)]
 
     monkeypatch.setattr(relief, "job_groups", groups)
 
@@ -1446,7 +1461,9 @@ def test_a_gateway_stop_ends_running_jobs_and_says_so_in_the_chat(monkeypatch, _
     job = _fresh_store.get("sid-1", "j")
     assert job is not None and job.status == bt.STATUS_OUTCOME_UNKNOWN and job.notice
     assert _fresh_store.get("sid-1", "done").status == bt.STATUS_COMPLETED
-    assert [key for key, _text in notices] == ["chat-1"] and "1 background job" in notices[0][1]
+    assert [key for key, _text in notices] == ["chat-1"]
+    assert "1 background job" in notices[0][1]
+    assert "send a message to go on" in notices[0][1]
 
 
 def _bound(monkeypatch: Any, provider: Any = None) -> tuple[Any, Any]:
@@ -1484,11 +1501,13 @@ def test_a_new_session_resets_the_chats_list_and_closed_chats_are_dropped(
 
 def test_crew_stop_asks_kas_and_a_failed_stop_puts_the_job_back(monkeypatch, _fresh_store):
     answers: list[Any] = [{"jobs": []}, None]
-    asked: list[tuple[str, dict]] = []
+    asked: list[str] = []
 
     class _Provider:
         async def kas_job_call(self, method: str, params: dict, _t: float) -> Any:
-            asked.append((method, params))
+            if method == bt.METHOD_STEER:
+                return {"queued": True, "messageId": params["messageId"]}
+            asked.append(params["jobId"])
             return answers.pop(0)
 
     state, _slot_ = _bound(monkeypatch, _Provider())
@@ -1507,7 +1526,7 @@ def test_crew_stop_asks_kas_and_a_failed_stop_puts_the_job_back(monkeypatch, _fr
         await asyncio.gather(*list(state._background_tasks))
 
     asyncio.run(scenario())
-    assert [params["jobId"] for _m, params in asked] == ["ok", "bad"]
+    assert asked == ["ok", "bad"]
     assert _fresh_store.get("sid-1", "ok").stop_reason == bt.STOP_TRUST_EXPIRED
     assert _fresh_store.get("sid-1", "bad").stop_reason is None  # it counts again
     assert rows[:2] == ["stop ok", "stop bad"] and "could not stop" in rows[2]
@@ -1541,7 +1560,9 @@ def test_an_engine_exit_tells_each_chat_that_lost_jobs(monkeypatch, _fresh_store
     )
     dash_bt._on_runtime_death(state)(runtime, None)
     assert _fresh_store.get("sid-1", "j").status == bt.STATUS_OUTCOME_UNKNOWN
-    assert [key for key, _t in notices] == [slot.key] and "1 background job" in notices[0][1]
+    assert [key for key, _t in notices] == [slot.key]
+    assert "1 background job" in notices[0][1]
+    assert "send a message to go on" in notices[0][1]
 
 
 def test_install_holds_busy_chats_and_uninstall_lets_go(_fresh_store):

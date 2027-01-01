@@ -82,8 +82,9 @@ async def api_chat_slot_autocompact(request: web.Request) -> web.Response:
     GET returns the slot's override (``pct``, null when it follows a default),
     the current global (``global_pct``), the default the session's crew
     declares (``agent_pct``) with that crew's name (``agent``), both null when
-    it declares none -- the session then follows the global -- and the valid
-    range. POST takes
+    it declares none -- the session then follows the global -- the backend that
+    takes no manual ``/compact`` (``manual_compact_unsupported``, null when the
+    command compacts) and the valid range. POST takes
     ``{"pct": <number|null>}``: a number sets this session's override (rejected
     outside the documented range, matching the global knob's PATCH validation),
     null clears it back to the agent's default, else the global. The value
@@ -115,6 +116,9 @@ async def api_chat_slot_autocompact(request: web.Request) -> web.Response:
                 "global_pct": published_autocompact_pct(),
                 **await _slot_agent_autocompact_fields(state, slot),
                 "harness_managed": await _slot_harness_managed_backend(state, slot),
+                "manual_compact_unsupported": await _slot_manual_compact_unsupported_backend(
+                    state, slot
+                ),
                 "min": AUTOCOMPACT_PCT_MIN,
                 "max": AUTOCOMPACT_PCT_MAX,
             }
@@ -343,6 +347,27 @@ async def _slot_harness_managed_backend(state: DashboardState, slot: Any) -> str
     if isinstance(backend, str) and backend in ACP_BACKENDS_HARNESS_MANAGED_COMPACTION:
         return backend
     return None
+
+
+async def _slot_manual_compact_unsupported_backend(state: DashboardState, slot: Any) -> str | None:
+    """Backend id when *slot*'s session takes no manual ``/compact``, else ``None``.
+
+    The popover offers its Compact control only where the command compacts, so
+    this asks the turn's own manual-``/compact`` gate
+    (``_manual_compact_unsupported_backend``) instead of deciding again. A
+    backend that cannot be resolved claims nothing; the gate still answers a
+    press.
+    """
+    from kiro_crew.dashboard.chat_runner import _manual_compact_unsupported_backend
+
+    key = effective_session_key(slot)
+    try:
+        return await _manual_compact_unsupported_backend(state, key)
+    except Exception:
+        logger.debug(
+            "autocompact: could not resolve slot %s's /compact backend", key, exc_info=True
+        )
+        return None
 
 
 def _slot_next_agent_autocompact_default(session_key: str, slot: Any) -> tuple[str, float] | None:

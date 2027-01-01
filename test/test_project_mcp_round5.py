@@ -173,14 +173,17 @@ async def test_boot_reads_off_loop_and_hands_off_an_unsettled_scan(project, monk
     class Checkpoint(Exception):
         pass
 
-    async def checkpoint():
+    def checkpoint(_step):
         assert not approvals._MIGRATION_SETTLED.is_set()
         raise Checkpoint
 
     monkeypatch.setattr(approvals, "_known_folders", folders)
     monkeypatch.setattr(approvals, "_migrate", migrate)
     gateway: Any = SimpleNamespace(
-        _slack_enabled=False, _warn_if_kiro_cli_outdated=checkpoint, _background_tasks=set()
+        _slack_enabled=False,
+        _warn_if_kiro_cli_outdated=None,
+        _after_ready_steps=SimpleNamespace(append=checkpoint),
+        _background_tasks=set(),
     )
     try:
         with pytest.raises(Checkpoint):

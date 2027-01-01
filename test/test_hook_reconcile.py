@@ -263,13 +263,11 @@ def test_a_version_that_only_the_record_names_is_the_one_that_is_asked(monkeypat
 
     from kiro_crew import extension_governance
     from kiro_crew.apps import manager
-    from kiro_crew.apps.backend_runtime import restart
 
     record = SimpleNamespace(version="1.4.0", origin="external")
-    monkeypatch.setattr(restart, "_app_activation_denied", lambda *_a, **_k: None)
-    monkeypatch.setattr(restart, "_read_installed", lambda _name: record)
+    monkeypatch.setattr(manager, "_app_activation_denied", lambda *_a, **_k: None)
     monkeypatch.setattr(manager, "_read_installed", lambda _name: record)
-    monkeypatch.setattr(restart, "get_app_manifest", lambda _name: SimpleNamespace(version=""))
+    monkeypatch.setattr(manager, "get_app_manifest", lambda _name: SimpleNamespace(version=""))
     monkeypatch.setattr(
         extension_governance,
         "app_version_denied",
@@ -1228,7 +1226,7 @@ def test_signature_changes_when_a_module_the_hook_imports_changes():
     nested = root / "backend" / "lib" / "util.py"
     for path in (jobs, nested):
         path.write_text("value = 1\n", encoding="utf-8")
-        os.utime(path, ns=(1_000_000_000, 1_000_000_000))
+        os.utime(path, ns=(1_600_000_000 * 10**9, 1_600_000_000 * 10**9))
     info = _app_info("watchtower")
     before = hi.hook_signature(info)
 
@@ -1240,7 +1238,7 @@ def test_signature_changes_when_a_module_the_hook_imports_changes():
 
     for path in (jobs, nested):
         path.write_text("value = 2\n", encoding="utf-8")
-        os.utime(path, ns=(2_000_000_000, 2_000_000_000))
+        os.utime(path, ns=(1_600_000_002 * 10**9, 1_600_000_002 * 10**9))
         assert hi.hook_signature(info) != before
         before = hi.hook_signature(info)
 

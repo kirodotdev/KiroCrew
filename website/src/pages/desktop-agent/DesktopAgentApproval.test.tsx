@@ -9,7 +9,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
-import { ApprovalCard, ApprovalNotices, type Approval } from './DesktopAgentApproval'
+import { ApprovalCard, ApprovalNotices, approvalSaid, type Approval } from './DesktopAgentApproval'
 import { useFocusCarry } from './useFocusCarry'
 import { edgeMask } from '../../components/chat-input/CuedScrollBox'
 import { installInitialResizeObserver } from '../../test/initialResizeObserver'
@@ -172,7 +172,7 @@ describe('DesktopAgentApproval: the card', () => {
     expect(body).toContainElement(allow())
     expect(body).toHaveClass('min-h-0', 'overflow-y-auto')
     const head = screen.getByTestId('desktop-agent-approval-head')
-    expect(head).toHaveClass('h-9', 'shrink-0')
+    expect(head).toHaveClass('h-(--da-row)', 'shrink-0')
     expect(head).toHaveTextContent(within(head).getByTestId('lead').textContent ?? '')
   })
 
@@ -266,7 +266,7 @@ describe('DesktopAgentApproval: the card', () => {
   it('spans the face, so Deny and Allow stay at its right end when a notice widens it', () => {
     const { card } = mount()
     // No width of its own: it takes the face's, at least 240 and at most the face's widest.
-    expect(card()).toHaveClass('min-w-60', 'max-w-full')
+    expect(card()).toHaveClass('min-w-[min(240px,var(--da-room-w,240px))]', 'max-w-full')
     expect(card()).not.toHaveClass('w-max')
     const answers = screen.getByTestId('desktop-agent-deny').parentElement!
     expect(answers).toHaveClass('justify-end')
@@ -413,10 +413,10 @@ describe('DenyOverrideWarning: the chat\'s card and the panel\'s compact one', (
 })
 
 describe('DesktopAgentApproval: a security rule', () => {
-  it('is the 340 pt card titled by what the rule protects, then the chat\'s warning that it has not run, as an alert', () => {
+  it('is the 352 pt card titled by what the rule protects, then the chat\'s warning that it has not run, as an alert', () => {
     const { card } = mount(approvalOf(DENY_RULE))
     expect(card()).toHaveAttribute('data-deny-override', 'true')
-    expect(card()).toHaveClass('w-85')
+    expect(card()).toHaveClass('w-88')
     const title = screen.getByTestId('desktop-agent-approval-request')
     expect(title).toHaveTextContent(denyOverrideFamilyLine('wipe'))
     expect(title).toHaveClass('text-warn-text')
@@ -632,16 +632,108 @@ describe('DesktopAgentApproval: what the chat warns about', () => {
     expect(within(card()).getByRole('region', { name: 'Use AWS' }).textContent).toBe(text)
   })
 
+  const FLAGGED = { approvalToolInput: '{"text":"See you at six."}', pendingApproval: { role: 'permission', content: '', meta: { safety_flagged: '1', safety_flag_reason: 'It sends a message.' } } }
+
+  it('a call the safety check flagged says why and with what it acts, also to a screen reader', () => {
+    const plain = mount(approvalOf({ approvalToolInput: '{"text":"See you at six."}' }))
+    expect(within(plain.card()).queryByTestId('safety-flag')).toBeNull()
+    expect(within(plain.card()).queryByRole('region')).toBeNull()
+    plain.unmount()
+    const { card } = mount(approvalOf(FLAGGED))
+    expect(within(card()).getByTestId('safety-flag').textContent).toBe('Flagged: It sends a message.')
+    expect(within(card()).getByRole('region', { name: i18nT('components.chatInput.approval_input_label') }).textContent).toBe('{"text":"See you at six."}')
+    expect(approvalSaid(approvalOf(FLAGGED))).toMatch(/ Flagged: It sends a message\.$/)
+  })
+
+  it('a sub-agent\'s flagged call, which comes with no reason, says that it was flagged and with what it acts', () => {
+    const call = approvalOf({ ...FLAGGED, pendingApproval: { role: 'permission', content: '', meta: { registry: 'coordinator', safety_flagged: '1' } } })
+    const { card } = mount(call)
+    expect(within(card()).getByTestId('safety-flag').textContent).toBe("Kiro's safety check flagged this step.")
+    expect(within(card()).getByRole('region', { name: i18nT('components.chatInput.approval_input_label') }).textContent).toBe('{"text":"See you at six."}')
+    expect(approvalSaid(call)).toMatch(/ Kiro's safety check flagged this step\.$/)
+  })
+
+  it('a flagged call titled in the agent\'s own words still names what is done', () => {
+    const own = { approvalLabel: 'Write to Dana', approvalPurpose: 'Write to Dana', approvalLabelRaw: 'Computer type text' }
+    const { card } = mount(approvalOf({ ...FLAGGED, ...own }))
+    expect(card()).toHaveTextContent('Computer type text')
+    expect(approvalSaid(approvalOf({ ...FLAGGED, ...own }))).toContain('Computer type text')
+  })
+
+  it('opens a long reason in place, from the keyboard too', () => {
+    clipBoxes(el => el.dataset.testid === 'safety-flag' && el.className.includes('line-clamp-2'))
+    const { card } = mount(approvalOf(FLAGGED))
+    const more = within(card()).getByRole('button', { name: 'Show more' })
+    expect(more).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(more)
+    expect(within(card()).getByTestId('safety-flag').className).not.toContain('line-clamp-2')
+    expect(within(card()).getByRole('button', { name: 'Show less' })).toHaveAttribute('aria-expanded', 'true')
+  })
+
   it('a call titled in the agent\'s own words names what the tool says it does under them', () => {
     const { card } = mount(approvalOf({ approvalLabel: 'Look at your list', approvalPurpose: 'Look at your list', approvalLabelRaw: 'Click “Delete” in Notes' }))
     expect(card()).toHaveTextContent('Look at your list')
     expect(card()).toHaveTextContent('Click “Delete” in Notes')
   })
 
+  it('names a Computer Use call in plain words under the agent\'s own, and once where both say the same', () => {
+    const { card } = mount(approvalOf({ approvalLabel: 'Open TextEdit', approvalLabelRaw: '@kirocrew-computer/computer_launch_app', approvalStep: 'Open TextEdit', approvalTitle: 'Put in the date', approvalPurposeLine: 'Open TextEdit' }))
+    expect(card()).toHaveTextContent('Put in the date')
+    expect(card()).toHaveTextContent('Open TextEdit')
+    expect(card()).not.toHaveTextContent('computer_launch_app')
+    expect(approvalSaid(approvalOf({ approvalLabel: 'x', approvalStep: 'Open TextEdit', approvalTitle: 'Put in the date', approvalPurposeLine: 'Open TextEdit' }))).toBe('Put in the date Open TextEdit')
+    expect(approvalSaid(approvalOf({ approvalLabel: 'x', approvalStep: 'Open TextEdit', approvalTitle: 'Open TextEdit', approvalPurposeLine: '' }))).toBe('Open TextEdit')
+    expect(approvalSaid(approvalOf({ approvalLabel: 'x', approvalStep: 'Open TextEdit', approvalTitle: 'Open TextEdit', approvalPurposeLine: 'Put\u202e in' }))).toBe('Open TextEdit Put[U+202E] in')
+  })
+
   it('a sub-agent\'s spawn is titled by its task and says why it asks', () => {
     mount(approvalOf({ approvalLabel: '[agent] spawn_run(Sort the photos (2019))', approvalSpawnReason: 'This crew runs on another machine.' }))
-    expect(screen.getByTestId('desktop-agent-approval-request').textContent).toBe('Sort the photos (2019)')
+    expect(screen.getByTestId('desktop-agent-approval-request').textContent).toBe('Start a helper: Sort the photos (2019)?')
     expect(screen.getByTestId('desktop-agent-approval-spawn')).toHaveTextContent('This crew runs on another machine.')
+  })
+})
+
+describe('DesktopAgentApproval: a helper', () => {
+  const spawn = (tool: string) => approvalOf({ pendingApproval: { role: 'permission', content: '', meta: { approval_id: 'spawn:a1' } }, approvalLabel: `[subagent] ${tool}` })
+  const input = () => screen.queryByTestId('desktop-agent-approval-details')
+
+  it('is asked for in one plain sentence, with no Details when that says it all', () => {
+    mount(spawn('spawn_run(Tidy the notes)'))
+    expect(screen.getByTestId('desktop-agent-approval-request').textContent).toBe('Start a helper: Tidy the notes?')
+    expect(input()).toBeNull()
+  })
+
+  it('a longer task is cut in the sentence, and all that came of it is behind Details', () => {
+    const task = 'Use the computer_get_state tool to look at Notes, then close the second windo … [+212 characters not shown]'
+    mount(spawn(`spawn_run(${task})`))
+    expect(screen.getByTestId('desktop-agent-approval-request').textContent).toBe('Start a helper: Use the computer_get_state tool to look at Notes, then close the second windo…?')
+    expect(input()).not.toHaveAttribute('open')
+    expect(input()?.querySelector('code')?.textContent).toBe(task)
+  })
+
+  it('the notice of what was left out is never the task, nor is the like of it in a task that came whole', () => {
+    // The gateway's preview dropped a long address, all it had room for.
+    const shown = mount(spawn('spawn_run(… [+212 characters not shown])'))
+    expect(screen.getByTestId('desktop-agent-approval-request').textContent).toBe('Start a helper: …?')
+    expect(input()?.querySelector('code')?.textContent).toBe('… [+212 characters not shown]')
+    shown.unmount()
+    for (const task of ['Search for … [+ in the notes, then delete it', 'Delete … [+3 characters not shown]']) {
+      const whole = mount(spawn(`spawn_run(${task})`))
+      expect(screen.getByTestId('desktop-agent-approval-request').textContent).toBe(`Start a helper: ${task}?`)
+      expect(input()).toBeNull()
+      whole.unmount()
+    }
+  })
+
+  it('a task on several lines reads on one, and as it came behind Details', () => {
+    mount(spawn('spawn_run(Tidy the notes\n\n- the old ones)'))
+    expect(screen.getByTestId('desktop-agent-approval-request').textContent).toBe('Start a helper: Tidy the notes - the old ones?')
+    expect(input()?.textContent).toContain('- the old ones')
+  })
+
+  it('a command that only names spawn_run is no helper', () => {
+    mount(approvalOf({ approvalLabel: 'echo spawn_run(x)' }))
+    expect(screen.getByTestId('desktop-agent-approval-request').textContent).toBe('echo spawn_run(x)')
   })
 })
 

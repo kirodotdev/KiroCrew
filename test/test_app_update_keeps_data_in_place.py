@@ -27,6 +27,7 @@ from app_manager_helpers import _make_app_source, app_home_fixture  # noqa: F401
 from kiro_crew import pinned_fs, platform_compat, sandbox
 from kiro_crew.apps import (
     credential_masks,
+    interrupted_updates,
     manager,
     manager_adopt,
     manager_records,
@@ -407,7 +408,11 @@ def _as_dead_owner() -> None:
                 )
     stem = protected_app_state.read_update_stem(NAME)  # the killed swap's record, too
     if stem and stem.startswith(mine):
-        protected_app_state.write_update_stem(NAME, stem.replace(mine, f"{UNALLOCATABLE_PID}-"))
+        protected_app_state.write_update_stem(
+            NAME,
+            stem.replace(mine, f"{UNALLOCATABLE_PID}-"),
+            interrupted_updates.read_prior(NAME),
+        )
 
 
 def _fresh_home(tmp_path: Path, monkeypatch, label: str) -> Path:

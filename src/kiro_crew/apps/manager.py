@@ -75,10 +75,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _leftover_owner_dead,
         _recover_whole_tree_swap,
         _retired_trees,
+        _sweep_dead_keep_marks,
         _sweep_dead_leftovers,
         _tree_stem,
         adopt_builtin_record,
         logger,
+        readopt_record,
         recover_interrupted_adoption,
         swap_leftover_names,
         sweep_completed_swap_leftovers,
@@ -122,6 +124,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _LIFECYCLE_LOCKS,
         _REGISTRY_SOURCE_REPOSITORY,
         AdoptionProvenance,
+        UpdateWaits,
         _effective_source_repository,
         app_lifecycle_lock,
         install_app,
@@ -139,6 +142,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _app_display_name,
         _app_registered_agent,
         _declared_agents,
+        _installed_records,
         _owner_json,
         _record_absent,
         _screened_spec_path,
@@ -147,12 +151,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         app_command_agent_refusal,
         app_enabled_state,
         get_app,
+        installed_app_names,
         is_app_enabled,
         list_apps,
         missing_agent_reason,
         owning_app_for_agent,
         set_app_provenance,
         set_app_source,
+        settle_app_grants,
     )
     from kiro_crew.apps.manager_records import (  # noqa: F401
         _ALWAYS_STORED_FAMILIES,
@@ -164,7 +170,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _GRANT_AND_SCOPE_WIDENING,
         _GRANT_WIDENING,
         _MISSING_RECORD_ERRNOS,
-        _OWNER_APPROVED_FAMILIES,
         _RECORD_READ_CAP,
         _RECORDED_NAMES_SETTLE_NS,
         _SCOPE_WIDENING,
@@ -275,6 +280,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _check_path_safety,
         _copy_app_tree,
         _is_generated_deps_artifact_name,
+        _keep_mark,
         _list_pinned,
         _lstat_pinned,
         _min_version_refusal_code,
@@ -353,6 +359,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from dataclasses import (  # noqa: F401
         asdict,
         dataclass,
+        field,
         replace,
     )
     from pathlib import (  # noqa: F401
@@ -421,11 +428,11 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         cron_permission_error,
         is_reserved_app_name,
     )
-    from kiro_crew.apps.manifest_sections import (  # noqa: F401
-        BOT_GRANT_FAMILY,
-    )
     from kiro_crew.apps.message_action_grants import (  # noqa: F401
         message_action_grant_row,
+    )
+    from kiro_crew.apps.owner_approved_families import (  # noqa: F401
+        OWNER_APPROVED_FAMILIES as _OWNER_APPROVED_FAMILIES,
     )
     from kiro_crew.apps.point_grants import (  # noqa: F401
         explicit_only_grant_families,
@@ -472,7 +479,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         LoopBoundLock,
     )
     from kiro_crew.owner_only_files import (  # noqa: F401
+        OWNER_ONLY_FILE_MODE,
         ensure_directory,
+        mkdirs_owner_only,
     )
     from kiro_crew.pinned_fs import (  # noqa: F401
         supports_pinned_walk,
@@ -484,6 +493,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.platform_compat import (  # noqa: F401
         is_link_or_junction,
         pid_exists,
+        pinned_directory,
         rmtree_force,
     )
     from kiro_crew.sel import (  # noqa: F401

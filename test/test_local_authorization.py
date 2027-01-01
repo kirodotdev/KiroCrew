@@ -24,6 +24,7 @@ from kiro_crew.crew_teams import TEAM_MEMBERS_MAX
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard.routes import local_authorization as routes
 from kiro_crew.dashboard.token_auth_paths import _BYPASS_EXACT_METHODS, _exact_method_bypass
+from kiro_crew.members import MEMBER_NAME_MAX_CHARS
 
 VERIFIER = "v" * 43
 CHALLENGE = (
@@ -628,18 +629,11 @@ def test_a_grant_reads_the_same_beside_another_apps_malformed_row(store, clock, 
     assert store.grant(own) == whole
 
 
-@pytest.mark.parametrize(
-    "change, error",
-    [
-        ({"namespace": None}, KeyError),
-        ({"created_at": None}, KeyError),
-        ({"bots": ["alpha"]}, AttributeError),
-    ],
-)
-def test_a_grant_whose_own_row_is_malformed_raises(store, clock, change, error):
+@pytest.mark.parametrize("change", [{"namespace": None}, {"expires_at": None}, {"bots": ["alpha"]}])
+def test_a_grant_whose_own_row_is_malformed_raises(store, clock, change):
     own = _tokens(store, clock)["grant_id"]
     _spoil(store, own, change)
-    with pytest.raises(error):
+    with pytest.raises(ValueError):
         store.grant(own)
 
 
@@ -1364,7 +1358,7 @@ def test_a_request_that_names_no_bot_asks_for_none(store):
     [
         ["scout", "scout"],
         ["sco\x1bt"],
-        ["x" * (la.MEMBER_NAME_MAX_CHARS + 1)],
+        ["x" * (MEMBER_NAME_MAX_CHARS + 1)],
         [str(i) for i in range(TEAM_MEMBERS_MAX + 1)],
     ],
 )
@@ -1444,7 +1438,7 @@ def test_a_request_and_a_grant_recorded_without_bots_read_as_none(store, clock, 
     [
         ["scout", "scout"],
         ["sco\x1bt"],
-        ["x" * (la.MEMBER_NAME_MAX_CHARS + 1)],
+        ["x" * (MEMBER_NAME_MAX_CHARS + 1)],
         [str(i) for i in range(TEAM_MEMBERS_MAX + 1)],
     ],
 )

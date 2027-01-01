@@ -7,6 +7,7 @@ chat is listed again, and only the owner's dashboard dismisses or reads the reco
 
 from __future__ import annotations
 
+import json
 from unittest.mock import MagicMock
 
 import pytest
@@ -45,6 +46,45 @@ def _own_file(state, tmp_path, _floor_monkeypatch):  # noqa: F811
 
 async def _dismiss(client, body, app_name: str = ""):
     return await client.post(DISMISS, params=_q(app_name), json=body)
+
+
+@pytest.mark.asyncio
+async def test_each_open_approval_of_a_chat_is_its_own_wait(state, smart):  # noqa: F811
+    """Two at once in one chat: dismissing the first leaves the second listed."""
+    futures = [_native(state, "chat-two", f"req-{n}", f"echo {n}") for n in (1, 2)]
+    try:
+        async with _serve(state) as client:
+            items = (await _inbox(client))["items"]
+            assert [i["request_id"] for i in items] == ["req-1", "req-2"]
+            assert [i["payload"]["approval"]["tool_input"] for i in items] == ["echo 1", "echo 2"]
+            assert all("more" not in i["payload"]["approval"] for i in items)
+            for item in items:
+                bodies = [action["body"] for action in item["answer"]]
+                assert [b["request_mid"] for b in bodies] == [item["request_mid"]] * 2
+            resp = await _dismiss(client, {"ids": [items[0]["id"]]})
+            assert resp.status == 200, await resp.text()
+            left = await _inbox(client)
+        assert ([i["id"] for i in left["items"]], left["count"]) == ([items[1]["id"]], 1)
+        assert not any(future.done() for future in futures)
+    finally:
+        for future in futures:
+            future.cancel()
+
+
+@pytest.mark.asyncio
+async def test_what_only_the_chat_shows_is_not_relayed(state, smart):  # noqa: F811
+    """The row of a card that outlives its turn is copied whole for the chat's own page."""
+    future = _native(state, "chat-one", "req-1", "echo 1")
+    [row] = state.get_or_create_slot("chat-one").messages
+    why = {"safety_flagged": "1", "safety_flag_reason": "It quotes the call.", "outlives_turn": "1"}
+    row["cls"] = json.dumps({**json.loads(row["cls"]), **why})
+    try:
+        async with _serve(state) as client:
+            [item] = (await _inbox(client))["items"]
+        assert item["payload"]["approval"]["safety_flagged"] == "1"
+        assert why["safety_flag_reason"] not in json.dumps(item)
+    finally:
+        future.cancel()
 
 
 @pytest.mark.asyncio

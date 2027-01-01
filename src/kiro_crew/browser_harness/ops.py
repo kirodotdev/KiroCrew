@@ -223,6 +223,9 @@ class OpContext:
     step: Callable[[str], Any] = lambda _label: None
     in_control: Callable[[], Any] = lambda: False
     agent_targets: Callable[[], list[str]] = list
+    #: The browser contexts other chats browse in now (``browser.isolation:
+    #: per_session``); ``cdp`` refuses a command that names one. None by default.
+    other_contexts: Callable[[], list[str]] = list
     #: The navigate gate, applied to the URL a navigation COMMITTED on (after every
     #: redirect), not only to the one the agent asked for. The route wires the
     #: predicate the shim applies before the op (``browser_harness.url_gate``), plus
@@ -237,6 +240,9 @@ class OpContext:
     #: The app's approved ``browserSites`` when the session is an app's own, so an
     #: app browser recipe judges them again inside its click call; empty otherwise.
     sites: tuple[str, ...] = ()
+    #: The session is a read-only app's own (``permissions.browserReadOnly``): the route
+    #: binds it to a bare context of its own (``session_contexts.prepare_bare``).
+    read_only_app: bool = False
     screenshot_dir: Path = field(default_factory=lambda: Path(os.getcwd()))
     sleep: _SleepFn = _no_sleep
     now: Callable[[], float] = time.monotonic
@@ -268,14 +274,15 @@ class OpContext:
     #: a leaf no sandboxed agent can read or write (the hidden IPC leaf). ``None``
     #: refuses ``upload`` (``not_available``).
     upload_dir: Path | None = None
-    #: The host an ``upload`` is held to (``""``: none): the one whose act site grant
-    #: lets it run with no card, or the one the person trusted on its card. The op
-    #: re-reads the tab's host against it right before the files go.
-    upload_grant_host: str = ""
+    #: The host an ``upload`` or a ``js`` is held to (``""``: none): the one whose act
+    #: site grant lets it run with no card, or the one the person trusted or allowed it
+    #: on. An ``upload`` re-reads the tab's host against it right before the files go; a
+    #: ``js`` on the current tab checks it in the page, in one step with the script.
+    approved_host: str = ""
     #: Whether this ``upload`` runs with no card for any reason (an act site grant,
     #: or a chat that trusts all tools or that YOLO reaches): it then sends nothing
     #: under the strict sandbox's hidden folders and answers ``needs_card`` instead.
-    #: The one flag the op reads for that; ``upload_grant_host`` only names the host
+    #: The one flag the op reads for that; ``approved_host`` only names the host
     #: to re-check.
     upload_strict: bool = False
     #: The files an ``upload`` card expanded its entries to and the person allowed
@@ -283,6 +290,8 @@ class OpContext:
     #: sends exactly these and never expands the entries again, so a file added to a
     #: folder after the card is never sent.
     upload_groups: tuple[list[Any], int] | None = None
+    #: The token of the copy the chat made of an ``upload``'s files (``upload_copy``).
+    upload_copy: str = ""
     #: Whether the governance ceiling lets this caller read a path (``filesystem.read``).
     #: ``upload`` asks it for every file a folder or glob expands to: the tool gate
     #: judged only the entries as written.

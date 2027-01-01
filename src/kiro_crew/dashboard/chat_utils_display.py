@@ -26,7 +26,12 @@ from kiro_crew import redaction_seams
 from kiro_crew.dashboard import display_verdicts as _display_verdicts
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.display_battery import display_battery
-from kiro_crew.dashboard.state import DashboardState, _ChatSlot, parse_cls_meta
+from kiro_crew.dashboard.state import (
+    _TRANSIENT_ROLES,
+    DashboardState,
+    _ChatSlot,
+    parse_cls_meta,
+)
 from kiro_crew.imessage.plaintext import _grapheme_boundary
 from kiro_crew.messaging.alternation_echo import is_stored_echo_row
 from kiro_crew.security import (
@@ -1037,6 +1042,21 @@ def serialize_wire_content(content: Any) -> str:
     return json.dumps(content, ensure_ascii=False, default=str)
 
 
+#: Window rows a bounded read must NOT hand back. ``_TRANSIENT_ROLES`` is about a DISK line
+#: of the window region. A bounded read answers a different question, which WINDOW rows does
+#: the client still need, and four of those roles are still needed. ``permission``:
+#: a pending approval is actionable and the client reads it out of the transcript,
+#: so dropping it hides the approval bar while the server is still waiting.
+#: ``chunk``/``streaming``: ``_prepare_messages`` does not discard a chunk run, it
+#: collapses one into a single ``streaming`` row, and that is the only way in-flight
+#: assistant text reaches this endpoint; the client filters raw ``chunk`` itself.
+#: ``done`` is discarded by ``_prepare_messages`` regardless, and ``queued`` stays
+#: listed because the client rebuilds those bubbles from the payload's ``queue``.
+#: ``elicitation`` is carved out for the same reason as ``permission``: a pending
+#: ask is actionable and the client reads it out of the transcript.
+_UNOWED_WINDOW_ROLES = _TRANSIENT_ROLES - {"permission", "elicitation", "chunk", "streaming"}
+
+
 def _collapse_wire_rows(messages: list[dict]) -> list[dict]:
     """Reduce wire-only rows so that one row means one displayed message.
 
@@ -1347,7 +1367,7 @@ def _prepare_messages(
 
 def _prepare_messages_scoped(messages: list[dict], running: bool, *, live_child: str) -> list[dict]:
     """:func:`_prepare_messages` inside its allowed-host scope."""
-    from kiro_crew.dashboard import crew_tool_data
+    from kiro_crew.dashboard import crew_tool_data, decision_card_face
 
     out: list[dict] = []
     for m in _collapse_wire_rows(messages):
@@ -1409,6 +1429,9 @@ def _prepare_messages_scoped(messages: list[dict], running: bool, *, live_child:
         if isinstance(m.get("meta"), dict) and crew_tool_data.META_KEY in m["meta"]:
             # The owner's Crew API reads it from the row; no dashboard reader does.
             m = {**m, "meta": crew_tool_data.without_tool_data(m["meta"])}
+        if role == "user" and isinstance(m.get("meta"), dict):
+            # An answered card's long page stays on disk until the person opens it.
+            m = {**m, "meta": decision_card_face.without_held_page(m["meta"])}
         msg_out = without_unknown_row_fields(m)
         if msg_out.get("variants"):
             # Snapshot for the same reason as _redact_meta — this runs in a

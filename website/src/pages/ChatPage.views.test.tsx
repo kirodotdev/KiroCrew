@@ -234,6 +234,17 @@ describe('ChatTitleOverlay', () => {
     expect(slot.closest('.ml-auto')).toBeNull()
   })
 
+  it("offers no pop out in an app's desktop window", () => {
+    const POP_OUT = 'Pop out session to its own window'
+    const main = render(<ChatTitleOverlay {...base({})} />)
+    expect(screen.getByRole('button', { name: POP_OUT })).toBeInTheDocument()
+    main.unmount()
+    onTestFinished(() => window.history.replaceState(null, '', '/'))
+    window.history.replaceState(null, '', '/popout/desktop/pets/panel')
+    render(<ChatTitleOverlay {...base({})} />)
+    expect(screen.queryByRole('button', { name: POP_OUT })).toBeNull()
+  })
+
   it('names the split chord the keyboard has in the enter-split hover text', () => {
     render(<ChatTitleOverlay {...base({ splitFeatureEnabled: true, enterSplit: vi.fn() })} />)
     expect(screen.getByRole('button', { name: 'Enter split view' }).getAttribute('title')).toBe('Split view (Ctrl+D)')

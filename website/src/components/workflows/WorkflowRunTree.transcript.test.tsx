@@ -82,17 +82,43 @@ describe('WorkflowRunTree step transcript', () => {
   it('reads the transcript once more when the step finishes', async () => {
     await initI18n()
     mocks.workflowStepTranscript
-      .mockResolvedValueOnce({ dropped: false, entries: [{ kind: 'text', text: 'Reading' }] })
-      .mockResolvedValue({ dropped: false, entries: [{ kind: 'text', text: 'Reading done.' }] })
+      .mockResolvedValueOnce({ dropped: false, entries: [{ kind: 'text', text: 'Reading\n\n[STEERING steer-1a: I' }] })
+      .mockResolvedValue({ dropped: false, entries: [{ kind: 'text', text: 'Reading done.\n\n[STEERING steer-1a: I left it.]' }] })
     const { rerender } = renderWithProviders(<WorkflowRunTree runId="wf_t" events={events} status="running" />)
     fireEvent.click(screen.getByRole('button', { name: /script step/ }))
     await waitFor(() => expect(screen.getByText('Reading')).toBeTruthy(), LAZY_TRANSCRIPT)
+    // The note on a message the step took mid-run is left out, whole or still arriving.
+    expect(screen.getByTestId('workflow-step-transcript')).not.toHaveTextContent('STEERING')
 
     const finished = [...events, ev('agent_finished', { agent_id: 'a0', result_summary: 'ok', ok: true }, 3)]
     rerender(<WorkflowRunTree runId="wf_t" events={finished} status="running" />)
 
     // Well inside the 3 s re-read interval: only the finish can have read it again.
     await waitFor(() => expect(screen.getByText('Reading done.')).toBeTruthy(), { timeout: 2000 })
+    expect(screen.getByTestId('workflow-step-transcript')).not.toHaveTextContent('STEERING')
+  })
+
+  it('holds a last bracket back only in the entry that still grows', async () => {
+    await initI18n()
+    mocks.workflowStepTranscript.mockResolvedValue({
+      dropped: false,
+      entries: [{ kind: 'text', text: 'first items[' }, { kind: 'text', text: 'second items[' }],
+    })
+    renderWithProviders(<WorkflowRunTree runId="wf_t" events={events} status="running" />)
+    fireEvent.click(screen.getByRole('button', { name: /script step/ }))
+    await waitFor(() => expect(screen.getByText('second items')).toBeTruthy(), LAZY_TRANSCRIPT)
+    expect(screen.getByText('first items[')).toBeTruthy()
+  })
+
+  it('masks a credential that a steering note stood inside', async () => {
+    await initI18n()
+    const [head, tail] = ['AKIAIOSF', 'ODNN7EXAMPLE']
+    const text = `The key: ${head}[STEERING steer-1a: ok]${tail}`
+    mocks.workflowStepTranscript.mockResolvedValue({ dropped: false, entries: [{ kind: 'text', text }] })
+    renderWithProviders(<WorkflowRunTree runId="wf_t" events={events} status="running" />)
+    fireEvent.click(screen.getByRole('button', { name: /script step/ }))
+    await waitFor(() => expect(screen.getByText(/The key/)).toBeTruthy(), LAZY_TRANSCRIPT)
+    expect(screen.getByTestId('workflow-step-transcript')).not.toHaveTextContent(head + tail)
   })
 
   it('reads the transcript again when the step finishes during its first read', async () => {

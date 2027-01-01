@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError } from '../api/apiError'
 import { api } from '../api/client'
+import { frontUntilRead } from '../api/readGate'
 import { PageHeader } from '../components/ui'
 import { crewDisplayName, type KiroCrewAgent } from '../components/AgentSelector'
 import { useCrewEditor } from '../components/crew/useCrewEditor'
@@ -59,7 +60,7 @@ export default function KiroCrewAgentsPage({ embedded }: { embedded?: boolean } 
   const queryClient = useQueryClient()
   const { data: agentsData, error: agentsError } = useQuery({
     queryKey: ['kirocrew-agents'],
-    queryFn: () => api.kirocrewAgents(),
+    queryFn: ctx => frontUntilRead(ctx, () => api.kirocrewAgents()),
   })
   // `config.json`'s `memory_stores` says whose each store is, so the roster can
   // show a crewmate's own store as private rather than as a bare store id.
@@ -295,10 +296,10 @@ export default function KiroCrewAgentsPage({ embedded }: { embedded?: boolean } 
   // a template's display name), so the filter searches those labels too; the
   // ids stay searchable, as before.
   const filtered = agents.filter(a =>
-    !filter || [
+    !filter.trim() || [
       a.name, crewDisplayName(a), a.kiro_agent, a.workspace, a.memory_store,
       rosterBuiltFrom(a).label, memoryStoreLabel(a.name, a.memory_store, kirocrewCfg?.memory_stores),
-    ].join(' ').toLowerCase().includes(filter.toLowerCase())
+    ].join(' ').toLowerCase().includes(filter.trim().toLowerCase())
   )
 
   /** Workspaces and memory stores that more than one crew points at. Surfacing

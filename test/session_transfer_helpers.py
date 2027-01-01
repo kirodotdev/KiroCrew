@@ -2,7 +2,7 @@
 
 Holds the request, slot, log, state and peer doubles, a valid-bundle factory, the import
 driver and the autouse fixture that points the arrival and egress temp dirs at per-test
-directories.
+directories and keeps the runner's own free memory out of an import.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import pytest
 from aiohttp import web
 
 from kiro_crew.dashboard.session_transfer import BUNDLE_VERSION
+from kiro_crew.dashboard.session_transfer_intake import _gateway_memory as _real_gateway_memory
 
 
 class _OwnerReq(SimpleNamespace):
@@ -86,13 +87,29 @@ def _isolate_import_tmp(tmp_path_factory, _floor_monkeypatch):
 
     Arriving bodies stream to disk before they are parsed; without this they would
     land under the real crew home. ``tmp_path_factory`` is pytest-managed, so
-    nothing leaks (conftest's tmp-residue watchdog would otherwise flag it)."""
+    nothing leaks (conftest's tmp-residue watchdog would otherwise flag it).
+
+    The memory gate reads a host it cannot measure, which it lets through: a busy runner
+    is short of the room a large body asks for, and the import then waits for it past the
+    test's own time limit. A test of the gate calls :func:`read_faked_memory`."""
     from kiro_crew.dashboard import session_transfer as st
 
     d = tmp_path_factory.mktemp("kc-import")
     _floor_monkeypatch.setattr(st, "_import_tmp_dir", lambda: d)
     out = tmp_path_factory.mktemp("kc-export")
     _floor_monkeypatch.setattr(st, "_egress_tmp_dir", lambda: out)
+    _floor_monkeypatch.setattr(st, "_gateway_memory", lambda: (None, None))
+
+
+def read_faked_memory(st, monkeypatch, *, total_mib, available_mib, cgroup=(None, None)):
+    """Let the memory gate measure again, from these readings and never the runner's.
+
+    *total_mib* and *available_mib* are called for the host's figures; *cgroup* is the
+    (limit, headroom) in bytes the gateway's own cgroup reads."""
+    monkeypatch.setattr(st, "_gateway_memory", _real_gateway_memory)
+    monkeypatch.setattr(st, "_cgroup_memory_bounds", lambda: cgroup)
+    monkeypatch.setattr(st.platform_compat, "host_total_mib", total_mib)
+    monkeypatch.setattr(st.platform_compat, "host_available_mib", available_mib)
 
 
 class _PersistentLine:
@@ -282,6 +299,10 @@ def _make_request(state, body, *, raw: str | None = None, gz: bytes | None = Non
     )
 
 
+class _StubState(SimpleNamespace):
+    """Weakly referenceable, as ``DashboardState`` is; a bare ``SimpleNamespace`` is not."""
+
+
 def _stub_state(st, monkeypatch, save=None):
     # A REAL _ChatSlot, not a hand-rolled fake: the fold routes import through
     # the shared materialiser, which sets ~20 slot attributes and re-runs the
@@ -306,7 +327,7 @@ def _stub_state(st, monkeypatch, save=None):
 
     monkeypatch.setattr(st, "save_slot_off_loop", save or _save)
     monkeypatch.setattr(st, "_sync_dashboard_slots", lambda _s: None)
-    state = SimpleNamespace(
+    state = _StubState(
         _slots={},
         # Mirrors DashboardState's construction accounting: a slot retracted
         # while it is built is absent from _slots but still counts against every

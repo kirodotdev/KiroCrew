@@ -8,6 +8,7 @@ import SimpleSelect from '../../components/SimpleSelect'
 import ErrorNotice from '../../components/ErrorNotice'
 import { errMessage } from '../../utils/thunkError'
 import { knowledgeApi } from './api'
+import { frontUntilRead } from '../../api/readGate'
 import { usePagerFocus } from '../../hooks/usePagerFocus'
 import { useCopy, ITEM_TYPES, STATUSES, DEFAULT_STATUS_FILTER, ONBOARDING, FALLBACK_SUPPORTED_FORMATS, formatSupportedFormats } from './helpers'
 import DetailView from './DetailView'
@@ -88,7 +89,7 @@ const TAB_ICON: Record<Tab, React.ReactNode> = {
 function EntityAutocomplete({ query, onSelect }: { query: string; onSelect: (name: string) => void }) {
   const [debouncedQuery, setDebouncedQuery] = useState('')
   useEffect(() => {
-    const t = setTimeout(() => setDebouncedQuery(query), 250)
+    const t = setTimeout(() => setDebouncedQuery(query.trim()), 250)
     return () => clearTimeout(t)
   }, [query])
 
@@ -100,7 +101,7 @@ function EntityAutocomplete({ query, onSelect }: { query: string; onSelect: (nam
     placeholderData: (prev: Entity[] | undefined) => prev,
   })
 
-  if (!entities.length || query.length < 2) return null
+  if (!entities.length || query.trim().length < 2) return null
 
   return (
     <div className="absolute top-full left-0 right-0 mt-1 border border-border rounded-md bg-bg-elevated shadow-lg z-20 overflow-hidden">
@@ -364,7 +365,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
 
   const { data: itemsData, isLoading: itemsLoading, error: itemsError } = useQuery({
     queryKey: ['knowledge-items', { page, query, typeFilter, statusFilter, namespaceFilter, sortOrder, addedFrom, addedTo, limit, audience }],
-    queryFn: () => {
+    queryFn: ctx => {
       const params = new URLSearchParams({ page: String(page), limit: String(limit) })
       if (audience) params.set('audience', audience)
       if (query) params.set('q', query)
@@ -374,7 +375,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
       if (sortOrder) params.set('sort', sortOrder)
       if (addedFrom) params.set('added_from', addedFrom)
       if (addedTo) params.set('added_to', addedTo)
-      return knowledgeApi<{ items: KnowledgeItem[]; total: number }>(`/items?${params}`)
+      return frontUntilRead(ctx, () => knowledgeApi<{ items: KnowledgeItem[]; total: number }>(`/items?${params}`))
     },
     enabled: !sourceFirst,
   })
@@ -392,14 +393,14 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
   const { data: countsData, isLoading: countsLoading, error: countsError } = useQuery({
     // Shared 'knowledge-items' prefix: see SourceGroup for the rationale.
     queryKey: ['knowledge-items', 'source-counts', { typeFilter, statusFilter, namespaceFilter, audience }],
-    queryFn: () => {
+    queryFn: ctx => {
       const params = new URLSearchParams()
       if (audience) params.set('audience', audience)
       if (typeFilter) params.set('type', typeFilter)
       if (statusFilter) params.set('status', statusFilter)
       if (namespaceFilter) params.set('namespace', namespaceFilter)
       const qs = params.toString()
-      return knowledgeApi<{ counts: Record<string, number>; total: number }>(`/source-counts${qs ? `?${qs}` : ''}`)
+      return frontUntilRead(ctx, () => knowledgeApi<{ counts: Record<string, number>; total: number }>(`/source-counts${qs ? `?${qs}` : ''}`))
     },
     enabled: sourceFirst,
   })
@@ -443,7 +444,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
 
   const { data: sources = [], isSuccess: sourcesLoaded } = useQuery({
     queryKey: ['knowledge-sources'],
-    queryFn: () => knowledgeApi<Source[]>('/sources'),
+    queryFn: ctx => frontUntilRead(ctx, () => knowledgeApi<Source[]>('/sources')),
     refetchInterval: (query) => {
       const data = query.state.data
       if (data?.some(s => displaySyncStatus(s) === 'syncing' || s.sync_status === 'active')) return 5000

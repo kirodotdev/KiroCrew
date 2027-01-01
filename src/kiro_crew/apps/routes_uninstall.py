@@ -20,7 +20,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import platform_compat
-from kiro_crew.apps import permissions_waiting_note
+from kiro_crew.apps import boot_start, permissions_waiting_note
 from kiro_crew.apps.bridges import app_conversation_keys, deregister_app_crons_reporting_failures
 from kiro_crew.apps.dependencies import clean_dependencies
 from kiro_crew.apps.dependency_ledger import (
@@ -328,7 +328,9 @@ async def _run_uninstall(
     dropped = 0
     pointer_flush_failed = False
     _uninstall_bot_chat_stop_failed: list[str] = []
-    async with app_lifecycle_lock(name):
+    # A gateway still starting the app holds this lock, and gives it up here. A refusal
+    # below leaves the app installed and on, so it then gets its start.
+    async with boot_start.given_up(name), app_lifecycle_lock(name):
         # Capture before teardown: the revoke may remove this lookup, or fail to write.
         from kiro_crew.apps.crew_api_grant import installed_grant_id
 
@@ -388,12 +390,11 @@ async def _run_uninstall(
             return web.json_response(
                 {
                     "error": (
-                        f"not uninstalling {name!r}: its third-party execution "
-                        f"grant could not be removed ({grant_blocked}). The grant "
-                        f"is keyed on the name, so removing the app while it "
-                        f"stands would let any future app installed under this "
-                        f"name run code without asking. Nothing has been changed "
-                        f"— clear the cause and retry."
+                        (
+                            f"{name} was not uninstalled because its third-party execution grant "
+                            f"could not be removed ({grant_blocked}). Clear the cause, then try "
+                            "again."
+                        )
                     ),
                     "code": "trust_grant_not_removed",
                     "retryable": True,

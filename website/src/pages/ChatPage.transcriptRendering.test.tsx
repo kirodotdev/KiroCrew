@@ -14,19 +14,27 @@ vi.mock('../api/client', () => ({
     artifactSessionDocs: vi.fn(async () => ({ docs: [] })),
     kasLoginStatus: vi.fn(),
     chatSlotEnvironment: vi.fn(async () => ({ profile: null })),
+    projectGit: vi.fn(),
   },
 }))
 
+vi.mock('./chat/shared-crew/queuedAdmissionRow', async importOriginal => {
+  const real = await importOriginal<typeof import('./chat/shared-crew/queuedAdmissionRow')>()
+  return { ...real, queuedLabelRow: vi.fn(real.queuedLabelRow) }
+})
+
 import { api, type KasLoginStatus } from '../api/client'
+import { queuedLabelRow } from './chat/shared-crew/queuedAdmissionRow'
 import { ApiError } from '../api/apiError'
 import { loadChatConfig } from './chat/ChatSettings'
 import type { DisplayItem, TurnItem } from './chat/types'
-import type { ChatMessage } from '../types'
+import type { ChatMessage, ChatSlot } from '../types'
 import { useTranscriptRendering } from './chat/page/transcriptRendering'
 import { UserMessage, AssistantMessage } from './chat'
 import { KIRO_SIGN_IN_NOTICE_POLL_MS } from '../components/KiroSignInNotice'
 import { __resetGatewayConnectedForTests, setGatewayConnected } from '../utils/errorReport'
 import ForkPointMarker from './chat/ForkPointMarker'
+import { slotEnvironmentQueryKey } from '../components/sessionEnvironmentHooks'
 
 type Props = Parameters<typeof useTranscriptRendering>[0]
 
@@ -50,7 +58,7 @@ function props(over: Partial<Props> = {}): Props {
     setProject: vi.fn(async () => undefined), openProjectPickerFromError: fn(), projectLocked: false,
     handleAsk: undefined, handleQuote: fn(), handleEditResend: fn(), editLast: null, farmPassRef: { current: false }, handleEditConsumed: fn(),
     renderUserContentCb: () => <span />, transcriptHot: false, toggleAct: fn(), handleSpeak: fn(), handleApplyPlan: vi.fn(async () => true),
-    renderedDisplayItems: [], stableMsgKey: (m: ChatMessage) => String(m.ts), handleLoadEarlier: fn(), isPinned: () => false,
+    renderedDisplayItems: [], rowsShown: true, stableMsgKey: (m: ChatMessage) => String(m.ts), handleLoadEarlier: fn(), isPinned: () => false,
     handleJumpToQuote: fn(), handleTogglePinForMessage: fn(), handleSteerAction: fn(),
     steerActionPending: {}, steerActionRefusals: {}, steerActionRequestFailures: {},
     ...over,
@@ -211,6 +219,63 @@ describe('message row handlers', () => {
     expect(row.props.onTogglePin).not.toBe(before.props.onTogglePin)
     ;(row.props.onTogglePin as () => void)()
     expect(first.handleTogglePinForMessage).toHaveBeenCalledWith('m-user', 'r1', 'user', 'question, edited')
+  })
+})
+
+describe('fork into a new folder', () => {
+  const reply = msg('assistant', 'answer', 'w1', { mid: 'm-w' })
+  const slot = { key: 'slot-a', project: '/work/repo', messages: 1, running: false } as ChatSlot
+
+  afterEach(() => { cleanup(); vi.mocked(api.projectGit).mockReset() })
+
+  async function mountWith(git: Record<string, unknown>) {
+    vi.mocked(api.projectGit).mockResolvedValue(git as never)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    const handleFork = vi.fn(async () => true)
+    const p = props({ filteredSlots: [slot], messages: [reply], messagesRef: { current: [reply] }, handleFork, forkWorktreeSupported: true })
+    const hook = renderHook((pp: Props) => useTranscriptRendering(pp), { wrapper, initialProps: p })
+    // The probe runs once the chat is known to run here, so this also waits for that read.
+    await waitFor(() => expect(client.getQueryData(['project-git', '/work/repo'])).toEqual(git))
+    const forkInWorktree = () => findByType(hook.result.current.renderMessage(0, reply), AssistantMessage)!.props.onForkInWorktree
+    return { client, forkInWorktree, handleFork, hook }
+  }
+  const repoRoot = { path: '/work/repo', repo: true, isRepoRoot: true }
+
+  it('is offered for a repository root, names its folder and the one that holds it, passes the folder whose changed files it counts, and forks with the earlier messages into a worktree', async () => {
+    const { forkInWorktree, handleFork, hook } = await mountWith(repoRoot)
+    await waitFor(() => expect(forkInWorktree()).toBeTypeOf('function'))
+    expect(findByType(hook.result.current.renderMessage(0, reply), AssistantMessage)!.props.forkWorktreeName).toBe('repo')
+    expect(findByType(hook.result.current.renderMessage(0, reply), AssistantMessage)!.props.forkWorktreeParent).toBe('/work')
+    expect(findByType(hook.result.current.renderMessage(0, reply), AssistantMessage)!.props.forkWorktreeProject).toBe('/work/repo')
+    await (forkInWorktree() as (i: number, mid?: string) => Promise<boolean>)(0, 'm-w')
+    expect(handleFork).toHaveBeenCalledWith(0, 'm-w', 'head', undefined, true)
+  })
+
+  it('is offered only once the gateway says its fork route takes worktree', async () => {
+    // An older route ignores the field and forks in this chat's folder.
+    vi.mocked(api.projectGit).mockResolvedValue(repoRoot as never)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    const p = props({ filteredSlots: [slot], messages: [reply], messagesRef: { current: [reply] }, handleFork: vi.fn(async () => true) })
+    const hook = renderHook((pp: Props) => useTranscriptRendering(pp), { wrapper, initialProps: p })
+    const forkInWorktree = () => findByType(hook.result.current.renderMessage(0, reply), AssistantMessage)!.props.onForkInWorktree
+    await waitFor(() => expect(client.getQueryState(slotEnvironmentQueryKey('slot-a'))?.status).toBe('success'))
+    expect(forkInWorktree()).toBeUndefined()
+    expect(api.projectGit).not.toHaveBeenCalled()
+    hook.rerender({ ...p, forkWorktreeSupported: true })
+    await waitFor(() => expect(forkInWorktree()).toBeTypeOf('function'))
+  })
+
+  it.each([
+    ['a folder inside a repository', { path: '/work/repo', repo: true, repoRoot: '/work', isRepoRoot: false }],
+    ['a folder outside git', { path: '/work/repo', repo: false }],
+  ])('is withdrawn once the project reads as %s', async (_name, git) => {
+    const { client, forkInWorktree } = await mountWith(repoRoot)
+    await waitFor(() => expect(forkInWorktree()).toBeTypeOf('function'))
+    vi.mocked(api.projectGit).mockResolvedValue(git as never)
+    await act(async () => { await client.refetchQueries({ queryKey: ['project-git', '/work/repo'] }) })
+    await waitFor(() => expect(forkInWorktree()).toBeUndefined())
   })
 })
 
@@ -535,5 +600,22 @@ describe('Mark as unread on a reply row (#52805)', () => {
     expect(mount({ toggleUnreadReply: undefined }).row(0, first).props.onToggleUnread).toBeUndefined()
     // The control for the four cases above: the same row is offered it otherwise.
     expect(mount().row(0, first).props.onToggleUnread).toBeTypeOf('function')
+  })
+})
+
+describe('the queued line on a slot-list push', () => {
+  it('keeps its row when a push resends the same admission_queue_ids', () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    const messages = [msg('user', 'drained', 't1', { queuedEntryId: 'q-1' })]
+    const slot = (ids: string[]) => ({ key: 'slot-a', admission_queued: true, admission_work_id: 'w-1', admission_queue_ids: ids }) as unknown as ChatSlot
+    const { rerender } = renderHook((p: Props) => useTranscriptRendering(p), {
+      wrapper, initialProps: props({ messages, filteredSlots: [slot(['q-1'])] }),
+    })
+    vi.mocked(queuedLabelRow).mockClear()
+    rerender(props({ messages, filteredSlots: [slot(['q-1'])] }))
+    expect(queuedLabelRow).not.toHaveBeenCalled()
+    rerender(props({ messages, filteredSlots: [slot(['q-1', 'q-2'])] }))
+    expect(queuedLabelRow).toHaveBeenCalledTimes(1)
   })
 })

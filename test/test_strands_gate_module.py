@@ -110,7 +110,12 @@ def _stand_in_strands(monkeypatch: pytest.MonkeyPatch) -> type:
     )
     module("strands", Agent=Agent)
     module("strands.hooks", HookProvider=object, HookRegistry=object)
-    module("strands.hooks.events", BeforeToolCallEvent=object)
+    module(
+        "strands.hooks.events",
+        BeforeToolCallEvent=object,
+        BeforeModelCallEvent=type("BeforeModelCallEvent", (), {}),
+        AfterModelCallEvent=type("AfterModelCallEvent", (), {}),
+    )
     module("strands.sandbox", not_a_sandbox_local_environment=local)
     module("strands.sandbox.types", ExecutionResult=object)
     module("strands.session", SnapshotSessionManager=object)
@@ -278,7 +283,8 @@ local = module("strands.sandbox.not_a_sandbox_local_environment",
                NotASandboxLocalEnvironment=_Local, _stream_process=lambda *a, **k: None)
 module("strands", Agent=Agent)
 module("strands.hooks", HookProvider=object, HookRegistry=object)
-module("strands.hooks.events", BeforeToolCallEvent=object)
+module("strands.hooks.events", BeforeToolCallEvent=object, BeforeModelCallEvent=object,
+       AfterModelCallEvent=object)
 module("strands.sandbox", not_a_sandbox_local_environment=local)
 module("strands.sandbox.types", ExecutionResult=object)
 module("strands.session", SnapshotSessionManager=object)
