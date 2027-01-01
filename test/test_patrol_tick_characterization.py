@@ -24,7 +24,7 @@ from autonudge_helpers import _enable  # noqa: F401
 
 from kiro_crew import conductor_patrol, irq
 from kiro_crew.autonudge import AutoNudgeService, NudgeLoop
-from kiro_crew.autonudge_service import firing, memory_hold
+from kiro_crew.autonudge_service import memory_hold, tick_bounds
 from kiro_crew.autonudge_service.model import (
     CONSECUTIVE_FAILURE_REASON,
     SESSION_START_FAILURE_REASON,
@@ -227,7 +227,7 @@ async def test_the_person_wait_hold_holds_then_releases_when_the_ledger_moves(
     clock = {"now": time.time()}
     pinned = SimpleNamespace(**{n: getattr(time, n) for n in dir(time) if not n.startswith("__")})
     pinned.time = lambda: clock["now"]
-    monkeypatch.setattr(firing, "time", pinned)
+    monkeypatch.setattr(tick_bounds, "time", pinned)
     before = clock["now"]
     await run.tick()
     assert run.on_fire.await_count == 0
@@ -294,7 +294,7 @@ async def test_the_approval_hold_fires_nothing_and_arms_nothing(tmp_path, monkey
 async def test_a_spent_budget_below_the_ceiling_is_raised(tmp_path, monkeypatch) -> None:
     run = await _run(tmp_path, monkeypatch, max_runtime_secs=1800)
     # The patrol's age, read exactly: a slow runner must not add a second to it.
-    monkeypatch.setattr(firing, "runtime_elapsed", lambda loop, created: 3600.0)
+    monkeypatch.setattr(tick_bounds, "runtime_elapsed", lambda loop, created: 3600.0)
     await run.tick()
     assert run.loop.active is True
     assert run.loop.max_runtime_secs == 3600 + 3600
