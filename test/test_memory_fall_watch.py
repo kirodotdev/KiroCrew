@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from collections import deque
 
+import pytest
+
 from kiro_crew.notifications import memory_fall_watch as mfw
 from kiro_crew.notifications.memory_fall_watch import (
     FALL_HORIZON_SECS,
@@ -154,6 +156,15 @@ def test_a_big_build_that_takes_tens_of_gb_and_levels_off_signals_nothing() -> N
     for secs in (6, 10, 15, 14):
         values = _moves(110.0, [(2, 0.0), (secs, 3.36), (30, 0.0)])
         assert _first_fall(values, BIG_HOST) is None, secs
+
+
+def test_a_build_that_12_s_spares_is_one_that_15_s_stops(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 110 GB free, 3.36 GB/s for 16 s, then flat at about 56 GB: a 12 s horizon
+    # never reaches critical from there, a 15 s one does (56.2 - 6.15 = 50 GB).
+    values = _moves(110.0, [(2, 0.0), (16, 3.36), (30, 0.0)])
+    assert _first_fall(values, BIG_HOST) is None
+    monkeypatch.setattr(mfw, "FALL_HORIZON_SECS", 15.0)
+    assert _first_fall(values, BIG_HOST) is not None
 
 
 def test_a_runaway_on_a_big_host_signals_with_the_guards_time_left() -> None:
