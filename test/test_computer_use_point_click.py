@@ -39,9 +39,10 @@ from mcp_computer_helpers import _SESSION, _dispatch, _enable, _get_state
 from kiro_crew.computer_use import backend as cu_backend
 from kiro_crew.computer_use import card_control, commit_rule, disabled_target
 from kiro_crew.computer_use import index as cu_index
-from kiro_crew.computer_use import point_click, point_hit_macos, served_call, what_changed
+from kiro_crew.computer_use import point_click, point_hit_macos, served_call
 from kiro_crew.computer_use import service as cu_service
 from kiro_crew.computer_use import tools as cu_tools
+from kiro_crew.computer_use import what_changed
 from kiro_crew.computer_use.backend import UnsupportedBackend
 from kiro_crew.computer_use.linux_driver import LinuxBackend
 from kiro_crew.computer_use.macos_driver import MacOSBackend
