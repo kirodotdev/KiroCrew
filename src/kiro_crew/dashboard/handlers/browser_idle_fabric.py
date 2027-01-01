@@ -50,8 +50,8 @@ IDLE_STOP_S = 30 * 60.0
 #: How often the browser is looked at.
 LOOK_S = 60.0
 
-#: Browser (its relay) -> when it last told of a download, from its first tab on; ``inf`` while
-#: it cannot tell.
+#: Browser (its relay) -> when it last told of a download, from its first tab on; ``inf`` if it
+#: could not be asked.
 _DOWNLOADS: "weakref.WeakKeyDictionary[Any, float]" = weakref.WeakKeyDictionary()
 
 
@@ -59,8 +59,8 @@ async def hear_downloads(relay: Any) -> None:
     """Before a tab opens in *relay*'s browser: have the browser tell of its downloads.
 
     A download goes on after its tab closed, and the browser tells only of those that began
-    after it was asked. One that cannot be asked is not stopped. The person's own browser is
-    left as it is.
+    after it was asked. While it is asked, the lock of the op that opens the tab holds it; one
+    that cannot be asked is not stopped. The person's own browser is left as it is.
     """
     if not getattr(relay, "headless", False) or _DOWNLOADS.get(relay, math.inf) < math.inf:
         return
@@ -68,7 +68,6 @@ async def hear_downloads(relay: Any) -> None:
     async def told(_msg: dict[str, Any]) -> None:
         _DOWNLOADS[relay] = time.monotonic()
 
-    _DOWNLOADS[relay] = math.inf
     try:
         browser = await relay.send("Target.getTargetInfo")
         session = await relay.attach(browser["targetInfo"]["targetId"], told)
@@ -76,6 +75,7 @@ async def hear_downloads(relay: Any) -> None:
         await relay.send("Browser.setDownloadBehavior", events, session)
     except Exception:  # noqa: BLE001 - the tab opens all the same
         logger.warning("browser: its downloads are not known, so it stays when idle", exc_info=True)
+        _DOWNLOADS[relay] = math.inf
         return
     _DOWNLOADS[relay] = time.monotonic()
 

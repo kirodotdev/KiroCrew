@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import math
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -392,14 +391,40 @@ async def test_the_browser_is_asked_for_its_downloads_once_and_before_its_first_
 
 
 @pytest.mark.asyncio
-async def test_a_browser_that_cannot_tell_of_downloads_opens_tabs_and_is_not_stopped(
+async def test_a_browser_that_cannot_tell_of_downloads_stays(
     gateway: _Gateway, browser: FakeBrowser, relay: CdpRelay, runtime_fabric_on  # noqa: F811
 ) -> None:
     gateway.start_browser(relay)
-    tab = await _open_tab(relay)
-    assert tab and browser_idle_fabric._DOWNLOADS[relay] == math.inf
-    relay.forget_target(tab)
+    relay.forget_target(await _open_tab(relay))
     assert await gateway.up_after(600)
+
+
+@pytest.mark.parametrize(
+    "step", ["Target.getTargetInfo", "Target.attachToTarget", "Browser.setDownloadBehavior"]
+)
+@pytest.mark.asyncio
+async def test_a_tab_cancelled_while_the_browser_is_asked_does_not_hold_it(
+    gateway: _Gateway,
+    browser: FakeBrowser,  # noqa: F811
+    relay: CdpRelay,  # noqa: F811
+    runtime_fabric_on,
+    step: str,
+) -> None:
+    _names_itself(browser)
+    gateway.start_browser(relay)
+    answer = browser._reply
+
+    def _reply(msg: dict[str, Any]) -> dict[str, Any]:
+        if msg["method"] == step:
+            opening.cancel()
+        return answer(msg)
+
+    browser._reply = _reply  # type: ignore[method-assign]
+    opening = asyncio.ensure_future(_open_tab(relay))
+    with pytest.raises(asyncio.CancelledError):
+        await await_until(opening, what="the tab")
+    assert await gateway.up_after(29)
+    assert not await gateway.up_after(1)
 
 
 @pytest.mark.asyncio
