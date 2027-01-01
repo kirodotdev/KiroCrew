@@ -9800,7 +9800,12 @@ disconnects, so a descendant holding stdout open parks `wait()` exactly as long
 as it parks the reader — awaiting it would make the watcher inert for the very
 case it exists to catch. `returncode` is set by `_process_exited` (the
 SIGCHLD/`waitpid` path) the instant the root is reaped, independent of the pipes,
-so the poll sees the exit regardless of the still-open stdout.
+so the poll sees the exit regardless of the still-open stdout. With Runtime Fabric on
+nothing looks while the root lives: asyncio tells the process's protocol of the exit in
+that same call, and the watcher waits for it (`engine_exit_fabric.exited`), so an engine
+at rest costs the gateway no wakeup and a death is known when it happens, not at the next
+look. A process that asyncio did not start has no such protocol and is polled
+(`test_acp_engine_exit_event_fabric.py`).
 It covers the case EOF cannot: a
 descendant that inherited the root's stdout write end holds that pipe open after
 the root dies, so the reader parked on `readuntil` never sees EOF and the death

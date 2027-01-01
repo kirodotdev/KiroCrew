@@ -521,6 +521,10 @@ async def _exit_watch_loop(self: AcpRuntime) -> None:
     if process is None:
         return
     try:
+        if runtime_fabric_on():
+            from kiro_crew.acp import engine_exit_fabric  # noqa: PLC0415 -- on only
+
+            await engine_exit_fabric.exited(process)
         while process.returncode is None:
             await asyncio.sleep(self._EXIT_WATCH_POLL_INTERVAL)
     except asyncio.CancelledError:
