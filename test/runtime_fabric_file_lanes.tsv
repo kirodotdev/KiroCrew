@@ -498,7 +498,7 @@ src/kiro_crew/metrics/schema.py	L1
 src/kiro_crew/context_mcp_servers_fabric.py	L2
 src/kiro_crew/acp/mcp_joining_fabric.py	L5b-1
 src/kiro_crew/context_assembly/mcp_servers.py	L2
-src/kiro_crew/gateway_rest_fabric.py	L5b-2
+src/kiro_crew/gateway_rest_fabric.py	L8a
 src/kiro_crew/diag/threads.py	L8a
 src/kiro_crew/apps/dev_mode.py	L5b-2
 src/kiro_crew/dashboard/handlers/terminal.py	L4
