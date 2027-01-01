@@ -91,6 +91,9 @@ export function createChatSlotSettingsEndpoints({ get, post, put, j, jfetch: fet
         /** `true` when that pair was checked for the level a slot with no pick
          *  inherits; absent for a pair checked for the slot's own pick. */
         effort_inherited?: boolean
+        /** The level Default runs when the harness chose it itself (Claude Code's own
+         *  settings); absent when it chose none, so the model decides. */
+        effort_harness_default?: string
         model_effort_pair_ids?: boolean
         /** Present when this session's harness lists other models than the configured backend. */
         models_backend?: string
@@ -146,9 +149,11 @@ export function createChatSlotSettingsEndpoints({ get, post, put, j, jfetch: fet
      *  `agent_pct` when the session's agent declares one, else `global_pct`).
      *  `harness_managed` names the backend when the session compacts on its
      *  own (KAS); there the global threshold is left to the backend, and an
-     *  override or agent default compacts sooner. */
+     *  override or agent default compacts sooner.
+     *  `manual_compact_unsupported` names the backend when the session takes
+     *  no manual `/compact`; null where the command compacts. */
     chatSlotAutocompact: (slot: string, signal?: AbortSignal) =>
-      fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/autocompact', signal ? { signal } : undefined).then(j) as Promise<{ pct: number | null; global_pct: number; agent_pct?: number | null; agent?: string | null; harness_managed?: string | null; min: number; max: number }>,
+      fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/autocompact', signal ? { signal } : undefined).then(j) as Promise<{ pct: number | null; global_pct: number; agent_pct?: number | null; agent?: string | null; harness_managed?: string | null; manual_compact_unsupported?: string | null; min: number; max: number }>,
     /** Set (number) or clear (null) this slot's auto-compact threshold override. */
     setChatSlotAutocompact: (slot: string, pct: number | null) =>
       post('/api/chat/slots/' + encodeURIComponent(slot) + '/autocompact', { pct }).then(j) as Promise<{ ok?: boolean; pct: number | null; global_pct: number; agent_pct?: number | null; agent?: string | null }>,

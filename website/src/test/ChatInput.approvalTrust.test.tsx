@@ -8,6 +8,7 @@ import { COMMAND_WRAP } from '../components/chat-input/CuedScrollBox'
 import { renderWithProviders, renderHookWithProviders, createTestStore } from './helpers'
 import ChatInput from '../components/ChatInput'
 import { useToolApproval } from '../components/chat-input/approval'
+import { APPROVAL_FADE_LIMIT_MS } from '../components/chat-input/ToolApprovalCard'
 import { api } from '../api/client'
 import { resolveApprovalRow, sseChatMessage } from '../store/chatSlice'
 import { SlotProvider } from '../providers/SlotContext'
@@ -227,8 +228,8 @@ describe('ChatInput approval Trust menu and receipts', () => {
   })
 
   it.each([
-    ['This exact command', 'ApprovedTrusted ls /tmp until this chat ends'],
-    ['Any ls command', 'ApprovedTrusted any ls command until this chat ends'],
+    ['This exact command', 'ApprovedTrusted ls /tmp until this chat ends, or until Kiro Crew restarts'],
+    ['Any ls command', 'ApprovedTrusted any ls command until this chat ends, or until Kiro Crew restarts'],
     ['Read-only commands', 'ApprovedTrusted read-only commands until this chat ends'],
   ])('after %s, one line says what was granted and that it ends with the session', async (row, line) => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
@@ -481,6 +482,21 @@ describe('ChatInput approval Trust menu and receipts', () => {
     expect(receipt.querySelector('.font-mono')!.className).toContain(COMMAND_WRAP)
   })
 
+  it('draws a command past the limit as one text, however short its lines are', () => {
+    const drawn = (command: string) => {
+      const shell = stateWithApproval()
+      Object.assign(shell.chat!.messages[1].meta!, { full_command: command })
+      renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(shell) })
+      const box = screen.getByTestId('approval-command')
+      const found = { text: box.textContent, elements: box.querySelectorAll('*').length }
+      cleanup()
+      return found
+    }
+    const long = `cat > f <<EOF\n${'a b\n'.repeat(5_100)}EOF`
+    expect(drawn(long)).toEqual({ text: long, elements: 0 })
+    expect(drawn('cat a\ncat b').elements).toBeGreaterThan(0)
+  })
+
   it('wraps the card\'s command and tool name at spaces, never mid-word', () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
     expect(screen.getByTestId('approval-command').className).toContain(COMMAND_WRAP)
@@ -715,14 +731,14 @@ describe('ChatInput approval Trust menu and receipts', () => {
   })
 
   it('a one-shot receipt does not show under the next request when the resolve frame lands first', async () => {
-    // Two requests in the slot; the card shows the last. This tab's own
+    // Two requests in the slot; the card shows the first. This tab's own
     // approval_resolved frame moves the card to the other one before the
     // HTTP reply, so "Allowed once" would sit under a card still waiting.
     const state = stateWithApproval()
     const msgs = state.chat!.messages as unknown as { role: string; content: string; meta: Record<string, unknown> }[]
     const r1 = msgs[1]
     const r0 = { ...r1, content: 'Running: ls /var', meta: { ...r1.meta, approval_id: 'ap-100', mid: 'mid-100', request_id: 'req-100', tool_call_id: 'tc-0', tool_input: '{"command":"ls /var"}', full_command: 'ls /var' } }
-    msgs.splice(1, 0, r0)
+    msgs.push(r0)
     const store = createTestStore(state)
     vi.mocked(api.decideApproval).mockImplementationOnce(async () => {
       act(() => { store.dispatch(resolveApprovalRow({ target: { origin: 'native', id: 'ap-123', slot: 'slot-1', mid: 'mid-123' }, decision: 'approved' })) })
@@ -764,8 +780,8 @@ describe('ChatInput approval Trust menu and receipts', () => {
     const state = stateWithApproval()
     const rows = state.chat!.messages as unknown as { role: string; content: string; meta: Record<string, unknown> }[]
     const native = rows[1]
-    // Earlier in the slot: the card shows the newest pending row, the native one.
-    rows.splice(1, 0, {
+    // Later in the slot: the card shows the oldest pending row, the native one.
+    rows.push({
       role: 'permission', content: 'Running: ls /var',
       meta: { ...native.meta, mid: undefined, tool_call_id: 'tc-2', tool_input: '{"command":"ls /var"}', full_command: 'ls /var', registry: 'coordinator', approval_target: { origin: 'coordinator', id: native.meta.approval_id, slot: 'slot-1', instance: 'inst-b' } },
     })
@@ -789,7 +805,7 @@ describe('ChatInput approval Trust menu and receipts', () => {
   })
 
   it('an armed all-tools row does not carry over to the next request in the same session', () => {
-    // The card stays mounted when the next request arrives in the same slot, so
+    // The card stays mounted when the next request takes it in the same slot, so
     // the menu's first-click consent must belong to the request it was given on.
     const store = createTestStore(stateWithApproval())
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
@@ -798,6 +814,7 @@ describe('ChatInput approval Trust menu and receipts', () => {
     expect(screen.getByText('Click again to confirm — every tool runs without asking')).toBeInTheDocument()
     act(() => {
       store.dispatch(sseChatMessage({ slot: 'slot-1', role: 'permission', content: 'Running: ls /var', meta: { approval_id: 'ap-456', mid: 'mid-456', tool_input: '{"command":"ls /var"}', is_shell: '1', full_command: 'ls /var', base_command: 'ls', trust_command_grantable: '1', trust_base_grantable: '1', trust_grantable: '1', tool_call_id: 'tc-2' } }))
+      store.dispatch(resolveApprovalRow({ target: { origin: 'native', id: 'ap-123', slot: 'slot-1', mid: 'mid-123' }, decision: 'approved' }))
     })
     expect(screen.getByTestId('approval-command')).toHaveTextContent('ls /var')
     expect(screen.queryByText('Click again to confirm — every tool runs without asking')).not.toBeInTheDocument()
@@ -961,6 +978,7 @@ describe('ChatInput approval Trust menu and receipts', () => {
     act(() => { first.scrollTop = 400; fireEvent.scroll(first) })
     act(() => {
       store.dispatch(sseChatMessage({ slot: 'slot-1', role: 'permission', content: 'Running: ls /var', meta: { approval_id: 'ap-456', mid: 'mid-456', tool_input: '{"command":"ls /var"}', is_shell: '1', full_command: 'ls /var', base_command: 'ls', trust_command_grantable: '1', trust_base_grantable: '1', trust_grantable: '1', tool_call_id: 'tc-2' } }))
+      store.dispatch(resolveApprovalRow({ target: { origin: 'native', id: 'ap-123', slot: 'slot-1', mid: 'mid-123' }, decision: 'approved' }))
     })
     const next = screen.getByTestId('approval-command')
     expect(next).toHaveTextContent('ls /var')
@@ -1085,6 +1103,7 @@ describe('ChatInput approval Trust menu and receipts', () => {
     expect(first).toHaveAttribute('data-more-above')
     act(() => {
       store.dispatch(sseChatMessage({ slot: 'slot-1', role: 'permission', content: 'Running: ls /var', meta: { approval_id: 'ap-456', mid: 'mid-456', tool_input: '{"command":"ls /var"}', is_shell: '1', full_command: 'ls /var', base_command: 'ls', trust_command_grantable: '1', trust_base_grantable: '1', trust_grantable: '1', tool_call_id: 'tc-2' } }))
+      store.dispatch(resolveApprovalRow({ target: { origin: 'native', id: 'ap-123', slot: 'slot-1', mid: 'mid-123' }, decision: 'approved' }))
     })
     const next = screen.getByTestId('approval-request-region')
     expect(next).not.toBe(first)
@@ -1140,6 +1159,64 @@ describe('ChatInput approval Trust menu and receipts', () => {
     expect(back.inert).toBe(false)
   })
 
+  it('one element fades out for every request in a row, so the last answer leaves no empty card', async () => {
+    // The presence that removes the card waits for each element that ever reported a
+    // fade-out. In a browser a replaced element reports after it is gone, and the card
+    // then never leaves. jsdom has no such late report, so what is pinned is the cause:
+    // the next request changes what the element holds, never the element.
+    const next = (n: number) => sseChatMessage({ slot: 'slot-1', role: 'permission', content: `Running: ls /${n}`, meta: { approval_id: `ap-${n}`, mid: `mid-${n}`, tool_input: `{"command":"ls /${n}"}`, is_shell: '1', full_command: `ls /${n}`, base_command: 'ls', trust_grantable: '1', tool_call_id: `tc-${n}` } })
+    const answered = (id: string) => resolveApprovalRow({ target: { origin: 'native', id: `ap-${id}`, slot: 'slot-1', mid: `mid-${id}` }, decision: 'approved' })
+    const store = createTestStore(stateWithApproval())
+    renderWithProviders(<ChatInput {...defaultProps} />, { store })
+    const card = screen.getByTestId('approval-card-motion')
+    await waitFor(() => expect(card).not.toHaveAttribute('data-settling'), CARD_FADE_SETTLED)
+    const first = screen.getByTestId('approval-command')
+    act(() => { store.dispatch(answered('123')) })
+    act(() => { store.dispatch(next(1)) })
+    expect(screen.getByTestId('approval-command')).toHaveTextContent('ls /1')
+    expect(screen.getByTestId('approval-card-motion')).toBe(card)
+    // The request itself is new, so it fades in from the start.
+    expect(first).not.toBeInTheDocument()
+    await waitFor(() => expect(card).not.toHaveAttribute('data-settling'), CARD_FADE_SETTLED)
+    act(() => { store.dispatch(answered('1')) })
+    await waitFor(() => expect(card).not.toBeInTheDocument(), CARD_FADE_SETTLED)
+  })
+
+  it('the card is visible exactly when it takes input, through every fade', async () => {
+    const store = createTestStore(stateWithApproval())
+    renderWithProviders(<ChatInput {...defaultProps} />, { store })
+    const card = screen.getByTestId('approval-card-motion')
+    const seen: string[] = []
+    const watch = new MutationObserver(() => { seen.push(`${card.style.opacity === '1'}/${!card.inert}`) })
+    watch.observe(card, { attributes: true })
+    onTestFinished(() => watch.disconnect())
+    expect([card.style.opacity, card.inert]).toEqual(['0', true])
+    await waitFor(() => expect(card).not.toHaveAttribute('data-settling'), CARD_FADE_SETTLED)
+    expect([card.style.opacity, card.inert]).toEqual(['1', false])
+    // Never a card that takes input while it is less than fully visible.
+    expect(seen).not.toContain('false/true')
+    seen.length = 0
+    act(() => { store.dispatch(resolveApprovalRow({ target: { origin: 'native', id: 'ap-123', slot: 'slot-1', mid: 'mid-123' }, decision: 'approved' })) })
+    expect(card.inert).toBe(true)
+    await waitFor(() => expect(card).not.toBeInTheDocument(), CARD_FADE_SETTLED)
+    expect(seen.filter(s => s.endsWith('/true'))).toEqual([])
+  })
+
+  it('a page that runs no frames still shows a waiting card and removes an answered one', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    const store = createTestStore(stateWithApproval())
+    renderWithProviders(<ChatInput {...defaultProps} />, { store })
+    const card = screen.getByTestId('approval-card-motion')
+    expect([card.style.opacity, card.inert]).toEqual(['0', true])
+    act(() => { vi.advanceTimersByTime(APPROVAL_FADE_LIMIT_MS) })
+    expect([card.style.opacity, card.inert]).toEqual(['1', false])
+    act(() => { store.dispatch(resolveApprovalRow({ target: { origin: 'native', id: 'ap-123', slot: 'slot-1', mid: 'mid-123' }, decision: 'approved' })) })
+    expect(card.inert).toBe(true)
+    act(() => { vi.advanceTimersByTime(APPROVAL_FADE_LIMIT_MS) })
+    expect(card).not.toBeInTheDocument()
+  })
+
   it('a queued request that takes the card in place waits for its own fade-in, so a double click cannot approve it', async () => {
     // Two requests queued: answering the first puts the second on the same
     // mounted card in the same render. The second click of a double click on
@@ -1149,10 +1226,10 @@ describe('ChatInput approval Trust menu and receipts', () => {
     const store = createTestStore(state)
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
     await waitFor(() => expect(screen.getByTestId('approval-card-motion')).not.toHaveAttribute('data-settling'), CARD_FADE_SETTLED)
-    // The newest request holds the card; the older one waits behind it.
-    expect(screen.getByTestId('approval-command')).toHaveTextContent('ls /var')
-    act(() => { store.dispatch(resolveApprovalRow({ target: { origin: 'native', id: 'ap-456', slot: 'slot-1', mid: 'mid-456' }, decision: 'approved' })) })
+    // The oldest request holds the card; the newer one waits behind it.
     expect(screen.getByTestId('approval-command')).toHaveTextContent('ls /tmp')
+    act(() => { store.dispatch(resolveApprovalRow({ target: { origin: 'native', id: 'ap-123', slot: 'slot-1', mid: 'mid-123' }, decision: 'approved' })) })
+    expect(screen.getByTestId('approval-command')).toHaveTextContent('ls /var')
     const next = screen.getByTestId('approval-card-motion')
     expect(next).toHaveAttribute('data-settling')
     expect(next.inert).toBe(true)

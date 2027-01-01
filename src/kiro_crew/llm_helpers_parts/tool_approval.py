@@ -44,7 +44,7 @@ from kiro_crew.hooks import (
     title_is_trusted_mcp_identity,
     untruncated_shell_title,
 )
-from kiro_crew.late_approvals import ApprovalDeferred, LateApprovals
+from kiro_crew.late_approvals import ApprovalDeferred, LateApprovals, persons_yes_watch
 from kiro_crew.llm_helpers_parts.tool_input_denials import (
     _MAX_SCANNABLE_TOOL_INPUT_CHARS,
     _edit_target_denial,
@@ -771,10 +771,15 @@ async def _ask_person(
     async def _asked() -> Answer:
         with (
             approval_expiry_watch() as expired,
+            persons_yes_watch() as by_person,
             mate_held_rules.held_call(held) if held else nullcontext(),
         ):
             approved = bool(await on_tool_approval(event))
-        return Answer(approved=approved, expired=not approved and bool(expired))
+        return Answer(
+            approved=approved,
+            expired=not approved and bool(expired),
+            by_person=approved and by_person(),
+        )
 
     if late is None:
         return await _asked()
@@ -983,7 +988,7 @@ async def _resolve_permission(
         """Tell the turn how the send ended; True when it already wrote this approval's row."""
         return turn_approval_answered is not None and turn_approval_answered(sent)
 
-    async def _approve(**approved: Any) -> bool:
+    async def _approve(outcome: str = "auto_approved", **approved: Any) -> bool:
         """Send the approval and audit it; True once sent. Refused if the turn withdraws it.
 
         A withdrawn approval writes nothing (the transport puts the request back), so it
@@ -1001,7 +1006,7 @@ async def _resolve_permission(
             try:
                 approval_sent = await provider.approve_tool(event.request_id, **guard)
                 if approval_sent is not False:
-                    _log("auto_approved", audited=_turn_recorded(True), **approved)
+                    _log(outcome, audited=_turn_recorded(True), **approved)
                     if late is not None:
                         late.note_approved(event, provider)
                 else:
@@ -1546,6 +1551,8 @@ async def _resolve_permission(
             _log("rejected", metadata={"reason": "interactive_rejected"})
             await provider.reject_tool(event.request_id)
             return False
+        if answer.by_person:
+            return await _approve("approved", metadata={"reason": "interactive_approved"})
 
     # Default: auto-approve
     return await _approve()

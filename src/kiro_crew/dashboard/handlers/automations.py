@@ -80,6 +80,26 @@ def _autonudge_loaded(service: Any) -> dict[str, dict[str, Any]] | None:
     return loaded
 
 
+def _autonudge_jobs(service: Any) -> list[dict[str, Any]]:
+    """The loops the AutoNudge service reads from another store (its bridges'), whether or
+    not ``autonudge.json`` loaded: they run on their own store. One carried from a row of
+    that file takes the row's place. Read on the event loop."""
+    from kiro_crew.autonudge import bridged_loops
+
+    if service is None:
+        return []
+    fields = ("id", "slot_key", "banner", *_LIVE_LOOP_FIELDS)
+    return [{name: getattr(loop, name) for name in fields} for loop in bridged_loops(service)]
+
+
+def _autonudge_hidden(service: Any) -> list[str]:
+    """The ids of the service's own rows no reader shows: one a loop job replaced, whose
+    removal has not landed, or one carried to the schedule. Read on the event loop."""
+    from kiro_crew.autonudge_service.schedule_bridge import hidden_own
+
+    return hidden_own(service) if service is not None else []
+
+
 def _heartbeat_running(state: object) -> bool:
     """Whether the heartbeat service runs: the gateway starts it only after memory
     preparation completes, and hands it to the dashboard then."""
@@ -144,6 +164,8 @@ async def api_automations(request: web.Request) -> web.Response:
         "cron_running": _cron_running(state),
         "autonudge_running": _autonudge_running(nudges),
         "autonudge_loaded": _autonudge_loaded(nudges),
+        "autonudge_jobs": _autonudge_jobs(nudges),
+        "autonudge_hidden": _autonudge_hidden(nudges),
         "heartbeat_running": _heartbeat_running(state),
     }
     payload = await asyncio.to_thread(_snapshot, live)

@@ -21,6 +21,7 @@ import pytest
 from kiro_crew import _facade_mirror
 from kiro_crew.agent_sdk.drivers.acp import build_acp_provider
 from kiro_crew.config import loader, loader_config, loader_pipeline, loader_snapshots
+from kiro_crew.testing.clock import ManualClock
 
 _OWNERS = tuple(
     f"kiro_crew.config.loader_{name}"
@@ -44,6 +45,7 @@ _REBOUND_STATE = (
     "_CONFIG_AUTOCOMPACT_PCT",
     "_CONFIG_AUTOCOMPACT_TICKET",
     "_CONFIG_TIMEZONE",
+    "_CONFIG_TIMEZONE_HISTORY",
     "_CONFIG_TIMEZONE_TICKET",
     "_MATERIALIZED_AGENTS",
     "_MATERIALIZED_AGENTS_GENERATION",
@@ -230,12 +232,16 @@ class TestTheSnapshotStateHasOneHome:
         cfg = loader.KiroCrewConfig()
         cfg.timezone = "Europe/Paris"
         cfg.session.autocompact_pct = 0.42
+        # The timezone history stamps each change it records with this clock.
+        clock = ManualClock(2000.0)
+        clock.install(restored_state, loader_snapshots)
         for preset, value in {
             "_CONFIG_AGENT_ALIAS_SNAPSHOT": (frozenset({"preset"}), "preset", False),
             "_CONFIG_AUTOCOMPACT_ISSUED": 1000,
             "_CONFIG_AUTOCOMPACT_PCT": 0.99,
             "_CONFIG_AUTOCOMPACT_TICKET": 0,
             "_CONFIG_TIMEZONE": "preset/zone",
+            "_CONFIG_TIMEZONE_HISTORY": ((1000.0, "preset/zone"),),
             "_CONFIG_TIMEZONE_TICKET": 0,
             "_MATERIALIZED_AGENTS": frozenset({"preset"}),
             "_MATERIALIZED_AGENTS_GENERATION": 1000,
@@ -262,6 +268,11 @@ class TestTheSnapshotStateHasOneHome:
             "_CONFIG_AUTOCOMPACT_PCT": (loader.publish_autocompact_pct, [cfg], 0.42),
             "_CONFIG_AUTOCOMPACT_TICKET": (loader.publish_autocompact_pct, [cfg], 1001),
             "_CONFIG_TIMEZONE": (loader.publish_config_timezone, [cfg], "Europe/Paris"),
+            "_CONFIG_TIMEZONE_HISTORY": (
+                loader.publish_config_timezone,
+                [cfg],
+                ((1000.0, "preset/zone"), (2000.0, "Europe/Paris")),
+            ),
             "_CONFIG_TIMEZONE_TICKET": (loader.publish_config_timezone, [cfg], 1001),
             "_MATERIALIZED_AGENTS": (*publish, frozenset({"preset", "fresh-agent"})),
             "_MATERIALIZED_AGENTS_GENERATION": (*publish, 1001),

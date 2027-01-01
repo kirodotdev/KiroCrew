@@ -1262,7 +1262,7 @@ def _is_stripped_member_declaration(config, name: str, record: object) -> bool:
         validate_memory_store_name(name)
         database = _named_store_dir(name) / MEMORY_DB_FILE
         _require_private_member_database(database)
-        _member_id, store = read_member_database_identity(database)
+        _member_id, store = read_member_database_identity(database, full=True)
     except Exception:
         return False
     return store == name
@@ -1473,7 +1473,7 @@ def complete_legacy_member_directory(directory: Path, *, member_id: str, store: 
 
     database = directory / MEMORY_DB_FILE
     _complete_legacy_member_database(database, member_id=member_id, store=store)
-    if read_member_database_identity(database) != (member_id, store):
+    if read_member_database_identity(database, full=True) != (member_id, store):
         raise UnknownMemoryStore("the completed database does not read back its identity")
     manual = directory / "memory"
     platform_compat.make_owner_only_dir(manual)
@@ -1894,7 +1894,11 @@ def persist_member_config(
         if DEFAULT_MEMORY_STORE not in agents and DEFAULT_MEMORY_STORE in config.agents:
             agents[DEFAULT_MEMORY_STORE] = asdict(config.agents[DEFAULT_MEMORY_STORE])
         current = agents.get(member)
-        if create and member in agents:
+        from kiro_crew.members import _keys_folding_to
+
+        # A key that differs only in case is taken too: a case-insensitive
+        # file system gives both one crewmate file.
+        if create and _keys_folding_to(member, agents):
             raise MemberAlreadyExists(f"Bot {member!r} was created concurrently; reload the roster")
         if not create and current is None:
             raise UnknownMemoryStore(f"Bot {member!r} was removed concurrently; reload the roster")

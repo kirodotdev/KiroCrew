@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         LLMProvider,
         build_cron_ack_block,
         ensure_cron_slot,
+        escape_mrkdwn,
         inject_cron_result_to_dashboard,
         logger,
         prefetch_cron_history,
@@ -70,6 +71,7 @@ async def _deliver_cron_agent_result(
     destination the job pinned still gets a post.
     """
     from kiro_crew.cron_service.execution import runs_once
+    from kiro_crew.slack.retry import post_answer
 
     # No later run tells the person a one-shot's result, so its notes wait on them, as a
     # reminder does. A failed run only reports.
@@ -182,8 +184,10 @@ async def _deliver_cron_agent_result(
         # Delivered nowhere, but the next run's changed-result check above reads
         # this hash. No post time goes with it: should the job stop being silent,
         # a repeat of this unposted result is posted as a reminder, never held back.
-        job.last_posted_hash = rh
-        job.last_posted_at = 0.0
+        # An early run of a one-time job leaves no hash (_record_cron_delivery).
+        if not job.run_before_due:
+            job.last_posted_hash = rh
+            job.last_posted_at = 0.0
         return result_text
 
     # A crewmate reads its own scheduled turn's report and decides what to tell
@@ -371,7 +375,9 @@ async def _deliver_cron_agent_result(
     if self.slack and not channel_delivered and (not reported or job.channel):
         try:
             # Retry only open_dm (transient Slack API errors).
-            # Delivery (post_blocks/post_message) is NOT retried to avoid duplicates.
+            # Delivery (post_blocks/post_message) is sent again only after a 429,
+            # which posted nothing; any other failure is NOT retried, to avoid
+            # duplicates.
             channel = job.channel
             dm_user = self._cron_dm_user(job)
             if not channel and dm_user:
@@ -423,7 +429,19 @@ async def _deliver_cron_agent_result(
                 # A table here stays bullets, on purpose, unlike an
                 # uncaptioned reply (post_reply_text): the mrkdwn caption
                 # and the ack button share the first part's section.
-                default_header = f"⏰ *Cron: {job.name}*\n\n"
+                #
+                # The name is redacted raw, then escaped: a tag-delimited
+                # credential pattern matches ``<``/``>``, never their entities.
+                # The sink's ``@`` defang breaks a bare ``@here``, which Slack
+                # parses in a mrkdwn section.
+                from kiro_crew.messaging.renderer import display_safe_for
+                from kiro_crew.platform.context import redact_via_context
+                from kiro_crew.slack.transport import SLACK_CAPABILITIES
+
+                shown_name = display_safe_for(
+                    job.name, SLACK_CAPABILITIES, redactor=redact_via_context
+                )
+                default_header = f"⏰ *Cron: {escape_mrkdwn(shown_name)}*\n\n"
                 if caption is None:
                     slack_header = default_header
                 else:
@@ -440,7 +458,10 @@ async def _deliver_cron_agent_result(
                         "text": {"type": "mrkdwn", "text": parts[0]},
                     },
                 ] + build_cron_ack_block(job.id)
-                parent_ts = await self.slack.post_blocks(channel, blocks, parts[0], job.thread_ts)
+                slack = self.slack
+                parent_ts = await post_answer(
+                    lambda: slack.post_blocks(channel, blocks, parts[0], job.thread_ts)
+                )
                 thread_root = job.thread_ts or parent_ts
                 # Store the thread so subagents can route replies here
                 # -- but CLAIM the thread for inbound routing only when
@@ -479,7 +500,7 @@ async def _deliver_cron_agent_result(
                     await self.sessions.set_channel(session_key, channel)
                 # Overflow parts as threaded follow-up messages
                 for part in parts[1:]:
-                    await self.slack.post_message(channel, part, thread_root)
+                    await post_answer(lambda: slack.post_message(channel, part, thread_root))
                 # Upload any extracted local images natively into the
                 # same thread (bytes travel, not the path — every gate
                 # in outbound_files was already applied). The reporting
@@ -529,6 +550,8 @@ async def _deliver_cron_reminder(self: GatewayOrchestrator, job: CronJob) -> str
     no channel leg delivered, or no leg at all, records a failed run, so a
     one-shot reminder is kept for its retry instead of consumed unseen.
     """
+    from kiro_crew.slack.retry import post_answer
+
     text, _ = redact_exfiltration_urls(job.message)
     text, _ = redact_credentials(text)
     job.set_run_result(text)
@@ -587,12 +610,24 @@ async def _deliver_cron_reminder(self: GatewayOrchestrator, job: CronJob) -> str
                 channel = await self._open_dm_with_retry(dm_user, job.name)
             if channel:
                 # A table stays bullets here too: the mrkdwn caption leads the post.
-                parts = render_for_slack(
-                    text, limit=_CRON_MSG_LIMIT, header=f"⏰ *Reminder: {job.name}*\n\n"
+                # The name is redacted raw, then escaped, as the result caption.
+                from kiro_crew.messaging.renderer import display_safe_for
+                from kiro_crew.platform.context import redact_via_context
+                from kiro_crew.slack.transport import SLACK_CAPABILITIES
+
+                shown_name = display_safe_for(
+                    job.name, SLACK_CAPABILITIES, redactor=redact_via_context
                 )
-                root = await self.slack.post_message(channel, parts[0], job.thread_ts)
+                header = f"⏰ *Reminder: {escape_mrkdwn(shown_name)}*\n\n"
+                parts = render_for_slack(text, limit=_CRON_MSG_LIMIT, header=header)
+                slack = self.slack
+                root = await post_answer(
+                    lambda: slack.post_message(channel, parts[0], job.thread_ts)
+                )
                 for part in parts[1:]:
-                    await self.slack.post_message(channel, part, job.thread_ts or root)
+                    await post_answer(
+                        lambda: slack.post_message(channel, part, job.thread_ts or root)
+                    )
                 delivered = True
         except Exception:
             slack_failed = True

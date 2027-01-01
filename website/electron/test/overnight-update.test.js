@@ -36,9 +36,10 @@ function rig({
   const lane = {
     pendingVersion: () => pending,
     check: (options) => calls.push(options && options.installedOnly ? "local-check" : "check"),
-    install: async () => calls.push("install"),
+    install: async (options) => { calls.push("install"); installOptions.push(options); },
     relaunch: (options) => { calls.push("relaunch"); relaunchOptions.push(options); },
   };
+  const installOptions = [];
   const relaunchOptions = [];
   const gateway = {
     isOwn: async () => own,
@@ -57,14 +58,15 @@ function rig({
     readSystemZone: () => ZONE,
     log: { info: (m) => logs.push(m), error: (m) => logs.push(m) },
   });
-  return { cycle, calls, store, logs, relaunchOptions, restarts: () => calls.filter((c) => c === "relaunch").length };
+  return { cycle, calls, store, logs, installOptions, relaunchOptions, restarts: () => calls.filter((c) => c === "relaunch").length };
 }
 
 beforeEach(() => relaunchIntent.resetForTests());
 
-test("the overnight restart tells the lane it is unattended, so no install window opens", async () => {
+test("the overnight restart tells the lane it is unattended, so no install window opens and nobody has chosen the build", async () => {
   const r = rig();
   await r.cycle.step();
+  assert.deepStrictEqual(r.installOptions, [{ unattended: true }]);
   assert.deepStrictEqual(r.relaunchOptions, [{ unattended: true }]);
 });
 
@@ -75,6 +77,8 @@ test("inside the window it arms and restarts once, as a relaunch (userStop=false
   assert.deepStrictEqual(r.store.data[overnight.RECORD_KEY], { night: "2026-12-09", from: "1.0.0", to: "2.0.0", at: NIGHT_MS });
   // main.js stops the gateway with userStop = !quittingForUpdate && !osSessionEnding && !isRelaunching().
   assert.strictEqual(relaunchIntent.isRelaunching(), true, "the quit is a relaunch, so YOLO and chat trust are kept");
+  // The stop says so: the gateway keeps the session yeses across it (decision 2026-12-28).
+  assert.strictEqual(relaunchIntent.restartKind(), "overnight");
 });
 
 test("it does not wait for chats to finish: no idle census is asked (owner ruling)", async () => {

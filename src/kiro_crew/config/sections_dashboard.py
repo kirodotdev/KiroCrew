@@ -180,6 +180,10 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "crew_client",
     "crew_oauth",
     "crew_reply_status",
+    # Has server behavior: kiro_crew.dashboard.decision_cards.enabled gates the
+    # decision-card routes, the decision_card answer origin, the settle task and
+    # every read and write of decision_cards.json.
+    "decision_cards",
     "explore",
     # Has server behavior: kiro_crew.suggestions answers GET /api/suggestions with an
     # empty list, and asks no model, while it is on and no message was sent yet.
@@ -192,6 +196,9 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # Has server behavior: kiro_crew.acp.kas_engine_subagents.kas_subagents_preview_on
     # mounts the engine's sub-agent tool on a KAS chat's default agent.
     "kas_subagents",
+    # Browser-only: a chat link to a local file peeks at the lines around its
+    # line reference on hover (website/src/components/markdown/filePeek.tsx).
+    "link_peeks",
     # Has server behavior: the base of every native MCP integration. At gateway
     # start, kiro_crew.channel_host.auto_boot runs an events shim for a Bot whose
     # harness has no MCP events; the previews FEATURE_PREVIEW_REQUIRES names run
@@ -409,7 +416,6 @@ class DashboardConfig:
             "Fair admission, per-person limits and the direct tailnet link for a "
             "shared Crew. Read only while Shared Crew is turned on in Feature "
             "Previews; otherwise every value reads as its default.",
-            restart=True,
         ),
     )
     restore_sessions: bool = field(
@@ -570,8 +576,8 @@ class DashboardConfig:
         metadata=_meta(
             "Restore Window Minutes",
             "Time window (minutes) for session restoration, and for surfacing "
-            "channel conversations in the chat list (0-1440). 0 = no limit.",
-            restart=True,
+            "channel conversations in the chat list (0-1440). 0 = no limit. The chat "
+            "list takes a change at its next pass; session restoration at the next start.",
         ),
     )
     idle_slot_sweep_days: int = field(
@@ -582,8 +588,7 @@ class DashboardConfig:
             "days to history, hourly, and post a notification. Pinned sessions, app "
             "sessions, the open session, sessions with a running turn, a pending "
             "approval or sub-agents, crew worker sessions and sessions an auto-nudge "
-            "loop drives are kept. 0 = never.",
-            restart=True,
+            "loop drives are kept. 0 = never. A change applies at the next hourly pass.",
         ),
     )
     surface_channel_sessions: bool = field(
@@ -592,8 +597,8 @@ class DashboardConfig:
             "Show Channel Conversations In Chat List",
             "Show recently active Slack/Discord/Teams (etc.) conversations in the "
             "dashboard's chat list instead of only under History. Uses the same "
-            "recency window as session restoration.",
-            restart=True,
+            "recency window as session restoration. Turning it off leaves the "
+            "conversations already listed until they are closed.",
         ),
     )
     bot_name: str = field(
@@ -845,9 +850,9 @@ class DashboardConfig:
             "The port is required and matched exactly, so one entry opens one dev "
             "server and never the rest of the machine; the gateway's own port is "
             "refused even when listed. Entries in any other shape are dropped; at "
-            "most 32 are kept. Edited on Settings -> Browser -> Local preview, or by "
-            "the Preview tab's own Allow button. The agent cannot set this while its "
-            "sandbox is on: config.json is read-only inside the sandbox.",
+            "most 32 are kept. Edited on Settings -> Browser -> More -> Local "
+            "addresses, or by the Preview tab's own Allow button. The agent cannot set this "
+            "while its sandbox is on: config.json is read-only inside the sandbox.",
         ),
     )
     verbosity: str = field(
@@ -1553,9 +1558,10 @@ class DashboardConfig:
     note_feedback: bool = field(
         default=False,
         metadata=_meta(
-            "Learn when to ping from my answers",
-            "Offer Sooner, Later and Not needed on a Bot's notes, and after two answers "
-            "in a row of one kind make a rule for that Bot's later notes from that source.",
+            "Let me choose how bots notify me",
+            "Offer Alert me, Show quietly and Hide on most notifications from your bots. When "
+            "you choose the same one twice in a row, it applies to notifications like this "
+            "from then on.",
         ),
     )
     translucent_panels: str = field(

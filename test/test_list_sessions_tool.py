@@ -73,6 +73,16 @@ class TestListSessionsTool:
         assert "dashboard_chat-secret" not in out
         assert "hunter2" not in out
 
+    def test_a_chat_nobody_used_yet_is_left_out(self, tmp_path, monkeypatch):
+        """One started ahead of its question has a metadata line, no title and no message."""
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+        cl = _seed_sessions(tmp_path)
+        cl.update_metadata("dashboard_chat-ahead", {"agent": "kirocrew"})
+        assert "dashboard_chat-ahead" in [row["key"] for row in cl.list_sessions()]
+        assert "dashboard_chat-ahead" not in mcp_core._call_tool_inner("list_sessions", {})
+        cl.append("dashboard_chat-ahead", "user", "say hello")
+        assert "dashboard_chat-ahead" in mcp_core._call_tool_inner("list_sessions", {})
+
     def test_empty_returns_message_not_error(self, tmp_path, monkeypatch):
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
         (tmp_path / "sessions").mkdir(parents=True, exist_ok=True)

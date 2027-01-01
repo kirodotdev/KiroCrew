@@ -445,6 +445,15 @@ async def run_gateway(
                     logging.getLogger(__name__).debug(
                         "session work-dir sweep failed", exc_info=True
                     )
+                # This process's own run directories whose shutdown reclaim a
+                # surviving process deferred: finished here, by their provider's
+                # own claim and rule, once that process is gone.
+                try:
+                    await session_work_dir.retry_deferred_reclaims()
+                except Exception:
+                    logging.getLogger(__name__).debug(
+                        "deferred session work-dir reclaim failed", exc_info=True
+                    )
                 # Derived read-only side-chat specs whose base agent was removed
                 # while the gateway stayed up. A spec a live session was spawned
                 # under is skipped: its base may go, but its session stays bound

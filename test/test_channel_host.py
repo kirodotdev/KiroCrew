@@ -107,10 +107,10 @@ class TestConfig:
     def test_the_section_has_no_switch_of_its_own(self) -> None:
         assert not hasattr(build_channel_servers_config({"enabled": True}), "enabled")
 
-    def test_servers_need_a_restart(self) -> None:
+    def test_servers_apply_with_no_restart(self) -> None:
         from kiro_crew.config.schema import requires_restart
 
-        assert requires_restart("channel_servers.servers.chat")
+        assert not requires_restart("channel_servers.servers.chat")
 
 
 def _event(cursor: int, *, user: str = "U1", eid: str | None = None) -> dict[str, Any]:
@@ -506,7 +506,10 @@ class TestDeliver:
         assert not await deliver.deliver_to_session(lambda: _state(), "dashboard:chat-1-a", "hi")
 
     @pytest.mark.asyncio
-    async def test_a_paused_session_is_not_queued(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize("held_by", ["holds_slot", "resume_owes"])
+    async def test_a_paused_session_is_not_queued(
+        self, monkeypatch: pytest.MonkeyPatch, held_by: str
+    ) -> None:
         from kiro_crew import crew_pause
         from kiro_crew.dashboard import session_deliver
 
@@ -514,7 +517,7 @@ class TestDeliver:
             raise AssertionError("a paused session is never handed the message")
 
         monkeypatch.setattr(session_deliver, "deliver", fake_deliver)
-        monkeypatch.setattr(crew_pause, "holds_slot", lambda slot: True)
+        monkeypatch.setattr(crew_pause, held_by, lambda slot: True)
         monkeypatch.setattr(
             deliver,
             "_resolve_slot",

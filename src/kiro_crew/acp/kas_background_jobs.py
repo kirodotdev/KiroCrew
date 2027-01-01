@@ -58,6 +58,9 @@ REASON_NOTIFICATION_REWAKE = "notification-rewake"
 #: A check-in's row names its job only in its id, ``notify-job-<job id>-check-in-<n>``
 #: (KAS 0.66.179 sends it no ``jobId``).
 _NOTE_PREFIX = "notify-job-"
+#: Every notice KAS queues for a turn has an id that starts so: a job's, a workflow step's
+#: or a run's end (``notify-wf-<uuid>``). A steer's id does not.
+_NOTICE_PREFIX = "notify-"
 _CHECK_IN_INFIX = "-check-in-"
 #: Kiro Crew's own names for the reason (the wake row's ``meta.origin.reason``).
 ORIGIN_JOB_END = "job_end"
@@ -225,6 +228,10 @@ async def kas_jobs_on(runtime: Any, session_key: str, agent: str) -> bool:
     if on and not await asyncio.to_thread(auto_background_on, session_key):
         stated = MOVED_JOBS
     bt.record_session_jobs(session_key, stated)
+    # A chat that left Trust since the read above was not reloaded, as it had no record yet.
+    if on and bt.worker_chat_left_trust(session_key, agent):
+        on = False
+        bt.record_session_jobs(session_key, on)
     return on
 
 
@@ -490,6 +497,12 @@ def is_job_notice(message_id: Any) -> bool:
     """Whether *message_id* of a KAS steering frame is a job's notice: its end, a check-in
     on it, or Kiro Crew's note that it stops it. Any other id is a steer's."""
     return isinstance(message_id, str) and message_id.startswith((_NOTE_PREFIX, bt.NOTE_ID_PREFIX))
+
+
+def is_side_notice(message_id: Any) -> bool:
+    """Whether *message_id* of a KAS steering frame is a notice about work that runs beside
+    the turn: a job's (:func:`is_job_notice`), or a workflow's step or end."""
+    return isinstance(message_id, str) and message_id.startswith(_NOTICE_PREFIX)
 
 
 def _read_notice(update: dict[str, Any]) -> str | None:

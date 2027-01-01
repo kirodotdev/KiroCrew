@@ -85,7 +85,7 @@ SITES: dict[str, str] = {
     "subagent_manager/continuation.py::_deliver_followups_impl::spawn_mode": "route:follow-up",
     # No person's turn rights reach these: Crew's own automation, a channel, a peer.
     "cli.py::main::_run_chat": "no person: the terminal client, the owner's own process",
-    "dashboard/chat_turn/agent_started.py::_on_agent_turn::_run_chat": "no person: agent",
+    "dashboard/chat_turn/agent_started.py::_spawn_agent_turn::_run_chat": "no person: agent",
     "dashboard/approval_news.py::start_turn::enqueue_or_run_prompt": (
         "the turn's own: news of its card opens with the asking turn's marks"
         " (approval_opener.marks_to_reopen, test_approval_opener)"
@@ -102,6 +102,9 @@ SITES: dict[str, str] = {
         "owner only: the Crew API takes the owner's token or a grant's, never a teammate's"
     ),
     "dashboard/crew_api_schedule_runs.py::_turn::_run_chat": "no person: a schedule",
+    "dashboard/gateway_wake.py::start_turn::enqueue_or_run_prompt": (
+        "no person: a terminal command's end or a change card's outcome"
+    ),
     "dashboard/handlers/kas_workflows.py::_send_reconnect::enqueue_or_run_prompt": (
         "no person: a workflow's reconnect"
     ),
@@ -114,7 +117,9 @@ SITES: dict[str, str] = {
     "dashboard/handlers/taskrunner.py::api_taskrunner_to_chat::_run_chat": (
         "no person: a task's hand-off"
     ),
-    "dashboard/mate_welcome.py::dispatch_hidden_turn::_run_chat": "no person: a Bot's welcome",
+    "dashboard/mate_welcome.py::dispatch_hidden_turn::_run_chat": (
+        "no person: a Bot's welcome (a turn after a browser hand-back names whose words it rests on)"
+    ),
     "dashboard/server_runtime/workflow_startup.py::_auto_turn::enqueue_or_run_prompt": (
         "no person: a workflow"
     ),
@@ -128,15 +133,13 @@ SITES: dict[str, str] = {
         "no person: a peer session"
     ),
     "dashboard/session_deliver.py::_run_peer_chat::_run_chat": "no person: a peer session",
-    "dashboard/terminal_run_wake.py::_start::enqueue_or_run_prompt": (
-        "no person: a terminal command's end"
-    ),
     "slack/gateway_runtime/nudge_dashboard_fire.py::_run_dashboard_turn::_run_chat": (
         "no person: a nudge"
     ),
     "slack/gateway_runtime/nudge_dashboard_fire.py::_start_dashboard_wake_turn::_run_chat": (
         "no person: a wake"
     ),
+    "channel_host/deliver.py::_start_loop_turn::_run_chat": "no person: a loop job's wake",
     "slack/gateway_runtime/result_egress.py::_deliver_result::enqueue_or_run_prompt": (
         "channel: a result delivered back"
     ),
@@ -146,6 +149,9 @@ SITES: dict[str, str] = {
     "dashboard/chat_api/chat_send.py::_api_chat_send::queue_append": "route:send",
     "dashboard/chat_delivery.py::queue_for_next_turn::queue_append": "route:queued",
     "dashboard/cron_inject.py::queue_cron_notification::queue_append": "no person: a schedule",
+    "dashboard/crash_wake.py::wake_for_notices::queue_append": (
+        "no person: a wake after a crash for a sub-agent notice"
+    ),
     "dashboard/handlers/side.py::api_side_turn::queue_append": (
         "no person: a side question's answer queued back"
     ),

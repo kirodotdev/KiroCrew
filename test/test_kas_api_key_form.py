@@ -130,7 +130,7 @@ async def test_saving_writes_the_key_and_the_settings_and_recycles_agents(home):
     assert resp.status == 200, resp.text
     assert f"KIRO_API_KEY={_KEY}\n" in _env(home)
     agent = _agent(home)
-    assert agent["kas_bundle"] is True
+    assert "kas_bundle" not in agent  # ignored, so a save does not write it
     assert agent["kas_api_key_sign_in"] is True
     assert agent["kas_api_key_first"] is True
     assert req.app["state"].sessions.calls == 1
@@ -164,7 +164,7 @@ async def test_save_keeps_a_remapped_kiro_cli_pick_on_kas(home, monkeypatch, new
     assert resp.status == 200, resp.text
     write.assert_called_once()
     assert write.call_args.args[0]["acp_backend"] == "kas"
-    assert _agent(home)["kas_bundle"] is True
+    assert _agent(home)["kas_bundle"] is False  # ignored, so left as it was
     assert _agent(home)["acp_backend"] == "kas"
     assert loader_mod.KiroCrewConfig.load().agent.acp_backend == "kas"
 
@@ -637,7 +637,6 @@ async def test_a_kind_change_retires_even_when_identity_is_empty(home, monkeypat
     [
         {"kas_api_key_sign_in": False},
         {"kas_api_key_first": False},
-        {"kas_bundle": False},
         {"acp_backend": "kiro"},
     ],
 )
@@ -731,7 +730,7 @@ async def test_save_does_not_pre_read_env_and_uses_the_shared_writer(home, monke
     [
         (op, name)
         for op in ("save", "remove")
-        for name in ("kas_bundle", "kas_api_key_sign_in", "kas_api_key_first")
+        for name in ("kas_api_key_sign_in", "kas_api_key_first")
         if (op, name) != ("save", "kas_api_key_first")
     ],
 )
@@ -1016,3 +1015,59 @@ async def test_both_routes_hold_the_lock_a_terminal_save_takes(home, monkeypatch
     assert resp.status == 200, resp.text
     assert seen == [("_settings_refusal", True), ("_write_agent_settings", True)]
     assert not held_elsewhere(home)
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_save_retires_the_engines_once(home, monkeypatch):
+    """The route and the ``kas_engines`` restarter retire the engines once per save."""
+    from kiro_crew import part_restarters
+    from kiro_crew.config import live
+    from kiro_crew.config.live import ConfigChange
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    (home / ".env").write_text(f"KIRO_API_KEY={_KEY}\n", encoding="utf-8")
+    (home / "config.json").write_text(
+        json.dumps({"agent": {"kas_api_key_sign_in": True, "kas_api_key_first": False}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(bridge, "vault_holds_identity", lambda **_kw: True)
+    monkeypatch.setattr(bridge, "vault_identity_fingerprint", lambda: "stored-identity")
+
+    class _Sweeps:
+        calls = 0
+
+        async def retire_kiro_identity_sessions(self, **_kwargs):
+            self.calls += 1
+            return [], True
+
+    req = _Request({"first": True})
+    sweeps = req.app["state"].sessions = _Sweeps()
+    orch = SimpleNamespace(sessions=sweeps, _boot_kiro_service=None)
+    change = ConfigChange(
+        old=KiroCrewConfig(),
+        new=KiroCrewConfig(),
+        changed=frozenset({"agent.kas_api_key_first"}),
+    )
+    dispatched: list[bool] = []
+
+    async def _dispatch() -> None:
+        # What the watcher's ``kas_engines`` subscription runs for the save's write.
+        work = part_restarters._restart_kas_engines(orch, change)
+        dispatched.append(work is not None)
+        if work is not None:
+            await work
+
+    class _Watch:
+        started = True
+
+        async def refresh_now(self):
+            await _dispatch()
+
+    monkeypatch.setattr(live, "watch", lambda: _Watch())
+    resp = await kas_api_key.api_kas_api_key_save(req)
+    assert resp.status == 200, resp.text
+    if not dispatched:
+        # No cycle ran for the write: the watcher's next poll delivers it.
+        await _dispatch()
+    assert sweeps.calls == 1
+    assert dispatched == [False]

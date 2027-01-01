@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 from typing import Iterable, Optional
 
-from kiro_crew import platform_compat, process_identity
+from kiro_crew import atomic_write, platform_compat, process_identity
 
 logger = logging.getLogger(__name__)
 
@@ -43,10 +43,13 @@ def detach(path: Path) -> list[Path]:
 
     The record writer writes *path* afresh, so a boot reap that has not
     finished by then would lose the list it is working from. The record is
-    therefore RENAMED (``os.replace``, atomic, no bytes rewritten) to a name of
-    its own, ``<path>.reaping.<pid>.<ns>``, and the kills run off the startup
-    path. Nothing here writes file contents, so no failure can truncate a
-    record: a rename that fails leaves *path* exactly as it was. Every
+    therefore RENAMED (``atomic_write.replace_with_retry``, atomic, no bytes
+    rewritten) to a name of its own, ``<path>.reaping.<pid>.<ns>``, and the
+    kills run off the startup path. On Windows the rename is retried through
+    the brief window in which another handle (a scanner, an inherited handle)
+    holds the record open; the caller runs this in a worker thread, where that
+    retry applies. Nothing here writes file contents, so no failure can
+    truncate a record: a rename that fails leaves *path* exactly as it was. Every
     ``.reaping.*`` file present is returned, so one an interrupted earlier boot
     left behind is reaped again rather than forgotten.
     """
@@ -56,7 +59,7 @@ def detach(path: Path) -> list[Path]:
         # this daemon's record writer writes and its clean shutdown unlinks, so a
         # daemon that went on to serve would destroy the only list of the
         # previous generation's backends. The caller refuses to start instead.
-        os.replace(path, target)
+        atomic_write.replace_with_retry(path, target)
     try:
         return sorted(path.parent.glob(f"{glob.escape(path.name)}.reaping.*"))
     except OSError:

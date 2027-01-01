@@ -39,8 +39,10 @@ from kiro_crew.acp_backends import (
     selectable_stored_backend_values,
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_of
+from kiro_crew.agent_sdk.drivers.acp import is_tool_interrupted_marker
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
     EVENT_COMPLETE,
+    EVENT_MODEL_FALLBACK,
     EVENT_TEXT_CHUNK,
     EVENT_THINKING_CHUNK,
     EVENT_TOOL_CALL,
@@ -51,7 +53,6 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     classify_stop_reason,
 )
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
-from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.dashboard.workflow_step_mode import under_launch
 from kiro_crew.effort import EFFORT_LEVELS, is_valid_effort
 from kiro_crew.llm_helpers import (
@@ -69,6 +70,7 @@ from kiro_crew.session_directive import strip_quoted_markers
 from kiro_crew.unattended_fail_closed import unattended_kwargs
 from kiro_crew.workflows import WorkflowStepInterrupted, shared_nodes
 from kiro_crew.workflows.shared_nodes import acquire_step_session
+from kiro_crew.workflows.step_hooks import open_step_hooks
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +118,8 @@ class StepStopWatch:
     def observe(
         self, on_event: Callable[[Any], Awaitable[None]]
     ) -> Callable[[Any], Awaitable[None]]:
-        """*on_event*, counting tool calls per prompt as ``stream_and_collect`` does."""
+        """*on_event*, counting tool calls as ``stream_and_collect`` does: a prompt that
+        continues a refused one sends no completion before it, so it counts on."""
 
         async def _observe(event: Any) -> None:
             if event.kind == EVENT_TOOL_CALL:
@@ -198,14 +201,18 @@ def step_on_event(
         if event.runtime_global:
             return  # another session's frame on a shared process, as the sub-agent card skips it
         kind = _TRANSCRIPT_TEXT_KINDS.get(event.kind)
+        if event.kind in (EVENT_COMPLETE, EVENT_MODEL_FALLBACK) or (
+            kind == "text" and is_tool_interrupted_marker(event.text)
+        ):
+            # What comes next is a continuation's or another model's answer, or the backend's
+            # report of an interrupted tool: an entry of its own, so a steering note cut
+            # before it does not take it in. The redactors flush what they hold.
+            transcript.close()
         for other, stream in streams.items():
             if other != kind:
                 # Any frame between two chunks is a boundary: release, never flush, so
-                # a credential split around it is still read whole. The turn's end flushes.
-                held = (
-                    stream.flush() if event.kind == EVENT_COMPLETE else stream.release_at_boundary()
-                )
-                transcript.add_text(other, held, tail=True)
+                # a credential split around it is still read whole.
+                transcript.add_text(other, stream.release_at_boundary(), tail=True)
         if kind is not None:
             if kind not in streams:
                 streams[kind] = StreamRedactor()
@@ -574,6 +581,18 @@ def step_gate_app_kwargs(app: str) -> dict[str, Any]:
     return {"app": app} if app else {}
 
 
+def step_limit_continue() -> str:
+    """The ``request_limit_continue`` prompt both executors hand ``stream_and_collect``.
+
+    Kiro's per-user limit can refuse any model call of a step. The step then goes on in
+    its own session from what it has done, as a chat and a cron run do.
+    """
+    # Function-local for the reason given in ``vet_step_spawn``.
+    from kiro_crew.subagent import _TRANSIENT_CONTINUE_MSG
+
+    return _TRANSIENT_CONTINUE_MSG
+
+
 def step_gate_agent(sessions: Any, key: str, requested: Optional[str]) -> str:
     """The agent the gate judges a step's tool calls as, so a profile bound to it applies.
 
@@ -669,6 +688,17 @@ def build_agent_fn(
             # acp leaves TurnUsage.duration_ms at 0, so without this the row's
             # duration_ms is a literal 0. Started after the session is ready and
             # the effort push so session setup is not charged to the turn.
+            # The step's own prompt, which UserPromptSubmit gets; AgentSpawn and it
+            # fire here, before the turn's clock, and PostToolUse and Stop in the turn.
+            step_hooks = await open_step_hooks(
+                provider,
+                key,
+                step_gate_agent(sessions, key, opts.get("agent") or default_agent),
+                prompt,
+                is_new=is_new,
+                app=app,
+                origin=session_key,
+            )
             _turn_t0 = time.monotonic()
             from kiro_crew.messaging.identity import publish_turn_identity
 
@@ -687,6 +717,7 @@ def build_agent_fn(
                 )
             # A step is never a person's turn and no session applier reads its
             # stream, so a person-only directive it calls is refused out loud.
+            prompt = await step_hooks.with_context(prompt)
             stop = StepStopWatch()
             refusals: list[str] = []
             # ── Per-turn usage row: attribute workflow spend. ──
@@ -700,21 +731,28 @@ def build_agent_fn(
                 agent=opts.get("agent") or default_agent or "",
                 turn_t0=_turn_t0,
             ):
-                turn = stream_and_collect(
-                    provider,
-                    prompt,
-                    approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
-                    max_turns=_MAX_TURNS_PER_STEP,
-                    on_complete=stop.on_complete,
-                    on_event=stop.observe(step_on_event(key, refusals, opts, provider)),
-                    spec_hooks=SessionSpecGate(provider, key),
-                    agent=step_gate_agent(sessions, key, opts.get("agent") or default_agent),
-                    **step_gate_app_kwargs(app),
-                    **(await unattended_kwargs()),
-                )
-                text = await under_launch(opts, turn)
-            text = step_text(refusals, text, opts)
+                unattended = await unattended_kwargs()
+                # The Hooks page's PreToolUse fires inside the stream, judged as the
+                # step's agent and app (``step_hooks``).
+                async with step_hooks.streaming():
+                    turn = stream_and_collect(
+                        provider,
+                        prompt,
+                        approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
+                        max_turns=_MAX_TURNS_PER_STEP,
+                        on_complete=stop.on_complete,
+                        on_event=stop.observe(step_on_event(key, refusals, opts, provider)),
+                        spec_hooks=step_hooks,
+                        agent=step_gate_agent(sessions, key, opts.get("agent") or default_agent),
+                        request_limit_continue=step_limit_continue(),
+                        **step_gate_app_kwargs(app),
+                        **unattended,
+                    )
+                    text = await under_launch(opts, turn)
+            reply, text = text, step_text(refusals, text, opts)
             stop.raise_if_interrupted()
+            # Stop hears the assistant's reply, not the refusal lines put before it.
+            await step_hooks.stop(reply)
             # Apply canonical output redaction to prevent credential or
             # exfiltration-URL leakage into workflow results stored in history
             # or injected into parent chat.

@@ -15,11 +15,13 @@ See ``docs/system-specs/modules/workflows.md`` (run registry) + GATES (M6).
 from __future__ import annotations
 
 import asyncio
+import threading
+from typing import Callable
 
 import pytest
 
 from kiro_crew.testing.synthetic_credentials import github_classic
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout, until_parked
 from kiro_crew.workflows import WorkflowEvent
 from kiro_crew.workflows.registry import (
     STATUS_CANCELLED,
@@ -357,6 +359,131 @@ async def test_async_persistence_serializes_and_discards_superseded_snapshots(
     await asyncio.gather(first, superseded, latest)
 
     assert store.saved_names == ["first", "latest"]
+
+
+def gate_one_save(
+    monkeypatch, registry: RunRegistry, run_id: str, match: Callable[[dict], bool]
+) -> tuple[threading.Event, threading.Event]:
+    """Hold this run's first matching checkpoint write until the test releases it."""
+    started, release = threading.Event(), threading.Event()
+    persist, bound = registry._persist_snapshot, default_timeout()
+
+    def held(rid: str, payload: dict):
+        if rid == run_id and match(payload) and not started.is_set():
+            started.set()
+            if not release.wait(bound):
+                raise AssertionError("the test never released the held checkpoint write")
+        return persist(rid, payload)
+
+    monkeypatch.setattr(registry, "_persist_snapshot", held)
+    return started, release
+
+
+def _ended_host_run(store: object) -> tuple[RunRegistry, RunHandle]:
+    registry = RunRegistry(store=store)
+    handle = RunHandle(run_id="wf_reopen", name="Old", driver="taskrunner", task_id="t1")
+    registry.register(handle, persist=False)
+    handle.status = STATUS_FAILED
+    return registry, handle
+
+
+class _RecordingStore:
+    def __init__(self) -> None:
+        self.saved: list[tuple[str, str]] = []
+
+    def save(self, _run_id: str, payload: dict) -> None:
+        self.saved.append((payload["name"], payload["status"]))
+
+
+async def test_neither_eviction_path_drops_a_run_whose_paused_reopen_is_written(
+    monkeypatch,
+) -> None:
+    class _Store(_RecordingStore):
+        def delete(self, _run_id: str) -> None:
+            pass
+
+    registry, handle = _ended_host_run(_Store())
+    registry._max_runs = 1
+    written, release = gate_one_save(
+        monkeypatch, registry, handle.run_id, lambda payload: payload["status"] == "paused"
+    )
+    reopen = asyncio.create_task(registry.reopen_host_run_paused_async(handle.run_id, task_id="t1"))
+    try:
+        await async_wait_until(written.is_set, describe=lambda: "the paused record's write")
+        assert handle.status == STATUS_FAILED  # ended, and the oldest run, while it is written
+        registry.register(RunHandle(run_id="wf_new", name="New"), persist=False)  # sync path
+        await registry._evict_async()
+        assert handle.run_id in registry._runs
+    finally:
+        release.set()
+    assert await await_until(reopen, what="the reopen") is True
+    assert registry.get(handle.run_id) is handle and handle.status == STATUS_PAUSED
+
+
+async def test_a_paused_reopen_queued_behind_a_rename_saves_the_new_name(monkeypatch) -> None:
+    store = _RecordingStore()
+    registry, handle = _ended_host_run(store)
+    rename_started, release_rename = gate_one_save(
+        monkeypatch, registry, handle.run_id, lambda payload: payload["name"] == "New"
+    )
+
+    rename = asyncio.create_task(registry.persist_async(handle.run_id, name="New"))
+    try:
+        await async_wait_until(rename_started.is_set, describe=lambda: "the rename write")
+        reopen = asyncio.create_task(
+            registry.reopen_host_run_paused_async(handle.run_id, task_id="t1")
+        )
+        await until_parked(handle._persist_lock)
+    finally:
+        release_rename.set()
+
+    assert await await_until(reopen, what="the reopen") is True
+    assert await await_until(rename, what="the rename") is True
+    assert store.saved == [("New", "failed"), ("New", "paused")]
+    assert (handle.name, handle.status) == ("New", STATUS_PAUSED)
+
+
+async def test_a_checkpoint_taken_while_a_reopen_waits_for_the_lock_keeps_it_paused() -> None:
+    store = _RecordingStore()
+    registry, handle = _ended_host_run(store)
+    at_the_lock: list[str] = []
+    open_lock = asyncio.Event()
+
+    class _GatedLock(asyncio.Lock):
+        async def acquire(self) -> bool:
+            # The writers have their turn but have not taken the free lock.
+            at_the_lock.append(asyncio.current_task().get_name())
+            await await_until(open_lock, what="the test opening the lock")
+            return await super().acquire()
+
+    handle._persist_lock = _GatedLock()
+    reopen = asyncio.create_task(registry.reopen_host_run_paused_async(handle.run_id, task_id="t1"))
+    try:
+        await async_wait_until(lambda: len(at_the_lock) == 1, describe=lambda: at_the_lock)
+        assert not handle._persist_lock.locked()
+        checkpoint = asyncio.create_task(registry.persist_async(handle.run_id))
+        await async_wait_until(lambda: len(at_the_lock) == 2, describe=lambda: at_the_lock)
+    finally:
+        open_lock.set()
+
+    assert await await_until(reopen, what="the reopen") is True
+    assert await await_until(checkpoint, what="the checkpoint") is True
+    assert store.saved[-1] == ("Old", "paused")
+    assert handle.status == STATUS_PAUSED
+
+
+async def test_a_paused_reopen_that_cannot_be_saved_records_the_checkpoint_error() -> None:
+    class FullStore:
+        def save(self, _run_id: str, _payload: dict) -> None:
+            raise OSError("disk full")
+
+    registry, handle = _ended_host_run(FullStore())
+
+    with pytest.raises(OSError):
+        await registry.reopen_host_run_paused_async(handle.run_id, task_id="t1")
+
+    assert handle.status == STATUS_FAILED
+    assert handle._persistence_error is not None
 
 
 async def test_pending_work_is_scoped_to_originating_session() -> None:

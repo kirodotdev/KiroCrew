@@ -8,6 +8,7 @@ const assert = require("node:assert");
 
 const { initAutoUpdate } = require("../auto-update");
 const intent = require("../relaunch-intent");
+const { VARIABLE, WITHOUT_UPDATE, takeOpenedBehind } = require("../opened-behind");
 const { makeDeps } = require("./auto-update-test-helpers");
 
 afterEach(() => intent.resetForTests());
@@ -62,8 +63,9 @@ const plainQuit = (_u, app) => app.quit();
 const restartNow = (u) => u.relaunch();
 
 for (const osPlatform of ["linux", "win32"]) {
-  test(`${osPlatform}: a plain quit installs and leaves the app closed`, async () => {
-    assert.strictEqual(await quitWithStage({ osPlatform, leave: plainQuit }), false);
+  const comesBack = osPlatform === "win32";
+  test(`${osPlatform}: a plain quit installs and ${comesBack ? "brings the app back" : "leaves the app closed"}`, async () => {
+    assert.strictEqual(await quitWithStage({ osPlatform, leave: plainQuit }), comesBack);
   });
 
   test(`${osPlatform}: Restart now brings the app back after the install`, async () => {
@@ -79,8 +81,11 @@ for (const osPlatform of ["linux", "win32"]) {
   });
 }
 
-test("darwin: a plain quit keeps the property true, or MacUpdater never hands the update to Squirrel", async () => {
+test("darwin: a plain quit keeps the property true, or MacUpdater never hands the update to Squirrel", async (t) => {
   assert.strictEqual(await quitWithStage({ osPlatform: "darwin", leave: plainQuit }), true);
+  t.after(() => takeOpenedBehind({ osPlatform: "darwin", env: {} }));
+  takeOpenedBehind({ osPlatform: "darwin", env: { [VARIABLE]: WITHOUT_UPDATE } });
+  assert.strictEqual(await quitWithStage({ osPlatform: "darwin", leave: plainQuit }), true, "also in an app that came back without its update");
 });
 
 test("the real BaseUpdater installs without a forced run on a plain quit, and with one on Restart now", async () => {

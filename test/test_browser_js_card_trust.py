@@ -15,6 +15,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from browser_upload_helpers import sent
 from test_browser_ops_route import _install, _no_stream, _Supervisor
 from test_browser_upload_site_grant import _labels, _no_sites, _on_page, _person, _ran_ok
 
@@ -33,6 +34,8 @@ _JS = {"expression": "document.title"}
 
 @pytest.fixture(autouse=True)
 def _quiet(_floor_monkeypatch: pytest.MonkeyPatch) -> Any:
+    # The synthetic app slot belongs to an installed app with an acting browser.
+    _floor_monkeypatch.setattr(mod.browser_sites, "app_browser_mode", lambda app: "act")
     _floor_monkeypatch.setattr(mod, "_sel", lambda: MagicMock())
     _floor_monkeypatch.setattr(bht, "_pending", {})
     hub_mod.reset_live_hub()
@@ -64,6 +67,11 @@ def test_every_browser_step_card_is_answered_by_a_choice_alone(
 ) -> None:
     (question,) = card.card_questions(op, args, shown="x", trust_host=_HOST)
     assert question[card.CHOICES_ONLY] is True
+    # What the panel's small window shows says nothing of how else it is answered.
+    allow, trust, deny = question["options"]
+    assert allow[card.SHORT] == f"This step {card.OPS[op]}."
+    assert len(allow[card.SHORT]) < 90 and trust[card.SHORT] == ""
+    assert card.SHORT not in deny
 
 
 def test_an_agent_s_own_question_cannot_hide_the_box() -> None:
@@ -259,7 +267,7 @@ async def test_a_page_that_moved_before_the_card_opened_is_the_card_s_site(
     if args is None:
         monkeypatch.setenv("HOME", str(tmp_path))
         (tmp_path / "a.pdf").write_bytes(b"pdf")
-        args = {"ref": "e4", "path": str(tmp_path / "a.pdf")}
+        args = sent({"ref": "e4", "path": str(tmp_path / "a.pdf")})
     state = _person()
     first, _ = await mod.run_browser_op(_SESSION, op, args, state=state)
     sup.relay.send.assert_awaited_once_with("Target.getTargetInfo", {"targetId": "T1"})

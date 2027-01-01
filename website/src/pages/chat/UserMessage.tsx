@@ -33,6 +33,9 @@ import EditResendCodeView, { type EditResendCodeViewHandle } from './EditResendC
 import { draftHasCode } from './editDraftParts'
 import { isMacOSPlatform } from '../../utils/platform'
 import QuoteCard from './QuoteCard'
+import { AnsweredCard, answeredFaceOf } from '../../decisionCards/AnsweredCard'
+import { cardLook } from '../../decisionCards/cardLook'
+import { DECLINED_ANSWER_ID } from '../../api/decisionCards'
 import PinnedMark from './PinnedMark'
 import { QuoteJumpCtx } from '../../components/markdown/contexts'
 import MessageContextMenu, { type MessageMenuItem } from './MessageContextMenu'
@@ -401,6 +404,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
   // bubble, and the matching `>` block is dropped from the rendered body so the
   // same text is not shown twice. See `messageQuote.ts`.
   const carriedQuote = readMessageQuote(meta)
+  const answered = useMemo(() => answeredFaceOf(meta), [meta])
   // A message another session delivered: its `[sent by session <key> ...]` line
   // is for the agent, so the bubble shows the text under who sent it, by role.
   // The gateway-set `meta.relay` (only the delivery path writes it) names the
@@ -837,7 +841,12 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
   // it is (`OtherSenderBubble`'s `other` and `held`, the byline's own rule), so
   // the bubble is outlined rather than filled and reads apart from the viewer's.
   // It wins over the accent fill; a steer keeps its own surface.
-  const bubble = (outlined: boolean) => (
+  const bubble = (outlined: boolean) => answered ? (
+    // An answered decision card stands as the card it was, not as the line that went to the Bot.
+    <div ref={userRef} data-hl-scope="" onCopy={handleCopy} className={`message-bubble relative ${answered.chosen === DECLINED_ANSWER_ID ? 'w-fit' : 'mt-4 w-[420px]'} max-w-full min-w-0 rounded-[var(--card-radius,14px)] border border-border bg-card text-card-fg`} style={cardLook(answered)}>
+      <AnsweredCard face={answered} meta={meta} ts={messageTs} slotKey={steerSlot ?? slotKey} />
+    </div>
+  ) : (
     // 'message-bubble' is a stable theming hook — see website/docs/theming-contract.md
     // `max-w-full`, not a pixel cap: the bubble's maximum is the content column
     // the transcript row clamps to --mc-content-width, so Settings → Chat →

@@ -1,4 +1,5 @@
 import { memo } from 'react'
+import { motion } from 'framer-motion'
 import { AlarmClock, Anchor, ChevronRight, Info, Layers, MessageSquareReply, RotateCcw, TriangleAlert } from 'lucide-react'
 
 import { i18nT } from '../../i18n/t'
@@ -37,6 +38,7 @@ export type RecoveryKind =
   | 'approval_answered'
   | 'compaction'
   | 'manual'
+  | 'auto_resume'
   | 'refusal_fallback'
   | 'hook'
   | 'hook_halted'
@@ -88,6 +90,9 @@ const PREFIXES: ReadonlyArray<[RecoveryKind, string]> = [
   // the same shape (an `inject` continuation the model reads), but its copy must
   // not claim an automatic recovery — a person pressed Continue.
   ['manual', '[Continue — requested by the user]'],
+  // The same continuation when nobody asked: the resume after a restart, an agent's
+  // retry of a chat. Its copy must not name the reader.
+  ['auto_resume', '[Continue — automatic]'],
   // A content-filter refusal landed after the turn had already run tools, and a
   // fallback model is configured. The user's message is not replayed (the tools
   // would run twice); the session is moved to the fallback model and handed the
@@ -271,12 +276,15 @@ export function parseRecoveryMessage(content: string): ParsedRecovery | null {
     }
   }
 
-  if (kind === 'manual') {
+  if (kind === 'manual' || kind === 'auto_resume') {
     // One card covers Continue after an interruption and after a clean finish, so
     // the detail claims neither; past tense because it outlives the turn.
     return {
       kind,
-      title: i18nT('pages.chat.recoveryCard.continued_by_you'),
+      title:
+        kind === 'manual'
+          ? i18nT('pages.chat.recoveryCard.continued_by_you')
+          : i18nT('pages.chat.recoveryCard.continued_automatically'),
       detail: i18nT('pages.chat.recoveryCard.sent_without_a_new_instruction'),
       chip: '',
       body,
@@ -430,6 +438,7 @@ export type InjectKind =
   | 'heartbeat'
   | 'subagent_health'
   | 'terminal_run'
+  | 'card_result'
   | 'approval_answered'
   | 'webhook'
 
@@ -482,6 +491,9 @@ export const INJECT_KIND_OPENS_TURN: Readonly<Record<InjectKind, boolean>> = {
   subagent_health: true,
   // A command the user ran in the terminal ended: a dispatch of its own.
   terminal_run: true,
+  // A person answered a change card the chat asked for, or its restart ran or did not:
+  // a dispatch of its own.
+  card_result: true,
   // A person answered an approval card after its turn went on: a dispatch of its own, and
   // other requests can stand between it and the one that made the call.
   approval_answered: true,
@@ -570,16 +582,24 @@ export function resolveInjectCard(m: { content: string; meta?: Record<string, un
     kind !== 'resource' &&
     kind !== 'subagent_health' &&
     kind !== 'terminal_run' &&
+    kind !== 'card_result' &&
     kind !== 'approval_answered'
   ) {
     return null
   }
 
+  // A finished command and a card's answer each have their own title: what happened,
+  // and that its result went to the agent.
   const ofRun = kind === 'terminal_run'
+  const ofCard = kind === 'card_result'
   return {
     kind: 'generic',
-    title: ofRun ? i18nT('pages.chat.recoveryCard.command_finished') : i18nT('pages.chat.recoveryCard.system_notice'),
-    detail: ofRun ? i18nT('pages.chat.recoveryCard.output_sent_to_the_agent') : i18nT('pages.chat.recoveryCard.injected_by_the_gateway'),
+    title: ofRun ? i18nT('pages.chat.recoveryCard.command_finished')
+      : ofCard ? i18nT('pages.chat.recoveryCard.card_answered')
+      : i18nT('pages.chat.recoveryCard.system_notice'),
+    detail: ofRun ? i18nT('pages.chat.recoveryCard.output_sent_to_the_agent')
+      : ofCard ? i18nT('pages.chat.recoveryCard.result_sent_to_the_agent')
+      : i18nT('pages.chat.recoveryCard.injected_by_the_gateway'),
     chip: '',
     body: m.content ?? '',
   }
@@ -608,8 +628,11 @@ export function resolveWakeCard(m: Pick<ChatMessage, 'role' | 'content' | 'meta'
 export const resolveNoteCard = (m: ChatMessage): ParsedRecovery | null =>
   m.role === 'inject' ? resolveInjectCard(m) : resolveWakeCard(m)
 
-/** The `inject` row a Resume press lands as (the `manual` kind); the resume after a restart sends the same row. */
-export const isResumePress = (m: ChatMessage): boolean => m.role === 'inject' && resolveInjectCard(m)?.kind === 'manual'
+/** The `inject` row that goes on with a turn: a Resume press (`manual`), or a resume nobody pressed (`auto_resume`). */
+export const isResumePress = (m: ChatMessage): boolean => {
+  const kind = m.role === 'inject' ? resolveInjectCard(m)?.kind : undefined
+  return kind === 'manual' || kind === 'auto_resume'
+}
 
 /**
  * Compact one-line card for an automatic turn-recovery continuation.
@@ -624,7 +647,13 @@ export const isResumePress = (m: ChatMessage): boolean => m.role === 'inject' &&
  * virtualized, so a scrolled-away row remounts collapsed. Same behaviour as
  * NudgeCard.
  */
-export default memo(function RecoveryCard({ parsed, disclosureKey }: { parsed: ParsedRecovery; disclosureKey?: string }) {
+export default memo(function RecoveryCard({ parsed, disclosureKey, layoutId }: {
+  parsed: ParsedRecovery
+  disclosureKey?: string
+  /** A steered resource wake's shared `layoutId` (`resourceWakeLayoutId`): the
+   *  card it drains as is the same element as its steer row. */
+  layoutId?: string
+}) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const [expanded, setExpanded] = useRowDisclosure(disclosureKey, false)
   const { kind, title, detail, chip, body } = parsed
@@ -642,6 +671,7 @@ export default memo(function RecoveryCard({ parsed, disclosureKey }: { parsed: P
     kind === 'approval_answered' ||
     kind === 'compaction' ||
     kind === 'manual' ||
+    kind === 'auto_resume' ||
     kind === 'refusal_fallback' ||
     kind === 'hook' ||
     kind === 'synthesis' ||
@@ -668,7 +698,8 @@ export default memo(function RecoveryCard({ parsed, disclosureKey }: { parsed: P
                 : TriangleAlert
 
   return (
-    <div
+    <motion.div
+      layoutId={layoutId}
       className="self-center w-full max-w-full min-w-0 rounded-md ring-1 ring-inset forced-colors:border ring-border bg-card text-muted animate-scale-in"
       data-testid="recovery-card"
       data-kind={kind}
@@ -717,6 +748,6 @@ export default memo(function RecoveryCard({ parsed, disclosureKey }: { parsed: P
           {body}
         </div>
       )}
-    </div>
+    </motion.div>
   )
 })

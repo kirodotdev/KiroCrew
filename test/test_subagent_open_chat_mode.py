@@ -145,3 +145,85 @@ async def test_a_bots_worker_answers_with_its_profile_before_its_first_turn_back
 
     assert await open_chat_policy(state, f"dashboard:{worker.key}") == policy
     assert worker._trust is (policy == "auto")
+
+
+def _nested(root: str, state: Any) -> Any:
+    """A child of a sub-agent on a shared runtime, whose chain started from *root*."""
+    store = _store()
+    store.set_approval_policy(ROOT, "")  # the chat itself has a live session
+    manager, info, provider = _orphaned(store, "subagent:kid01", state)
+    info.root_session_key = root
+    return manager, info, provider
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("root", "state", "expected"),
+    [
+        pytest.param(ROOT, _state(_slot(ROOT)), ASKS, id="normal"),
+        pytest.param(ROOT, _state(_slot(ROOT, trust=True)), RUNS, id="trust"),
+        pytest.param(ROOT, _state(_slot(ROOT), yolo=True), RUNS, id="yolo"),
+        pytest.param(ROOT, _state(_slot(OTHER)), RUNS, id="not_open"),
+        pytest.param("cron:job-1", _state(_slot(ROOT)), RUNS, id="job"),
+        pytest.param("slack:1700000000.000100", _state(_slot(ROOT)), RUNS, id="channel"),
+    ],
+)
+async def test_a_sub_agent_of_a_sub_agent_goes_by_the_chat_it_started_from(
+    root: str, state: Any, expected: Any
+) -> None:
+    manager, info, provider = _nested(root, state)
+
+    await _run(manager, info)
+
+    assert _answers(provider) == expected
+
+
+@pytest.mark.asyncio
+async def test_a_nested_run_of_an_apps_chat_is_as_before() -> None:
+    """Nobody sits at an app's chat."""
+    apps = _slot(ROOT)
+    apps._origin = "app"
+    manager, info, provider = _nested(ROOT, _state(apps))
+
+    await _run(manager, info)
+
+    assert _answers(provider) == RUNS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("founder", ["", ROOT, OTHER, "subagent:kid02"])
+@pytest.mark.parametrize(
+    ("trust", "expected"),
+    [(False, ("", ROOT)), (True, ("auto", None))],
+    ids=["normal", "trust"],
+)
+async def test_a_nested_run_is_asked_under_the_chat_whoever_started_its_conversation(
+    founder: str, trust: bool, expected: tuple[str, str | None]
+) -> None:
+    """The card shows in the chat; under its Trust another open chat's mode adds none."""
+    from kiro_crew.subagent_manager import turn_session
+
+    manager, info, _provider = _nested(ROOT, _state(_slot(ROOT, trust=trust), _slot(OTHER)))
+    info.conversation_key = "subagent:orig01" if founder else ""
+    with (
+        patch.object(turn_session, "_founding_session", return_value=founder),
+        patch("kiro_crew.subagent.sel"),
+    ):
+        policy, ask_key = await turn_session.resolve_parent_policy(manager._run_events, info)
+
+    assert policy == expected[0]
+    assert expected[1] is None or ask_key == expected[1]
+
+
+@pytest.mark.asyncio
+async def test_an_expiring_trust_is_no_grant_for_a_whole_nested_run() -> None:
+    """As for a direct sub-agent, each call reads whether it still lasts."""
+    from kiro_crew.subagent_manager import turn_session
+
+    slot = _slot(ROOT)
+    slot._trust_scope = "s"
+    manager, info, _provider = _nested(ROOT, _state(slot))
+    with patch("kiro_crew.subagent.sel"):
+        got = await turn_session.resolve_parent_policy(manager._run_events, info)
+
+    assert got == ("", ROOT)

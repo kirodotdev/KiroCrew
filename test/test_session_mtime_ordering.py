@@ -21,6 +21,10 @@ from unittest.mock import AsyncMock, MagicMock
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.history import ConversationLog
 
+#: A session's hand-set last activity: a whole even second after 1980, which a volume keeping
+#: two-second stamps from 1980 on stores unchanged.
+_PAST = 946_684_800.0
+
 
 class TestHousekeepingPreservesMtime:
     def _aged(self, path, mtime: float) -> None:
@@ -30,29 +34,29 @@ class TestHousekeepingPreservesMtime:
         log = ConversationLog(base_dir=tmp_path)
         log.append("s1", "user", "hi")
         p = tmp_path / "s1.jsonl"
-        self._aged(p, 1_000_000.0)
+        self._aged(p, _PAST)
         log.update_metadata("s1", {"title": "renamed", "tab_id": "abc123"})
-        assert abs(p.stat().st_mtime - 1_000_000.0) < 1.0
+        assert abs(p.stat().st_mtime - _PAST) < 1.0
 
     def test_mark_consolidated_preserves_mtime(self, tmp_path):
         log = ConversationLog(base_dir=tmp_path)
         log.append("s1", "user", "hi")
         log.append("s1", "assistant", "yo")
         p = tmp_path / "s1.jsonl"
-        self._aged(p, 1_000_000.0)
+        self._aged(p, _PAST)
         log.mark_consolidated("s1", 1)
-        assert abs(p.stat().st_mtime - 1_000_000.0) < 1.0
+        assert abs(p.stat().st_mtime - _PAST) < 1.0
 
     def test_rewrite_session_preserves_mtime(self, tmp_path):
         log = ConversationLog(base_dir=tmp_path)
         for i in range(6):
             log.append("s1", "user", f"m{i}")
         p = tmp_path / "s1.jsonl"
-        self._aged(p, 1_000_000.0)
+        self._aged(p, _PAST)
         # Compact down to the last 2 messages (housekeeping).
         keep = log._read_messages("s1")[-2:]
         log.rewrite_session("s1", keep)
-        assert abs(p.stat().st_mtime - 1_000_000.0) < 1.0
+        assert abs(p.stat().st_mtime - _PAST) < 1.0
         # Content was really rewritten (proves mtime restore isn't a no-op).
         assert len(log._read_messages("s1")) == 2
 
@@ -60,10 +64,10 @@ class TestHousekeepingPreservesMtime:
         log = ConversationLog(base_dir=tmp_path)
         log.append("s1", "user", "hi")
         p = tmp_path / "s1.jsonl"
-        self._aged(p, 1_000_000.0)
+        self._aged(p, _PAST)
         log.append("s1", "assistant", "genuine new activity")
         # A real message must move the session to "now", not stay in the past.
-        assert p.stat().st_mtime > 1_000_000.0 + 60
+        assert p.stat().st_mtime > _PAST + 60
 
     def test_update_metadata_upsert_new_file_gets_natural_mtime(self, tmp_path):
         log = ConversationLog(base_dir=tmp_path)
@@ -80,8 +84,8 @@ class TestListSessionsOrderingStable:
         log.append("old", "user", "old msg")
         log.append("new", "user", "new msg")
         old_p, new_p = tmp_path / "old.jsonl", tmp_path / "new.jsonl"
-        os.utime(old_p, (1_000.0, 1_000.0))
-        os.utime(new_p, (2_000.0, 2_000.0))
+        os.utime(old_p, (_PAST, _PAST))
+        os.utime(new_p, (_PAST + 1_000, _PAST + 1_000))
 
         keys = [s["key"] for s in log.list_sessions()]
         assert keys.index("new") < keys.index("old")

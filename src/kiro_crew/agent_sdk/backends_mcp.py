@@ -84,7 +84,7 @@ from kiro_crew.agent_sdk.backends import (
 # entry with pi's built-in MCP support (``pi.registerMcpServer``; the release that
 # carries it is ``PI_MIN_VERSION``). The array still travels on the wire because
 # the session report reads its roster from it. Captured as a ROUND TRIP against
-# pi-acp 0.0.35 over pi 1.10.0: ``test/fixtures/acp_frames/pi/mcp-stdio-mount-live.jsonl``
+# pi-acp 0.0.36 over pi 1.11.0: ``test/fixtures/acp_frames/pi/mcp-stdio-mount-live.jsonl``
 # -- the server is asked ``initialize``, ``tools/list`` and ``tools/call``, the call
 # raises ``session/request_permission`` through the gate first, and the tool's own
 # result reaches the turn. A same-named server in pi's own ``mcp.json`` (user-level,
@@ -92,7 +92,7 @@ from kiro_crew.agent_sdk.backends import (
 # refuses that name's tools.
 # goose is the fourth member and it joins on a ROUND TRIP rather than on an accepted
 # element, which is the distinction pi's exclusion exists to draw. Measured on
-# goose 1.63.0: one element shaped as ``acp.session_mcp.acp_server_element`` emits is
+# goose 1.64.0: one element shaped as ``acp.session_mcp.acp_server_element`` emits is
 # placed on ``session/new``, and goose asks the named stdio child ``initialize``,
 # ``notifications/initialized``, ``tools/list`` and ``tools/call``, with the tool's
 # own result arriving back on ``tool_call_update``. Its ``initialize`` advertises
@@ -386,8 +386,8 @@ ACP_BACKENDS_UNASKED_NATIVE_TOOLS = frozenset({ACP_BACKEND_ANTIGRAVITY, ACP_BACK
 # runs only on an approving answer. So the refusal needs nothing pi-shaped: the
 # spec's ``tools`` is read beside the member mounts and ``_deny_zero_tools`` answers
 # every request with the reject option. Measured end to end on a zero-tool spec:
-# ``test/fixtures/acp_frames/pi/zero-tools-refused-live.jsonl`` (pi-acp 0.0.35 over
-# pi 1.10.0, driven through ``AcpClient``) holds a ``write``, a ``bash``, an MCP call
+# ``test/fixtures/acp_frames/pi/zero-tools-refused-live.jsonl`` (pi-acp 0.0.36 over
+# pi 1.11.0, driven through ``AcpClient``) holds a ``write``, a ``bash``, an MCP call
 # and a tool pi does not have, each ended ``failed`` with nothing on disk, and a
 # session with no gate extension is refused before its first prompt by the routing.
 #
@@ -583,6 +583,16 @@ ACP_BACKENDS_MCP_SSE_BY_TYPE = frozenset({ACP_BACKEND_COPILOT, ACP_BACKEND_STRAN
 # starts every server of such a session (``acp.mcp_relay_launch``) and answers in the
 # place of one that did not come up, with no tools.
 ACP_BACKENDS_MCP_FAILURE_ENDS_START = frozenset({ACP_BACKEND_DEEPSEEK})
+
+# Backends that start the session but end every turn while one server of its array does
+# not load. MEASURED on antigravity 1.4.4 and 1.5.2 (macOS arm64) with a remote
+# server that answers 401 and with a local process that exits at once: ``session/new``
+# succeeds, and each prompt answers "The MCP server '<name>' failed to initialize: ..."
+# and ``end_turn``. Crew's relay stands in only for a server whose last status check
+# failed: a remote one Crew's check reads as needing a sign-in may be signed in on the
+# harness's own side, which a relay would hide (``acp.mcp_relay_launch``). A turn that
+# still ends on one is failed by name (``acp.antigravity_mcp_failure``).
+ACP_BACKENDS_MCP_FAILURE_ENDS_TURN = frozenset({ACP_BACKEND_ANTIGRAVITY})
 
 # Backends that start a chat past a server that fails, but wait for one that never
 # answers for longer than a user waits. MEASURED with a process that reads its input and

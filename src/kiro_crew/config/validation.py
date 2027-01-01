@@ -215,6 +215,12 @@ def _is_own_default(value: object, default: object) -> bool:
     return isinstance(value, bool) == isinstance(default, bool) and value == default
 
 
+#: Deprecated fields no owner is told about: they change nothing, and Kiro Crew wrote them
+#: itself. Earlier builds saved ``agent.kas_bundle`` with an API key and from the engine
+#: switch; ``loader_builders._note_kas_bundle_ignored`` logs a saved one.
+_IGNORED_AND_SELF_WRITTEN = frozenset({"agent.kas_bundle"})
+
+
 def _get_help_text(schema: dict, dot_path: str) -> str:
     """Return the help text for the field at *dot_path*."""
     node = _lookup_schema_node(schema, dot_path)
@@ -671,7 +677,9 @@ def prime_extension_config_keys() -> None:
     This is synchronous startup work. Callers invoke it before creating an
     asyncio event loop; validation itself remains an in-memory-only consumer.
     """
-    from kiro_crew.apps.manager import refresh_app_config_keys
+    # The owner, not the ``apps.manager`` facade: the scan needs only the records, and
+    # the facade's install and lifecycle owners would load in every MCP helper at start.
+    from kiro_crew.apps.manager_records import refresh_app_config_keys
     from kiro_crew.platform.discovery import refresh_installed_plugin_config_keys
 
     refresh_app_config_keys()
@@ -762,7 +770,7 @@ def validate_config_data(data: dict) -> dict:
     # writer serializes every field, so a config Kiro Crew has just created
     # already carries it, and the loader would warn about its own write.
     for entry in SCHEMA_REGISTRY:
-        if not entry.deprecated:
+        if not entry.deprecated or entry.path in _IGNORED_AND_SELF_WRITTEN:
             continue
         parts = entry.path.split(".")
         # Check if the deprecated key is present in data
@@ -942,6 +950,24 @@ def validate_config_data(data: dict) -> dict:
         from kiro_crew.config.sections_dashboard import ALL_CHATS_OFF
 
         dashboard["default_approval_mode"] = ALL_CHATS_OFF
+
+    # 3h. A start mode of Ask Kiro Crew nobody can read becomes the strictest one here: the
+    # enum check would drop it, and an absent one is the default, which is wider. So does a
+    # section that is no object: the type check would drop it with the mode it may have held.
+    if not isinstance(data.get("computer_use", {}), dict):
+        logger.warning("Config: computer_use is not a JSON object; using its defaults")
+        data["computer_use"] = {"desktop_agent": None}
+    computer_use = data.get("computer_use", {})
+    if not isinstance(computer_use.get("desktop_agent", {}), dict):
+        computer_use["desktop_agent"] = {"start_mode": None}
+    panel = computer_use.get("desktop_agent", {})
+    if "start_mode" in panel:
+        from kiro_crew.config.sections_computer_use import desktop_agent_start_mode
+
+        read = desktop_agent_start_mode(panel["start_mode"])
+        if read != panel["start_mode"]:
+            logger.warning("Config: unknown computer_use.desktop_agent.start_mode; using %s", read)
+            panel["start_mode"] = read
 
     # 4. Preserve numeric values written by older config writers.
     _coerce_legacy_numeric_values(data, JSON_SCHEMA)

@@ -122,6 +122,7 @@ def _widest_report_fits(board: str, item: work_ledger.WorkItem) -> bool:
         artifacts=widest_artifacts,
         pr=work_ledger.MAX_PR,
         last_report_at=_WIDEST_STAMP,
+        last_report_status="question",
         event=_WIDEST_EVENT_TEXT,
         event_kind="report",
         event_id=_WIDEST_HEX_ID,

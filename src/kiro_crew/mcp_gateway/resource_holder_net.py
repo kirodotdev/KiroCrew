@@ -45,6 +45,15 @@ def _bounded_cookie_jar(aiohttp: Any) -> Any:
             else:
                 super().update_cookies(cookies, response_url)
 
+        def update_cookies_from_headers(self, headers: Any, response_url: Any) -> None:
+            # aiohttp 3.12+ stores a response's Set-Cookie fields through this method,
+            # which in CookieJar skips update_cookies. The abstract jar's version parses
+            # them and calls update_cookies, so they meet the same bound; only an aiohttp
+            # that has this method calls it.
+            from aiohttp.abc import AbstractCookieJar
+
+            AbstractCookieJar.update_cookies_from_headers(self, headers, response_url)
+
         def update_cookies(self, cookies: Any, response_url: Any = None) -> None:
             items = list(cookies.items()) if hasattr(cookies, "items") else list(cookies)
             dropped = 0
@@ -163,8 +172,9 @@ def _resolve_or_unavailable(host: str, port: int) -> list[str]:
         raise AddressLookupUnavailable(host) from None
 
 
-async def vetted_connector(url: str) -> Callable[[], Any]:
-    """Vet *url* as remote discovery vets it; a maker of connectors pinned to the result.
+async def vetted_connector(url: str, *, limit: int = 1) -> Callable[[], Any]:
+    """Vet *url* as remote discovery vets it; a maker of connectors pinned to the result,
+    each with at most *limit* connections.
 
     A resolver that cannot answer right now raises :class:`AddressLookupUnavailable`;
     any other failure of the vet is a refusal (``UnfurlRejected``).
@@ -184,4 +194,4 @@ async def vetted_connector(url: str) -> Callable[[], Any]:
         )
     except asyncio.TimeoutError:
         raise AddressLookupUnavailable(url) from None
-    return lambda: pinned_connector(vetted)
+    return lambda: pinned_connector(vetted, limit=limit)

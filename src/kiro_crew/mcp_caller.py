@@ -620,6 +620,9 @@ class CallerContext:
     #: a shared backend from its own environment, so the per-session env token
     #: never reaches it. Never forwarded to a third-party backend.
     session_token: str = ""
+    #: This ``cron_add`` is the person's own request in the desktop agent's panel for a routine
+    #: that works in apps. Only the gateway's own route sets it.
+    works_in_apps: bool = False
     #: Why gatewayd withheld ``session_token`` from a backend spawned under one
     #: of Kiro Crew's OWN server names (the ``_deny_control_plane`` reason:
     #: "spawned '/opt/local/bin/kirocrew' is not the spec's '…'"). Set only
@@ -895,6 +898,9 @@ def current_caller() -> "CallerContext | None":
 
 
 _CURRENT_TOOL_CALL_ID: ContextVar[str] = ContextVar("kirocrew_current_tool_call_id", default="")
+_CURRENT_TOOL_CALL_RECEIVED_AT: ContextVar[float | None] = ContextVar(
+    "kirocrew_current_tool_call_received_at", default=None
+)
 
 
 def set_current_tool_call_id(tool_call_id: str) -> None:
@@ -905,6 +911,16 @@ def set_current_tool_call_id(tool_call_id: str) -> None:
 def current_tool_call_id() -> str:
     """Return the current MCP call's harness-generated correlation id, if any."""
     return _CURRENT_TOOL_CALL_ID.get()
+
+
+def set_current_tool_call_received_at(received_at: float | None) -> None:
+    """Install when the dispatcher received the current MCP call."""
+    _CURRENT_TOOL_CALL_RECEIVED_AT.set(received_at)
+
+
+def current_tool_call_received_at() -> float | None:
+    """Return when the dispatcher received the call, or ``None`` outside it."""
+    return _CURRENT_TOOL_CALL_RECEIVED_AT.get()
 
 
 #: Longest phase word a long tool's heartbeat carries.
@@ -932,6 +948,8 @@ def heartbeat_fields(phase: str) -> dict[str, str]:
 # would have forced a context with an empty ``session_key`` into existence, and
 # every ``if caller is not None`` in the tree reads that as "identity known".
 _CURRENT_TENANT_NONCE: ContextVar[str] = ContextVar("kirocrew_current_tenant_nonce", default="")
+#: The ``params._meta`` of the call in flight as it came, for what is no identity.
+CURRENT_CALL_META: ContextVar[Any] = ContextVar("kirocrew_current_call_meta", default=None)
 
 
 def set_current_tenant_nonce(nonce: str) -> None:

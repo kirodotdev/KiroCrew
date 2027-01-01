@@ -99,6 +99,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _resolve_one_shot_at,
         _resolve_target_session,
         _schema_field,
+        _slack_channel_of,
         _target_session_refusal,
         _unknown_chat_folder_response,
         _warn_only_bool_flag,
@@ -201,6 +202,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CRON_BUSY_BODY,
         _CRON_BUSY_STATUS,
         _OWN_SESSION_OPERATIONS,
+        ROUTINE_OWNER_ONLY,
         _app_caller,
         _audit_app_cron,
         _audit_unavailable_response,
@@ -208,6 +210,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _invalid_path_id_response,
         _redacted_grant_map,
         _refuse_foreign_app_job,
+        _refuse_teammate_routine,
         _sel,
     )
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
