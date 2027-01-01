@@ -31,6 +31,7 @@ import { PermissionGuideHardExit } from './pages/desktop-agent/permissionGuideHa
 
 import ErrorBoundary from './components/ErrorBoundary'
 import DecisionTrayMount from './decisionCards/tray/DecisionTrayMount'
+import { PAGE_DIM_SLOT_ID } from './decisionCards/tray/pageDimSlot'
 import { KeptAppPagesProvider } from './components/KeptAppPages'
 import { Lightbox } from './components/MarkdownRenderer'
 const GoLinkPage = lazy(() => import('./guide/GoLinkPage'))
@@ -707,6 +708,10 @@ export default function App() {
         className="fixed inset-0 pointer-events-none"
         style={{ zIndex: -1 }}
       />
+
+      {/* Where a phone's open decision card dims the page. In the shell, which stands behind the keyboard too, and before
+          the tray, which goes over it. Takes no grid cell. */}
+      <div id={PAGE_DIM_SLOT_ID} className="contents" />
 
       {/* Full-height activity bar slot: ChatSidePanels portals its
           Activity panel here on desktop so it spans the window top-to-bottom
