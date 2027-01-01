@@ -3,7 +3,8 @@
 Two seams: the resource-pressure notifier's guard trigger schedules a guard pass on
 the session manager, and each tree the guard handles posts one notice in the chat
 that started it and, after a stop by a bound worker, one ``question`` report on that
-worker's item, which wakes its conductor through the ordinary report wake. A chat
+worker's item, which wakes its conductor through the ordinary report wake; after a
+stop, the session whose own runtime ran the tree also gets a note for its model. A chat
 with no dashboard tab that lives on a channel gets the notice in its channel
 conversation.
 """
@@ -161,6 +162,15 @@ def wire_memory_guard(self: DashboardState) -> None:
             logger.warning("Memory guard: no chat could be looked up for %s", key, exc_info=True)
             return ""
 
+    def _tell_model(key: str, acp_id: str, notice: str) -> None:
+        from kiro_crew.dashboard.background_stop_notices import tell_model_guard_stop
+
+        provider = sessions.get_provider(key)
+        # The session may have been reset during the pass: its new model never ran the tree.
+        if getattr(getattr(provider, "client", None), "session_id", None) == acp_id:
+            _spawn(tell_model_guard_stop(provider, acp_id, notice))
+
     sessions.on_memory_guard_stop = _on_memory_guard_stop
     sessions.memory_guard_binding = _binding
     sessions.memory_guard_chat = _chat
+    sessions.memory_guard_tell_model = _tell_model

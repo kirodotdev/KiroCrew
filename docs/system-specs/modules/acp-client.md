@@ -5751,6 +5751,24 @@ with background jobs on read such a turn. Design record:
   check-in (`PendingWakes.note_queued`), since the job may still run. The note's text names
   the job's id, it ends no `wait`, and it holds the cancel up for at most 5 seconds, its
   sending included. A note KAS did not queue is one log line: the stop goes on.
+- **What the model is told of a memory guard stop.** The host memory guard
+  (`session_memory_guard`) ends a tool tree's processes itself, so KAS may end the job
+  they ran with the same `stopReason="user"`. After a guard pass on the loop stops a
+  tree and ends it, the session that started it gets the same kind of note, by the same
+  steer: the chat's notice, with its own ways on, and that no person asked for the stop
+  (`background_stop_notices.tell_model_guard_stop`, through
+  `SessionManager.memory_guard_tell_model`). The chat the notice goes to is no proof of
+  that session, since `session_memory_guard.owners` may pick it by the root's own
+  environment, so the gateway's records decide (`session_memory_guard.model_owner`): the
+  runtime holds one session, no sub-agent claims it (`RUNTIME_TENANCY`, the only record
+  of a sub-agent sharing a runtime), and the root's `KIRO_SESSION_ID` is that session's
+  ACP id. A stop that failed, a host where the guard stops nothing, a runtime several
+  chats share, a runtime a sub-agent claims, a root that names another session or none,
+  an engine only a sub-agent holds, and a session reset during the pass (its engine no
+  longer runs the ACP session the pass read) send no note. A tree the loop watchdog's
+  hold stops while the loop is silent is told to the chat only
+  (`watchdog_reasons.deliver`). The guard knows no job id, so the note names the tree as
+  the notice does. The word in KAS's end notice stays KAS's.
 - **What the model is told of a person's stop.** That end notice reads the same when a
   person stops the job, and the job rule tells the model not to name a person without proof,
   so it said that it did not know who stopped the job, and often started it again. So each
