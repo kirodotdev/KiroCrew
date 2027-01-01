@@ -325,3 +325,25 @@ async def test_the_http_series_route_still_refuses_session(shards):
 
     assert series_mod.SERIES_DIMENSIONS == ("channel", "agent", "model", "cohort")
     assert (status, body["code"]) == (400, "invalid_dimension")
+
+
+def test_by_model_prints_a_stored_name_on_one_safe_line_and_json_keeps_it(shards, capsys):
+    stored = ["line\nbreak", "esc\x1b[31mred\x1b[0m", "two\ttab\tstops", "esc\x1b\tstop"]
+    shards({0: [_record(0, credits=4.0 - i, model=name) for i, name in enumerate(stored)]})
+
+    lines = _run(capsys, "--days", "1", "--by", "model").splitlines()
+    report = _report(capsys, "--days", "1", "--by", "model")
+
+    assert not any("\x1b" in line or "\t" in line for line in lines)
+    shown = ["line\\x0abreak", "escred", "two\\x09tab\\x09stops", "esc\\x09stop", "TOTAL"]
+    assert [line.split()[0] for line in lines[2:]] == shown
+    assert [row["key"] for row in report["rows"]] == stored
+
+
+def test_by_model_keeps_the_spaces_of_a_stored_name(shards, capsys):
+    edge = "  spaces at both ends  "
+    shards({0: [_record(0, credits=1.0, model=edge)]})
+
+    lines = _run(capsys, "--days", "1", "--by", "model").splitlines()
+
+    assert lines[2] == f"{edge}     1.00      1"
