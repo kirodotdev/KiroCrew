@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import nullcontext
 from typing import Any
 from unittest.mock import patch
 
@@ -76,6 +77,8 @@ class _Chat:
         self.opened: list[Any] = []
         #: Set: the sessions asked for have opened.
         self.engine = asyncio.Event()
+        #: The sessions whose shared engine died while they opened (:meth:`engine_dies`).
+        self.lost: list[Any] = []
         #: Set: the account check every claim makes after it has its place has ended. A turn
         #: made that check before it claimed, so it passes an early start that waits here.
         self.checked = asyncio.Event()
@@ -93,6 +96,10 @@ class _Chat:
                 except asyncio.CancelledError:
                     await self.unwound.wait()
                     raise
+                if provider in self.lost:
+                    died = RuntimeError("the shared engine died")
+                    setattr(died, claims_fabric.SHARED_ENGINE_DIED, True)
+                    raise died
 
             provider.start = start
             return provider
@@ -116,6 +123,17 @@ class _Chat:
     def turn(self, priority: StartPriority = BG) -> asyncio.Task[Any]:
         """The claim the chat's first message makes."""
         return self.claim(start_priority=priority, identity_checked=True)
+
+    def turn_joined(self) -> bool:
+        """Whether a turn waits for the early start to open the session."""
+        start = self.sessions._allocation_state.speculative_starts.get(self.key)
+        return start is not None and start[0].claims_waiting > 0
+
+    def engine_dies(self) -> None:
+        """The engine the sessions are opening on dies; the next ones open on another."""
+        self.lost = list(self.opened)
+        self.engine.set()
+        self.engine.clear()
 
 
 @pytest_asyncio.fixture
@@ -241,10 +259,36 @@ async def test_a_turn_joins_the_early_start_that_is_opening_the_session(budget, 
     early = chat.early_start()
     await async_wait_until(lambda: chat.opened)
     turn = chat.turn()
-    starts = chat.sessions._allocation_state.speculative_starts
-    await async_wait_until(lambda: len(chat.opened) > 1 or starts[chat.key][0]._waiters)
+    await async_wait_until(lambda: len(chat.opened) > 1 or chat.turn_joined())
     chat.engine.set()
     provider, is_new, _ = await finished(turn, "the first turn")
+    await finished(early, "the early start")
+
+    assert chat.opened == [provider] and is_new
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lock_is_busy", [False, True])
+async def test_a_turn_that_claims_right_after_the_early_starts_look_joins_it(
+    budget, chat, monkeypatch, lock_is_busy
+):
+    """No other task runs between that look and the announcement the turn joins, or the
+    early start waits there for the registry's lock, ahead of the turn."""
+    look, turns = claims_fabric._turn_claims, []
+
+    def turn_follows(key: str) -> bool:
+        turns.append(chat.turn())  # its claim is made once the early start waits
+        return look(key)
+
+    monkeypatch.setattr(claims_fabric, "_turn_claims", turn_follows)
+    budget.end_claim(OTHER)
+    chat.checked.set()
+    async with chat.sessions._allocation_boundary()._lock if lock_is_busy else nullcontext():
+        early = chat.early_start()
+        await async_wait_until(lambda: _claims(budget, chat.key) == 2)
+    await async_wait_until(lambda: len(chat.opened) > 1 or chat.turn_joined())
+    chat.engine.set()
+    provider, is_new, _ = await finished(turns[0], "the first turn")
     await finished(early, "the early start")
 
     assert chat.opened == [provider] and is_new
@@ -266,6 +310,28 @@ async def test_an_early_start_leaves_the_session_to_the_turn_that_passed_it(budg
     await finished(early, "the early start")
 
     assert chat.opened == [provider] and is_new
+    assert chat.slot._eager_spawn_failures == 0
+
+
+@pytest.mark.asyncio
+async def test_an_early_start_whose_engine_died_leaves_the_session_to_the_turn(budget, chat):
+    """The turn had joined it. Both start again on another engine, and the turn is first."""
+    budget.end_claim(OTHER)
+    chat.checked.set()
+    early = chat.early_start()
+    await async_wait_until(lambda: chat.opened)
+    turn = chat.turn()
+    await async_wait_until(chat.turn_joined)
+    chat.checked.clear()
+    chat.engine_dies()
+    await async_wait_until(lambda: len(chat.opened) == 2)
+    chat.checked.set()
+    await async_wait_until(lambda: early.done() or len(chat.opened) > 2)
+    chat.engine.set()
+    provider, is_new, _ = await finished(turn, "the first turn")
+    await finished(early, "the early start")
+
+    assert chat.opened[1:] == [provider] and is_new
     assert chat.slot._eager_spawn_failures == 0
 
 
