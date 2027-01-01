@@ -846,7 +846,8 @@ def main() -> None:
         if rc:
             raise SystemExit(rc)
     elif args.command == "backup":
-        from kiro_crew.cli_backup import backup_main, restore_main as backup_restore_main
+        from kiro_crew.cli_backup import backup_main
+        from kiro_crew.cli_backup import restore_main as backup_restore_main
 
         if args.backup_command == "run" or args.backup_command is None:
             rc = backup_main(args)
