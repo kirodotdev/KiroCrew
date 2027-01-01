@@ -132,8 +132,8 @@ def _at(rows: list[Row], rng: random.Random) -> int:
     return rng.randrange(len(rows))
 
 
-def _take_out_chunks(chat: _Chat, rng: random.Random) -> None:
-    chat.rows = [row for row in chat.rows if row["role"] != "chunk"]
+def _flush_reply(chat: _Chat, rng: random.Random) -> None:
+    chat.rows = [row for row in chat.rows if row["role"] != "chunk"] + [chat.row("assistant")]
 
 
 def _trim_head(chat: _Chat, rng: random.Random) -> None:
@@ -194,7 +194,7 @@ def _restart(chat: _Chat, rng: random.Random) -> None:
 #: What can happen to a chat's rows besides an append, by who does it.
 CHANGES: dict[str, Callable[[_Chat, random.Random], None]] = {
     "the row limit": _trim_head,
-    "a flushed reply takes its chunk rows out": _take_out_chunks,
+    "a flushed reply takes the place of its chunk rows": _flush_reply,
     "a queued message leaves": _unqueue,
     "the queue is put in another order": _reorder_queue,
     "a rewind": _cut_tail,
@@ -223,6 +223,27 @@ def test_a_change_of_the_rows_is_seen_at_the_next_question(change, monkeypatch) 
             chat.rows.append(chat.row(call=rng.choice(CALLS)))
             for call in CALLS:
                 chat.check(call)
+
+
+@pytest.mark.parametrize("leave", [_flush_reply, _unqueue, _cut_tail])
+def test_rows_of_the_turn_that_leave_make_no_new_table(leave, monkeypatch) -> None:
+    """Whichever of them leave: the turn's first row, or one of two that have the same id. Others
+    leave the front at the same time."""
+    for seed in range(25):
+        rng = random.Random(seed)
+        chat = _Chat(monkeypatch, rows=12)
+        chat.check(CALLS[0])
+        table = vars(chat.turns[1])[tool_rows_fabric._TABLE]
+        for _ in range(6):
+            for role in rng.choices(("tool", "chunk", "queued", "notice"), k=6):
+                chat.rows.append(chat.row(role, call=rng.choice(CALLS)))
+            chat.rows.append(copy.deepcopy(chat.rows[-1]))
+            chat.check(rng.choice(CALLS))
+            leave(chat, rng)
+            if rng.random() < 0.5:
+                _trim_head(chat, rng)
+            chat.check(rng.choice(CALLS))
+        assert vars(chat.turns[1])[tool_rows_fabric._TABLE] is table
 
 
 @pytest.mark.parametrize("seed", range(40))
@@ -302,12 +323,43 @@ def _result(call: str, output: str, status: str = "completed", **fields: Any) ->
     )
 
 
+def _queue_a_message(ctx: TurnContext, name: str) -> None:
+    ctx.slot.append("queued", name, "", meta={"queueId": name})
+
+
+#: What can come while the call *n* runs. All but the first put rows in the chat that leave it
+#: again: the rows of streamed text when the next call ends it, and a queued message at once
+#: (``_remove_queued_by_id`` would read every row to find it).
+MEANWHILE: dict[str, Callable[[int], list[Step]]] = {
+    "nothing": lambda n: [],
+    "text": lambda n: [_text("More of it. ")],
+    "text around a notice": lambda n: [
+        _text("More of it. "),
+        Do(lambda ctx: ctx.slot.append("notice", "A notice", "")),
+        _text("And the rest. "),
+    ],
+    "a call in an open code block": lambda n: [
+        _text("```\nsome code\n"),
+        _call(f"in-{n}"),
+        _text("```\n"),
+    ],
+    "a queued message that leaves": lambda n: [
+        Do(partial(_queue_a_message, name=f"queue-{n}")),
+        _result(f"call-{n}", "a line"),
+        Do(lambda ctx: ctx.slot.messages.pop()),
+    ],
+}
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize("meanwhile", MEANWHILE.values(), ids=MEANWHILE)
 @pytest.mark.parametrize("earlier, limit", [(40, 10_000), (400, 10_000), (400, 400)])
-async def test_a_call_reads_no_row_that_was_there_before_it(earlier, limit, monkeypatch) -> None:
-    """Neither a row of an earlier turn nor one of this turn's earlier calls. The first call after
-    an unknown writer makes the table, which reads all of them once. At the row limit every new
-    row puts the oldest one out, and only that one is read."""
+async def test_a_call_reads_no_row_that_was_there_before_it(
+    earlier, limit, meanwhile, monkeypatch
+) -> None:
+    """Neither a row of an earlier turn nor one of this turn's earlier calls, whatever comes while
+    it runs. The first call after an unknown writer makes the table, which reads all of them
+    once. At the row limit every new row puts the oldest one out, and only that one is read."""
     monkeypatch.setattr("kiro_crew.dashboard.state._MAX_SLOT_MESSAGES", limit)
     reads, marks = [0], []
 
@@ -323,7 +375,8 @@ async def test_a_call_reads_no_row_that_was_there_before_it(earlier, limit, monk
     for n in range(10):
         steps += [Do(_count_reads)] if n == 5 else []
         steps += [Do(lambda _ctx: marks.append(reads[0])), _text(f"Step {n} comes now. ")]
-        steps += [_call(f"call-{n}"), _result(f"call-{n}", "a line"), _result(f"call-{n}", "done")]
+        steps += [_call(f"call-{n}"), *meanwhile(n)]
+        steps += [_result(f"call-{n}", "a line"), _result(f"call-{n}", "done")]
         steps += [_call(f"bad-{n}", read_path_arg="a.txt"), _result(f"bad-{n}", "no", "failed")]
     await run_turn(
         TurnScript(events=[*steps, _DONE]),
@@ -331,17 +384,13 @@ async def test_a_call_reads_no_row_that_was_there_before_it(earlier, limit, monk
     )
     per_step = [after - before for before, after in zip(marks[5:], marks[6:])]
     assert per_step[0] > earlier, per_step
-    assert max(per_step[1:]) < 10, per_step
+    assert max(per_step[1:]) < 20, per_step
 
 
 # The steps below are drawn by seed: calls and their results, refused and failed ones, approvals
 # a person gives, refuses or stops, text, and rows that other writers put in, take out and move.
 # A turn ends in order, by a stop, or by the engine's death. The turn after it is on the same
 # session, on a new one that issues the same ids again, or on a chat read back from disk.
-def _queue_a_message(ctx: TurnContext, name: str) -> None:
-    ctx.slot.append("queued", name, "", meta={"queueId": name})
-
-
 def _fill_window_again(ctx: TurnContext, roles: Iterable[str] = ()) -> None:
     rows = [row for row in ctx.slot.messages if not roles or row["role"] in roles]
     ctx.slot.messages = [json.loads(json.dumps(row)) for row in rows]
@@ -375,7 +424,7 @@ def _steps(rng: random.Random, answers: dict[str, Any]) -> list[Step]:
             ask = AcpEvent(kind=EVENT_PERMISSION_REQUEST, request_id=name, tool_call_id=call)
             steps.append(replace(ask, title=f"Running: ask {name}", tool_kind="execute"))
         elif drawn == 11:
-            steps.append(Do(partial(_queue_a_message, name=name)))
+            steps += [Do(partial(_queue_a_message, name=name)), _result(call, name, status="")]
             if rng.random() < 0.5:
                 steps.append(Do(lambda ctx, n=name: _reorder_queued_rows(ctx.slot.messages, [n])))
             else:

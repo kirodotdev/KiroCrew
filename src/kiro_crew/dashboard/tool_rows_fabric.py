@@ -9,16 +9,17 @@ the same in a long chat as in a short one. Loaded only with the switch on.
 
 No writer of the chat tells the table anything. It keeps the list of rows it was made from
 and compares it with the chat's list at every question, which for the same row objects
-compares pointers. Rows that left the front, as the row limit makes them, and rows that came
-at the end are taken over. After any other change, whoever made it, a new table is made from
-all rows. What the comparison cannot show is a row whose role, ``ts``, call id or
-``meta.mid`` changes while the chat holds it: a row has these when it is appended, and every
-later patch of it keeps them.
+compares pointers. It forgets the rows that left the front, as the row limit makes them, and
+reads the chat on from the first row that is not in its place: new rows, and those of the turn
+that moved up because a flushed reply took its chunk rows out or a queued message left. After
+any other change, whoever made it, a new table is made from all rows. What the comparison
+cannot show is a row whose role, ``ts``, call id or ``meta.mid`` changes while the chat holds
+it: a row has these when it is appended, and every later patch of it keeps them.
 """
 
 from __future__ import annotations
 
-from collections import deque
+from collections import Counter, deque
 from typing import Any, NamedTuple
 
 from kiro_crew.dashboard.state import row_mid
@@ -41,9 +42,10 @@ class _Table:
     def __init__(self, turn: Any) -> None:
         self._before: frozenset[str] = turn._rows_before_turn
         self._seen: list[dict[str, Any]] = []
+        #: Each tool row that holds a call id: its place, that id and the row's own.
         self._tools: deque[tuple[int, str, str | None]] = deque()
-        #: The last place of each row id: a note goes with the last row that holds the id.
-        self._mids: dict[str, int] = {}
+        #: How many of them have each row id: a note goes with the last one.
+        self._held: Counter[str] = Counter()
         #: Since the last noting: the ids of the turn's own rows that came, and those of the
         #: rows that went. A row can have gone before the table was made, so at first that is
         #: every note there is.
@@ -56,16 +58,28 @@ class _Table:
         self.own_from = 0
 
     def follow(self, rows: list[dict[str, Any]]) -> bool:
-        """Take over the rows that left the front of the chat and those that came at its end.
-        False when anything else changed: the table is then of no use."""
+        """Bring the table level with *rows*, the chat's list as it is now. False when a row from
+        before the turn would have to be read again, or when a row changed above one that kept
+        its place: the table is then of no use."""
         seen = self._seen
         if seen and rows and seen[0] is not rows[0]:
-            self._leave(next((i for i, row in enumerate(seen) if row is rows[0]), len(seen)))
-        known = len(seen)
-        seen += rows[known:]
+            left = next((i for i, row in enumerate(seen) if row is rows[0]), len(seen))
+            del seen[:left]
+            self.gone += left
+            while self._tools and self._tools[0][0] < self.gone:
+                self._forget(0)
+        kept = min(len(seen), len(rows))
+        while kept and seen[kept - 1] is not rows[kept - 1]:
+            kept -= 1
+        start = self.gone + kept
+        if start < self.own_from:
+            return False
+        while self._tools and self._tools[-1][0] >= start:
+            self._forget(-1)
+        seen[kept:] = rows[kept:]
         if seen != rows:
             return False
-        for place, row in enumerate(rows[known:], known + self.gone):
+        for place, row in enumerate(rows[kept:], start):
             earlier = str(row.get("ts") or "") in self._before
             if earlier:
                 self.own_from = place + 1
@@ -77,28 +91,28 @@ class _Table:
             self._tools.append((place, call, mid))
             self.places.setdefault(call, []).append(place)
             if mid is not None:
-                self._mids[mid] = place
+                self._held[mid] += 1
                 if not earlier:
                     self._came.append(mid)
         return True
 
-    def _leave(self, count: int) -> None:
-        del self._seen[:count]
-        self.gone += count
-        while self._tools and self._tools[0][0] < self.gone:
-            place, call, mid = self._tools.popleft()
-            del self.places[call][0]
-            if not self.places[call]:
-                del self.places[call]
-            if mid is not None and self._mids[mid] == place:
-                del self._mids[mid]
+    def _forget(self, end: int) -> None:
+        """Take the first tool row (*end* is 0) or the last one (-1) out of the table."""
+        _place, call, mid = self._tools[end]
+        del self._tools[end], self.places[call][end]
+        if not self.places[call]:
+            del self.places[call]
+        if mid is not None:
+            self._held[mid] -= 1
+            if not self._held[mid]:
+                del self._held[mid]
                 self._went.append(mid)
 
     def note(self, tag: str, notes: dict[str, str]) -> None:
         for mid in self._came:
             notes.setdefault(mid, tag)
         for mid in self._went:
-            if mid not in self._mids:
+            if mid not in self._held:
                 notes.pop(mid, None)
         self._came, self._went = [], []
 
