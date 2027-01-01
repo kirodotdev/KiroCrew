@@ -12931,7 +12931,8 @@ when it does not come within 25 s the card is told for a click.
   conversation. Other news waits 8 s for the answer, and once it is told a yes no longer means the card.
 
 **True words.** `create_task` answers "started, not finished" and `send_message` "passed on, not
-done yet". As the person begins to speak the model gets the ids and states of now, when they changed. Neither
+done yet". A task whose chat was closed is told as "closed, and nothing shows that it was finished" unless
+it was seen to finish, by the voice or by a tool, and got no message since: the model said of a bare "closed" that the task is done. As the person begins to speak the model gets the ids and states of now, when they changed. Neither
 that note nor the instructions hold a name: it can be a title that anybody wrote, and what the note
 leads to can come after the person's words. A
 sentence that seems to say that something is finished, with no tool answer or news in the turn and
