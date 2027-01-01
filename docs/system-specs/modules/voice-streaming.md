@@ -283,7 +283,11 @@ taken out: Polly's split sentence, an edition provider's own, and on the default
 `system` engine's single-WAV path the request's `strip_markdown` form (`speakable`),
 never the source text. The client records `sentence` as what plays (falling back to
 the request's text when it is empty), so an echo check compares the microphone's
-words with what was said aloud, a fenced snippet's "code block" included.
+words with what was said aloud, a fenced snippet's "code block" included. Its `words`
+are the same text with each whole number that stands alone in English words
+(`spoken_match.in_words`: "1, Pull weeds." is "one, Pull weeds."; text with Chinese or
+Japanese in it stays as it is). The client keeps them beside the sentence (`noteWords`) for
+the part of that check that goes by letters (computer-use.md, "areMisheard").
 
 For Polly, `api_voice_synthesize()` iterates
 `voice_reply.streaming_voice_reply()`, broadcasts each `voice_chunk`, then
@@ -716,7 +720,8 @@ contract on every failure. `voiceFailureMessage()` maps the code to its own
 localized notice. The client's own speech engine does not depend on the AWS
 region, so `voice_polly_rejected` is a client-fallback code alongside
 `voice_unavailable` (`_CLIENT_FALLBACK_CODES` in `chat_voice.py`): its error
-payloads carry `speakable`, and a manual Read aloud that allowed the fallback
+payloads, the frame and the HTTP body, carry `speakable` and its `words`, as a `voice_chunk` does, and a manual Read
+aloud that allowed the fallback
 speaks the reply on the client instead of showing the notice.
 
 A stream that ends with no audio is probed the way the built-in engine's

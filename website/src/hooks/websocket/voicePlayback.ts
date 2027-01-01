@@ -233,7 +233,7 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
     // `reportVoiceFailure`. Rejects a stale request — Stop or a new turn bumped
     // the epoch — so a cancelled reply never starts speaking late, and only
     // fires when client speech is actually available (else the notice stands).
-    const tryClientFallback = (requestId: string, slot: string, code: string | undefined, speakable?: string, wasPaused = false): boolean => {
+    const tryClientFallback = (requestId: string, slot: string, code: string | undefined, speakable?: string, wasPaused = false, words?: string): boolean => {
       if (code !== 'voice_unavailable' && code !== 'voice_polly_rejected') return false
       const entry = fallbackRef.current.get(requestId)
       fallbackRef.current.delete(requestId)
@@ -251,6 +251,7 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
       // placeholders, exactly as the gateway path would — falling back to the
       // raw text only if the gateway sent none.
       const spoken = (typeof speakable === 'string' && speakable.trim()) ? speakable : entry.text
+      if (typeof words === 'string' && words) noteWords(spoken, words, 'reading')
       const started = speakOnClient(spoken, {
         onPlaying: playing => {
           clientSpeakingRef.current = playing
@@ -639,12 +640,13 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
       },
       onVoiceChunk(data) {
         if (voiceMutedRef.current || data.slot !== storeFocusedSlot()) return
-        const { audio: b64, audioMime, request_id, sentence } = data as { audio: string; audioMime?: string; request_id?: string; sentence?: unknown }
+        const { audio: b64, audioMime, request_id, sentence, words } = data as { audio: string; audioMime?: string; request_id?: string; sentence?: unknown; words?: unknown }
         if (!request_id || voiceRequestsRef.current.get(request_id) !== data.slot) return
         if (b64 && waitsForPerson(request_id, () => playback.onVoiceChunk(data))) return
         // What the chunk voices, for the record of what played: the text the
         // gateway says it spoke (markup taken out), else the request's own.
         const spoken = typeof sentence === 'string' && sentence.trim() ? sentence : textOf(request_id) ?? ''
+        if (typeof words === 'string' && words) noteWords(spoken, words, 'reading')
         if (b64) {
           try {
             const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0))
@@ -676,7 +678,7 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
         replyEndedIfDone()
       },
       onVoiceError(data) {
-        const { request_id, code, speakable } = data as { request_id?: string; code?: string; speakable?: string }
+        const { request_id, code, speakable, words } = data as { request_id?: string; code?: string; speakable?: string; words?: string }
         if (!request_id) return
         // The client may read it instead, and that is a voice too.
         if ((heldRef.current || fallbackRef.current.has(request_id)) && waitsForPerson(request_id, () => playback.onVoiceError(data))) return
@@ -689,7 +691,7 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
         // broadcast BEFORE the HTTP 502 reaches the client, so owning the
         // outcome here is what stops a "Read aloud failed" notice showing while
         // the reply plays locally. `speakable` is the gateway's cleaned text.
-        if (shown && tryClientFallback(request_id, data.slot, code, speakable, wasPaused)) return
+        if (shown && tryClientFallback(request_id, data.slot, code, speakable, wasPaused, words)) return
         // A sentence that failed to synthesize, and that the client does not
         // read instead, was never heard.
         noteVoiceCut()
@@ -730,7 +732,7 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
           }
         }
         const onVoiceFailed = (event: Event) => {
-          const detail = (event as CustomEvent<{ slot: string; request_id: string; code: string; speakable?: string }>).detail
+          const detail = (event as CustomEvent<{ slot: string; request_id: string; code: string; speakable?: string; words?: string }>).detail
           if ((heldRef.current || fallbackRef.current.has(detail.request_id)) && waitsForPerson(detail.request_id, () => onVoiceFailed(event))) return
           if (!voiceRequestsRef.current.delete(detail.request_id)) return
           const wasPaused = isVoicePaused()
@@ -740,7 +742,7 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
           // does not broadcast a WS voice_error frame, so the same fallback
           // decision is made here. tryClientFallback deletes the entry, so the
           // two signals never both speak.
-          if (shown && tryClientFallback(detail.request_id, detail.slot, detail.code, detail.speakable, wasPaused)) return
+          if (shown && tryClientFallback(detail.request_id, detail.slot, detail.code, detail.speakable, wasPaused, detail.words)) return
           // Not read by the client either: the sentence was never heard.
           noteVoiceCut()
           wakeQuietWaiters()

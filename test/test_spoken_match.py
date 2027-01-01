@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew.spoken_match import readable, says
+from kiro_crew.spoken_match import in_words, readable, says
 
 REPLIES = json.loads(
     (Path(__file__).parent / "fixtures" / "duplex_spoken_replies.json").read_text("utf-8")
@@ -188,3 +188,20 @@ def test_it_never_raises() -> None:
         left, right = ("".join(pick(pool) for _ in range(6)) for _ in range(2))
         assert says(left, right) in (True, False)
         assert says(left, left) is readable(left)
+
+
+@pytest.mark.parametrize(
+    ("text", "spoken"),
+    [
+        ("1, Pull weeds.", "one, Pull weeds."),
+        ("21. Water 3 plants.", "twenty one. Water three plants."),
+        ("Room 105 is free.", "Room one hundred five is free."),
+        # Not a number by itself, or not one that English words stand for.
+        ("10s, 3.5, 9:30 and 007.", "10s, 3.5, 9:30 and 007."),
+        ("No numbers here.", "No numbers here."),
+        ("1\uff0c\u62d4\u8349\u3002", "1\uff0c\u62d4\u8349\u3002"),
+        ("", ""),
+    ],
+)
+def test_a_line_as_text_to_speech_reads_it(text: str, spoken: str) -> None:
+    assert in_words(text) == spoken

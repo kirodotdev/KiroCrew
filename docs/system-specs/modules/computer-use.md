@@ -12504,7 +12504,7 @@ capture level first reached `BARGE_IN_LEVEL` for it, or, when it never did,
 when its words arrived, so a voice too quiet to stop a reply is dated by its own
 sound, and the reply's own sound under `BARGE_IN_LEVEL` never dates a voice that
 reached it: a sound that stayed under its level for `SOUND_WITHOUT_WORDS_MS` (2 s)
-before any words came is forgotten, and with no such sound the utterance began at
+before any words came dates nothing, and with no such sound the utterance began at
 its boundary (the capture's start or the last endpoint). An endpoint can come after
 the next utterance began (a local decoder running behind sends a final and its
 boundary late), so at an endpoint a stretch of sound still going (under its level for
@@ -12572,11 +12572,42 @@ not one before it with the same words; a line that was stopped, or that
 ended only after the words had come, is none (`ReadLine.whole`). With nothing left, it was the voice. What is left is
 judged by the rules here against the other lines read since then, not against those that came off, since it can be one
 of them after a "Do not"; where the last line read came off, no echo can follow, and it goes. Where no line came off,
-the rules here judge the whole phrase as if no start had been told: a late echo whose first line was misheard, or that
-has no end marks (Chinese has hardly any), is still sent.
+the rules here judge the whole phrase as if no start had been told.
+A short line that was heard wrongly can share no word with itself: the local recognizer writes "One, poweeds." for the
+list item "1. Pull weeds.". So a phrase that is lines of the reply, one after the other and nothing else, is the
+voice's too when that shows only by their letters (`areMisheard`). It began as one of them did (within `ECHO_TAIL_MS`,
+by the recognizer's start or the level meter's; before a line only where the recognizer says so and the one before it
+was just over, since what begins in silence is the person's, and never by a line that was over by then), or stands
+behind a line that came off. Whichever way it is found, no line of it is one that the level meter dates later
+(`beganWith`): the first sound it heard from the line's start on must have begun within `ECHO_TAIL_MS` of that start,
+or a sound from before must go on for longer than that; one that ends sooner is the end of the line before. A sound
+that began after the last words came, or that is kept for the next utterance because it goes on at the endpoint, is not
+this phrase's (`SpeechStart.sounds`): the person can begin to speak before the endpoint of the voice's own words comes.
+All others since the last endpoint are, however long before its words or its endpoint they were over.
+So what the person says once they heard the line ("Unblock Alice." over "Block Alice.") goes by the rules here,
+however like the line it is and whatever the recognizer heard before it. Of a phrase too soft for the meter only the
+recognizer's start is known. Each of its sentences has at least `ECHO_SHARE` of the letters of a line, or of a few
+lines heard as one sentence, and each of these lines begins with a word as like its own. No line between them is
+missing. The letters drop a phrase whole or not at all: with anything else in it ("One, poweeds. Make it red.") it
+goes by the rules here as if they were not there, so no part of what the person said is lost to them. The first word
+is what keeps a correction that begins as the next item does ("No, Sunday." over "2, Sunday."). One word alone is not
+enough ("Three." over "3, May."), nor is a first sentence of one word with the next ("One. Stop recording." over "1,
+Start recording."), but for a number in digits, which the recognizer writes as a sentence of its own ("8. Guess
+list."), nor a sentence that goes on after the line ("One, pull weeds, stop."), nor every word of the line with one
+more ("One, pull five weeds."), which was not heard wrongly. A question goes only word for word, since an answer can
+be like it ("Open Maps." to "Open Mail?"), and so does a line with a number in it, since "fifty five" is like "50"
+(`onlyWordForWord`); the number of a list item, one word, first in the line with a comma or a point behind it, does
+not count for that. A line is a question when no word stands behind its last question mark, so one in quotes or
+brackets is one too (`asksQuestion`). A line that was stopped is not in it, nor one that began once the words were all there or went on
+for more than `ECHO_TAIL_MS` then. The lines are taken as written and as text-to-speech says them, with their numbers
+in English words (`words` of each `voice_chunk`: voice-streaming.md), which `noteWords` keeps apart (`reading`):
+`isEcho` does not count them, since "Two." alone can be the person's choice from the list. A late echo whose first
+word is another one, or that has no end marks (Chinese has hardly any), is still sent, and so is a Chinese line
+written in other characters of the same sound.
 A line read in the last 8 s also comes off where nothing tells a start: a soft echo of it with a request behind reads
-like a person who says it back first, so only the request goes. This was measured with the local recognizer and replies
-read aloud; the live voice was not measured for it, and its frames have no such key.
+like a person who says it back first, so only the request goes. All this was measured with the local recognizer and
+replies read aloud; the live voice was not measured for it: its frames have no such key, and nothing goes by letters
+while it runs.
 What begins after a question the voice read to its end goes though it repeats the question's
 words, as "Mail" after "Notes or Mail?" does, while nothing plays since. When no sound dates such words
 (a voice too quiet for the meter), they go when they came after the question ended, unless they are the whole question, word for word (`isWholeLine`),
@@ -13966,7 +13997,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `dashboard/handlers/computer_use_settings_window.py` | The desktop agent's ninth route, System Settings' window frame for the permission guide, behind the same gate and the keystone |
 | `dashboard/desktop_agent_sessions.py` | The desktop agent chat's session tools: which chat they answer (`desktop_chat_of`, `with_desktop_tools`), the roster from the owner's sidebar less the rows they never read, the overview and what an open names |
 | `dashboard/desktop_agent_sessions_find.py` | `sessions_find`: the field match over title, summary, folder and tags, and the dashboard's content search, ranked and given a reason |
-| `spoken_match.py` | Whether a duplex voice provider's words are the sentence core asked for |
+| `spoken_match.py` | Whether a duplex voice provider's words are the sentence core asked for, and a line as text-to-speech says it, its numbers in words |
 | `computer_use/desktop_agent/voice_choice.py` | The duplex voice provider the owner picked |
 | `dashboard/duplex_voice.py` | One duplex voice session: the frames and the two rules |
 | `duplex_nova.py` | Core's own duplex voice provider, Amazon Nova Sonic: the signed stream, the session, what the row says |
