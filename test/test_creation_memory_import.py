@@ -136,6 +136,8 @@ if [ "$1" = show ]; then case "$3" in User) echo ec2-user;; Environment) echo KI
     )
     executable("curl", '[ "$8" = "http://127.0.0.1:18431/" ] && [ "$TEST_OUTCOME" = active ]')
     executable("sleep", "exit 0")
+    # macOS has no timeout(1): drop "-k 10s 12m" and run the command.
+    executable("timeout", 'shift 3\nexec "$@"')
     executable(
         "runuser",
         """cat > "$TEST_HOME/selection"
