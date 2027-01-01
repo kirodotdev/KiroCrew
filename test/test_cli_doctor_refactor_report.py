@@ -938,8 +938,10 @@ Connectivity
                Fix: `kirocrew restart` (the gateway still runs the old code)
 
   💡 Remote access: Run on your LOCAL machine:
-     ssh -NL 9999:localhost:9999 <the host you ssh to>
+     ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:9999:127.0.0.1:9999 -L "[::1]:9999:127.0.0.1:9999" <the host you ssh to>
      (this machine calls itself devbox)
+     If ssh says a port is in use, do not open the link: free the port and run it again.
+     No IPv6 on your computer? Leave out the -L that starts with [::1].
      Then run: kirocrew token
   auth check:  ❌ external access allowed without token!
 
