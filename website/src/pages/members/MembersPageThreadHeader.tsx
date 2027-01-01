@@ -438,7 +438,7 @@ export function MembersPageThreadHeader({
             const m = orderedMembers.find((row) => row.name === name)
             if (m) void openMember(m)
           }}
-          onMore={rosterFloat.openHeld}
+          onMore={rosterFloat.openUnread}
         />
       </div>
     </header>

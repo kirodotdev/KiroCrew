@@ -123,7 +123,10 @@ const SORT_LABEL_KEY: Record<MemberSort, string> = {
   name: 'pages.chatSidebar.sort_name_asc',
 }
 
+const NO_FOLDS = new Set<string>()
+
 interface MembersPageRosterViewOptions {
+  revealUnread: boolean
   rosterRead: MembersPageRosterRead
   teamsRead: MembersPageTeamsRead
   t: TFn
@@ -136,7 +139,7 @@ interface MembersPageRosterViewOptions {
 
 /** Live presence, the open crewmate's projected view, filters, starring and the held order. */
 export function useMembersPageRosterView({
-  rosterRead, teamsRead, t, queryClient, activeName, slotKeyOf, liveSlots, active,
+  rosterRead, teamsRead, t, queryClient, activeName, slotKeyOf, liveSlots, active, revealUnread,
 }: MembersPageRosterViewOptions) {
   const { projectionSlug, members } = rosterRead
   const { teamsQ } = teamsRead
@@ -213,10 +216,11 @@ export function useMembersPageRosterView({
   // change (same localStorage idiom as ChatSidebar's session filters); the
   // star itself is server-side (`starred` on the crew), so it survives a
   // reinstall and follows the config to another dashboard.
-  const [starredOnly, setStarredOnly] = usePersistedBool(STARRED_ONLY_KEY, false)
+  const [savedStarredOnly, setStarredOnly] = usePersistedBool(STARRED_ONLY_KEY, false)
   const [rawSourceFilter, setRawSourceFilter] = usePersistedString(SOURCE_FILTER_KEY, 'all')
   // Storage is hand-editable: an unknown stored value reads as "all".
-  const sourceFilter = parseSourceFilter(rawSourceFilter)
+  const starredOnly = !revealUnread && savedStarredOnly
+  const sourceFilter = revealUnread ? 'all' : parseSourceFilter(rawSourceFilter)
   const toggleStarredOnly = useCallback(() => setStarredOnly((prev) => !prev), [setStarredOnly])
   const pickSource = useCallback(
     (next: MemberSourceFilter) => {
@@ -230,7 +234,7 @@ export function useMembersPageRosterView({
   // sort, persisted like the sidebar's session filters. Stored as strings so
   // the parse is the single place junk from storage is rejected.
   const [rawStatusFilter, setRawStatusFilter] = usePersistedString(STATUS_FILTER_KEY, '[]')
-  const statusFilter = useMemo(() => parseStatusFilters(rawStatusFilter), [rawStatusFilter])
+  const statusFilter = useMemo(() => parseStatusFilters(revealUnread ? '[]' : rawStatusFilter), [revealUnread, rawStatusFilter])
   const toggleStatus = useCallback(
     (key: MemberStatusFilter) =>
       setRawStatusFilter((prev) => {
@@ -471,6 +475,7 @@ interface MembersPageRosterColumnProps {
   threadFailed: boolean
   openAdvanced: () => void
   openQuick: () => void
+  openQuickFromMenu: (opener: HTMLElement | null) => void
   postCreateError: PostCreateFailure | null
   createHeld: string | null
   /** Import from file is the owner's (a relay teammate's view): its doors are hidden. */
@@ -499,14 +504,15 @@ const ROSTER_MOTION_BACK = 'motion-reduce:transition-none transition-[height,cli
 /** The roster card. On a phone the facade portals it into the roster drawer (`placeRoster`). */
 export function MembersPageRosterColumn({
   rosterRead, teamsRead, layout, drawers, rosterView, rosterSignals, profileFlight, navigation, teamView,
-  activeName, scrollActiveRowIntoView, gone, createOpen, openAdvanced, openQuick, postCreateError, createHeld,
+  activeName, scrollActiveRowIntoView, gone, createOpen, openAdvanced, openQuick, openQuickFromMenu, postCreateError, createHeld,
   importHeld, ownerCheckFailed, slotKeyOf, faceOnStageFor, threadFailed,
 }: MembersPageRosterColumnProps) {
   const { t } = useTranslation()
   const [importing, setImporting] = useState(false)
   const importLayer = useMenuOpensDialog()
   const { rosterQuery, loaded, loadError, collidingSlugs, members } = rosterRead
-  const { teamsNoticeShown, dismissTeamsNotice, activeTeam, collapsedTeams, toggleTeamCollapsed } = teamsRead
+  const { teamsNoticeShown, dismissTeamsNotice, activeTeam, toggleTeamCollapsed } = teamsRead
+  const collapsedTeams = layout.rosterFloat.revealUnread ? NO_FOLDS : teamsRead.collapsedTeams
   const { roster, rosterPinned, rosterFolded, rosterShown, rosterAsideRef, setRosterPin, rosterFloat, pinMoves, isMobile } = layout
   // The starred rows' moves: a drag needs a pointer and room, so a phone
   // keeps the order without the drag, as the dock's phone tiles do.
@@ -530,13 +536,21 @@ export function MembersPageRosterColumn({
   const floatable = rosterFolded && !activeTeam
   const togglePin = () => { closeFloat(); setRosterPin(!rosterPinned) }
   // A search ends when the list is put away; the filters and the sort stay.
-  const putAway = floatable && !floating
+  const putAway = !isMobile && floatable && !floating
   useEffect(() => { if (putAway) setFilter('') }, [putAway, setFilter])
   // One identity across renders: every memoized `MemberRow` holds it.
-  const { close: closeFloat } = rosterFloat
-  const pickAndClose = useCallback((m: MemberRosterRow) => { closeFloat(); return openMember(m) }, [closeFloat, openMember])
-  const pickRow = rosterDrawerAvailable ? pickFromRosterDrawer : pickAndClose
-  const pickBot = botMessagingOn ? (m: MemberRosterRow) => { closeOpenChannel(); pickRow(m) } : pickRow
+  const { close: closeFloat, chipRef } = rosterFloat
+  const { pickAndClose } = useStableCallbackProps({
+    pickAndClose: (m: MemberRosterRow, keyboard: boolean) => {
+      if (botMessagingOn) closeOpenChannel()
+      if (rosterDrawerAvailable) return pickFromRosterDrawer(m)
+      if (openChannel || m.name !== activeName) {
+        if (keyboard && floating) chipRef.current?.focus()
+        closeFloat()
+      }
+      return openMember(m)
+    },
+  })
   const { openTeam, rosterGroups, grouped } = teamView
   const countUnknown = !!loadError || postCreateError?.kind === 'roster' || !rowsReady
   // The pause menu's Bots: the listed ones (`shownMembers`) in the order the list
@@ -593,6 +607,9 @@ export function MembersPageRosterColumn({
     if (sourceFilter !== 'all') out.push(`${t(SOURCE_LABEL_KEY[sourceFilter])} (${filterCounts.source[sourceFilter]})`)
     return out
   }, [t, starredOnly, statusFilter, sourceFilter, filterCounts])
+  const noSearchMatch = !loadError && filter.trim() && sortedMembers.length === 0
+    ? <li className="px-4 py-6 text-xs text-muted">{t('pages.developer.agentBackendTab.bots_no_match')}</li>
+    : null
   return (
     <aside
             // Below md the roster is the whole width, so it yields whenever the
@@ -629,21 +646,14 @@ export function MembersPageRosterColumn({
             {...(floatable && !isMobile && !floating ? { inert: '' } : {})}
             data-testid="member-roster"
           >
-            <div className={LIST_HEADER_CLS}>
+            <div className={`${LIST_HEADER_CLS} relative`}>
               {/* pl-1.5 is the sidebar's title inset when no rail toggle sits
                   before it; the page icon leads the title where the sidebar's
                   reads bare, because this header names a page, not a pane.
                   The icon is the same two-ghost brand mark the nav rail draws
                   for this page (`components/CrewMemberMark.tsx`), so the rail
                   row and the page it opens name the thing with one glyph. */}
-              {/* Floating, this spot is where the chip was, so a press that
-                  lands after the card came out still pins the list. Pointer
-                  only: the sidebar button beside it is the keyboard's way. */}
-              {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- see above */}
-              <div
-                className={`flex items-center gap-1.5 min-w-0 flex-1 self-stretch pl-1.5 ${floating ? 'cursor-pointer' : ''}`}
-                onClick={floating ? togglePin : undefined}
-              >
+              <div className="flex items-center gap-1.5 min-w-0 flex-1 self-stretch pl-1.5">
                 <CrewMemberMark size={15} className="inline-block text-muted shrink-0" />
                 <h1 className={LIST_TITLE_CLS}>{t('pages.membersPage.title')}</h1>
               </div>
@@ -683,7 +693,7 @@ export function MembersPageRosterColumn({
               <DropdownMenu guideScope="menu:members.add-menu">
                 <DropdownMenuTrigger asChild>
                   <button
-                    className="flex items-center justify-center w-7 h-7 rounded-md transition-colors bg-transparent border-none shrink-0 text-muted hover:text-text hover:bg-bg-hover cursor-pointer data-[state=open]:bg-bg-hover data-[state=open]:text-text"
+                    className="relative z-10 flex items-center justify-center w-7 h-7 rounded-md transition-colors bg-transparent border-none shrink-0 text-muted hover:text-text hover:bg-bg-hover cursor-pointer data-[state=open]:bg-bg-hover data-[state=open]:text-text"
                     aria-label={t('pages.membersPage.add_menu')}
                     title={t('pages.membersPage.add_menu')}
                     data-testid="member-add"
@@ -699,7 +709,7 @@ export function MembersPageRosterColumn({
                   <DropdownMenuItem
                     // After the menu has closed, as Import below: an open menu pulls
                     // the focus back out of the dialog.
-                    onSelect={() => importLayer.openLayer(openQuick)}
+                    onSelect={() => importLayer.openLayer(() => openQuickFromMenu(importLayer.openerRef.current))}
                     disabled={createHeld !== null}
                     // A disabled Radix item takes no pointer events, so a `title`
                     // would never show; the hold reason is written under the label
@@ -741,7 +751,7 @@ export function MembersPageRosterColumn({
                 <button
                   type="button"
                   onClick={togglePin}
-                  className="pi-morph hidden md:flex items-center justify-center w-7 h-7 rounded-md transition-colors bg-transparent border-none shrink-0 text-muted hover:text-text hover:bg-bg-hover cursor-pointer"
+                  className={`${floating ? 'after:absolute after:inset-0' : ''} pi-morph hidden md:flex items-center justify-center w-7 h-7 rounded-md transition-colors bg-transparent border-none shrink-0 text-muted hover:text-text hover:bg-bg-hover cursor-pointer`}
                   aria-label={rosterPinned ? t('pages.membersPage.roster_hide') : t('pages.membersPage.roster_show')}
                   title={rosterPinned ? t('pages.membersPage.roster_hide') : t('pages.membersPage.roster_show')}
                   data-testid="member-roster-hide"
@@ -840,7 +850,7 @@ export function MembersPageRosterColumn({
               onChange={setFilter}
               inputTestId="member-search"
               trailing={(
-                <DropdownMenu open={filterMenuOpen} onOpenChange={setFilterMenuOpen}>
+                <DropdownMenu open={filterMenuOpen} onOpenChange={(open) => { if (open) rosterFloat.restoreSavedView(); setFilterMenuOpen(open) }}>
                   <DropdownMenuTrigger asChild>
                     {/* Badge = unread count, the same meaning the sidebar's
                         trigger badge carries, so one learned reading serves both. */}
@@ -1088,7 +1098,10 @@ export function MembersPageRosterColumn({
                           if (rosterDrawerAvailable) closeRosterDrawer(() => openTeam(id))
                           else { closeFloat(); openTeam(id) }
                         }}
-                        onToggle={() => toggleTeamCollapsed(group.id)}
+                        onToggle={() => {
+                          rosterFloat.restoreSavedView()
+                          if (!rosterFloat.revealUnread || !teamsRead.collapsedTeams.has(group.id)) toggleTeamCollapsed(group.id)
+                        }}
                       />
                     )}
                     {!collapsed && !starredOnly && starredNames.length > 0 && <StarredRowsLabel indented={grouped} />}
@@ -1101,7 +1114,7 @@ export function MembersPageRosterColumn({
                           activeName={openChannel ? '' : activeName}
                           // In the drawer a pick closes it first, so the switch
                           // lands on the entry below the drawer's duplicate.
-                          openMember={pickBot}
+                          openMember={pickAndClose}
                           toggleStar={toggleStar}
                           starPending={starPending}
                           slotKeyOf={slotKeyOf}
@@ -1129,7 +1142,7 @@ export function MembersPageRosterColumn({
                   below the local list; nothing when there is no other crew. It
                   waits for the local rows, and a star, origin or status filter
                   leaves it out: its rows carry none of those. */}
-              {rowsReady && loaded && !narrowed && <OtherCrewsBots search={filter} />}
+              {rowsReady && loaded && (narrowed ? noSearchMatch : <OtherCrewsBots search={filter} empty={noSearchMatch} />)}
             </ul>
             </StarredReorder>
             </ListDock>

@@ -74,7 +74,11 @@ describe('the one Bot list, floating', () => {
   it('a press that lands after the card came out still pins it, and the pin is kept', async () => {
     await openChat()
     await hover()
+    // jsdom targets the element directly; the browser hit-tests the button’s overlay.
     fireEvent.click(screen.getByRole('heading', { name: 'Bots' }))
+    expect(mode()).toBe('floating')
+    expect(screen.getByTestId('member-roster-hide')).toHaveClass('after:absolute', 'after:inset-0')
+    fireEvent.click(screen.getByTestId('member-roster-hide'))
     expect(mode()).toBe('pinned')
     expect(localStorage.getItem('mc-members-roster-pinned')).toBe('1')
     // Pinned, the title is a title.
@@ -114,6 +118,9 @@ describe('the one Bot list, floating', () => {
     moveOut()
     await wait(1000)
     expect(mode()).toBe('floating')
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(screen.getByTestId('member-add')).toHaveFocus()
   })
 
   it('a row dragged out of the card keeps it', async () => {
@@ -123,7 +130,7 @@ describe('the one Bot list, floating', () => {
     fireEvent.pointerMove(document.body, { pointerType: 'mouse', buttons: 1 })
     await wait(1000)
     expect(mode()).toBe('floating')
-    moveOut()
+    fireEvent.pointerUp(document.body, { pointerType: 'mouse', buttons: 0 })
     await wait(FLOAT_CLOSE_MS + 20)
     expect(mode()).toBe('hidden')
   })
@@ -162,6 +169,47 @@ describe('the one Bot list, floating', () => {
     expect(mode()).toBe('hidden')
   })
 
+  it('leaving the held card through the chip puts it away', async () => {
+    await openChat()
+    fireEvent.keyDown(chip(), { key: 'ArrowDown' })
+    await waitFor(() => expect(screen.getByTestId('member-search')).toHaveFocus())
+    act(() => chip().focus())
+    expect(mode()).toBe('floating')
+    fireEvent.blur(chip(), { relatedTarget: screen.getByTestId('member-identity-pill') })
+    await wait(FLOAT_CLOSE_MS + 20)
+    expect(mode()).toBe('hidden')
+  })
+
+  it('sizes the list to the last laid-out row and names an empty search', async () => {
+    await openChat()
+    const list = roster().querySelector('ul')!
+    Object.defineProperty(list, 'offsetParent', { value: roster() })
+    const last = list.lastElementChild!
+    Object.defineProperties(last, { offsetTop: { value: 75 }, offsetHeight: { value: 30 } })
+    const marker = document.createElement('li')
+    marker.hidden = true
+    list.append(marker)
+    await hover()
+    expect(roster().style.getPropertyValue('--roster-need-h')).toBe('115px')
+    marker.remove()
+    fireEvent.change(screen.getByTestId('member-search'), { target: { value: 'absent' } })
+    expect(screen.getByText('No bots match your filter')).toBeVisible()
+    await waitFor(() => expect(roster().style.getPropertyValue('--roster-need-h')).toBe('10px'))
+  })
+
+  it('the open row stays out and a keyboard switch hands focus to the chip', async () => {
+    await openChat()
+    await hover()
+    const current = await rosterRow('oncall')
+    fireEvent.click(current, { detail: 1 })
+    expect(mode()).toBe('floating')
+    const next = (await rosterRow('research')).closest('button')!
+    act(() => next.focus())
+    fireEvent.click(next, { detail: 0 })
+    expect(mode()).toBe('hidden')
+    expect(chip()).toHaveFocus()
+  })
+
   it('picking a Bot opens it and puts the list away', async () => {
     await openChat()
     await hover()
@@ -177,6 +225,8 @@ describe('the one Bot list, floating', () => {
     fireEvent.click(await rosterRow('research'))
     await waitFor(() => expect(screen.getByTestId('member-identity-pill')).toHaveTextContent('research'))
     await hover()
+    expect(mode()).toBe('hidden')
+    fireEvent.keyDown(chip(), { key: 'ArrowDown' })
     expect(mode()).toBe('hidden')
     fireEvent.click(chip())
     expect(mode()).toBe('pinned')

@@ -275,12 +275,14 @@ export default function MembersPage() {
    *  only when the user changed it (a guide that brought us here already
    *  asked: `leaveGranted`); refused, it stays as it is. The chat behind the card
    *  stays mounted, so its unsent draft is there again on the way back. */
-  const openCreate = useCallback((expanded: boolean, draft?: CrewmateDraft, leaveGranted = false) => {
+  const createReturnFocus = useRef<HTMLElement | null>(null)
+  const openCreate = useCallback((expanded: boolean, draft?: CrewmateDraft, leaveGranted = false, opener: HTMLElement | null = null) => {
     // A create in flight keeps its card as sent, open or left: a second
     // opening would blank a form still locked on that create, and its
     // settle would then close or error the card the user just opened.
     if (createBusyRef.current) return
     if (createOpenRef.current && !leaveGranted && !mayLeave()) return
+    createReturnFocus.current = opener
     createEditedRef.current = false
     if (!createBusyRef.current) leftCreateRef.current = false
     setLeftCreateFailure(null)
@@ -559,7 +561,7 @@ export default function MembersPage() {
   useGuideRevealScope('members.panel', !!active && panelVisible)
   useGuidePredicate('crewmate_panel_not_docked', showOpener)
   const rosterView = useMembersPageRosterView({
-    rosterRead, teamsRead, t, queryClient, activeName, slotKeyOf, liveSlots, active,
+    rosterRead, teamsRead, t, queryClient, activeName, slotKeyOf, liveSlots, active, revealUnread: layout.rosterFloat.revealUnread,
   })
   const { orderedMembers } = rosterView
   const thread = useMembersPageThread({
@@ -904,7 +906,7 @@ export default function MembersPage() {
         navigation={navigation} teamView={teamView} activeName={activeName}
         scrollActiveRowIntoView={scrollActiveRowIntoView} gone={gone} createOpen={createOpen}
         threadFailed={thread.activeThreadFailed || !!thread.activeCollision}
-        openAdvanced={openAdvanced} openQuick={openQuick} postCreateError={postCreateError}
+        openAdvanced={openAdvanced} openQuick={openQuick} openQuickFromMenu={(opener) => openCreate(false, undefined, false, opener)} postCreateError={postCreateError}
         createHeld={createHeld} importHeld={importHeld} ownerCheckFailed={!!ownerCheck.error} slotKeyOf={slotKeyOf}
         faceOnStageFor={thread.entranceFaceHidden && active ? active.name : ''}
       />)}
@@ -928,6 +930,7 @@ export default function MembersPage() {
           marked not-viewed behind it (see threadShown). */}
       <NewCrewmateDialog
         open={createOpen}
+        returnFocusTo={createReturnFocus}
         startExpanded={createExpanded}
         initialDraft={createDraft}
         guided

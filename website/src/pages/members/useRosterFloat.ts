@@ -60,6 +60,8 @@ export function useRosterFloat({ enabled, cardRef }: {
   const [chipTabbed, setChipTabbed] = useState(false)
   const { close: closeHover } = hover
   const close = useCallback(() => { setHeld(false); closeHover() }, [closeHover])
+  const [revealUnread, setRevealUnread] = useState(false)
+  useEffect(() => { if (!floating) setRevealUnread(false) }, [floating])
   const focusSearch = useRef(false)
   const openHeld = useCallback(() => {
     focusSearch.current = true
@@ -105,10 +107,12 @@ export function useRosterFloat({ enabled, cardRef }: {
       setHeld(false)
     }
     document.addEventListener('pointermove', onMove)
+    document.addEventListener('pointerup', onMove)
     document.addEventListener('pointerdown', onDown, true)
     return () => {
       stay()
       document.removeEventListener('pointermove', onMove)
+      document.removeEventListener('pointerup', onMove)
       document.removeEventListener('pointerdown', onDown, true)
     }
   }, [held, cardRef, ours])
@@ -120,6 +124,10 @@ export function useRosterFloat({ enabled, cardRef }: {
     return 'take'
   }, ESCAPE_PRIORITY.flyout)
 
+  const closeOnOutsideFocus = (e: FocusEvent) => {
+    if (e.relatedTarget && !ours(e.relatedTarget) && !inLayer(e.relatedTarget)) close()
+  }
+
   // Where the chip is inside the card, and the height the rows need. Read when
   // the card comes out or goes back, and while it is out whenever its rows change.
   useLayoutEffect(() => {
@@ -127,10 +135,14 @@ export function useRosterFloat({ enabled, cardRef }: {
     if (!card || !enabled) return
     const list = card.querySelector('ul')
     const measure = () => {
-      const last = list?.lastElementChild as HTMLElement | null | undefined
+      let last = list?.lastElementChild as HTMLElement | null
+      while (last && !last.offsetHeight) last = last.previousElementSibling as HTMLElement | null
       const dock = list?.offsetParent as HTMLElement | null | undefined
       // 10: the list's own 8px foot and the card's two borders.
-      if (last && dock) card.style.setProperty('--roster-need-h', `${dock.offsetTop + last.offsetTop + last.offsetHeight + 10}px`)
+      if (list && dock) {
+        const foot = last ? last.offsetTop + last.offsetHeight : list.offsetTop + (parseFloat(getComputedStyle(list).paddingTop) || 0)
+        card.style.setProperty('--roster-need-h', `${dock.offsetTop + foot + 10}px`)
+      }
       const chip = chipRef.current?.getBoundingClientRect()
       if (!chip?.width) return
       const box = card.getBoundingClientRect()
@@ -154,18 +166,20 @@ export function useRosterFloat({ enabled, cardRef }: {
     chipTabbed: floating && chipTabbed,
     chipRef,
     close,
-    openHeld,
+    revealUnread: floating && revealUnread,
+    restoreSavedView: () => setRevealUnread(false),
+    openUnread: () => { setRevealUnread(true); openHeld() },
     /** The chip. */
     chipProps: {
       ...hover.triggerProps,
       // Tabbing onto the chip shows the list as hover does, without moving the focus.
       onKeyUp: (e: KeyboardEvent) => { if (landedByTab(e)) { setChipTabbed(true); hover.openNow() } },
       onKeyDown: (e: KeyboardEvent) => {
-        if (e.key !== 'ArrowDown' || !enabled) return
+        if (e.key !== 'ArrowDown' || !enabled || guideWaits) return
         e.preventDefault()
         openHeld()
       },
-      onBlur: (e: FocusEvent) => { setChipTabbed(false); hover.triggerProps.onBlur(e) },
+      onBlur: (e: FocusEvent) => { setChipTabbed(false); if (held) closeOnOutsideFocus(e); else hover.triggerProps.onBlur(e) },
     },
     /** The card, while it is not pinned. */
     cardProps: {
@@ -173,7 +187,7 @@ export function useRosterFloat({ enabled, cardRef }: {
       // A drag carried out of the card is still the card's.
       onMouseLeave: (e: MouseEvent) => { if (e.buttons) setHeld(true); else hover.surfaceProps.onMouseLeave() },
       onFocus: (e: FocusEvent) => { if (enabled && keyboardHolds(e.target)) setHeld(true) },
-      onBlur: (e: FocusEvent) => { if (e.relatedTarget && !ours(e.relatedTarget) && !inLayer(e.relatedTarget)) close() },
+      onBlur: closeOnOutsideFocus,
     },
   }
 }

@@ -624,6 +624,17 @@ describe('MembersPage default member, memory and URL', () => {
       await waitFor(() => expect(currentUrl()).toBe('/elsewhere'), PANE_READY)
     })
 
+    it('keeps the search when the phone roster drawer reopens', async () => {
+      await renderPage(alphaBeta(), 'kirocrew', { route: '/members?member=alpha' })
+      await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+      await openRosterDrawer()
+      fireEvent.change(screen.getByTestId('member-search'), { target: { value: 'beta' } })
+      fireEvent.click(screen.getByTestId('roster-drawer-backdrop'))
+      await waitFor(() => expect(screen.queryByTestId('roster-drawer')).toBeNull(), { timeout: 3000 })
+      await openRosterDrawer()
+      expect(screen.getByTestId('member-search')).toHaveValue('beta')
+    })
+
     it('a scrim tap closes the drawer and spends its entry without switching', async () => {
       await renderPage(alphaBeta(), 'kirocrew', { route: '/members?member=alpha' })
       await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)

@@ -1,7 +1,7 @@
 // The markers on a Bot's row, read off one `MemberSignals`: which state draws
 // what, and what a screen reader hears.
 import { describe, expect, it, vi } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import type { MemberRosterRow } from '../../api/client'
 import type { MemberSignals } from './rosterFilter'
 
@@ -59,7 +59,8 @@ describe('CrewmateRowBody signals', () => {
     expect(space).toHaveAttribute('aria-hidden', 'true')
     expect(space).toBeEmptyDOMElement()
     expect(read).not.toHaveAccessibleName(/Unread/)
-    const dot = (() => { document.body.innerHTML = ''; return within(show({ unread: true })).getByTestId('member-unread-dot') })()
+    cleanup()
+    const dot = within(show({ unread: true })).getByTestId('member-unread-dot')
     for (const cls of ['w-2', 'h-2', 'shrink-0']) {
       expect(space).toHaveClass(cls)
       expect(dot).toHaveClass(cls)

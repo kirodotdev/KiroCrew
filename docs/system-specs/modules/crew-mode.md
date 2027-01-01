@@ -2686,14 +2686,19 @@ empty.
 - **Held.** While its search has the focus, a menu or dialog it opened is up, or a
   starred row is being dragged, the pointer leaving does not take it away. A press
   outside does, and Escape does (the menu's or dialog's own Escape first), with the
-  focus back on the chip.
-- **Ending.** Picking a Bot, a channel or a team puts it away. A search ends when the
-  card is put away; the filters and the sort stay.
+  focus back on the chip. A drag released outside or focus leaving through the
+  chip also puts it away. Closing New Bot from the roster returns focus to "+".
+- **Ending.** Picking another Bot, a channel or a team puts it away. A keyboard
+  pick of another Bot returns focus to the chip. A press on the open Bot's
+  row leaves it out, for the side panel's click and double-click. The desktop floating search ends when the card is
+  put away; the phone drawer keeps its search. Filters and sort stay saved.
+- **Unread overflow.** "+N" opens the list with the focus in search, ignoring saved
+  filters and team folds for that opening so every Bot counted is listed.
 - **The press.** The card comes out over the chip, so a press that lands just after
-  hits the card's title; floating, the title pins too. The chip and the card never
+  hits the pin button's extended target over the title. The chip and the card never
   both take a press: the one that is leaving is `inert` from the first frame.
 - **A guide step** that waits for the roster (`members.roster`, revealed by
-  `members.switcher`) asks for a press, and hover stands down for it.
+  `members.switcher`) asks for a press; hover, Tab and ArrowDown do not float the card for that step.
 
 The sidebar button (`member-roster-hide`) sits at the right end of the card's header in
 both modes and wears the app's panel glyphs: `roster_show` "Keep the roster open"
