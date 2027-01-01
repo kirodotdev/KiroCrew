@@ -46,6 +46,7 @@ from kiro_crew.events.api import (
 )
 from kiro_crew.events.local import LocalEvents, match_event, revision_of
 from kiro_crew.events.mcp_row_changes import RowChanges
+from kiro_crew.events.mcp_server_reads import SourceReads
 from kiro_crew.events.mcp_source_listing import (  # noqa: F401 - facade re-exports
     ASKED,
     _bounded_schema,
@@ -348,7 +349,7 @@ class _RowLock:
             self._locks.pop(self._id, None)
 
 
-class McpSource(WatchRows, RowChanges):
+class McpSource(WatchRows, RowChanges, SourceReads):
     """The event rows of one data home, and the listener of their holders."""
 
     def __init__(
@@ -725,193 +726,6 @@ class McpSource(WatchRows, RowChanges):
             return await self._permitted(session_key, server, binding, audit=True, **kw)
 
         return still_allowed
-
-    async def _listing(
-        self,
-        session_key: str,
-        server: str,
-        binding: Binding,
-        *,
-        keep: Optional[Callable[[], Awaitable[Optional[bool]]]] = None,
-        find: Optional[str] = None,
-        until: Optional[Callable[[list[dict[str, Any]]], bool]] = None,
-        checked: bool = False,
-        tool: Optional[str] = None,
-    ) -> tuple[list[dict[str, Any]], bool]:
-        """*server*'s ``events/list`` and whether it was read to its end, read on this
-        session's own holder after the policy said yes (*checked*: the caller just asked
-        it), and asked again before each page. *find* reads on until that event, *until*
-        until it says what was read is enough.
-        With *keep* (the caller's own hold check) the holder stays held for the caller,
-        which releases it with that check."""
-        if not checked:
-            await self._allowed(session_key, server, binding, tool=tool)
-        holders = self._held()
-        check = keep or self._hold_check(session_key, server, binding, tool=tool)
-        # The call's own question is asked again before the holder registers or
-        # reconnects for it: a hold is no grant of its own.
-        holder = await holders.ensure(session_key, server, fresh=True, hold=True, check=check)
-        kept = False
-        try:
-            await holder.wait_live(LIVE_WAIT_SECS if keep else LIST_WAIT_SECS)
-            # A live holder may be another call's or a row's: this caller is asked again.
-            await self._allowed(session_key, server, binding, tool=tool)
-            listed = await holder.list_events(
-                find=find,
-                until=until,
-                before_page=functools.partial(self._allowed, session_key, server, binding),
-            )
-            kept = keep is not None
-            return listed
-        finally:
-            if not kept:
-                await holders.release(session_key, server, held=True, check=check)
-
-    async def sources(
-        self,
-        session_key: str,
-        servers: Iterable[str],
-        after: Optional[str] = None,
-        *,
-        events_after: Optional[str] = None,
-        binding: Binding = None,
-    ) -> dict[str, Any]:
-        """A page of this session's servers past *after*, each with its health and event
-        names past *events_after* (a continuation of one server's names).
-
-        A server enters the page only when both its checks in this call came back yes:
-        the policy, and being one of this session's servers. :func:`sources_page` is the
-        only writer of names, so a no, an error or a timeout never names one. Each
-        server's checks run at once, so one that is slow to answer never holds up
-        another's."""
-        names = sorted(s for s in set(servers) if after is None or s > after)
-        if not names:
-            return {"servers": [], "next": None}
-
-        async def visible(server: str) -> Optional[bool]:
-            try:
-                allowed = await self._permitted(session_key, server, binding, audit=True)
-                if allowed is not True:
-                    return allowed  # A no, or no answer (the chat cannot be read).
-                return await self._held().attached(session_key, server) is True
-            except Exception:  # noqa: BLE001 - no answer, never a yes
-                logger.warning("events: a server could not be checked for a listing")
-                return None
-
-        tasks = {name: asyncio.ensure_future(visible(name)) for name in names}
-        try:
-            await asyncio.wait(tasks.values(), timeout=LOOK_DEADLINE_SECS)
-        finally:
-            # Also when this call is cancelled: nothing it started outlives it unowned.
-            self._let_finish(tasks.values())
-        checks: dict[str, Optional[bool]] = {}
-        for name, task in tasks.items():
-            done = task.done() and not task.cancelled()
-            checks[name] = task.result() if done else None
-        waiting = iter([name for name in names if checks[name] is True])
-        asked: list[str] = []
-        results: dict[str, Any] = {}
-        taken = 0  # Entries written or still being listed: a page holds at most its size.
-
-        async def lister() -> None:
-            nonlocal taken
-            while taken < SERVERS_PER_PAGE:
-                server = next(waiting, None)
-                if server is None:
-                    return
-                taken += 1
-                asked.append(server)
-                results[server] = await self._source_entry(
-                    session_key, server, events_after, binding
-                )
-                if results[server] is None:
-                    taken -= 1  # Not named: the next server takes its place.
-
-        listers = [asyncio.ensure_future(lister()) for _ in range(LIST_AT_ONCE)]
-        try:
-            await asyncio.wait(listers, timeout=LIST_DEADLINE_SECS)
-        finally:
-            self._let_finish(listers)
-        for server in asked:
-            results.setdefault(server, ASKED)
-        return sources_page(names, checks, results, after)
-
-    async def _source_entry(
-        self, session_key: str, server: str, after: Optional[str], binding: Binding
-    ) -> Optional[dict[str, Any]]:
-        """*server*'s entry on a sources page, read past *after*: None when it turned out
-        not to be this chat's to see, when it offers no events, or when its listing failed
-        in a way that is not the server's own trouble."""
-        from kiro_crew.mcp_gateway.event_holder import NoEvents, NotAttached
-        from kiro_crew.mcp_gateway.resource_holder import HolderPaused
-
-        try:
-            listed, whole = await self._listing(
-                session_key, server, binding, until=enough_names(after), checked=True
-            )
-        except NoEvents:
-            return None  # A healthy server that offers no events is not a source.
-        except (NotAttached, Refused) as exc:
-            if isinstance(exc, NotAttached) or exc.code == "denied":
-                return None  # Not this chat's to see (it left, or a no).
-            return _unreachable(server, exc.reason)
-        except (HolderPaused, ConnectionError, asyncio.TimeoutError) as exc:
-            return _unreachable(server, str(exc))
-        except Exception:  # noqa: BLE001 - a check that failed names nothing
-            logger.warning("events: a server's listing failed", exc_info=True)
-            return None
-        return server_entry(server, listed, whole, after)
-
-    async def describe(
-        self, session_key: str, server: str, event: str, *, binding: Binding = None
-    ) -> dict[str, Any]:
-        """One event's description, delivery and ``inputSchema``, bounded."""
-        entry = await self._entry(session_key, server, event, binding)
-        return {
-            "server": server,
-            "event": event,
-            "description": _cut(entry.get("description"), DESCRIPTION_MAX_CHARS),
-            "delivery": (
-                entry.get("delivery") if isinstance(entry.get("delivery"), list) else ["poll"]
-            ),
-            "inputSchema": _bounded_schema(entry.get("inputSchema") or {"type": "object"}),
-        }
-
-    async def _entry(
-        self,
-        session_key: str,
-        server: str,
-        event: str,
-        binding: Binding,
-        *,
-        keep: Optional[Callable[[], Awaitable[Optional[bool]]]] = None,
-        tool: Optional[str] = None,
-    ) -> dict[str, Any]:
-        from kiro_crew.mcp_gateway.event_holder import NotAttached
-
-        try:
-            listed, whole = await self._listing(
-                session_key, server, binding, keep=keep, find=event, tool=tool
-            )
-        except NotAttached as exc:
-            raise Refused("server_not_attached", _cut(str(exc), REASON_MAX_CHARS)) from None
-        except Refused:
-            raise
-        except Exception as exc:  # noqa: BLE001 - said in words
-            raise Refused("unavailable", _cut(str(exc), REASON_MAX_CHARS)) from None
-        for entry in listed:
-            if listed_name(entry) == event:
-                return entry
-        if keep is not None:
-            # The caller's hold ends with this refusal; it never reaches its release.
-            await self._held().release(session_key, server, held=True, check=keep)
-        if not whole:
-            raise Refused(
-                "unavailable",
-                f"{server!r} lists more events than this gateway reads, and "
-                f"{_cut(event, 128)!r} was not among those read",
-            )
-        raise Refused("bad_name", f"{server!r} lists no event named {_cut(event, 128)!r}")
 
     async def subscribe(
         self,
