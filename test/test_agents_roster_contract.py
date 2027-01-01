@@ -76,6 +76,9 @@ HANDLER_ADDED_KEYS = frozenset({"name", "scope", "owns_mate_file", "own_model"})
 WITHHELD_RECORD_FIELDS = frozenset(
     {
         "member_id",
+        # The Bot's own id (``channel_host/bot_id.py``), not Slack's: read only by
+        # the gateway, to tell whose event subscription a row is.
+        "bot_id",
         # A crewmate's harness pin: read only by the owner, through
         # GET /api/agents/resolved-model, never on this roster.
         "acp_backend",

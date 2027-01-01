@@ -2174,9 +2174,19 @@ inbox stays and is tried again. Its rows end through the source's `gone` check. 
 subscribe that names a server its own chat does not have is refused naming it: its kit's and its
 workers' servers are never used, so until the gateway-owned `kirocrew-watch` server lands a Bot
 has few servers to subscribe to. It starts with MCP event subscriptions, so it is off
-while `mcp_gateway.event_subscriptions.enabled` is. Known limit: rows are listed and cancelled
-by the session that made them; after a memory-store generation change the older rows still
-wake the Bot.
+while `mcp_gateway.event_subscriptions.enabled` is. A `to="bot"` row is owned by the Bot's
+`bot_id` alone (`channel_host/bot_id.py`, `events/bot_rows.py`): `agents.<name>.bot_id`, a
+random value each create writes (a Bot made before `bot_id` gets one at its first subscribe),
+kept through a rename and never reused. The same Bot lists and cancels it from any of its
+session keys; another Bot, or one that adopted a deleted Bot's kept memory and so has its
+`member_id`, never does. The row sends nothing once its owner is not the `bot_id` of the Bot
+at its address, and a wake of it already in the Bot's inbox carries the owner
+(`data.owner`), so the handler drops it there too (`foreign`, given the inbox's address,
+checked at the first look, in a batch and at the turn's start). A Bot still there whose
+`bot_id` cannot be read, or shares it with another entry, keeps its rows and wakes: they
+wait. This `bot_id` is not Slack's or WeCom's bot id. Known limit: a row made before owners is still
+its session's, so after a memory-store generation change it still wakes the Bot and cannot be
+listed or cancelled from the new thread.
 
 **Held text** (`channel_host/held_text.py`). The inbox file is readable inside the sandbox
 (`sandbox_leaves.py`: `channel-host` is read-only, not hidden), so a sender whose text came

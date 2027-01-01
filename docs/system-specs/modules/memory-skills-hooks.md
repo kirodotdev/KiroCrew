@@ -4195,7 +4195,9 @@ revision tables and `schema_version`) but no `member_database` row, no
 and the `member_database` row, so that shape is refused everywhere and no
 runtime action can repair it.
 
-`memory_stores.migrate_legacy_member_stores(config)` is the one repair. It runs
+`memory_stores.migrate_legacy_member_stores(config)` is the one repair (defined in
+`memory_stores_legacy.py`, an owner of the `memory_stores` mirror facade, which stays
+the import path). It runs
 from `repair_legacy_member_stores()` at process start on both surfaces — the CLI
 prologue in `cli.main` for every CLI subcommand (except `gateway`, below;
 `doctor`, which only reports; `slack-posts`, which only lists the Slack post

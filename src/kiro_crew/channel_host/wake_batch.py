@@ -383,10 +383,18 @@ class Batcher:
         *,
         is_for: Callable[[Any], bool] | None = None,
         settled: Settled | None = None,
+        follows: Callable[[str, dict[str, Any]], bool | None] | None = None,
+        hold: Callable[[str, list[Row]], str | None] | None = None,
     ) -> None:
         from kiro_crew.scheduling.chat_wakes import conversation_of
 
         self._wakes = wakes
+        #: What this gateway signed for a row (``wake_rights.event_follows``); a reader may
+        #: answer None for more rows, which then each go to the receiver alone. Blocking.
+        self._follows = follows
+        #: Asked off the loop just before a turn of several rows is handed over: why it
+        #: waits now, or None. Blocking.
+        self._hold_turn = hold
         self._chat = chat
         #: Told of each row that left the inbox, before a row whose turn started is acked:
         #: the Receiver owes Scheduling its end (``wake_receiver``).
@@ -504,7 +512,8 @@ class Batcher:
                 return rows, False
             inbox, event = self._chat.inbox, lease["event"]
             try:
-                signed = await asyncio.to_thread(wake_rights.event_follows, inbox, event)
+                follows = self._follows or wake_rights.event_follows
+                signed = await asyncio.to_thread(follows, inbox, event)
                 trusted = signed is True and await asyncio.to_thread(
                     wake_rights.runs_in_chat_mode, inbox, event
                 )
@@ -969,6 +978,11 @@ class Batcher:
             )
             for row in turn
         ]
+        held = (
+            await asyncio.to_thread(self._hold_turn, chat.inbox, turn) if self._hold_turn else None
+        )
+        if held is not None:
+            return NotNow(held), turn
         header = f"[{len(turn)} events waited for this chat, oldest first]"
         text = _SEPARATOR.join([header, *lines])
         answer = await inbox_worker._receive(
