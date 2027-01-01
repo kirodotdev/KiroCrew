@@ -715,7 +715,7 @@ sessions (`_session_cap`) and the same rule (`http_front_handshakes.past_cap`): 
 it opens past that, the oldest of the server that has most goes, unless it is in use here. So a
 restart costs a chat no session it would have kept without one, and a server opened over and over
 costs another server's only session nothing, whichever daemons they were opened on. A row is about
-430 bytes with the params KAS 0.66.179 sends, so 1,000 chats with 15 servers each need 6.5 MB. The
+430 bytes with the params KAS 0.66.179 sends, so 1,000 chats with 15 servers each need 6.4 MB. The
 chats' own processes may write in the file's folder, and nothing read from the file reaches a
 model or decides what a session may do: it serves only a request that brings a live grant's bearer
 (`test_mcp_http_sessions_on_file_fabric.py`, `test_mcp_http_ended_sessions.py`,
