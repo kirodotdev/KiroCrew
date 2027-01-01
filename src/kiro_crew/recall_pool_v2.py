@@ -150,7 +150,12 @@ def _max_children() -> int:
     cores = quota_capped_cpus(affinity_cpu_count())
     if not cores:
         return 1
-    return max(1, min(recall_pool.MAX_POOL_PROCESSES, cores))
+    # A/B arm c: leave the model's threads their cores; at most cores - threads
+    # children search at once (at least one).
+    from kiro_crew.embeddings_settings import _embed_threads
+
+    spare = max(1, cores - _embed_threads())
+    return max(1, min(recall_pool.MAX_POOL_PROCESSES, cores, spare))
 
 
 class _Budget:
