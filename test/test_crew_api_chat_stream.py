@@ -1261,9 +1261,9 @@ def served(monkeypatch) -> SimpleNamespace:
     state = _State()
     seen = SimpleNamespace(state=state, listed=True, finds=0)
     row = {"key": "chat-1", "history_key": "dashboard:chat-1"}
-    ctx = SimpleNamespace(is_owner=lambda: (lambda _p: True), shared=False)
+    ctx = SimpleNamespace(is_owner=lambda: (lambda _p: True), shared=False, door_grant="")
 
-    async def _find(found_state: Any, chat: str):
+    async def _find(found_state: Any, chat: str, _grant: str = ""):
         seen.finds += 1
         if chat != CHAT or not seen.listed:
             return None
@@ -1744,17 +1744,20 @@ async def test_a_teammate_is_403_owner_only() -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_app_credential_is_refused() -> None:
+async def test_an_app_credential_without_chats_write_is_refused() -> None:
     request = _mocked("app:g1")
     request["app"] = "local-grant:g1"
-    request[CREDENTIAL_KEY] = SimpleNamespace(grant_id="g1")
+    request[CREDENTIAL_KEY] = SimpleNamespace(
+        grant_id="g1", scopes=frozenset({"chats:list"}), entitlements=frozenset()
+    )
     response = await route.api_chat_stream(request)
-    assert response.status == 403
+    assert (response.status, json.loads(response.body)["error"]["code"]) == (403, "owner_only")
 
 
 def test_the_route_is_one_row_in_every_table() -> None:
     key = ("GET", route.PATH)
-    assert key not in crew_api_auth.APP_SERVED_ROUTES
+    # Served to an app on a turn it started in its own chat (``crew_api_app_chats``).
+    assert key in crew_api_auth.APP_SERVED_ROUTES
     assert crew_api_auth.OWNER_ONLY_PUBLIC_ROUTES[route.PATH] == route.OPERATION
     assert route_access.ROUTES[key].action == route.OPERATION
     op = _PUBLIC["paths"][route.PATH]["get"]

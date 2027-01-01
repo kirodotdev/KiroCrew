@@ -525,6 +525,11 @@ def append(
         # A webhook message opened this turn: no memory pass may read what it writes. A
         # message only waiting behind the turn (``queued``) belongs to its own turn.
         meta = with_out_of_memory(meta)
+    if getattr(self, "_app_rows_end", False) and mint_mid and role != "queued":
+        # The app's running turn is no app's from here (``_app_rows_end``).
+        from kiro_crew.dashboard.crew_api_app_chats import AFTER_STEER_META_KEY
+
+        meta = {**(meta or {}), AFTER_STEER_META_KEY: True}
     if meta:
         msg["meta"] = meta
     # Stamp a per-row delivery identity. A client sees the SAME row through

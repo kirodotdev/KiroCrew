@@ -36,6 +36,7 @@ from kiro_crew.env_spec import (  # noqa: F401  (re-exported from env)
     emit_env,
     expand_spec_args,
     sanitize_spec_env,
+    spec_launch_command,
     spec_path_key,
     windows_twin_fills,
 )

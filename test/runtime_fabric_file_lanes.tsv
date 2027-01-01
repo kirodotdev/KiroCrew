@@ -146,7 +146,6 @@ src/kiro_crew/cron_service/service/run_teardown.py	L3
 src/kiro_crew/dashboard/agent_welcome.py	L1
 src/kiro_crew/dashboard/chat_api/chat_send.py	L9
 src/kiro_crew/dashboard/chat_api/resume.py	L9
-src/kiro_crew/dashboard/chat_api/send_prep.py	L9
 src/kiro_crew/dashboard/chat_api/slot_create.py	L9
 src/kiro_crew/dashboard/chat_api/slot_lifecycle.py	L9
 src/kiro_crew/dashboard/chat_api/slot_ownership.py	L9

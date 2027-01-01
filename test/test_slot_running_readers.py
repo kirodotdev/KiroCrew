@@ -283,6 +283,8 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("crew_api_chat_queue.py", "_came_of"),
                 # The same run refuses while the chat's own turn is a typed /compact.
                 ("crew_api_chat_queue.py", "_run_now"),
+                # An app's close and run in its own chat wait for no turn, reserved or not.
+                ("crew_api_app_chats.py", "turn_runs"),
                 # A message that asks to wait waits for a turn that is reserved too.
                 ("crew_api_chat_when_busy.py", "cannot_wait"),
                 # A paused member's own Continue drains what queued for it only

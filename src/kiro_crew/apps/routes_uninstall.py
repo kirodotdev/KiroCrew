@@ -962,13 +962,14 @@ async def _run_uninstall(
     # The App is gone even if its grant's revoke could not be written. Stop the
     # captured grant directly, without asking the stale record whether it ended.
     from kiro_crew.dashboard.crew_api_response_cancel import (
+        end_grant_turns,
         stop_turns_of_ended_grants,
-        stop_turns_of_grant,
     )
 
     if crew_grant_id is not None:
         try:
-            await stop_turns_of_grant(request, crew_grant_id)
+            # Wrapped up as a revoke is: the owner's queued messages stay, held.
+            await end_grant_turns(request, crew_grant_id)
         except Exception as exc:  # noqa: BLE001 - the App is gone; its token is refused
             logger.warning("could not stop %s's Crew API turns (%s)", name, type(exc).__name__)
     # The captured id is only the latest live grant; an earlier install's grant

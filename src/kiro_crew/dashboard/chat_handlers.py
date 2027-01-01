@@ -112,7 +112,6 @@ from kiro_crew.dashboard.chat_api import send_agent_guard as _owner_send_agent_g
 from kiro_crew.dashboard.chat_api import send_binding as _owner_send_binding
 from kiro_crew.dashboard.chat_api import send_decision as _owner_send_decision
 from kiro_crew.dashboard.chat_api import send_gates as _owner_send_gates
-from kiro_crew.dashboard.chat_api import send_prep as _owner_send_prep
 from kiro_crew.dashboard.chat_api import send_row_meta as _owner_send_row_meta
 from kiro_crew.dashboard.chat_api import session_relaunch as _owner_session_relaunch
 from kiro_crew.dashboard.chat_api import slot_approval as _owner_slot_approval
@@ -288,6 +287,7 @@ from kiro_crew.dashboard.chat_api.send_decision import (  # noqa: F401
 from kiro_crew.dashboard.chat_api.send_gates import (  # noqa: F401
     _committed_if_accepted,
     _composer_locked_answer,
+    _send_harness_command,
     _send_id_of,
     _settle_send_race,
     _wait_over_refusal,
@@ -295,7 +295,6 @@ from kiro_crew.dashboard.chat_api.send_gates import (  # noqa: F401
     retire_answered_card,
     steered_answer,
 )
-from kiro_crew.dashboard.chat_api.send_prep import _send_harness_command  # noqa: F401
 from kiro_crew.dashboard.chat_api.send_row_meta import (  # noqa: F401
     _caller_user_meta,
     _user_row_meta_for,
@@ -1675,7 +1674,6 @@ _facade_compose(
         _owner_chat_send,
         _owner_send_decision,
         _owner_send_gates,
-        _owner_send_prep,
         _owner_conductor_close,
         _owner_continue_turn,
         _owner_crew_steer,
