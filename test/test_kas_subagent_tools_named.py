@@ -201,8 +201,10 @@ async def test_a_denied_bundled_agent_the_file_names_is_named(agents_dir):
     parent, notice = await _start()
 
     assert _WIDE_DENY in _subagent_denies(parent)
-    assert "general-task-execution (a built-in agent with more built-in tools" in notice
+    assert "general-task-execution (a built-in agent that keeps its own tool list" in notice
     assert "custom-agent-creator" not in notice
+    # A bundled agent is no file a chat can start with.
+    assert "Choose that agent for a chat of its own" not in notice
 
 
 @pytest.mark.asyncio

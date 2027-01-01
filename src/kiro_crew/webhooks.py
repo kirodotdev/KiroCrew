@@ -1115,7 +1115,7 @@ def verify_signature(
     candidate = str(signature).strip()
     if not candidate.startswith(SIGNATURE_SCHEME):
         return SIG_ERR_MALFORMED
-    provided = candidate[len(SIGNATURE_SCHEME) :].lower()
+    provided = _replay_key(candidate)
     if not provided or any(c not in "0123456789abcdef" for c in provided):
         return SIG_ERR_MALFORMED
     expected = _expected_digest(secret, sent_raw, body)
@@ -1127,6 +1127,26 @@ def verify_signature(
     if not remembered:
         return SIG_ERR_REPLAY
     return None
+
+
+def _replay_key(signature: str) -> str:
+    """The replay-set key of a ``sha256=<hex>`` signature header: its lower-case hex."""
+    return signature.strip()[len(SIGNATURE_SCHEME) :].lower()
+
+
+def forget_signature(signature: str) -> None:
+    """Drop *signature* (the header value) from the replay set.
+
+    Only for a call whose own :func:`verify_signature` just accepted, and so
+    recorded, that signature, and which the caller then refused before it started
+    anything (a busy session key, no free capacity). Its sender's unchanged retry
+    is then a first delivery rather than a replay. A call that started a run never
+    forgets, so a replay of it is still refused.
+    """
+    if not signature:
+        return
+    with _seen_signatures_lock:
+        _seen_signatures.pop(_replay_key(signature), None)
 
 
 def _reset_signature_replay() -> None:

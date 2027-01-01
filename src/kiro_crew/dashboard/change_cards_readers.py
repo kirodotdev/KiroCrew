@@ -206,10 +206,11 @@ def one_shot_context(at: str, timezone: str) -> dict[str, Any]:
 
 def _mcp_global_entry(name: str) -> tuple[bool, dict[str, Any] | None]:
     from kiro_crew.dashboard.handlers import mcp as mcp_handlers
+    from kiro_crew.mcp_file_save import read_mcp_text
     from kiro_crew.user_json import loads_user_json
 
     try:
-        data = loads_user_json(mcp_handlers._global_mcp_json().read_text(encoding="utf-8"))
+        data = loads_user_json(read_mcp_text(mcp_handlers._global_mcp_json()))
     except FileNotFoundError:
         data = {}
     except (OSError, ValueError):
@@ -1045,10 +1046,10 @@ async def resumed_undo_is_stale(rec: dict[str, Any], index: int, *, state: Any, 
         # are what the capability route checks, so nothing else to compare.
         return False
     if kind == catalog.KIND_CREWMATE_GOAL:
-        # A goal card that also turned the Heartbeat on undoes in two steps:
-        # the Heartbeat off, then the goal. The goal write is a compare-and-set
-        # on the text the card wrote (``expected``), so it refuses a goal edited
-        # since on its own.
+        # A goal card that also turned the Heartbeat on undoes in two steps: the
+        # goal, then the Heartbeat off (an Undo an earlier build began runs them the
+        # other way round). Each write is a compare-and-set (``expected``), so
+        # it refuses an edit made since on its own.
         return False
     # Every other kind undoes in one step, so a resumed step is never admitted.
     return True
@@ -1099,6 +1100,10 @@ async def read_state(
     kind: str, params: dict[str, Any], evidence: list[dict[str, Any]], *, state: Any, app: Any
 ) -> dict[str, Any]:
     """The gateway's read of what *params* replaces (or, with *evidence*, what it made)."""
+    if kind == catalog.KIND_RESTART_GATEWAY:
+        from kiro_crew.dashboard.pending_restart import snapshot
+
+        return await snapshot(params, state=state, app=app)
     if kind in (catalog.KIND_SCHEDULE_CREATE, catalog.KIND_SCHEDULE_UPDATE):
         job_id = params.get("id") if kind == catalog.KIND_SCHEDULE_UPDATE else None
         if kind == catalog.KIND_SCHEDULE_CREATE:
@@ -1168,7 +1173,43 @@ async def read_state(
         job = await state.crons.get_job_async(str(evidence[schedule_step].get("id")))
         schedule = _cron_job_revision(job) if job is not None else None
         return {**base, "schedule_exists": job is not None, "schedule": schedule}
-    return await asyncio.to_thread(_sync_read_state, kind, params, evidence)
+    out = await asyncio.to_thread(_sync_read_state, kind, params, evidence)
+    if kind == catalog.KIND_CREWMATE_CHECK_INS and out.get("exists"):
+        await _mask_removed_check_ins(out, state)
+    return out
+
+
+async def _mask_removed_check_ins(out: dict[str, Any], state: Any) -> None:
+    """Read a switch whose job was removed or paused as off, as the Schedules tab shows it.
+
+    The record keeps such a switch on (a removed one until the next save turns it
+    off); a card planned from the record would think it on and leave it out of
+    the write. Each paused one is kept with its job id under
+    ``PAUSED_CHECK_INS_KEY``, so the card's Undo pauses that job again.
+    """
+    from kiro_crew import member_goals
+    from kiro_crew.change_card_catalog_kinds import PAUSED_CHECK_INS_KEY
+    from kiro_crew.dashboard import goal_reminder
+
+    crons = getattr(state, "crons", None)
+    if crons is None:
+        return
+    jobs = await goal_reminder.reminder_jobs(crons, str(out["slug"]))
+    live = {c for j in jobs if j.enabled and (c := goal_reminder.cadence_of(j))}
+    try:
+        # An unreadable store lists no jobs; that is not every check-in removed.
+        crons.raise_if_store_unreadable()
+    except ValueError:
+        raise catalog.CardCatalogError(
+            "schedules_unreadable", "this Bot's check-in schedules cannot be read"
+        ) from None
+    sched, paused = out["schedules"], {}
+    for c in member_goals.CADENCES:
+        if sched.get(c) and c not in live:
+            sched[c] = False
+            paused.update({c: j.id for j in jobs if goal_reminder.cadence_of(j) == c})
+    if paused:
+        out[PAUSED_CHECK_INS_KEY] = paused
 
 
 async def _import_state(
@@ -1398,6 +1439,14 @@ async def read_context(
         return {"next_run_at": when, "timezone": zone}
     if kind == catalog.KIND_CREWMATE_CAPABILITIES:
         from kiro_crew.agent_capabilities import CapabilityError
+        from kiro_crew.dashboard.handlers.agent_capabilities import (
+            broker_restart_rows,
+            proposed_routed,
+        )
+
+        def _broker_restart_rows(member: str, body: dict) -> list:
+            return broker_restart_rows(proposed_routed(member, body))
+
         from kiro_crew.dashboard.handlers.member_capability_catalog import masks_unresolved
 
         if masks_unresolved(p):
@@ -1450,6 +1499,9 @@ async def read_context(
             # A crewmate on its own file: the edit reaches its worker only, never
             # the conductor its chat runs on (``mate_worker``).
             "worker_kit": result.get("mode") == "mate",
+            # Whether the press restarts the shared MCP servers for every chat.
+            "broker_restart": result.get("mode") == "mate"
+            and bool(await asyncio.to_thread(_broker_restart_rows, p["member"], body)),
         }
     if kind == catalog.KIND_TEMPLATE_UPDATE:
         from kiro_crew.config.loader import KiroCrewConfig
@@ -1710,12 +1762,23 @@ async def resolve_params(kind: str, params: dict[str, Any]) -> dict[str, Any]:
 
 
 async def build(
-    kind: str, params: dict[str, Any], *, state: Any, app: Any
+    kind: str, params: dict[str, Any], *, state: Any, app: Any, heartbeat_untouched: bool = False
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-    """``(preview, before, context)`` for a validated proposal."""
+    """``(preview, before, context)`` for a validated proposal.
+
+    *heartbeat_untouched* marks a goal card whose Heartbeat checkbox the gateway, not a
+    person, unticked (``catalog.HEARTBEAT_UNTOUCHED_KEY``).
+    """
     before = await read_state(kind, params, [], state=state, app=app)
     context = await read_context(kind, params, before, state=state, app=app)
-    preview = catalog.build_preview(kind, params, before, context)
+    if heartbeat_untouched:
+        context = {**context, catalog.HEARTBEAT_UNTOUCHED_KEY: True}
+    if kind == catalog.KIND_OWNER_ACTION:
+        # Its line reads an app kind's manifest: off the loop, where a read waits out a
+        # Windows sharing violation (``read_bytes_with_retry``).
+        preview = await asyncio.to_thread(catalog.build_preview, kind, params, before, context)
+    else:
+        preview = catalog.build_preview(kind, params, before, context)
     check_preview_text(preview)
     return preview, before, context
 

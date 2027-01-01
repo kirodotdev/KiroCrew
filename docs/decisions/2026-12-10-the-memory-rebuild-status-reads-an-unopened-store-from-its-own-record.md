@@ -1,5 +1,6 @@
 # The memory rebuild status reads an unopened store from its own record
 
+Summary: The Memory tab's rebuild status counts a store nothing has opened since the gateway started as rebuilt when its own record shows the current rebuild done with the current model and no memory left without a vector, else as waiting; its sentence no longer mentions a model change.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-10
 

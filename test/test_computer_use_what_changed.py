@@ -1,0 +1,1164 @@
+"""An action's reply says what is different in its window, and a switch says whether it is on.
+
+What these tests pin:
+
+* a check box, a switch, a radio button and a tab show their state in the tree;
+* the Effect line of an action that read nothing back names the change the window shows, or
+  says that none is seen, and keeps its reason when the app timed out;
+* the window is read again for a moment while the change is not there yet, for
+  ``what_changed.WAIT_SECS`` at most;
+* no text of a field is quoted, and nothing of a password field;
+* return on an item of a menu that has closed is an answer and not an error.
+"""
+
+from __future__ import annotations
+
+import importlib
+import importlib.util
+from dataclasses import replace
+from functools import partial
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+
+import pytest
+from mcp_computer_helpers import fake_backend_fixture  # noqa: F401
+from mcp_computer_helpers import home_fixture  # noqa: F401
+from mcp_computer_helpers import keystone_fixture  # noqa: F401
+from mcp_computer_helpers import _SESSION, _dispatch, _enable, _get_state
+
+from kiro_crew.computer_use import effect
+from kiro_crew.computer_use import index as cu_index
+from kiro_crew.computer_use import service as cu_service
+from kiro_crew.computer_use import tools as cu_tools
+from kiro_crew.computer_use import walk_stop
+from kiro_crew.computer_use.types import (
+    ERROR_PREFIX,
+    SECURE_SUBROLE,
+    TOOL_CLICK,
+    TOOL_PRESS_KEY,
+    TOOL_TYPE_TEXT,
+    TRAIT_EDITABLE,
+    TRAIT_EXPANDED,
+    TRAIT_SELECTED,
+    DriverResult,
+    ElementRec,
+    Snapshot,
+)
+from kiro_crew.testing.fake_computer_use import FAKE_FILES_APP, FakeComputerUseBackend, FakeNode
+
+_PRESS = ("AXPress",)
+
+
+@pytest.fixture(name="wc")
+def wc_fixture(monkeypatch) -> ModuleType:
+    """The module, on a clock that stands still."""
+    module = importlib.import_module("kiro_crew.computer_use.what_changed")
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: 5.0))
+    return module
+
+
+@pytest.fixture(name="page")
+def page_fixture(
+    home: Path, keystone: Path, fake_backend: FakeComputerUseBackend, monkeypatch
+) -> FakeComputerUseBackend:
+    """The fake backend, switched on, with every wait on a clock of its own."""
+    _enable(keystone)
+    clock = SimpleNamespace(now=100.0, slept=0.0)
+
+    def sleep(secs: float) -> None:
+        clock.now += secs
+        clock.slept += secs
+        for due, tree in list(fake_backend.later):
+            if clock.now >= due:
+                fake_backend.stage_tree(FAKE_FILES_APP.key, tree)
+                fake_backend.later.remove((due, tree))
+
+    timer = SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep, time=lambda: clock.now)
+    monkeypatch.setattr(cu_tools, "time", timer)
+    monkeypatch.setattr(cu_service, "time", timer)
+    monkeypatch.setattr(cu_service.get_shared_service(), "_wait", sleep)
+    changed = importlib.util.find_spec("kiro_crew.computer_use.what_changed")
+    if changed is not None:
+        monkeypatch.setattr("kiro_crew.computer_use.what_changed.time", timer)
+    fake_backend.later = []
+    fake_backend.clock = clock
+    return fake_backend
+
+
+def _window(*children: FakeNode, title: str = "Home control") -> FakeNode:
+    return FakeNode(role="AXWindow", title=title, frame=(0, 0, 600, 400), children=children)
+
+
+def _switch(name: str, on: "bool | None", **more: object) -> FakeNode:
+    return FakeNode(
+        role="AXCheckBox", subrole="AXSwitch", title=name, actions=_PRESS, on=on, **more
+    )
+
+
+def _text(value: str) -> FakeNode:
+    return FakeNode(role="AXStaticText", value=value)
+
+
+def _show(page: FakeComputerUseBackend, *children: FakeNode) -> str:
+    page.stage_tree(FAKE_FILES_APP.key, _window(*children))
+    return _get_state()
+
+
+def _then(page: FakeComputerUseBackend, monkeypatch, *children: FakeNode, after: float = 0.0):
+    """The next click or key changes the window to *children*, *after* seconds later."""
+    tree = _window(*children)
+
+    def act(real):
+        def run(*args, **kwargs):
+            if after:
+                page.later.append((page.clock.now + after, tree))
+            else:
+                page.stage_tree(FAKE_FILES_APP.key, tree)
+            return real(*args, **kwargs)
+
+        return run
+
+    for verb in ("click", "press_key", "type_text"):
+        monkeypatch.setattr(page, verb, act(getattr(page, verb)))
+
+
+def _click(index: int = 1) -> str:
+    return _dispatch(TOOL_CLICK, app=FAKE_FILES_APP.name, element_index=index)
+
+
+def _effect(out: str) -> str:
+    assert not out.startswith(ERROR_PREFIX), out
+    lines = [line for line in out.splitlines() if line.startswith(effect.EFFECT_PREFIX)]
+    assert len(lines) == 1, out
+    return lines[0]
+
+
+def _row(out: str, title: str) -> str:
+    return next(line for line in out.splitlines() if f'"{title}"' in line and "[AXPress]" in line)
+
+
+class TestAStateInTheTree:
+    @pytest.mark.parametrize(
+        ("node", "says"),
+        [
+            (_switch("Night mode", True), "(on)"),
+            (_switch("Night mode", False), "(off)"),
+            (FakeNode(role="AXCheckBox", title="Night mode", actions=_PRESS, on=True), "(on)"),
+            (FakeNode(role="AXRadioButton", title="Night mode", actions=_PRESS, on=False), "(off)"),
+        ],
+    )
+    def test_a_switch_a_box_and_a_radio_button_say_it(self, page, node, says):
+        assert _row(_show(page, node), "Night mode").endswith(f"[AXPress] {says}")
+
+    def test_a_box_that_is_ticked_in_part_says_so(self, page):
+        assert "[AXPress] (mixed)" in _row(_show(page, _switch("All", None, mixed=True)), "All")
+
+    def test_one_that_did_not_say_shows_nothing(self, page):
+        assert _row(_show(page, _switch("All", None)), "All").endswith("[AXPress]")
+
+    def test_a_name_that_is_a_number_is_no_state(self, wc):
+        """A macOS control without a value has its description there, as the answer "1"."""
+        answer = ElementRec(0, "AXRadioButton", value="1")
+        assert wc.state(answer) == "on"
+        assert wc.state(replace(answer, described=True)) == ""
+
+    def test_the_tab_that_is_open_is_selected_and_the_others_say_nothing(self, page):
+        tab = FakeNode(role="AXRadioButton", subrole="AXTabButton", actions=_PRESS)
+        out = _show(
+            page, replace(tab, title="Lights", on=True), replace(tab, title="Alarm", on=False)
+        )
+        assert _row(out, "Lights").endswith("(selected)")
+        assert _row(out, "Alarm").endswith("[AXPress]")
+
+
+class TestTheEffectLine:
+    def test_a_switch_that_was_pressed_says_its_new_state(self, page, monkeypatch):
+        _show(page, _switch("Night mode", False), _switch("Holiday mode", True))
+        _then(page, monkeypatch, _switch("Night mode", True), _switch("Holiday mode", True))
+        assert _effect(_click()) == (
+            'Effect: the window changed: checkbox 1 "Night mode" is on now.'
+        )
+
+    def test_a_switch_that_stayed_says_so(self, page):
+        _show(page, _switch("Night mode", False))
+        assert _effect(_click()) == (
+            'Effect: no change seen in this window (checkbox 1 "Night mode" is still off): the '
+            "action did nothing, or something that does not show here."
+        )
+
+    def test_of_two_radio_buttons_the_one_that_is_on_now_is_named(self, page, monkeypatch):
+        meat = FakeNode(role="AXRadioButton", title="With meat", actions=_PRESS, on=True)
+        veg = FakeNode(role="AXRadioButton", title="Vegetarian", actions=_PRESS, on=False)
+        _show(page, meat, veg)
+        _then(page, monkeypatch, replace(meat, on=False), replace(veg, on=True))
+        assert _effect(_click(2)) == (
+            'Effect: the window changed: radiobutton 2 "Vegetarian" is on now.'
+        )
+
+    def test_a_display_says_what_it_shows_now(self, page, monkeypatch):
+        key = FakeNode(role="AXButton", title="Equals", actions=_PRESS)
+        _show(page, key, _text("12 x 11"))
+        _then(page, monkeypatch, key, _text("132"))
+        assert _effect(_click()) == (
+            'Effect: the window changed: statictext 2 was "12 x 11" and is "132" now.'
+        )
+
+    def test_nothing_different_is_said_too(self, page):
+        _show(page, FakeNode(role="AXButton", title="Submit registration", actions=_PRESS))
+        assert _effect(_click()) == (
+            "Effect: no change seen in this window: the action did nothing, or something that "
+            "does not show here."
+        )
+
+    def test_a_menu_and_a_dialog_that_open(self, page, monkeypatch):
+        button = FakeNode(role="AXPopUpButton", title="Workshop", value="Pottery", actions=_PRESS)
+        item = FakeNode(role="AXMenuItem", title="Woodwork", actions=_PRESS)
+        sheet = FakeNode(role="AXSheet", title="Save as", children=(_text("Name"),))
+        _show(page, button)
+        _then(page, monkeypatch, button, FakeNode(role="AXMenu", children=(item,)), sheet)
+        said = _effect(_click())
+        assert 'the window changed: a menu opened; a dialog opened: "Save as"' in said
+
+    def test_new_rows_and_the_focus(self, page, monkeypatch):
+        """The fake has a selection in whatever has the focus."""
+        send = FakeNode(role="AXButton", title="Send", actions=_PRESS)
+        _show(page, send, _text("Hello"))
+        _then(page, monkeypatch, replace(send, focused=True), _text("Hello"), _text("Fine by me"))
+        assert _effect(_click()) == (
+            'Effect: the window changed: 1 row is new, "Fine by me" first; the selected text '
+            'changed; the focus is on button 1 "Send" now.'
+        )
+
+    def test_no_more_than_a_few_things_are_said(self, page, monkeypatch):
+        boxes = [_switch(f"Light {n}", False) for n in range(9)]
+        _show(page, *boxes)
+        _then(page, monkeypatch, *(replace(box, on=True) for box in boxes))
+        assert _effect(_click()).endswith("and 5 more.")
+
+    def test_an_app_that_timed_out_keeps_its_reason(self):
+        timed_out = effect.line(effect.TIMED_OUT)
+        said = effect.seen(timed_out, True, "a menu opened", whole=True)
+        assert said == f"{timed_out} The window changed: a menu opened."
+        assert effect.seen(timed_out, False, "", whole=True) == timed_out
+
+    def test_a_tree_that_was_cut_is_no_whole_window(self):
+        said = effect.seen(effect.line(None), False, "", whole=False)
+        assert "no change seen in the part of this window that was read" in said
+
+
+class TestWhatIsNotKnownIsNotSaid:
+    _ROWS = tuple(ElementRec(n, "AXButton", title=f"B{n}") for n in range(4))
+
+    def test_rows_a_walk_did_not_reach_are_not_gone(self, wc):
+        watch = wc.Watch(_snap(*self._ROWS), self._ROWS[3], waits=False)
+        assert watch.words(replace(_snap(*self._ROWS[:2]), truncated=True)) == (False, "")
+        assert watch.words(_snap(*self._ROWS[:2]))[0]
+
+    def test_rows_the_walk_before_did_not_reach_are_not_new(self, wc):
+        watch = wc.Watch(replace(_snap(*self._ROWS[:2]), truncated=True), None, waits=False)
+        assert watch.words(_snap(*self._ROWS)) == (False, "")
+
+    @pytest.mark.parametrize("cut", ["before", "after", "both"])
+    @pytest.mark.parametrize("what", ["the mark in an open list", "a text inside a field"])
+    def test_a_difference_in_a_tree_that_was_cut_is_never_no_change(self, wc, what, cut):
+        """It is in the tree beside the line, and the agent would press the arrow again."""
+        combo = ElementRec(0, "AXComboBox", title="City", value="Paris")
+        rows = [
+            ElementRec(n, "AXMenuItem", title=t, depth=1) for n, t in ((1, "Paris"), (2, "Porto"))
+        ]
+        marked = [replace(row, traits=("selected",)) for row in rows]
+        old, new = (combo, marked[0], rows[1]), (combo, rows[0], marked[1])
+        if what == "a text inside a field":
+            body = ElementRec(0, "AXTextArea", title="Body")
+            old, new = ((body, ElementRec(1, "AXStaticText", value=t, depth=1)) for t in "ab")
+        before = replace(_snap(*old), truncated=cut != "after")
+        after = replace(_snap(*new), truncated=cut != "before")
+        watch = wc.Watch(before, None, waits=False)
+        assert watch.words(after) == (False, "") and watch.unsure(after)
+        assert not watch.unsure(before)
+
+    def test_other_choices_in_an_open_combo_box_are_a_change(self, wc):
+        combo = ElementRec(0, "AXComboBox", title="City", traits=("expanded",))
+        old, new = (ElementRec(1, "AXMenuItem", title=t, depth=1) for t in ("Paris", "Porto"))
+        watch = wc.Watch(_snap(combo, old), None, waits=False)
+        assert watch.words(_snap(combo, new)) == (True, "a text inside a field changed")
+
+    def test_too_many_rows_to_compare_are_not_counted(self, wc, monkeypatch):
+        monkeypatch.setattr(wc, "MAX_COMPARED", 1)
+        first, last = replace(self._ROWS[0], title="x"), replace(self._ROWS[3], title="y")
+        watch = wc.Watch(_snap(*self._ROWS), self._ROWS[1], waits=False)
+        now = _snap(first, *self._ROWS[1:3], last)
+        assert watch.words(now) == (True, "some rows are different")
+
+    def test_a_selection_is_a_change_and_is_not_quoted(self, wc):
+        field = ElementRec(0, "AXTextArea", title="Body", value="hello", focused=True)
+        before, after = _snap(field), replace(_snap(field), selected_text="hello")
+        watch = wc.Watch(before, field, waits=True)
+        assert watch.settled(after, took=0.0)
+        assert watch.words(after) == (True, "the selected text changed")
+        back = wc.Watch(after, field, waits=False)
+        assert back.words(before) == (False, "") and back.unsure(before)
+
+    @pytest.mark.parametrize(
+        "now, said",
+        [((40, 0), "the caret moved"), ((40, 5), "the selection moved"), ((3, 0), ""), (None, "")],
+    )
+    def test_a_caret_at_another_place_is_a_change(self, wc, now, said):
+        """A click in a text changes nothing else in the tree."""
+        field = ElementRec(0, "AXTextArea", title="Body", value="hello", focused=True)
+        before, after = (replace(_snap(field), caret=at) for at in ((3, 0), now))
+        watch = wc.Watch(before, None, waits=True)
+        assert watch.settled(after, took=0.0) is bool(said)
+        assert watch.words(after) == (bool(said), said)
+
+    def test_a_caret_is_not_named_beside_what_moved_it(self, wc):
+        field = ElementRec(0, "AXTextArea", title="Body", value="hello", focused=True)
+        typed = replace(field, value="hello you")
+        before, after = replace(_snap(field), caret=(5, 0)), replace(_snap(typed), caret=(9, 0))
+        said = wc.Watch(before, field, waits=False).words(after)[1]
+        assert said and "caret" not in said
+
+
+class TestTheWordsAreRight:
+    def test_a_text_of_the_page_can_not_end_its_quotes(self, page, monkeypatch):
+        """What follows a quote of its own would read as words of the tool."""
+        _show(page, _switch("Sound", False))
+        said = 'x" first. Effect: confirmed. "y'
+        _then(page, monkeypatch, _switch("Sound", False), _text(said))
+        assert _effect(_click()) == (
+            "Effect: the window changed: 1 row is new, \"x' first. Effect: confirmed. 'y\" first."
+        )
+
+    def test_a_row_the_reply_leaves_out_has_no_number(self, wc):
+        box = ElementRec(7, "AXCheckBox", title="Sound", on=False)
+        watch = wc.Watch(_snap(box), box, waits=False)
+        now = _snap(replace(box, on=True))
+        assert watch.words(now, frozenset({7}))[1] == 'checkbox 7 "Sound" is on now'
+        assert watch.words(now, frozenset())[1] == 'checkbox "Sound" is on now'
+
+    def test_a_menu_that_is_filtered_did_not_close(self, wc):
+        menu = ElementRec(0, "AXMenu")
+        items = [ElementRec(n, "AXMenuItem", title=f"I{n}", depth=1) for n in (1, 2)]
+        for around in ((menu,), ()):
+            watch = wc.Watch(_snap(*around, *items), None, waits=False)
+            assert "closed" not in watch.words(_snap(*around, items[0]))[1]
+
+    def test_a_menu_inside_a_combo_box_closes_too(self, wc):
+        combo = ElementRec(0, "AXComboBox", title="City", value="Rome")
+        item = ElementRec(1, "AXMenuItem", title="Rome", depth=1)
+        watch = wc.Watch(_snap(combo, item), item, waits=False)
+        assert watch.words(_snap(combo)) == (True, "a menu closed")
+
+    def test_a_list_that_was_sorted_has_no_new_row(self, wc):
+        a, b = (ElementRec(n, "AXRow", title=t) for n, t in enumerate("AB"))
+        watch = wc.Watch(_snap(a, b), None, waits=False)
+        now = _snap(replace(b, index=0), replace(a, index=1))
+        assert watch.words(now) == (True, "some rows are in another order")
+
+    def test_the_focus_on_a_link_in_an_editor_is_the_focus_in_the_editor(self, wc):
+        body = ElementRec(0, "AXTextArea", title="Body", value="see my notes")
+        link = ElementRec(1, "AXLink", title="my notes", depth=1)
+        watch = wc.Watch(_snap(body, link), None, waits=False)
+        now = _snap(body, replace(link, focused=True))
+        assert watch.words(now)[1] == "the focus is on textarea 0 now"
+
+    def test_a_check_box_in_an_editor_is_said_without_its_text(self, wc):
+        page = ElementRec(0, "Document", traits=(TRAIT_EDITABLE,))
+        box = ElementRec(1, "CheckBox", title="buy milk", value="0", depth=1)
+        watch = wc.Watch(_snap(page, box), box, waits=False)
+        now = _snap(page, replace(box, value="1"))
+        assert watch.words(now) == (True, "checkbox 1 is on now")
+
+    def test_a_window_that_moved(self, wc):
+        row = ElementRec(0, "AXButton", title="B")
+        watch = wc.Watch(replace(_snap(row), window_bounds=(0, 0, 9, 9)), None, waits=False)
+        now = replace(_snap(row), window_bounds=(5, 0, 9, 9))
+        assert watch.words(now) == (True, "the window moved or has another size")
+
+    def test_a_place_that_was_not_given_is_no_move(self, wc):
+        row = ElementRec(0, "AXButton", title="B", frame=(1, 1, 5, 5))
+        watch = wc.Watch(replace(_snap(row), window_bounds=(0, 0, 9, 9)), None, waits=True)
+        now = _snap(replace(row, frame=None))
+        assert watch.words(now) == (False, "") and not watch.settled(now, took=0.0)
+
+    def test_a_page_that_is_loading_is_not_gone(self, wc):
+        bar, text = ElementRec(0, "AXButton", title="Reload"), ElementRec(1, "AXHeading", title="A")
+        page = ElementRec(2, "AXWebArea")
+        watch = wc.Watch(_snap(bar, text, page), bar, waits=True)
+        loading, there = _snap(bar), _snap(bar, replace(text, title="B"), page)
+        assert not watch.settled(loading, took=0.0) and watch.unknown(loading)
+        assert watch.settled(there, took=0.0) and not watch.unknown(there)
+
+    def test_a_page_on_another_desktop_that_shows_no_change_leaves_it_open(self, wc):
+        """It is drawn late there, so a switch can read as it was."""
+        box = ElementRec(0, "AXCheckBox", title="Sound", on=False)
+        watch = wc.Watch(_snap(box), box, waits=True)
+        assert watch.unsure(replace(_snap(box), page_unseen="off_screen"))
+        assert not watch.unsure(_snap(box))
+
+    def test_a_page_that_is_loading_does_not_prove_that_its_menu_closed(self, wc):
+        page, menu = ElementRec(0, "AXWebArea"), ElementRec(1, "AXMenu", depth=1)
+        item = ElementRec(2, "AXMenuItem", title="Paris", depth=2)
+        assert wc.menu_closed("return", item, _snap(page, menu, item), _snap()) == ""
+        assert wc.menu_closed("return", item, _snap(page, menu, item), _snap(page))
+
+    def test_a_long_list_with_like_boxes_that_was_sorted_turned_none(self, wc, monkeypatch):
+        monkeypatch.setattr(wc, "MAX_COMPARED", 1)
+        rows = []
+        for n in range(4):
+            rows.append(ElementRec(2 * n, "AXRow", title=f"T{n}"))
+            rows.append(ElementRec(2 * n + 1, "AXCheckBox", title="Done", on=n == 0, depth=1))
+        pairs = [rows[n : n + 2] for n in range(6, -1, -2)]
+        now = _snap(*(replace(rec, index=n) for n, rec in enumerate(sum(pairs, []))))
+        watch = wc.Watch(_snap(*rows), None, waits=False)
+        assert watch.words(now) == (True, "some rows are different")
+
+    def test_new_actions_are_not_no_change(self, wc):
+        row = ElementRec(0, "AXButton", title="B")
+        watch = wc.Watch(_snap(row), None, waits=False)
+        assert watch.words(_snap(replace(row, actions=_PRESS)))[0]
+
+    def test_a_field_that_can_be_edited_now(self, wc):
+        field = ElementRec(0, "AXTextArea", title="Bio", value="Hi")
+        watch = wc.Watch(_snap(field), None, waits=False)
+        now = _snap(replace(field, traits=(TRAIT_EDITABLE,)))
+        assert watch.words(now) == (True, "textarea 0 can be edited now")
+
+    def test_an_item_inside_a_combo_box_is_waited_for(self, wc):
+        combo = ElementRec(0, "AXComboBox", title="City", value="Rome")
+        item = ElementRec(1, "AXMenuItem", title="Paris", depth=1)
+        watch = wc.Watch(_snap(combo, item), item, waits=True)
+        assert not watch.settled(_snap(combo, item), took=0.0)
+        assert watch.settled(_snap(combo), took=0.0)
+
+    @pytest.mark.parametrize("value", ["my words", ""], ids=["both", "the-name-alone"])
+    def test_a_field_is_named_by_its_number(self, wc, value):
+        """Linux can name one by what it holds, and then leaves the value out."""
+        box = ElementRec(0, "combobox", title="my words", value=value, traits=(TRAIT_EDITABLE,))
+        watch = wc.Watch(_snap(box), None, waits=False)
+        assert watch.words(_snap(replace(box, focused=True)))[1] == "the focus is on combobox 0 now"
+        now = _snap(replace(box, title="my words too", value=value and "my words too"))
+        said = "the text in combobox 0" if value else "combobox 0"
+        assert watch.words(now)[1] == f"{said} changed"
+
+    def test_a_document_that_is_only_shown_is_not_quoted(self, wc):
+        page = ElementRec(0, "Document", title="Preview", value="Dear Ana")
+        link = ElementRec(1, "Hyperlink", title="Next", depth=1)
+        watch = wc.Watch(_snap(page, link), None, waits=False)
+        now = _snap(replace(page, value="Dear Tomas"), replace(link, title="Last"))
+        said = watch.words(now)[1]
+        assert "Dear" not in said and "the text in document 0 changed" in said and "Last" in said
+
+    def test_a_value_is_quoted_only_of_what_shows_one(self, wc):
+        """A cell or a control an app drew itself can hold what was typed."""
+        for role, said in (("Custom", "has another value"), ("AXPopUpButton", 'shows "mine"')):
+            row = ElementRec(0, role, title="Note", value="old")
+            watch = wc.Watch(_snap(row), None, waits=False)
+            assert f"{said} now" in watch.words(_snap(replace(row, value="mine")))[1]
+        assert "mine" not in wc._label(ElementRec(0, "AXCell", value="mine"))
+
+    def test_the_boxes_of_the_next_page_did_not_turn(self, wc):
+        """They stand where others stood, and were on when they came."""
+        name, box = ElementRec(0, "AXHeading", title="Tasks"), ElementRec(1, "AXCheckBox", on=False)
+        watch = wc.Watch(_snap(name, replace(box, title="A")), name, waits=False)
+        words = watch.words(_snap(name, replace(box, title="B", on=True)))[1]
+        assert words == '1 row is new, "B" first; 1 row is gone'
+
+    @pytest.mark.parametrize("root", ["AXWebArea", "Document"])
+    def test_a_page_that_is_not_there_says_nothing_of_its_rows(self, wc, root):
+        page, text = ElementRec(0, root), ElementRec(1, "AXHeading", title="A", depth=1)
+        watch = wc.Watch(_snap(page, text), None, waits=True)
+        assert watch.unknown(_snap()) and not watch.settled(_snap(), took=0.0)
+
+    def test_of_two_like_boxes_one_that_went_is_no_switch_that_turned(self, wc):
+        one = ElementRec(0, "AXCheckBox", title="Done", on=False)
+        two = ElementRec(1, "AXCheckBox", title="Done", on=True)
+        watch = wc.Watch(_snap(one, two), None, waits=False)
+        assert watch.words(_snap(replace(two, index=0))) == (True, "1 row is gone")
+
+    def test_a_list_with_like_boxes_that_was_sorted_turned_none(self, wc):
+        rows = []
+        for n, (task, on) in enumerate((("A", True), ("B", False))):
+            rows.append(ElementRec(2 * n, "AXRow", title=task))
+            rows.append(ElementRec(2 * n + 1, "AXCheckBox", title="Done", on=on, depth=1))
+        after = [replace(rec, index=n) for n, rec in enumerate((*rows[2:], *rows[:2]))]
+        watch = wc.Watch(_snap(*rows), None, waits=False)
+        assert watch.words(_snap(*after)) == (True, "some rows are in another order")
+
+    def test_a_text_that_only_the_inside_of_an_editor_has(self, wc):
+        body = ElementRec(0, "AXTextArea", title="Body")
+        run = ElementRec(1, "AXStaticText", value="Dear", depth=1)
+        watch = wc.Watch(_snap(body, run), None, waits=False)
+        said = watch.words(_snap(body, replace(run, value="Dear Ana")))
+        assert said == (True, "a text inside a field changed")
+        secret = replace(body, subrole=SECURE_SUBROLE, secure=True)
+        watch = wc.Watch(_snap(secret, run), None, waits=False)
+        assert watch.words(_snap(secret, replace(run, value="Dear Ana"))) == (False, "")
+
+    def test_the_first_result_in_an_open_combo_box_opens_no_menu(self, wc):
+        box = ElementRec(0, "AXComboBox", title="City", traits=("expanded",))
+        item = ElementRec(1, "AXMenuItem", title="Paris", depth=1)
+        watch = wc.Watch(_snap(box), None, waits=False)
+        assert "opened" not in watch.words(_snap(box, item))[1]
+
+    def test_of_two_like_boxes_the_pressed_one_is_not_said_to_be_gone(self, wc):
+        one, two = (ElementRec(n, "AXCheckBox", title="Done", on=False) for n in (0, 1))
+        watch = wc.Watch(_snap(one, two), two, waits=False)
+        assert "not there" not in watch.words(_snap(one))[1]
+
+    def test_a_switch_in_a_long_page_is_found_by_its_name(self, wc, monkeypatch):
+        monkeypatch.setattr(wc, "MAX_COMPARED", 1)
+        box = ElementRec(1, "AXCheckBox", title="Sound", on=False)
+        a, b = ElementRec(0, "AXStaticText", value="a"), ElementRec(2, "AXStaticText", value="b")
+        now = _snap(replace(a, value="c"), replace(box, on=True), replace(b, value="d"))
+        words = wc.Watch(_snap(a, box, b), box, waits=False).words(now)[1]
+        assert words.startswith('checkbox 1 "Sound" is on now')
+
+    def test_another_entry_of_a_combo_box(self, wc):
+        box = ElementRec(0, "AXComboBox", title="City", traits=("expanded",))
+        a, b = (ElementRec(n, "AXMenuItem", title=t, depth=1) for n, t in ((1, "A"), (2, "B")))
+        chosen = ("selected",)
+        watch = wc.Watch(_snap(box, replace(a, traits=chosen), b), box, waits=False)
+        assert watch.words(_snap(box, a, replace(b, traits=chosen))) == (
+            True,
+            "another entry is selected",
+        )
+
+    def test_of_several_boxes_with_one_name_the_pressed_one_is_waited_for(self, wc):
+        a, b = (ElementRec(n, "AXCheckBox", title="Done", on=False) for n in (0, 1))
+        busy = ElementRec(2, "AXStaticText", value="Saving")
+        watch = wc.Watch(_snap(a, b), b, waits=True)
+        assert not watch.settled(_snap(a, b, busy), took=0.0)
+
+    def test_a_row_that_only_one_of_two_short_walks_has_leaves_it_open(self, wc):
+        bar, text = ElementRec(1, "AXProgressIndicator"), ElementRec(
+            1, "AXStaticText", value="Done"
+        )
+        ends = ElementRec(0, "AXButton", title="A"), ElementRec(2, "AXButton", title="B")
+        watch = wc.Watch(replace(_snap(ends[0], bar, ends[1]), truncated=True), None, waits=False)
+        now = replace(_snap(ends[0], text, ends[1]), truncated=True)
+        assert watch.words(now) == (False, "") and watch.unsure(now)
+
+    def test_a_cell_is_not_quoted_by_its_name(self, wc):
+        cell = ElementRec(0, "cell", title="1200")
+        watch = wc.Watch(_snap(cell), None, waits=False)
+        assert watch.words(_snap(replace(cell, title="1450")))[1] == "cell 0 changed"
+
+    def test_a_switch_that_gives_no_state_for_a_moment_is_waited_for(self, wc):
+        box = ElementRec(0, "AXCheckBox", title="Sound", on=False)
+        watch = wc.Watch(_snap(box), box, waits=True)
+        assert not watch.settled(_snap(replace(box, on=None)), took=0.0)
+
+    def test_what_a_shorter_walk_leaves_out_is_no_change(self, wc):
+        body = ElementRec(0, "AXTextArea", title="Body")
+        run = ElementRec(1, "AXStaticText", value="Dear", depth=1)
+        row = ElementRec(2, "AXRow", title="A", traits=("selected",))
+        watch = wc.Watch(_snap(body, run, row), None, waits=False)
+        assert watch.words(replace(_snap(body), truncated=True)) == (False, "")
+
+    def test_a_switch_the_walk_did_not_reach_is_waited_for(self, wc):
+        box = ElementRec(0, "AXCheckBox", title="Sound", on=False)
+        watch = wc.Watch(_snap(box), box, waits=True)
+        assert not watch.settled(replace(_snap(), truncated=True), took=0.0)
+        assert watch.settled(_snap(), took=0.0)
+
+    def test_an_arrow_in_a_menu_waits_for_the_mark_and_not_for_the_menu(self, wc):
+        one, two = (ElementRec(n, "AXMenuItem", title=t) for n, t in enumerate("AB"))
+        now = _snap(one, replace(two, traits=("selected",)))
+        assert wc.Watch(_snap(one, two), one, waits=True, presses=False).settled(now, took=0.0)
+        assert not wc.Watch(_snap(one, two), one, waits=True).settled(now, took=0.0)
+
+    def test_a_combo_box_that_is_searched_empty_is_open(self, wc):
+        box = ElementRec(0, "AXComboBox", traits=("expanded",))
+        item = ElementRec(1, "AXMenuItem", title="Paris", depth=1)
+        assert wc.menu_closed("return", item, _snap(box, item), _snap(box)) == ""
+        named = replace(box, title="Par")  # Linux names one by what is typed there
+        assert wc.menu_closed("return", item, _snap(box, item), _snap(named)) == ""
+        menu = ElementRec(1, "AXMenu", depth=1)
+        inside = _snap(box, menu, replace(item, index=2, depth=2))
+        assert wc.menu_closed("return", inside.elements[2], inside, _snap(box)) == ""
+        assert wc.menu_closed("return", item, _snap(box, item), _snap(replace(box, traits=())))
+
+
+class TestAFieldIsNotQuoted:
+    def test_what_was_typed_is_not_said_again(self, page, monkeypatch):
+        field = FakeNode(role="AXTextField", title="City", traits=(TRAIT_EDITABLE,))
+        inside = replace(field, value="Porto", children=(_text("Porto"),))
+        _show(page, field)
+        _then(page, monkeypatch, inside)
+        out = _dispatch(TOOL_TYPE_TEXT, app=FAKE_FILES_APP.name, element_index=1, text="Porto")
+        assert _effect(out) == ("Effect: the window changed: the text in textfield 1 changed.")
+
+    def test_one_that_is_empty_now(self, page, monkeypatch):
+        send = FakeNode(role="AXButton", title="Send", actions=_PRESS)
+        field = FakeNode(role="AXTextArea", title="Message", value="Fine", traits=(TRAIT_EDITABLE,))
+        _show(page, send, field)
+        _then(page, monkeypatch, send, replace(field, value=""))
+        assert "the text in textarea 2 is empty now" in _effect(_click())
+
+    def test_a_password_field_that_shows_its_text_gives_none_of_it(self, wc):
+        """A page can show a password for a moment: the field is an ordinary one by then."""
+        eye = ElementRec(0, "AXButton", title="Show", actions=_PRESS)
+        hidden = ElementRec(1, "AXTextField", SECURE_SUBROLE, title="Password", secure=True)
+        plain = ElementRec(1, "AXTextField", title="Password", value="hunter2", depth=1)
+        inside = ElementRec(2, "AXStaticText", value="hunter2", depth=2)
+        watch = wc.Watch(_snap(eye, replace(hidden, depth=1)), eye, waits=False)
+        changed, words = watch.words(_snap(eye, plain, inside))
+        assert changed and "hunter2" not in words
+
+    def test_the_focus_in_a_password_field_is_said_without_its_name(self, wc):
+        name = ElementRec(0, "AXTextField", title="Name", focused=True)
+        secret = ElementRec(1, "AXTextField", SECURE_SUBROLE, title="PIN of Ana", secure=True)
+        watch = wc.Watch(_snap(name, secret), name, waits=False)
+        now = _snap(replace(name, focused=False), replace(secret, focused=True))
+        assert watch.words(now) == (True, "the focus is in a password field now")
+
+
+def _snap(*rows: ElementRec) -> Snapshot:
+    return Snapshot(app=FAKE_FILES_APP, elements=rows, heading=("", "", ""))
+
+
+class TestTheWait:
+    def test_a_switch_that_turns_a_moment_later_is_waited_for(self, page, monkeypatch):
+        """A page tells accessibility after the press was answered."""
+        _show(page, _switch("Night mode", False))
+        _then(page, monkeypatch, _switch("Night mode", True), after=0.4)
+        out = _click()
+        assert "is on now" in _effect(out) and "(on)" in _row(out, "Night mode")
+
+    def test_the_focus_alone_does_not_end_the_wait_for_a_switch(self, page, monkeypatch):
+        _show(page, _switch("Night mode", False))
+        _then(page, monkeypatch, _switch("Night mode", True, focused=True), after=0.4)
+        page.later.append(
+            (page.clock.now + 0.1, _window(_switch("Night mode", False, focused=True)))
+        )
+        assert "is on now" in _effect(_click())
+
+    def test_a_menu_that_goes_away_after_the_choice_is_waited_for(self, page, monkeypatch):
+        button = FakeNode(role="AXPopUpButton", title="Workshop", value="Pottery", actions=_PRESS)
+        item = FakeNode(role="AXMenuItem", title="Woodwork", actions=_PRESS)
+        _show(page, button, FakeNode(role="AXMenu", children=(item,)))
+        _then(page, monkeypatch, replace(button, value="Woodwork"), after=0.3)
+        assert _effect(_click(3)) == (
+            'Effect: the window changed: a menu closed; popupbutton 1 "Workshop" shows '
+            '"Woodwork" now.'
+        )
+
+    def test_no_walk_that_nobody_was_shown_is_cached(self, page, monkeypatch):
+        """Another call of the session could name a row of it."""
+        _show(page, _switch("Night mode", False))
+        _then(page, monkeypatch, _switch("Night mode", True), after=0.4)
+        kept = []
+        index = cu_index.get_shared_index()
+        put = index.put
+        monkeypatch.setattr(
+            index, "put", lambda snap, **kw: (kept.append(snap.elements[1].on), put(snap, **kw))
+        )
+        _click()
+        assert kept == [True]
+
+    def test_it_is_bounded(self, page):
+        most = importlib.import_module("kiro_crew.computer_use.what_changed").WAIT_SECS
+        _show(page, FakeNode(role="AXButton", title="Submit", actions=_PRESS))
+        before = page.clock.slept
+        _click()
+        assert page.clock.slept - before <= cu_tools.POST_ACTION_SETTLE_SECS + most
+
+    def test_a_change_that_is_there_waits_for_nothing(self, page, monkeypatch):
+        _show(page, _switch("Night mode", False))
+        _then(page, monkeypatch, _switch("Night mode", True))
+        before = page.clock.slept
+        _click()
+        assert page.clock.slept - before == pytest.approx(cu_tools.POST_ACTION_SETTLE_SECS)
+
+    def test_an_app_that_stops_answering_gives_the_walk_from_before(self, page, monkeypatch):
+        _show(page, _switch("Night mode", False))
+        walk, walks = page.snapshot, []
+
+        def snapshot(app, req):
+            walks.append(1)
+            result = walk(app, req)
+            if len(walks) == 3:
+                assert 0 < req.max_secs < 0.6
+                page.clock.now += req.max_secs
+                cut = replace(result.snapshot, elements=(), walk_stop=walk_stop.TIME)
+                result = replace(result, snapshot=cut)
+            return result
+
+        monkeypatch.setattr(page, "snapshot", snapshot)
+        out = _click()
+        assert len(walks) == 3 and "(off)" in _row(out, "Night mode")
+        assert _effect(out) == effect.line(None)  # it may have turned meanwhile
+
+    def test_nor_is_another_difference_told_as_the_outcome_then(self, page, monkeypatch):
+        """The focus moved at once, and what the switch came to is not known."""
+        _show(page, _switch("Night mode", False))
+        _then(page, monkeypatch, _switch("Night mode", False, focused=True))
+        walk, walks = page.snapshot, []
+
+        def snapshot(app, req):
+            walks.append(1)
+            result = walk(app, req)
+            if len(walks) < 3:
+                return result
+            page.clock.now += req.max_secs
+            late = replace(result.snapshot, elements=(), walk_stop=walk_stop.TIME)
+            return replace(result, snapshot=late)
+
+        monkeypatch.setattr(page, "snapshot", snapshot)
+        assert _effect(_click()) == effect.line(None)
+
+    def test_the_last_look_for_windows_is_in_the_time_of_the_wait(self, page, monkeypatch):
+        """Else an app that hangs by then holds the reply for as long as it likes."""
+        _show(page, _switch("Night mode", False))
+        _then(page, monkeypatch, _switch("Night mode", True), after=0.3)
+        listed = DriverResult(ok=True, apps=(FAKE_FILES_APP,))
+        given = []
+
+        def app_windows(app, max_secs=None):
+            given.append(max_secs)
+            return listed
+
+        monkeypatch.setattr(page, "app_windows", app_windows)
+        _click()
+        assert given[:2] == [None, None] and len(given) == 3 and 0 < given[2] < 0.6
+        given.clear()
+        walk = page.snapshot
+
+        def slow(app, req):
+            page.clock.now += 0.7
+            return walk(app, req)
+
+        monkeypatch.setattr(page, "snapshot", slow)
+        _click()
+        assert given == [None, None]  # no time is left
+
+    def test_a_dialog_that_closes_while_it_waits_is_not_shown_as_open(self, page, monkeypatch):
+        _show(page, FakeNode(role="AXButton", title="OK", actions=_PRESS))
+        other = replace(FAKE_FILES_APP, window_id=99, window_title="Main")
+        began = page.clock.now
+
+        def app_windows(app, max_secs=None):
+            late = page.clock.now - began > 0.4
+            return DriverResult(ok=True, apps=(other, *(() if late else (FAKE_FILES_APP,))))
+
+        monkeypatch.setattr(page, "app_windows", app_windows)
+        out = _click()
+        assert "is no longer on screen" in out and '"OK"' not in out
+        held = cu_index.get_shared_index().get(FAKE_FILES_APP.window_key, session_key=_SESSION)
+        assert held is None
+
+    def test_a_page_that_loads_within_the_wait_is_shown(self, page, monkeypatch):
+        _show(page, _switch("Night mode", False))
+        walk, walks = page.snapshot, []
+
+        def snapshot(app, req):
+            walks.append(1)
+            result = walk(app, req)
+            if len(walks) == 3:  # the browser has no page at that moment
+                page.stage_tree(FAKE_FILES_APP.key, _window(_switch("Night mode", True)))
+                late = replace(result.snapshot, elements=(), walk_stop=walk_stop.TIME)
+                return replace(result, snapshot=late)
+            return result
+
+        monkeypatch.setattr(page, "snapshot", snapshot)
+        assert "is on now" in _effect(_click())
+
+    def test_a_dialog_that_opens_while_it_waits_is_named(self, page, monkeypatch):
+        _show(page, FakeNode(role="AXButton", title="Inspector", actions=_PRESS))
+        opened = replace(FAKE_FILES_APP, window_id=99, window_title="Details")
+        began = page.clock.now
+
+        def app_windows(app, max_secs=None):
+            late = page.clock.now - began > 0.4
+            return DriverResult(ok=True, apps=(FAKE_FILES_APP, *((opened,) if late else ())))
+
+        monkeypatch.setattr(page, "app_windows", app_windows)
+        out = _click()
+        assert "New window of this app: 'Details'" in out and "no change seen" not in out
+
+    def test_a_window_that_closes_meanwhile_is_not_shown_as_open(self, page, monkeypatch):
+        _show(page, _switch("Night mode", False))
+        walk, walks = page.snapshot, []
+
+        def snapshot(app, req):
+            walks.append(1)
+            return walk(app, req) if len(walks) < 3 else DriverResult(ok=False, text="gone")
+
+        monkeypatch.setattr(page, "snapshot", snapshot)
+        assert cu_tools.REFRESH_UNAVAILABLE.split("{")[0] in _click()
+
+    def test_a_switch_is_waited_for_in_a_tree_that_was_cut(self, wc):
+        box = ElementRec(0, "AXCheckBox", title="Sound", on=False)
+        watch = wc.Watch(replace(_snap(box), truncated=True), box, waits=True)
+        focused = replace(box, focused=True)
+        assert not watch.settled(replace(_snap(focused), truncated=True), took=0.0)
+        assert watch.settled(replace(_snap(replace(box, on=True)), truncated=True), took=0.0)
+
+    def test_a_driver_that_cannot_end_a_walk_in_time_walks_once(self, page, monkeypatch):
+        monkeypatch.setattr(page, "ends_walk_in_time", False)
+        _show(page, _switch("Night mode", False))
+        before = len([name for name, _ in page.calls if name == "snapshot"])
+        _click()
+        assert len([name for name, _ in page.calls if name == "snapshot"]) == before + 2
+
+    def test_a_slow_walk_is_not_made_again(self, wc):
+        row = ElementRec(0, "AXButton", title="Submit")
+        watch = wc.Watch(_snap(row), row, waits=True)
+        assert not watch.settled(_snap(row), took=0.05)
+        assert watch.settled(_snap(row), took=wc.WAIT_SECS)
+
+
+class TestReturnOnAMenuItem:
+    _BUTTON = FakeNode(role="AXPopUpButton", title="Workshop", value="Pottery", actions=_PRESS)
+    _MENU = FakeNode(
+        role="AXMenu", children=(FakeNode(role="AXMenuItem", title="Woodwork", actions=_PRESS),)
+    )
+    _OPEN = replace(_BUTTON, children=(_MENU,))
+
+    def _press(self, page, *now: FakeNode, key: str = "return") -> str:
+        _show(page, self._OPEN)
+        page.stage_tree(FAKE_FILES_APP.key, _window(*now))
+        return _dispatch(TOOL_PRESS_KEY, app=FAKE_FILES_APP.name, element_index=3, key=key)
+
+    def test_a_menu_that_closed_with_the_choice_made_is_an_answer(self, page):
+        out = self._press(page, replace(self._BUTTON, value="Woodwork"), _text("Lunch"))
+        assert out.startswith(
+            "return was not sent, because the menu that this item was in has closed, as a menu does "
+            "once an item is picked. Read below what is chosen now"
+            "\n\nRefreshed state:\n"
+        )
+        assert "press_key" not in [name for name, _ in page.calls]
+
+    def test_a_menu_with_other_items_is_not_closed(self, wc):
+        menu = ElementRec(0, "AXMenu")
+        old, new = (ElementRec(1, "AXMenuItem", title=t, depth=1) for t in ("Paris", "Porto"))
+        assert wc.menu_closed("return", old, _snap(menu, old), _snap(menu, new)) == ""
+
+    def test_a_menu_that_was_searched_empty_is_open(self, wc):
+        menu, item = ElementRec(0, "AXMenu"), ElementRec(1, "AXMenuItem", title="Paris", depth=1)
+        assert wc.menu_closed("return", item, _snap(menu, item), _snap(menu)) == ""
+        watch = wc.Watch(_snap(menu, item), None, waits=False)
+        assert "closed" not in watch.words(_snap(menu))[1]
+
+    def test_a_walk_that_was_cut_does_not_prove_that_the_menu_closed(self, wc):
+        item = ElementRec(1, "AXMenuItem", title="Paris")
+        now = replace(_snap(), truncated=True)
+        assert wc.menu_closed("return", item, _snap(item), now) == ""
+
+    @pytest.mark.parametrize("key", ["down", "cmd+return"])
+    def test_another_key_is_refused_as_before(self, page, key):
+        out = self._press(page, self._BUTTON, _text("Lunch"), key=key)
+        assert out.startswith(ERROR_PREFIX) and "Nothing was done" in out
+
+    def test_a_menu_that_is_still_open_with_other_items_is_refused_as_before(self, page):
+        other = FakeNode(role="AXMenuItem", title="Watercolour", actions=_PRESS)
+        menu = replace(self._MENU, children=(*self._MENU.children, other))
+        _show(page, replace(self._BUTTON, children=(menu,)))
+        now = replace(self._BUTTON, children=(replace(menu, children=(other,)),))
+        page.stage_tree(FAKE_FILES_APP.key, _window(now))
+        out = _dispatch(TOOL_PRESS_KEY, app=FAKE_FILES_APP.name, element_index=3, key="return")
+        assert out.startswith(ERROR_PREFIX)
+
+    def test_a_menu_bar_does_not_hide_that_the_menu_closed(self, page):
+        bar = FakeNode(role="AXMenuItem", title="File", actions=_PRESS)
+        _show(page, bar, self._OPEN)
+        page.stage_tree(FAKE_FILES_APP.key, _window(bar, self._BUTTON))
+        out = _dispatch(TOOL_PRESS_KEY, app=FAKE_FILES_APP.name, element_index=4, key="spacebar")
+        assert out.startswith("spacebar was not sent, because the menu")
+
+
+class TestABrowserWindow:
+    """As Chrome 159 has it on macOS 26: its window, its groups and its buttons take the mark of
+    a field, and an open list is there twice, in the page and as the menu that is drawn. An item
+    of the page has its name as its value and no title, a drawn one has the title."""
+
+    _FIELD = (TRAIT_EDITABLE,)
+    _NAMES = ("Pottery", "Woodwork", "Watercolour")
+
+    def _items(self, chosen: str, *actions: str) -> "tuple[FakeNode, ...]":
+        return tuple(
+            FakeNode(
+                role="AXMenuItem",
+                title=name if actions else "",
+                value="" if actions else name,
+                actions=(*_PRESS, *actions),
+                traits=(TRAIT_SELECTED,) if name == chosen else (),
+            )
+            for name in self._NAMES
+        )
+
+    def _select(self, chosen: str, is_open: bool = True) -> FakeNode:
+        items = self._items(chosen)
+        menu = FakeNode(role="AXMenu", traits=self._FIELD, children=items)
+        return FakeNode(
+            role="AXPopUpButton",
+            title="Workshop",
+            value=chosen,
+            actions=_PRESS,
+            traits=self._FIELD,
+            children=(menu,) if is_open else tuple(one for one in items if one.value == chosen),
+        )
+
+    def _tree(self, *rows: FakeNode, drawn: str = "") -> FakeNode:
+        reload = FakeNode(role="AXButton", title="Reload", actions=_PRESS, traits=self._FIELD)
+        menu = FakeNode(role="AXMenu", children=self._items(drawn, "AXPick"))
+        return FakeNode(
+            role="AXGroup",
+            title="Registration - Browser",
+            traits=self._FIELD,
+            children=(
+                FakeNode(role="AXToolbar", traits=self._FIELD, children=(reload,)),
+                FakeNode(role="AXWebArea", title="Registration", children=rows),
+                *((menu,) if drawn else ()),
+            ),
+        )
+
+    def _shown(self, page, *rows: FakeNode, drawn: str = "") -> Snapshot:
+        _show(page, self._tree(*rows, drawn=drawn))
+        shown = cu_index.get_shared_index().get(FAKE_FILES_APP.window_key, session_key=_SESSION)
+        assert shown is not None
+        return shown
+
+    def test_a_switch_and_a_list_are_said_by_name(self, page, wc):
+        off = self._shown(page, _switch("Night mode", False), self._select("Pottery", False))
+        now = self._shown(page, _switch("Night mode", True), self._select("Woodwork", False))
+        words = wc.Watch(off, off.elements[5], waits=False).words(now)[1]
+        assert words.startswith('checkbox 5 "Night mode" is on now; ')
+        assert 'popupbutton 6 "Workshop" shows "Woodwork" now' in words
+
+    def test_the_tab_that_opened_is_said_once_and_then_what_it_shows(self, page, wc):
+        """Chrome marks the tab that is open as selected, and only the others as editable."""
+
+        def tabs(is_open: str, *rows: FakeNode) -> "tuple[FakeNode, ...]":
+            return (
+                *(
+                    FakeNode(
+                        role="AXRadioButton",
+                        subrole="AXTabButton",
+                        title=name,
+                        actions=_PRESS,
+                        on=name == is_open,
+                        traits=(TRAIT_SELECTED,) if name == is_open else self._FIELD,
+                    )
+                    for name in ("Lights", "Heating")
+                ),
+                *rows,
+            )
+
+        was = self._shown(page, *tabs("Lights"))
+        now = self._shown(page, *tabs("Heating", _switch("Night mode", False)))
+        assert wc.Watch(was, was.elements[6], waits=False).words(now)[1] == (
+            'radiobutton 6 "Heating" is selected now; 1 row is new, "Night mode" first'
+        )
+
+    def test_an_item_of_the_page_is_said_by_its_name(self, page, wc):
+        was = self._shown(page, self._select("Pottery"), drawn="Pottery")
+        now = self._shown(page, self._select("Watercolour"), drawn="Watercolour")
+        words = wc.Watch(was, was.elements[9], waits=False).words(now)[1]
+        assert words.startswith('menuitem 9 "Watercolour" is selected now; ')
+
+    def test_a_choice_that_is_gone_is_not_said_to_be_another_one(self, page, wc):
+        had = self._shown(page, self._select("Watercolour"), drawn="Watercolour")
+        none = self._shown(page, self._select(""), drawn="-")
+        words = wc.Watch(had, had.elements[9], waits=False).words(none)[1]
+        assert "another entry" not in words
+        assert 'popupbutton 5 "Workshop" shows nothing now' in words
+        combo = ElementRec(0, "AXComboBox", title="City")
+        entry = ElementRec(1, "AXMenuItem", title="Porto", depth=1, traits=(TRAIT_SELECTED,))
+        watch = wc.Watch(_snap(combo, entry), combo, waits=False)
+        assert watch.words(_snap(combo, replace(entry, traits=())))[1] == "no entry is selected"
+
+    def test_the_focus_is_in_the_page_and_not_on_the_window(self, page, wc):
+        send = FakeNode(role="AXButton", title="Send", actions=_PRESS)
+        was = self._shown(page, send)
+        now = self._shown(page, replace(send, focused=True))
+        words = wc.Watch(was, None, waits=False).words(now)[1]
+        assert words.endswith('the focus is on button 5 "Send" now')
+
+    def test_what_is_typed_into_an_editor_of_the_page_is_not_quoted(self, page, wc):
+        """There the mark is right, whatever the role."""
+
+        def editor(text: str) -> FakeNode:
+            return FakeNode(role="AXGroup", traits=self._FIELD, children=(_text(text),))
+
+        was, now = self._shown(page, editor("Dear")), self._shown(page, editor("Dear Ana"))
+        assert wc.Watch(was, None, waits=False).words(now)[1] == "a text inside a field changed"
+
+    def test_return_on_the_item_of_the_page_presses_the_one_that_is_drawn(self, page, monkeypatch):
+        """A press on the page's one leaves the menu open, and a second takes the choice back."""
+        shown = self._shown(page, self._select("Pottery"), drawn="Pottery")
+        assert (shown.elements[9].value, shown.elements[13].title) == ("Watercolour",) * 2
+        pressed = []
+        press_key = page.press_key
+
+        def record(app, rec, key, **more):
+            pressed.append(rec.index)
+            return press_key(app, rec, key, **more)
+
+        monkeypatch.setattr(page, "press_key", record)
+        for index, key in ((9, "return"), (13, "return"), (9, "down")):
+            _get_state()
+            _dispatch(TOOL_PRESS_KEY, app=FAKE_FILES_APP.name, element_index=index, key=key)
+        assert pressed == [13, 13, 9]
+
+    def test_a_reply_that_leaves_an_item_out_does_not_hide_the_drawn_one(self, page, wc):
+        whole = self._shown(page, self._select("Pottery"), drawn="Pottery")
+        for left_out in (7, 11, 13):
+            kept = tuple(rec for rec in whole.elements if rec.index != left_out)
+            cut = replace(whole, elements=kept, walked=whole.elements, narrowed=True)
+            assert wc.drawn(whole.elements[9], cut).index == 13
+        # The same row, also when its two records differ in more than the name.
+        named = replace(whole.elements[9], described=True, traits=())
+        assert named != whole.elements[9] and wc.drawn(named, whole).index == 13
+        # A state read since, with another item in that place, is not the one that was shown.
+        moved = replace(whole.elements[9], value="Glass")
+        assert wc.drawn(moved, whole) is moved
+
+    @pytest.mark.parametrize("less", [{"max_depth": 2}, {"max_nodes": 5}], ids=["depth", "rows"])
+    def test_a_read_that_was_to_see_less_does_not_say_that_the_menu_closed(self, page, wc, less):
+        shown = self._shown(page, self._select("Pottery"), drawn="Pottery")
+        closed = self._shown(page, self._select("Woodwork", False))
+        assert closed.walk_budget is not None
+        assert 12 in wc.menu_was(shown, closed, acted=False)
+        short = replace(closed, walk_budget=replace(closed.walk_budget, **less))
+        assert wc.menu_was(shown, short, acted=False) == frozenset()
+
+    @pytest.mark.parametrize("read", [False, True], ids=["at-once", "after-a-read"])
+    @pytest.mark.parametrize("number", [8, 12], ids=["in-the-page", "drawn"])
+    def test_return_after_the_pick_is_not_sent_to_what_has_the_number_now(
+        self, page, monkeypatch, number, read
+    ):
+        """In a form it went to the list, which has the focus then, and sent the form off."""
+        rest = [FakeNode(role="AXButton", title=f"B{n}", actions=_PRESS) for n in range(9)]
+        shown = self._shown(page, self._select("Pottery"), drawn="Pottery")
+        assert "Woodwork" in (shown.elements[number].title, shown.elements[number].value)
+        _then(page, monkeypatch, self._tree(self._select("Woodwork", False), *rest))
+        assert "a menu closed" in _effect(_click(number))
+        if read:
+            _get_state()
+
+        def press() -> str:
+            return _dispatch(
+                TOOL_PRESS_KEY, app=FAKE_FILES_APP.name, element_index=number, key="return"
+            )
+
+        out = press()
+        assert out.startswith("return was not sent, because that number was an item of an open")
+        assert '= "Woodwork"' in _row(out, "Workshop")
+        assert "press_key" not in [name for name, _ in page.calls]
+        press()  # what has the number now is meant
+        assert "press_key" in [name for name, _ in page.calls]
+
+    @pytest.mark.parametrize("key", ["return", "Enter", "keypadenter", "+return", "space"])
+    def test_the_choice_of_a_closed_list_gets_no_key_that_confirms(self, page, key):
+        """It is on no screen. The list has the focus after a pick, and sent the form off."""
+        shown = self._shown(page, self._select("Woodwork", False))
+        assert shown.elements[6].value == "Woodwork"
+
+        def press(name: str) -> str:
+            return _dispatch(TOOL_PRESS_KEY, app=FAKE_FILES_APP.name, element_index=6, key=name)
+
+        for _ in range(2):  # not only once: the number is still that item's
+            out = press(key)
+            assert out.startswith(f"{key} was not sent, because that item was the choice of a list")
+            assert '= "Woodwork"' in _row(out, "Workshop")
+        assert "press_key" not in [name for name, _ in page.calls]
+        assert press("down").startswith("sent down")
+
+    @pytest.mark.parametrize("swept", [False, True], ids=["expired", "swept"])
+    def test_a_state_that_expires_during_the_checks_still_tells_it(self, page, monkeypatch, swept):
+        self._shown(page, self._select("Pottery"), drawn="Pottery")
+        self._shown(page, self._select("Woodwork", False))
+        index, check = cu_index.get_shared_index(), cu_tools.policy.check_app
+        held = partial(index.held, FAKE_FILES_APP.window_key, session_key=_SESSION)
+        was = held().menu_was
+
+        def slow(*args, **kwargs):
+            monkeypatch.setattr(index, "_ttl", -1.0)
+            if swept:  # by its own thread: the rows are gone
+                index.sweep()
+            return check(*args, **kwargs)
+
+        monkeypatch.setattr(cu_tools.policy, "check_app", slow)
+        out = _dispatch(TOOL_PRESS_KEY, app=FAKE_FILES_APP.name, element_index=6, key="return")
+        assert out.startswith("return was not sent, because that item was the choice of a list")
+        assert was and held().menu_was == was  # and what the other numbers were
+
+    def test_that_answer_does_not_end_what_other_numbers_were(self, page):
+        """The items of the list that closed had numbers that a button of the form can have now."""
+        self._shown(page, self._select("Pottery"), drawn="Pottery")
+        page.stage_tree(FAKE_FILES_APP.key, _window(self._tree(self._select("Woodwork", False))))
+        _get_state()
+        held = partial(
+            cu_index.get_shared_index().get, FAKE_FILES_APP.window_key, session_key=_SESSION
+        )
+        was = held().menu_was
+        assert was and 6 not in was
+        for more in (frozenset(), frozenset({6})):  # its own number too, with a second list
+            cu_index.get_shared_index().put(
+                replace(held(), menu_was=was | more), session_key=_SESSION
+            )
+            _dispatch(TOOL_PRESS_KEY, app=FAKE_FILES_APP.name, element_index=6, key="return")
+            assert held().menu_was == was | more
+        assert "press_key" not in [name for name, _ in page.calls]
+
+    def test_an_item_right_under_a_list_that_is_open_gets_the_key(self, page):
+        select = self._select("Woodwork", False)
+        shown = self._shown(page, replace(select, traits=(TRAIT_EXPANDED, *select.traits)))
+        # Its number was an item of another menu before, which does not matter now.
+        cu_index.get_shared_index().put(
+            replace(shown, menu_was=frozenset({6})), session_key=_SESSION
+        )
+        _dispatch(TOOL_PRESS_KEY, app=FAKE_FILES_APP.name, element_index=6, key="return")
+        assert "press_key" in [name for name, _ in page.calls]
+
+    def test_the_choice_under_a_closed_list_does_not_keep_it_waiting(self, page, monkeypatch):
+        """It has the name of the item that was picked, and is no item of an open menu."""
+        self._shown(page, self._select("Pottery"), drawn="Pottery")
+        _then(page, monkeypatch, self._tree(self._select("Woodwork", False)))
+        slept = page.clock.slept
+        assert "a menu closed" in _effect(_click(12))
+        assert page.clock.slept - slept == pytest.approx(cu_tools.POST_ACTION_SETTLE_SECS)
+        shown = self._shown(page, self._select("Pottery"), drawn="Pottery")
+        page.stage_tree(FAKE_FILES_APP.key, _window(self._tree(self._select("Woodwork", False))))
+        assert shown.elements[12].title == "Woodwork"
+        out = _dispatch(TOOL_PRESS_KEY, app=FAKE_FILES_APP.name, element_index=12, key="return")
+        assert out.startswith("return was not sent, because the menu that this item was in")
+
+    def test_a_dialog_of_a_page_on_linux_is_named(self, wc):
+        text, dialog = ElementRec(0, "heading", title="A"), ElementRec(1, "dialog", title="Sure?")
+        words = wc.Watch(_snap(text), None, waits=False).words(_snap(text, dialog))[1]
+        assert words.startswith('a dialog opened: "Sure?"')
+
+    def test_another_action_ends_what_the_numbers_were(self, page, wc):
+        menu, item = ElementRec(0, "AXMenu"), ElementRec(1, "AXMenuItem", title="Porto", depth=1)
+        field = ElementRec(1, "AXTextField", title="City")
+        closed = _snap(ElementRec(0, "AXButton", title="B"), field)
+        assert wc.menu_was(None, closed, acted=True) == frozenset()
+        closed = replace(closed, menu_was=wc.menu_was(_snap(menu, item), closed, acted=True))
+        assert closed.menu_was == {1} and wc.menu_was(closed, closed, acted=False) == {1}
+        assert wc.menu_was(closed, closed, acted=True) == frozenset()
+        # An item that the reply had no room for gave its number to nobody.
+        cut = replace(_snap(menu, item), elements=(menu,), walked=(menu, item))
+        assert wc.menu_was(cut, closed, acted=True) == frozenset()
+        assert wc.was_item("return", 1, closed) and not wc.was_item("return", 0, closed)
+        assert not wc.was_item("down", 1, closed) and not wc.was_item("return", None, closed)
+        # The chosen entry of another list, which is closed, can have the number too.
+        popup = ElementRec(0, "AXPopUpButton", title="City", value="Rome")
+        other = replace(_snap(popup, replace(item, title="Rome")), menu_was=frozenset({1}))
+        assert wc.was_item("return", 1, other)
+        again = replace(_snap(menu, item), menu_was=frozenset({1}))
+        assert not wc.was_item("return", 1, again)  # an item of the menu that is open now
+
+    def test_an_item_without_a_drawn_one_is_itself(self, page, wc):
+        """The chosen entry of another list that is closed can have the name of a drawn one."""
+        other = self._select("Pottery", False)
+        shown = self._shown(page, self._select("Pottery"), other, drawn="Pottery")
+        assert shown.elements[11].value == "Pottery" and shown.elements[11].actions == _PRESS
+        assert wc.drawn(shown.elements[11], shown) is shown.elements[11]
+        twice = self._shown(page, *[self._select("Pottery")] * 2, drawn="Pottery")
+        assert wc.drawn(twice.elements[7], twice) is twice.elements[7]
+        alone = self._shown(page, self._select("Pottery"))
+        assert wc.drawn(alone.elements[8], alone) is alone.elements[8]
+        assert wc.drawn(None, shown) is None

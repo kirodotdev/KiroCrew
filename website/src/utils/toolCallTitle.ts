@@ -435,7 +435,7 @@ function classifyMcp(inp: ToolCallTitleInput): ClassifiedToolCall | null {
 const SHELL_STUB_TITLE_RE = /^(?:shell|execute_bash|Run Command|Terminal|bash|Bash)$/
 const SHELL_TOOL_NAME_RE = /^(?:execute_bash|shell|bash|Bash|execute|terminal)$/
 
-function shellCommandOf(inp: ToolCallTitleInput): string | undefined {
+export function shellCommandOf(inp: ToolCallTitleInput): string | undefined {
   const args = parseToolArgs(inp.rawInput)
   return str(args?.command)
 }

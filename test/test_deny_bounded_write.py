@@ -1659,6 +1659,7 @@ class TestEveryBackendIdLogSiteIsSanitized:
             "id=%s for fidelity-unaware consumer (child=%s)",
         ],
         "src/kiro_crew/acp/session_handle_mcp.py": [],
+        "src/kiro_crew/acp/session_handle_mcp_ask.py": [],
         "src/kiro_crew/acp/session_handle_kas.py": [],
         "src/kiro_crew/acp/session_handle_native_children.py": [],
         "src/kiro_crew/acp/session_handle_model_selection.py": [],

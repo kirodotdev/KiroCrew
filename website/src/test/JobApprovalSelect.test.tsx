@@ -5,16 +5,24 @@ import JobApprovalSelect from '../components/JobApprovalSelect'
 import { createTestStore } from './helpers'
 import { isTrustRootTarget } from '../guide/findTargetPolicy'
 
-afterEach(cleanup)
+const crew = vi.hoisted(() => ({ held: false }))
+vi.mock('../hooks/sharedCrew/useOwnerOnlyAction', () => ({
+  useOwnerOnlyAction: (action: string) => crew.held && action === 'routines.start',
+}))
+vi.mock('../hooks/sharedCrew/useSharedCrew', () => ({
+  useViewerIsNotOwner: () => ({ notOwner: crew.held, owner: !crew.held, unsaid: false, failed: false, error: null }),
+}))
 
-function renderSelect(value: string, disabled: string[] = []) {
+afterEach(() => { cleanup(); crew.held = false })
+
+function renderSelect(value: string, disabled: string[] = [], routine = false) {
   const onChange = vi.fn()
   const store = createTestStore({
     dashboard: { status: { disabled_approval_modes: disabled } } as never,
   })
   render(
     <Provider store={store}>
-      <JobApprovalSelect value={value} onChange={onChange} />
+      <JobApprovalSelect value={value} onChange={onChange} routine={routine} />
     </Provider>,
   )
   return onChange
@@ -27,6 +35,31 @@ function open() {
 }
 
 describe('JobApprovalSelect', () => {
+  it('does not offer Reads to a routine that works in apps: it cannot be saved', () => {
+    renderSelect('', [], true)
+    open()
+    expect(screen.getAllByRole('option').map(r => r.textContent)).toEqual([
+      expect.stringContaining('Normal'), expect.stringContaining('Approve for me'), expect.stringContaining('Trust'),
+    ])
+  })
+
+  it('lets a teammate take a routine off Trust and not put it on, and says whose that is', async () => {
+    crew.held = true
+    const onChange = renderSelect('auto', [], true)
+    expect(screen.getByTestId('owner-only-notice')).toBeInTheDocument()
+    open()
+    const [normal, , trust] = screen.getAllByRole('option')
+    expect(trust).toHaveTextContent(/^Trust/)
+    expect(trust).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(normal)
+    expect(onChange).toHaveBeenCalledWith('')
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Approval' })).toHaveFocus())
+    cleanup()
+    renderSelect('')
+    open()
+    expect(screen.getAllByRole('option')[3]).not.toHaveAttribute('aria-disabled', 'true')
+  })
+
   it('offers the chat modes in the chat order, Approve for me shown but not pickable', () => {
     renderSelect('')
     open()

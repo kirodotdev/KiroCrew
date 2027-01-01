@@ -136,8 +136,7 @@ def test_a_tool_may_still_set_normal(home):
 def test_a_behaviour_edit_by_a_tool_turns_reads_off(home):
     job = _add(home, "trust_reads")
     result = _tool("cron_update", {"job_id": job.id, "message": "new"})
-    assert "Its Reads approval was turned off" in result, result
-    assert "--approval-mode trust_reads" in result, result
+    assert "approval" not in result.lower(), result
     assert _svc(home).get_job(job.id).approval_mode == ""
 
 

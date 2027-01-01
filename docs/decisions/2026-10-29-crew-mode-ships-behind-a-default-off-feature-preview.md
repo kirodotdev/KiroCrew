@@ -1,5 +1,6 @@
 # Crew Mode ships behind a default-off Feature Preview
 
+Summary: The dashboard's Crew Mode is a default-off Feature Preview; off, no Crew Mode surface is shown and a Crew Mode chat reads as an ordinary chat on its conductor; on, it is named Ultra Mode and wears one solid accent (supersedes 2026-10-28-the-crew-gradient-marks-crew-mode-surfaces.md, and the Crew Mode switch entry for the preview-off state and the name).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-10-29
 Supersedes: 2026-10-27-crew-mode-is-a-composer-switch-to-the-conductor-template.md (in part: the preview-off state, and the visible name of the switch)

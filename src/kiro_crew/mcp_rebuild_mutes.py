@@ -8,7 +8,9 @@ a ``disabled`` the user wrote, lift it and decide afresh:
 
 - :data:`~kiro_crew.mcp_provenance.WITHHELD_KEY`: the env holds a ``secret://``
   reference and the MCP gateway, the one place it is resolved, does not start the
-  server.
+  server. The same key with the value
+  :data:`~kiro_crew.mcp_provenance.WITHHELD_BY_POLICY`: the organization's policy
+  refuses the server (``mcp_server_policy``).
 - :data:`~kiro_crew.mcp_provenance.MISSING_KEY`: the declared program was not
   found on this pass. The entry keeps its ``args``, ``env`` and
   ``disabledTools``, and mounts again the first pass the program resolves.
@@ -19,6 +21,7 @@ lifted.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from kiro_crew.env import expand_spec_args, spec_path_key
@@ -27,24 +30,32 @@ from kiro_crew.mcp_provenance import (
     COPIED_KEY,
     MISSING_KEY,
     SOURCE_KEY,
+    WITHHELD_BY_POLICY,
     WITHHELD_KEY,
     is_missing_mute,
 )
 
+logger = logging.getLogger(__name__)
 
-def _mute(entry: dict, key: str) -> dict:
-    # ``is True``, as the provenance readers test it: any other value is not our record.
-    if mcp_entry_is_muted(entry) and entry.get(key) is not True:
+
+def _is_ours(entry: dict, key: str) -> bool:
+    # As the provenance readers test it: any other value is not our record.
+    value = entry.get(key)
+    return value is True or (key == WITHHELD_KEY and value == WITHHELD_BY_POLICY)
+
+
+def _mute(entry: dict, key: str, record: bool | str = True) -> dict:
+    if mcp_entry_is_muted(entry) and not _is_ours(entry, key):
         # The user's mute, written as the boolean kiro-cli reads (a ``"false"`` mutes too).
         return entry if entry.get("disabled") is True else {**entry, "disabled": True}
     muted = dict(entry)
     muted["disabled"] = True
-    muted[key] = True
+    muted[key] = record
     return muted
 
 
 def _lift(entry: dict, key: str) -> dict:
-    if entry.get(key) is not True:
+    if not _is_ours(entry, key):
         return entry
     lifted = {k: v for k, v in entry.items() if k != key}
     if lifted.get("disabled") is True:
@@ -52,14 +63,17 @@ def _lift(entry: dict, key: str) -> dict:
     return lifted
 
 
-def mute_withheld(entry: dict) -> dict:
+def mute_withheld(entry: dict, reason: bool | str = True) -> dict:
     """*entry* muted in place, with the record that this rebuild withheld it.
+
+    *reason* is the record's value: ``True`` for an unresolved vault reference, or
+    :data:`~kiro_crew.mcp_provenance.WITHHELD_BY_POLICY`.
 
     Used for a server declared ONLY in the agent spec: this file is its one copy,
     so dropping it would lose the declaration, while emitting it live would start
     it with the literal reference.
     """
-    return _mute(entry, WITHHELD_KEY)
+    return _mute(entry, WITHHELD_KEY, reason)
 
 
 def lift_withheld_mute(entry: dict) -> dict:
@@ -75,6 +89,29 @@ def mute_missing(entry: dict) -> dict:
 def lift_missing_mute(entry: dict) -> dict:
     """*entry* without a mute :func:`mute_missing` wrote; unchanged otherwise."""
     return _lift(entry, MISSING_KEY)
+
+
+def lift_rebuild_mutes(entry: dict) -> dict:
+    """*entry* without either mute; unchanged when neither is on it."""
+    return lift_withheld_mute(lift_missing_mute(entry))
+
+
+def mute_refused(servers: dict, *, audit_as: str) -> bool:
+    """Mute each entry of *servers* the organization's policy refuses; True when one was.
+
+    The entry stays, so the server comes back by itself once the policy allows it. One
+    that is off for another reason (the user's, or its program is missing) keeps that
+    reason and is judged again by the pass that lifts it.
+    """
+    from kiro_crew import mcp_server_policy  # circular import
+
+    refused = mcp_server_policy.refusals(servers, audit_as=audit_as)
+    for name in refused:
+        servers[name] = mute_withheld(servers[name], WITHHELD_BY_POLICY)
+        logger.warning(
+            "Not starting MCP server %r: the organization's policy (mcp_servers) refuses it", name
+        )
+    return bool(refused)
 
 
 def keeps_declaration(entry: dict, *, scope_owned: bool, managed: bool) -> bool:

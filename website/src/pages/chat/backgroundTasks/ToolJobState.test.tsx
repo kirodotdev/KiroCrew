@@ -84,6 +84,14 @@ describe('ToolJobLine', () => {
     expect(screen.queryByTestId('background-task-stop')).toBeNull()
     expect(screen.getByTestId('tool-job-cause')).toBeTruthy()
   })
+
+  it.each([
+    ['time_limit', 'Stopped at the 2-hour limit'],
+    ['run_deadline', 'Stopped because its run ended or reached a limit'],
+  ] as const)('says a %s stop was not the person', (stop_reason, label) => {
+    mount(<ToolJobLine slot={SLOT} task={task({ status: 'cancelled', stop_reason, can_cancel: false, can_read_output: false })} />)
+    expect(screen.getByTestId('tool-job-cause').textContent).toContain(label)
+  })
 })
 
 describe('MoveToBackgroundBtn', () => {

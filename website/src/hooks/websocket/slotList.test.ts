@@ -41,6 +41,38 @@ describe('applySlotsDiff', () => {
     expect(applySlotsDiff(held, { base: 3, seq: 5, rows: [] })).toBeNull()
     expect(applySlotsDiff(held, { base: 4, seq: 5, rows: [{ key: 'slot-z', row: rowA }] })).toBeNull()
   })
+
+  it('appends added rows in order, and refuses one it already holds', () => {
+    const [rowD, rowE] = ['slot-d', 'slot-e'].map(key => ({ key, running: false }) as ChatSlot)
+    const added = [rowE, rowD].map(row => ({ key: row.key, row }))
+    const rows = applySlotsDiff(held, { base: 4, seq: 5, rows: [], removed: ['slot-b'], added })
+    expect(rows?.map(row => row.key)).toEqual(['slot-a', 'slot-c', 'slot-e', 'slot-d'])
+    expect(applySlotsDiff(held, { base: 4, seq: 5, added: [{ key: 'slot-c', row: rowC }] })).toBeNull()
+    // A row that left and came back in one step sits at the end.
+    expect(applySlotsDiff(held, { base: 4, seq: 5, removed: ['slot-a'], added: [{ key: 'slot-a', row: rowA }] })
+      ?.map(row => row.key)).toEqual(['slot-b', 'slot-c', 'slot-a'])
+  })
+})
+
+describe('useSlotListSync: a restore that ends in deltas', () => {
+  it('reads the list as complete once the fields that said it was partial are gone', () => {
+    const queryClient = new QueryClient()
+    const buffers = { hasPendingChunks: () => false, flushChunks: () => {} } as unknown as StreamBuffers
+    const { result } = renderHook(() => useSlotListSync(store.dispatch, queryClient, buffers))
+    const resync = vi.fn()
+    const partial = { slotsPartial: true, slotsHoldChannels: true, slotsRestoring: [1, 2] }
+    act(() => result.current.onSlots({ ...partial, data: [rowA], slotsSeq: 1 }, [rowA], 'full'))
+    expect(store.getState().dashboard).toMatchObject({ slotsListPartial: true, slotsRestoring: [1, 2] })
+    act(() => {
+      result.current.onSlotsDiff({ base: 1, seq: 2, added: [{ key: 'slot-b', row: rowB }] }, 'delta', resync)
+      result.current.onSlotsDiff({ base: 2, seq: 3, envelopeGone: Object.keys(partial) }, 'end', resync)
+    })
+    const { slots, slotsListPartial, slotsRestoring, slotsHoldChannels } = store.getState().dashboard
+    expect(slots.map(slot => slot.key)).toEqual(['slot-a', 'slot-b'])
+    expect({ slotsListPartial, slotsRestoring, slotsHoldChannels })
+      .toEqual({ slotsListPartial: false, slotsRestoring: null, slotsHoldChannels: false })
+    expect(resync).not.toHaveBeenCalled()
+  })
 })
 
 /** A split-view member pane or a Crew Members thread is on screen but is not

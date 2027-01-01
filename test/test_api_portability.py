@@ -19,9 +19,9 @@ from typing import Any
 
 import pytest
 from aiohttp import FormData, web
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout
 
 
 class _AuditLog:
@@ -37,12 +37,15 @@ def _handler_module():
 
 
 class _OwnerState:
-    """The one gateway-state field the shared owner gate reads."""
+    """The gateway-state fields the shared owner and startup gates read."""
 
     owner_id = "owner"
 
+    def __init__(self, builtin_skills_sync_task=None) -> None:
+        self.builtin_skills_sync_task = builtin_skills_sync_task
 
-def _make_app(module) -> web.Application:
+
+def _make_app(module, state=None) -> web.Application:
     @web.middleware
     async def test_auth(request: web.Request, handler):
         caller = request.headers.get("X-Test-User")
@@ -54,7 +57,7 @@ def _make_app(module) -> web.Application:
         return await handler(request)
 
     app = web.Application(middlewares=[test_auth])
-    app["state"] = _OwnerState()
+    app["state"] = state or _OwnerState()
     app.router.add_get("/api/portability/export", module.api_portability_export)
     app.router.add_post("/api/portability/import", module.api_portability_import)
     app.router.add_post("/api/portability/preview", module.api_portability_preview)
@@ -65,6 +68,81 @@ def _zip_upload(field: str = "file") -> FormData:
     data = FormData()
     data.add_field(field, b"PK\x03\x04not-a-real-zip", filename="export.zip")
     return data
+
+
+def _skills_archive_upload() -> FormData:
+    top = "kirocrew-export-20261230T235900Z"
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(f"{top}/MANIFEST.json", json.dumps({"version": 3}))
+        zf.writestr(
+            f"{top}/skills/archive-skill/SKILL.md",
+            "---\nname: archive-skill\ndescription: archive copy\n---\n",
+        )
+    data = FormData()
+    data.add_field("file", archive.getvalue(), filename="export.zip")
+    return data
+
+
+def _held_builtin_skill_sync(monkeypatch, home: Path, tmp_path: Path):
+    from kiro_crew import skills as skills_facade
+    from kiro_crew import skills_builtin_sync
+
+    source = tmp_path / "builtin-skills"
+    skill = source / "startup-skill"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: startup-skill\ndescription: startup copy\n---\n",
+        encoding="utf-8",
+    )
+    reached_publish = threading.Event()
+    release_publish = threading.Event()
+    real_publish = skills_builtin_sync.publish_dir_noreplace
+
+    def held_publish(stage: Path, destination: Path) -> None:
+        reached_publish.set()
+        assert release_publish.wait(default_timeout()), "the built-in publish was never released"
+        real_publish(stage, destination)
+
+    monkeypatch.setattr(skills_facade, "_BUILTIN_SKILLS_DIR", source)
+    monkeypatch.setattr(skills_facade, "_project_skills_dir", lambda: None)
+    monkeypatch.setattr(skills_builtin_sync, "_released_skill_owners", lambda: set())
+    monkeypatch.setattr(skills_builtin_sync, "publish_dir_noreplace", held_publish)
+    task = asyncio.create_task(
+        asyncio.to_thread(skills_builtin_sync._ensure_builtin_skills, home / "skills")
+    )
+    return task, reached_publish, release_publish
+
+
+def _observe_live_skills_deletion(monkeypatch, home: Path) -> list[Path]:
+    from kiro_crew import snapshot_restore
+
+    entered: list[Path] = []
+    real_remove = snapshot_restore._rmtree_or_raise
+
+    def observed(path: Path) -> None:
+        if path == home / "skills":
+            entered.append(path)
+        real_remove(path)
+
+    monkeypatch.setattr(snapshot_restore, "_rmtree_or_raise", observed)
+    return entered
+
+
+def _assert_one_complete_skills_rollback(home: Path) -> Path:
+    backups = list(home.glob("pre-restore-*"))
+    assert len(backups) == 1, backups
+    backup = backups[0]
+    assert {entry.name for entry in backup.iterdir()} == {"skills"}
+    assert {entry.name for entry in (backup / "skills").iterdir()} == {
+        "startup-skill",
+        "user-skill",
+    }
+    assert (backup / "skills" / "startup-skill" / "SKILL.md").is_file()
+    assert (backup / "skills" / "user-skill" / "SKILL.md").read_text(
+        encoding="utf-8"
+    ) == "user copy\n"
+    return backup
 
 
 class _FakePlan:
@@ -142,6 +220,325 @@ async def test_every_endpoint_denies_anonymously_with_auth_required(method: str,
     assert response.status == 401
     assert body["code"] == "auth_required"
     assert body["error"] == "authentication required"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "path", "caller", "status", "code"),
+    [
+        ("get", "/api/portability/export", None, 401, "auth_required"),
+        ("get", "/api/portability/export", "other", 403, "owner_only"),
+        ("post", "/api/portability/import?mode=replace", None, 401, "auth_required"),
+        ("post", "/api/portability/import?mode=replace", "other", 403, "owner_only"),
+    ],
+)
+async def test_denied_calls_return_before_the_builtin_skill_sync(
+    monkeypatch, method: str, path: str, caller: str | None, status: int, code: str
+) -> None:
+    module = _handler_module()
+    sel_module = importlib.import_module("kiro_crew.sel")
+    monkeypatch.setattr(sel_module, "sel_is_warm", lambda: True)
+    monkeypatch.setattr(sel_module, "sel", lambda: _AuditLog())
+    sync: asyncio.Future[list[tuple[str, Path]]] = asyncio.get_running_loop().create_future()
+    state = _OwnerState(sync)
+    headers = {"X-Test-User": caller} if caller is not None else {}
+    kwargs = {"data": _zip_upload()} if method == "post" else {}
+
+    async with TestClient(TestServer(_make_app(module, state))) as client:
+        request = asyncio.create_task(getattr(client, method)(path, headers=headers, **kwargs))
+        response = await await_until(request, what="the denied portability request")
+        body = await response.json()
+
+    assert response.status == status
+    assert body["code"] == code
+    assert not sync._callbacks
+    sync.set_result([])
+
+
+@pytest.mark.asyncio
+async def test_invalid_replace_archive_returns_before_the_builtin_skill_sync() -> None:
+    module = _handler_module()
+    sync: asyncio.Future[list[tuple[str, Path]]] = asyncio.get_running_loop().create_future()
+
+    async with TestClient(TestServer(_make_app(module, _OwnerState(sync)))) as client:
+        request = asyncio.create_task(
+            client.post(
+                "/api/portability/import?mode=replace",
+                data=_zip_upload(),
+                headers={"X-Test-User": "owner"},
+            )
+        )
+        response = await await_until(request, what="the invalid Replace response")
+        body = await response.json()
+
+    assert response.status == 400
+    assert body["code"] == "import_archive_invalid"
+    assert not sync._callbacks
+    sync.set_result([])
+
+
+@pytest.mark.asyncio
+async def test_whole_export_waits_for_the_builtin_skill_sync(monkeypatch) -> None:
+    module = _handler_module()
+    sync: asyncio.Future[list[tuple[str, Path]]] = asyncio.get_running_loop().create_future()
+    state = _OwnerState(sync)
+    planned = _patch_streaming_export(monkeypatch, module, plan=_FakePlan())
+    monkeypatch.setattr(module, "_sel", lambda: _AuditLog())
+
+    async with TestClient(TestServer(_make_app(module, state))) as client:
+        request = asyncio.create_task(
+            client.get("/api/portability/export", headers={"X-Test-User": "owner"})
+        )
+        await async_wait_until(
+            lambda: bool(sync._callbacks),
+            describe=lambda: "the export did not wait for the built-in skill sync",
+        )
+        assert planned == []
+        sync.set_result([])
+        response = await await_until(request, what="the export after the skill sync")
+        await await_until(
+            asyncio.create_task(response.read()),
+            what="the whole export response body",
+        )
+
+    assert response.status == 200
+    assert planned == [
+        {"include_sessions": False, "memory_only": False, "include_agent_templates": False}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_memory_export_does_not_wait_for_the_builtin_skill_sync(monkeypatch) -> None:
+    module = _handler_module()
+    sync: asyncio.Future[list[tuple[str, Path]]] = asyncio.get_running_loop().create_future()
+    state = _OwnerState(sync)
+    planned = _patch_streaming_export(monkeypatch, module, plan=_FakePlan(memory_only=True))
+    monkeypatch.setattr(module, "_sel", lambda: _AuditLog())
+
+    async with TestClient(TestServer(_make_app(module, state))) as client:
+        request = asyncio.create_task(
+            client.get(
+                "/api/portability/export?components=memory",
+                headers={"X-Test-User": "owner"},
+            )
+        )
+        response = await await_until(request, what="the memory-only export response")
+        await await_until(
+            asyncio.create_task(response.read()),
+            what="the memory-only export response body",
+        )
+
+    assert response.status == 200
+    assert not sync._callbacks
+    assert planned == [
+        {"include_sessions": False, "memory_only": True, "include_agent_templates": False}
+    ]
+    sync.set_result([])
+
+
+@pytest.mark.asyncio
+async def test_merge_reaches_apply_while_the_builtin_skill_sync_is_pending(monkeypatch) -> None:
+    module = _handler_module()
+    sync: asyncio.Future[list[tuple[str, Path]]] = asyncio.get_running_loop().create_future()
+    state = _OwnerState(sync)
+    applied: list[str] = []
+    monkeypatch.setattr(module, "_sel", lambda: _AuditLog())
+    monkeypatch.setattr(module, "validate_import_zip", lambda p: (True, "", {"version": 3}))
+
+    def apply(_zip_path: Path, mode: str, **_kwargs: Any) -> dict:
+        applied.append(mode)
+        return {"items": ["merged"]}
+
+    monkeypatch.setattr(module, "apply_import_zip", apply)
+    async with TestClient(TestServer(_make_app(module, state))) as client:
+        request = asyncio.create_task(
+            client.post(
+                "/api/portability/import?mode=merge",
+                data=_zip_upload(),
+                headers={"X-Test-User": "owner"},
+            )
+        )
+        response = await await_until(
+            request,
+            what="the Merge import while the skill sync stays pending",
+        )
+        body = await response.json()
+
+    assert response.status == 200
+    assert body["summary"]["items"] == ["merged"]
+    assert applied == ["merge"]
+    assert not sync.done()
+    assert not sync._callbacks
+    sync.set_result([])
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_portability_wait_leaves_the_skill_sync_running() -> None:
+    module = _handler_module()
+    sync: asyncio.Future[list[tuple[str, Path]]] = asyncio.get_running_loop().create_future()
+    app = web.Application()
+    app["state"] = _OwnerState(sync)
+    request = make_mocked_request("GET", "/api/portability/export", app=app)
+
+    waiter = asyncio.create_task(module._wait_for_builtin_skills(request))
+    await async_wait_until(
+        lambda: bool(sync._callbacks),
+        describe=lambda: "the shielded wait did not attach to the skill sync",
+    )
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+
+    assert not sync.done()
+    sync.set_result([])
+    assert await sync == []
+
+
+@pytest.mark.asyncio
+async def test_replace_waits_before_the_rollback_protected_apply(monkeypatch) -> None:
+    module = _handler_module()
+    sync: asyncio.Future[list[tuple[str, Path]]] = asyncio.get_running_loop().create_future()
+    state = _OwnerState(sync)
+    applied: list[bool] = []
+    monkeypatch.setattr(module, "_sel", lambda: _AuditLog())
+    monkeypatch.setattr(module, "validate_import_zip", lambda p: (True, "", {"version": 3}))
+
+    def apply(*args: Any, **kwargs: Any) -> dict:
+        applied.append(sync.done())
+        return {"items": ["full replace"]}
+
+    monkeypatch.setattr(module, "apply_import_zip", apply)
+    async with TestClient(TestServer(_make_app(module, state))) as client:
+        request = asyncio.create_task(
+            client.post(
+                "/api/portability/import?mode=replace",
+                data=_zip_upload(),
+                headers={"X-Test-User": "owner"},
+            )
+        )
+        await async_wait_until(
+            lambda: bool(sync._callbacks),
+            describe=lambda: "the Replace import did not wait for the skill sync",
+        )
+        assert applied == []
+        sync.set_result([])
+        response = await await_until(request, what="the Replace import after the skill sync")
+        body = await response.json()
+
+    assert response.status == 200
+    assert body["summary"]["items"] == ["full replace"]
+    assert applied == [True]
+
+
+@pytest.mark.asyncio
+async def test_replace_waits_for_real_skill_publish_before_live_mutation(
+    tmp_path, monkeypatch
+) -> None:
+    module = _handler_module()
+    home = tmp_path / "home"
+    user_skill = home / "skills" / "user-skill"
+    user_skill.mkdir(parents=True)
+    (user_skill / "SKILL.md").write_text("user copy\n", encoding="utf-8")
+    monkeypatch.setenv("KIROCREW_HOME", str(home))
+    monkeypatch.setattr(module, "_sel", lambda: _AuditLog())
+    sync, reached_publish, release_publish = _held_builtin_skill_sync(monkeypatch, home, tmp_path)
+    deleted = _observe_live_skills_deletion(monkeypatch, home)
+
+    try:
+        await async_wait_until(
+            reached_publish.is_set,
+            describe=lambda: "the built-in sync did not reach its no-replace publish",
+        )
+        async with TestClient(TestServer(_make_app(module, _OwnerState(sync)))) as client:
+            request = asyncio.create_task(
+                client.post(
+                    "/api/portability/import?mode=replace",
+                    data=_skills_archive_upload(),
+                    headers={"X-Test-User": "owner"},
+                )
+            )
+            await async_wait_until(
+                lambda: bool(sync._callbacks),
+                describe=lambda: "Replace did not wait for the held built-in publish",
+            )
+            assert deleted == []
+            assert (home / "skills" / "user-skill" / "SKILL.md").is_file()
+
+            release_publish.set()
+            response = await await_until(request, what="Replace after the built-in publish")
+            body = await response.json()
+    finally:
+        release_publish.set()
+        await await_until(sync, what="the released built-in skill sync")
+
+    assert response.status == 200, body
+    assert body["summary"]["items"] == ["full replace"]
+    assert deleted
+    assert (home / "skills" / "archive-skill" / "SKILL.md").is_file()
+    assert not (home / "skills" / "user-skill").exists()
+    assert not (home / "skills" / "startup-skill").exists()
+    _assert_one_complete_skills_rollback(home)
+    assert not [path for path in home.rglob("*") if "sync-stage" in path.name]
+
+
+@pytest.mark.asyncio
+async def test_replace_failure_restores_the_tree_and_keeps_only_recovery_evidence(
+    tmp_path, monkeypatch
+) -> None:
+    from kiro_crew import snapshot as snapshot_facade
+
+    module = _handler_module()
+    home = tmp_path / "home"
+    user_skill = home / "skills" / "user-skill"
+    user_skill.mkdir(parents=True)
+    (user_skill / "SKILL.md").write_text("user copy\n", encoding="utf-8")
+    monkeypatch.setenv("KIROCREW_HOME", str(home))
+    monkeypatch.setattr(module, "_sel", lambda: _AuditLog())
+    sync, reached_publish, release_publish = _held_builtin_skill_sync(monkeypatch, home, tmp_path)
+    deleted = _observe_live_skills_deletion(monkeypatch, home)
+    real_mutations = snapshot_facade._do_replace_mutations
+
+    def fail_after_mutation(*args: Any, **kwargs: Any) -> None:
+        real_mutations(*args, **kwargs)
+        raise OSError("injected failure after live mutation")
+
+    monkeypatch.setattr(snapshot_facade, "_do_replace_mutations", fail_after_mutation)
+    try:
+        await async_wait_until(
+            reached_publish.is_set,
+            describe=lambda: "the built-in sync did not reach its no-replace publish",
+        )
+        async with TestClient(TestServer(_make_app(module, _OwnerState(sync)))) as client:
+            request = asyncio.create_task(
+                client.post(
+                    "/api/portability/import?mode=replace",
+                    data=_skills_archive_upload(),
+                    headers={"X-Test-User": "owner"},
+                )
+            )
+            await async_wait_until(
+                lambda: bool(sync._callbacks),
+                describe=lambda: "Replace did not wait for the held built-in publish",
+            )
+            assert deleted == []
+
+            release_publish.set()
+            response = await await_until(request, what="the failed Replace rollback")
+            body = await response.json()
+    finally:
+        release_publish.set()
+        await await_until(sync, what="the released built-in skill sync")
+
+    assert response.status == 500
+    assert body["code"] == "import_failed"
+    assert deleted
+    assert (home / "skills" / "user-skill" / "SKILL.md").read_text(
+        encoding="utf-8"
+    ) == "user copy\n"
+    assert (home / "skills" / "startup-skill" / "SKILL.md").is_file()
+    assert not (home / "skills" / "archive-skill").exists()
+    _assert_one_complete_skills_rollback(home)
+    assert not [path for path in home.rglob("*") if "sync-stage" in path.name]
 
 
 @pytest.mark.asyncio

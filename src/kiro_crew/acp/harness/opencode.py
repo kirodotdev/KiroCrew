@@ -137,7 +137,7 @@ def _opencode_version_check_remedy() -> str:
         "Kiro Crew runs this check with a time limit and, when one is on, its sandbox, "
         "so it can fail on a busy computer even when a tested release is installed. "
         "Send the message again to retry. If it keeps failing, run "
-        f"'{OPENCODE_BIN} {' '.join(_OPENCODE_VERSION_ARGS)}' and install a tested release "
+        f"'{OPENCODE_BIN} {' '.join(_OPENCODE_VERSION_ARGS)}' and reinstall "
         f"with '{OPENCODE_INSTALL_COMMAND}' if that command fails too."
     )
 
@@ -166,18 +166,20 @@ _OPENCODE_NPM_PACKAGE = "opencode-ai"
 OPENCODE_TESTED_RELEASE = f"{_OPENCODE_TESTED_MAJOR}.x"
 
 
-def opencode_wrong_major_version(opencode_bin: str) -> str:
+def opencode_wrong_major_version(opencode_bin: str) -> str | None:
     """The release an npm install *opencode_bin* runs when its major is not the tested one.
 
-    ``""`` when it is the tested major or its release cannot be read. Read from
-    ``opencode-ai``'s own ``package.json``, never by running the binary: the install
-    row is polled by the dashboard. A build with no manifest (the opencode.ai/install
-    script's binary) answers ``""``, and the launch's version gate still decides.
-    Blocking (small file reads).
+    ``""`` when it is the tested major, ``None`` when its release cannot be read. Read
+    from ``opencode-ai``'s own ``package.json``, never by running the binary: the
+    install row is polled by the dashboard. A build with no manifest (the
+    opencode.ai/install script's binary) answers ``None``, and the launch's version
+    gate still decides. Blocking (small file reads).
     """
     version = launch_mod._node_adapter_manifest_version([opencode_bin], _OPENCODE_NPM_PACKAGE)
-    major = _parse_opencode_major(version) if version else None
-    return version if major is not None and major != _OPENCODE_TESTED_MAJOR else ""
+    major = _parse_opencode_major(version)
+    if major is None:
+        return None
+    return version if major != _OPENCODE_TESTED_MAJOR else ""
 
 
 #: Deliberately NO cache on this answer. The binary resolution next door caches per
@@ -274,7 +276,14 @@ async def _opencode_version_refusal(
     try:
         major = await asyncio.to_thread(_opencode_reported_major, session, version_argv)
     except (OSError, subprocess_mod.SubprocessError) as exc:
-        outcome = version_check_outcome("opencode", exc, time.monotonic() - started)
+        outcome = await asyncio.to_thread(
+            version_check_outcome,
+            "opencode",
+            exc,
+            time.monotonic() - started,
+            cwd=session._spawn_work_dir,
+            record_stderr=session.memory_mode == "persistent",
+        )
         return (
             f"the version check of the resolved binary did not finish ({outcome}), so the "
             f"launch cannot establish it is the tested major {tested}",
@@ -288,6 +297,13 @@ async def _opencode_version_refusal(
             await asyncio.to_thread(launch_mod._unlink_readback_launcher, cleanup)
     if major == tested:
         return "", ""
+    # Not kept for the next start: the release that the remedy installs can lie in another
+    # folder, beside this file, which OpenCode's own installer put here. A check that did
+    # not finish says nothing about this file, so above it stays. A folder is never a file,
+    # so ``resolution_gone`` holds: each start looks again until it finds a program, and a
+    # miss between an uninstall and an install is not cached. With no entry it would be.
+    launch_mod.bump_resolution_generation(ACP_BACKEND_OPENCODE)
+    launch_mod._self_served_bin_caches[ACP_BACKEND_OPENCODE] = (os.sep, "")
     if major is None:
         return (
             "the resolved binary did not report a readable version, so the launch "
@@ -1090,7 +1106,7 @@ class OpencodeLaunch(ProcessAdapter):
             # failed spawn's cleanup runs the same way with it. User-worded and
             # non-transient, like Copilot CLI's version refusal, so every chat
             # surface shows the reason and the remedy instead of its generic
-            # retry text: a respawn probes the same binary and refuses again.
+            # retry text: a respawn refuses again until a tested release is found.
             raise AcpToolGateUnroutable(
                 f"{self.backend} launch refused: {version_issue}. {version_remedy}",
                 transient=False,

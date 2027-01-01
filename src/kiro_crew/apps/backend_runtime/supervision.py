@@ -43,7 +43,8 @@ from kiro_crew.sel import sel
 logger = logging.getLogger(_FACADE)
 
 
-_HEALTH_CHECK_RETRIES = 15
+# The startup poll: one probe at once, then one per interval, 30 seconds in all.
+_HEALTH_CHECK_RETRIES = 16
 _HEALTH_CHECK_INTERVAL = 2.0
 
 # Post-startup liveness watch (see _watch_backend_health). The startup poll above only
@@ -75,6 +76,10 @@ def _health_check_loop(ap: AppProcess, health_path: str) -> AppProcess | None:
     the poll would then promote — or on exhaustion scrub — a backend whose port it never
     probed. Deriving both from the record leaves nothing to disagree.
 
+    The first probe is made at once: a spawn normally returns because its own child holds
+    the listener, so the app's requests and its MCP servers need not wait out an interval
+    for a backend that already answers. The interval then separates the retries.
+
     Returns the record if this call promoted it to healthy, else None (never answered, or
     not the tracked entry).
     """
@@ -82,12 +87,13 @@ def _health_check_loop(ap: AppProcess, health_path: str) -> AppProcess | None:
     port = ap.port
     last = HealthProbeOutcome(None, "no probe completed")
     for attempt in range(_HEALTH_CHECK_RETRIES):
-        time.sleep(_HEALTH_CHECK_INTERVAL)
+        if attempt:
+            time.sleep(_HEALTH_CHECK_INTERVAL)
         with _lock:
             if _processes.get(app_name) is not ap:
                 return None  # replaced or stopped — this poll is a retired generation
         # The ceiling is re-read HERE too, not only by the standing watch. This poll owns
-        # the record for up to `_HEALTH_CHECK_RETRIES * _HEALTH_CHECK_INTERVAL` seconds,
+        # the record for up to `(_HEALTH_CHECK_RETRIES - 1) * _HEALTH_CHECK_INTERVAL` seconds,
         # and the watch does not take over until it ends and then sleeps its own first
         # interval. An operator closing the ceiling during an app's startup is an
         # ordinary race, and without this the spawn would keep polling and could still
@@ -101,6 +107,7 @@ def _health_check_loop(ap: AppProcess, health_path: str) -> AppProcess | None:
         if _revoke_if_ceiling_closed(ap, health_path) != "proceed":
             return None
         last = _health_probe(port, health_path)
+        ap.answered = ap.answered or last.status is not None
         if last.healthy:
             # Health-gated MCP registration: only now that the
             # backend has passed /health do we write its HTTP MCP url (live port) to
@@ -239,7 +246,7 @@ def _revoke_if_ceiling_closed(
     Turning ``agent.apps_allow_third_party`` off has to stop the code it was
     admitting, and the setting has three writers: the dashboard endpoint, which
     sweeps on the falling edge; the CLI; and a text editor. Only the endpoint
-    sweeps, and the boot reconcile in :func:`start_enabled_app_backends` revokes
+    sweeps, and the boot reconcile in :func:`vet_enabled_apps` revokes
     at the NEXT start, so without this a backend admitted solely by the blanket
     flag keeps serving under a ceiling the operator has closed: trust withdrawn
     on paper only, the one failure this control exists to prevent.
@@ -316,7 +323,7 @@ def _revoke_if_ceiling_closed(
         # — so the app's url would stay in mcp.json pointing at a port nothing
         # serves, which breaks EVERY kiro session (connect failure, retries, hard
         # error) until the next boot reconcile. That is the same damage the boot MCP
-        # reconcile in `start_enabled_app_backends` exists to repair. `_demote`
+        # reconcile in `vet_enabled_apps` exists to repair. `_demote`
         # reaches the scrub through `_set_backend_health(healthy=False)`, under the
         # health serialization this thread already uses; the tri-state
         # `mcp_healthy` branch mirrors the exited-backend one, because a demote that

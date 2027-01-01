@@ -127,6 +127,7 @@ class TestAllChats:
             "ok": True,
             "mode": "trust",
             "applied": 2,
+            "later": 0,
             "saved": True,
         }
         assert route.defaults == ["trust"]
@@ -153,6 +154,7 @@ class TestAllChats:
             "ok": True,
             "mode": "off",
             "applied": 0,
+            "later": 0,
             "saved": True,
         }
         assert route.defaults == ["off"]
@@ -1142,7 +1144,7 @@ class TestBangYolo:
         # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
         monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
         monkeypatch.setattr(
-            so.SafetyOverride, "activate", lambda _self, _src: SimpleNamespace(active=False)
+            so.SafetyOverride, "activate", lambda _self, _src, **_kw: SimpleNamespace(active=False)
         )
         await _bang("!yolo on", slack, sessions)
         assert so.ARM_REFUSED_TEXT in _texts(slack)

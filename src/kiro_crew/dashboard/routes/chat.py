@@ -17,11 +17,13 @@ from kiro_crew.dashboard import (
     chat_history_prompts,
     chat_history_search,
     chat_threads,
+    decision_card_face,
     handlers,
     limit_continue,
     queue_edit_hold,
     session_export,
     session_transfer,
+    short_list,
 )
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.handlers.chat_steering import (
@@ -101,6 +103,13 @@ async def api_chat_slot_work_item_patch(request: web.Request) -> web.Response:
     return await remote_work_item.api_chat_slot_work_item_patch(request)
 
 
+async def api_chat_slot_workflow_launch(request: web.Request) -> web.Response:
+    """A chat's Use workflows pick, imported on first use, never at boot."""
+    from kiro_crew.dashboard.handlers import chat_workflow_launch
+
+    return await chat_workflow_launch.api_chat_slot_workflow_launch(request)
+
+
 def register(app: web.Application) -> None:
     """Register the chat routes on *app*."""
     # Chat
@@ -123,6 +132,7 @@ def register(app: web.Application) -> None:
     # Remote-dispatch preview: this crew's headroom for a conductor elsewhere.
     # Owner only; 404 while work_ledger.remote_dispatch is off.
     app.router.add_get("/api/chat/headroom", api_chat_headroom)
+    app.router.add_get("/api/chat/short-list", short_list.api_chat_short_list)
     app.router.add_get("/api/chat/slots", chat.api_chat_slots)
     app.router.add_post("/api/chat/slots", chat.api_chat_slot_create)
     app.router.add_post("/api/chat/slots/cleanup", chat.api_chat_slots_cleanup)
@@ -163,6 +173,14 @@ def register(app: web.Application) -> None:
     )
     app.router.add_get(
         "/api/chat/slots/{slot}/history/counts", chat_history_search.api_chat_slot_history_counts
+    )
+    # An answered decision card's long page, left out of every chat read above.
+    app.router.add_get(
+        "/api/chat/slots/{slot}/answered-card/{card_id}/page",
+        decision_card_face.api_chat_slot_answered_card_page,
+    )
+    app.router.add_get(
+        "/api/chat/slots/{slot}/card-picture/{name}", decision_card_face.api_chat_slot_card_picture
     )
     # The composer's ↑/↓ recall: the last sent prompts (``chat_history_prompts``).
     app.router.add_get(
@@ -243,6 +261,7 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/chat/slots/{slot}/fast", chat.api_chat_slot_fast_mode)
     app.router.add_post("/api/chat/slots/{slot}/auto-mode", chat.api_chat_slot_auto_mode)
     app.router.add_post("/api/chat/slots/{slot}/approve-for-me", chat.api_chat_slot_approve_for_me)
+    app.router.add_post("/api/chat/slots/{slot}/workflow-launch", api_chat_slot_workflow_launch)
     app.router.add_put("/api/chat/slots/{slot}/steering", api_chat_slot_steering_switch)
     app.router.add_post("/api/chat/slots/{slot}/workspace", chat.api_chat_slot_workspace)
     app.router.add_post("/api/chat/slots/{slot}/reload", chat.api_chat_slot_reload)

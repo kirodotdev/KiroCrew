@@ -10,13 +10,16 @@ server that declares ``kirofiles.comment-delta``) is delivered as a
 ``[Resource update]`` frame around that text instead, queued as outside text
 (RFC §4.9.2, "Server-written text").
 
-* **Coalescing.** One window per (session, server, URI), 60 s by default. An
+* **Coalescing.** One window per (session, server, URI), 60 s by default
+  (``mcp_gateway.resource_subscriptions.wake_window_secs``, 0 = no delay). An
   update with no wake for its key in the last window wakes at once and opens the
   window; later updates inside it fold into one wake when it closes. While a wake for that subscription is still
   queued behind a turn, a new update folds into the queued entry and adds
   nothing. A full queue leaves the wake owed: it opens a fresh window on its own
-  and is tried again when that closes.
-* **Budget.** 48 wakes per subscription per UTC day, counted in the
+  and is tried again when that closes. That retry window is never shorter than
+  ``OWED_RETRY_SECS``, so a 0 window does not retry a full queue in a loop.
+* **Budget.** 48 wakes per subscription per UTC day by default
+  (``mcp_gateway.resource_subscriptions.wakes_per_day``, 0 = no limit), counted in the
   subscription record so a restart keeps the count. Each wake is charged before
   it is delivered and given back when it could not be; a store that cannot take
   the charge delivers nothing. The 49th pauses the
@@ -40,6 +43,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Awaitable, Callable, Optional
@@ -50,12 +54,17 @@ from kiro_crew.dashboard import gateway_notice as gn
 from kiro_crew.dashboard import session_control, session_deliver
 from kiro_crew.dashboard.chat_persistence import rehydrate_slot_from_history_async
 from kiro_crew.dashboard.chat_utils import effective_session_key, subagent_event_slot
-from kiro_crew.dashboard.chat_utils_injected_rows import RESOURCE_WAKE_KIND
+from kiro_crew.dashboard.chat_utils_injected_rows import (
+    RESOURCE_INSTRUCTION_META_KEY,
+    RESOURCE_WAKE_KIND,
+    instruction_revision,
+)
 from kiro_crew.dashboard.handlers.mcp_apps import _bounded_label
 from kiro_crew.dashboard.session_owners import session_closure_recorded, session_owned
 from kiro_crew.dashboard.state import (
     WEBHOOK_WAKE_END,
     WEBHOOK_WAKE_PREFIX,
+    _normalize_slot_key,
     load_window_off_loop,
 )
 from kiro_crew.mcp_gateway.backend_wire import _log_safe_identifier, _tool_call_error_text
@@ -67,6 +76,7 @@ from kiro_crew.mcp_gateway.resource_subscriptions import (
     EVENT_UPDATED,
     ResourceEvent,
     ResourceSubscriptionService,
+    SubscriptionMeta,
     _log_safe_exc_info,
     retire_session,
 )
@@ -79,6 +89,8 @@ logger = logging.getLogger(__name__)
 
 #: §4.6: the coalescing window per (session, server, URI).
 COALESCE_WINDOW_SECS = 60.0
+#: The shortest wait before an owed wake is tried again, whatever the window.
+OWED_RETRY_SECS = 60.0
 #: §4.6: delivered wakes per subscription per UTC day.
 WAKES_PER_DAY = 48
 #: The longest one stretch of an owed wake's delay runs before the wall clock is read again.
@@ -271,19 +283,92 @@ def slot_key_for(session_key: str) -> str:
     return subagent_event_slot(session_key)
 
 
-def queued_wake(slot: "_ChatSlot", subscription_id: str, *, covers_read: bool = False) -> bool:
-    """Whether a wake for *subscription_id* is still queued behind *slot*'s turn.
+def own_tab(session_key: str) -> str:
+    """The tab a session key names: the session's own chat, never a result tab that
+    shares the session."""
+    return _normalize_slot_key(session_key)
+
+
+def event_service_on() -> bool:
+    """``mcp_gateway.resource_subscriptions.event_service`` as the live config has it: a
+    subscription then belongs to the session's own chat. Read where it is used, by the
+    subscribe route and by the wakes alike, so the two never disagree."""
+    from kiro_crew.config import live
+
+    cfg = live.snapshot()
+    subs = cfg.mcp_gateway.resource_subscriptions if cfg is not None else None
+    return getattr(subs, "event_service", False) is True
+
+
+def wake_tab(session_key: str) -> str:
+    """The tab a session's resource wakes and notices go to: its own chat while the Event
+    service is switched on, else the published tab (:func:`slot_key_for`)."""
+    return own_tab(session_key) if event_service_on() else slot_key_for(session_key)
+
+
+def queued_wake(
+    slot: "_ChatSlot",
+    subscription_id: str,
+    instruction: Optional[str] = None,
+    *,
+    notice: bool = False,
+    opted_in: bool = False,
+    covers_read: bool = False,
+) -> bool:
+    """Whether a wake for *subscription_id* under *instruction* is still queued.
+
+    A same-id resubscribe replaces the instruction, so an entry rendered under an
+    older one (empty included) does not stand in for a newer update. An entry with
+    no recorded revision (queued before the record existed), or a call that passes
+    no instruction, matches by id alone, so nothing already queued runs twice.
+
+    A steered wake the running turn has not taken yet counts too: it is still
+    owed to that turn, and a turn that ends without it requeues it, so a later
+    update folds into it as it does into a queued entry. With *notice* (a
+    "may have changed" is owed) it counts only when its text already says so,
+    and so does a queued entry of an *opted_in* (steer) subscription, since a
+    steer the turn did not take is requeued as one. Unflagged entries are as before.
+    A steer counts only on a client that echoes consumption when the turn reads it:
+    on one that confirms only at turn end (``steer_needs_loss_recovery``) a pending
+    steer may already be read, so a later update stays owed.
 
     With *covers_read*, only a wake that sends the session to read the resource
     counts: a queued server-text wake (:data:`RESOURCE_DELTA_META_KEY`) says
     nothing needs fetching, so a later URI-only update does not fold into it.
     """
-    return any(
-        entry.get("kind") == RESOURCE_WAKE_KIND
-        and (entry.get("meta") or {}).get("resourceSubscription") == subscription_id
-        and not (covers_read and (entry.get("meta") or {}).get(RESOURCE_DELTA_META_KEY))
-        for entry in getattr(slot, "_queue", ())
+    revision = None if instruction is None else instruction_revision(instruction)
+    automation = getattr(slot, "_steer_automation", {})
+    client = getattr(slot, "_acp_client", None)
+    unread_while_pending = getattr(client, "steer_needs_loss_recovery", False) is not True
+    steered = (
+        (automation.get(message) or {}).get(session_deliver.RESOURCE_STEER_IDENTITY)
+        for message in (getattr(slot, "_pending_steers", ()) if unread_while_pending else ())
+        if not notice or _says_may_have_changed(message)
     )
+    steered = (
+        s
+        for s in steered
+        if not (covers_read and isinstance(s, dict) and s.get(RESOURCE_DELTA_META_KEY))
+    )
+    queued = (
+        entry.get("meta") or {}
+        for entry in getattr(slot, "_queue", ())
+        if entry.get("kind") == RESOURCE_WAKE_KIND
+        and not (notice and opted_in and not _says_may_have_changed(entry.get("content")))
+        and not (covers_read and (entry.get("meta") or {}).get(RESOURCE_DELTA_META_KEY))
+    )
+    for meta in (*queued, *(s for s in steered if isinstance(s, dict))):
+        if meta.get("resourceSubscription") != subscription_id:
+            continue
+        recorded = meta.get(RESOURCE_INSTRUCTION_META_KEY)
+        if recorded is None or revision is None or recorded == revision:
+            return True
+    return False
+
+
+def _says_may_have_changed(text: object) -> bool:
+    """Whether *text*, a wake :func:`build_wake_text` rendered, carries the notice."""
+    return isinstance(text, str) and text.split("\n")[2:3] == [f"- {KIND_MAY_HAVE_CHANGED}"]
 
 
 def _bound_texts(pending: "_Pending") -> None:
@@ -329,6 +414,7 @@ class ResourceWakeDispatcher:
         service: ResourceSubscriptionService,
         state: Callable[[], Optional["DashboardState"]],
         *,
+        slot_key: Optional[Callable[[str], str]] = None,
         window_secs: float = COALESCE_WINDOW_SECS,
         wakes_per_day: int = WAKES_PER_DAY,
         today: Callable[[], str] = utc_day,
@@ -337,7 +423,13 @@ class ResourceWakeDispatcher:
     ) -> None:
         self._service = service
         self._state = state
+        #: The tab a session's wakes and notices go to (:func:`wake_tab`); the Event
+        #: path's own lookups pass :func:`own_tab`.
+        self._slot_key: Callable[[str], str] = slot_key or (lambda key: wake_tab(key))
         self._window = window_secs
+        #: An owed wake's retry window: the configured one, floored so a 0 window
+        #: cannot turn a queue that stays full into a hot retry loop.
+        self._retry_window = max(window_secs, OWED_RETRY_SECS)
         self._limit = wakes_per_day
         self._today = today
         self._sleep = sleep
@@ -382,7 +474,9 @@ class ResourceWakeDispatcher:
         if event.kind not in (EVENT_UPDATED, EVENT_MAY_HAVE_CHANGED):
             return
         # A text is only what is new since the last one, so it never folds away.
-        if not event.text and self._folds_into_queued(key):
+        if not event.text and self._folds_into_queued(
+            key, notice=event.kind == EVENT_MAY_HAVE_CHANGED
+        ):
             return
         pending = self._pending.get(key)
         if pending is None:
@@ -400,6 +494,16 @@ class ResourceWakeDispatcher:
             else:
                 pending.texts.append(event.text)
                 pending.chars += len(event.text)
+
+    def set_timing(self, window_secs: float, wakes_per_day: int) -> None:
+        """Take a new coalescing window and daily limit for the windows armed from now.
+
+        A window already armed fires on the delay it was armed with; the limit is
+        read at each fire, so a lower one pauses the next wake past it.
+        """
+        self._window = window_secs
+        self._retry_window = max(window_secs, OWED_RETRY_SECS)
+        self._limit = wakes_per_day
 
     def window_tasks(self) -> list["asyncio.Task[None]"]:
         """The window tasks now pending, for a caller that waits on them."""
@@ -433,13 +537,20 @@ class ResourceWakeDispatcher:
             return 0.0
         return self._window - max(0.0, elapsed)
 
-    def _arm(self, key: Key, pending: _Pending, *, delay_secs: Optional[float] = None) -> None:
+    def _arm(
+        self,
+        key: Key,
+        pending: _Pending,
+        *,
+        delay_secs: Optional[float] = None,
+    ) -> None:
         # The deadline is read here, when the delay was measured, not when the task
         # first runs: a host suspended in between would otherwise push it past the
         # resume by the whole delay.
         due = None if delay_secs is None else self._now() + timedelta(seconds=delay_secs)
         task = asyncio.create_task(
-            self._window_then_fire(key, delay_secs=delay_secs, due=due), name="mcp-resource-wake"
+            self._window_then_fire(key, delay_secs=delay_secs, due=due),
+            name="mcp-resource-wake",
         )
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
@@ -468,7 +579,11 @@ class ResourceWakeDispatcher:
                 return
 
     async def _window_then_fire(
-        self, key: Key, *, delay_secs: Optional[float] = None, due: Optional[datetime] = None
+        self,
+        key: Key,
+        *,
+        delay_secs: Optional[float] = None,
+        due: Optional[datetime] = None,
     ) -> None:
         if delay_secs is None or due is None:
             await self._sleep(self._window)
@@ -523,6 +638,10 @@ class ResourceWakeDispatcher:
                 if newer.task is not None:
                     newer.task.cancel()
                 self._arm(key, newer, delay_secs=delay_secs)
+            elif newer.task is None:
+                # An update that landed mid-fire: arm it here with the floor, or
+                # the fire's finally arms it with the leading delay, 0 on a 0 window.
+                self._arm(key, newer, delay_secs=self._retry_window)
             return
         owed = _Pending(
             may_have_changed=previous.may_have_changed,
@@ -532,7 +651,10 @@ class ResourceWakeDispatcher:
             dropped=previous.dropped,
         )
         self._pending[key] = owed
-        self._arm(key, owed, delay_secs=delay_secs)
+        if delay_secs is None:
+            self._arm(key, owed, delay_secs=self._retry_window)
+        else:
+            self._arm(key, owed, delay_secs=delay_secs)
 
     def _delay_until_day_after(self, exhausted_day: str) -> float:
         """Seconds until the UTC day after *exhausted_day* starts; 0 once it has.
@@ -549,13 +671,20 @@ class ResourceWakeDispatcher:
         )
         return max(0.0, (resets_at - now).total_seconds())
 
-    def _folds_into_queued(self, key: Key) -> bool:
+    def _folds_into_queued(self, key: Key, *, notice: bool) -> bool:
         state = self._state()
         meta = self._service.subscription(*key)
         if state is None or meta is None:
             return False
-        slot = state.get_slot(slot_key_for(key[0]))
-        return slot is not None and queued_wake(slot, meta.id, covers_read=True)
+        slot = state.get_slot(self._slot_key(key[0]))
+        return slot is not None and queued_wake(
+            slot,
+            meta.id,
+            meta.instruction,
+            notice=notice,
+            opted_in=meta.steer,
+            covers_read=True,
+        )
 
     async def _fire(self, key: Key) -> None:
         """Deliver the owed wake for *key*, or keep it owed."""
@@ -595,46 +724,54 @@ class ResourceWakeDispatcher:
                 return
             await self._retire(state, session_key)
             return
+        notice = pending.may_have_changed or key in self._missed
         # The server's own text carries what is new; a queued wake does not cover it.
         # A window whose texts were all dropped still owes the wake that says so.
         delta = bool(pending.texts) or pending.dropped > 0
-        if not delta and queued_wake(slot, meta.id, covers_read=True):
+        if not delta and queued_wake(
+            slot, meta.id, meta.instruction, notice=notice, opted_in=meta.steer, covers_read=True
+        ):
             return
         day = self._today()
         used = meta.wakes if meta.wake_day == day else 0
-        if used >= self._limit:
+        if self._limit and used >= self._limit:
             self._missed.add(key)
             pending.may_have_changed = True
             self._owe(key, pending, delay_secs=self._delay_until_day_after(day))
             await self._report_budget_pause(state, slot, key, meta.id, day)
             return
-        may_have_changed = pending.may_have_changed or key in self._missed
-        if delta:
-            # The server's texts are the update itself; a Crew-side loss
-            # (``_missed``), or an update in the window without text, is told inside
-            # them so the session reads the resource once.
-            text = build_delta_text(
-                server,
-                meta.id,
-                pending.texts,
-                meta.instruction,
-                may_have_changed=may_have_changed or pending.bare,
-                dropped=pending.dropped,
-                uri=uri,
+        may_have_changed = notice
+
+        def render(sub: SubscriptionMeta) -> str:
+            if delta:
+                # The server's texts are the update itself; a Crew-side loss
+                # (``_missed``), or an update in the window without text, is told inside
+                # them so the session reads the resource once.
+                return build_delta_text(
+                    server,
+                    sub.id,
+                    pending.texts,
+                    sub.instruction,
+                    may_have_changed=may_have_changed or pending.bare,
+                    dropped=pending.dropped,
+                    uri=uri,
+                )
+            return build_wake_text(
+                server, sub.id, uri, sub.instruction, may_have_changed=may_have_changed
             )
-        else:
-            text = build_wake_text(
-                server, meta.id, uri, meta.instruction, may_have_changed=may_have_changed
-            )
+
         # The budget is charged before the wake goes out, so a store that cannot
         # take the charge delivers nothing and the wake stays owed as it was.
         charge = asyncio.create_task(
-            self._service.charge_wake(session_key, server, uri, meta.id, day=day, limit=self._limit)
+            self._service.charge_wake(
+                session_key, server, uri, meta.id, day=day, limit=self._limit or sys.maxsize
+            )
         )
         try:
-            charged = await asyncio.shield(charge)
+            # The day's count; the charged copy beside it is the Event path's.
+            charged = (await asyncio.shield(charge) or (None,))[0]
         except asyncio.CancelledError:
-            charged = await charge
+            charged = (await charge or (None,))[0]
             if charged is not None and charged > 0:
                 await asyncio.shield(self._refund(key, meta.id, day))
             raise
@@ -664,14 +801,21 @@ class ResourceWakeDispatcher:
             else:
                 self._missed.discard(key)
             return
-        if not self._subscription_is_current(key, meta.id):
+        # The charge's await is a window in which a re-subscribe can change the
+        # subscription's steer choice and instruction and keep its id, so the
+        # wake text, the delivery and its bookkeeping read the subscription as it
+        # is now, with no await between.
+        current = self._service.subscription(*key)
+        if current is None or current.id != meta.id:
             await self._refund(key, meta.id, day)
             self._missed.discard(key)
             return
+        meta = current
         if self._service.paused(session_key, server, uri):
             await self._refund(key, meta.id, day)
             self._missed.add(key)
             return
+        text = render(meta)
         try:
             outcome = await session_deliver.deliver(
                 state,
@@ -679,7 +823,13 @@ class ResourceWakeDispatcher:
                 text,
                 # Server texts are queued as outside text (no chat mode); a URI-only
                 # wake is delivered as before.
-                session_deliver.resource(server_label(server), meta.id, delta=delta),
+                session_deliver.resource(
+                    server_label(server),
+                    meta.id,
+                    steer=meta.steer,
+                    instruction_rev=instruction_revision(meta.instruction),
+                    delta=delta,
+                ),
                 admission=session_control.containment_meta(state, slot),
             )
         except asyncio.CancelledError:
@@ -698,9 +848,23 @@ class ResourceWakeDispatcher:
             else:
                 self._missed.discard(key)
             return
-        if outcome == session_deliver.DELIVERED_QUEUED and not queued_wake(slot, meta.id):
+        if outcome == session_deliver.DELIVERED_QUEUED and not queued_wake(
+            slot, meta.id, meta.instruction
+        ):
             # The drain dropped the wake before it could become a turn.
             outcome = session_deliver.NOT_DELIVERED
+        if outcome == session_deliver.DISCARDED:
+            # Gone during the steer call: a person's Force Stop or cancelled card,
+            # or the drain dropping the requeued wake (a stale-wake or containment
+            # sweep). Nothing here tells them apart, so it is given back and not
+            # owed, and while the subscription is current the next wake says the
+            # resource may have changed.
+            await self._refund(key, meta.id, day)
+            if self._subscription_is_current(key, meta.id):
+                self._missed.add(key)
+            else:
+                self._missed.discard(key)
+            return
         if outcome in (session_deliver.QUEUE_FULL, session_deliver.NOT_DELIVERED):
             await self._refund(key, meta.id, day)
             if self._subscription_is_current(key, meta.id):
@@ -709,18 +873,36 @@ class ResourceWakeDispatcher:
                 self._missed.discard(key)
             return
         newer = self._pending.get(key)
-        # A text that arrived during the delivery is not covered by it, nor is any
-        # update that arrived during a server-text wake (which says nothing needs
-        # fetching): still owed.
+        # An update recorded during the delivery's await is covered by this wake
+        # only while the subscription still says what the wake said: after a
+        # same-id resubscribe changed the instruction or the steer choice, it
+        # stays owed on both paths. A steer's await is also a window the queued
+        # path does not have, so a reconnect's may-have-changed wake folded in
+        # during it is not covered either.
+        now = self._service.subscription(*key)
+        same = (
+            now is not None
+            and now.id == meta.id
+            and (now.instruction, now.steer) == (meta.instruction, meta.steer)
+        )
         if (
-            newer is not None
+            same
+            and newer is not None
             and newer.task is None
             and not newer.texts
             and not newer.dropped
             and not delta
+            and not (meta.steer and newer.may_have_changed)
+            and (
+                not meta.steer or queued_wake(slot, meta.id, meta.instruction, opted_in=meta.steer)
+            )
         ):
+            # A steered subscription's wake covers a later update only while it is still
+            # unread in the queue, whatever the delivery outcome: one that already ran
+            # (a requeued steer included) covers nothing that came after it.
             self._pending.pop(key, None)
-        self._missed.discard(key)
+        if not meta.steer or (now is not None and now.id == meta.id):
+            self._missed.discard(key)
         try:
             state.push_slots_update()
         except Exception as exc:  # noqa: BLE001 - a stale sidebar is all this costs
@@ -747,11 +929,12 @@ class ResourceWakeDispatcher:
         meta = self._service.subscription(*key)
         return meta is not None and meta.id == subscription_id
 
-    @staticmethod
-    def _slot_is_current(state: "DashboardState", slot: "_ChatSlot", session_key: str) -> bool:
+    def _slot_is_current(
+        self, state: "DashboardState", slot: "_ChatSlot", session_key: str
+    ) -> bool:
         """Whether *slot* can still take a turn for *session_key* without awaiting."""
         return (
-            state.get_slot(slot_key_for(session_key)) is slot
+            state.get_slot(self._slot_key(session_key)) is slot
             and not slot.is_closing
             and effective_session_key(slot) == session_key
         )
@@ -760,7 +943,7 @@ class ResourceWakeDispatcher:
         self, state: "DashboardState", session_key: str
     ) -> Optional["_ChatSlot"]:
         """The session's slot, rehydrated if it is not loaded; None if closed or gone."""
-        slot_key = slot_key_for(session_key)
+        slot_key = self._slot_key(session_key)
         slot = state.get_slot(slot_key)
         if slot is None:
             if channel_slots.slot_closed_since(state, slot_key, 0.0):

@@ -159,7 +159,9 @@ async def _on_elicitation_request(turn: _ChatTurn, event) -> None:
             )
             await _bg_tasks.tell_linked_thread(turn.state, turn.slot, turn.session_key)
         return
-    await _put_elicitation(turn.state, turn.slot, turn.session_key, turn.client, event, identity)
+    await _put_elicitation(
+        turn.state, turn.slot, turn.session_key, turn.client, event, identity, tell_thread=True
+    )
 
 
 async def _accept_by_grant(turn: _ChatTurn, event, answered_by: str) -> None:
@@ -208,8 +210,12 @@ async def _put_elicitation(
     identity: tuple[str, str] | None,
     *,
     cancelled_reason: str = "turn_cancelled",
+    tell_thread: bool = False,
 ) -> None:
     """Put the elicitation to the user: the card, the wait and what the answer does.
+
+    *tell_thread* (a turn's own elicitation, never an MCP App view's) tells the
+    Slack thread that started the turn (``channel_host.card_notice``).
 
     No turn is needed: an MCP App view's call (``handlers/kas_app_calls.py``) asks
     through here too. *client* is what answers (``answer_elicitation``), and
@@ -287,6 +293,11 @@ async def _put_elicitation(
         question_index.elicitation_opened(
             state, slot, fut, request_id, meta, question_index.clock() + window
         )
+    if tell_thread and window > 0 and "resolved" not in meta:
+        # The server's own words stay here: the line names the kind alone.
+        from kiro_crew.channel_host import card_notice
+
+        card_notice.note_card(slot.key, request_id, card_notice.INPUT_REQUEST)
     action = ELICITATION_CANCEL
     answer: dict | None = None
     # The exit path, tracked where it happens: ``wait_for`` CANCELS the future on

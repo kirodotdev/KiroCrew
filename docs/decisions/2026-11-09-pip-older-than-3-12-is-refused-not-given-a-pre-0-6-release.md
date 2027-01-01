@@ -1,5 +1,6 @@
 # pip on an interpreter older than 3.12 is refused, not given a pre-0.6 release
 
+Summary: Every link on a channel's pip index carries `data-requires-python`; a link published before the attribute existed is stamped `>=3.12` on purpose, so pip on an older interpreter is refused instead of being given a pre-0.6 release.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-09
 

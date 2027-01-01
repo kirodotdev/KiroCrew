@@ -1,5 +1,6 @@
 ---
 title: Interactive actions for the Notification Bridge (B4) — act on a bridged approval, question or mute from the chat transport
+summary: "B4a ([#33749](https://github.com/kirodotdev/KiroCrew/pull/33749)), the B4b audit ([#33815](https://github.com/kirodotdev/KiroCrew/pull/33815)), B4p ([#34064](https://github.com/kirodotdev/KiroCrew/pull/34064)), B4c Slack ([#34474](https://github.com/kirodotdev/KiroCrew/pull/34474)), B4e ([#34822](https://github.com/kirodotdev/KiroCrew/pull/34822)) and the Telegram, Discord and Webex reply paths ([#34565](https://github.com/kirodotdev/KiroCrew/pull/34565), [#36050](https://github.com/kirodotdev/KiroCrew/pull/36050), [#36336](https://github.com/kirodotdev/KiroCrew/pull/36336)) are on main behind the default-off `bridge_approvals` preview (`notifications/bridge_actions.py`, `bridge_reply.py`, `bridge_action_audit.py`). B4f (mute) and B4h (the flag flip) are not built. Re-audited 2026-11-14 against `1d08e941b3`."
 status: partial
 author: rohnkum
 created: 2026-11-08

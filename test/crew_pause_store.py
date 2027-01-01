@@ -6,6 +6,7 @@ test's records never reach another test and the undo restores them.
 
 from __future__ import annotations
 
+import weakref
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,7 @@ def isolate_pause_store(mp: pytest.MonkeyPatch, path: Path) -> Path:
     mp.setattr(crew_pause, "_resuming_roots", set())
     mp.setattr(crew_pause, "_resuming", {})
     mp.setattr(crew_pause, "_unsaved", False)
+    mp.setattr(crew_pause, "_stops", weakref.WeakValueDictionary(), raising=False)
     return path
 
 
@@ -33,5 +35,6 @@ def forget_and_reload() -> None:
     crew_pause._stored = {}
     crew_pause._memory_only = {}
     crew_pause._resuming = {}
+    crew_pause._stops = weakref.WeakValueDictionary()
     crew_pause._loaded_from = None
     crew_pause.load()

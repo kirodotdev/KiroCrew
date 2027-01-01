@@ -14,7 +14,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createTestStore } from './helpers'
 import { ThemeProvider } from '../hooks/useTheme'
-import { clearSwitchSlotGone, toggleActivity } from '../store/chatSlice'
+import { clearSwitchSlotGone, resumeFromHistory, toggleActivity } from '../store/chatSlice'
 import { RECLICK_PANEL_DELAY_MS, cancelReclickPanelToggle } from '../lib/reclickPanelToggle'
 import { loadKeyboardLayout } from '../lib/shortcutRegistry'
 
@@ -258,6 +258,20 @@ describe('ChatSidebar – re-clicking the open chat toggles the side panel', () 
     settle()
     expect(switchSlotMock).toHaveBeenCalledWith({ key: 's1', announceOnMissing: true, gesture: true })
     expect(store.getState().chat.activityOpen).toBe(false)
+  })
+
+  it.each([true, false])('while a closed session opens over the open chat, a click brings that chat back (panel click on: %s)', on => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ sidePanelReclick: on }))
+    try {
+      const store = renderSidebar()
+      // Opening for as long as the test runs, whatever its clock says.
+      act(() => { store.dispatch({ type: resumeFromHistory.pending.type, meta: { requestId: 'r-1', arg: { key: 'dashboard_s9', title: 'Closed' }, startedAt: Number.MAX_SAFE_INTEGER } }) })
+      expect(row('Session 1').title).toBe('')
+      fireEvent.click(row('Session 1'), { detail: 1 })
+      settle()
+      expect(switchSlotMock).toHaveBeenCalledWith({ key: 's1', announceOnMissing: true, gesture: true })
+      expect(store.getState().chat.activityOpen).toBe(false)
+    } finally { localStorage.removeItem('mc-chat-config') }
   })
 
   describe('with Click Active Session to Open and Close Side Panel off', () => {

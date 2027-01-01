@@ -118,7 +118,8 @@ Deny-by-default, in both directions:
   a cross-channel bucket and a group key deliberately does not. The agent answers
   a group without your memory, lessons, chat folder, board tags or the output of
   the hooks on your Hooks page, also when you write in the group's tab on the
-  dashboard. A project you pick for that tab still applies. The output of the
+  dashboard. When it is asked to look them up there, it says that they are left
+  out. A project you pick for that tab still applies. The output of the
   agent's own hooks reaches it when someone writes in the group, not when you write
   in the tab. When a hook refuses a call, the agent is told the reason in the group,
   and in the tab only that a hook refused it. What the engine loads by itself applies
@@ -178,7 +179,7 @@ Deny-by-default, in both directions:
 | `feishu.allowed_open_ids` | `[]` | Who may DM the bot. Empty = nobody. |
 | `feishu.allow_group` | `false` | Serve group chats at all. |
 | `feishu.allowed_group_ids` | `[]` | Which groups, when `allow_group` is on. |
-| `feishu.soft_threshold_pct` | `80` | Context % that prompts you to `/compact` or `/new`. |
+| `feishu.soft_threshold_pct` | `80` | Context % where the bot can suggest `/compact` or `/new`, on a harness that can compact. |
 | `feishu.hard_threshold_pct` | `95` | Context % that forces a compaction. |
 | `feishu.session_folder` | `""` | Sidebar folder for sessions that start here. Empty = unfiled. |
 

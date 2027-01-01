@@ -28,6 +28,7 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew.chat_list_pool import chat_list_pool_off_loop
 from kiro_crew.dashboard.chat_folders_icons import (
     _CHAT_FOLDER_ICON_EPOCHS,
     _CHAT_FOLDER_PENDING_ICON_TASKS,
@@ -40,7 +41,6 @@ from kiro_crew.dashboard.snapshot_commit import (
     slots_with_a_close_in_flight,
 )
 from kiro_crew.dashboard.state import DashboardState
-from kiro_crew.executors import discovery_executor
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -74,7 +74,7 @@ async def delete_empty_bot_subfolder(
     """Delete *fid*, a folder inside a Bot's home, if it is empty; refuse otherwise."""
     loop = asyncio.get_running_loop()
     archived, listed = await loop.run_in_executor(
-        discovery_executor(), archived_folder_counts, state
+        await chat_list_pool_off_loop(), archived_folder_counts, state
     )
     if archived.get(fid, 0):
         return _not_empty("folder still holds archived sessions")
@@ -82,7 +82,7 @@ async def delete_empty_bot_subfolder(
         logger.warning("bot sub-folder delete: session store not listed in full")
         return web.json_response(
             {
-                "error": "archived sessions could not be read, so the folder was not deleted",
+                "error": "Archived sessions could not be read. Try again.",
                 "code": "history_unreadable",
             },
             status=503,
@@ -133,7 +133,7 @@ async def delete_empty_bot_subfolder(
             logger.warning("bot sub-folder delete: cron store unreadable", exc_info=True)
             return web.json_response(
                 {
-                    "error": "scheduled jobs could not be read, so the folder was not deleted",
+                    "error": "Scheduled jobs could not be read. Try again.",
                     "code": "cron_unreadable",
                 },
                 status=503,

@@ -1,5 +1,6 @@
 ---
 title: Show a change or issue title when hovering its source chip
+summary: "Accepted 2026-12-12 by maintainer bolichen97 in [the design sign-off on #49995](https://github.com/kirodotdev/KiroCrew/pull/49995#issuecomment-7656732679). Answers [#49562](https://github.com/kirodotdev/KiroCrew/issues/49562). Built in [#49773](https://github.com/kirodotdev/KiroCrew/pull/49773); nothing of it is on main. Verified at `7033525f3c`: every source chip in `MdAnchorBody` (`MarkdownRenderer.tsx`) sets `title={href}`, so its hover shows the address. #49773 (head `be24bf1e69`) replaces that with an `InstantTip` bubble that shows `<label>: <title>`, read on first hover through owner-only `POST /api/source/title`, with the address as the fallback."
 status: accepted
 author: smeyffret, with Kiro Crew
 created: 2026-12-09

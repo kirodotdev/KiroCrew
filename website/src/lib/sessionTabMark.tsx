@@ -36,20 +36,18 @@ const TAB_MARK_PX = 12
  * tab is waiting on the person, else the status dot. Aria-hidden — the tab's own
  * accessible name states the status word — so a colour-blind or screen-reader
  * user still gets the state from the glyph shape and the name, not the colour.
- * The glyph only replaces the dot's shape: whichever mark is drawn pulses for
- * exactly the states `tabStatusPulses` marks, so an owed approval keeps the
- * pulse it had as a dot.
+ * A glyph is always steady; only a dot of a running tab pulses (`tabStatusPulses`).
  */
 export function sessionTabStatusMark(status: TabStatus, animate = true): ReactNode {
   const kind = tabAttentionKind(status)
-  const pulse = animate && tabStatusPulses(status) ? 'animate-pulse' : ''
   if (kind) {
     return (
-      <span aria-hidden="true" className={`inline-flex shrink-0 ${pulse}`}>
+      <span aria-hidden="true" className="inline-flex shrink-0">
         {attentionGlyph(kind, TAB_MARK_PX)}
       </span>
     )
   }
+  const pulse = animate && tabStatusPulses(status) ? 'animate-pulse' : ''
   return (
     <span
       aria-hidden="true"

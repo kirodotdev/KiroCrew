@@ -1,5 +1,6 @@
 # A Bot's memory card names a lesson by its memory key
 
+Summary: A Bot lists its own lessons with `memory_list` (kind `directive`) and proposes deletes and rule edits on its `crewmate.memory` card by each lesson's existing `lesson.*` memory key, the id the Memory page's edit routes select one lesson by; no new id is stored, no lesson is backfilled, and `learn_remove` / `learn_update` are unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-29
 

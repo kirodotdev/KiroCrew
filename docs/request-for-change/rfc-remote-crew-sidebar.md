@@ -1,5 +1,6 @@
 ---
 title: Remote crews in the chat sidebar — per-machine groups and session ownership
+summary: "Waves 2 and 3 are on main: [#16756](https://github.com/kirodotdev/KiroCrew/pull/16756) (`f97eeefbe3`) groups the Sessions list per machine behind `PREVIEW_INSTANCE_SESSIONS` (`crewGroupsFor` and `crewBadge` in `useInstanceSessions.ts`, *WHY GROUPED AND NOT MERGED*; `chat-sidebar/CrewGroups.tsx`), and [#16757](https://github.com/kirodotdev/KiroCrew/pull/16757) (`c6bfd72dba`) opens a crew row as a window onto the peer's own slot (`chat/crew-window/`). Verified at `9bf943b0f9`. Wave 4 is on main too: [#17662](https://github.com/kirodotdev/KiroCrew/pull/17662) (`c6f9fed4a4`) deletes the turn relay (`remote_relay.py`, `remote_bound_refusal`) and loads every `executor=\"remote\"` slot as a read-only archive (`dashboard/relay_archive.py`, 409 `relay_archive_read_only`). Wave 5 (older peer sessions) is not built"
 status: partial
 author: zejiangg
 created: 2026-10-03

@@ -254,6 +254,25 @@ def point_verdict(
         return PointVerdict(False, _LABEL_UNREADABLE, first)
 
 
+def no_other_app_at(pid: int, point: "tuple[float, float]") -> PointVerdict:
+    """May a later press of a ``global`` click, whose first one went to *pid*, follow at *point*?
+
+    Only a window that is known to be another application's and to hold the point refuses: what
+    opened in *pid* itself, as the menu of the button that was pressed, takes the press as it
+    does a person's. Reads the window server alone. Never raises.
+    """
+    try:
+        x, y = point
+        display = macos_ffi.display_bounds_at(x, y)
+        top = _deciding_window(_Gesture(pid, on_screen_windows()), x, y, display)
+    except Exception:
+        logger.debug("no answer about the window at %s", point, exc_info=True)
+        return PointVerdict(True)
+    if display is None or top is None or top.bounds is None or top.pid == pid:
+        return PointVerdict(True)
+    return PointVerdict(False, f"the topmost window there is {_describe(top)}", point)
+
+
 def window_above_target(
     pid: int, window_id: int, points: "Iterable[tuple[float, float]]"
 ) -> PointVerdict:
@@ -265,6 +284,10 @@ def window_above_target(
     window of *pid* above it whose rectangle contains a point, or whose bounds cannot be
     read, refuses at that point, whatever its layer. Another application's window is
     passed over. A target window missing from the list refuses, and so do no points.
+
+    A target on another Space is not in that list. Then every other window of *pid* counts
+    as above it, in whatever order and wherever it is, since macOS promises no order for
+    windows off the screen (:func:`_own_windows_elsewhere`).
     On a refusal ``label`` is a clause that says why. Never raises.
     """
     first: "tuple[float, float] | None" = None
@@ -273,7 +296,10 @@ def window_above_target(
         if not targets:
             return PointVerdict(False, _LABEL_NO_POINTS)
         first = targets[0]
-        above = _own_windows_above(int(pid), int(window_id), on_screen_windows())
+        shown = on_screen_windows()
+        above = _own_windows_above(int(pid), int(window_id), shown)
+        if above is None:
+            above = _own_windows_elsewhere(int(pid), int(window_id))
         if above is None:
             return PointVerdict(False, _LABEL_TARGET_NOT_LISTED, first)
         for point in targets:
@@ -515,6 +541,27 @@ def _own_windows_above(
     return None
 
 
+def _own_windows_elsewhere(pid: int, window_id: int) -> "list[macos_ffi.WindowInfo] | None":
+    """The other windows of *pid* that can take a click on *window_id*, a window on another
+    Space; ``None`` when it is not on one.
+
+    Those on the screen and those on another Space, of every layer. A helper on no Space is
+    drawn nowhere and takes none.
+    """
+    from kiro_crew.computer_use import macos_skylight  # it reads us through ``apps_macos``
+
+    listed = [w for w in macos_ffi.all_windows() if w.pid == pid]
+    shown = on_screen_windows()  # last, so that a popup that just opened is in it
+    known = {info.window_id for info in shown}
+    rest = [w for w in listed if w.window_id not in known]
+    elsewhere = macos_skylight.on_other_spaces(info.window_id for info in rest)
+    if window_id not in elsewhere:
+        return None
+    return [w for w in shown if w.pid == pid] + [
+        w for w in rest if w.window_id in elsewhere and w.window_id != window_id
+    ]
+
+
 def _accessibility_refusal(gesture: _Gesture, hit: "macos_ffi.AXHit | None") -> str:
     """Why accessibility's answer at a point refuses it, or ``""`` when it agrees."""
     if hit is None:
@@ -608,6 +655,7 @@ __all__ = [
     "SHARING_INDICATOR_SERVICE",
     "SHARING_INDICATOR_WIDTH",
     "PointVerdict",
+    "no_other_app_at",
     "point_verdict",
     "sharing_indicator_ids",
     "window_above_target",

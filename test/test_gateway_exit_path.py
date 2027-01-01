@@ -20,6 +20,7 @@ import functools
 import io
 import logging
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -38,7 +39,12 @@ from kiro_crew import skill_usage
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.slack import gateway as gw
 from kiro_crew.slack import sent_log
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
+from kiro_crew.testing.wait import (
+    FALLBACK_TIMEOUT_SECS,
+    async_wait_until,
+    await_until,
+    default_timeout,
+)
 from kiro_crew.tracing import provider as tracing_provider
 
 
@@ -245,6 +251,269 @@ async def test_the_force_exit_runs_every_force_exit_stop(monkeypatch, seams) -> 
     _join_force_exit(seams)
     assert ran == ["child"]
     seams.compat.hard_exit.assert_called_once_with(0)
+
+
+@pytest.mark.asyncio
+async def test_the_force_exit_runs_the_pre_exec_stops_on_the_loop(monkeypatch, seams) -> None:
+    """A browser harness or an instance tunnel outlives ``hard_exit`` too: its pre-exec
+    stop runs on the gateway's loop, which still turns, before the exit."""
+    from kiro_crew import pre_exec_stops
+
+    monkeypatch.setattr(gw, "logger", MagicMock(name="logger"))
+    loop = asyncio.get_running_loop()
+    ran_on: list[asyncio.AbstractEventLoop] = []
+
+    async def _stop() -> None:
+        ran_on.append(asyncio.get_running_loop())
+        seams.compat.hard_exit.assert_not_called()
+
+    pre_exec_stops.register_pre_exec_stop("Supervised child", _stop)
+    handlers = _install(monkeypatch)
+
+    handlers[signal.SIGINT]()
+    handlers[signal.SIGINT]()
+
+    # Joined off the loop: the stop it runs needs this loop to turn.
+    exits = [t for t in seams.threads if t.name == "kc-force-exit"]
+    assert len(exits) == 1
+    await asyncio.to_thread(exits[0].join, FALLBACK_TIMEOUT_SECS)
+    assert not exits[0].is_alive()
+    assert ran_on == [loop]
+    seams.compat.hard_exit.assert_called_once_with(0)
+
+
+@pytest.mark.asyncio
+async def test_force_exit_stops_on_the_loop_thread_skip_the_loop_ones(monkeypatch) -> None:
+    """Run inline on the loop's own thread, waiting on that loop would block it: the
+    blocking stops still run, the loop ones are left to the graceful exit."""
+    from kiro_crew import pre_exec_stops
+
+    monkeypatch.setattr(pre_exec_stops, "_force_exit_stops", {})
+    stop = AsyncMock(name="pre-exec stop")
+    monkeypatch.setattr(pre_exec_stops, "_stops", {"child": stop})
+    ran: list[str] = []
+    pre_exec_stops.register_force_exit_stop("blocking", lambda: ran.append("blocking"))
+
+    pre_exec_stops.run_force_exit_stops(asyncio.get_running_loop())
+
+    assert ran == ["blocking"]
+    stop.assert_not_called()
+
+
+def test_the_app_backend_sweep_is_a_force_exit_stop() -> None:
+    """Registered at import, so a second signal's ``hard_exit`` cannot leave a
+    tracked backend running under PID 1. In a child process: the floor gives every
+    test an empty registry."""
+    code = (
+        "import kiro_crew.apps.hooks_integration as h, kiro_crew.pre_exec_stops as s\n"
+        "print(s._force_exit_stops.get('App backends') is h.stop_spawned_backends_blocking)\n"
+    )
+    run = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        encoding="utf-8",
+        timeout=default_timeout(),
+    )
+    assert run.stdout.split() == ["True"], run.stderr
+
+
+def test_the_blocking_backend_sweep_stops_every_tracked_backend(monkeypatch) -> None:
+    from kiro_crew.apps import hooks_integration
+
+    stopped: list[str] = []
+    monkeypatch.setattr(hooks_integration, "_backends_to_stop", lambda: ["app"])
+    monkeypatch.setattr(hooks_integration, "stop_app_backend", lambda n: bool(stopped.append(n)))
+
+    hooks_integration.stop_spawned_backends_blocking()
+
+    assert stopped == ["app"]
+
+
+@pytest.mark.asyncio
+async def test_the_force_exit_stops_run_before_the_orphan_sweep(monkeypatch, seams) -> None:
+    """The orphan sweep waits for the session lock with no bound of its own: the
+    child stops start ahead of it, so the deadline cannot fire before them."""
+    from kiro_crew import pre_exec_stops
+
+    monkeypatch.setattr(gw, "logger", MagicMock(name="logger"))
+    order: list[str] = []
+    seams.cleanup.side_effect = lambda **_k: order.append("orphans")
+    pre_exec_stops.register_force_exit_stop("child", lambda: order.append("child"))
+    handlers = _install(monkeypatch)
+
+    handlers[signal.SIGINT]()
+    handlers[signal.SIGINT]()
+
+    _join_force_exit(seams)
+    assert order == ["child", "orphans"]
+
+
+def test_the_exit_sweep_waits_for_a_stop_another_sweep_starts_meanwhile(monkeypatch) -> None:
+    """The graceful sweep can start a backend's stop, which drops its tracking, while
+    the force sweep reads what is tracked: the force sweep still waits for it."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from kiro_crew.apps import hooks_integration
+
+    entered = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    def _stop(_name: str) -> bool:
+        entered.set()
+        release.wait(FALLBACK_TIMEOUT_SECS)
+        finished.set()
+        return True
+
+    monkeypatch.setattr(hooks_integration, "stop_app_backend", _stop)
+    monkeypatch.setattr(hooks_integration, "_unfinished_stops", {})
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="test-graceful-sweep")
+
+    def _tracked() -> list[str]:
+        # The other sweep starts the stop now; once it runs, the backend has left
+        # tracking, and a stop that is running cannot be cancelled.
+        hooks_integration._submit_stop(pool, "app")
+        assert entered.wait(FALLBACK_TIMEOUT_SECS), "the other sweep's stop never started"
+        return []
+
+    await_stops = hooks_integration._await_stops
+
+    async def _awaiting(stops: Any) -> None:
+        release.set()  # the sweep has found the stop; only then may it end
+        await await_stops(stops)
+
+    monkeypatch.setattr(hooks_integration, "_backends_to_stop", _tracked)
+    monkeypatch.setattr(hooks_integration, "_await_stops", _awaiting)
+    try:
+        hooks_integration.stop_spawned_backends_blocking()
+        assert finished.is_set(), "the sweep returned before the stop it should wait for"
+    finally:
+        release.set()
+        pool.shutdown(wait=True)
+
+
+def test_a_backend_another_sweep_is_stopping_is_waited_for_not_stopped_twice(
+    monkeypatch,
+) -> None:
+    """The other sweep can start a backend's stop after this one read it as tracked
+    and before it submits its own. A second stop would find it untracked and return
+    at once; this sweep waits for the first one instead."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from kiro_crew.apps import hooks_integration
+
+    entered = threading.Event()
+    release = threading.Event()
+    calls: list[str] = []
+
+    def _stop(name: str) -> bool:
+        calls.append(name)
+        entered.set()
+        return release.wait(FALLBACK_TIMEOUT_SECS)
+
+    monkeypatch.setattr(hooks_integration, "stop_app_backend", _stop)
+    monkeypatch.setattr(hooks_integration, "_unfinished_stops", {})
+    monkeypatch.setattr(hooks_integration, "_backends_to_stop", lambda: ["app"])
+    graceful = ThreadPoolExecutor(max_workers=1, thread_name_prefix="test-graceful-sweep")
+    real_pool = hooks_integration.ThreadPoolExecutor
+
+    def _pool(*args: Any, **kwargs: Any) -> Any:
+        # Built after this sweep read the tracked backends and the unfinished stops,
+        # before it submits: the other sweep starts its stop right here.
+        hooks_integration._submit_stop(graceful, "app")
+        assert entered.wait(FALLBACK_TIMEOUT_SECS), "the other sweep's stop never started"
+        return real_pool(*args, **kwargs)
+
+    await_stops = hooks_integration._await_stops
+
+    async def _awaiting(stops: Any) -> None:
+        release.set()
+        await await_stops(stops)
+
+    monkeypatch.setattr(hooks_integration, "ThreadPoolExecutor", _pool)
+    monkeypatch.setattr(hooks_integration, "_await_stops", _awaiting)
+    try:
+        hooks_integration.stop_spawned_backends_blocking()
+        assert calls == ["app"]
+    finally:
+        release.set()
+        graceful.shutdown(wait=True)
+
+
+def test_a_stop_another_sweep_only_queued_is_replaced_not_awaited(monkeypatch) -> None:
+    """A stop queued on a saturated pool has signalled nothing and may never run:
+    the exit sweep cancels it and stops the backend on its own worker."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from kiro_crew.apps import hooks_integration
+
+    unblock = threading.Event()
+    calls: list[str] = []
+    queued: list[Any] = []
+    monkeypatch.setattr(hooks_integration, "stop_app_backend", lambda n: bool(calls.append(n)))
+    monkeypatch.setattr(hooks_integration, "_unfinished_stops", {})
+    monkeypatch.setattr(hooks_integration, "_backends_to_stop", lambda: ["app"])
+    saturated = ThreadPoolExecutor(max_workers=1, thread_name_prefix="test-saturated-pool")
+    saturated.submit(unblock.wait, FALLBACK_TIMEOUT_SECS)
+    real_pool = hooks_integration.ThreadPoolExecutor
+
+    def _pool(*args: Any, **kwargs: Any) -> Any:
+        # The other sweep queues its stop behind the busy worker right here.
+        queued.append(hooks_integration._submit_stop(saturated, "app"))
+        return real_pool(*args, **kwargs)
+
+    monkeypatch.setattr(hooks_integration, "ThreadPoolExecutor", _pool)
+    try:
+        hooks_integration.stop_spawned_backends_blocking()
+        assert calls == ["app"]
+        assert queued[0].cancelled()
+    finally:
+        unblock.set()
+        saturated.shutdown(wait=True)
+
+
+def test_a_stop_on_an_exit_sweeps_own_pool_is_never_cancelled(monkeypatch) -> None:
+    """Another sweep that finds an exit sweep's own stop still queued shares it: a
+    cancel would end the exit sweep's wait while the live stop sat elsewhere."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from kiro_crew.apps import hooks_integration
+
+    unblock = threading.Event()
+    monkeypatch.setattr(hooks_integration, "stop_app_backend", lambda _n: True)
+    monkeypatch.setattr(hooks_integration, "_unfinished_stops", {})
+    # The exit sweep's own pool, its worker held so the stop is still queued.
+    own = ThreadPoolExecutor(max_workers=1, thread_name_prefix="test-exit-pool")
+    own.submit(unblock.wait, FALLBACK_TIMEOUT_SECS)
+    shared = ThreadPoolExecutor(max_workers=1, thread_name_prefix="test-shared-pool")
+    try:
+        exit_stop = hooks_integration._submit_stop(own, "app", own_pool=True)
+        assert hooks_integration._submit_stop(shared, "app") is exit_stop
+        assert hooks_integration._submit_stop(shared, "app", own_pool=True) is exit_stop
+        assert not exit_stop.cancelled()
+    finally:
+        unblock.set()
+        own.shutdown(wait=True)
+        shared.shutdown(wait=True)
+
+
+def test_the_force_exit_ledger_flush_is_bounded(monkeypatch) -> None:
+    """A ledger writer stuck in I/O cannot hold the force exit past the flush's bound."""
+    stuck, done = threading.Event(), threading.Event()
+
+    def _write() -> bool:
+        stuck.wait(FALLBACK_TIMEOUT_SECS)
+        done.set()
+        return True
+
+    monkeypatch.setattr(skill_usage, "flush_all_for_shutdown", _write)
+    # The stuck write is held by an event, never by time.
+    monkeypatch.setattr(skill_usage, "SHUTDOWN_FLUSH_SECS", 0.01)  # flake-ok: the bound under test
+    try:
+        skill_usage.flush_all_for_force_exit()
+        assert not done.is_set(), "the force exit waited for the stuck write"
+    finally:
+        stuck.set()
 
 
 @pytest.mark.asyncio
@@ -754,13 +1023,15 @@ async def test_a_deadline_in_the_autonudge_drain_names_the_drain_after_the_cut_t
     names its own steps; the one timeout line still names the drain."""
     from slack_gateway_helpers import _make_orchestrator, _mock_sessions
 
-    from kiro_crew.dashboard import restart_resume
+    from kiro_crew.dashboard import crash_marks, restart_resume
     from kiro_crew.platform import policy_distribution
 
     _graceful_exit_seams(monkeypatch)
-    # A zero budget cuts at the stop's first wait. With the resume record stubbed and
-    # the policy refresher's stop failing at import, nothing before the drain waits.
+    # A zero budget cuts at the stop's first wait. With the stop mark and the resume
+    # record stubbed and the policy refresher's stop failing at import, nothing before
+    # the drain waits.
     monkeypatch.setattr(gw, "GRACEFUL_SHUTDOWN_SECS", 0)
+    monkeypatch.setattr(crash_marks, "mark_planned_exit", AsyncMock())
     monkeypatch.setattr(restart_resume, "record_running_slots", AsyncMock())
     monkeypatch.delattr(policy_distribution, "stop_refresher")
     orch = _make_orchestrator(test_mode=True)
@@ -785,6 +1056,95 @@ async def test_a_deadline_in_the_autonudge_drain_names_the_drain_after_the_cut_t
     assert line.exc_info is not None and isinstance(line.exc_info[1], TimeoutError)
     # The cut teardown ran after the deadline and renamed the step.
     assert orch._shutdown_step == "stopping cron"
+
+
+@pytest.mark.asyncio
+async def test_the_stop_mark_goes_down_before_any_record(monkeypatch, seams) -> None:
+    """A kill during the stop is then no crash for the next start."""
+    from slack_gateway_helpers import _make_orchestrator, _mock_sessions
+
+    from kiro_crew.dashboard import crash_marks, restart_resume
+
+    _graceful_exit_seams(monkeypatch)
+    calls: list[str] = []
+
+    async def _note(what: str, *_a: Any, **_kw: Any) -> None:
+        calls.append(what)
+
+    monkeypatch.setattr(crash_marks, "mark_planned_exit", lambda: _note("mark"))
+    monkeypatch.setattr(restart_resume, "record_running_slots", lambda *a, **k: _note("chats"))
+    orch = _make_orchestrator(test_mode=True)
+    orch.sessions = _mock_sessions()
+
+    await orch._shutdown_and_exit()
+
+    assert calls == ["mark", "chats"]  # no dashboard here, so no wake record
+
+
+@pytest.mark.asyncio
+async def test_the_exit_path_waits_for_a_connection_renewal(monkeypatch, seams) -> None:
+    from kiro_crew.connections import renewal_tasks
+
+    monkeypatch.setattr(renewal_tasks, "_running", set())
+    monkeypatch.setattr(gw, "drain_sign_in_refresher", AsyncMock())
+    started, answered, order = asyncio.Event(), asyncio.Event(), []
+
+    async def _renewal() -> None:
+        started.set()
+        await answered.wait()
+        for _ in range(3):  # the vault write takes a few more turns of the loop
+            await asyncio.to_thread(lambda: None)
+        order.append("stored")
+
+    renewal = asyncio.create_task(renewal_tasks.run_to_end(_renewal()))
+    await await_until(started)
+    no_exit = _NoExitOs()
+    no_exit._exit = MagicMock(side_effect=lambda _code: order.append("exit"))
+    monkeypatch.setattr(gw, "os", no_exit)
+    orch = _bare_orchestrator()
+    orch._shutdown = AsyncMock(side_effect=answered.set)
+    waits: list[float] = []
+    drain = renewal_tasks.drain_renewals
+
+    async def _drain(timeout: float = renewal_tasks.RENEWAL_DRAIN_SECS) -> None:
+        waits.append(timeout)
+        await drain(timeout)
+
+    monkeypatch.setattr(renewal_tasks, "drain_renewals", _drain)
+    await orch._shutdown_and_exit()
+    await renewal
+    assert order == ["stored", "exit"]
+    # What is left of a bound that is inside the shutdown's own.
+    assert len(waits) == 1 and 0 < waits[0] <= renewal_tasks.RENEWAL_DRAIN_SECS
+    assert renewal_tasks.RENEWAL_DRAIN_SECS < gw.GRACEFUL_SHUTDOWN_SECS
+
+
+@pytest.mark.asyncio
+async def test_a_renewal_asked_for_during_the_graceful_stop_is_not_started(
+    monkeypatch, seams
+) -> None:
+    from kiro_crew.connections import renewal_tasks
+    from kiro_crew.connections.crew_oauth import CrewOAuthError
+
+    monkeypatch.setattr(renewal_tasks, "_running", set())
+    monkeypatch.setattr(renewal_tasks, "_closed_by", set())
+    monkeypatch.setattr(gw, "drain_sign_in_refresher", AsyncMock())
+    monkeypatch.setattr(gw, "os", _NoExitOs())
+    refused: list[str] = []
+
+    async def _renewal() -> None:
+        raise AssertionError("a renewal started after the exit began")
+
+    async def _stop_asks_for_a_renewal() -> None:
+        try:
+            await renewal_tasks.run_to_end(_renewal())
+        except CrewOAuthError as exc:
+            refused.append(exc.code)
+
+    orch = _bare_orchestrator()
+    orch._shutdown = _stop_asks_for_a_renewal
+    await orch._shutdown_and_exit()
+    assert refused == ["gateway_restarting"]
 
 
 @pytest.mark.asyncio
@@ -993,10 +1353,7 @@ async def test_the_exit_sweep_waits_for_a_stop_the_cleanup_hook_left_running(
     tracked = [["slow-app"], []]
 
     def _names() -> list[str]:
-        names = tracked.pop(0)
-        if not names:
-            release.set()  # the exit sweep has looked; only then may the stop end
-        return names
+        return tracked.pop(0)
 
     def _stop(name: str) -> bool:
         started.set()
@@ -1009,6 +1366,13 @@ async def test_the_exit_sweep_waits_for_a_stop_the_cleanup_hook_left_running(
     await hooks_integration._stop_spawned_backends()
     await async_wait_until(started.is_set, describe=lambda: "the cleanup stop never started")
     monkeypatch.setattr(hooks_integration, "_BACKEND_STOP_BUDGET_SECS", FALLBACK_TIMEOUT_SECS)
+    await_stops = hooks_integration._await_stops
+
+    async def _awaiting(stops: Any) -> None:
+        release.set()  # the exit sweep has found the stop; only then may it end
+        await await_stops(stops)
+
+    monkeypatch.setattr(hooks_integration, "_await_stops", _awaiting)
 
     with caplog.at_level(logging.INFO, logger=hooks_integration.logger.name):
         await hooks_integration.stop_spawned_backends_at_exit()

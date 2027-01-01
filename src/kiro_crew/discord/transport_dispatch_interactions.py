@@ -127,6 +127,12 @@ async def on_interaction(self: DiscordDispatcher, itx: "DiscordInteraction") -> 
         return
     # Auth first (deny-by-default short-circuit).
     if not authorized:
+        if not itx.is_command:
+            from kiro_crew.discord import change_card_actions
+
+            # Dropped silently like every press from off the roster; a change card's
+            # is recorded too.
+            change_card_actions.audit_off_roster(itx)
         if itx.is_message_command:
             # Silent, like every interaction from a caller off the roster, and
             # like Slack's message shortcut: the caller learns nothing. The entry
@@ -293,6 +299,15 @@ async def on_interaction(self: DiscordDispatcher, itx: "DiscordInteraction") -> 
             )
         return
 
+    # Change card: "kc_card_<op>_r<revision>_<card_id>" on a card this gateway posted where the
+    # owner's own message asked for it. Only the owner's press runs; anyone else's is
+    # refused privately and audited (``discord.change_card_actions``).
+    from kiro_crew.discord import change_card_actions
+
+    if change_card_actions.is_card_action(data):
+        await change_card_actions.handle_press(self, itx)
+        return
+
     # Session picker: "s:<nonce>:<index>". The controller binds the nonce
     # to the owner, channel, message, TTL, and exact server-side choice list.
     # Guild-side refusal is defence in depth: show_picker already refuses
@@ -316,6 +331,18 @@ async def on_interaction(self: DiscordDispatcher, itx: "DiscordInteraction") -> 
         body = data[2:]
         head, _, flag = body.rpartition(":")
         rid, _, nonce = head.rpartition(":")
+        from kiro_crew.messaging.spawn_approval_delivery import OWNER_QUESTION_PREFIX
+
+        if rid.startswith(OWNER_QUESTION_PREFIX) and not self._is_owner(itx.user_id):
+            # An owner question is the owner's to answer, Deny too: the prompt stays.
+            sel().log_api_access(
+                caller=itx.user_id or "unknown",
+                operation="discord.owner_question",
+                outcome="denied",
+                source="discord",
+                error="not_owner",
+            )
+            return
         # Only the owner approves a tool; anyone else's press is a Deny. In a
         # shared thread the owner's own prompt is visible to every member.
         approved = flag == "1" and self._is_owner(itx.user_id)

@@ -603,3 +603,83 @@ async def test_a_record_write_failure_still_cuts_over_and_restore_has_no_record(
     assert res["ok"] is False and res["code"] == "restore_no_installer_record"
     assert (host["pointer"].read_text(), host["launcher"].read_text()) == before
     assert not _kills(calls)
+
+
+@pytest.mark.asyncio
+async def test_a_record_write_failure_drops_an_older_record_so_restore_refuses(
+    monkeypatch, host, tmp_path
+):
+    """An older record names a launcher the installer has since replaced: a failed
+    write of the newer one must not leave it for Restore to write back."""
+    older = tmp_path / "older" / "kirocrew"
+    older.parent.mkdir()
+    older.write_text("#!/bin/sh\n")
+    older.chmod(0o755)
+    live_target.ensure_staging_dir()
+    host["record"].write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "live_program": str(host["launcher"]),
+                "content": render_live_program(str(older)),
+            }
+        )
+    )
+    host["record"].chmod(0o600)
+
+    def boom(*_a, **_k):
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(installer_launcher, "atomic_write", boom)
+    await _cutover(monkeypatch, host)
+    assert not host["record"].exists()
+
+    before = host["pointer"].read_text(), host["launcher"].read_text()
+    calls = _launchctl(monkeypatch)
+    res = await restore_installed._restore_installed()
+    assert res["ok"] is False and res["code"] == "restore_no_installer_record"
+    assert (host["pointer"].read_text(), host["launcher"].read_text()) == before
+    assert str(older) not in host["launcher"].read_text()
+    assert not _kills(calls)
+
+
+def test_a_refused_staging_directory_keeps_the_record(monkeypatch, host, tmp_path):
+    """The staging-directory check refusing is not a failed write: nothing is deleted
+    through the directory it refused."""
+    older = tmp_path / "older" / "kirocrew"
+    older.parent.mkdir()
+    older.write_text("#!/bin/sh\n")
+    older.chmod(0o755)
+    live_target.ensure_staging_dir()
+    host["record"].write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "live_program": str(host["launcher"]),
+                "content": render_live_program(str(older)),
+            }
+        )
+    )
+    host["record"].chmod(0o600)
+
+    def refuse():
+        raise OSError("the staging directory is not owner-only")
+
+    monkeypatch.setattr(live_target, "ensure_staging_dir", refuse)
+    with pytest.raises(OSError):
+        installer_launcher.record_first_cutover(host["launcher"], host["installer"])
+    assert host["record"].exists()
+
+
+def test_a_record_with_a_second_link_is_dropped(monkeypatch, host, tmp_path):
+    """The link check after the write routes through the same handler."""
+    real_atomic_write = installer_launcher.atomic_write
+
+    def write_then_link(dest, *args, **kwargs):
+        real_atomic_write(dest, *args, **kwargs)
+        os.link(dest, tmp_path / "second-link")
+
+    monkeypatch.setattr(installer_launcher, "atomic_write", write_then_link)
+    with pytest.raises(OSError):
+        installer_launcher.record_first_cutover(host["launcher"], host["installer"])
+    assert not host["record"].exists()

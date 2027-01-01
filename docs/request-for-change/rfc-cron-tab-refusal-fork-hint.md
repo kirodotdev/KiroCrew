@@ -1,5 +1,6 @@
 ---
 title: A cron tab that hits a cron-profile refusal offers a Fork button
+summary: "Accepted 2026-12-18 by maintainer bolichen97 in [the approval of #49672](https://github.com/kirodotdev/KiroCrew/pull/49672#pullrequestreview-6408914406). Answers item 4 of [#33992](https://github.com/kirodotdev/KiroCrew/issues/33992). Phase 1 is built: a person's composer reply in a cron tab that the cron surface profile refuses shows a fixed hint with a Fork button on the refused call (`cron_fork_offer.py`, `CronForkHint.tsx`); the refusal and the cron profile are unchanged."
 status: implemented
 author: smeyffret, with kirocrew
 created: 2026-12-08

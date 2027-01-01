@@ -64,12 +64,19 @@ from kiro_crew import _facade_mirror
 # catches an omission.
 NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
     {
+        # An owner question's name with invisible characters is redacted before they are
+        # escaped, since the escaped form of a split credential would pass the display
+        # redactor. It returns the text to the card's facts; each carrier redacts and sends.
+        "owner_actions/request_kinds.py",
         # The cut a channel's inbound text takes: `row_cut.py` redacts it by the
         # transcript's own rule to find where a cut parts a credential, and
         # `channel_host/deliver.py` does the same for an event's JSON, each string
         # decoded. Neither sends anything; the turn's row is redacted where it is read.
         "row_cut.py",
         "channel_host/deliver.py",
+        # A routine's name, which a model wrote, is redacted before it becomes its chat's
+        # title and notice. It sends nothing; each surface that shows a chat redacts too.
+        "dashboard/desktop_routine.py",
         # The output seams' table and scope: it applies no redactor and
         # emits nothing; the call-site scan matches the seam names its prose
         # lists (`redact(x)`, `redact_log_via_context`).
@@ -89,6 +96,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # The cron MCP-check note reads a text as the bell will store it, to choose
         # which jobs to name; it keeps and emits none of it.
         "notifications/cron_mcp_check_note.py",
+        # A wake's event leaves out a model or version name the redactor would change: it
+        # compares the two and gives the name as it was, or none.
+        "dashboard/turn_end_event.py",
         # Search matches the redacted text shown in results; it emits nothing.
         "search_shown_text.py",
         # The SEL's memo of short strings its full pass left unchanged: it calls the
@@ -139,6 +149,11 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # operation/resources fields of a pre-handler denial (the SEL audit STORE,
         # not a logging handler). It redacts an audit record, not agent-output egress.
         "dashboard/server_runtime/security_middleware.py",
+        # Log-only: `_refuse` masks the pane-relay capability out of the SEL
+        # resources field of a refusal on the trusted-front port (the SEL audit
+        # STORE, not a logging handler). It redacts an audit record, not
+        # agent-output egress.
+        "dashboard/trusted_front.py",
         # Pure helper: `value_row` redacts a held env value's JSON before it builds
         # the NAME=value pairs of the Claude settings row. It emits nothing; the
         # notice row it feeds (`append_and_surface`) is the egress.
@@ -506,6 +521,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "subagent_manager/stop_hooks.py",
         "subagent_manager/terminal.py",
         "subagent_manager/turn_session.py",
+        # Redacts only to compare two spellings of a report; ``run_turn`` redacts and
+        # sends the one it keeps.
+        "subagent_manager/turn_support.py",
         # The other owners composed onto the ``subagent.py`` namespace hold moved
         # redactor calls; they add no transport or audience either.
         "subagent_parts/admission_surface.py",
@@ -654,6 +672,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # turn. A hook process is not an audience: nothing is emitted to a reader here.
         "cron_service/turn_hooks.py",
         "cli_chat_spec_hooks.py",
+        # A workflow step's Stop fire scrubs the reply before a local hook script reads
+        # it on stdin, as cron_service/turn_hooks.py does for a cron turn. A hook
+        # process is not an audience: nothing is emitted to a reader here.
+        "workflows/step_hooks.py",
         # ``autonudge_service/store_loader.py``'s ``_load`` credential-scrubs a persisted
         # ``banner`` in memory and attempts to persist the masked value back, so a banner
         # written to the store out-of-band (a hand-edited file, or a direct
@@ -731,6 +753,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "acp/_dispatch_parts/session_update_parser.py",
         "acp/_dispatch_parts/surfaced_text.py",
         "acp/_dispatch_parts/tool_result_events.py",
+        # The whole-output pass of those tool-result builders, run in a worker thread;
+        # it returns the facts to them and sends nothing.
+        "acp/tool_output_facts.py",
         # An approval's reason, redacted as it is read off the call; its callers are the sinks.
         "agent_sdk/tool_input.py",
         # The client's owners: code that was acp/client.py's own, scrubbing the
@@ -808,6 +833,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "acp/session_handle_native_children.py",
         "acp/session_handle_permissions.py",
         "acp/session_handle_turn.py",
+        # Redacts the shown input of the listing a KAS folder round becomes, as the
+        # permission builder redacts an input it renders; the event reaches people
+        # through the permission request's sinks, which are registered.
+        "acp/kas_folder_round.py",
         # Redacts the tool title of the security-event row for a call KAS approved
         # on its own; the row goes to the security event log, not to an output.
         "acp/kas_approve_for_me.py",
@@ -865,7 +894,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # redactor calls, moved verbatim, under the facade's existing non-egress
         # classification; the split adds no egress path.
         "dashboard/chat_api/agent_switch.py",
-        "dashboard/chat_api/chat_send.py",
         # ``chat_send``'s sandboxed send steps, split out for the file-line cap: the
         # agent-origin redaction moved verbatim, under the same classification.
         "dashboard/sandboxed_chat_send.py",
@@ -873,8 +901,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/chat_api/pending_context.py",
         "dashboard/chat_api/resume.py",
         "dashboard/chat_api/resume_window.py",
+        "dashboard/chat_api/send_row_meta.py",
         "dashboard/chat_api/slot_create.py",
         "dashboard/chat_api/slot_detail.py",
+        "dashboard/first_stage_chat.py",  # slot_detail's functions again, for a staged start
         "dashboard/chat_api/slot_note.py",
         "dashboard/chat_api/slot_settings.py",
         # Owners composed into dashboard/session_control.py, their redactor calls
@@ -1030,6 +1060,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/state_parts/slot_turns.py",
         "dashboard/state_parts/slots_frame.py",
         "dashboard/state_parts/transcript_rows.py",
+        # A closed chat's waiting message that is longer than one note: redacted before it
+        # is cut, so no secret is split. Each note is redacted again by the bell it goes to.
+        "dashboard/slot_close_handoff.py",
         # Owners extracted from dashboard/handlers/source_providers.py, which keeps
         # the HTTP handlers. They redact provider data before it is cached or
         # returned through those handlers, but they add no logical egress path:
@@ -1091,6 +1124,12 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # A refresh type the redactor would rewrite is refused at save: the redactor is
         # the test, and the refusal names the type by its redacted spelling only.
         "artifact_store/dashboard_refresh.py",
+        # A summary field's model text is scrubbed before it is written to the Bot's
+        # crew log as a dashboard record; the module opens no other output path.
+        "dashboard/page_summaries.py",
+        # A summary name the redactor would rewrite is refused at save, named by its
+        # redacted spelling only; the module opens no output path.
+        "artifact_store/dashboard_summaries.py",
         "dashboard/handlers/members_roster.py",
         "dashboard/handlers/members_drawer.py",
         "dashboard/handlers/artifacts_parts/artifact_comments.py",
@@ -1153,6 +1192,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/handlers/taskrunner.py",
         "dashboard/handlers/terminal.py",
         "dashboard/handlers/themes.py",
+        "dashboard/handlers/themes_install.py",
         "dashboard/handlers/webapp_preview.py",
         "dashboard/handlers_project.py",
         # The spawn and Slack workspace owners composed into ``dashboard/handlers/messaging.py``:
@@ -1421,6 +1461,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # controls that could have split a credential: the same inbound sanitizer
         # on the way into the capability catalog, not an output boundary.
         "dashboard/handlers/member_capability_catalog.py",
+        # The list of MCP sources: an edition names its own source, and that name and
+        # address are masked as the search results above are.
+        "dashboard/handlers/mcp_sources.py",
         # Inbound provider sanitization: check identities are stripped of URLs and
         # credentials before they enter canonical monitor state. The controller's
         # later agent-session injection is the registered output boundary.
@@ -1429,10 +1472,12 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # Computer use: the redaction pass runs on third-party desktop content
         # (window titles, accessibility values) on its way INTO the model's
         # context, exactly like the MCP tool-result paths above. `policy.py` owns
-        # the single pass, `render.py` ends every renderer with it, and `tools.py`
-        # applies it to the error string. The user-visible surface for all three is
+        # the single pass, `credential_fields.py` runs it on the texts of a tree before
+        # any is cut, `render.py` ends every renderer with it, and `tools.py`
+        # applies it to the error string. The user-visible surface for all of them is
         # the dashboard/Slack transcript, which is a registered sink.
         "computer_use/policy.py",
+        "computer_use/credential_fields.py",
         "computer_use/render.py",
         "computer_use/tools.py",
         # The same pass on a dialog's desktop-supplied title, in the note naming that
@@ -1443,10 +1488,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # flat sentence that quotes the desktop): the same pass on desktop content on
         # its way into the model's context, shown on the same transcript.
         "computer_use/tools_shape.py",
-        # The same pass on the same window, as the rows a fast desktop run reads: on their
-        # way to the decision gate, whose own scrub runs before anything is sent, and into
-        # the chat's last line, which is a registered sink.
-        "computer_use/structured.py",
         # The desktop agent's ask runs the same pass on the front app's desktop-supplied
         # name and window title as it builds the request context it seats on the
         # desktop chat: the way into the model's context, never a transcript row; the

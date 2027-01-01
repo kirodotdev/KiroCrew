@@ -45,6 +45,7 @@ from typing import Any
 from urllib.parse import parse_qsl
 
 from kiro_crew.shared_crew.teammate_rules import (
+    ROUTINES_START,
     OwnerRule,
     owner_rule_for,
     owner_rule_for_config_key,
@@ -60,6 +61,7 @@ __all__ = [
     "is_shared_crew_teammate",
     "is_ssm_guest_request",
     "is_terminal_request",
+    "owner_only_config_key_refusal",
     "may_ask_bot_undo",
     "owner_rule_of",
     "principal_id_of",
@@ -79,6 +81,22 @@ def is_admission_config_key(path: str) -> bool:
     """Whether config key *path* opens a listener or a tunnel, or is an allow-list."""
     rule = owner_rule_for_config_key(path)
     return rule is not None and rule.action == "config.access"
+
+
+def owner_only_config_key_refusal(key: str) -> str | None:
+    """Why config key *key* is the machine owner's to write, or ``None`` when it is not.
+
+    The one answer the config route (``core_config_patch``) and a change card's press
+    (``change_cards_press_rules``) give everyone but the machine owner.
+    """
+    rule = owner_rule_for_config_key(key)
+    if rule is None:
+        return None
+    if key == "instances" or key.startswith("instances."):
+        return "only the Crew owner can manage remote crews"
+    if rule.action == "config.access":
+        return "only the Crew owner can change who may reach this Crew"
+    return "only the Crew owner can change this security setting"
 
 
 def owner_rule_of(request: Any) -> OwnerRule | None:
@@ -214,12 +232,17 @@ def teammate_may_run_plan(plan: Any, op: str, *, own_card: bool) -> bool:
     """Whether a teammate may take every step of a change card's *plan*.
 
     The steps are read against the owner-only table. One owner-only step is theirs: the
-    Undo of a card they applied deletes the Bot that card made.
+    Undo of a card they applied deletes the Bot that card made. A step on a job is left to the
+    job's own handler, which the step reaches as this teammate's request: ``ROUTINES_START``
+    matches every job's path and holds for a routine alone. No other row is, one with
+    ``held_in`` included.
     """
     for step in plan if isinstance(plan, list) else ():
         path, _, query = str(step.get("path") or "").partition("?")
         rule = owner_rule_for(str(step.get("method") or ""), path, query=dict(parse_qsl(query)))
-        if rule is not None and not (own_card and op == "undo" and rule.action == "bot.delete"):
+        if rule is None or rule.action == ROUTINES_START:
+            continue
+        if not (own_card and op == "undo" and rule.action == "bot.delete"):
             return False
     return True
 

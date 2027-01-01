@@ -10,7 +10,8 @@ sign in too. Two halves, both here:
   and resolves the key with ``usable_key``), so the hand-over and a pod's boot cannot
   disagree. ``""`` otherwise. It reads ``.env`` and never exports the key.
 * :func:`save_pod_key_here` on the new host: saves the key and the mode the way the
-  host's own ``POST /api/pods/sign-in`` does: every refusal before the first write, the
+  host's own ``POST /api/pods/sign-in`` does, under the same key-save lock
+  (``dashboard/handlers/key_save_txn.py``): every refusal before the first write, the
   mode written only when it changes, ``.env`` at 0600 under its lock, the mode put back
   when the ``.env`` write fails, one ``pods.sign_in.save`` row in the Security Event
   Log, never the key.
@@ -146,7 +147,11 @@ def pod_key_to_send() -> str:
     if pods is None:
         return ""
     try:
-        if pods.launch_owns_key():
+        from kiro_crew.config import launch_cred_keys
+        from kiro_crew.config.loader_credentials import CRED_POD_KIRO_API_KEY
+
+        # A line a container launch wrote, this start or an earlier one, is not saved.
+        if pods.launch_owns_key() or launch_cred_keys.launch_set(CRED_POD_KIRO_API_KEY):
             return ""
         return str(pods.pods_key() or "")
     except Exception:  # noqa: BLE001 - an unreadable key is no key
@@ -164,7 +169,8 @@ def save_pod_key_here(key: str, mode: str) -> tuple[str, str]:
     Returns ``("", "")`` once saved, else ``(code, sentence)`` with nothing changed:
     ``pods_sign_in_unsupported``, ``invalid_mode``, ``invalid_key``, ``no_key``,
     ``launch_key``, ``config_unreadable``, ``locked``, ``local_override``,
-    ``config_write_failed`` or ``env_write_failed``. Every refusal comes before the first
+    ``config_write_failed``, ``env_write_failed`` or ``busy`` (the key-save lock, held by
+    another save past its wait). Every refusal comes before the first
     write, and the mode is written only when it changes, as the route does.
     """
     pods = _pod_sign_in()
@@ -180,6 +186,21 @@ def save_pod_key_here(key: str, mode: str) -> tuple[str, str]:
         return "no_key", "No pod could sign in with that key."
     if pods.launch_owns_key():
         return "launch_key", "The container's launch sets the Kiro API key for pods."
+    from kiro_crew.dashboard.handlers import key_save_txn
+
+    try:
+        # The lock the host's own routes take: its reads, both writes and the rollback.
+        with key_save_txn.held():
+            return _save_held(pods, key, mode)
+    except key_save_txn.LockUnavailable:
+        logger.warning("pod sign-in: could not take the key-save lock")
+        return "busy", "Another sign-in save is running. Try again."
+
+
+def _save_held(pods: PodSignIn, key: str, mode: str) -> tuple[str, str]:
+    """:func:`save_pod_key_here` from its first read on, under the key-save lock."""
+    from kiro_crew.dashboard.handlers import key_save_txn
+
     try:
         changes = () if pods.saved_mode() == mode else ("sign_in",)
     except Exception as exc:  # noqa: BLE001 - nothing is written on an unread setting
@@ -193,8 +214,10 @@ def save_pod_key_here(key: str, mode: str) -> tuple[str, str]:
             body = {}
         return str(body.get("code") or "locked"), str(body.get("error") or "")
     before: Any = None
+    env: dict[str, str | None] = {pods.key_name: key}
     try:
         if changes:
+            key_save_txn.begin("pods", {"sign_in": mode}, env)
             before = pods.write_mode(mode)
     except Exception as exc:  # noqa: BLE001 - any failed write is the same answer
         logger.warning("pod sign-in: could not save the mode (%s)", type(exc).__name__)
@@ -202,15 +225,17 @@ def save_pod_key_here(key: str, mode: str) -> tuple[str, str]:
     try:
         from kiro_crew.dashboard.handlers.messaging import _write_env_updates
 
-        _write_env_updates({pods.key_name: key})
+        _write_env_updates(env)
     except Exception as exc:  # noqa: BLE001 - the mode is put back below
         logger.warning("pod sign-in: could not write the .env file (%s)", type(exc).__name__)
         if changes:
             try:
                 # Only a mode that still holds what this save wrote goes back, as the route's.
                 pods.restore_mode(before, {"sign_in": mode})
+                key_save_txn.end()
             except Exception as undo:  # noqa: BLE001 - the first failure is what is reported
                 logger.warning("pod sign-in: could not put the mode back (%s)", type(undo).__name__)
         return "env_write_failed", "Could not save the key."
+    key_save_txn.end()
     pods.audit(AUDIT_CALLER, "save", "success", f"mode={mode} key=replaced")
     return "", ""

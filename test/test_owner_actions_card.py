@@ -91,7 +91,7 @@ def test_the_attach_card_says_its_risk_once_and_the_step_names_the_request() -> 
     card_kind.build_preview(_params(), {}, out)
     # An attach card says what attaching does once: the ssh facts are rows, and the risk
     # sentence is the body's (in the owner's language), not the title's too.
-    assert out["title"] == "Fleet asks to run a pod on b@box."
+    assert out["title"] == "Let Fleet run a pod, a copy of Kiro Crew that does its work, on b@box."
     assert "can read and change" not in out["title"]
     rows = {c["label"]: c["after"] for c in out["changes"]}
     assert rows["App"] == "Fleet" and rows["SSH user"] == "builder"
@@ -155,14 +155,20 @@ def test_the_carrier_raises_the_card_in_the_asking_chat(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(
-    "status,declined", [("cancelled", True), ("expired", True), ("pending", False)]
+    "rec,state,code",
+    [
+        ({"status": "cancelled", "result": {"declined": True}}, "declined", None),
+        ({"status": "cancelled"}, "owner_no_answer", "card_closed"),
+        ({"status": "expired"}, "owner_no_answer", "card_closed"),
+        ({"status": "pending"}, None, None),
+    ],
 )
-def test_a_card_that_ended_unpressed_is_the_owners_no(monkeypatch, status, declined) -> None:
-    store = SimpleNamespace(get=lambda cid: {"status": status})
-    monkeypatch.setattr("kiro_crew.dashboard.change_cards.card_store_for", lambda state: store)
+def test_a_card_is_the_owners_no_only_when_they_declined_it(monkeypatch, rec, state, code) -> None:
+    store = SimpleNamespace(get=lambda cid: rec, committed=lambda cid: True)
+    monkeypatch.setattr("kiro_crew.dashboard.change_cards.card_store_for", lambda _state: store)
     req = cards._request_from_card(_card())
     ended = asyncio.run(cards.CARRIER.still_open(SimpleNamespace(), req))
-    assert (ended is not None and ended["state"] == flow.DECLINED) is declined
+    assert (ended and ended["state"], ended and ended.get("code")) == (state, code)
 
 
 # ── the press ──

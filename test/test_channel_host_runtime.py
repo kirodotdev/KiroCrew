@@ -24,6 +24,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
+from kiro_crew import crew_pause
 from kiro_crew.channel_host import boot, deliver, host, settings, shim
 from kiro_crew.channel_host.mcp_http import ChannelServerError, McpHttpClient
 from kiro_crew.config.loader_config import KiroCrewConfig
@@ -1138,6 +1139,35 @@ class TestListenerOfAnotherUser:
                 pass
         assert [c["headers"]["Authorization"] for c in seen] == ["Bearer k", "Bearer k"]
 
+    @pytest.mark.asyncio
+    async def test_a_call_as_a_bot_uses_that_bot_s_action_key(self, tmp_path: Path) -> None:
+        """``bot_call`` reaches the server with the bot's own action key, never the UI
+        key, and refuses before any request when the server or the bot is not there."""
+        seen: list[dict[str, Any]] = []
+
+        async def deliver(*_args: Any) -> bool:
+            return True
+
+        channel_host = host.ChannelHost([_spec()], tmp_path, deliver, dict)
+        server = channel_host.server("chat")
+        assert server is not None
+        bot = next(iter(server.action_keys))
+        with pytest.raises(OSError, match="not running"):
+            await channel_host.bot_call("chat", bot, "reply_in_thread", {})
+        async with TestServer(_mcp_app([_text('{"ok": true}')], seen, asyncio.Event())) as srv:
+            server.port = srv.port
+            server.ready.set()
+            with pytest.raises(OSError, match="not running"):
+                await channel_host.bot_call("chat", "nobody", "reply_in_thread", {})
+            assert seen == []
+            got = await channel_host.bot_call("chat", bot, "reply_in_thread", {"text": "hi"})
+        assert got == {"ok": True}
+        keys = {c["headers"]["Authorization"] for c in seen}
+        assert keys == {f"Bearer {server.action_keys[bot]}"}
+        assert f"Bearer {server.ui_key}" not in keys
+        call = seen[-1]["body"]
+        assert (call["method"], call["params"]["name"]) == ("tools/call", "reply_in_thread")
+
     def test_the_facade_writes_nothing_to_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from kiro_crew.channel_host.facade_bridge import ChannelBridge
 
@@ -1248,7 +1278,15 @@ class TestBootWiring:
         trusted_turns: list[bool] = []
 
         async def deliver_to_session(
-            get_state: Any, session_key: str, text: str, *, trusted: bool, hold_under_grants: bool
+            get_state: Any,
+            session_key: str,
+            text: str,
+            *,
+            trusted: bool,
+            hold_under_grants: bool,
+            replies_to: frozenset = frozenset(),
+            row_meta: Any = None,
+            on_turn: Any = None,
         ) -> bool:
             # Kiro Workflows is off here, so a chat message is held under no grant.
             assert hold_under_grants is False
@@ -1445,7 +1483,13 @@ class TestDeliverLookups:
         async def stop_slot_turn(state: Any, slot: Any, **kw: Any) -> None:
             stopped.append((slot, kw))
 
-        slots = {"busy": SimpleNamespace(running=True), "idle": SimpleNamespace(running=False)}
+        slots = {
+            "busy": SimpleNamespace(key="busy", running=True, _turn_generation=3),
+            "idle": SimpleNamespace(key="idle", running=False, _turn_generation=3),
+            "elsewhere": SimpleNamespace(
+                key="elsewhere", running=False, linked_turn_running=True, _turn_generation=3
+            ),
+        }
 
         async def resolve(state: Any, key: str) -> Any:
             return slots.get(key)
@@ -1455,9 +1499,14 @@ class TestDeliverLookups:
         state = SimpleNamespace()
         await deliver.stop_session(lambda: None, "busy")
         await deliver.stop_session(lambda: state, "idle")
+        await deliver.stop_session(lambda: state, "elsewhere")
         await deliver.stop_session(lambda: state, "missing")
         await deliver.stop_session(lambda: state, "busy")
         assert stopped == [(slots["busy"], {"source": "channel_server", "escalate": False})]
+        # A person's Stop: Resume all continues neither the turn it ended nor the one a
+        # pause had stopped before it. A turn it did not reach is not marked.
+        marked = [crew_pause.stop_pressed(slot) for slot in slots.values()]
+        assert marked == [True, True, False]
 
     @pytest.mark.asyncio
     async def test_a_close_that_begins_during_a_failed_save_is_waited_out(
@@ -1551,7 +1600,10 @@ class TestUntrustedPeerTurn:
         )
         await asyncio.wait_for(slot.started, 30)
         assert outcome == session_deliver.DELIVERED_TURN
-        assert runs == [{"_sound_automation": True, "_card_origin": True}]
+        # No channel conversation named, so the turn may reply nowhere without asking.
+        assert runs == [
+            {"_sound_automation": True, "_card_origin": True, "_channel_replies": frozenset()}
+        ]
         assert metas[0][CARD_ORIGIN_META_KEY] is True
 
 

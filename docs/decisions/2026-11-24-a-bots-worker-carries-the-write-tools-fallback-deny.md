@@ -1,5 +1,6 @@
 # A Bot's worker carries the write tool's fallback deny
 
+Summary: A Bot's worker also carries the agent's `toolsSettings.write.fallbackAction` when it is a deny (or the default), so a write-tool call no `allowedPaths` entry covers is refused unasked, as on an ordinary KAS session; any other value and every other refused key stay refused by name. Supersedes, for this key only, parts of the 2026-11-02, 2026-11-06 and 2026-11-13 worker entries.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-24
 Supersedes: 2026-11-13-a-bots-worker-carries-the-agents-tool-grants.md (in part: "including the refusal of every other `toolsSettings` key", for the write tool's `fallbackAction` only); 2026-11-02-a-crewmates-worker-carries-its-template-policy.md (in part: "every other `toolsSettings` key, in any form, is refused with its name", for the write tool's `fallbackAction` only); 2026-11-06-a-bots-worker-carries-its-templates-subagent-allowlist.md (in part: "every other key outside the allowlist are still refused with their names", for the write tool's `fallbackAction` only)

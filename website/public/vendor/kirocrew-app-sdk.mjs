@@ -34,10 +34,14 @@ export const {
   useKeepAlive,
   // Mark a declared control a guide may point at (level 80).
   useGuideTarget,
+  // Guide steps the page starts itself, and the app's own drawing of a guide (level 128).
+  AppGuide, useGuideUi,
   // Show a hover card's chat link on the routed page instead of moving to /chat (level 86).
   useClaimChatLinks,
   // Hold an app send that waits for drafts while the page keeps one (level 95).
   useDraftReport,
+  // What a chat the app's declaration covers is doing (level 125).
+  useChatActivity,
   // A startup app's own box beside the docked composer's send button (level 99).
   useComposerSpots,
   // The live view of the app's own slot, take over and hand back, coordinates (level 11).

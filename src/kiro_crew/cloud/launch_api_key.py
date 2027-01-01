@@ -23,9 +23,8 @@ SIGNIN_DEVICE_CODE = "device_code"
 SIGNIN_API_KEY = "api_key"
 #: Every mode a job may carry.
 SIGNIN_MODES = (SIGNIN_DEVICE_CODE, SIGNIN_API_KEY)
-#: What a request may name: a mode, or skip the sign-in.
+#: How a launch that skips the sign-in reads (``sign_in`` in the host view).
 SIGN_IN_SKIP = "skip"
-SIGN_IN_CHOICES = (SIGNIN_DEVICE_CODE, SIGNIN_API_KEY, SIGN_IN_SKIP)
 
 #: Refused at launch: this computer has no usable saved key.
 NO_SAVED_KEY = "no_saved_key"
@@ -38,6 +37,11 @@ UNSUPPORTED = "api_key_sign_in_unsupported"
 UNSUPPORTED_TEXT = "This lane cannot sign its hosts in with a Kiro API key."
 
 SIGNED_IN_DETAIL = "Signed in with this computer's Kiro API key."
+#: The step's detail when a restart left the launch knowing its stack by name only.
+BY_NAME_DETAIL = (
+    "Kiro Crew restarted before it kept this host's stack id, so it does not send the "
+    "Kiro API key to a stack found by name. Sign the host in from its card."
+)
 FAILED_DETAIL = "Could not hand over the Kiro API key. Sign the host in from its card."
 
 
@@ -45,12 +49,17 @@ def saved_key() -> str:
     """The ``KIRO_API_KEY`` in this computer's ``.env``, or ``""``. Blocking; never raises.
 
     Only the data home's ``.env``: the key the owner saved, not one the gateway's own
-    launch happens to carry. A value the Settings form would refuse counts as none.
+    launch happens to carry, nor a line a container launch wrote, this start or an
+    earlier one (``config/launch_cred_keys.py``). A value the Settings form would refuse
+    counts as none.
     """
     try:
+        from kiro_crew.config import launch_cred_keys
         from kiro_crew.config.loader import CRED_KIRO_API_KEY, read_env_file_credential
         from kiro_crew.dashboard.handlers.kas_api_key import key_problem
 
+        if launch_cred_keys.launch_set(CRED_KIRO_API_KEY):
+            return ""
         key = read_env_file_credential(CRED_KIRO_API_KEY).strip()
         return "" if key_problem(key) else key
     except Exception:  # noqa: BLE001 - an unreadable key is no key
@@ -63,17 +72,16 @@ def has_saved_key() -> bool:
 
 
 def sign_in_choice(value: object, skip_signin: bool) -> tuple[bool, str]:
-    """``(skip, mode)`` for a request's ``sign_in``; ``None`` leaves *skip_signin* to decide.
+    """``(skip, mode)``: ``sign_in="api_key"`` signs in with the key, ``None`` leaves
+    *skip_signin* to choose between a skip and the device code.
 
-    Raises :class:`ValueError` for anything but ``None`` or one of :data:`SIGN_IN_CHOICES`.
+    Raises :class:`ValueError` for anything but ``None`` or ``"api_key"``.
     """
     if value is None:
         return skip_signin, SIGNIN_DEVICE_CODE
-    if not isinstance(value, str) or value not in SIGN_IN_CHOICES:
-        raise ValueError(f"sign_in must be one of {', '.join(SIGN_IN_CHOICES)}")
-    if value == SIGN_IN_SKIP:
-        return True, SIGNIN_DEVICE_CODE
-    return False, value
+    if value != SIGNIN_API_KEY:
+        raise ValueError('sign_in must be "api_key"; skip_signin decides the rest')
+    return False, SIGNIN_API_KEY
 
 
 def _takes_keyword(method: Any, name: str) -> bool:
@@ -103,12 +111,14 @@ class ApiKeySignin:
     ports: list = []
     error = ""
 
-    def __init__(self, engine: Any, job: Any) -> None:
+    def __init__(self, engine: Any, job: Any, *, refuse: str = "") -> None:
         from kiro_crew.cloud import pod_key_seam
 
         self.signed_in = False
         self.pod_key_sent = False
-        self.detail = FAILED_DETAIL
+        self.detail = refuse or FAILED_DETAIL
+        if refuse:
+            return
         key = saved_key()
         if not key:
             self.detail = NO_SAVED_KEY_TEXT

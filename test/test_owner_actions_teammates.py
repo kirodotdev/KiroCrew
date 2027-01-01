@@ -169,6 +169,7 @@ def test_a_yes_with_no_presser_runs_as_the_turns_sender(monkeypatch) -> None:
         return 201, {"ok": True}
 
     monkeypatch.setattr(flow, "_may_ask", lambda app, kind, args: _yes())
+    monkeypatch.setattr("kiro_crew.apps.manager.is_app_enabled", lambda app: True)
     monkeypatch.setattr(executor, "perform", perform)
     req = flow.OwnerRequest(
         id="r1",

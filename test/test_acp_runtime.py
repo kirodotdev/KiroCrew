@@ -238,6 +238,8 @@ def kas_readiness_wire(monkeypatch, tmp_path):
                 assert name in wire_names
                 element = next(e for e in request["params"]["mcpServers"] if e["name"] == name)
                 assert element["type"] == "stdio"
+                # What the engine passes on of one tool answer (``mcp_reply_limit``).
+                answer_limit = {"name": "KIROCREW_TOOL_REPLY_LIMIT", "value": "29999"}
                 # The resume path owns its array, so its session token rides on
                 # the hoisted element; create_session is handed an explicit array
                 # here, which mints none.
@@ -249,7 +251,7 @@ def kas_readiness_wire(monkeypatch, tmp_path):
                 ]
                 if not tokens:
                     assert element["command"] == projected["mcpServers"][name]["command"]
-                    assert element["env"] == declared_env
+                    assert element["env"] == [*declared_env, answer_limit]
                     continue
                 # A tokened element launches the managed invocation, never the
                 # spec's (KAS spawns it; gatewayd's own-binary check never runs).
@@ -262,7 +264,9 @@ def kas_readiness_wire(monkeypatch, tmp_path):
                     p
                     for p in declared_env
                     if p["name"] in ("KIROCREW_PORT", "KIROCREW_SESSION_KEY")
-                ] + [{"name": k, "value": v} for k, v in _managed_mcp_env().items()]
+                ] + [{"name": k, "value": v} for k, v in _managed_mcp_env().items()] + [
+                    answer_limit
+                ]
         if pre_ready:
             status("connected")
             tags("kirocrew-core", "kirocrew-dashboard")
@@ -1376,11 +1380,11 @@ async def test_permission_answer_waits_for_shared_answer_capacity_then_answers()
 
 @pytest.mark.asyncio
 async def test_ownerless_response_with_null_result_is_not_answered():
-    """An id-carrying frame with NO method is a response, not a request.
+    """A frame with an id, a result member and NO method is a response, not a request.
 
-    A response whose result is null slips past the result/error routing check;
-    it must not be mistaken for an ownerless request and answered -32601 —
-    that would inject a spurious error reply for an id the backend owns.
+    A response whose result is null must not be mistaken for an ownerless
+    request and answered -32601 — that would inject a spurious error reply for
+    an id the backend owns.
     """
     rt, reader, proc = _make_runtime()
     _register(rt, "sA")

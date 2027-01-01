@@ -104,6 +104,14 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "channel inherits redaction from this one egress.",
     ),
     (
+        "Slack line for a card a channel server turn waits on",
+        "channel_host/card_notice.py",
+        "A label for a tool approval or a host-exec grant card (the tool's name, the "
+        "app's name) posted in the Slack thread the turn came from: redact_credentials "
+        "and the URL scanner before it is cut to one short line. A question's or an "
+        "input request's text and every call's input stay in the dashboard.",
+    ),
+    (
         "Approval prompt of a channel turn",
         "messaging/late_cards.py",
         "The fields a channel's approval card shows: the tool's title, its input, the "
@@ -293,6 +301,21 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "Duplex voice session",
         "dashboard/duplex_voice.py",
         "What the person said, and each sentence a voice provider is given to read, are redacted.",
+    ),
+    (
+        "Live voice conversation",
+        "dashboard/live_voice.py",
+        "What the person and the voice model say is redacted before it is shown or kept.",
+    ),
+    (
+        "Live voice tasks",
+        "dashboard/live_voice_tasks.py",
+        "Names, results and messages a voice model gets or sends are redacted.",
+    ),
+    (
+        "Live voice answer asked for again",
+        "duplex_nova_conversation.py",
+        "An answer of the voice model is redacted before it is sent back to be said in Chinese.",
     ),
     (
         "Voice provider's own description",
@@ -961,10 +984,29 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "signed and stored, since the inbox may be a service on another machine.",
     ),
     (
+        "Nudge loops run on the schedules' engine",
+        "scheduling/loops.py",
+        "The message of a loop job passes the URL and credential redactors before it is "
+        "signed and stored, as a schedule's text does, since its wake goes to the same inbox.",
+    ),
+    (
         "MCP event subscriptions a chat holds",
         "events/mcp_source.py",
         "The instruction of a `subscribe` call passes the URL and credential redactors before "
         "it is stored and sent with each wake, since the inbox may be a service on another "
         "machine.",
+    ),
+    (
+        "Gated pull-request watch notices",
+        "dashboard/mcp_watch_turns.py",
+        'A judge notice of a `monitor_start(deliver: "events")` watch passes the URL and '
+        "credential redactors before it is written to the chat as a notice row.",
+    ),
+    (
+        "Gated pull-request watch wakes",
+        "events/pr_watch_gated.py",
+        "The body of a gated watch's wake, the session-ledger snapshot included, passes the "
+        "URL and credential redactors before it is stored in the outbox and sent to the "
+        "chat's inbox.",
     ),
 )

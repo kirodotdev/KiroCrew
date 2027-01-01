@@ -10,12 +10,14 @@ and reprs name.
 from __future__ import annotations
 
 import asyncio
+import time
+from collections import deque
 from collections.abc import Callable
 from functools import partial
 from typing import Any
 
 from kiro_crew._facade_bindings import own_methods
-from kiro_crew.acp import batch_guard, kas_wire
+from kiro_crew.acp import batch_guard, kas_steer_move, kas_wire
 from kiro_crew.acp import session_handle_agent_turns as _sh_agent_turns
 from kiro_crew.acp import session_handle_claude_children as _sh_claude_children
 from kiro_crew.acp import session_handle_compaction as _sh_compaction
@@ -25,6 +27,7 @@ from kiro_crew.acp import session_handle_harness_surfaces as _sh_surfaces
 from kiro_crew.acp import session_handle_kas as _sh_kas
 from kiro_crew.acp import session_handle_lifecycle as _sh_lifecycle
 from kiro_crew.acp import session_handle_mcp as _sh_mcp
+from kiro_crew.acp import session_handle_mcp_ask as _sh_mcp_ask
 from kiro_crew.acp import session_handle_model_selection as _sh_models
 from kiro_crew.acp import session_handle_native_children as _sh_children
 from kiro_crew.acp import session_handle_permissions as _sh_permissions
@@ -38,6 +41,7 @@ from kiro_crew.acp.compaction_summary import CompactionSummaries
 from kiro_crew.acp.elicitation import ElicitationRequest
 from kiro_crew.acp.engine_fallback import EngineFallbackTracker
 from kiro_crew.acp.liveness import (
+    VERDICT_WORKING,
     InFlightToolTracker,
     InteractiveClassification,
     LivenessOracle,
@@ -66,6 +70,7 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
     steering_advertised,
 )
+from kiro_crew.mcp_server_policy import StartedServers
 from kiro_crew.recovery.ladder import InfraError
 from kiro_crew.security import StreamRedactor
 
@@ -83,6 +88,7 @@ _MEMBER_OWNERS = frozenset(
         "kiro_crew.acp.session_handle_kas",
         "kiro_crew.acp.session_handle_lifecycle",
         "kiro_crew.acp.session_handle_mcp",
+        "kiro_crew.acp.session_handle_mcp_ask",
         "kiro_crew.acp.session_handle_model_selection",
         "kiro_crew.acp.session_handle_native_children",
         "kiro_crew.acp.session_handle_permissions",
@@ -161,9 +167,9 @@ class AcpSessionHandle:
     wait_mounted_mcp = _sh_mcp.wait_mounted_mcp
     _note_mcp_sign_in_status = _sh_mcp._note_mcp_sign_in_status
     _probe_mcp_sign_in = _sh_mcp._probe_mcp_sign_in
-    _offer_mcp_sign_in = _sh_mcp._offer_mcp_sign_in
-    want_mcp_sign_in_named = _sh_mcp.want_mcp_sign_in_named
-    _match_mcp_sign_in_ask = _sh_mcp._match_mcp_sign_in_ask
+    _offer_mcp_sign_in = _sh_mcp_ask._offer_mcp_sign_in
+    want_mcp_sign_in_named = _sh_mcp_ask.want_mcp_sign_in_named
+    _match_mcp_sign_in_ask = _sh_mcp_ask._match_mcp_sign_in_ask
     _sync_mcp_reattempting = _sh_mcp._sync_mcp_reattempting
     _runtime_reattempts_mcp = _sh_mcp._runtime_reattempts_mcp
     _reattempt_failed_mcp_servers = _sh_mcp._reattempt_failed_mcp_servers
@@ -336,6 +342,7 @@ class AcpSessionHandle:
     agent_turn_pending = _sh_agent_turns.agent_turn_pending
     _take_agent_turn_frames = _sh_agent_turns._take_agent_turn_frames
     _rearm_agent_turn = _sh_agent_turns._rearm_agent_turn
+    _hold_job_wake_frame = _sh_agent_turns._hold_job_wake_frame
     stream_unsolicited = _sh_agent_turns.stream_unsolicited
     # The per-turn event loop: ``kiro_crew.acp.session_handle_dispatch``.
     _dispatch_events = _sh_dispatch._dispatch_events
@@ -495,6 +502,9 @@ class AcpSessionHandle:
         # scan looks at its sockets. Empty means no server can be found, which
         # keeps the whole-tree sample and the full window.
         self._mcp_launches: dict[str, tuple[tuple[str, ...], ...]] = {}
+        # The final ``mcpServers`` array this session sent, beside the roster: a
+        # channel reply is matched against the facade it holds (``reply_grant``).
+        self._mcp_wire_servers: list[dict[str, Any]] = []
         # The servers the session declared with a ``url``, recorded beside the
         # roster: an MCP call on one of them gets the network silence bound
         # (``acp.tool_silence``), any other MCP call the stdio one.
@@ -534,6 +544,7 @@ class AcpSessionHandle:
         self._oracle = LivenessOracle(
             sample_min_secs=self._watchdog.wellness_sample_secs,
             cleanup_tenancy=lambda: self._runtime.session_tenancy(self._session_id),
+            cleanup_session_id=lambda: self._session_id,
             sandbox_wrapped_by_crew=lambda: self._runtime.sandbox_wrapped_by_crew,
             engine_is_child=lambda: self._runtime.engine_is_child,
             server_launches=self._remote_flat_launches,
@@ -592,6 +603,8 @@ class AcpSessionHandle:
         self._native_child_requests: dict[str, str] = {}
         # Last monotonic ts a WORKING-verdict deferral was logged (rate limit).
         self._working_logged_ts = _WORKING_NEVER_LOGGED
+        # When the watchdog last held off because the oracle saw the turn work.
+        self._working_seen_ts = _WORKING_NEVER_LOGGED
         # Terminal compaction status captured by compact() while draining its
         # own prompt turn (kiro-cli may emit _kiro.dev/compaction/status
         # BEFORE end_turn). wait_for_compaction() consumes it first so the
@@ -612,6 +625,10 @@ class AcpSessionHandle:
         # never resolves, so the ``session/prompt`` request goes unanswered, which
         # leaves this armed for ``_settle_codex_compaction`` at the turn's terminal.
         self._codex_compaction_pending: bool | str = False
+        # codex-acp's bare ``Codex turn failed.`` answer to this turn, as plain
+        # text, set just before the dispatch loop raises it: the turn's own
+        # held error text, when there is one, names the cause instead.
+        self._codex_bare_failure: dict[str, Any] | None = None
         # Native ``compaction_update`` lifecycle per id: duplicate terminals and
         # late starts are dropped against it. Lives as long as the handle.
         self._native_compaction_states = NativeCompactionStates()
@@ -631,6 +648,15 @@ class AcpSessionHandle:
         # it to tell "the turn the steer was aimed at" from a newer one of ours
         # (see ``_steer_via_steering_request``).
         self._prompt_starts = 0
+        # A person's steers the model has not read, each as (its turn by that count, the
+        # hash of its text as sent), and the loop that moves that turn's running commands
+        # (``kas_steer_move``).
+        self._steers_unread: deque[tuple[int, int]] = deque(maxlen=kas_steer_move.STEERS_KEPT)
+        self._steer_move_task: asyncio.Task[None] | None = None
+        # What that loop did: a move asked, or answered ``moved`` since its last tick, and
+        # the calls whose move failed.
+        self._steer_moving = False
+        self._steer_move_failed: set[str] = set()
         self._stale_eligible = False
         # Latched on this session's FIRST text chunk or tool_call and never
         # cleared: the registration-throttle death classification is refused
@@ -737,6 +763,10 @@ class AcpSessionHandle:
         # not read EVENT_ELICITATION_REQUEST can never leave the tool call
         # waiting on an answer nobody will give.
         self.accepts_elicitation: bool = False
+        # (sub-session id, toolCallId) of every shell call this turn approved: KAS's
+        # folder round of one of them is yielded as the listing it is
+        # (``kas_folder_round``).
+        self._approved_shell_calls: set[tuple[str, str]] = set()
         # Request id -> the parsed ask, for every elicitation yielded and not
         # yet answered. answer_elicitation validates against it; the per-turn
         # reset and teardown cancel whatever is left.
@@ -938,6 +968,10 @@ class AcpSessionHandle:
         # consumed spec matched no saved intent.
         self.confirmed_projection_template: str = ""
         self.capability_projection_gaps: tuple[str, ...] = ()
+        # What the ``mcp_servers`` scope judges this session's tool calls on, set once the
+        # host took the servers (``HarnessAdapter.note_mcp_servers``). This is its one
+        # reference. None on a host that follows its agent file.
+        self.started_servers: StartedServers | None = None
         # The capabilities the agent batch this session registered auto-approves
         # (see ``kas_agents.projected_auto_approved``); None when no batch was sent.
         self.kas_auto_approved: frozenset[str] | None = None
@@ -1287,6 +1321,9 @@ class AcpSessionHandle:
     _on_agent_turn: Callable[[], None] | None = None
     _agent_turn_reading: bool = False
     _agent_turn_hold_end: asyncio.Event | None = None
+    # A job's turn a compaction request found in the queue, from its first frame on:
+    # that request's reader keeps it aside for the turn's own (``_hold_job_wake_frame``).
+    _held_job_wake: tuple[JsonRpcMessage, ...] = ()
     #: Whether a KAS job's wake turn is open in this queue (its ``turn_start`` queued,
     #: its ``turn_end`` not yet), and the permission requests it raised, newest last:
     #: a channel refuses those asks whoever reads them (``slack.wake_turns``).
@@ -1430,6 +1467,12 @@ class AcpSessionHandle:
     def backend(self) -> str:
         """The runtime's backend id, under the name the shared surface readers take."""
         return str(getattr(getattr(self, "_runtime", None), "acp_backend", "") or "")
+
+    @property
+    def last_liveness_verdict(self) -> str:
+        """``working`` while the watchdog holds off for the silent turn, else ``""``."""
+        seen = time.monotonic() - self._working_seen_ts
+        return VERDICT_WORKING if seen < _sh_watchdog._WORKING_VOUCHES_SECS else ""
 
     @property
     def _acp_config_options(self) -> list[dict[str, Any]]:

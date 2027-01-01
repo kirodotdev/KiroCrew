@@ -16,9 +16,11 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from browser_upload_helpers import sent
 from test_browser_ops_route import _install, _no_stream, _Supervisor
 
 from kiro_crew.browser_harness import live_hub as hub_mod
+from kiro_crew.browser_harness.upload_copy import COPY_ARG
 from kiro_crew.dashboard import interaction_coordinator as coordinator
 from kiro_crew.dashboard.handlers import browser_card_ask as card
 from kiro_crew.dashboard.handlers import browser_ops as mod
@@ -236,17 +238,17 @@ def test_a_spawned_runs_refusal_does_not_say_every_mode_refuses_it() -> None:
     assert "YOLO" in card.RUN_TEXT and "YOLO" in card.NOBODY_TEXT
 
 
-def test_the_tool_description_and_the_skill_say_a_mode_runs_a_spawned_runs_step() -> None:
-    # A run reads these before it calls, so they give it the rule its refusal gives.
+def test_the_tool_description_and_the_skill_name_no_approval_mode() -> None:
+    # The gateway decides whether a step runs; the model is told only what to do on a refusal.
     from kiro_crew.mcp_tools.catalog.browser import schemas
 
     tool = schemas()[0]["description"]
-    assert "js, cdp and http_get ask on a card unless YOLO or Trust is on" in tool
-    assert "run cannot run" not in tool
     path = _DEFAULTS.parents[1] / "builtin_skills/web-browse/SKILL.md"
     skill = " ".join(path.read_text(encoding="utf-8").split())
-    assert "only while the chat or job behind it is on Trust or YOLO" in skill
-    assert "in any mode" not in skill
+    for text in (tool, skill):
+        assert "YOLO" not in text and "Trust" not in text
+    assert "If js, cdp, http_get or upload is refused, report the step" in tool
+    assert "or `upload` is refused, do not retry it, report the step" in skill
 
 
 def test_the_card_shows_the_whole_call() -> None:
@@ -275,7 +277,104 @@ async def test_a_call_too_long_to_show_whole_is_refused(monkeypatch: pytest.Monk
     state = _State()
     args = {"method": "Runtime.evaluate", "params": {"expression": "x" * card.SHOWN_MAX}}
     assert (await _run(state, args))["code"] == "too_long_for_card"
+    # Short enough to show, and too large for the browser: refused before anybody is asked.
+    wide = {"expression": "'" + "\u4e2d" * 12_000 + "'"}
+    answer, _ = await mod.run_browser_op(_SESSION, "js", wide, state=state)
+    assert answer["code"] == "too_long_for_card"
+    typed = {"method": "Input.insertText", "params": {"text": "\u4e2d" * 12_000}}
+    assert (await _run(state, typed))["code"] == "too_long_for_card"
+    answer, _ = await mod.run_browser_op(_SESSION, "js", {"expression": "x" * 20_001}, state=state)
+    assert answer["code"] == "too_long_for_card"
     assert state.opened == [] and _raw(sup) == []
+
+
+@pytest.mark.asyncio
+async def test_a_long_script_is_shown_whole_and_its_card_can_be_answered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The whole script is on the card, and the answer, which names it, is taken."""
+    from kiro_crew.dashboard.handlers import ask_question, notification_inbox
+
+    _install(monkeypatch, _Supervisor())
+    _no_stream(monkeypatch)
+    state = _State()
+    script = "\n".join(f"line{i}()" for i in range(2400))[:20_000]
+    answer, _ = await mod.run_browser_op(_SESSION, "js", {"expression": script}, state=state)
+    assert answer["code"] == "needs_approval"
+    [question] = state.opened[0]
+    assert question["question"].endswith(script)
+    body = {"answers": {question["question"]: card.ALLOW}}
+    pending = {"slot": "chat-1", "ask_id": answer["ask_id"], "questions": [question]}
+    assert ask_question._parse_answer_body(body, pending) == (body["answers"], None)
+    # An agent's own question keeps its bound, and so do words for another card.
+    own = {"questions": [{**question, card.CHOICES_ONLY: False}]}
+    for other in (own, None, {"questions": [{**question, "question": "other"}]}):
+        assert ask_question._parse_answer_body(body, other).status == 400
+    # A phone is offered no Allow beside a title that shows the first words alone.
+    monkeypatch.setattr(ask_question, "pending_question_cards", lambda _state: [pending])
+    [item] = notification_inbox._question_items(state)
+    assert [a.get("label") for a in item["answer"] if a.get("label")] == []
+
+
+@pytest.mark.parametrize(
+    ("asked", "offered"),
+    [
+        ("The agent wants to run js: one()", True),
+        ("js: " + "a" * 276, True),
+        ("js: " + "a" * 277, False),
+        ("js: " + "a" * 396, False),
+        ("js: one()\ntwo()", False),
+        ("js: one()  two()", False),
+        ("js: one()\u202etwo()", False),
+        ("js: one()\u200btwo()", False),
+    ],
+)
+def test_the_inbox_offers_a_steps_choices_only_beside_the_whole_call(
+    monkeypatch: pytest.MonkeyPatch, asked: str, offered: bool
+) -> None:
+    """The title is one line of 280 characters: an Allow beside it is for what it shows."""
+    from kiro_crew.dashboard.handlers import ask_question, notification_inbox
+
+    question = {
+        "question": asked,
+        "header": "Browser js",
+        "options": [{"label": card.ALLOW}, {"label": card.DENY}],
+        "multiSelect": False,
+        card.CHOICES_ONLY: True,
+    }
+    pending = {"slot": "chat-1", "ask_id": "a1", "questions": [question]}
+    monkeypatch.setattr(ask_question, "pending_question_cards", lambda _state: [pending])
+    [item] = notification_inbox._question_items(_State())
+    labels = [a["label"] for a in item["answer"] if a.get("label")]
+    assert labels == ([card.ALLOW, card.DENY] if offered else [])
+    assert offered == (item["title"] == asked and asked.isprintable())
+    # An agent's own question is no step: its choices are offered as before.
+    question.pop(card.CHOICES_ONLY)
+    [item] = notification_inbox._question_items(_State())
+    assert [a["label"] for a in item["answer"] if a.get("label")] == [card.ALLOW, card.DENY]
+
+
+@pytest.mark.asyncio
+async def test_a_card_that_ran_out_is_offered_again_and_one_a_fresh_card_replaced_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install(monkeypatch, _Supervisor())
+    _no_stream(monkeypatch)
+    state = _State()
+    hub = hub_mod.get_live_hub()
+    hub.turn_started("chat-1", "t1")
+    sess = hub.get("chat-1")
+    assert sess is not None
+    sess.goes_on = lambda: True
+    first = (await _run(state, _CDP))["ask_id"]
+    state._agent_asks[first]["deadline"] = time.monotonic() + 1  # too little left to join
+    hub.ask_ran_out("chat-1", "older", "otp")
+    second = (await _run(state, _CDP))["ask_id"]
+    await asyncio.sleep(0)
+    assert second != first and sess.ask_lapsed is None
+    state.resolve_question(second, None, reason="expired")
+    await asyncio.sleep(0)
+    assert sess.ask_lapsed == {"id": second, "kind": "cdp"}
 
 
 @pytest.mark.asyncio
@@ -288,10 +387,30 @@ async def test_on_the_default_spec_an_upload_waits_on_its_card(
     state = _State()
     (tmp_path / "a.pdf").write_bytes(b"pdf")
     args = {"ref": "e4", "path": str(tmp_path / "a.pdf")}
-    answer, _ = await mod.run_browser_op(_SESSION, "upload", args, state=state)
+    answer, _ = await mod.run_browser_op(_SESSION, "upload", sent(args), state=state)
     assert answer["code"] == "needs_approval"
     assert str(tmp_path / "a.pdf") in state.opened[0][0]["question"]
     assert not [h for h, _kw in sup.calls if h == "set_files"]
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_upload_shares_a_card_only_while_each_size_is_the_same(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    state = _State()
+    one, two = tmp_path / "one.txt", tmp_path / "two.txt"
+    args = {"ref": "e4", "path": [str(one), str(two)], "via": "drop"}
+    cards = []
+    # The names and the total never change. Each call brings a copy of its own.
+    for first, second in ((b"a", b"bb"), (b"aa", b"b"), (b"a", b"bb")):
+        one.write_bytes(first)
+        two.write_bytes(second)
+        answer, _ = await mod.run_browser_op(_SESSION, "upload", sent(args), state=state)
+        cards.append(answer["ask_id"])
+    assert cards[0] == cards[2] != cards[1] and len(state.opened) == 2
 
 
 @pytest.mark.asyncio
@@ -551,7 +670,8 @@ def _shim(monkeypatch: pytest.MonkeyPatch, wait_replies: list[dict[str, Any]]) -
     posts: list[Any] = []
 
     def _command(key: str, op: str, args: dict, header: str, timeout: float, approval: str = ""):
-        posts.append((op, args, approval))
+        # An upload's post also names the files' copy; its own tests read that.
+        posts.append((op, {k: v for k, v in args.items() if k != COPY_ARG}, approval))
         if not approval:
             return 200, {"ok": False, "code": "needs_approval", "ask_id": "a" * 32}
         return 200, {"ok": True, "result": {"ok": True, "result": "[]"}}
@@ -643,7 +763,8 @@ def test_the_tool_hands_the_agent_the_typed_words_not_a_deny(
     refusal = {"ok": False, "code": "typed_answer", "error": "typed, not run", "answer": _WORDS}
 
     def _command(key: str, op: str, args: dict, header: str, timeout: float, approval: str = ""):
-        posts.append((op, args, approval))
+        # An upload's post also names the files' copy; its own tests read that.
+        posts.append((op, {k: v for k, v in args.items() if k != COPY_ARG}, approval))
         if not approval:
             return 200, {"ok": False, "code": "needs_approval", "ask_id": "a" * 32}
         return 200, refusal

@@ -447,7 +447,7 @@ class TestAnOffStopsTheOldYoloMove:
         order: list[str] = []
         release = asyncio.Event()
 
-        async def _move(_state, scope, *, source):
+        async def _move(_state, scope, *, source, off_fence=None):
             order.append(f"{scope}:start")
             if scope == chat_yolo.SCOPE_GATEWAY:
                 await await_until(release, what="the test's release")
@@ -795,7 +795,7 @@ class TestTurningItOnAnswersItsSubAgentCards:
             get_slot={mine.key: mine, theirs.key: theirs}.get,
         )
         monkeypatch.setattr(interaction_coordinator, "is_override_record", lambda r: True)
-        monkeypatch.setattr(child_deny_override, "yolo_would_pass", lambda s, r, _stops: True)
+        monkeypatch.setattr(child_deny_override, "yolo_would_pass", lambda s, r, _stops, **_k: True)
         answered: list[str] = []
         monkeypatch.setattr(
             interaction_coordinator.ApprovalCoordinator,
@@ -1227,7 +1227,7 @@ class TestAllChatsYieldsToANewerPick:
         monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_OFF)
 
         def _req(mode: str) -> SimpleNamespace:
-            return SimpleNamespace(app={"state": state}, body={"mode": mode})
+            return SimpleNamespace(app={"state": state}, body={"mode": mode}, get={}.get)
 
         older = asyncio.ensure_future(mode_scope.api_all_chats_mode(_req("trust")))
         while "trust:start" not in order:

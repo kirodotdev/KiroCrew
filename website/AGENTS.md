@@ -48,7 +48,7 @@ directory, asset directory or `app.json`. A new app's UI, first-party included,
 is its own ESM bundle (`ui.entry`) shipped from a dedicated GitHub repository listed in the official
 registry (`kirodotdev/KiroCrewApps`). The former
 built-ins have moved out; `src/apps/` still holds the Workflows page and, with
-`electron/`, the desktop windows of Crew Companion and Mochi; fixing those in place until they leave is
+`electron/`, the desktop windows of Mochi; fixing those in place until they leave is
 fine. A host surface an app cannot reach is an App Kit seam gap: fix the
 seam. Rule: `no-new-builtin-apps` in `../AUTOSDE.yaml`; the backend half:
 [`../AGENTS.md` § No built-in apps](../AGENTS.md#no-built-in-apps).
@@ -126,8 +126,11 @@ there needs no RFC.
   `../docs/decisions/` pins stay visible.
   Ask the questions in
   [frontend-conventions § UI copy](docs/frontend-conventions.md#ui-copy-show-dont-describe)
-  for every string you add. `src/i18n/uiCopyLength.test.ts` refuses a new
-  English value over 40 words. The blocking `AUTOSDE.yaml` rule
+  for every string you add, and write what stays by
+  [How to write UI text](docs/frontend-conventions.md#how-to-write-ui-text) there.
+  A Settings row is a name and a control: what it
+  would explain goes in the user guide (`src/kiro_crew/docs/`), not in a tip. `src/i18n/uiCopyLength.test.ts`
+  refuses a new English value over 40 words, or over 20 on a Settings page. The blocking `AUTOSDE.yaml` rule
   `ui-copy-shows-not-describes` and the UX Review lane (lens 2) check the
   rest.
 - **Typography:** no `text-xs`, and no text below 10px.

@@ -218,8 +218,8 @@ export default function TeamView({
       const key = confirmedKey.get(m.row.name) ?? ''
       return {
         queryKey: chatTailQueryKey(key),
-        queryFn: async () => {
-          const d = (await api.chatSlotDetail(key, CHAT_TAIL_LIMIT)) as { messages?: ChatMessage[] }
+        queryFn: async ({ signal }: { signal: AbortSignal }) => {
+          const d = (await api.chatSlotDetail(key, CHAT_TAIL_LIMIT, undefined, signal)) as { messages?: ChatMessage[] }
           return unansweredQuestion(d.messages ?? [])
         },
         staleTime: CHAT_TAIL_STALE_MS,

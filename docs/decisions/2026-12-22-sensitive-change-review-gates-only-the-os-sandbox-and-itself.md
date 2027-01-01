@@ -1,5 +1,6 @@
 # Sensitive Change Review gates only the OS sandbox and its own files
 
+Summary: Sensitive Change Review gates only `src/kiro_crew/sandbox*.py` and its own files; the rest of the security surface is read by the AI review lanes, Security Scope Review and the denial differential.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-22
 

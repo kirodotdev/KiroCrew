@@ -66,6 +66,11 @@ _SPAWNING_JOBS: set[str] = set()
 
 _KILL_ESCALATION_GRACE_SECS = 5.0
 
+#: How long a child may take to end on SIGTERM when the cron service stops. Shorter than
+#: a cancel's: the stop of a planned restart is cut after ``cron._RESTART_STOP_SECS``.
+_CHILD_STOP_GRACE_SECS = 2.0
+_CHILD_STOP_POLL_SECS = 0.05
+
 
 def _begin_spawn(job_id: str | None) -> bool:
     """Claim the spawn slot for *job_id*. False means REFUSED, do not proceed.
@@ -288,6 +293,45 @@ def kill_running_process(job_id: str) -> bool:
     threading.Thread(target=_escalate, name=f"cron-cancel-{job_id}", daemon=True).start()
     logger.info("Cancel: sent SIGTERM to subprocess group of cron %s (pid %d)", job_id, proc.pid)
     return True
+
+
+def end_children(job_ids: list[str], grace: float = _CHILD_STOP_GRACE_SECS) -> None:
+    """End the children of *job_ids*' runs, before the gateway that started them exits.
+
+    Each runs in a session (and, under systemd, a scope) of its own, so it outlives the
+    gateway unless it is ended here. SIGTERM to each group as a cancel sends it, then
+    SIGKILL to what still runs after *grace* seconds: ``kill_running_process``'s own
+    escalation comes later than a gateway exit. For the same reason a child that a cancel
+    has already signalled is ended here too, although its run holds no claim any more.
+    A group counts as ended when it is empty, not when its first process is: a worker that
+    ignores SIGTERM can outlive the shell that started it. Blocks until every group ended
+    or that SIGKILL was sent, so call it off the loop.
+    """
+    deadline = time.monotonic() + grace
+    asked: set[str] = set()
+    groups: dict[int, subprocess.Popen] = {}
+    while True:
+        with _PROCS_LOCK:
+            wanted = {*job_ids, *_CANCELLED_PROC_JOBS}
+            running = {j: proc for j, proc in _RUNNING_PROCS.items() if j in wanted}
+            live = {*running, *(_SPAWNING_JOBS & wanted)}
+        for job_id in live - asked:
+            asked.add(job_id)
+            pgid = _resolve_safe_pgid(running[job_id]) if job_id in running else None
+            if pgid is not None:
+                groups[pgid] = running[job_id]
+            kill_running_process(job_id)
+        groups = {g: proc for g, proc in groups.items() if platform_compat.pgroup_exists(g)}
+        if not live and not groups:
+            return
+        if time.monotonic() >= deadline:
+            for proc in running.values():
+                if proc.returncode is None and proc not in groups.values():
+                    _kill_proc_group(proc)
+            for group, proc in groups.items():
+                _kill_proc_group(proc, pgid=group)
+            return
+        time.sleep(_CHILD_STOP_POLL_SECS)
 
 
 def _kill_proc_group(proc: subprocess.Popen, *, pgid: int | None = None) -> None:

@@ -693,6 +693,196 @@ class TestASourceEditReachesTheNextSession:
             agent_mod.ensure_agent_materialized(managed)
         assert rebuild.call_count == rebuilds
 
+    @pytest.mark.parametrize("held", ["fake_kiro_mcp.json", "fake_cc_mcp.json", "mcp.json"])
+    @pytest.mark.parametrize("error", [PermissionError(13, "held"), OSError(5, "I/O error"), b"{"])
+    @pytest.mark.parametrize("stays_held", [False, True], ids=["released", "stays-held"])
+    def test_an_edit_the_merge_could_not_read_reaches_the_next_session(
+        self, tmp_path: Path, monkeypatch, caplog, held: str, error, stays_held: bool
+    ) -> None:
+        """Another program holds a source for the merge's read: one more rebuild picks it up."""
+        import kiro_crew.agent as agent_mod
+        from kiro_crew.agent_materialization import mcp_sources
+
+        cfg_dir = _bundled_defaults(tmp_path)
+        managed = Path(agent_mod.AGENT_FILENAME).stem
+        hold: list[bool] = []
+        read_bytes, merge = Path.read_bytes, mcp_sources.merge_mcp_sources
+
+        def held_read(path: Path) -> bytes:
+            if hold and path.name == held and isinstance(error, bytes):
+                return error  # read as cut short for a moment: no OS error, the same loss
+            if hold and path.name == held:
+                raise error
+            return read_bytes(path)
+
+        def merge_while_held(config: dict):
+            hold.append(True)
+            try:
+                return merge(config)
+            finally:
+                del hold[: 0 if stays_held else 1]
+
+        monkeypatch.setattr(Path, "read_bytes", held_read)
+        with mcp_merge_env(
+            tmp_path, cfg_dir, cc_servers={}, kiro_servers={}, kirocrew_servers={}
+        ) as kiro_mcp:
+            spec_path = agent_mod.install_agent()
+            source = next(p for p in mcp_sources.user_mcp_files() if p.name == held)
+            source.write_text(json.dumps({"mcpServers": {"probe": {"command": "probe-mcp"}}}))
+            monkeypatch.setattr(mcp_sources, "merge_mcp_sources", merge_while_held)
+            with caplog.at_level(logging.WARNING, logger="kiro_crew.user_json"):
+                assert agent_mod.ensure_agent_materialized(managed) is True
+            assert caplog.text.count(f"Ignoring invalid {source}: ") == 1
+            assert "probe" not in json.loads(spec_path.read_text())["mcpServers"]
+
+            monkeypatch.setattr(mcp_sources, "merge_mcp_sources", merge)
+            rebuild = MagicMock(side_effect=agent_mod.rebuild_agent_config)
+            monkeypatch.setattr(agent_mod, "rebuild_agent_config", rebuild)
+            for _ in range(3):
+                assert agent_mod.ensure_agent_materialized(managed) is True
+            # Still held: one rebuild learns that, and no later session start repeats it.
+            assert rebuild.call_count == 1
+            assert ("probe" in json.loads(spec_path.read_text())["mcpServers"]) is not stays_held
+            hold.clear()
+            assert agent_mod.ensure_agent_materialized(managed) is True
+            assert rebuild.call_count == 1 + stays_held
+            assert json.loads(spec_path.read_text())["mcpServers"]["probe"]["command"]
+        assert kiro_mcp.exists()
+
+    _SAME_EVERY_TIME: dict[str, bytes | str | None] = {
+        "a-server": b'{"mcpServers": {"probe": {"command": "probe-mcp"}}}',
+        "comments": b'// by hand\n{"mcpServers": {},}',
+        "empty-object": b"{}",
+        "utf8-mark": b"\xef\xbb\xbf{}",
+        "cut-short": b'{"mcpServers": {',
+        "empty-file": b"",
+        "a-list": b"[]",
+        "servers-not-an-object": b'{"mcpServers": "not an object"}',
+        "misspelt-key": b'{"mcpServer": {}}',
+        "utf16-mark": b"\xff\xfe{\x00}\x00",
+        "utf16-no-mark": b"{\x00}\x00",
+        "not-utf8": b'{"mcpServers": {"caf\xe9": {}}}',
+        "absent": None,
+        "unreadable": "unreadable",
+        "devnull": "devnull",
+    }
+
+    @pytest.mark.parametrize("raw", _SAME_EVERY_TIME.values(), ids=_SAME_EVERY_TIME)
+    def test_a_source_that_reads_the_same_every_time_never_rebuilds(
+        self, tmp_path: Path, monkeypatch, raw: bytes | str | None
+    ) -> None:
+        """Valid, malformed, absent, unreadable: read once at the rebuild, then left alone."""
+        import kiro_crew.agent as agent_mod
+        from kiro_crew.agent_materialization import mcp_sources
+
+        cfg_dir = _bundled_defaults(tmp_path)
+        managed = Path(agent_mod.AGENT_FILENAME).stem
+        read_bytes = Path.read_bytes
+
+        def read(path: Path) -> bytes:
+            if raw == "unreadable" and path.name == "fake_kiro_mcp.json":
+                raise PermissionError(13, "Permission denied")
+            return read_bytes(path)
+
+        with mcp_merge_env(tmp_path, cfg_dir, cc_servers={}, kiro_servers={}) as kiro_mcp:
+            if isinstance(raw, bytes):
+                kiro_mcp.write_bytes(raw)
+            elif raw != "unreadable":
+                kiro_mcp.unlink()
+                if raw == "devnull" and os.name != "nt":
+                    kiro_mcp.symlink_to(os.devnull)
+            monkeypatch.setattr(Path, "read_bytes", read)
+            agent_mod.install_agent()
+            # shortcut: ``unmerged`` repeats the reader's test of what answers; fold it
+            # into ``read_user_json_object`` when that reports an OS error apart.
+            answered = mcp_sources._load_scope(kiro_mcp)[1]
+            assert mcp_sources.unmerged(str(kiro_mcp)) is (answered or raw == "unreadable")
+            assert agent_mod._mcp_sources_read[1] == mcp_sources.sources_fingerprint()
+            rebuild = MagicMock()
+            monkeypatch.setattr(agent_mod, "rebuild_agent_config", rebuild)
+            assert agent_mod.ensure_agent_materialized(managed) is True
+        rebuild.assert_not_called()
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO and a terminal")
+    @pytest.mark.timeout(30)
+    @pytest.mark.parametrize("kind", ["fifo", "link-to-fifo", "terminal", "link-to-terminal"])
+    def test_a_source_whose_read_can_wait_is_not_opened_again(
+        self, tmp_path: Path, monkeypatch, kind: str
+    ) -> None:
+        """The reader opens neither a FIFO nor a terminal, so the rebuild's second look does not."""
+        import threading
+
+        import kiro_crew.agent as agent_mod
+        from kiro_crew.agent_materialization import mcp_sources
+
+        cfg_dir = _bundled_defaults(tmp_path)
+        merge = mcp_sources.merge_mcp_sources
+        fds: tuple[int, ...] = ()
+        env = mcp_merge_env(tmp_path, cfg_dir, cc_servers={}, kiro_servers={})
+        with env as kiro_mcp, monkeypatch.context() as scoped:
+            kiro_mcp.unlink()
+            source = kiro_mcp
+            if kind.endswith("terminal"):
+                fds = os.openpty()
+                if kind == "terminal":  # the source path is the terminal itself, with no link
+                    source = Path(os.ttyname(fds[1]))
+                    scoped.setattr(agent_mod, "_KIRO_MCP_JSON", source)
+                else:
+                    kiro_mcp.symlink_to(os.ttyname(fds[1]))
+
+                def write() -> None:
+                    os.write(fds[0], b"{}\n\x04")  # one document, then one end of file
+
+            else:
+                fifo = tmp_path / "fifo" if kind == "link-to-fifo" else kiro_mcp
+                os.mkfifo(fifo)
+                if fifo != kiro_mcp:
+                    kiro_mcp.symlink_to(fifo)
+
+                def write() -> None:
+                    threading.Thread(target=fifo.write_bytes, args=(b"{}",), daemon=True).start()
+
+            # One writer for the fingerprint's read; from the merge on, one more waits for
+            # any later open, so a second look is seen in what is stored and blocks nothing.
+            scoped.setattr(mcp_sources, "merge_mcp_sources", lambda c: (write(), merge(c))[1])
+            write()
+            try:
+                agent_mod.install_agent()
+                assert b"" not in dict(agent_mod._mcp_sources_read[1]).values()
+                # That writer still waits: nothing opened the path again.
+                assert source.read_bytes().strip() == b"{}"
+            finally:
+                for fd in fds:
+                    os.close(fd)
+
+    def test_a_directory_in_the_files_place_for_one_rebuild_is_retried(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        """A directory at the path through the merge and the second look: one more rebuild."""
+        import kiro_crew.agent as agent_mod
+        from kiro_crew.agent_materialization import mcp_sources
+
+        cfg_dir = _bundled_defaults(tmp_path)
+        managed = Path(agent_mod.AGENT_FILENAME).stem
+        merge = mcp_sources.merge_mcp_sources
+        with mcp_merge_env(tmp_path, cfg_dir, cc_servers={}, kiro_servers={}) as kiro_mcp:
+            spec_path = agent_mod.install_agent()
+            kiro_mcp.write_text(json.dumps({"mcpServers": {"probe": {"command": "probe-mcp"}}}))
+            aside = tmp_path / "aside.json"
+
+            def merge_beside_a_directory(config: dict):
+                kiro_mcp.rename(aside)  # rename-ok: stands in for a foreign writer
+                kiro_mcp.mkdir()
+                return merge(config)
+
+            monkeypatch.setattr(mcp_sources, "merge_mcp_sources", merge_beside_a_directory)
+            agent_mod.rebuild_agent_config()
+            monkeypatch.setattr(mcp_sources, "merge_mcp_sources", merge)
+            kiro_mcp.rmdir()
+            aside.rename(kiro_mcp)  # rename-ok: stands in for a foreign writer
+            assert agent_mod.ensure_agent_materialized(managed) is True
+            assert "probe" in json.loads(spec_path.read_text())["mcpServers"]
+
     def test_a_file_digest_leaves_out_the_nonce_value_and_nothing_else(self) -> None:
         import hashlib
 

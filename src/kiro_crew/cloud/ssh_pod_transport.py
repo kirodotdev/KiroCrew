@@ -142,24 +142,32 @@ def _port_args(number: int) -> list[str]:
 
 _PIN_HOST = re.compile(r"[A-Za-z0-9._:-]{1,253}")
 _PIN_USER = re.compile(r"[A-Za-z0-9._@-]{1,128}")
+_PIN_KEY = re.compile(r"[A-Za-z0-9._:\[\]-]{1,260}")
 
 
-def pin(hostname: Any, user: Any) -> tuple[str, str]:
-    """The account an attachment recorded, as ``(hostname, user)``, or ``invalid_destination``.
+def pin(hostname: Any, user: Any, host_key: Any = "") -> tuple[str, ...]:
+    """The account an attachment recorded, as ``(hostname, user[, host_key])``, or
+    ``invalid_destination``.
 
     Every call then names that account itself (:func:`_pin_args`), so an alias the owner's
-    configuration later points elsewhere still reaches the attached account only.
+    configuration later points elsewhere still reaches the attached account only. With
+    *host_key*, the name the host's key was looked up under (:attr:`SshConfig.host_key_name`),
+    every call checks the key under that name: a changed route or ``HostKeyAlias`` cannot
+    make another machine's known key pass for this one's.
     """
-    host, name = str(hostname or ""), str(user or "")
+    host, name, key = str(hostname or ""), str(user or ""), str(host_key or "")
     if not (_PIN_HOST.fullmatch(host) and _PIN_USER.fullmatch(name)):
         raise DestinationRefused("invalid_destination", "the recorded account cannot be named")
-    return host, name
+    if key and not _PIN_KEY.fullmatch(key):
+        raise DestinationRefused("invalid_destination", "the recorded host key cannot be named")
+    return (host, name, key) if key else (host, name)
 
 
-def _pin_args(pinned: Optional[tuple[str, str]]) -> list[str]:
+def _pin_args(pinned: Optional[tuple[str, ...]]) -> list[str]:
     if not pinned:
         return []
-    return ["-o", f"HostName={pinned[0]}", "-o", f"User={pinned[1]}"]
+    key = ["-o", f"HostKeyAlias={pinned[2]}"] if len(pinned) > 2 else []
+    return ["-o", f"HostName={pinned[0]}", "-o", f"User={pinned[1]}", *key]
 
 
 def _plain_options() -> list[str]:
@@ -184,6 +192,46 @@ def _plain_options() -> list[str]:
     ]
 
 
+_VERSION = re.compile(r"OpenSSH_(?:for_Windows_)?(\d+)\.(\d+)")
+_versions: dict[str, tuple[int, int]] = {}
+
+
+def client_version() -> tuple[int, int]:
+    """The ssh client's OpenSSH ``(major, minor)`` (``ssh -V``), ``(0, 0)`` when unread.
+
+    Read once for each ssh program found on ``PATH``.
+    """
+    import shutil
+
+    program = shutil.which("ssh") or ""
+    if program not in _versions:
+        try:
+            err = _local_call(["ssh", "-V"])[2]
+        except PodTransportError:
+            err = ""
+        found = _VERSION.search(err)
+        _versions[program] = (int(found[1]), int(found[2])) if found else (0, 0)
+    return _versions[program]
+
+
+def _session_options(*, forward: bool) -> list[str]:
+    """Pins of the owner's session settings that would end a call or leave it unwatched.
+
+    A ``RemoteCommand`` would refuse the run's own command (OpenSSH 7.6 and later), and
+    ``StdinNull``, ``SessionType`` and ``ForkAfterAuthentication`` (8.7 and later) would
+    take the script's stdin or detach a forward from core: each only on a client that
+    knows it, since an older one refuses an option it does not know (and its configuration
+    cannot set it either). A forward keeps ``-N``'s own session type.
+    """
+    version = client_version()
+    pins = ["RemoteCommand=none"] if version >= (7, 6) else []
+    if version >= (8, 7):
+        pins.append("ForkAfterAuthentication=no")
+        if not forward:
+            pins += ["StdinNull=no", "SessionType=default"]
+    return [word for pin in pins for word in ("-o", pin)]
+
+
 def control_path() -> Optional[str]:
     """The product-owned control socket template, or ``None`` when it cannot be used.
 
@@ -197,6 +245,9 @@ def control_path() -> Optional[str]:
     folder = Path(config_dir()) / CONTROL_LEAF
     if len(str(folder)) + 1 + _CONTROL_HASH_CHARS >= MAX_CONTROL_PATH:
         return None
+    if "%" in str(folder):
+        # ssh expands ``%`` in a ControlPath: a ``%`` of the folder's own fails every call.
+        return None
     try:
         folder.mkdir(parents=True, exist_ok=True)
         os.chmod(folder, 0o700)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions  # noqa: E501  # fmt: skip
@@ -206,7 +257,7 @@ def control_path() -> Optional[str]:
 
 
 def run_argv(
-    dest: str, number: int, control: Optional[str], pinned: Optional[tuple[str, str]] = None
+    dest: str, number: int, control: Optional[str], pinned: Optional[tuple[str, ...]] = None
 ) -> list[str]:
     """``ssh`` running :data:`REMOTE_COMMAND` on *dest*, sharing *control* when given."""
     sharing = (
@@ -230,6 +281,7 @@ def run_argv(
         "-o",
         "LogLevel=ERROR",
         *sharing,
+        *_session_options(forward=False),
         *_pin_args(pinned),
         *_port_args(number),
         "--",
@@ -243,7 +295,7 @@ def forward_argv(
     number: int,
     local_port: int,
     remote_port: int,
-    pinned: Optional[tuple[str, str]] = None,
+    pinned: Optional[tuple[str, ...]] = None,
 ) -> list[str]:
     """The tunnel manager's loopback ``ssh -N -L``, with this lane's options, to *dest*."""
     from kiro_crew.instances.ssh_tunnel_manager_child_text import _build_ssh_tunnel_argv
@@ -253,6 +305,8 @@ def forward_argv(
         raise DestinationRefused("invalid_destination", "the tunnel argv did not end in it")
     # The listener is named 127.0.0.1 already; the connection to the host takes any
     # address family, as the preflight's does, so an IPv6-only host gets its forward too.
+    # ``any`` even when the alias says ``inet6``: ssh binds the listener in that family
+    # too, and 127.0.0.1 has no IPv6 form.
     kept = [w for i, w in enumerate(base[:-1]) if "AddressFamily=inet" not in base[i : i + 2]]
     # Ahead of the tunnel manager's own values, since ssh keeps the first it reads: its
     # debug lines say whether it bound this forward's listener (:func:`_drain`), so the
@@ -261,8 +315,11 @@ def forward_argv(
     return [
         kept[0],
         *_FORWARD_PROOF,
+        "-o",
+        "AddressFamily=any",
         *kept[1:],
         *_plain_options(),
+        *_session_options(forward=True),
         *_pin_args(pinned),
         *_port_args(number),
         "--",
@@ -282,11 +339,19 @@ _KEPT_LINES = 40
 
 
 def exit_argv(
-    dest: str, number: int, control: str, pinned: Optional[tuple[str, str]] = None
+    dest: str, number: int, control: str, pinned: Optional[tuple[str, ...]] = None
 ) -> list[str]:
-    """``ssh -O exit``: end the shared connection to *dest*, if one is up."""
+    """``ssh -O exit``: end the shared connection to *dest*, if one is up.
+
+    Never a new connection: an alias that always shares would have ssh connect instead of
+    sending the request (the option below turns that off), and nothing may prompt.
+    """
     return [
         "ssh",
+        "-o",
+        "ControlMaster=no",  # wokeignore:rule=master
+        "-o",
+        "BatchMode=yes",
         "-o",
         f"ControlPath={control}",
         "-O",
@@ -305,7 +370,7 @@ def config_argv(dest: str, number: int) -> list[str]:
 
 def classify(stderr: str) -> str:
     """The code an ssh exit of 255 carries, read from its *stderr*."""
-    from kiro_crew.instances.token_mint import PROXY_TOOL_MISSING_SIGNALS
+    from kiro_crew.instances.token_mint import PROXY_TOOL_ABSENT, PROXY_TOOL_MISSING_SIGNALS
     from kiro_crew.ssh_auth_refusal import is_ssh_auth_refusal
 
     text = stderr or ""
@@ -318,7 +383,9 @@ def classify(stderr: str) -> str:
         return CONTROL_WEDGED
     if is_ssh_auth_refusal(low):
         return AUTH_FAILED
-    if any(signal in low for signal in PROXY_TOOL_MISSING_SIGNALS):
+    if any(signal in low for signal in PROXY_TOOL_MISSING_SIGNALS) or PROXY_TOOL_ABSENT.search(
+        text
+    ):
         return PROXY_TOOL_MISSING
     if _REACH.search(text):
         return CANNOT_REACH
@@ -377,6 +444,8 @@ def _spawn(
     # it, so a ProxyCommand helper installed per user is found and no name that resolves
     # today resolves elsewhere (``cloud/owner_login_path.py``). Only this lane's ssh.
     env = {**env, "PATH": appended(env.get("PATH", ""))}
+    # A jump host's ssh does not get this call's BatchMode: no password dialog either.
+    env["SSH_ASKPASS_REQUIRE"] = "never"
     try:
         return popen_one_shot_ssh(head, env, keep_stdin=keep_stdin, stderr=stderr, shared=shared)
     except OSError:
@@ -403,6 +472,9 @@ class SshConfig(NamedTuple):
     port: int
     host_key_checked: bool
     via_proxy: bool
+    #: The name ssh looks the host's key up under: the ``HostKeyAlias``, else the host
+    #: name with a port other than 22 (``[host]:port``); ``""`` when it cannot be named.
+    host_key_name: str = ""
 
 
 def read_config(dest: str, number: int = 0) -> SshConfig:
@@ -424,12 +496,17 @@ def read_config(dest: str, number: int = 0) -> SshConfig:
         resolved_port = int(values.get("port", "22"))
     except ValueError:
         resolved_port = 22
+    host = values.get("hostname", "").lower()
+    key = values.get("hostkeyalias", "") or (
+        host if resolved_port == 22 else f"[{host}]:{resolved_port}"
+    )
     return SshConfig(
         user=values.get("user", ""),
         hostname=values.get("hostname", ""),
         port=resolved_port,
         host_key_checked=not lax,
         via_proxy=proxy or jump,
+        host_key_name=key if host and _PIN_KEY.fullmatch(key) else "",
     )
 
 
@@ -556,6 +633,10 @@ class SshPodTransport:
     SCRIPT_PREFIX = "KCHP_SUDO=no; KCHP_CONFINE=1; export KCHP_SUDO KCHP_CONFINE\n"
     #: The host job's files on an attached host: with the pods' key (``host_pod_job_key``).
     job_files = host_pod_scripts.ATTACHED_JOB_FILES
+    #: Seconds a forward has to open (``host_pod_transport.open_forward``): its own connect,
+    #: which a proxy may make take :data:`CONNECT_TIMEOUT_SECS`, then the sign-in. Under the
+    #: host job's 90 s handout.
+    forward_ready_secs = float(CONNECT_TIMEOUT_SECS + 15)
 
     def __init__(
         self,
@@ -563,7 +644,7 @@ class SshPodTransport:
         number: int = 0,
         *,
         share: bool = True,
-        pinned: Optional[tuple[str, str]] = None,
+        pinned: Optional[tuple[str, ...]] = None,
     ) -> None:
         self.destination = destination(dest)
         self.port = port(number)
@@ -664,6 +745,7 @@ __all__ = [
     "SshPodForward",
     "SshPodTransport",
     "classify",
+    "client_version",
     "config_argv",
     "control_path",
     "destination",

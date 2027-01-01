@@ -106,6 +106,7 @@ export const UNAVAILABLE_CODE_KEY: Record<string, string> = {
   stt_extra_missing: 'pages.settings.sttSettings.unavailable_extra_missing',
   stt_no_wheel_for_platform: 'pages.settings.sttSettings.unavailable_no_wheel',
   stt_import_failed: 'pages.settings.sttSettings.unavailable_import_failed',
+  stt_custom_model_unusable: 'pages.settings.sttSettings.unavailable_custom_model',
   stt_unsupported_cpu: 'pages.settings.sttSettings.unavailable_unsupported_cpu',
   stt_load_crashed: 'pages.settings.sttSettings.unavailable_load_crashed',
   stt_native_probe_crashed: 'pages.settings.sttSettings.unavailable_native_probe_crashed',
@@ -136,6 +137,7 @@ export const CODE_PROVIDER_OFF = 'stt_provider_off'
 
 export const INSTALLED_BUT_REFUSED_CODES: ReadonlySet<string> = new Set([
   'stt_import_failed',
+  'stt_custom_model_unusable',
   'stt_unsupported_cpu',
   'stt_load_crashed',
   'stt_native_probe_crashed',
@@ -174,7 +176,7 @@ export function unavailableMessage(code: string, detail = ''): string {
  * at a control that is not on screen is the dead end this surface removes, so:
  *
  *   - a code whose sentence is self-contained (extra missing, no wheel, import
- *     failed, the Apple codes) renders that sentence unchanged;
+ *     failed, the user's own model file, the Apple codes) renders that sentence unchanged;
  *   - `stt_model_missing` gets a modal-specific sentence — its generic fallback
  *     would wrongly say "provider isn't installed" when only the model is absent —
  *     naming the real cause and pointing at the modal's own Open settings button;
@@ -187,6 +189,7 @@ const MODAL_SAFE_UNAVAILABLE_CODES = new Set([
   'stt_extra_missing',
   'stt_no_wheel_for_platform',
   'stt_import_failed',
+  'stt_custom_model_unusable',
   'stt_apple_unsupported',
   'stt_apple_needs_toolchain',
   'stt_codex_missing',
@@ -242,6 +245,11 @@ export const STREAM_ERROR_CODE_KEY: Record<string, string> = {
   stt_transcribe_sdk_outdated: 'lib.sttProviders.stream_error_sdk_outdated',
   // The desktop agent panel's duplex voice provider (`lib/duplexVoice.ts`).
   duplex_failed: 'desktopAgent.panel.live_voice_failed',
+  duplex_not_ready: 'desktopAgent.panel.live_voice_not_ready',
+  duplex_no_permission: 'desktopAgent.panel.live_voice_no_permission',
+  duplex_no_answer: 'desktopAgent.panel.live_voice_no_answer',
+  duplex_account_waits: 'desktopAgent.panel.live_voice_account_waits',
+  duplex_too_many: 'desktopAgent.talk.too_many',
 }
 
 /**

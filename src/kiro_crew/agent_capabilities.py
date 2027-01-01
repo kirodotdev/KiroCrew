@@ -45,7 +45,7 @@ from kiro_crew.agent_spec_format import (
     iter_agent_spec_files,
     parse_agent_spec_bytes,
 )
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, on_event_loop
 from kiro_crew.config.loader import (
     KiroCrewConfig,
     config_local_path,
@@ -275,6 +275,15 @@ def _materialize(base: dict, rows: dict[str, dict], catalog: dict[str, str]) -> 
         else:
             result.pop(section, None)
     return result
+
+
+def _write_fork(path: Path, spec: dict) -> None:
+    """Write the fork *spec* to *path*; its hooks, copied from its parent, only narrow."""
+    from kiro_crew.host_import_ledger import crew_written
+
+    payload = (json.dumps(spec, indent=2) + "\n").encode("utf-8")
+    with crew_written(path, spec.get("hooks"), payload=payload, copied=True):
+        atomic_write(path, payload, restrict_to_owner=True, fsync=not on_event_loop())
 
 
 def _approval_ref(ref: str) -> tuple[str, str]:
@@ -1579,11 +1588,7 @@ class CapabilityService:
                     except CapabilityError as exc:
                         if exc.code != "parent_missing":
                             raise
-                        atomic_write(
-                            root / (name + ".json"),
-                            json.dumps(spec, indent=2) + "\n",
-                            restrict_to_owner=True,
-                        )
+                        _write_fork(root / (name + ".json"), spec)
                     else:
                         if (
                             identity["scope"] != "global"
@@ -1626,11 +1631,7 @@ class CapabilityService:
                     "publish": publication,
                 }
                 agent_state._write(state)
-                atomic_write(
-                    root / (name + ".json"),
-                    json.dumps(spec, indent=2) + "\n",
-                    restrict_to_owner=True,
-                )
+                _write_fork(root / (name + ".json"), spec)
                 document["agents"][member]["kiro_agent"] = name
                 return document
 
@@ -1713,7 +1714,7 @@ class CapabilityService:
                 agent_state._write(state)
                 for snap, spec, target in committed:
                     path = root / (target + ".json")
-                    atomic_write(path, json.dumps(spec, indent=2) + "\n", restrict_to_owner=True)
+                    _write_fork(path, spec)
                     document["agents"][snap["member"]]["kiro_agent"] = target
                 return document if changed_binding else None
 

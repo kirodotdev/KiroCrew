@@ -526,6 +526,12 @@ def hold_if_slack_down(orch: GatewayOrchestrator, session_key: str) -> bool:
     return True
 
 
+def held_while_slack_down(session_key: str) -> bool:
+    """Whether *session_key*'s queue waits for Slack to come back."""
+    held = [key for keys in _held_while_slack_down.values() for key in keys]
+    return canonical_key(session_key) in map(canonical_key, held)
+
+
 def resume_held_slack_drains(orch: GatewayOrchestrator) -> None:
     """Start every queue drain held while Slack was down. Call with a client published."""
     for session_key in sorted(_held_while_slack_down.pop(orch, set())):
@@ -729,13 +735,16 @@ def _resolve_approval_mode(orch: "GatewayOrchestrator") -> str:
 
 
 def _configured_approval_mode(orch: "GatewayOrchestrator") -> str:
-    """The CLI --approval flag, else config, normalized; runtime YOLO is not folded in.
+    """The CLI --approval flag, else the live config, normalized; runtime YOLO is not folded in.
 
     For a turn started on the native path by a click or modal: the permission
     ladder checks live YOLO per request, so a timed YOLO that ends mid-turn
     stops auto-approving there instead of riding a mode captured at turn start.
+    ``agent.approval_mode`` is read from the live snapshot at each turn.
     """
-    mode = orch._approval_mode or orch._cfg.agent.approval_mode
+    from kiro_crew.approval_mode_live import configured_approval_mode
+
+    mode = configured_approval_mode(orch._cfg, orch._approval_mode)
     return APPROVAL_AUTO if mode == APPROVAL_AUTO else APPROVAL_INTERACTIVE
 
 

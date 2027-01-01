@@ -38,6 +38,8 @@ from kiro_crew.slack.gateway_runtime.cron_verdict import _GateTally
 from kiro_crew.task_models import Project, Task
 from kiro_crew.testing.wait import async_wait_until
 
+_HEADING = "Update after the approval card closed (the text above is from before):"
+
 
 @pytest.fixture(autouse=True)
 def _short_wait(_floor_monkeypatch):
@@ -111,7 +113,7 @@ async def test_a_job_goes_on_waits_at_its_end_and_makes_the_approved_call():
     await async_wait_until(lambda: time.monotonic() > began + 0.05)
     person.answers[0].set_result(True)
     text, _credits = await going
-    assert text == "answer 1\n\nanswer 2"
+    assert text == f"answer 1\n\n{_HEADING}\n\nanswer 2"
     assert provider.approved == 1 and len(person.answers) == 1
     assert "approved the call" in provider.prompts[1]
     assert len(ended) == 1 and not job.awaiting_approval
@@ -350,7 +352,7 @@ async def test_a_step_goes_on_waits_at_its_end_and_makes_the_approved_call(tmp_p
     person.answers[0].set_result(True)
     assert await going is True
     assert provider.approved == 1 and len(person.answers) == 1
-    assert task.result == "answer 1\n\nanswer 2"
+    assert task.result == f"answer 1\n\n{_HEADING}\n\nanswer 2"
     assert run.__dict__["_approval_waiting"] == 0 and run.last_task_time >= before
     assert row.await_args.kwargs["elapsed_ms"] < 0, "the wait is taken off the turn's time"
 
@@ -453,6 +455,6 @@ async def test_the_answer_follows_a_prompt_that_ended_well_as_one_turn(stop):
     ends = [e for e in events if e.kind == EVENT_COMPLETE]
     assert len(ends) == 1
     if stop == "end_turn":
-        assert text == "part 1\n\npart 2" and ends[0].usage.input_tokens == 10
+        assert text == f"part 1\n\n{_HEADING}\n\npart 2" and ends[0].usage.input_tokens == 10
     else:
         assert text == "part 1" and len(prompts) == 1

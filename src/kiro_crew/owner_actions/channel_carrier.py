@@ -19,7 +19,7 @@ import asyncio
 import html
 import json
 import logging
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from kiro_crew.owner_actions import callers, notes
 from kiro_crew.owner_actions import requests as flow
@@ -28,6 +28,15 @@ from kiro_crew.owner_actions.request_kinds import BadRequest, spec_of
 
 logger = logging.getLogger(__name__)
 
+#: What a tool that stops waiting hears: a channel's prompt lasts only as long as that
+#: channel keeps one, minutes where the dashboard's card stays an hour.
+NO_ANSWER_YET = (
+    "The owner has not answered yet. The prompt on the channel expires after a few minutes, "
+    "and nothing is done once it has; ask again then."
+)
+#: How long :meth:`ChannelCarrier.ask` waits for the channel to say the prompt is posted.
+#: A post still in flight then counts as asked: it may yet appear.
+POST_ACK_SECS = 30.0
 #: What the tool hears when the channel's prompt expired unanswered.
 PROMPT_EXPIRED = "The owner did not answer the channel's prompt in time, so nothing was done."
 #: The longest owner question, HTML-escaped, a channel is asked: under Discord's 2,000
@@ -44,6 +53,7 @@ class ChannelCarrier:
     """Asks on the asking conversation's own channel, through its owner prompt."""
 
     name = "channel"
+    no_answer = NO_ANSWER_YET
 
     def serves(self, chat: callers.AskingChat) -> bool:
         return chat.kind == callers.CHANNEL and bool(chat.session_key)
@@ -56,14 +66,31 @@ class ChannelCarrier:
         if len(html.escape(req.line)) > MAX_LINE_CHARS:
             # The owner must see every fact before a button can approve it.
             return False
-        req.pending = asyncio.get_running_loop().create_task(self._answer(state, req))
-        return True
+        loop = asyncio.get_running_loop()
+        posted: asyncio.Future[None] = loop.create_future()
+
+        def on_posted() -> None:
+            if not posted.done():
+                posted.set_result(None)
+
+        req.pending = loop.create_task(self._answer(state, req, on_posted))
+        # Asked only once the prompt is in the conversation: a post that fails or is
+        # refused asked nobody.
+        await asyncio.wait(
+            {req.pending, posted}, timeout=POST_ACK_SECS, return_when=asyncio.FIRST_COMPLETED
+        )
+        if posted.done() or not req.pending.done():
+            return True
+        return req.pending.result()
 
     async def standing(self, state: Any, req: flow.OwnerRequest) -> Optional[flow.OwnerRequest]:
         del state, req
         return None
 
-    async def _answer(self, state: Any, req: flow.OwnerRequest) -> None:
+    async def _answer(
+        self, state: Any, req: flow.OwnerRequest, on_posted: Callable[[], None]
+    ) -> bool:
+        """Wait for the press and act on it; ``False`` when the prompt could not be shown."""
         from kiro_crew.messaging.link import channel_namespace_of
         from kiro_crew.messaging.spawn_approval_delivery import (
             OWNER_NO_PRESS,
@@ -71,7 +98,9 @@ class ChannelCarrier:
         )
 
         try:
-            pressed = await deliver_owner_question(req.id, req.line, req.session_key)
+            pressed = await deliver_owner_question(
+                req.id, req.line, req.session_key, on_posted=on_posted
+            )
         except Exception:  # noqa: BLE001 - a prompt that failed is one that did not ask
             logger.warning("owner action prompt failed on its channel", exc_info=True)
             pressed = None
@@ -81,7 +110,7 @@ class ChannelCarrier:
                 req.id,
                 flow.outcome(flow.REFUSED, req.kind, req.id, code=flow.NO_APPROVAL_SURFACE),
             )
-            return
+            return False
         if pressed == OWNER_NO_PRESS:
             # The prompt's wait elapsed with no press: nobody said no, and the prompt is
             # gone, so nothing will act on it.
@@ -90,10 +119,10 @@ class ChannelCarrier:
                 req.id,
                 flow.outcome(flow.OWNER_NO_ANSWER, req.kind, req.id, error=PROMPT_EXPIRED),
             )
-            return
+            return True
         if pressed is not True:
             flow.settle(state, req.id, flow.outcome(flow.DECLINED, req.kind, req.id))
-            return
+            return True
         via = VIA_CHANNEL_PREFIX + (channel_namespace_of(req.session_key) or "unknown")
         req.acting = True
         try:
@@ -107,6 +136,7 @@ class ChannelCarrier:
             notes.leave(
                 state, req, notes.text_for(req, answer, req.actor(via, Answerer.machine_owner()))
             )
+        return True
 
     async def _after_yes(self, state: Any, req: flow.OwnerRequest, via: str) -> dict[str, Any]:
         """Act on the owner's yes if the facts are still the ones the prompt showed."""

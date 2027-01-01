@@ -7,15 +7,15 @@ Each function here whose first parameter is ``self`` is an ``AcpSessionHandle`` 
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_abandoned_steering``, ``_awaited_responses``,
-``_cancel_grace_secs``, ``_cancel_ts``, ``_cancelled``, ``_ingress_seq``,
-``_own_ingress_seq``, ``_release_task``, ``_session_key``, ``_stale_probe``,
-``_steering_answers``.
+Instance fields written: ``_abandoned_steering``, ``_approved_shell_calls``,
+``_awaited_responses``, ``_cancel_grace_secs``, ``_cancel_ts``, ``_cancelled``,
+``_ingress_seq``, ``_own_ingress_seq``, ``_release_task``, ``_session_key``,
+``_stale_probe``, ``_steering_answers``.
 
 Instance fields read: ``_pending_elicitations``, ``_prompt_or_tool_seen``, ``_queue``,
 ``_runtime``, ``_session_id``, ``_steering_settled``, ``crew_background``,
 ``defer_record_delete``, ``delete_delay_secs``, ``keep_transcript``, ``memory_mode``,
-``start_pin_task``, ``stub_session_token``.
+``start_pin_task``, ``started_servers``, ``stub_session_token``.
 """
 
 from __future__ import annotations
@@ -46,6 +46,7 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.config.paths import kiro_sessions_dir
 from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
+from kiro_crew.mcp_server_policy import bind_session_servers
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 if TYPE_CHECKING:
@@ -137,6 +138,8 @@ async def cancel(
     # A cancelled turn's approved mediated-secret calls must not run later on
     # their delivered grants: revoke them before the cancel goes out.
     mediated_request_capability.invalidate_session(self._session_key or "")
+    # Nor is a folder round of a command it approved read as a listing.
+    self._approved_shell_calls.clear()
     self._cancelled = True
     self._cancel_hook_tasks()
     self._cancel_ts = time.monotonic()
@@ -255,6 +258,8 @@ def bind_session_key(self: AcpSessionHandle, session_key: str) -> None:
     if self._session_key and self._session_key != session_key:
         aws_state.forget_host(self._runtime)
     self._session_key = session_key
+    if self.started_servers is not None:
+        bind_session_servers(session_key, self.started_servers)
 
 
 # NOTE: resume is done via AcpRuntime.load_session() (issues session/load

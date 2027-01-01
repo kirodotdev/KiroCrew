@@ -591,14 +591,14 @@ class TestEveryMutationCarriesOneEffectLine:
         assert _effect_rows(out) == [last], "exactly one Effect line"
 
     @pytest.mark.parametrize("name", sorted(set(_MUTATIONS) - {"set-value"}))
-    def test_a_verb_that_reads_nothing_back_says_so(
+    def test_a_verb_that_reads_nothing_back_says_what_the_window_shows(
         self, keystone: Path, fake_backend: FakeComputerUseBackend, name: str
     ):
         _enable(keystone)
         _get_state()
         tool, args = _MUTATIONS[name]
         out = _dispatch(tool, app=FAKE_FILES_APP.name, **args())
-        assert _effect_rows(out) == [effect.line(None)]
+        assert _effect_rows(out) == [effect.seen(effect.line(None), False, "", whole=True)]
 
     def test_the_fake_set_value_reads_its_own_element_back(
         self, keystone: Path, fake_backend: FakeComputerUseBackend
@@ -657,7 +657,7 @@ class TestEveryMutationCarriesOneEffectLine:
         """The header is redacted as one piece, Effect line included, and loses nothing."""
         out = TestTheActionHeaderIsRedacted()._dispatch_click(keystone, fake_backend)
         assert FAKE_CREDENTIAL_FIXTURE not in out
-        assert _effect_rows(out) == [effect.line(None)]
+        assert _effect_rows(out) == [effect.seen(effect.line(None), False, "", whole=True)]
 
 
 class TestTheActionHeaderIsRedacted:
@@ -859,14 +859,21 @@ class TestTheDriftWalkHonoursTheSnapshotBudget:
     """
 
     @staticmethod
-    def _wide_tree(count: int = 1500):
+    def _wide_tree(count: int = 1500, *, named_from: int = 0):
+        """*count* buttons under one window; those before *named_from* are plain images,
+        which a tree cut to fit the reply leaves out first."""
         from kiro_crew.testing.fake_computer_use import FakeNode
 
         return FakeNode(
             role="AXWindow",
             title="Wide",
             children=tuple(
-                FakeNode(role="AXButton", title=f"b{i}", actions=("AXPress",)) for i in range(count)
+                (
+                    FakeNode(role="AXImage")
+                    if i < named_from
+                    else FakeNode(role="AXButton", title=f"b{i}", actions=("AXPress",))
+                )
+                for i in range(count)
             ),
         )
 
@@ -874,7 +881,7 @@ class TestTheDriftWalkHonoursTheSnapshotBudget:
         self, keystone: Path, fake_backend: FakeComputerUseBackend
     ):
         _enable(keystone)
-        fake_backend.trees[FAKE_FILES_APP.key] = self._wide_tree()
+        fake_backend.trees[FAKE_FILES_APP.key] = self._wide_tree(named_from=1390)
         shown = _dispatch(
             TOOL_GET_STATE, app=FAKE_FILES_APP.name, max_tree_nodes=2001, screenshot=False
         )

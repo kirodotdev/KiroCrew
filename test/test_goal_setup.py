@@ -119,12 +119,11 @@ def test_with_the_ledger_the_kickoff_tracks_the_research_worker_as_an_item() -> 
     rec = {"goals": [GOAL_A], "key_results": [], "schedules": {}}
     text = goal_setup.kickoff_prompt(rec, GOAL_A["id"], ledger=True)
     assert text is not None
-    # Create, session_create, bind, then seed; no goal for a single item.
-    order = [
-        text.index(w) for w in ("create the item", "session_create", "bind it", "session_send")
-    ]
-    assert order == sorted(order)
-    assert "no goal recorded" in text and "Close the item" in text
+    # Dispatched as the patrol says (one work_dispatch call in Trust, else the four
+    # calls), whose own rule says when a goal is needed first.
+    assert "dispatched as your tracking rules say" in text
+    assert "no goal recorded" not in text
+    assert "Close the item" in text
     assert "`message`" not in text
     assert "[Worker report]" in text
 

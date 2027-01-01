@@ -12,6 +12,7 @@ resolves.
 from __future__ import annotations
 
 import json
+import os
 import re
 import types
 from pathlib import Path
@@ -1124,9 +1125,12 @@ async def test_delete_refuses_read_only_specs(agents_dir, filename, reason):
 def test_tombstone_keeps_the_older_grave_when_the_rename_is_refused(agents_dir, monkeypatch):
     """The rename to the fresh grave comes first and the older tombstone goes
     only after it succeeded: a refused rename (a sharing lock on Windows) must
-    leave the live file in place AND the previous recovery copy exactly as it was."""
+    leave the live file in place AND the previous recovery copy exactly as it was.
+    The live file keeps its times too: a new change time reads as a save of its owner."""
     spec = agents_dir / "reviewer.json"
     spec.write_text("{}", encoding="utf-8")
+    os.utime(spec, (1_000, 1_000))
+    times = (spec.stat().st_mtime_ns, spec.stat().st_ctime_ns)
     older = agents_dir / "reviewer.json.bak.1"
     older.write_text('{"prompt": "older"}', encoding="utf-8")
 
@@ -1137,7 +1141,7 @@ def test_tombstone_keeps_the_older_grave_when_the_rename_is_refused(agents_dir, 
         mp.setattr(Path, "rename", refuse)
         with pytest.raises(PermissionError):
             agent_templates._tombstone(spec)
-        assert spec.exists()
+        assert (spec.stat().st_mtime_ns, spec.stat().st_ctime_ns) == times
         assert older.read_text(encoding="utf-8") == '{"prompt": "older"}'
     # Two deletes of the same name within one second still get distinct graves.
     grave = agent_templates._tombstone(spec)

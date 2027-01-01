@@ -1,5 +1,6 @@
 # A plain click on the open Bot's roster row shows or hides the side panel, with the session row's tooltip
 
+Summary: On desktop a plain click on the open Bot's row in the Bots roster shows or hides the side panel through the open chat's session-row gesture (the same delay, no toggle from a keyboard press or from a double-click within the delay, and none over the New crewmate card or a failed open), and while that click would toggle the row carries the session row's tooltip.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-18
 

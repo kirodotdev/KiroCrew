@@ -75,7 +75,7 @@ def _point_hooks_dir(monkeypatch, home: Path) -> None:
 #     nowhere, so user_hook_files does not exist / returns nothing.
 def test_a_user_prompt_submit_user_file_hook_fires(tmp_path, monkeypatch):
     _passthrough_sandbox(monkeypatch)
-    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": None)
+    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda *_a, **_k: None)
     home = tmp_path / "home"
     marker = tmp_path / "prompt.marker"
     _write_user_hook(
@@ -159,7 +159,7 @@ def test_c_unknown_action_or_trigger_is_skipped(tmp_path, monkeypatch):
 # (d) a PreToolUse user-file hook that exits 2 blocks the tool.
 def test_d_pre_tool_use_exit_2_blocks(tmp_path, monkeypatch):
     _passthrough_sandbox(monkeypatch)
-    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": None)
+    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda *_a, **_k: None)
     home = tmp_path / "home"
     script = tmp_path / "deny.py"
     script.write_text("import sys\nsys.exit(2)\n", encoding="utf-8")
@@ -357,7 +357,7 @@ def test_h_subagent_turn_fires_user_file_pre_tool_hook_and_exit_2_blocks(tmp_pat
     from kiro_crew.agent_sdk import spec_hooks
 
     _passthrough_sandbox(monkeypatch)
-    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": None)
+    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda *_a, **_k: None)
     home = tmp_path / "home"
     script = tmp_path / "deny.py"
     script.write_text("import sys\nsys.exit(2)\n", encoding="utf-8")
@@ -410,9 +410,9 @@ def test_i_a_json_hook_whose_command_is_an_autoimported_script_fires_once(tmp_pa
     provider = _NS(capabilities=capabilities_for(ACP_BACKEND_KAS), cwd="")
     # The spec already carries the same command (what the *.sh autoimport folds in).
     spec_hook = ScriptHook(id="spec:a1:0", event=HOOK_EVENT_USER_PROMPT_SUBMIT, command=command)
-    merged = spec_hooks.merge_user_hook_files(provider, [spec_hook])
-    assert [h.command for h in merged].count(command) == 1
-    assert merged[0] is spec_hook  # the spec/autoimported hook wins
+    merged = spec_hooks.merge_user_hook_files(provider, [spec_hook, spec_hook])
+    assert [h.command for h in merged].count(command) == 2
+    assert [[h.command for h in m.joined] for m in merged] == [[command]] * 2  # each holds it
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the Windows spec form of a spaced path")

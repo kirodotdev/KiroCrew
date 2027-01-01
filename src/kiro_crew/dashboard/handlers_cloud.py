@@ -31,7 +31,7 @@ import logging
 import sys
 import threading
 import time
-from typing import TYPE_CHECKING, Mapping, Optional
+from typing import TYPE_CHECKING, Callable, Mapping, Optional
 
 from aiohttp import web
 
@@ -72,7 +72,9 @@ from kiro_crew.platform.defaults import RecipientMoved
 from kiro_crew.platform.interfaces import BUILTIN_PROVISIONER_ID
 from kiro_crew.platform.provisioner_listing import offered_provisioners
 from kiro_crew.sandbox import (
+    CONTAINER_APPARMOR_GUIDE_URL,
     REMEDY_APPARMOR_USERNS,
+    REMEDY_CONTAINER_APPARMOR_USERNS,
     REMEDY_USERNS_CAP_ZERO,
     SandboxCeilingUnsealable,
     SandboxUnavailableError,
@@ -477,7 +479,9 @@ async def _sandbox_unavailable_response(
     ``REMEDY_USERNS_CAP_ZERO`` remedy is named first, for any kind: the probe read
     ``user.max_user_namespaces`` as 0, so no retry clears it. A
     ``REMEDY_APPARMOR_USERNS`` remedy carries its fix as ``fix_command``, for the
-    setup alert to offer as a command to copy.
+    setup alert to offer as a command to copy. A ``REMEDY_CONTAINER_APPARMOR_USERNS``
+    remedy is fixed on the host of the container, so it carries the guide's link and
+    no command for this machine.
     """
     logger.warning(
         "cloud %s: aws call refused by the sandbox (kind=%s, detail=%s); returning 503",
@@ -513,6 +517,11 @@ async def _sandbox_unavailable_response(
             "an AppArmor setting on this computer stops the sandbox for the aws "
             f"command, so {not_sent} Run `{fix_command}` in a terminal (it asks "
             "for your sudo password), then restart the gateway."
+        )
+    elif exc.remedy == REMEDY_CONTAINER_APPARMOR_USERNS:
+        reason = (
+            "the host of this container stops the sandbox for the aws command, so "
+            f"{not_sent} The fix is on that host: {CONTAINER_APPARMOR_GUIDE_URL}"
         )
     else:
         reason = (
@@ -657,7 +666,8 @@ async def api_cloud_identity(request: web.Request) -> web.Response:
     "discovery": "unknown"}`` when it could not answer -- timed out, failed to
     start, exited with an error -- and ``{"identity": {...}, "suggested_target":
     null, "discovery": "unknown"}`` when it named Identity Center without a
-    readable start URL (which organization is unknown), so the form does not
+    readable start URL (which organization is unknown) or a Work account (which a
+    new crew cannot sign in with), so the form does not
     present the Builder ID default as though it had been read; the user chooses
     by hand. The Identity
     Center REGION is not something whoami reports, so the suggested target
@@ -681,8 +691,8 @@ async def api_cloud_identity(request: web.Request) -> web.Response:
     public = {k: v for k, v in identity.items() if k in ("account_type", "start_url")}
     suggested = target_from_whoami(identity)
     if suggested is None:
-        # Identity Center, but WHICH organization is not readable: suggesting the
-        # Builder ID default here would be the silent downgrade; the form asks.
+        # Identity Center, but WHICH organization is not readable, or a Work account:
+        # suggesting the Builder ID default here would be the silent downgrade; the form asks.
         _audit("identity", "success")
         return web.json_response(
             {"identity": public, "suggested_target": None, "discovery": "unknown"}
@@ -921,15 +931,11 @@ async def api_cloud_launch_create(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "skip_signin must be true or false", "code": "invalid_body"}, status=400
         )
-    # How the crew signs in (``cloud/launch_api_key.py``): absent, skip_signin decides.
+    # How the crew signs in (``cloud/launch_api_key.py``): "api_key", else skip_signin decides.
     try:
         skip, signin_mode = launch_api_key.sign_in_choice(body.get("sign_in"), skip_signin)
     except ValueError as e:
         return web.json_response({"error": str(e), "code": "invalid_body"}, status=400)
-    if "skip_signin" in body and "sign_in" in body and skip != skip_signin:
-        return web.json_response(
-            {"error": "sign_in and skip_signin disagree", "code": "invalid_body"}, status=400
-        )
     skip_signin = skip
     # The Kiro identity the crew signs in as — validated HERE, at the owner-only
     # HTTP boundary, before anything is persisted or reaches a remote shell.
@@ -1412,8 +1418,10 @@ async def restart_signin(
             return web.json_response(
                 {
                     "error": (
-                        "this crew's Kiro identity cannot be read by this version, so a "
-                        "sign-in here would use the wrong account"
+                        (
+                            "This version cannot read the Kiro identity of this crew. Update to a "
+                            "newer version, or delete this crew and launch it again."
+                        )
                     ),
                     "code": "login_target_unreadable",
                     "job": job.to_dict(),
@@ -1442,9 +1450,11 @@ async def restart_signin(
             return web.json_response(
                 {
                     "error": (
-                        "a crew setup record cannot be read, so a setup or sign-in may "
-                        "still be running; remove the launch job file "
-                        f"{unreadable[0]}.json before trying again"
+                        (
+                            "A crew setup record could not be read, and a setup or sign-in may "
+                            f"still be running. Remove the launch job file {unreadable[0]}.json, "
+                            "then try again."
+                        )
                     ),
                     "code": "launch_record_unreadable",
                 },
@@ -1513,11 +1523,14 @@ def _teardown_after_delete(
     instance_id: str,
     stack_id: str = "",
     delete_source: bool = True,
+    on_source_left: Optional[Callable[[str], None]] = None,
 ) -> None:
     """Drop local state for *tag*, but only once AWS confirms the stack is gone.
 
     The wait names *stack_id* when the delete did (``destroy_crew``), and the uploaded
-    source is kept when *delete_source* is false.
+    source is kept when *delete_source* is false. *on_source_left* gets the sentence
+    naming an archive that could not be deleted, before the crew's row goes, so the
+    panel reads it when it sees the row gone.
 
     Mirrors the CLI's destroy ordering (``cli_cloud.py``): confirm first, then
     unregister the instance and remove the uploaded source. If deletion does NOT
@@ -1539,21 +1552,21 @@ def _teardown_after_delete(
         logger.warning("Could not confirm deletion of %s: %s", tag, e)
         return
 
+    if delete_source:
+        left = _delete_uploaded_source(tag, profile, region)
+        if left and on_source_left is not None:
+            on_source_left(left)
     if instance_id:
         try:
             connect_mod.unregister_instance(instance_id)
         except Exception as e:  # never let local bookkeeping raise on a worker
             logger.warning("Could not unregister %s after destroy: %s", instance_id, e)
-    if delete_source:
-        _delete_uploaded_source(tag, profile, region)
 
 
-def _delete_uploaded_source(tag: str, profile: str, region: str) -> None:
-    """Remove the source archive kept under *tag*. Never raises."""
-    try:
-        source_mod.delete_source(tag, profile, region)
-    except Exception as e:  # pragma: no cover - defensive, same as the CLI
-        logger.warning("Could not remove the uploaded source for %s: %s", tag, e)
+def _delete_uploaded_source(tag: str, profile: str, region: str) -> str:
+    """Remove the source archive kept under *tag*. Never raises; the answer is
+    ``source.discard_source``'s: ``""``, or one sentence naming what may be left."""
+    return source_mod.discard_source(tag, profile, region)
 
 
 def _start_teardown_watch(
@@ -1565,9 +1578,12 @@ def _start_teardown_watch(
     sync: bool = False,
     stack_id: str = "",
     delete_source: bool = True,
+    on_source_left: Optional[Callable[[str], None]] = None,
 ) -> None:
     """Run :func:`_teardown_after_delete` off the request (inline when *sync*)."""
     kw: dict = {**ec2.by_id(stack_id), **({} if delete_source else {"delete_source": False})}
+    if on_source_left is not None:
+        kw["on_source_left"] = on_source_left
     if sync:
         _teardown_after_delete(tag, profile, region, instance_id, **kw)
         return
@@ -1622,9 +1638,10 @@ async def _mutate_instance(request: web.Request, op: str) -> web.Response:
         return web.json_response(
             {
                 "error": (
-                    "a crew setup record cannot be read, so which lane runs this crew "
-                    "is unknown; remove the launch job file "
-                    f"{unreadable[0]}.json before trying again"
+                    (
+                        "A crew setup record could not be read. Remove the launch job file "
+                        f"{unreadable[0]}.json, then try again."
+                    )
                 ),
                 "code": "launch_record_unreadable",
             },
@@ -1730,7 +1747,9 @@ async def _mutate_instance(request: web.Request, op: str) -> web.Response:
         # left it out.
         where = (str(result.get("profile") or profile), str(result.get("region") or region))
         try:
-            await _in_executor(note_owner_removal, store, jobs, tag, *where)
+            await _in_executor(note_owner_removal, store, jobs, tag, *where, result)
+            if wake := getattr(state, "app_hosts_sweep_wake", None):
+                wake.set()  # a sweep asleep for its interval schedules the check
         except OSError as exc:
             # The delete is already under way: report it, and let the app's host wait for
             # its lifetime instead of failing the owner's delete.

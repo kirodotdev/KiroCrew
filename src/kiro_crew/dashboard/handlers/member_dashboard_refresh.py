@@ -21,7 +21,7 @@ from typing import Any, Final
 
 from aiohttp import web
 
-from kiro_crew.dashboard import page_refresh
+from kiro_crew.dashboard import page_refresh, page_summaries
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.handlers.member_dashboard import (
     _dashboard_slot,
@@ -29,6 +29,7 @@ from kiro_crew.dashboard.handlers.member_dashboard import (
     _resolve,
     _teammate_reader,
 )
+from kiro_crew.shared_crew.teammate_access import owner_rule_of
 
 logger = logging.getLogger(__name__)
 
@@ -200,7 +201,13 @@ def _package(slug: str) -> dict[str, Any] | None:
 async def _read_sources(request: web.Request, slug: str, member: str) -> list[dict[str, Any]]:
     """:func:`_sources` with the jobs listed, from ONE read of the page in force. A page
     with no refresh scripts has no bar, whatever the cron store says."""
-    package = await asyncio.to_thread(_package, slug)
+    return await _sources_of(request, slug, member, await asyncio.to_thread(_package, slug))
+
+
+async def _sources_of(
+    request: web.Request, slug: str, member: str, package: dict[str, Any] | None
+) -> list[dict[str, Any]]:
+    """:func:`_read_sources` over *package*, the page in force as the caller read it."""
     entries = [e for e in (package or {}).get("refresh") or [] if isinstance(e, dict)]
     if not entries:
         return []
@@ -258,7 +265,10 @@ async def api_member_dashboard_refresh_read(request: web.Request) -> web.Respons
         if owner_denied is not None:
             return owner_denied
     try:
-        sources = await _read_sources(request, slug, member)
+        # ONE read of the page in force: the rows, the summaries, their digests and
+        # labels all describe the same version, whatever an apply does meanwhile.
+        package = await asyncio.to_thread(_package, slug)
+        sources = await _sources_of(request, slug, member, package)
     except RefreshStateUnreadable:
         return web.json_response(
             {"error": _UNREADABLE_ERROR, "code": "refresh_state_unreadable"}, status=503
@@ -270,9 +280,166 @@ async def api_member_dashboard_refresh_read(request: web.Request) -> web.Respons
     # True while the Bot is paused: its own schedule skips every run, so a press could
     # start nothing either.
     paused = await page_refresh.bot_paused(slug)
+    try:
+        summaries, unreadable = await asyncio.to_thread(_summaries, slug, package), False
+    except page_summaries.TurnedOnUnreadable:
+        # Never shown as "off": the bar shows its read error where the summaries go,
+        # and keeps the refresh rows and button, which need no summary's yes.
+        summaries, unreadable = [], True
     return web.json_response(
-        {"sources": sources, "wait_s": wait, "recording": recording, "paused": paused}
+        {
+            "sources": sources,
+            "wait_s": wait,
+            "recording": recording,
+            "paused": paused,
+            # The page's summaries, each a row of the bar with its turn-on or turn-off,
+            # and the most model calls an hour they make together once on.
+            "summaries": summaries,
+            "summaries_unreadable": unreadable,
+            "summary_calls_an_hour": page_summaries.CALLS_PER_HOUR,
+        }
     )
+
+
+def _summaries(slug: str, package: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Each summary of *package*, the page in force as the caller read it, whether the owner turned it on, and the
+    definition the yes is to (its sources and prompt, scrubbed), so the owner sees what
+    they turn on. Blocking. ``refused``: today's policy refuses the definition, so it
+    does not run whatever ``on`` (the owner's saved yes, which they can still take back)
+    says."""
+    from kiro_crew.artifact_store.dashboard_summaries import refused_by_policy
+
+    summaries = [s for s in (package or {}).get("summaries") or [] if isinstance(s, dict)]
+    on = page_summaries.turned_on(slug) if summaries else frozenset()
+    labels = page_refresh.source_labels(package) if summaries else {}
+    return [
+        {
+            "name": _scrub(s["name"]),
+            "label": _scrub(labels.get(s["name"]) or s["name"]),
+            # What the owner's yes is to: the definition shown, sent back with it.
+            "digest": page_summaries.definition_digest(s),
+            "on": page_summaries.definition_digest(s) in on,
+            "refused": refused_by_policy(s),
+            # By the labels the age line shows each source under.
+            "from": [_scrub(labels.get(str(t)) or str(t)) for t in s.get("from") or []],
+            "prompt": _scrub(str(s.get("prompt") or "")),
+        }
+        for s in summaries
+    ]
+
+
+def _summary_audit(request: web.Request, slug: str) -> Any:
+    """The security-log write for a toggle, run by ``turn_on`` under its locks, off the
+    loop: as the owner's, with the definition it is to. Critical, so a write that
+    fails raises; ``turn_on`` refuses a turn-on on it and lets a turn-off through."""
+    caller = str(request.get("user") or "unknown")
+
+    def audit(summary: dict[str, Any], on: bool) -> None:
+        from kiro_crew.sel import sel as _sel
+
+        digest = page_summaries.definition_digest(summary)
+        _sel().log_api_access(
+            caller=caller,
+            operation="members.dashboard_summary_on",
+            outcome="allowed",
+            source="dashboard",
+            resources=f"{slug}:{_scrub(str(summary['name']))}:{digest}:{'on' if on else 'off'}",
+            critical=True,
+        )
+
+    return audit
+
+
+async def api_member_dashboard_summary_on(request: web.Request) -> web.Response:
+    """POST /api/members/{slug}/dashboard/summaries/on?member=<name> -- the owner's yes
+    to one summary, ``{"digest"}``, or its withdrawal with ``"on": false``: the
+    definition the bar showed, which the page in force must still hold (409
+    ``summary_changed`` when it does not). The digest alone names it; a ``name`` the bar
+    sends is its scrubbed display name and is not read.
+
+    A turn-on is the ``members.dashboard_summary_on`` row of ``OWNER_RULES``, held here
+    because the body decides it: standing consent to send the Bot's page data to a
+    model with no one watching. A Shared Crew teammate may take a yes back, and an
+    agent may do neither. The yes is to the definition (``page_summaries.definition_digest``): a changed
+    prompt or source is off again until it is turned on."""
+    agent = _refuse_agent_caller(
+        request,
+        "members.dashboard_summary_on",
+        "only a person turns a summary on or off; it sends page data to a model",
+    )
+    if agent is not None:
+        return agent
+    resolved = await _resolve(request)
+    if isinstance(resolved, web.Response):
+        return resolved
+    owner_denied = await require_owner_dashboard_request(request, "members.dashboard_summary_on")
+    if owner_denied is not None:
+        return owner_denied
+    slug, _member = resolved
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    digest = body.get("digest") if isinstance(body, dict) else None
+    on = body.get("on", True) if isinstance(body, dict) else True
+    if not isinstance(digest, str) or not isinstance(on, bool):
+        return web.json_response(
+            {
+                "error": "digest is required, and on is true or false",
+                "code": "validation_error",
+            },
+            status=400,
+        )
+    rule = owner_rule_of(request)
+    if on and rule is not None:
+        owner_denied = await require_owner_dashboard_request(request, rule.action, host_only=True)
+        if owner_denied is not None:
+            return owner_denied
+    from kiro_crew.dashboard_templates import instance as instance_store
+
+    try:
+        summary = await asyncio.to_thread(
+            page_summaries.turn_on, slug, digest, on=on, audit=_summary_audit(request, slug)
+        )
+    except page_summaries.TurnOnNotAudited:
+        # A standing grant to send page data is never given without its record.
+        return web.json_response(
+            {
+                "error": "the security log could not record this turn-on; nothing was turned on",
+                "code": "summary_not_audited",
+            },
+            status=500,
+        )
+    except page_summaries.TurnedOnUnreadable:
+        # Left as it is for a person to repair: a toggle over it would drop every
+        # other summary's yes.
+        return web.json_response(
+            {
+                "error": "the list of turned-on summaries cannot be read; nothing was changed",
+                "code": "summary_list_unreadable",
+            },
+            status=500,
+        )
+    except (instance_store.InstanceError, OSError):
+        # The page lock was held past its wait (an apply in progress): nothing written.
+        return web.json_response(
+            {"error": "the page is being changed; try again", "code": "summary_busy"},
+            status=503,
+        )
+    if summary is None:
+        return web.json_response(
+            {
+                "error": "the page in force does not hold that summary as it was shown",
+                "code": "summary_changed",
+            },
+            status=409,
+        )
+    # A pass at once: Turn off blanks the shown answer and Turn on runs, without waiting
+    # for a Heartbeat or a refresh record.
+    slot = await asyncio.to_thread(_dashboard_slot, _member, slug)
+    if slot:
+        page_summaries.schedule(request.app.get("state"), slug, _member, slot)
+    return web.json_response({"ok": True})
 
 
 async def api_member_dashboard_refresh(request: web.Request) -> web.Response:

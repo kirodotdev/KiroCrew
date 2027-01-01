@@ -1,0 +1,2 @@
++21
+read_gate_disk_targets lists the fixed WSL users folder itself and refuses when that listing fails or leaves a profile unresolved, since the profile listing answers a failed listing with an older one, and names the scratch override's index files and temp parent separately so they are compared and never walked.

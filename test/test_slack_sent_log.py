@@ -37,7 +37,7 @@ from kiro_crew.dashboard.handlers import api_send_message
 from kiro_crew.slack import sent_log
 from kiro_crew.slack.agent_sessions import fence
 from kiro_crew.slack.client import RealSlackClient
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, wait_until
 
 _SECRET_TEXT = "the quarterly numbers are 42"
 
@@ -118,6 +118,16 @@ def _client(web_api: _FakeSlack) -> RealSlackClient:
 def _drain_writes() -> None:
     """Wait until no row is pending, the first post's off-loop build included."""
     assert sent_log.drain_for_shutdown(timeout=FALLBACK_TIMEOUT_SECS), sent_log._pending
+
+
+def _wait_for_the_writer() -> None:
+    """Wait until the writer thread has finished every job queued so far.
+
+    The drain returns once the pending count is zero, which the writer sets before
+    it logs the drained backlog's summary; one job queued behind them runs only
+    after that log call.
+    """
+    sent_log._write_pool().submit(lambda: None).result(timeout=FALLBACK_TIMEOUT_SECS)
 
 
 def _rows() -> list[dict[str, Any]]:
@@ -734,6 +744,81 @@ async def test_stalled_writes_are_capped_and_leave_the_shared_executor_free(
     pool = sent_log._write_pool()
     assert isinstance(pool, EnqueueOnlyThreadPoolExecutor)
     assert pool._join_at_exit is False
+
+
+def test_the_rows_a_stall_dropped_are_counted_once_it_clears(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    release = threading.Event()
+    monkeypatch.setattr(sent_log, "record", lambda *_a, **_k: release.wait(FALLBACK_TIMEOUT_SECS))
+    monkeypatch.setattr(sent_log, "MAX_PENDING_WRITES", 3)
+    # Seven posts at a cap of three drop four, a count no other test's stall
+    # produces, so a summary another test's writer logs late is never counted here.
+    summary = "4 posts were not recorded while"
+    with caplog.at_level("WARNING", logger=sent_log.logger.name):
+        try:
+            for _ in range(7):
+                sent_log.record_off_loop("message", "C1", "1.0")
+            assert summary not in caplog.text
+        finally:
+            release.set()
+            _drain_writes()
+        _wait_for_the_writer()
+        assert caplog.text.count(summary) == 1
+        # The count starts over: a later post that is written reports nothing more.
+        sent_log.record_off_loop("message", "C1", "1.0")
+        _drain_writes()
+        _wait_for_the_writer()
+    assert caplog.text.count(summary) == 1
+
+
+def test_a_backlog_that_only_shrinks_logs_nothing_until_it_drains(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    writes = threading.Semaphore(0)
+    monkeypatch.setattr(
+        sent_log, "record", lambda *_a, **_k: writes.acquire(timeout=FALLBACK_TIMEOUT_SECS)
+    )
+    monkeypatch.setattr(sent_log, "MAX_PENDING_WRITES", 3)
+    # Eight posts at a cap of three drop five; after one write finishes, two more
+    # posts take the freed slot and drop a sixth. Counts no other test produces.
+    with caplog.at_level("WARNING", logger=sent_log.logger.name):
+        try:
+            for _ in range(8):
+                sent_log.record_off_loop("message", "C1", "1.0")
+            writes.release()
+            wait_until(lambda: sent_log._pending == 2, describe=lambda: sent_log._pending)
+            for _ in range(2):
+                sent_log.record_off_loop("message", "C1", "1.0")
+        finally:
+            writes.release(16)
+            _drain_writes()
+        _wait_for_the_writer()
+    assert "5 posts were not recorded while" not in caplog.text
+    assert caplog.text.count("6 posts were not recorded while") == 1
+
+
+def test_a_row_that_cannot_be_built_takes_no_slot_and_does_not_fail_the_post(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(sent_log, "MAX_PENDING_WRITES", 1)
+    raised: Exception | None = None
+    try:
+        with caplog.at_level("WARNING", logger=sent_log.logger.name):
+            sent_log.record_off_loop("message", 123, "1.0")  # type: ignore[arg-type]
+    except Exception as exc:
+        raised = exc
+    finally:
+        # A slot the post kept is handed back here, so it cannot hold every later
+        # test's drain until its bound.
+        leaked = sent_log._pending
+        sent_log._pending = 0
+    assert raised is None
+    assert leaked == 0
+    assert "could not build a message post's row" in caplog.text
+    # The one slot is still free for the next post.
+    sent_log.record_off_loop("message", "C1", "1712793600.000001")
+    assert [r["ts"] for r in _rows()] == ["1712793600.000001"]
 
 
 @pytest.mark.asyncio

@@ -58,6 +58,7 @@ event loop.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import os
@@ -106,6 +107,7 @@ from kiro_crew.dashboard.crew_api_response_records import (
     is_response_id,
 )
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY, LAST_CHECK_KEY
+from kiro_crew.dashboard.crew_api_stream_pool import stream_ask, stream_write
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -616,10 +618,14 @@ class ConversationStore:
                     )
             return True
 
-    async def create_whole(self, conversation_id: str, caller: Caller) -> None:
+    async def create_whole(
+        self, conversation_id: str, caller: Caller, request: web.Request | None = None
+    ) -> None:
         """:meth:`create` the conversation a turn holds, off the loop. A cancel waits for
-        the write, so :meth:`discard_unused` finds what it left."""
-        await whole(asyncio.to_thread(self.create, {}, caller, conversation_id=conversation_id))
+        the write, so :meth:`discard_unused` finds what it left. For a *request* it is an
+        ask (``crew_api_stream_pool``); a scheduled run waits for as long as it takes."""
+        create = functools.partial(self.create, {}, caller, conversation_id=conversation_id)
+        await whole(stream_write(create) if request is None else stream_ask(request, create))
 
     async def discard_unused(
         self, conversation_id: str, caller: Caller, responses: ResponseStore
@@ -627,9 +633,7 @@ class ConversationStore:
         """:meth:`delete` a conversation that its turn made and holds, when that turn never
         began: whether it is gone, and a cancel that came meanwhile, which the caller raises
         once it has given the conversation up. Never raises itself."""
-        job = asyncio.ensure_future(
-            asyncio.to_thread(self.delete, conversation_id, caller, responses)
-        )
+        job = asyncio.ensure_future(stream_write(self.delete, conversation_id, caller, responses))
         cancelled = await _waited_out(job)
         try:
             job.result()
@@ -1292,8 +1296,8 @@ def _create_within_limit(
     """A new conversation of *caller*; ``None``, with nothing written, when *caller* is a
     grant that already keeps :data:`GRANT_EMPTY_CONVERSATIONS_MAX` with no turn in them.
 
-    Counted before the write and not under one lock, which every caller's turns share:
-    requests that run at the same time can each take the last place.
+    Run through ``stream_ask``, so the count and the write are under one hold of
+    ``RETENTION_LOCK`` and two requests cannot both take the last place.
     """
     if _at_limit(store, caller):
         return None
@@ -1324,7 +1328,7 @@ async def _created(
     if given:
         # Counted first, so a request over the limit makes no work folder either.
         try:
-            full = await asyncio.to_thread(_at_limit, store, caller_of(request))
+            full = await stream_ask(request, _at_limit, store, caller_of(request))
         except (OSError, ValueError) as exc:
             logger.warning("Crew API conversations could not be counted: %s", type(exc).__name__)
             return unavailable(request)
@@ -1349,8 +1353,8 @@ async def _created(
                 request_id_for(request),
             )
     try:
-        record = await asyncio.to_thread(
-            _create_within_limit, store, metadata, caller_of(request), workspace
+        record = await stream_ask(
+            request, _create_within_limit, store, metadata, caller_of(request), workspace
         )
     except (OSError, ValueError) as exc:
         logger.warning("Crew API conversation was not recorded: %s", type(exc).__name__)
@@ -1381,7 +1385,7 @@ async def _read(request: web.Request) -> web.Response:
     store: ConversationStore = request.app[CONVERSATIONS_KEY]
     conversation_id = request.match_info["conversation_id"]
     try:
-        record = await asyncio.to_thread(store.load, conversation_id, caller_of(request))
+        record = await stream_ask(request, store.load, conversation_id, caller_of(request))
     except OSError:
         return unavailable(request)
     # The id is the caller's text until it has this gateway's shape.
@@ -1412,8 +1416,8 @@ async def _updated(request: web.Request, metadata: dict[str, Any]) -> web.Respon
     store: ConversationStore = request.app[CONVERSATIONS_KEY]
     conversation_id = request.match_info["conversation_id"]
     try:
-        record = await asyncio.to_thread(
-            store.set_metadata, conversation_id, caller_of(request), metadata
+        record = await stream_ask(
+            request, store.set_metadata, conversation_id, caller_of(request), metadata
         )
     except (OSError, ValueError) as exc:
         logger.warning("Crew API conversation was not updated: %s", type(exc).__name__)
@@ -1427,14 +1431,16 @@ async def _updated(request: web.Request, metadata: dict[str, Any]) -> web.Respon
     return web.json_response(served(record, store.is_busy(conversation_id)))
 
 
-async def busy_is_callers(store: ConversationStore, conversation_id: str, caller: Caller) -> bool:
+async def busy_is_callers(
+    request: web.Request, store: ConversationStore, conversation_id: str, caller: Caller
+) -> bool:
     """Whether a conversation that is taken is *caller*'s, so it may be told it is busy.
 
     Another caller's conversation reads as absent, with or without a turn running
     in it: a route answers ``409`` only after this says yes. Raises ``OSError`` for
     a record that cannot be read.
     """
-    return await asyncio.to_thread(store.load, conversation_id, caller) is not None
+    return await stream_ask(request, store.load, conversation_id, caller) is not None
 
 
 async def _delete(request: web.Request) -> web.Response:
@@ -1452,7 +1458,7 @@ async def _delete(request: web.Request) -> web.Response:
     # starts in a conversation that is being deleted.
     if not store.claim(conversation_id):
         try:
-            mine = await busy_is_callers(store, conversation_id, caller)
+            mine = await busy_is_callers(request, store, conversation_id, caller)
         except OSError as exc:
             logger.warning("Crew API conversation was not read: %s", type(exc).__name__)
             return unavailable(request)
@@ -1466,7 +1472,7 @@ async def _delete(request: web.Request) -> web.Response:
             request_id_for(request),
         )
     try:
-        deleted = await asyncio.to_thread(store.delete, conversation_id, caller, responses)
+        deleted = await stream_ask(request, store.delete, conversation_id, caller, responses)
     except OSError as exc:
         logger.warning("Crew API conversation was not deleted: %s", type(exc).__name__)
         return unavailable(request)

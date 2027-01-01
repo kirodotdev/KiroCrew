@@ -764,6 +764,13 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
             )
         try:
             await asyncio.to_thread(_claim_binding)
+            # Persist before publishing, like the pause and unlink routes: from here
+            # on the notice in the channel, the transcript that follows it, the slots
+            # push and the `{ok, ...}` answer all report a link the user acts on. The
+            # claim ran off the loop, where a batch writes the file inline without a
+            # disk sync, so this await writes it again, synced. A failure here undoes
+            # the claim (the generic handler below).
+            await state.sessions.aflush()
         except _SlotClosed:
             return slot_not_found()
         except _ConductorAudienceConflict as exc:
@@ -805,6 +812,19 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
                 {"error": "failed to create channel link", "code": "channel_link_failed"},
                 status=502,
             )
+        # The channel reconciler can bind an unbound tab to its real session
+        # without either lock held here, so the key is read again after the
+        # off-loop claim: a link that no turn of this tab would reach is undone
+        # and refused before any notice says it was made.
+        if effective_session_key(slot) != session_key:
+            from kiro_crew.dashboard.sandboxed_internal_caller import audit_late_rebind
+
+            await _release_after_failure()
+            await audit_late_rebind(request)
+            return web.json_response(
+                {"error": "the session changed while linking", "code": "session_changed"},
+                status=409,
+            )
         return link, conversation_id, thread_id, accepts_inbound, _release_after_failure
 
     async with slot._lock, slot_switch_session_lock(session_key):
@@ -813,14 +833,6 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
         return outcome
     link, conversation_id, thread_id, accepts_inbound, _release_after_failure = outcome
 
-    # Persist before publishing, like the pause and unlink routes: from here on
-    # the notice in the channel, the transcript that follows it, the slots push
-    # and the `{ok, ...}` answer all report a link the user acts on. The claim
-    # above ran off the loop, where a batch writes the file inline on the way
-    # out, so this await normally finds nothing owed -- it is here so the four
-    # publish sites share one visible contract that does not hinge on which
-    # thread the claim happened to run on.
-    await state.sessions.aflush()
 
     try:
         # Recheck at the actual send boundary as well: target resolution can

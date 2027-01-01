@@ -176,6 +176,21 @@ def _fingerprint_mtime_and_size(fingerprint: str) -> tuple[float | None, int]:
         return None, 0
 
 
+def _fingerprint_ctime(fingerprint: str) -> float | None:
+    """Recover the change time from a row's fingerprint, or ``None``.
+
+    Reads a mapped row's fingerprint too, which carries its mapping root after
+    the five stat fields.
+    """
+    parts = fingerprint.split(":", 5)
+    if len(parts) < 5:
+        return None
+    try:
+        return int(parts[2]) / 1_000_000_000
+    except ValueError:
+        return None
+
+
 def list_skills(
     loader: SkillsLoader,
     project_dir: str | Path | None = None,

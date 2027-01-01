@@ -42,7 +42,9 @@ Two honesty caveats this watchdog respects:
   ``EROFS``, an exceeded quota) is logged loudly but does NOT exit: a relaunch
   would meet the identical boot preflight and crash-loop, whereas staying up
   keeps serving reads from memory until the condition clears. Only the
-  ``ENOSYS`` class self-terminates.
+  ``ENOSYS`` class self-terminates. Chats still answer meanwhile, so the
+  status frame carries the cause (:func:`not_saving_cause`) and the page says
+  that new messages are not being saved.
 * The inherited filter only reaches a gateway started from inside a sandboxed
   session (e.g. by hand with ``nohup``), which may have no supervisor to
   relaunch it. For that gateway the non-zero exit still beats a silent zombie:
@@ -77,10 +79,30 @@ class ProbeResult:
     read-only remount ``EROFS``, an exceeded quota ``EDQUOT``): exiting on those
     would only crash-loop against the same boot preflight while the gateway
     could otherwise keep serving reads from memory.
+
+    ``cause`` names the failure for the page when it is one a person can act on:
+    ``disk_full`` (``ENOSPC``), ``quota`` (``EDQUOT``) or ``read_only``
+    (``EROFS``). ``None`` for every other failure.
     """
 
     reason: str
     restartable: bool
+    cause: str | None = None
+
+
+#: The cause of the confirmed failure that stops this gateway from saving, or
+#: ``None`` while it saves. Read by :func:`not_saving_cause` for the status frame.
+_not_saving: str | None = None
+
+
+def not_saving_cause() -> str | None:
+    """Why the data home is not saving right now, for the page: ``disk_full``,
+    ``quota``, ``read_only``, or ``None`` while saving works (or no watchdog runs).
+
+    Set only once a failed probe is re-confirmed, and cleared by the next probe
+    that passes, so a one-off hiccup never shows. An in-memory read.
+    """
+    return _not_saving
 
 
 # Default check interval (seconds). Long enough to be negligible overhead (one
@@ -177,7 +199,10 @@ async def run_persistence_watchdog(
     cures). A non-restartable failure (a full disk, a read-only remount, an
     exceeded quota) is logged loudly but does NOT exit: a restart would fail the
     identical boot preflight and crash-loop, whereas staying up keeps the
-    gateway serving reads from memory until the condition clears.
+    gateway serving reads from memory until the condition clears. While it
+    lasts, :func:`not_saving_cause` returns the failure's ``cause`` so the status
+    frame tells the page that new messages are not being saved; the next probe
+    that passes clears it.
 
     Both waits are interruptible by ``shutdown_event`` so an operator stop
     (SIGTERM / ``systemctl stop``) is honoured promptly -- the same
@@ -186,6 +211,24 @@ async def run_persistence_watchdog(
     state within one ``interval``; detection is not coupled to the request path,
     so an idle gateway recovers just as a busy one does.
     """
+    global _not_saving
+    try:
+        return await _watch(shutdown_event, probe, interval=interval, confirm_delay=confirm_delay)
+    finally:
+        # No watchdog, no claim: a stopped one must not leave the page saying
+        # nothing is saved.
+        _not_saving = None
+
+
+async def _watch(
+    shutdown_event: _ShutdownSignal,
+    probe: Callable[[], Awaitable[ProbeResult | None]],
+    *,
+    interval: float,
+    confirm_delay: float,
+) -> bool:
+    """The loop :func:`run_persistence_watchdog` describes."""
+    global _not_saving
     # The reason last announced on the stay-up path. A fault that persists
     # across ticks is announced once; the next announcement needs a different
     # reason or a healthy probe in between.
@@ -200,6 +243,7 @@ async def run_persistence_watchdog(
         first = await probe()
         if first is None:
             announced_reason = None
+            _not_saving = None
             continue
 
         # One failure might be a transient hiccup. Re-confirm after a short
@@ -214,6 +258,7 @@ async def run_persistence_watchdog(
             return False  # operator stop while the confirming probe ran
         if confirmed is None:
             announced_reason = None
+            _not_saving = None
             logger.warning(
                 "Persistence watchdog: data home briefly failed a probe but "
                 "recovered on re-check (%s) -- not shutting down.",
@@ -225,6 +270,11 @@ async def run_persistence_watchdog(
             # A full disk / read-only mount / quota: a restart cannot cure it
             # and would crash-loop the identical boot preflight. Say so once
             # per distinct reason, keep serving, and let the next tick re-check.
+            # The page says so too while the cause is one a person can fix. A
+            # failure that names no cause (the probe could not run) keeps the
+            # last named one: only a passing probe proves saving works again.
+            if confirmed.cause is not None:
+                _not_saving = confirmed.cause
             if confirmed.reason != announced_reason:
                 _announce_unrecoverable(confirmed.reason)
                 announced_reason = confirmed.reason
@@ -304,7 +354,9 @@ def probe_data_home(data_home: Path) -> Callable[[], Awaitable[ProbeResult | Non
     ``probe_file_persistence`` returns a message string, not an errno, so the
     ``ENOSYS`` signal is read from that message -- it embeds the ``OSError``'s
     ``repr`` (``[Errno 38]`` / ``Function not implemented``), which is the same
-    text the boot preflight prints.
+    text the boot preflight prints. ``cause`` is read from the same text: the
+    ``[Errno N]`` of ``ENOSPC``, ``EDQUOT`` or ``EROFS``, or on Windows the
+    ``[WinError N]`` of the matching native code.
     """
     from kiro_crew import platform_compat
 
@@ -312,6 +364,15 @@ def probe_data_home(data_home: Path) -> Callable[[], Awaitable[ProbeResult | Non
 
     def _is_enosys(message: str) -> bool:
         return f"[Errno {enosys}]" in message or "Function not implemented" in message
+
+    def _cause(message: str) -> str | None:
+        for code, cause in _CAUSES:
+            if code is not None and f"[Errno {code}]" in message:
+                return cause
+        for winerror, cause in _WINDOWS_CAUSES:
+            if f"[WinError {winerror}]" in message:
+                return cause
+        return None
 
     async def _probe() -> ProbeResult | None:
         try:
@@ -324,6 +385,26 @@ def probe_data_home(data_home: Path) -> Callable[[], Awaitable[ProbeResult | Non
             return ProbeResult(f"cannot run the persistence probe: {exc}", restartable=False)
         if reason is None:
             return None
-        return ProbeResult(reason, restartable=_is_enosys(reason))
+        return ProbeResult(reason, restartable=_is_enosys(reason), cause=_cause(reason))
 
     return _probe
+
+
+#: The failures the page names, by the errno the probe's message embeds.
+#: ``EDQUOT`` is missing from Windows' ``errno``, hence the ``getattr``.
+_CAUSES: tuple[tuple[int | None, str], ...] = (
+    (errno.ENOSPC, "disk_full"),
+    (getattr(errno, "EDQUOT", None), "quota"),
+    (errno.EROFS, "read_only"),
+)
+
+#: The same failures as Windows reports them: ``str(OSError)`` shows the native
+#: code (``[WinError 112]``) there, not the ``errno`` it maps to.
+#: ERROR_HANDLE_DISK_FULL (39), ERROR_DISK_FULL (112), ERROR_DISK_QUOTA_EXCEEDED
+#: (1295) and ERROR_WRITE_PROTECT (19).
+_WINDOWS_CAUSES: tuple[tuple[int, str], ...] = (
+    (39, "disk_full"),
+    (112, "disk_full"),
+    (1295, "quota"),
+    (19, "read_only"),
+)

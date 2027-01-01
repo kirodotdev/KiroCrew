@@ -47,6 +47,7 @@ from kiro_crew.testing.wait import (
     await_until,
     default_timeout,
     finished,
+    wait_until,
 )
 
 audit, clock, store = kit.audit, kit.clock, kit.store
@@ -218,6 +219,30 @@ def test_a_record_still_unreadable_keeps_the_grants_owed_a_resync(log, store, cl
         _instance_read(log, grant, 1)
 
 
+def test_a_write_that_settles_a_miss_cannot_wait_for_a_read_that_waits_for_it(
+    log, store, clock, monkeypatch
+) -> None:
+    """A read holds ``RETENTION_LOCK`` before it settles; a write takes it first too."""
+    grant = _grant(store, clock)["grant_id"]
+    assert _write()
+    _outage_turn(store)
+    missed_lock, held = turn_events._MISSED_LOCK, []
+
+    class Watched:
+        def __enter__(self) -> None:
+            held.append(RETENTION_LOCK._is_owned())
+            missed_lock.acquire()
+
+        def __exit__(self, *_exc: object) -> None:
+            missed_lock.release()
+
+    monkeypatch.setattr(turn_events, "_MISSED_LOCK", Watched())
+    assert turn_events.lose_missed_grant_lines()
+    assert held == [True]
+    with pytest.raises(Resync):
+        _instance_read(log, grant, 1)
+
+
 def test_an_open_stream_resyncs_on_its_next_read_after_the_record_recovers(
     log, store, clock
 ) -> None:
@@ -349,8 +374,15 @@ def test_a_loss_marked_after_a_revoke_leaves_no_file_of_the_grant(
         with pytest.raises(Resync):
             log.events_after(OWNER_STREAM, 0, 10)
     else:
+        # The lock is held around this read, so the revoke's removal comes after it.
+        monkeypatch.setattr("kiro_crew.dashboard.local_authorization_streams.WAIT_SECS", 0.01)
+        lost, mark = [], log.lost
+        monkeypatch.setattr(log, "lost", lambda key: (lost.append(key), mark(key)))
         turn_events._missed()
         assert turn_events.lose_missed_grant_lines()
+        assert grant not in lost
+        wait_until(lambda: not _files(log, grant))
+        wait_until(lambda: not log._changes)
     assert _files(log, grant) == []
 
 

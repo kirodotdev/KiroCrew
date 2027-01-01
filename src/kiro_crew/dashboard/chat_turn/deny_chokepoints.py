@@ -33,8 +33,10 @@ if TYPE_CHECKING:
         redact_exfiltration_urls,
         sel,
     )
+    from kiro_crew.dashboard.chat_turn.cron_fork_offer import _cron_hook_fork_offer_meta
     from kiro_crew.dashboard.chat_turn.tool_approval import _pre_tool_block_reason
     from kiro_crew.dashboard.chat_turn.tool_rows import _tool_meta
+    from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
 
 
 def _redact_display_text(text: str) -> str:
@@ -117,8 +119,8 @@ async def _steer_repeat_loop_notice(client: Any, notice: str, slot: Any = None) 
     :func:`_steer_policy_notice`, but the notice is advice, not a deny correction:
     it never joins the turn's refusal ledger, so an unconfirmed one cannot schedule
     a recovery continuation. Crew writes the text, so it goes as automation.
-    A notice that names the call (the repeat-loop warning) passes *slot*: that turn
-    stops being a Bot's own check-in before it goes. Lessons and pinned memory are
+    A notice that names the call (the repeat-loop warning, the shell parse hint)
+    passes *slot*: that turn stops being a Bot's own check-in before it goes. Lessons and pinned memory are
     content the turn's own prompt carried, so they pass none.
     """
     if not notice or not getattr(client, "supports_refusal_steer", False):
@@ -287,6 +289,22 @@ async def _reject_attributed(
     await client.reject_tool(request_id, **({"reason": reason} if reason else {}))
 
 
+async def _reject_after_cancel(turn: _ChatTurn, request_id: str | int) -> None:
+    """Mirror ACP's late permission answer for a provider that still yields the request."""
+    sel().log_tool_invocation(
+        session_key=turn.session_key,
+        agent=turn.slot.agent or "kirocrew",
+        source="dashboard",
+        tool_name="approval_cancel",
+        tool_kind="permission",
+        outcome="rejected_on_cancel",
+        request_id=request_id,
+    )
+    await _reject_attributed(
+        turn.client, request_id, attribution="exempt: prompt already cancelled"
+    )
+
+
 async def _reject_hook_blocked(
     client: Any,
     slot: Any,
@@ -298,6 +316,7 @@ async def _reject_hook_blocked(
     refusal_notices: list[str] | None,
     metadata: dict | None = None,
     refusal_causes: dict[tuple[str, str], str] | None = None,
+    turn: Any = None,
 ) -> None:
     """Deny a tool a PreToolUse hook blocked, and record WHY for the model.
 
@@ -313,6 +332,10 @@ async def _reject_hook_blocked(
     ``refusal_notices`` is the turn's pending in-band notice list; omitted (None)
     means the caller wants the fallback-only behaviour, which is what the direct
     unit tests of this helper exercise.
+
+    *turn*, the chat turn the call belongs to, lets the blocked row carry a cron
+    tab's Fork offer (``cron_fork_offer._cron_hook_fork_offer_meta``); omitted, the
+    row carries none.
     """
     # event.title prefers the model's own `description` field (_select_tool_title),
     # so it is LLM-controlled display text. Redact once up front and use that
@@ -356,7 +379,11 @@ async def _reject_hook_blocked(
         "tool",
         tool_row("refused", f"{title} (hook blocked)"),
         "msg msg-tool",
-        meta=_tool_meta(event),
+        meta=(
+            _tool_meta(event, refusal=True)
+            if turn is None
+            else _cron_hook_fork_offer_meta(turn, pre_hook_results, _tool_meta(event, refusal=True))
+        ),
     )
     refusal_reasons.append((title, reason))
     # The recovery continuation, the only channel on a harness without a refusal
@@ -434,7 +461,7 @@ async def _reject_invalid_tool(
         "tool",
         tool_row("refused", f"{title} (invalid: {error})"),
         "msg msg-tool",
-        meta=_tool_meta(event),
+        meta=_tool_meta(event, refusal=True),
     )
     # The fallback's input. Without this entry a harness with no steer — or a
     # steer that was never folded in — leaves this deny with NO channel to the
@@ -503,7 +530,10 @@ async def _reject_hook_error(
         )
     await client.reject_tool(event.request_id, **reject_kwargs)
     slot.append(
-        "tool", tool_row("refused", f"{title} (hook error)"), "msg msg-tool", meta=_tool_meta(event)
+        "tool",
+        tool_row("refused", f"{title} (hook error)"),
+        "msg msg-tool",
+        meta=_tool_meta(event, refusal=True),
     )
     # See _reject_invalid_tool: the fallback needs an entry or this deny reaches
     # the model through no channel at all when the steer could not be delivered.

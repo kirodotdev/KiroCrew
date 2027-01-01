@@ -40,7 +40,8 @@ def _ctx(
 ) -> tuple[ops.OpContext, list[str]]:
     """A page whose main-world walker answers *main* to the guard counts, whose
     isolated world answers *isolated* to them (an int, ``None``, or an exception to
-    raise) and *unreadable* to ``unreadableFrames``; *frames* is the inspector."""
+    raise) and *unreadable* to ``unreadableFrames``; *frames* is the inspector. No
+    frame of the page can be hidden, so ``frame_cover`` leaves none of them blank."""
     calls: list[str] = []
 
     async def helper(name: str, **kw: Any) -> Any:
@@ -130,7 +131,7 @@ async def test_the_decision_capture_check_reads_the_isolated_count(
         (RuntimeError("gone"), "secret_check_failed"),
     ],
 )
-async def test_an_unreadable_frame_with_no_inspector_refuses_the_screenshot(
+async def test_an_unreadable_frame_with_no_inspector_that_cannot_be_left_blank_refuses(
     tmp_path: Path, unreadable: Any, code: str
 ) -> None:
     # No live stream holds the tab, so nothing can count inside a cross-origin
@@ -153,7 +154,7 @@ async def test_a_page_with_only_readable_frames_and_no_inspector_still_gets_its_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("children", [0, 1])
-async def test_an_inspector_that_cannot_prove_coverage_does_not_lift_the_frame_rule(
+async def test_an_inspector_that_cannot_prove_coverage_lifts_no_rule_for_a_frame_not_left_blank(
     tmp_path: Path, children: int
 ) -> None:
     # This inspector answers counts but has no coverage proof, so an unreadable

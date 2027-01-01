@@ -1,5 +1,6 @@
 ---
 title: Fewer review loops and fewer escaped bugs -- a PASS/BLOCK review gate, lint first, and six smaller changes
+summary: "All eight decisions are on main: D1 [#22698](https://github.com/kirodotdev/KiroCrew/pull/22698), D2 lint first [#22425](https://github.com/kirodotdev/KiroCrew/pull/22425), D3 [#22957](https://github.com/kirodotdev/KiroCrew/pull/22957), D4 [#22971](https://github.com/kirodotdev/KiroCrew/pull/22971), D5 [#22961](https://github.com/kirodotdev/KiroCrew/pull/22961), D6 [#22694](https://github.com/kirodotdev/KiroCrew/pull/22694) (pr-size now in `pr-policy.yml`, [#25186](https://github.com/kirodotdev/KiroCrew/pull/25186)), D7 [#22973](https://github.com/kirodotdev/KiroCrew/pull/22973) (`kirocrew-prepare-pr/scripts/pre_push_gate.py` and the `Gate proof:` check in `diff_signals.py`) and D8 [#22702](https://github.com/kirodotdev/KiroCrew/pull/22702). Re-audited 2026-11-14 against `e51c773a0c`."
 status: implemented
 author: unattributed (blameless study write-up)
 created: 2026-10-19
@@ -89,6 +90,7 @@ rules in [README.md](README.md).
 | D4 | accept | repository owner | 2026-10-20 | None. |
 | D5 | accept | repository owner | 2026-10-20 | None. The RFC text already matches: class sweep every fix round, strategy switch on the 3rd fix of one span, narrow or defer with an issue forced on the 5th, no human stop. |
 | D6 | accept | repository owner | 2026-10-20 | None. |
+| D6 | amend | repository owner | 2026-12-28 | Amended 2026-12-28: the hint moves from 50 to 150 files and the stop level from 80 to 250, keeping the hint at about three fifths of the stop as before, because the maintainer lands one theme as one pull request rather than a chain of small ones that wait on each other. The age level, the shadow switch and the approval rules are unchanged. Decision: [#60997](https://github.com/kirodotdev/KiroCrew/issues/60997). |
 | D7 | accept | repository owner | 2026-10-20 | None. The RFC text already matches: optional and advisory, no `require` mode. |
 | D8 | accept | repository owner | 2026-10-20 | None. |
 
@@ -575,6 +577,7 @@ because of either.
 | Rollout | Ships as a tool with a `--test` self-test. No shadow or enforce stage exists for it. |
 | Rollback | Delete the tool. Nothing depends on it. |
 | Owner (proposed) | Skill owners. |
+| After it shipped | The runner is now the profile's one gate, so a prepare-pr round runs it instead of 77 commands one after the other. It starts gates side by side inside a memory and processor limit, and its last gate is `scripts/local-gate.py` with a budget of 20 CPU minutes. `--check-body` also returns 26 to 31 for body rules CI already enforces (`references/scripts.md`). It stays advisory: none of the refusals above were added. |
 | Success metric | Adoption, report only: agent pushes with a proof or a coded skip, 0% today. Waste measures M1 to M3 (section 4.8) show the effect. Design F's targets for M1 to M3 assumed `require` and do not apply; set new ones after eight weeks of data. |
 
 ### 4.8 D8: measure whether it worked

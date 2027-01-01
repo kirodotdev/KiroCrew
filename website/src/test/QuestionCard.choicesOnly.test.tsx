@@ -84,4 +84,61 @@ describe('QuestionCard with choicesOnly', () => {
     render(<QuestionCard questions={[{ ...plain, choicesOnly: undefined }]} askId="a1" onSubmit={vi.fn()} />)
     expect(screen.getByPlaceholderText('Or type a custom answer...')).toBeTruthy()
   })
+
+  it('shows a script whole, with its lines and its hidden characters', () => {
+    const script = `js if (a) {\n  b()\u202e\n}\n${'x'.repeat(19000)}end`
+    render(<QuestionCard questions={[{ ...browserCard[0], question: script }]} askId="a1" onSubmit={vi.fn()} />)
+    const shown = screen.getByTestId('step-script-text')
+    expect(shown.className).toContain('whitespace-pre-wrap')
+    expect(shown.className).toContain('font-mono')
+    expect(shown.textContent).toContain('if (a) {\n  b()')
+    expect(shown.textContent).not.toContain('\u202e')
+    expect(shown.textContent!.length).toBeGreaterThan(19000)
+  })
+
+  it('has a height in every window, and scrolls as a whole down to its buttons', () => {
+    const { container } = render(<QuestionCard questions={browserCard} askId="a1" onSubmit={vi.fn()} />)
+    const card = container.querySelector('.glass-accent')!
+    // `100vh - 16rem` alone is nothing at 256 px, as on a page zoomed to 400%.
+    expect(card.className).toMatch(/max-h-\[min\(70vh,max\(.*,3rem\)\)\]/)
+    const scroller = screen.getByRole('button', { name: /Deny/ }).closest('.overflow-y-auto')!
+    expect(scroller).toContainElement(screen.getByText('Submit').closest('button'))
+    expect(scroller).toContainElement(screen.getByRole('region', { name: browserCard[0].header }))
+  })
+
+  it('gives its opened script more height than a closed one has, in every window', () => {
+    const tall = vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(920)
+    render(<QuestionCard questions={browserCard} askId="a1" onSubmit={vi.fn()} />)
+    const box = screen.getByRole('region', { name: browserCard[0].header })
+    const closedAtMost = Number(/clamp\(.*,([\d.]+)rem\)\]/.exec(box.className)?.[1])
+    fireEvent.click(screen.getByRole('button', { name: 'Show more' }))
+    const openAtLeast = Number(/max-h-\[max\(([\d.]+)rem,/.exec(box.className)?.[1])
+    tall.mockRestore()
+    expect(openAtLeast).toBeGreaterThan(closedAtMost)
+  })
+
+  it('shows the short words of its choices in a narrow window', () => {
+    const options = [{ label: 'Allow', description: 'This step runs a script. It asks each time.', short: 'This step runs a script.' }, { label: 'Deny' }]
+    const card = () => render(<QuestionCard questions={[{ ...browserCard[0], options }]} askId="a1" onSubmit={vi.fn()} />)
+    const { unmount } = card()
+    expect(screen.getByRole('button', { name: /Allow/ })).toHaveTextContent('It asks each time.')
+    unmount()
+    const wide = window.matchMedia
+    window.matchMedia = ((query: string) => ({ matches: query.includes('max-width: 767px'), media: query, addEventListener: () => {}, removeEventListener: () => {} })) as never
+    try {
+      card()
+      expect(screen.getByRole('button', { name: /Allow/ }).textContent).toBe('AllowThis step runs a script.')
+    } finally {
+      window.matchMedia = wide
+    }
+  })
+
+  it('answers a script under its own text', () => {
+    const onSubmit = vi.fn()
+    const script = 'js b()\u202e'
+    render(<QuestionCard questions={[{ ...browserCard[0], question: script }]} askId="a1" onSubmit={onSubmit} />)
+    fireEvent.click(screen.getByText('Allow'))
+    fireEvent.click(screen.getByText('Submit').closest('button')!)
+    expect(onSubmit).toHaveBeenCalledWith({ [script]: 'Allow' })
+  })
 })

@@ -1145,6 +1145,8 @@ async def test_a_cron_closes_its_session_after_a_gateway_restart(
 
         await gw.restart()
         _register_script_job(gw)
+        # The gateway answers before every saved chat is back; this one comes in its turn.
+        await async_wait_until(lambda: key in gw.state._slots)
         assert gw.state._slots[key]._created_by == f"cron:{_JOB_ID}"
 
         with _script_context(gw, tmp_path, monkeypatch) as ctx:
@@ -1168,6 +1170,8 @@ _OWN_SLOT_ROUTES = [
     ("POST", "/fork", {}, (400, "no_messages_to_fork")),
     ("POST", "/stop", {}, (200, None)),
     ("POST", "/interrupt", {}, (200, None)),
+    # No side panel is open on the cron's slot: the handler's own answer.
+    ("POST", "/side/stop", {}, (409, "side_not_open")),
     ("DELETE", "", None, (200, None)),
 ]
 
@@ -1176,7 +1180,7 @@ _OWN_SLOT_ROUTES = [
 @pytest.mark.parametrize(
     ("method", "suffix", "body", "answer"),
     _OWN_SLOT_ROUTES,
-    ids=["project", "workspace", "agent", "fork", "stop", "interrupt", "close"],
+    ids=["project", "workspace", "agent", "fork", "stop", "interrupt", "side-stop", "close"],
 )
 async def test_a_switched_off_gateway_still_admits_a_sandboxed_cron_on_its_own_slot(
     gateway_boot,

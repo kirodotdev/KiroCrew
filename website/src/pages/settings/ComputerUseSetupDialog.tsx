@@ -37,12 +37,13 @@ import {
   sawScreenRecordingTurnOn,
   watchScreenRecording,
   SETUP_POLL_MAX_MS,
+  ASK_LABEL,
   STEP_ACTION_LABEL,
   type PermissionAction,
   type SetupPane,
   type SetupView,
 } from './computerUseSetup'
-import { GrantAnswerLine, useAccessibilityAsk } from './ComputerUseSetupStatus'
+import { GrantAnswerLine, useGrantAsk } from './ComputerUseSetupStatus'
 
 const CONFIG_QK = ['computer-use-config']
 
@@ -316,12 +317,13 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
   const step = doc ? grantStep(doc, permissions, screenRecordingTurnedOn) : null
   // A new permission step is a new wait.
   useEffect(() => setGrantSince(Date.now()), [step])
-  const grantAsk = useAccessibilityAsk(() => setGrantSince(Date.now()))
-  // The step's title, line, hint and buttons, from one table.
-  const permission = step ? permissionStep(step, permissions?.responsible, grantAsk.offered) : null
-
+  const pane: SetupPane = step === 'screen_recording' ? 'screen_recording' : 'accessibility'
+  const grantAsk = useGrantAsk(pane, () => setGrantSince(Date.now()))
   const checkFailedTextKey = doc ? checkFailedKey(doc) : null
-  const problem = doc ? problemText(doc, checkFailedTextKey ? i18nT(checkFailedTextKey) : null) : null
+  // The step's title, line, hint and buttons, from one table.
+  const permission = step ? permissionStep(step, permissions?.responsible, grantAsk.offered, { checkFailed: checkFailedTextKey !== null, ownsGateway: grantAsk.ownsGateway }) : null
+
+  const problem = doc ? problemText(doc, step, checkFailedTextKey ? i18nT(checkFailedTextKey) : null) : null
   /** True when the view's own body already shows `problem`, so it is not repeated. */
   let bodyShowsProblem = false
   const state = doc?.state
@@ -495,23 +497,29 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
     case 'permission': {
       // `viewFor` picks this view only for a step, so the table has one here.
       if (!permission) break
-      const pane: SetupPane = step === 'screen_recording' ? 'screen_recording' : 'accessibility'
       title = i18nT(permission.title.key, permission.title.vars)
       hint = permission.hint ? i18nT(permission.hint) : null
-      // A step that asks for a restart is the fix for a check that failed here, and
-      // it offers no check, so a failed check's step is not repeated under it.
-      bodyShowsProblem = permission.need !== 'grant'
-      body =
-        permission.line === 'restart_cost' ? (
-          <p className="m-0 text-muted" data-testid="cu-permission-restart-cost">
-            {i18nT('pages.settings.computerUseSetup.restart_cost')}
-          </p>
-        ) : permission.line === 'grant_answer' && grantAsk.answer ? (
-          // The dialog holds no draft, so the hand-off cannot lose anything.
-          <GrantAnswerLine answer={grantAsk.answer} handoff holder={holderName(permissions?.responsible)} testId="cu-permission-grant-answer" className="text-[13px]" />
-        ) : null
+      // A step that asks for a restart offers no check, so no notice there asks for one.
+      bodyShowsProblem = permission.need !== 'grant' && checkFailedTextKey !== null
+      body = (
+        <>
+          {permission.instead && (
+            <p className="m-0 mb-2 last:mb-0 text-muted" data-testid="cu-permission-instead">
+              {i18nT(permission.instead)}
+            </p>
+          )}
+          {permission.line === 'restart_cost' ? (
+            <p className="m-0 text-muted" data-testid="cu-permission-restart-cost">
+              {i18nT('pages.settings.computerUseSetup.restart_cost')}
+            </p>
+          ) : permission.line === 'grant_answer' && grantAsk.answer ? (
+            // The dialog holds no draft, so the hand-off cannot lose anything.
+            <GrantAnswerLine answer={grantAsk.answer} handoff button={i18nT(ASK_LABEL[pane])} holder={holderName(permissions?.responsible)} testId="cu-permission-grant-answer" className="text-[13px]" />
+          ) : null}
+        </>
+      )
       const button = (action: PermissionAction, primary: boolean) => {
-        const label = i18nT(STEP_ACTION_LABEL[action])
+        const label = i18nT(action === 'ask' ? ASK_LABEL[pane] : STEP_ACTION_LABEL[action])
         switch (action) {
           case 'run_check':
             // The readings are advisory, so the check itself says whether the grants work.
@@ -538,7 +546,7 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
             )
           case 'ask':
             return (
-              <Btn key={action} type="button" primary={primary} onClick={grantAsk.ask} disabled={grantAsk.asking} busy={grantAsk.asking} data-testid="cu-permission-ask-accessibility">
+              <Btn key={action} type="button" primary={primary} onClick={grantAsk.ask} disabled={grantAsk.asking} busy={grantAsk.asking} data-testid={`cu-permission-ask-${pane}`}>
                 {label}
               </Btn>
             )

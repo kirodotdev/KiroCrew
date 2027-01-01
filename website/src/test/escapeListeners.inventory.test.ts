@@ -63,9 +63,6 @@ const OFF_STACK: Record<string, string> = {
 /** Listeners that predate the stack. They move onto it when they collide
  *  (#25202); this list may only shrink. */
 const PREDATES_STACK = [
-  'apps/crew-companion/BreathingOverlay.tsx',
-  'apps/crew-companion/ContextMenu.tsx',
-  'apps/crew-companion/panel.tsx',
   'components/InstantTip.tsx',
   'components/MarkdownPanel.tsx',
   'linkPreview/LinkPreviewLayer.tsx',

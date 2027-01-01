@@ -19,6 +19,7 @@ import { ApiError, friendlyErrText, statusErrText, toApiError, AcceptedBodyUnrea
 import { refreshOnce, __resetRefreshOnceForTests } from './refreshOnce'
 import { isNotSignedIn, noteNotSignedIn } from './signInState'
 import { retryEdgeThrottle } from './edgeThrottleRetry'
+import { sendWhileSessionLoads } from './sessionLoading'
 import { holdRead, noteTransportRejection, noteTransportResponse, transportEpoch } from './transportHealth'
 import {
   STALE_OWNER_SESSION_CODE,
@@ -43,11 +44,11 @@ import { createElement } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { X } from 'lucide-react'
-import { signInCommand, signInSentence } from './signInCommand'
+import { sessionSignInAdvice, signInCommand, signInSentence } from './signInCommand'
 import { showNotVerifiedHere } from './signInGatewayId'
 import type { ClientTransport } from './client/transport'
 import { sendResendable } from './readResend'
-import { gatedRead } from './readGate'
+import { gatedRead, keepReadLine } from './readGate'
 import { createSystemEndpoints } from './client/system'
 import { createTelemetryEndpoints } from './client/telemetry'
 import { createChatEndpoints } from './client/chat'
@@ -66,6 +67,7 @@ import { createChatSlotSettingsEndpoints } from './client/chatSlotSettings'
 import { createFilesEndpoints } from './client/files'
 import { createCronEndpoints } from './client/cron'
 export type { AutomationRow, AutomationStore, AutomationsResponse } from './client/cron'
+export type { GitLoginStatus, SessionEnvironmentProfile, SessionEnvironmentStartStage, SessionEnvironmentsCheck, SessionEnvironmentWorkspace, SlotEnvironment } from './sessionEnvironment'
 import { createHooksEndpoints } from './client/hooks'
 import { createSkillsEndpoints } from './client/skills'
 import { createSteeringEndpoints } from './client/steering'
@@ -289,7 +291,12 @@ export type {
   WorkflowDefinitionRevision,
   WorkflowDefinition,
   WorkflowDefinitionWrite,
+  // Kiro Workflows (Kiro Agent), several to a line to keep this facade under 2,000 lines.
+  WorkflowEngineInfo, KasNodeDescriptor, KasRecipe, KasRunNode, KasRunStatus, KasRunDisplay, KasRunControls, KasRunRow,
+  KasApprovalOption, KasApproval, KasRunsSnapshot, KasStepEntry, KasStepModelOption, KasStepTranscript, KasRunAction, KasLaunchBody,
+  KasNodeAction, KasRunCapability, KasPauseReason, KasRunPause, KasQuestion, KasQuestionItem, KasQuestionAnswers,
 } from './client/workflows'
+export { KAS_EFFORT_LEVELS } from './client/workflows'
 export type {
   InstallStreamResult,
   ExternalRegistryRow,
@@ -429,6 +436,12 @@ export function removeAuthBanner(): void {
 // Reactive warm-path recovery: background-poll 403s funnel here, through the
 // shared single-flight refreshOnce(). True if the 30-day cookie rotated.
 let _silentRefreshExhausted = false
+// When the refresh chain was last refused for good. A pane retries after
+// PANE_REFRESH_RETRY_MS, so a pane whose cause was repaired recovers without a reload.
+let _silentRefreshExhaustedAt = 0
+const PANE_REFRESH_RETRY_MS = 30_000
+// True from a pane's refresh start until its one completion callback runs.
+let _paneRefreshPending = false
 // One hub hand-off per pane DOCUMENT. Without this every 403 from every
 // background poll posts another `mc-auth-expired`, and the hub answers each one
 // with an SSH token mint (rate-limited, never stopped) — a mint storm behind a
@@ -464,7 +477,10 @@ export function attemptSilentRefresh(): Promise<boolean> {
       return true
     }
     // 401 = terminal (chain revoked / no cookie) → latch to banner; 5xx is transient.
-    if (res.status === 401) _silentRefreshExhausted = true
+    if (res.status === 401) {
+      _silentRefreshExhausted = true
+      _silentRefreshExhaustedAt = performance.now()
+    }
     return false
   })
 }
@@ -472,6 +488,7 @@ export function attemptSilentRefresh(): Promise<boolean> {
 /** Test-only: reset module auth-recovery state between cases. */
 export function __resetAuthRecoveryStateForTests(): void {
   _silentRefreshExhausted = false
+  _paneRefreshPending = false
   _embeddedHandoffPosted = false
   _sessionExpiredShown = false
   _staleOwnerBanner = false
@@ -877,11 +894,26 @@ export function checkSessionExpired(r: Response): Response {
     // every ask with a mint, so an unrepairable session used to produce one mint
     // per rate-limit window for as long as the window stayed open.
     if (window.parent && window.parent !== window) {
-      if (!_silentRefreshExhausted) {
+      // A refused refresh is probed again once per PANE_REFRESH_RETRY_MS. The deadline
+      // moves before the probe, so an unanswered or transient probe waits a full
+      // interval. The hand-off latch stays closed while the probe is in flight and
+      // opens once, for one new hub ask, only when the probe fails.
+      // One pane refresh runs at a time with one completion callback; a denial that
+      // lands while it is pending neither starts another nor notifies the hub.
+      if (_paneRefreshPending) return r
+      const probeDue = _silentRefreshExhausted
+        && performance.now() - _silentRefreshExhaustedAt >= PANE_REFRESH_RETRY_MS
+      if (probeDue) _silentRefreshExhaustedAt = performance.now()
+      if (!_silentRefreshExhausted || probeDue) {
+        _paneRefreshPending = true
         void attemptSilentRefresh().then((ok) => {
+          _paneRefreshPending = false
           if (ok) removeAuthBanner()
-          else postAuthExpiredToHub()
-        })
+          else {
+            if (probeDue) _embeddedHandoffPosted = false
+            postAuthExpiredToHub()
+          }
+        }, () => { _paneRefreshPending = false })
         return r
       }
       if (postAuthExpiredToHub()) return r
@@ -1011,11 +1043,9 @@ const apiFailure = (r: Response, errText: string, benign?: Benign): ApiError => 
   // A framed pane cannot complete a sign-in inside itself and its message already
   // says where to go, so only a top-level document raises the notice.
   if (edgeOutcome === 'challenged') showEdgeChallengeBanner()
-  const message = staleOwnerSession
-    ? signInSentence(i18nT('api.client.stale_owner_session_sign_in_again'))
-    : authRequired
-      ? signInSentence(i18nT('api.client.session_expired_sign_in_again'))
-      : withOutageRead(r, edgeChallengeMessage(edgeOutcome)
+  const message = staleOwnerSession || authRequired
+    ? sessionSignInAdvice(staleOwnerSession)
+    : withOutageRead(r, edgeChallengeMessage(edgeOutcome)
         || friendlyErrText(r.status, errText)
         || statusErrText(r.status, errText))
   const code = parseErrorCode(errText)
@@ -1081,15 +1111,6 @@ function sendResponseAuthRecovery(r: Response): Response {
   return r
 }
 
-export interface SessionEnvironmentProfile {
-  id: string
-  name: string
-  provider: string
-  workdir: string
-  /** Template name, what tells two profiles apart; older gateways omit it. */
-  template?: string
-}
-
 export interface RemoteDirListing {
   root: string
   path: string
@@ -1129,59 +1150,6 @@ export interface RemoteGitResult {
   /** Subprocess failure only; a non-repository or unborn branch is not an error. */
   error_text?: string
   truncated?: boolean
-}
-
-/** `withheld`: the 'strict' agent sandbox lends no gateway login to remote sessions.
- *  `unsupported`: a Windows gateway lends no git login to remote sessions yet. */
-export type GitLoginStatus = 'signed_in' | 'not_signed_in' | 'unchecked' | 'withheld' | 'unsupported'
-
-export interface SessionEnvironmentsCheck {
-  coder: { ok: boolean; owner?: string; error?: string }
-  profiles: { id: string; ok: boolean; error?: string }[]
-  /** Per saved Sprites profile: API token saved and accepted. Older gateways omit it. */
-  sprites?: { id: string; ok: boolean; error?: string }[]
-  /** Per saved boxd profile: CLI installed and signed in. Older gateways omit it. */
-  boxd?: { id: string; ok: boolean; error?: string }[]
-  /** Absent from a gateway that predates the git rows. */
-  git?: Record<string, GitLoginStatus>
-}
-
-export interface SessionEnvironmentWorkspace {
-  workspace: string
-  /** Older gateways omit it; those rows are Coder workspaces. */
-  provider?: 'coder' | 'sprites' | 'boxd'
-  slot: string
-  /** The profile the chat is bound to; empty when unknown. */
-  profile?: string
-  state: string
-  template: string
-  created_at: string
-  /** Set once the owning session is archived: when the workspace is deleted. */
-  deletion_due_at: string
-}
-
-/** Provider-neutral stages of a remote session's start, in order. */
-export type SessionEnvironmentStartStage = 'checking' | 'provisioning' | 'connecting' | 'starting_agent'
-
-export interface SlotEnvironment {
-  /** Recorded placement survives a profile being removed or reused. */
-  provider?: string | null
-  profile: string | null
-  profiles: SessionEnvironmentProfile[]
-  /** True once the session has a message: its environment can no longer change. */
-  locked?: boolean
-  /** A runtime in this gateway is attached to the remote workspace. */
-  attached?: boolean
-  /** Set while this session's environment is starting in THIS gateway. */
-  starting?: {
-    stage: SessionEnvironmentStartStage
-    stage_elapsed_s: number
-    elapsed_s: number
-    /** Every stage this start has entered, in order. Older gateways omit it. */
-    entered?: SessionEnvironmentStartStage[]
-    /** The gateway already had this session attached: an engine restart. */
-    reconnect?: boolean
-  } | null
 }
 
 /** One benign denial, or the few one endpoint answers routinely (the relay viewer's list). */
@@ -1556,7 +1524,7 @@ async function keepIfRefused(input: string, r: Response, generation: number): Pr
  * `send` replaces the global `fetch` for a request that needs another transport
  * (the composer upload's XMLHttpRequest), so it is journaled the same way.
  */
-function jfetch(input: string, init?: RequestInit, send: (input: string, init?: RequestInit) => Promise<Response> = fetch): Promise<Response> {
+function jfetchOnce(input: string, init?: RequestInit, send: (input: string, init?: RequestInit) => Promise<Response> = fetch): Promise<Response> {
   const method = (init?.method ?? 'GET').toUpperCase()
   const isRead = method === 'GET'
   if (!isRead && paneOfflineNow()) return offlineWriteRefusal()
@@ -1576,8 +1544,7 @@ function jfetch(input: string, init?: RequestInit, send: (input: string, init?: 
     sent.at = Date.now()
     return isRead ? sendResendable(input, init, send) : init === undefined ? send(input) : send(input, init)
   }
-  // A read takes its turn among the reads that are out, so they cannot hold every
-  // connection to the gateway; a write goes straight out, re-sent if the tunnel edge throttled it.
+  // A read takes its turn among the reads that are out; a write goes straight out, re-sent if the tunnel edge throttled it.
   const request = isRead
     ? gatedRead(input, init?.signal, start)
     : retryEdgeThrottle(start, { method, url: input, body: init?.body, signal: init?.signal })
@@ -1598,6 +1565,8 @@ function jfetch(input: string, init?: RequestInit, send: (input: string, init?: 
     throw error
   }).finally(() => sent.probe?.done())
 }
+/** `jfetchOnce`, asked again while the chats the request needs are loading. */
+const jfetch: typeof jfetchOnce = (input, init, send) => sendWhileSessionLoads(input, init, keepReadLine(() => jfetchOnce(input, init, send)))
 
 /**
  * Count a mutating request against the artifact it targets, so the leave-time
@@ -1633,7 +1602,7 @@ const post = (
   body?: object,
   sessionKey?: string,
   extra?: HeadersInit,
-  redirect?: RequestRedirect,
+  redirect?: RequestRedirect, signal?: AbortSignal,
 ) =>
   trackArtifactWrite(url, jfetch(url, {
     method: 'POST',
@@ -1648,7 +1617,7 @@ const post = (
     // target that answers 3xx would otherwise be followed automatically, and the
     // check that approved the FIRST url never sees the second. Defaulted so no
     // existing caller changes behaviour.
-    ...(redirect ? { redirect } : {}),
+    ...(redirect ? { redirect } : {}), ...(signal ? { signal } : {}),
     headers: { 'Content-Type': 'application/json', ...(sessionKey ? { 'X-Session-Key': sessionKey } : _sk), ...extra },
     body: body ? JSON.stringify(body) : undefined,
   }))
@@ -1675,6 +1644,7 @@ installApiTransport({
   get,
   getWithSignal: (url, signal) => get(url, undefined, signal),
   post,
+  postWithSignal: (url, body, signal) => post(url, body, undefined, undefined, undefined, signal),
   put,
   del,
   patch,
@@ -1772,7 +1742,7 @@ const runBackgroundJobs = createRunBackgroundJobsEndpoints(transport)
 const approvals = createApprovalsEndpoints(transport)
 const taskRunner = createTaskRunnerEndpoints(transport)
 const workflows = createWorkflowsEndpoints(transport)
-const updates = createUpdatesEndpoints(transport)
+const updates = createUpdatesEndpoints(transport, { chats: chat.slotList.chatSlots, bots: agents.crew.members })
 const agentChannels = createAgentChannelsEndpoints(transport)
 const apps = createAppsEndpoints(transport)
 const artifacts = createArtifactsEndpoints(transport)

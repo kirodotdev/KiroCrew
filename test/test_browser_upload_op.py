@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from browser_upload_helpers import run_upload, stage
 from test_browser_harness_ops import FakeBrowser
 
 from conftest import requires_symlinks
@@ -72,7 +73,7 @@ def test_upload_gives_the_browser_a_staged_copy_with_the_same_name(
     fake: FakeBrowser, audits: list[tuple[str, Any, str]], tmp_path: Path
 ) -> None:
     source = _file(tmp_path)
-    out = run(ops.run_op("upload", {"ref": "e4", "path": str(source)}, _ctx(fake)))
+    out = run(run_upload(_ctx(fake), {"ref": "e4", "path": str(source)}))
     assert out == {"ok": True, "ref": "e4", "file": "report.csv", "size": 8}
     (call,) = _set_files_calls(fake)
     assert call["expression"] == ops.WALKER_SOURCE + '.fileInput("e4", true)'
@@ -92,16 +93,16 @@ def test_the_target_is_judged_before_any_file_is_read(
     source = _file(tmp_path)
     for code in ("not_file_input", "disabled", "not_visible", "ref_stale"):
         fake.page["fileInput"] = {"ok": False, "code": code}
-        out = run(ops.run_op("upload", {"ref": "e4", "path": str(source)}, _ctx(fake)))
+        out = run(run_upload(_ctx(fake), {"ref": "e4", "path": str(source)}))
         assert out["ok"] is False and out["code"] == code
     assert _set_files_calls(fake) == []
     assert not (fake.tmp / "uploads").exists()
     assert audits == []
 
 
-@pytest.mark.parametrize("ref", [None, "x1", "f1e2"])
-def test_a_bad_or_cross_origin_frame_ref_is_refused(fake: FakeBrowser, ref: Any) -> None:
-    out = run(ops.run_op("upload", {"ref": ref, "path": "/tmp/x"}, _ctx(fake)))
+@pytest.mark.parametrize("ref", [None, "x1", "f0"])
+def test_a_bad_ref_is_refused(fake: FakeBrowser, ref: Any) -> None:
+    out = run(run_upload(_ctx(fake), {"ref": ref, "path": "/tmp/x"}))
     assert out["code"] == "bad_ref"
     assert "fileInput" not in fake.page_methods()
 
@@ -115,7 +116,7 @@ def _refusal_codes(
     fake: FakeBrowser, audits: list[tuple[str, Any, str]], cases: dict[str, str]
 ) -> None:
     for path, code in cases.items():
-        out = run(ops.run_op("upload", {"ref": "e4", "path": path}, _ctx(fake)))
+        out = run(run_upload(_ctx(fake), {"ref": "e4", "path": path}))
         assert out["ok"] is False and out["code"] == code, path
     assert _set_files_calls(fake) == []
     assert [row[2] for row in audits] == list(cases.values())
@@ -166,7 +167,7 @@ def test_a_file_over_the_cap_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(upload, "UPLOAD_MAX_BYTES", 4)
-    out = run(ops.run_op("upload", {"ref": "e4", "path": str(_file(tmp_path))}, _ctx(fake)))
+    out = run(run_upload(_ctx(fake), {"ref": "e4", "path": str(_file(tmp_path))}))
     assert out["code"] == "file_too_large"
     assert _set_files_calls(fake) == []
 
@@ -193,7 +194,7 @@ def test_a_sensitive_path_is_refused_as_given_and_as_resolved(
     (tmp_path / "alias").symlink_to(secret_dir, target_is_directory=True)
     _secret_is_sensitive(monkeypatch)
     for path in (secret_dir / "key.pem", tmp_path / "alias" / "key.pem"):
-        out = run(ops.run_op("upload", {"ref": "e4", "path": str(path)}, _ctx(fake)))
+        out = run(run_upload(_ctx(fake), {"ref": "e4", "path": str(path)}))
         assert out["code"] == "path_refused", path
     assert _set_files_calls(fake) == []
     assert [row[2] for row in audits] == ["path_refused", "path_refused"]
@@ -235,7 +236,7 @@ def test_a_folder_swapped_for_a_link_between_check_and_open_is_refused(
                 parked.rename(work)
 
     monkeypatch.setattr(platform_compat, "open_file_no_reparse", racing_open)
-    out = run(ops.run_op("upload", {"ref": "e4", "path": str(work / "x.env")}, _ctx(fake)))
+    out = run(run_upload(_ctx(fake), {"ref": "e4", "path": str(work / "x.env")}))
     assert swapped, "the race never ran"
     assert out["code"] == "path_refused"
     assert _set_files_calls(fake) == []
@@ -247,25 +248,29 @@ def test_a_node_gone_at_set_time_is_stale_and_its_copy_removed(
     fake: FakeBrowser, audits: list[tuple[str, Any, str]], tmp_path: Path
 ) -> None:
     fake.helpers["set_files"] = {"ok": False}
-    out = run(ops.run_op("upload", {"ref": "e4", "path": str(_file(tmp_path))}, _ctx(fake)))
+    out = run(run_upload(_ctx(fake), {"ref": "e4", "path": str(_file(tmp_path))}))
     assert out["code"] == "ref_stale"
     assert list((fake.tmp / "uploads").iterdir()) == []
     assert audits[-1][2] == "ref_stale"
 
 
-def test_staging_keeps_only_recent_copies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_staging_keeps_only_recent_copies(
+    fake: FakeBrowser, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(upload, "UPLOAD_KEEP", 3)
-    upload_dir = tmp_path / "uploads"
+    upload_dir = fake.tmp / "uploads"
     source = _file(tmp_path)
-    now = 1_000_000.0
+    # A moment in 2001: a volume such as FAT stores no date before 1980.
+    now = 1_000_000_000.0
     old = upload_dir / "old"
     old.mkdir(parents=True)
     os.utime(old, (now - upload.UPLOAD_KEEP_S - 1, now - upload.UPLOAD_KEEP_S - 1))
     made = []
     for i in range(4):
-        made_one = upload.stage(upload.expand([str(source)])[0], upload_dir, now=now + i)
+        made_one = stage(_ctx(fake), [str(source)], now=now + i)
         ((_source, staged, _size),) = made_one.files
-        os.utime(staged.parent.parent, (now + i, now + i))
+        # Two seconds apart, so the order also holds on a volume that stores two-second stamps.
+        os.utime(staged.parent.parent, (now + 2 * i, now + 2 * i))
         made.append(staged.parent.parent)
     left = sorted(p.name for p in upload_dir.iterdir())
     assert "old" not in left
@@ -343,6 +348,80 @@ def test_a_path_the_shared_screen_refuses_is_never_probed(
     with monkeypatch.context() as mp:
         mp.setattr(hooks, "validate_file_path", lambda _p: None)
         mp.setattr(os, "lstat", lstat)
-        out = run(ops.run_op("upload", {"ref": "e4", "path": target}, _ctx(fake)))
+        out = run(run_upload(_ctx(fake), {"ref": "e4", "path": target}))
     assert out["code"] == "path_refused" and probed == []
     assert _set_files_calls(fake) == []
+
+
+def test_the_copies_kept_for_a_late_form_are_bounded_by_size_and_the_fresh_ones_stay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(upload, "UPLOAD_KEEP_BYTES", 100_000)
+    for age, name, size in ((1, "fresh", 70_000), (601, "older", 5_000), (602, "oldest", 96_000)):
+        (tmp_path / name / "0").mkdir(parents=True)
+        (tmp_path / name / "0" / "f").write_bytes(b"x" * size)
+        os.utime(tmp_path / name, (1000 - age, 1000 - age))
+    # Before an upload is staged only age and count: if it fails, every earlier copy stays.
+    upload._prune(tmp_path, 1000)
+    assert len(list(tmp_path.iterdir())) == 3
+    # Once it reached its page, by size too, and never one whose form is open now.
+    upload._prune(tmp_path, 1000, staging=False)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["fresh", "older"]
+    # And the copy just made does not cost another one its place.
+    monkeypatch.setattr(upload, "UPLOAD_KEEP", 2)
+    upload._prune(tmp_path, 1000, staging=False)
+    assert len(list(tmp_path.iterdir())) == 2
+
+
+def test_the_size_kept_counts_the_bytes_of_settled_uploads_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy on its way to a page, and the folders a copy is made of, cost no earlier upload
+    its place: those that fit stay to the last byte."""
+    monkeypatch.setattr(upload, "UPLOAD_KEEP_BYTES", 80_000)
+    for age, name in ((1, "in-flight"), (601, "older"), (602, "oldest")):
+        for index in range(5):
+            (tmp_path / name / str(index)).mkdir(parents=True)
+            (tmp_path / name / str(index) / "f").write_bytes(b"x" * 8_000)
+        os.utime(tmp_path / name, (1000 - age, 1000 - age))
+    upload._prune(tmp_path, 1000, staging=False)
+    assert len(list(tmp_path.iterdir())) == 3
+    (tmp_path / "older" / "0" / "f").write_bytes(b"x" * 8_001)
+    os.utime(tmp_path / "older", (399, 399))
+    upload._prune(tmp_path, 1000, staging=False)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["in-flight", "older"]
+
+
+def test_names_too_long_for_one_call_are_refused_before_the_card_and_before_a_copy(
+    fake: FakeBrowser, tmp_path: Path
+) -> None:
+    """The browser is handed every path in one request, where such a character takes 12 bytes."""
+    names = [f"{i:03}" + "\U0001f600" * 60 for i in range(100)]
+    ctx = _ctx(fake)
+    groups = [upload._Group(name, False, [(str(tmp_path / name), "")], [1]) for name in names]
+    for count, code in ((100, "too_many_files"), (50, None)):
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(upload, "_from_chat", lambda *_a: (groups[:count], 0))
+            shown = upload.card_preview({"path": [str(tmp_path / n) for n in names[:count]]}, ctx)
+        assert (shown["code"] if isinstance(shown, dict) else None) == code
+    assert not (fake.tmp / "uploads").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_large_copy_goes_once_its_form_is_no_longer_fresh_with_no_later_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loop, later, pruned = asyncio.get_running_loop(), [], []
+    monkeypatch.setattr(loop, "call_later", lambda secs, call: later.append((secs, call)))
+    monkeypatch.setattr(loop, "run_in_executor", lambda _pool, *call: pruned.append(call))
+    upload.prune_behind(tmp_path)
+    [(secs, again)] = later
+    assert secs > upload.UPLOAD_FRESH_S and len(pruned) == 1
+    again()
+    assert pruned == [(upload.prune_by_size, tmp_path)] * 2
+
+
+def test_one_upload_takes_two_hundred_mebibytes_in_a_hundred_entries() -> None:
+    assert upload.UPLOAD_MAX_BYTES == 200 * 1024 * 1024
+    assert upload._entries({"path": ["/a"] * 100}) is not None
+    assert upload._entries({"path": ["/a"] * 101}) is None

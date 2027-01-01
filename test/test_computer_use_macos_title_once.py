@@ -26,6 +26,8 @@ from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture i
 )
 from test_computer_use_ffi import _Fakes
 
+from kiro_crew.computer_use import commit_rule
+from kiro_crew.computer_use import index as cu_index
 from kiro_crew.computer_use import render, snapshot_macos
 
 # The fakes fixture replaces ctypes.CDLL and find_library, so the shared macOS handle
@@ -33,6 +35,13 @@ from kiro_crew.computer_use import render, snapshot_macos
 pytestmark = pytest.mark.usefixtures("fresh_darwin_libc_handles")
 
 _COPY = "AXUIElementCopyAttributeValue"
+
+
+@pytest.fixture(autouse=True)
+def fresh_index():
+    cu_index.reset_shared_index()
+    yield
+    cu_index.reset_shared_index()
 
 
 def _reads(fakes: _Fakes, attribute: str) -> Counter:
@@ -87,6 +96,24 @@ def test_an_untitled_field_takes_its_label_from_the_title_element(fakes: _Fakes)
     _, rec = _field_record(fakes)
     assert (rec.title, rec.value) == ("Name:", "Ada")
     assert render._render_record(rec, text_limit=200).endswith('textfield "Name:" = "Ada"')
+
+
+@pytest.mark.parametrize("name", ["Message", "Project name"])
+def test_a_page_s_field_keeps_its_name_while_it_holds_a_text(fakes: _Fakes, name: str) -> None:
+    window = _stage_window(fakes, children=[{"role": "AXTextField"}])
+    (field,) = fakes.heap.payload(fakes.ax.attrs[(window, "AXChildren")])
+    fakes.ax.attrs[(field, "AXDescription")] = fakes.new_string(name)
+    known = []
+    for text in ("", "See you at six"):
+        fakes.ax.attrs[(field, "AXValue")] = fakes.new_string(text)
+        snap, rec = _field_record(fakes)
+        assert (rec.title, rec.value, rec.described) == (name, text, False)
+        known.append(render.fingerprint(rec))
+        cu_index.get_shared_index().put(snap, session_key="s")
+        press = {"app": _APP.name, "element_index": rec.index, "key": "Return"}
+        # A box for a message sends with Return, with no button in sight.
+        assert commit_rule.commits("s", "computer_press_key", press) is (name == "Message")
+    assert known[0] == known[1]
 
 
 def test_the_label_element_is_bound_before_its_first_read(fakes: _Fakes) -> None:
@@ -164,7 +191,7 @@ def test_an_action_right_after_a_read_does_not_drift(fakes: _Fakes) -> None:
     with snapshot_macos.resolve_element(_APP, rec, budget=_req()) as (element, found):
         assert element is not None and found is not None
         assert render.fingerprint(found) == render.fingerprint(rec)
-    assert render.fingerprint(rec) == "AXTextField||Name:"
+    assert rec.title == "Name:"
 
 
 def test_a_title_element_that_is_not_an_element_is_not_read(fakes: _Fakes) -> None:

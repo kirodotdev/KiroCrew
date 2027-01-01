@@ -23,6 +23,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import source_corpus
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
@@ -91,8 +92,8 @@ def test_every_owner_mark_site_carries_the_teammate_mark() -> None:
     The steer maps are lockstep maps, popped together: there the counts must match.
     """
     missing: list[str] = []
-    for path in sorted(SRC.rglob("*.py")):
-        rel = path.relative_to(SRC).as_posix()
+    for path, _text in source_corpus.iter_candidate_sources(require_any=tuple(_PAIRS)):
+        rel = path.relative_to(source_corpus.src_root()).as_posix()
         counts = _code_names(path)
         for owner, teammate in _PAIRS.items():
             if not counts.get(owner) or rel in _OWNER_ONLY_READERS:
@@ -115,11 +116,13 @@ def test_every_call_that_passes_the_owner_mark_passes_the_teammate_mark() -> Non
         "owner_origin": "teammate_origin",
     }
     missing: list[str] = []
-    for path in sorted(SRC.rglob("*.py")):
-        rel = path.relative_to(SRC).as_posix()
+    for path, _text, tree in source_corpus.parsed_candidates(
+        require_any=tuple(call_pairs), skip_syntax_errors=False
+    ):
+        rel = path.relative_to(source_corpus.src_root()).as_posix()
         if rel in _OWNER_ONLY_READERS:
             continue
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
             names = {kw.arg for kw in node.keywords if kw.arg}

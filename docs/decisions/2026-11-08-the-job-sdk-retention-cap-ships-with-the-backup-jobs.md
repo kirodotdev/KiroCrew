@@ -1,5 +1,6 @@
 # The Job SDK's retention cap ships with the backup jobs as its first consumer, and the liveness predicate waits for an app that needs it
 
+Summary: The Job SDK's `register` gains only an opt-in per-kind count cap, `retention`, landing with aws_control's backup kinds as its caller; the `live` predicate and `on_evict` callback wait for an app whose work continues after a run finishes.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-08
 

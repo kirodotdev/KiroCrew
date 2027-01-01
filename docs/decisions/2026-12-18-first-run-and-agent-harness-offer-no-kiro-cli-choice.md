@@ -1,5 +1,6 @@
 # First run and Settings > Agent Harness offer no Kiro CLI choice
 
+Summary: With the Kiro CLI harness removed, first run offers no "Continue with Kiro CLI" and no Kiro CLI row under "Bring your harness" (the list starts on a harness saved before the first chat, else on nothing), Settings > Agent Harness has no Kiro CLI row, and where nothing runs kiro-cli no setup screen probes, updates or offers it. Supersedes the 2026-11-25 and 2026-11-29 first-run entries in part and the 2026-12-07 Agent Harness entry.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-18
 Supersedes: 2026-11-25-first-run-offers-the-kiro-sign-in-or-bring-your-harness-when-the-built-in-engine-is-on.md; 2026-11-29-first-run-bring-your-harness-starts-on-a-harness-saved-before-the-first-chat.md; 2026-12-07-agent-harness-shows-no-separate-kiro-cli-row-while-kiro-agent-is-offered.md

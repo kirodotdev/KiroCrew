@@ -1,5 +1,6 @@
 # The DeepSeek Harness takes its provider key from a field in Settings → Agent Harness
 
+Summary: The DeepSeek Harness row in Settings → Agent Harness has a Provider key field that saves the key to Settings → Secrets and maps it, and the harness's no-key messages name that field.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-10
 

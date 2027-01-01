@@ -13,7 +13,9 @@ as ``kiro_crew.apps.bridges.<name>``, and a patch there reaches this module too
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 from pathlib import Path
 
 from kiro_crew.apps.execution import app_execution_denied, shipped_builtin_app_root
@@ -38,6 +40,26 @@ KIRO_AGENTS_DIR: Path | None = None
 def _kiro_agents_dir() -> Path:
     """The kiro-cli agents directory, resolved against the live data home."""
     return KIRO_AGENTS_DIR if KIRO_AGENTS_DIR is not None else kiro_agents_dir()
+
+
+def _agents_dir_names() -> tuple[str, ...]:
+    """The names in the agents directory; none when there is no such directory.
+
+    A pass over every app looks for each app's files there. Inside one the listing is
+    taken again only once an entry came or went (``build_reuse.reuse_file``).
+    """
+    from kiro_crew.build_reuse import AGENTS_LISTING, reuse_file
+
+    agents_dir = _kiro_agents_dir()
+    try:
+        return reuse_file(
+            AGENTS_LISTING,
+            agents_dir,
+            lambda: tuple(os.listdir(agents_dir)),
+            weight=lambda names: 64 * len(names),
+        )
+    except (FileNotFoundError, NotADirectoryError):
+        return ()
 
 
 # Where Kiro Crew loads skills from
@@ -101,6 +123,21 @@ def _safe_link_name(namespaced: str) -> str:
     return namespaced.replace("/", "--").replace("\\", "--")
 
 
+def _registers_itself(app_name: str) -> bool:
+    """Whether the app registers its own agents, skills and servers (``resources: "app"``).
+
+    Read from its record alone: whether it is on is not part of the question.
+    """
+    from kiro_crew.apps.app_file_reads import record_json
+    from kiro_crew.apps.manager import INSTALLED_META_FILENAME, InstalledApp
+
+    try:
+        record = InstalledApp.from_dict(record_json(app_dir(app_name) / INSTALLED_META_FILENAME))
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+        return False
+    return record.resources == "app"
+
+
 def _registration_source(app_name: str) -> tuple[AppManifest | None, Path]:
     """Return the authoritative manifest and root for executable resources.
 
@@ -131,13 +168,19 @@ def _registration_denied(
     *,
     action: str,
     app_root: Path,
+    admitted: dict[str, int] | None = None,
 ) -> str | None:
-    """Apply the shared execution decision to an executable-resource bridge."""
+    """Apply the shared execution decision to an executable-resource bridge.
+
+    *admitted* counts the admissions of a pass over many apps, for one audit row
+    (``execution.app_execution_denied``).
+    """
     denied = app_execution_denied(
         app_name,
         action=action,
         app_root=app_root,
         caller="app_bridge",
+        admitted=admitted,
     )
     if denied:
         logger.warning(

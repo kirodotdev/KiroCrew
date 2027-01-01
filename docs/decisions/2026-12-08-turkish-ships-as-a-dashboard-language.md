@@ -1,5 +1,6 @@
 # Turkish ships as a dashboard language
 
+Summary: Turkish (`tr`, shown as "Türkçe" between Japanese and Korean) ships as a dashboard UI language and a preferred reply language; its catalog is a machine-translated first pass from the repository's translation pipeline with a targeted review of the settings, sign-in, confirmation and approval screens, and the pull request says so.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-08
 

@@ -94,6 +94,12 @@ TABLE: dict[tuple[str, str], dict[str, list[tuple[Any, tuple[int, str | None]]]]
         "temperature": [(0.5, OK)],
         "top_p": [(0.5, OK)],
         "max_output_tokens": [(100, OK)],
+        # A cap only lowers what a turn may spend.
+        "crew": [
+            ({"max_credits": 5}, OK),
+            ({"max_credits": 0}, MALFORMED),
+            ({"other": 1}, (400, "unsupported_parameter")),
+        ],
         "Idempotency-Key": [("night-1", OK)],
     },
     ("GET", RESPONSE): {

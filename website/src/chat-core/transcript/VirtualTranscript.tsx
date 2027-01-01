@@ -51,6 +51,8 @@ export interface TranscriptEarlierPaging {
   /** Offer the failure's ask-the-agent hand-off (default on). Off for a host
    *  whose unsaved composer draft the hand-off's navigation would discard. */
   handOff?: boolean
+  /** A loading sign the bar draws beside its button (`EarlierMessagesBar`). */
+  spinner?: React.ReactNode
 }
 
 /** Imperative surface hosts use for bottom pins and virtualized row steering. */
@@ -301,6 +303,7 @@ const VirtualTranscript = forwardRef<VirtualTranscriptHandle, VirtualTranscriptP
               onLoad={loadEarlierByHand}
               onFocusRelease={releaseFocusToScroller}
               handOff={earlier.handOff}
+              spinner={earlier.spinner}
             />
           )}
           {aboveRows}

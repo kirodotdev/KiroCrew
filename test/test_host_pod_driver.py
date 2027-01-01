@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 import pytest
+from fake_pod_lane import pass_the_kernel_probe
 
 from kiro_crew.apps import hosts_attach as ha
 from kiro_crew.cloud import host_pod_job as job_mod
@@ -59,6 +60,7 @@ def _launcher(
     )
     path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
     path.chmod(0o755)
+    pass_the_kernel_probe(tmp_path / "site")
     return tmp_path / "site"
 
 
@@ -184,7 +186,8 @@ def test_an_installed_kirocrew_that_cannot_start_falls_through_to_the_bootstrap(
     print(json.dumps({"kirocrew": seen["kirocrew"], "driver": seen["driver"],
                       "reason": seen["driver_reason"]}))
     """
-    seen = _on_host(host, "", body, extra_env={"SHELL": "/bin/sh"})
+    pass_the_kernel_probe(host / "probe-site")
+    seen = _on_host(host, str(host / "probe-site"), body, extra_env={"SHELL": "/bin/sh"})
     assert seen["kirocrew"] == "" and seen["driver"] == "bootstrap"
     assert "cannot run" in seen["reason"]
 
