@@ -16,8 +16,6 @@ from __future__ import annotations
 import json
 import logging
 import multiprocessing
-import os
-import sys
 import threading
 import time
 from typing import Any
@@ -28,9 +26,6 @@ logger = logging.getLogger(__name__)
 #: well under a minute on an idle host; a wait this long is a stuck child.
 CHILD_TIMEOUT_SECS = 600.0
 _TERMINATE_GRACE_SECS = 5.0
-#: A file changed this close before the gateway started counts as changed after it:
-#: the start time is read at clock-tick precision.
-_START_MARGIN_SECS = 1.0
 
 
 class ChildMaskFailed(RuntimeError):
@@ -47,126 +42,42 @@ def _version() -> str:
     return __version__
 
 
-def _loaded_sources() -> list[str]:
-    """The source file of every ``kiro_crew`` module this process has loaded.
-
-    A module a packed build loaded from its archive has no file of its own and is
-    left out: for it the version check alone stands.
-    """
-    paths = []
-    for name, module in list(sys.modules.items()):
-        if name != "kiro_crew" and not name.startswith("kiro_crew."):
-            continue
-        if getattr(getattr(module, "__loader__", None), "archive", None) is not None:
-            continue
-        path = getattr(module, "__file__", None)
-        if path:
-            paths.append(path)
-    return paths
-
-
-#: The modules whose rules the child runs: its answer must name each one's source file.
+#: Where the masking code starts: every ``kiro_crew`` module it reaches is compared.
 _MASKING_MODULES = (
     "kiro_crew.artifact_mask_child",
     "kiro_crew.security.exfil",
     "kiro_crew.security.redaction",
 )
+_FINGERPRINTS: dict[str, str] = {}  # process-cache-ok: this process's own loaded code
+_FINGERPRINTS_LOCK = threading.Lock()
 
-#: This process's own start time, read once: one entry, or none yet.
-_STARTED: list[float | None] = []
+
+def _loaded_fingerprints() -> dict[str, str]:
+    """The fingerprint of each module the masking code reaches, as this process has it."""
+    from kiro_crew import loaded_code_fingerprint as fingerprint
+
+    return fingerprint.fingerprints(fingerprint.used_modules(_MASKING_MODULES))
 
 
-def _gateway_started() -> float | None:
-    """When the OS started this process, as a Unix time, or ``None`` when unknown.
+def _code_differs(theirs: dict[str, str]) -> str | None:
+    """Why the child's loaded code is not the gateway's, or ``None`` when it is the same.
 
-    Read on the first answer and kept: nothing here runs at import.
+    The gateway fingerprints each module once, on the first large body, on the masking
+    thread: about 0.4 s for the whole set, never at boot and never on the event loop.
     """
-    if not _STARTED:
-        from kiro_crew.session_pid_tracking import _pid_age_seconds
-
-        age = _pid_age_seconds(os.getpid())
-        _STARTED.append(None if age is None else time.time() - age)
-    return _STARTED[0]
-
-
-def _record_package() -> tuple[str, tuple[int, int], frozenset[str]] | None:
-    """The package folder this process loaded, its ``(st_dev, st_ino)``, and the masking
-    modules' source files in it (none when this build is packed), or ``None``.
-
-    One folder, fixed cost, no walk, no file read, no thread: it runs once, at import.
-    """
-    try:
-        root = os.path.realpath(os.path.dirname(os.path.abspath(__file__)))
-        st = os.stat(root)
-        packed = getattr(globals().get("__loader__"), "archive", None) is not None
-        names = () if packed else _MASKING_MODULES
-        files = frozenset(
-            os.path.realpath(os.path.join(root, *name.split(".")[1:]) + ".py") for name in names
-        )
-        return root, (st.st_dev, st.st_ino), files
-    except Exception:  # noqa: BLE001 - never stop an import over this; None refuses later
-        return None
-
-
-_LOADED_PACKAGE = _record_package()
-
-
-def _package_root() -> str:
-    return _LOADED_PACKAGE[0] if _LOADED_PACKAGE else ""
-
-
-def _masking_sources() -> frozenset[str]:
-    return _LOADED_PACKAGE[2] if _LOADED_PACKAGE else frozenset()
-
-
-def _current_root() -> str:
-    import kiro_crew
-
-    return os.path.realpath(os.path.dirname(kiro_crew.__file__ or ""))
-
-
-def _package_moved() -> bool:
-    """Whether the package folder now differs from the one this process loaded."""
-    if _LOADED_PACKAGE is None:
-        return True
-    root, identity, _ = _LOADED_PACKAGE
-    try:
-        now = _current_root()
-        st = os.stat(root)
-    except (OSError, ValueError):
-        return True
-    return now != root or (st.st_dev, st.st_ino) != identity
-
-
-def _code_changed_since_start(paths: list[str]) -> str | None:
-    """Why the child's code may not be the code the gateway loaded, or ``None``.
-
-    Each file the child loaded must sit in the gateway's own package folder and be
-    older than the gateway process: the later of its mtime and its ctime comes
-    before the gateway's start. A checkout or an edit sets the ctime, and no user
-    can set it back. On Windows ``st_ctime`` is the creation time, so the mtime
-    alone carries it there.
-    """
-    started = _gateway_started()
-    if started is None:
-        return "the gateway's start time is unknown"
-    if _package_moved():
-        return "the package folder is not the one the gateway loaded"
-    root = _package_root()
-    since = started - _START_MARGIN_SECS
-    reals = [os.path.realpath(path) for path in paths]
-    if not _masking_sources() <= set(reals):
-        return "the child did not name the masking code it loaded"
-    for real in reals:
-        try:
-            if os.path.commonpath([root, real]) != root:
-                return "the child loaded a file outside the gateway's package"
-            st = os.stat(real)
-        except (OSError, ValueError):
-            return "a file the child loaded is missing"
-        changed = st.st_mtime if sys.platform == "win32" else max(st.st_mtime, st.st_ctime)
-        if changed >= since:
-            return "the masking code changed on disk after the gateway started"
+    if not set(_MASKING_MODULES) <= set(theirs):
+        return "the child did not fingerprint the masking code"
+    with _FINGERPRINTS_LOCK:
+        if not _FINGERPRINTS:
+            # The passes import most of their modules on first use, as they did in the
+            # child: one pass over a word loads them here, as a small body would.
+            mask("x", ())
+            _FINGERPRINTS.update(_loaded_fingerprints())
+        for name, value in theirs.items():
+            if name not in _FINGERPRINTS:
+                return f"the child ran code the gateway has not loaded ({name})"
+            if _FINGERPRINTS[name] != value:
+                return f"the child loaded other masking code than the gateway ({name})"
     return None
 
 
@@ -184,26 +95,27 @@ def _encode(reply: dict[str, Any]) -> bytes:
     return json.dumps(reply, ensure_ascii=False).encode("utf-8", "surrogatepass")
 
 
-def _decode(raw: bytes) -> tuple[str, str, str, list[str]]:
-    """The child's answer as ``(status, value, version, sources)``, or :class:`ChildMaskFailed`.
+def _decode(raw: bytes) -> tuple[str, str, str, dict[str, str]]:
+    """The child's answer as ``(status, value, version, fingerprints)``, or
+    :class:`ChildMaskFailed`.
 
     The answer is JSON, never a pickle, and every field is checked for its type.
     """
     try:
         reply = json.loads(raw.decode("utf-8", "surrogatepass"))
         status, value = reply["status"], reply["value"]
-        version, sources = reply["version"], reply["sources"]
+        version, prints = reply["version"], reply["fingerprints"]
     except (ValueError, TypeError, KeyError):
         raise ChildMaskFailed("the child's answer is not well formed") from None
     if (
         status not in ("ok", "error")
         or not isinstance(value, str)
         or not isinstance(version, str)
-        or not isinstance(sources, list)
-        or not all(isinstance(path, str) for path in sources)
+        or not isinstance(prints, dict)
+        or not all(isinstance(v, str) for v in prints.values())
     ):
         raise ChildMaskFailed("the child's answer is not well formed")
-    return status, value, version, sources
+    return status, value, version, prints
 
 
 def run_child(conn: Any) -> None:
@@ -211,7 +123,8 @@ def run_child(conn: Any) -> None:
 
     The answer is JSON: a ``status`` of ``"ok"`` with the masked text as ``value``, or
     ``"error"`` with the exception's class name, never its message, which could quote
-    the text; plus the ``kiro_crew`` ``version`` and the ``sources`` the child loaded.
+    the text; plus the ``kiro_crew`` ``version`` and the ``fingerprints`` of the code
+    the child loaded.
     """
     try:
         text, prefixes = conn.recv()
@@ -220,7 +133,7 @@ def run_child(conn: Any) -> None:
         except Exception as exc:  # noqa: BLE001 - the parent decides what a failure means
             status, value = "error", type(exc).__name__
         reply: dict[str, Any] = {"status": status, "value": value, "version": _version()}
-        reply["sources"] = _loaded_sources()
+        reply["fingerprints"] = _loaded_fingerprints()
         conn.send_bytes(_encode(reply))
     finally:
         conn.close()
@@ -292,13 +205,13 @@ def mask_in_child(
                 _stop(proc)
     if reply is None:
         raise ChildMaskTimedOut(f"timed out after {timeout:.0f}s")
-    status, value, version, sources = _decode(reply)
+    status, value, version, prints = _decode(reply)
     if version != _version():
         # An install changed under the running gateway: the child runs other rules.
         raise ChildMaskFailed("the child loaded another kiro_crew version than the gateway")
-    changed = _code_changed_since_start(sources)
-    if changed is not None:
-        raise ChildMaskFailed(changed)
+    differs = _code_differs(prints)
+    if differs is not None:
+        raise ChildMaskFailed(differs)
     if status != "ok":
         raise ChildMaskFailed(f"child raised {value}")
     logger.info(

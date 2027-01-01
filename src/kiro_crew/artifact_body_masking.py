@@ -24,18 +24,14 @@ A small body is masked with them in the caller's thread, as before. A large one
 The cache key is the SHA-256 of the raw body plus the companion ``token`` prefix set
 (the one platform value the passes read, ``redaction._token_param_exempt_prefixes``).
 The rule table is code, fixed for the life of the process, so it needs no key. The
-child's answer is kept only when its code is the code the gateway loaded: the child
-sends the ``kiro_crew`` version and the source file of each ``kiro_crew`` module it
-loaded, and the gateway refuses the answer when the version differs, a file is
-missing or outside its own package folder, or a file changed (the later of mtime and
-ctime; mtime alone on Windows, where ctime is the creation time) at or after the OS
-started the gateway process. A packed build has no source files: there the version
-check stands alone. The answer comes back as JSON, and one that is not well formed is
-refused too, and so is one from a package folder other than the one the gateway
-loaded, which it records once at import (one folder, no walk).
-Limit: the check covers code that changed on disk since the gateway started; it does
-not defend against code that already runs as the gateway's own child. The check
-relies on the host's clock and file times.
+child's answer is kept only when the child ran the code the gateway has loaded: the
+child sends, as JSON, the ``kiro_crew`` version and a fingerprint of each module the
+masking code reaches, taken from the loaded code itself
+(:mod:`kiro_crew.loaded_code_fingerprint`), and the gateway compares them with its own,
+which it takes once, on the first large body. Another version, another fingerprint, a
+module the gateway has not loaded, or an answer that is not well formed is masked in
+the gateway. Limit: the check compares the code the two processes loaded; it does not
+defend against code that already runs as the gateway's own child.
 
 A call whose context changes the passes (an
 owner-view scope, an output seam, a stream's look-behind, a suspended or as-written
