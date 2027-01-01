@@ -599,7 +599,7 @@ def _typed_words_as_sent(typed: str, sender_tags: bool = False) -> str:
     )
     from kiro_crew.context_assembly.markers import neutralize_sender_tag
 
-    sent = _neutralize_structural_markers("x" + typed)[1:]
+    sent = _neutralize_structural_markers("x" + typed, typed=True)[1:]
     if sender_tags:
         sent = neutralize_sender_tag("x" + sent)[1:]
     return sent.translate(_MULTIBYTE_TABLE)
@@ -1028,13 +1028,16 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         from kiro_crew.owner_actions import notes as owner_notes
 
         owner_notes.adopt(state, slot, session_key)
+        from kiro_crew.dashboard import pause_cut_note
+
+        pause_cut_note.at_turn(turn)
         if slot._pending_subagent_failures:
             failures = slot._pending_subagent_failures[:]
             slot._pending_subagent_failures.clear()
             turn._drained_subagent_notices = failures
             # A requeued message carries a notice as the sender-tag scrub left it.
             from kiro_crew.context_assembly.markers import neutralize_sender_tag
-            from kiro_crew.dashboard import approval_news, approval_opener, refused_request
+            from kiro_crew.dashboard import approval_news, approval_opener
 
             fresh = [
                 notice
@@ -1046,7 +1049,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             if fresh:
                 message = "\n\n".join(fresh) + "\n\n" + message
                 turn.message = message
-                _carries_other_text |= not all(map(refused_request.is_line, fresh))
+                _carries_other_text |= not all(map(pause_cut_note.brings_no_words, fresh))
         # Shared Crew: tell the agent who sent this message (prompt only). On a
         # Crew others can write in, or a turn with a sender line, the text put
         # before the typed text so far (a cancelled turn's request, notices) loses

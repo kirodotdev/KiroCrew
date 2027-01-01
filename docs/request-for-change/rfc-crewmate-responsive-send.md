@@ -1,5 +1,6 @@
 ---
 title: Crewmate responsive send — answer the person first, schedule the work behind it
+summary: "Shipped in [#20240](https://github.com/kirodotdev/KiroCrew/pull/20240): `STEER_GRACE_SECONDS = 3.0` in `dashboard/responsive_chat.py`. Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: buluoray
 created: 2026-10-15

@@ -1,5 +1,6 @@
 ---
 title: Conductor worker guidance and repo conductor rules (v0, conductor mode chats only)
+summary: "v0 shipped in [#50644](https://github.com/kirodotdev/KiroCrew/pull/50644); left Feature previews on 2026-12-20 by maintainer bolichen97's ruling (`docs/decisions/2026-12-20-worker-grill-and-worker-guidance-graduate-from-feature-previews.md`): on in every build but LTS, with no switch. Answers [#47375](https://github.com/kirodotdev/KiroCrew/issues/47375); acceptance requested from a maintainer. Verified at `5746ad4dfd2`: a conductor mode chat dispatches `kirocrew-worker` for every leaf item (the `which_agent` section of `agent_parts/spec_prompts.py`), `WORK_DISPATCH_SCHEMA` takes no profile and no tool narrowing, and the only conductor setting is the global `agent.crew_mode_agent`. Proposes, for conductor mode chats only, worker profiles in `.kiro/crew/workers/*.md` that extend `kirocrew-worker`, repo rules in `.kiro/crew/conductor.md`, a per-chat allowed list and default stored on the ledger goal record, and a profile chip on the Board. Amended 2026-12-14: every usable file is offered, with no per-chat list or default."
 status: draft
 author: zejiangg
 created: 2026-12-04

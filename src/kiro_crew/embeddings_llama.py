@@ -67,11 +67,13 @@ from kiro_crew.embeddings_settings import (
     PRIORITY_INTERACTIVE,
     PRIORITY_NORMAL,
     SESSION_QUERY_INSTRUCTION,
+    EmbeddingQueueBusy,
     EmbeddingWork,
     _embed_threads,
     _work_for_priority,
     bulk_embed_threads,
     bulk_pace_delay,
+    embed_queue_refused,
     embedding_child_process_enabled,
     embedding_idle_evict_secs,
     embedding_weight_repack,
@@ -1300,7 +1302,7 @@ class LlamaCppEmbedder(EmbeddingBackend):
             if priority >= PRIORITY_NORMAL:
                 capacity -= _INTERACTIVE_QUEUE_RESERVE
             if self._jobs.qsize() >= capacity:
-                job.error = RuntimeError("embedding queue is busy; retry deferred work later")
+                job.error = EmbeddingQueueBusy("embedding queue is busy; retry deferred work later")
                 job.done.set()
                 return job
             if job.work.expired():
@@ -1457,6 +1459,8 @@ class LlamaCppEmbedder(EmbeddingBackend):
                 raise job.error
             logger.debug("In-process embed failed", exc_info=job.error)
             _emit_embed_timing(_t0, _started, clipped, priority=priority, failed=True)
+            if isinstance(job.error, EmbeddingQueueBusy):
+                embed_queue_refused.set(True)
             return None
         try:
             vectors = [item["embedding"] for item in job.result["data"]]  # type: ignore[index]

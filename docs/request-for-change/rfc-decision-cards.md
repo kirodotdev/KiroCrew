@@ -1,5 +1,6 @@
 ---
 title: Decision cards, a Bot's question that every dashboard tab shows in one tray
+summary: "Accepted 2026-12-29 by maintainers buluoray ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/51247#issuecomment-8192371857)) and bolichen97 ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/51247#issuecomment-8202412093)). Lands with the gateway's code in the same PR, [#51247](https://github.com/kirodotdev/KiroCrew/pull/51247), and the dashboard's in a second PR on top of it, behind the `decision_cards` Feature Preview, off by default. Answers [#51244](https://github.com/kirodotdev/KiroCrew/issues/51244). Measured with both PRs applied, on top of `8e6e0e5300`: a Bot opens, lists and withdraws its own cards with the `decision_card` tools (`mcp_mate_decision_cards.py`); `DecisionCardStore` (`dashboard/decision_cards.py`) keeps them signed in `decision-cards/decision_cards.json` and a log beside it, hidden from sandboxed agent code; `DecisionTrayMount` draws one tray on every page of the main window; an answer is one `POST /api/chat` with `origin: \"decision_card\"` into the card's own chat, never an approval. Off, a card's own routes answer `404 decision_cards_preview_off` and no card is opened, listed, answered or settled."
 status: accepted
 author: buluoray
 created: 2026-12-21

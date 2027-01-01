@@ -1,5 +1,6 @@
 # A company sign-in with several Kiro profiles asks which one to use
 
+Summary: A company sign-in that can use several Kiro profiles asks which one to use, listing the profiles of every Kiro region; `kirocrew kas login` never prompts and keeps the current profile when listed, else the first.
 Decided by: Bolin Chen (@bolichen97), maintainer
 Date: 2026-11-23
 

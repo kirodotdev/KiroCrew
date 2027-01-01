@@ -347,6 +347,31 @@ _DISPATCH = (
 )
 #: The same, for the agents whose first call asks whether a parent dispatched them.
 _DISPATCH_UNDER_A_PARENT = (*_DISPATCH, "kirocrew-work::work_brief")
+#: A Bot's chat dispatches and patrols as a conductor does, and ends a quiet wake on
+#: ``nothing_to_do``. Not in it: ``wait``, which its prompt forbids in the thread;
+#: ``session_status``, which its prompt never names (its ``[Worker report]`` turns
+#: carry each worker's state); ``work_brief``, since no parent dispatches a Bot's
+#: chat; and ``monitor_start``, a third of the row, since the gateway arms the Bot's
+#: patrol on its first bind.
+_BOT_DISPATCH = (
+    *(
+        t
+        for t in _DISPATCH
+        if t
+        not in (
+            "kirocrew-core::wait",
+            "kirocrew-core::monitor_start",
+            "kirocrew-dashboard::session_status",
+        )
+    ),
+    *_QUIET_END,
+)
+#: The server a Bot's chat mounts beside its spec file, which never names it: the chat
+#: gets ``kirocrew-dashboard`` at session level (``acp.kas_agents.to_client_custom_agent``,
+#: *member_dispatch*). A Bot whose session control is withheld lacks it; KAS only checks
+#: the tools a session has against ``neverDefer``, so an id there for a server that
+#: session lacks changes nothing.
+_BOT_CHAT_SESSION_SERVER = "@kirocrew-dashboard"
 
 #: Shipped agent name -> its job tools, as ``<server>::<tool>`` ids: the MCP tools
 #: that agent's own prompt makes its core procedure, and for the default chat also
@@ -368,7 +393,7 @@ JOB_TOOLS: Mapping[str, tuple[str, ...]] = MappingProxyType(
         # when the engine mounts no sub-agent tool of its own.
         "kirocrew-worker": (*_WORK_ITEM, "kirocrew-core::spawn_run"),
         "kirocrew-mate-worker": _WORK_ITEM,
-        "kirocrew-mate-conductor": _QUIET_END,
+        "kirocrew-mate-conductor": _BOT_DISPATCH,
         "kirocrew-conductor": _DISPATCH_UNDER_A_PARENT,
         "kirocrew-ledger-conductor": _DISPATCH_UNDER_A_PARENT,
         "kirocrew-team-lead": _DISPATCH_UNDER_A_PARENT,
@@ -394,12 +419,37 @@ def job_tool_ids(
     which the handshake gives more (:func:`desktop_chat_tool_ids`). *custom* says Kiro Crew
     added its own servers to the spec of a custom agent
     (``acp.default_crew_servers.crew_added_servers``); such an agent has no row, and
-    :data:`CUSTOM_AGENT_JOB_TOOLS` stands in for one.
+    :data:`CUSTOM_AGENT_JOB_TOOLS` stands in for one. A Bot's chat counts its
+    session-level ``kirocrew-dashboard`` as mounted (:func:`_session_mounted_spec`).
     """
     declared = CUSTOM_AGENT_JOB_TOOLS if custom else JOB_TOOLS.get(agent or "")
     if declared is None:
         return []
-    return _declared_ids(declared, spec)
+    return _declared_ids(declared, _session_mounted_spec(agent, spec))
+
+
+def session_server_job_ids(agent: str | None, spec: dict[str, Any] | None) -> list[str]:
+    """A Bot chat's whole job-tool row (:func:`job_tool_ids`), else none.
+
+    A list built from the spec alone (Tool Search off,
+    :func:`loaderless_never_defer_ids`) leaves out its session-level dashboard tools,
+    and on a cold probe cache its other servers' tools too.
+    """
+    return job_tool_ids(agent, spec) if agent == "kirocrew-mate-conductor" else []
+
+
+def _session_mounted_spec(agent: str | None, spec: dict[str, Any] | None) -> dict[str, Any] | None:
+    """*spec* with :data:`_BOT_CHAT_SESSION_SERVER` added to its ``tools`` list when
+    *agent* is a Bot's chat, for reading what stays direct; else *spec* itself, as
+    for a ``tools`` that is not a list or already names it."""
+    tools = (spec or {}).get("tools")
+    if (
+        agent != "kirocrew-mate-conductor"
+        or not isinstance(tools, list)
+        or _BOT_CHAT_SESSION_SERVER in tools
+    ):
+        return spec
+    return {**(spec or {}), "tools": [*tools, _BOT_CHAT_SESSION_SERVER]}
 
 
 #: A custom agent's job tools, kept direct when its added Crew servers are deferred,

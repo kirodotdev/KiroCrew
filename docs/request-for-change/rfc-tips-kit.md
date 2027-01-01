@@ -1,5 +1,6 @@
 ---
 title: Tips Kit (activity-aware, self-learning recommendations)
+summary: "Nothing. T1 was built and **retracted** ([#775](https://github.com/kirodotdev/KiroCrew/pull/775)); the design section needs revising first"
 status: draft
 author: zezhexu
 created: 2026-07-29

@@ -735,6 +735,22 @@ def _notify_autonudge_turn_end(
         logger.debug("autonudge.notify_turn_complete failed", exc_info=True)
 
 
+def _notify_watch_turn_end(slot: _ChatSlot, *, landed: bool, facts: dict[str, Any]) -> None:
+    """Tell a gated pull request watch on MCP events what its wake turn did, the facts the
+    loop's judge label reads above (``mcp_watch_turns.turn_facts``). Looked up, not
+    imported: without the watch module loaded no watch runs here. A failure is logged and
+    never fails the turn or its hand-off."""
+    import sys  # Imported here: this body runs on the chat runner module's globals.
+
+    watch_turns = sys.modules.get("kiro_crew.dashboard.mcp_watch_turns")
+    if watch_turns is None:
+        return
+    try:
+        watch_turns.turn_facts(slot, landed=bool(landed), **facts)
+    except Exception:
+        logger.debug("mcp_watch_turns.turn_facts failed", exc_info=True)
+
+
 def _memory_preparation_settled(state: DashboardState) -> bool:
     """Whether the turn's memory barrier would let a turn through now.
 
@@ -1058,6 +1074,9 @@ async def _end_turn_tail(
     # a loop's cycles, and the fire path cleared no due time for it.
     if turn_exit.actor != AGENT_STARTED_ACTOR:
         _notify_autonudge_turn_end(slot, **(outcome.nudge_facts if outcome is not None else {}))
+    # Every exit, so an ended turn's entry never outlives it; one with no outcome landed nothing.
+    facts = outcome.nudge_facts if outcome is not None else {}
+    _notify_watch_turn_end(slot, landed=outcome is not None and turn_exit.landed, facts=facts)
     # The live browser card's turn ends with the agent's: the screencast stops,
     # the input lock opens and the card folds to its done line. The turn was
     # opened by the first ``browser`` op (``handlers/browser_ops``), so a turn

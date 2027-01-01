@@ -128,7 +128,7 @@ yeses and the asking chats' notes in signed records, and restarts.
 ## PR 0: Land the design
 
 - [ ] Commit `docs/request-for-change/rfc-agent-self-change.md` and `.zh-CN.md`.
-- [ ] Add an index row to `docs/request-for-change/README.md` (status `draft`), and add
+- [ ] Give the RFC its one-line `summary:` (status `draft`), and add
       this plan with its row in `plans/README.md`.
 - [ ] Write the decision entries, each quoting the owner's words from the design
       conversation, with the evidence link set to the owner's "yes" on this PR:

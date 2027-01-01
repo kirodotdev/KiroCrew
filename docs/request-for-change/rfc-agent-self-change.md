@@ -1,5 +1,6 @@
 ---
 title: Agent self-change — an agent changes its own Kiro Crew from the chat it is in
+summary: "Accepted 2026-12-28 by maintainer bolichen97 in [the design sign-off on #61009](https://github.com/kirodotdev/KiroCrew/pull/61009#issuecomment-8137384658); nothing built. An agent changes its own Kiro Crew from the chat it is in, through a card the person presses in every mode, and restarts only when nothing else can load the change. Chinese version: [rfc-agent-self-change.zh-CN.md](rfc-agent-self-change.zh-CN.md). Plan: [plans/2026-12-28-agent-self-change.md](plans/2026-12-28-agent-self-change.md)."
 status: accepted
 author: bolichen97
 created: 2026-12-28

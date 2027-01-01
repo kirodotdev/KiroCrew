@@ -1,5 +1,6 @@
 # The owner's YOLO confirmation acknowledgement is kept on the gateway
 
+Summary: The machine owner's *Don't show again* on the YOLO confirmation is also kept on the gateway in an owner-only record the agent cannot write; the browser copy stays out of the UI-preferences backup, and a Shared Crew teammate keeps the per-browser copy.
 Decided by: Bolin Chen (@bolichen97, maintainer)
 Date: 2026-11-22
 

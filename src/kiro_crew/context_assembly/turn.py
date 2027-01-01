@@ -1475,7 +1475,7 @@ def user_turn(
         _quick_prompt = ctx.expand_quick_prompt(turn_text)
         if _quick_prompt is not None:
             turn_text = _quick_prompt
-    _marker_spans = _markers._structural_marker_spans(turn_text)
+    _marker_spans = _markers._structural_marker_spans(turn_text, typed=True)
     # On a Crew others can write in, a sender tag in the text a person supplied is
     # a forgery: the genuine one is stamped before it (``attribution.sender_line``).
     # That text can start before the user's range: an API request's earlier

@@ -4,7 +4,8 @@
  */
 import { describe, expect, it } from 'vitest'
 import type { ChatMessage, ToolActivity } from '../../types'
-import { computerToolNamed, desktopAgentFeed, isToolErrorOutput, stepFromRow, stepLabel } from './desktopAgentSteps'
+import { computerToolNamed, desktopAgentFeed, stepFromRow, stepLabel } from './desktopAgentSteps'
+import { isToolErrorOutput } from '../../utils/computerCallFailed'
 
 const tool = (title: string, meta: Record<string, unknown> = {}): ChatMessage =>
   ({ role: 'tool', content: `Tool: ${title}`, cls: 'msg msg-t', meta })

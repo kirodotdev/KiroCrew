@@ -55,7 +55,7 @@ import {
 
 import { Trans } from 'react-i18next'
 import { i18nT } from '../i18n/t'
-import { signInSentence } from '../api/signInCommand'
+import { sessionSignInAdvice } from '../api/signInCommand'
 // The shared status read: `hooks/useKiroPrerequisite` owns it, the chat's
 // kiro-cli sign-in row reads the same entry.
 const QUERY_KEY = KIRO_PREREQUISITE_KEY
@@ -122,7 +122,7 @@ function OwnerSetupRequired({
         {authRequired ? (
           <ErrorNotice
             className="mt-3 max-w-lg text-left"
-            message={signInSentence(i18nT('api.client.stale_owner_session_sign_in_again'))}
+            message={sessionSignInAdvice(true)}
             testId="kiro-gate-stale-owner-sign-in"
             noHandoffReason="this gate stands between the user and the chat the hand-off would open, and the dashboard sign-in that chat needs is the credential the gateway refused"
           />

@@ -1,5 +1,6 @@
 ---
 title: Conductor chat board -- no second full task board in a chat whose Dashboard tab already shows it
+summary: "Shipped in [#18608](https://github.com/kirodotdev/KiroCrew/pull/18608): the \"When your Dashboard tab already shows the board\" rule is in the conductor prompt, now in `src/kiro_crew/agent_parts/spec_prompts.py`. Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: iamwhatever, with kirocrew-worker
 created: 2026-10-09

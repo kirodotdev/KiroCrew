@@ -1,5 +1,6 @@
 # When the upgrade moves a Bot, every limit its old agent set is carried into its file when it applies exactly, and any other one makes the actions it covers ask a person
 
+Summary: When the upgrade moves a Bot, each limit its old agent set is carried into its file when its worker applies it exactly; any other one makes the actions it covers ask a person, never approved on its own, and the Bot still starts. Supersedes the 2026-10-28 entry's rule on restrictions the file cannot carry and the 2026-11-02 entry's line on the migration file.
 Decided by: Ray (project owner, @buluoray)
 Date: 2026-11-14
 Supersedes: 2026-10-28-every-crewmate-on-a-user-level-agent-moves-to-the-conductor.md (only its rule that a restriction the crewmate file cannot carry moves as it is and is named in the notice)

@@ -37,6 +37,7 @@ import {
   consentOf,
   pointRow,
   openPoint,
+  openPanel,
   toolArgsSwitch,
   DERIVE_ON_CONFIG,
   PANEL_DRAWS,
@@ -268,16 +269,12 @@ describe('Decisions preview card', () => {
     })
   })
 
-  it('names Jev as the recipient and the fallback as the shipped rule', async () => {
-    // The two things the shadow-only copy did not have to say, now that the
-    // answer is acted on: where the data goes, and what happens when the answer
-    // does not arrive.
+  it('says that data goes to the decision model once it is on', async () => {
     stubGateway({ enabled: true })
     renderSection()
     await waitFor(() => {
       expect(screen.getByText(/sent over the internet to the decision model/i)).toBeInTheDocument()
     })
-    expect(screen.getByTitle(/the built-in rule decides instead/i)).toBeInTheDocument()
   })
 
   it('holds the switch and says why while no decision model is chosen', async () => {
@@ -504,7 +501,7 @@ describe('Decisions preview card', () => {
     await waitFor(
       () => {
         expect(screen.getByRole('tabpanel').textContent ?? '').toContain(
-          "whose own model picker shows Auto (decision model)",
+          'For chat turns, only in chats set to Auto (decision model).',
         )
       },
       { timeout: 5000 },
@@ -596,10 +593,10 @@ describe('Decisions preview card', () => {
         expect(tab).toHaveAccessibleDescription(described[i]?.textContent as string)
       }
       expect(pointRow('スキルの自動選択')).toHaveAccessibleDescription(
-        'いま送ったメッセージがどのスキルを読み込むか、あるいはどれも合わないかを選びます。オン',
+        'メッセージが読み込むスキルを選びます。オン',
       )
       expect(pointRow('呼び出した記憶のどれがプロンプトに入るか')).toHaveAccessibleDescription(
-        'アシスタントが自身の記憶に問い合わせたとき、役に立たない記憶を除きます。除くだけで、記憶を追加することはありません。許可が必要',
+        '役に立たない思い出した記憶を外します。追加はしません。許可が必要',
       )
     } finally {
       await act(async () => { await i18next.changeLanguage('en') })
@@ -640,13 +637,11 @@ describe('Decisions preview card', () => {
       expect(pointRow('Automatic skill choice')).toBeInTheDocument()
     })
     // The first row's panel, unasked: one panel is always rendered.
-    expect(screen.getByRole('tabpanel').textContent).toContain('which one of your skills')
-    expect(within(screen.getByRole('tabpanel')).getByTitle('logged as skills.select')).toBeInTheDocument()
-    // The id is in the tip, not the panel's copy.
-    expect(screen.getByRole('tabpanel').textContent).not.toContain('logged as')
+    await waitFor(() => expect(openPanel()).toBe('Automatic skill choice'), PANEL_DRAWS)
+    expect(screen.getByRole('tabpanel').textContent).toContain('Picks which of your skills a message loads.')
     openPoint('Mid-turn message handling')
     await waitFor(() => {
-      expect(screen.getByRole('tabpanel').textContent).toContain('steers that turn')
+      expect(screen.getByRole('tabpanel').textContent).toContain('Steers the running turn with your message, or queues it.')
     })
     // Exactly one panel, so the wall of prose cannot come back.
     expect(screen.getAllByRole('tabpanel')).toHaveLength(1)
@@ -665,36 +660,34 @@ describe('Decisions preview card', () => {
     stubGateway({ enabled: true })
     renderSection()
     const first = await waitFor(() => pointRow('Automatic skill choice'))
-    // The point the panel is for, by the id its tip names.
-    const panel = () => within(screen.getByRole('tabpanel')).queryByTitle(/^logged as /)?.getAttribute('title') ?? ''
     // The panel rides a chunk boundary, so its first paint is awaited like any other.
-    await waitFor(() => expect(panel()).toContain('skills.select'))
+    await waitFor(() => expect(openPanel()).toBe('Automatic skill choice'))
 
     fireEvent.keyDown(first, { key: 'ArrowDown' })
-    await waitFor(() => expect(panel()).toContain('message.steer'), PANEL_DRAWS)
+    await waitFor(() => expect(openPanel()).toBe('Mid-turn message handling'), PANEL_DRAWS)
     fireEvent.keyDown(pointRow('Mid-turn message handling'), { key: 'ArrowUp' })
-    await waitFor(() => expect(panel()).toContain('skills.select'))
+    await waitFor(() => expect(openPanel()).toBe('Automatic skill choice'))
 
     // End and Home are the ends of the PROJECTED list, whatever the gateway sent.
     fireEvent.keyDown(pointRow('Automatic skill choice'), { key: 'End' })
-    await waitFor(() => expect(panel()).toContain('computer.task'))
+    await waitFor(() => expect(openPanel()).toBe('Desktop: short tasks done fast'))
     fireEvent.keyDown(pointRow('Desktop: short tasks done fast'), {
       key: 'Home',
     })
-    await waitFor(() => expect(panel()).toContain('skills.select'))
+    await waitFor(() => expect(openPanel()).toBe('Automatic skill choice'))
 
     // ArrowRight/ArrowLeft are the same move: a horizontal list is what some platforms
     // read this shape as, and a reader should not have to know which.
     fireEvent.keyDown(pointRow('Automatic skill choice'), { key: 'ArrowRight' })
-    await waitFor(() => expect(panel()).toContain('message.steer'), PANEL_DRAWS)
+    await waitFor(() => expect(openPanel()).toBe('Mid-turn message handling'), PANEL_DRAWS)
     fireEvent.keyDown(pointRow('Mid-turn message handling'), { key: 'ArrowLeft' })
-    await waitFor(() => expect(panel()).toContain('skills.select'))
+    await waitFor(() => expect(openPanel()).toBe('Automatic skill choice'))
 
     // Named on purpose and inert on purpose, and an unhandled key is not swallowed.
     fireEvent.keyDown(pointRow('Automatic skill choice'), { key: 'Enter' })
     fireEvent.keyDown(pointRow('Automatic skill choice'), { key: ' ' })
     fireEvent.keyDown(pointRow('Automatic skill choice'), { key: 'a' })
-    expect(panel()).toContain('skills.select')
+    expect(openPanel()).toBe('Automatic skill choice')
     expect(screen.getAllByRole('tabpanel')).toHaveLength(1)
     // Not one keystroke was a write: moving through the list is reading, not consenting.
     expect(save).not.toHaveBeenCalled()

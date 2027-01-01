@@ -1,5 +1,6 @@
 # Every sidebar lane ends with an in-flow "Show all older sessions" row, kept alongside the Older Sessions footer
 
+Summary: Every sidebar lane ends with an in-flow "Show all older sessions" row, kept alongside the Older Sessions footer; the two are not duplicates.
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-09-05
 

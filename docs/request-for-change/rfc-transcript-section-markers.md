@@ -1,5 +1,6 @@
 ---
 title: Transcript Section Markers — chapter breaks for one-at-a-time work
+summary: "Accepted 2026-12-06 by maintainer bolichen97 in [the decision on #36104](https://github.com/kirodotdev/KiroCrew/pull/36104#issuecomment-7448266387), on one condition: the feature sits behind the chat setting `showSectionMarkers`, off by default (§5.7). Nothing built yet. Verified at `490dd841c7`: no `section_marker` role exists under `src/` or `website/src/`, and every collapse affordance is intra-turn (`CollapsibleToolGroup`, `TurnBlock`, `ToolCallLine`)"
 status: accepted
 author: rnoack
 created: 2026-08-29

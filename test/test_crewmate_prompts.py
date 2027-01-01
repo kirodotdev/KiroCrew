@@ -422,10 +422,10 @@ def test_the_patrol_piece_names_the_gated_ledger_watch_band_and_renewal() -> Non
         text.index("4. `session_send`"),
     ]
     assert order == sorted(order)
-    # Every dispatched task is an item, a single one too, with a goal only for
-    # work with more than one item; the refused-arm fallback stays.
+    # Every dispatched task is an item, a single one too, and a dispatch follows a
+    # goal because it never opens the ledger; the refused-arm fallback stays.
     assert "a single task too" in text
-    assert "a single task needs no goal" in text
+    assert "It never opens your ledger: while you have none," in text
     assert "needs no item" not in text
     assert "the [Worker report] turns stay your patrol" in text
 
@@ -735,6 +735,69 @@ def test_how_you_work_tells_the_bot_not_to_wait_in_its_own_thread() -> None:
     words = " ".join(crewmate_prompts.text("conductor.how_you_work").split())
     assert "Never wait here with `sleep` or the `wait` tool" in words
     assert "Hand the wait to a worker or a babysit loop" in words
+
+
+def test_how_you_work_leaves_the_split_to_the_shared_rule() -> None:
+    """The conductor's split rule (``split_items``) is the only word on how many
+    workers a task gets; a Bot line that kept work on one worker when unsure
+    pushed it toward fewer workers than that rule asks for."""
+    words = " ".join(crewmate_prompts.text("conductor.how_you_work").split())
+    assert "keep it on one" not in words
+    assert "Keep one task on one worker" not in words
+    # The rest of item 2 stays.
+    assert "open one worker session per independent task with ONE session_create call" in words
+    assert "Then end your turn so this thread stays free" in words
+
+
+def test_the_bots_patrol_dispatches_tracked_work_with_work_dispatch() -> None:
+    """A Bot dispatches a tracked item in one ``work_dispatch`` call, as the conductor
+    does, naming the one agent its workers run on, and records the goal first because
+    a dispatch never opens its ledger."""
+    from kiro_crew.context_assembly import member
+
+    text = " ".join(member.operating_mode_block("Cove", ledger=True).split())
+    assert "`work_dispatch` runs the four steps below in one call" in text
+    assert "It never opens your ledger: while you have none, record the goal first" in text
+    assert "`agent: kirocrew-mate-worker` with `agent_kind: template`" in text
+    assert "`kirocrew-mate-worker`" in text
+    assert "a single task needs no goal" not in text
+    how = " ".join(crewmate_prompts.text("conductor.how_you_work").split())
+    assert "in a work ledger follows the dispatch steps of your tracking rules" in how
+
+
+def test_outside_trust_the_bots_patrol_keeps_the_four_pre_approved_calls() -> None:
+    """``work_dispatch`` is in no Bot grant, so outside Trust each call would wait for
+    an approval; there the patrol keeps the four calls it replaces, which are
+    pre-approved, and does not send the Bot to ``work_dispatch``."""
+    from kiro_crew.context_assembly import member
+
+    text = " ".join(member.operating_mode_block("Cove", ledger=True, one_call=False).split())
+    assert "use these four calls, not `work_dispatch`" in text
+    assert "`work_dispatch` runs the four steps below in one call" not in text
+    order = [text.index(w) for w in ("action=create", "2. `session_create`", "action=bind")]
+    assert order == sorted(order)
+
+
+@pytest.mark.parametrize(
+    ("mode", "one_call"),
+    [("", True), ("trust", True), ("normal", False), ("trust_reads", False), ("bogus", True)],
+)
+def test_only_a_bot_in_trust_is_taught_one_call_dispatch(
+    mode: str, one_call: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unset or unknown mode opens the thread in trust, as the picker reads it;
+    a policy that denies trust keeps four calls."""
+    from types import SimpleNamespace
+
+    from kiro_crew import approval_mode_policy
+    from kiro_crew.context_assembly import member
+
+    monkeypatch.setattr(approval_mode_policy, "clamp_session_mode", lambda m: m)
+    record = SimpleNamespace(approval_mode=mode)
+    assert member.dispatches_in_one_call(record) is one_call
+    assert member.dispatches_in_one_call(None) is True
+    monkeypatch.setattr(approval_mode_policy, "clamp_session_mode", lambda m: "trust_reads")
+    assert member.dispatches_in_one_call(record) is False
 
 
 @pytest.mark.parametrize("key", ["conductor.knowledge_item", "worker.knowledge"])

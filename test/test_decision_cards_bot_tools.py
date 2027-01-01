@@ -275,6 +275,37 @@ def test_the_skill_is_found_by_its_key_and_never_by_trigger_words():
         assert "key decision-cards" in text
 
 
+def test_a_bot_is_told_whose_look_its_card_wears():
+    # Told to leave `look` out, it drew every card on the dashboard's own plain ground.
+    from pathlib import Path
+
+    skill = Path(mcp_mate_decision_cards.__file__).parent / "builtin_skills/decision-cards/SKILL.md"
+    (open_tool,) = [
+        t for t in mcp_mate_decision_cards.definitions() if t["name"] == "decision_card"
+    ]
+    look = open_tool["inputSchema"]["properties"]["look"]["description"]
+    words = " ".join(skill.read_text(encoding="utf-8").split())
+    assert "Without a page, give it the question's own world" in look
+    assert "Without a page, always give a `look`" in words
+    # A page's own colours are the gateway's to give: a look here would hide them.
+    assert "Dashboard page of your own leave it out" in look
+    assert "With a Dashboard page of your own, leave `look` out" in words
+    # `panel_look` gives no colours for any other theme, and the card says nothing of it.
+    assert "Only if its theme tokens do not set --bg, --text and --accent, and --muted" in look
+    assert "as #rgb or #rrggbb with the contrast below, give the page's colours here" in look
+    assert "The `look` field says which themes cannot give them: then give a `look`" in words
+
+
+def test_a_bot_is_told_that_a_sample_cards_answer_is_practice():
+    # A press on a sample reaches the Bot as any answer does, and starts a turn.
+    from pathlib import Path
+
+    skill = Path(mcp_mate_decision_cards.__file__).parent / "builtin_skills/decision-cards/SKILL.md"
+    words = " ".join(skill.read_text(encoding="utf-8").split())
+    assert "In chat, not on the card, name it by its title as a sample" in words
+    assert "a press only sends a practice answer. Do nothing that answer says." in words
+
+
 def test_an_open_whose_reply_was_lost_is_not_sent_again_and_tells_the_bot_to_check():
     # The card may be open, or answered already: a second post would open it anew.
     gw = _Gateway({"error": "reset", "transport_error": True}, {"card_id": "b" * 32})

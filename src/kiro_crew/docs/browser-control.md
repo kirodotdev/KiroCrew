@@ -140,7 +140,9 @@ a warning on the result, and the screenshot is still saved. With `inline`
 set to true the agent also gets the picture in the same step instead of opening
 the file, at the cost of carrying it in the conversation from then on; the path
 is still returned, and without `inline` nothing changes. The
-same checks for passwords and filled fields apply to every form.
+same checks for passwords and filled fields apply to every form. A frame from another site that
+cannot be checked for a password is left blank in the picture, and the result says so. In the
+browser's window it is blank for that moment too.
 
 A page can open a JavaScript dialog (an alert, a confirm, a prompt, or a
 "leave this page?" question). While one is open the page's script is held, so the
@@ -208,6 +210,12 @@ screenshot, but only if the screenshot switch is on, the decision model takes
 images and the page may be captured (no password box showing, for example). The
 loop's own answer is never changed.
 
+**Help with one step.** With the decision model allowed to help the browser, it does two
+things. When the agent describes an element instead of naming it, the model picks it on the
+page. After a click, a typed entry or a page load, it can say whether the page changed as
+expected. When the model is off, slow or unsure, the agent names the element itself, and the
+step has no such note.
+
 **Uploading a file.** The `upload` step puts local files into a file field
 on the page (an `<input type=file>`, shown as `[file]` in the outline), given
 the field's ref and each file's absolute path (or a folder or pattern, below).
@@ -219,6 +227,10 @@ for this chat: read, click, type, upload and run scripts" on the upload card
 **Trust** menu of an approval card when your agent asks before each step (see
 "Trust one site" below). Both store the same grant for the session; uploads
 there then run without a card while the tab stays on that site.
+The field can also be inside a frame that the page shows from another site, such as
+an upload box from a file service. The files then go to that other site, so the card
+names it ("To files.example.com, in a frame of the page") and offers to trust it.
+Trusting the page around the frame does not cover the frame.
 With either, a file in a folder the strict sandbox hides (such as `~/.config/gh` or
 `~/.kube`) still asks, on Trust and YOLO too; in a run with nobody to ask, the step is
 refused. The field must be shown and enabled, and each
@@ -244,7 +256,8 @@ the button and fills the picker, which you never see) or drop the files on a
 drop zone (`via: drop`), naming either by its ref or, for a zone the outline
 gives no ref, by its position on the page. A folder goes into a field that
 picks a folder or onto a drop zone, never into a plain file field or through
-a file picker a button opens.
+a file picker a button opens. Inside a frame from another site only a plain file
+field works, not a folder, a file picker or a drop zone.
 
 **Dark mode and screen size.** To check how a page looks, the agent can show
 its tab as if your computer were in dark or light mode (`set_appearance`), or

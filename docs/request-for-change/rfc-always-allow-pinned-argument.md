@@ -1,5 +1,6 @@
 ---
 title: Always allow one MCP tool for the argument values the card showed ("when channel = #x")
+summary: "Nothing built; it changes no code. Answers [#54536](https://github.com/kirodotdev/KiroCrew/issues/54536); acceptance requested from a maintainer. Verified at `154813024a`: `always_allow_tool` grants one `@server/tool` identity, matched in `_tier_operator_grants` after the deny tiers; no argument-scoped grant exists."
 status: draft
 author: vedantcj, with Kiro CLI
 created: 2026-12-17

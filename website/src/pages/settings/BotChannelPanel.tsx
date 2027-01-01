@@ -9,7 +9,6 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { TagListEditor } from './SlackPanel'
 
 import { i18nT } from '../../i18n/t'
-import { joinSentences } from '../../i18n/format'
 import { ChannelFolderBackfill } from './ChannelFolderBackfill'
 import { parseWholeNumber } from '../../utils/wholeNumber'
 /** Config shape shared by every bot-token channel (Discord, Telegram, …). */
@@ -127,7 +126,6 @@ export interface BotChannelSpec {
   /** Optional block under the guide-card buttons (Discord: the bot's invite links). */
   guideExtra?: ReactNode
   /** Secret field labels. */
-  tokenDescription: string
   tokenPlaceholder: string
   /** Optional label override for the primary secret (default "<name> bot token"). */
   tokenLabel?: string
@@ -138,7 +136,6 @@ export interface BotChannelSpec {
    */
   secondCredential?: {
     label: string
-    description: string
     placeholder: string
   }
   /**
@@ -152,8 +149,12 @@ export interface BotChannelSpec {
     /** Note shown under the allow-list while the toggle is on. */
     bypassNote: string
   }
-  /** Allowlist copy. */
-  allowlistDescription: string
+  /**
+   * Info icon beside the user allow-list. Only for a channel whose ID a person
+   * cannot find without it; the others say where it is in the guide card or in
+   * `allowlistHelp`.
+   */
+  allowlistDescription?: string
   allowlistPlaceholder: string
   /** One line under the field: where a person finds the ID it takes. */
   allowlistHelp?: ReactNode
@@ -169,10 +170,9 @@ export interface BotChannelSpec {
   /**
    * Optional reasoning toggle. Present only for a channel that can render a
    * collapsed quote after the answer; a channel that omits it never sends the
-   * field, so its save payload is unchanged. `description` goes in the info
-   * tip; the optional `summary` is the short line shown on the row.
+   * field, so its save payload is unchanged.
    */
-  showThinking?: { label: string; description: string; summary?: string }
+  showThinking?: { label: string; description: string }
   /**
    * Optional spoken-answer toggle. Present only for a channel that can upload
    * synthesized audio; a channel that omits it never sends the field.
@@ -181,7 +181,6 @@ export interface BotChannelSpec {
   /** Optional shared-thread allow-list rendered below user access controls. */
   threadAllowlist?: {
     label: string
-    description: string
     placeholder: string
     help: ReactNode
     warning: ReactNode
@@ -194,12 +193,10 @@ export interface BotChannelSpec {
    */
   sharedChannels?: {
     label: string
-    description: string
     placeholder: string
     help: ReactNode
     warning: ReactNode
     autoThreadLabel: string
-    autoThreadDescription: string
     /** Config path the auto-thread toggle writes, for `<SettingRef>` deep-links. */
     autoThreadConfigKey: string
     /**
@@ -229,8 +226,6 @@ export interface BotChannelSpec {
      */
     activation?: {
       label: string
-      description: string
-      hint: string
       options: string[]
       optionLabels: string[]
     }
@@ -267,15 +262,12 @@ export interface BotChannelSpec {
    */
   progressDisplay?: {
     reactionsLabel: string
-    reactionsDescription: string
     /** Config path the reactions toggle writes, for `<SettingRef>` deep-links. */
     reactionsConfigKey: string
     thinkingLabel: string
-    thinkingDescription: string
     /** Config path the thinking toggle writes, for `<SettingRef>` deep-links. */
     thinkingConfigKey: string
     footerLabel: string
-    footerDescription: string
     /** Config path the timing-footer toggle writes, for `<SettingRef>` deep-links. */
     footerConfigKey: string
   }
@@ -713,7 +705,6 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
             <SecretField
               key={`botid-${botIdKey}`}
               label={spec.secondCredential.label}
-              hint={spec.secondCredential.description}
               placeholder={spec.secondCredential.placeholder}
               isSet={!!data.bot_id_set}
               preview={data.bot_id_preview ?? ''}
@@ -731,7 +722,6 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
           <SecretField
             key={`bot-${botKey}`}
             label={spec.tokenLabel ?? i18nT('pages.settings.botChannelPanel.bot_token', { channel: spec.name })}
-            hint={spec.tokenDescription}
             placeholder={spec.tokenPlaceholder}
             isSet={data.bot_token_set}
             preview={data.bot_token_preview}
@@ -786,7 +776,6 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
             <div className="border-t border-border mt-3 pt-3">
               <TagListEditor
                 label={spec.threadAllowlist.label}
-                hint={spec.threadAllowlist.description}
                 values={draft.allowed_thread_ids}
                 placeholder={spec.threadAllowlist.placeholder}
                 onChange={v => upd({ allowed_thread_ids: v })}
@@ -812,7 +801,6 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
           <SettingsCard index={3}>
             <TagListEditor
               label={spec.sharedChannels.label}
-              hint={spec.sharedChannels.description}
               values={draft.allowed_channel_ids}
               placeholder={spec.sharedChannels.placeholder}
               onChange={v => upd({ allowed_channel_ids: v })}
@@ -830,7 +818,6 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
             <div className="border-t border-border mt-3 pt-3">
               <SettingsToggle
                 label={spec.sharedChannels.autoThreadLabel}
-                hint={spec.sharedChannels.autoThreadDescription}
                 configKey={spec.sharedChannels.autoThreadConfigKey}
                 checked={draft.auto_thread}
                 onChange={v => upd({ auto_thread: v })}
@@ -882,7 +869,6 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
               <div className="border-t border-border mt-3 pt-3">
                 <SettingsSelect
                   label={spec.forum.activation.label}
-                  hint={joinSentences([spec.forum.activation.description, spec.forum.activation.hint])}
                   value={draft.forum_activation}
                   options={spec.forum.activation.options}
                   optionLabels={spec.forum.activation.optionLabels}
@@ -933,7 +919,7 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
         <SettingsCard index={4}>
           <SettingsInput
             label={i18nT('pages.settings.botChannelPanel.soft_context_threshold')}
-            hint={spec.thresholdDescription}
+            description={spec.thresholdDescription}
             value={draft.soft_threshold_pct}
             onChange={v => upd({ soft_threshold_pct: v })}
             placeholder="80"
@@ -944,7 +930,6 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
             <>
               <SettingsToggle
                 label={spec.progressDisplay.reactionsLabel}
-                hint={spec.progressDisplay.reactionsDescription}
                 configKey={spec.progressDisplay.reactionsConfigKey}
                 checked={draft.reactions_enabled}
                 onChange={v => upd({ reactions_enabled: v })}
@@ -952,7 +937,6 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
               />
               <SettingsToggle
                 label={spec.progressDisplay.thinkingLabel}
-                hint={spec.progressDisplay.thinkingDescription}
                 configKey={spec.progressDisplay.thinkingConfigKey}
                 checked={draft.show_thinking}
                 onChange={v => upd({ show_thinking: v })}
@@ -960,7 +944,6 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
               />
               <SettingsToggle
                 label={spec.progressDisplay.footerLabel}
-                hint={spec.progressDisplay.footerDescription}
                 configKey={spec.progressDisplay.footerConfigKey}
                 checked={draft.show_timing_footer}
                 onChange={v => upd({ show_timing_footer: v })}
@@ -972,8 +955,7 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
             <div className="border-t border-border mt-3 pt-3">
               <SettingsToggle
                 label={spec.showThinking.label}
-                description={spec.showThinking.summary}
-                hint={spec.showThinking.description}
+                description={spec.showThinking.description}
                 checked={draft.show_thinking}
                 onChange={v => upd({ show_thinking: v })}
                 disabled={ro}

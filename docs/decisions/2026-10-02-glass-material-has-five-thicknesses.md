@@ -1,5 +1,6 @@
 # The glass material comes in five named thicknesses, chosen per surface, never as raw optics
 
+Summary: The glass material has five named thicknesses (ultrathin, thin, regular, thick, ultrathick), picked per surface; a call site never sets a blur or alpha of its own.
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-10-02
 

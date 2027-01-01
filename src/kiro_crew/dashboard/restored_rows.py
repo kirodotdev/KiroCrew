@@ -46,6 +46,11 @@ class RestoredRows(list[dict[str, Any]]):
     Every archived row comes before ``rows[contiguous]``. The rows before that are
     earlier files' of the tab's chain, and lie among the archived ones. *files* is
     :func:`tab_files` from before the read.
+
+    *skipped* live rows, *skipped_durable* of them durable, come before ``rows[0]``
+    and were counted, not read: the newest window of a large chat
+    (:func:`~kiro_crew.dashboard.slot_window_tail.restored_tail`). Such rows are
+    one run with *contiguous* 0, so they count as the frozen prefix a save keeps.
     """
 
     def __init__(
@@ -54,11 +59,27 @@ class RestoredRows(list[dict[str, Any]]):
         archived: int,
         contiguous: int = 0,
         files: TabFiles | None = None,
+        *,
+        skipped: int = 0,
+        skipped_durable: int = 0,
     ) -> None:
         super().__init__(rows)
         self.archived = archived
         self.contiguous = contiguous
         self.files = TabFiles() if files is None else files
+        self.skipped = skipped
+        self.skipped_durable = skipped_durable
+
+    def with_rows(self, rows: list[dict[str, Any]]) -> RestoredRows:
+        """*rows*, one for one in place of these, with the same counts."""
+        return RestoredRows(
+            rows,
+            self.archived,
+            self.contiguous,
+            self.files,
+            skipped=self.skipped,
+            skipped_durable=self.skipped_durable,
+        )
 
 
 def read(conv_log: ConversationLog, key: str, *, chained: bool = True) -> RestoredRows:
@@ -310,16 +331,18 @@ def set_frozen_prefix(slot: _ChatSlot, rows: list[dict[str, Any]], older: int) -
     for the first time (an import), which has no archive. ``islice``, not a slice:
     this runs on the event loop, and a slice would copy the whole prefix.
     """
-    archived, earlier = (
-        (rows.archived, rows.contiguous) if isinstance(rows, RestoredRows) else (0, 0)
+    archived, earlier, skipped, skipped_durable = (
+        (rows.archived, rows.contiguous, rows.skipped, rows.skipped_durable)
+        if isinstance(rows, RestoredRows)
+        else (0, 0, 0, 0)
     )
     if isinstance(rows, RestoredRows):
         note_files(slot, rows.files)
-    slot._disk_older_count = older - earlier
+    slot._disk_older_count = skipped + older - earlier
     slot._disk_older_chained_rows = earlier
     set_position_base(
         slot,
-        durable_row_count(islice(rows, earlier, older)),
+        skipped_durable + durable_row_count(islice(rows, earlier, older)),
         archived + durable_row_count(islice(rows, earlier)),
     )
 
