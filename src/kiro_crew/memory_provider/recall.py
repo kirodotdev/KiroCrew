@@ -16,6 +16,7 @@ from collections.abc import Callable
 from typing import Any
 
 from kiro_crew.memory_provider import render
+from kiro_crew.memory_recall import add_recall_notice
 from kiro_crew.memory_provider.contract import ProviderError
 from kiro_crew.memory_provider.resolver import MemoryRoute
 
@@ -169,6 +170,6 @@ async def augment_result(
     retrieval["episodes"] = list(retrieval.get("episodes") or []) + episodes
     merged = {**result, "retrieval": retrieval, "provider": route.provider_id}
     merged["provider_status"] = "unavailable" if notice else "ready"
-    if notice and "recall_notice" not in merged:
-        merged["recall_notice"] = notice
+    if notice:
+        add_recall_notice(merged, notice)
     return merged

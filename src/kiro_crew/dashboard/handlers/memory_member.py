@@ -14,7 +14,12 @@ from aiohttp import web
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.embeddings import enter_work_phase
 from kiro_crew.executors import run_in_embed_pool
-from kiro_crew.memory_recall import bound_recall_payload, recall_json, recall_terms
+from kiro_crew.memory_recall import (
+    add_recall_notice,
+    bound_recall_payload,
+    recall_json,
+    recall_terms,
+)
 from kiro_crew.memory_recall_filters import parse_filters as parse_recall_filters
 from kiro_crew.metrics.feature_usage import recall_payload_hit, record_memory_recalled
 from kiro_crew.session_surface import dashboard_surfaced_keys
@@ -658,7 +663,7 @@ async def api_memory_recall(request: web.Request) -> web.Response:
                     else:
                         result["markdown_status"] = "index_unavailable"
             if result["markdown_status"] == "index_unavailable":
-                result["recall_notice"] = _NOTEBOOK_NOTICE
+                add_recall_notice(result, _NOTEBOOK_NOTICE)
             retrieval = dict(result.get("retrieval") or {})
             facts = list(retrieval.get("facts") or [])
             episodes = list(retrieval.get("episodes") or [])

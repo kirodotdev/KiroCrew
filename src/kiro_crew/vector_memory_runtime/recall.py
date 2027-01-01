@@ -10,6 +10,7 @@ and renders the payload from the evidence it selected.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from typing import TYPE_CHECKING, Callable
 
@@ -116,6 +117,44 @@ def check_recall_query(store: VectorMemoryStore, query: _RecallQuery | None) -> 
             raise _RecallSpaceChanged
 
 
+#: Time the search after the query embed keeps for itself: the embed stops waiting
+#: this long before the caller's deadline, and the recall ranks by words alone.
+#: Measured, not guessed: on CI (run 53140262853, a 22,200-row member store, 20
+#: recalls at once during a cold start) the search after the embed took p95 2.34 s
+#: and at most 3.36 s for the recalls the index answered.
+SEARCH_RESERVE_SECS = 2.5
+
+#: The agent's note on a recall whose embed ran out of time (``recall_notice``).
+WORDS_ONLY_NOTICE = (
+    "Search by meaning was busy, so these results match by words only. "
+    "Search again in a moment, or try other words."
+)
+
+
+def _embed_query(store: VectorMemoryStore, query_text: str) -> tuple[list[float] | None, bool]:
+    """The query vector, and whether the embed ran out of time for it.
+
+    The wait is bounded by the caller's ``embedding_work`` deadline minus
+    :data:`SEARCH_RESERVE_SECS`, on a copy of the same work (same cancellation and
+    phases), so a queued embed that runs late leaves the queue and the recall
+    answers by words inside the deadline. An embed the model already started runs
+    to its end: native inference cannot stop. A late vector the model still
+    returns goes to the embed cache, so the next recall of the words finds it.
+    """
+    from kiro_crew.embeddings import embedding_work
+
+    work = embedding_work.get()
+    if work is None:
+        return store._try_embed(query_text, PRIORITY_INTERACTIVE, query=True), False
+    bounded = dataclasses.replace(work, deadline=work.deadline - SEARCH_RESERVE_SECS)
+    token = embedding_work.set(bounded)
+    try:
+        vector = store._try_embed(query_text, PRIORITY_INTERACTIVE, query=True)
+    finally:
+        embedding_work.reset(token)
+    return vector, vector is None and bounded.expired()
+
+
 def recall(
     store: VectorMemoryStore,
     query_text: str,
@@ -143,10 +182,10 @@ def recall(
         generation = store._space_generation
         signature = store.recorded_embedding_space()
     enter_work_phase("embed")
-    vector = (
-        store._try_embed(query_text, PRIORITY_INTERACTIVE, query=True)
+    vector, late = (
+        _embed_query(store, query_text)
         if query_text.strip() and cap > 0 and store.embed_fn
-        else None
+        else (None, False)
     )
     enter_work_phase("search")
 
@@ -165,11 +204,16 @@ def recall(
             )
 
     try:
-        return attempt(_RecallQuery(vector, generation, signature, filters))
+        result = attempt(_RecallQuery(vector, generation, signature, filters))
     except _RecallSpaceChanged:
         # No inference on the retry, even when the first inference failed.
         # Keyword ranking cannot mix vector spaces during another switch.
-        return attempt(_RecallQuery(None, None, None, filters))
+        result = attempt(_RecallQuery(None, None, None, filters))
+    if late:
+        from kiro_crew.memory_recall import add_recall_notice
+
+        add_recall_notice(result, WORDS_ONLY_NOTICE)
+    return result
 
 
 def _versioned(evidence: dict, row: dict, secret: bytes | None) -> dict:

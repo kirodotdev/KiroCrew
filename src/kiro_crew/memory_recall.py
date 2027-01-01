@@ -237,6 +237,15 @@ def recall_evidence(row: dict, snippet: str, *, episodic: bool) -> dict:
     return result
 
 
+def add_recall_notice(result: dict, notice: str) -> None:
+    """Put *notice* in *result*'s ``recall_notice``, after any notice already there."""
+    current = result.get("recall_notice")
+    if not isinstance(current, str) or not current:
+        result["recall_notice"] = notice
+    elif notice not in current:
+        result["recall_notice"] = f"{current} {notice}"
+
+
 def _encoded(payload: Any, *, ensure_ascii: bool = True) -> str:
     return json.dumps(payload, ensure_ascii=ensure_ascii, separators=(",", ":"), allow_nan=False)
 
