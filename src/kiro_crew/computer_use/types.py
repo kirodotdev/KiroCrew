@@ -1463,6 +1463,9 @@ class DriverResult:
     moved_pointer: bool = False
     effect: "EffectFact | None" = None
     unsupported: bool = False
+    #: A launch's result: the app read as in front before it was launched (a running
+    #: app with no window), so its being in front afterwards is not a focus take.
+    was_front: bool = False
 
 
 @dataclass(frozen=True)
