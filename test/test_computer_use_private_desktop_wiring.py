@@ -402,6 +402,16 @@ def test_a_window_the_driver_reads_ends_the_line(no_owner: Path, monkeypatch, re
     assert svc.live_block(session_key="chat-1") == ("" if read else "no_desktop_session")
 
 
+def test_the_live_view_and_the_offer_share_one_look(no_owner: Path, monkeypatch) -> None:
+    _keystone(no_owner)
+    looks: list[int] = []
+    monkeypatch.setattr(pd, "_no_desktop_found", lambda: bool(looks.append(1)) or True)
+    made = pd.Owner(pd.Ports(no_desktop=lambda: pd._no_desktop_found(), gateway=lambda: False))
+    assert pd.no_desktop_here(LinuxBackend()) is True
+    assert made.offer().no_desktop
+    assert looks == [1]
+
+
 def test_a_window_read_during_a_look_outdates_it(no_owner: Path, monkeypatch) -> None:
     _keystone(no_owner)
 

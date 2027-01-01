@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import http.server
 import itertools
 import json
@@ -344,6 +345,46 @@ async def test_typing_still_reaches_a_field_in_a_held_frame(
             assert where is not None
             value = await tab.frames._eval(where, "document.querySelector('input').value")
         assert value == "77"
+
+
+#: What holds focus in the frame, as the script that gives it to it.
+FOCUSED = {
+    "its body": "doc.defaultView.focus()",
+    "a link": "doc.querySelector('a').focus()",
+    "an editable body": "doc.body.contentEditable = 'true'; doc.body.focus()",
+    "a field": "doc.querySelector('input').focus()",
+}
+
+
+@pytest.mark.parametrize("focus", FOCUSED)
+@pytest.mark.parametrize("hosts", [("top",), ("top", "top")], ids=["one frame", "a nested one"])
+async def test_no_copy_key_reaches_a_same_origin_frame_in_a_secret_field(
+    tmp_path: Path, ports: tuple[int, int], hosts: tuple[str, ...], focus: str
+) -> None:
+    sent: list[str] = []
+    async with _tab(tmp_path) as tab:
+
+        async def helper(name: str, **kw: Any) -> Any:
+            return sent.append(kw["key"]) if name == "press_key" else await tab.helper(name, **kw)
+
+        ctx = dataclasses.replace(tab.ctx, helper=helper)
+        for name, refused in (("otp", True), ("row", False)):
+            sent.clear()
+            page = _held("an editable region", name, _framed(ports, hosts, WIDGET))
+            await tab.open(_url(ports, "top", page), 0)
+            await tab.js(
+                "(() => { let doc = document;"
+                " while (doc.querySelector('iframe')) doc = doc.querySelector('iframe').contentDocument;"
+                f" {FOCUSED[focus]}; }})()"
+            )
+            for key in ("a", "c"):
+                args = {"key": key, "modifiers": ["control"]}
+                out = await ops.run_op("press_key", args, ctx)
+                assert (out.get("code") == "secret_field") is refused, (name, key, out)
+                assert out["ok"] is not refused
+            # Tab still leaves it.
+            assert (await ops.run_op("press_key", {"key": "Tab"}, ctx))["ok"] is True
+            assert sent == (["Tab"] if refused else ["a", "c", "Tab"])
 
 
 #: What a page can call a field, and what only sounds like one: @I is its id, @P what it

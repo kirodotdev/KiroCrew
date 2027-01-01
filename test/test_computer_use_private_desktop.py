@@ -824,6 +824,44 @@ def test_a_fresh_offer_reads_the_host_again_inside_the_window(world) -> None:
     assert made.offer() is again and len(reads) == 2
 
 
+def test_a_window_the_driver_reads_ends_the_offer_too(world) -> None:
+    no_desktop = {"value": True}
+    ports = world.ports()
+    ports.no_desktop = lambda: no_desktop["value"]
+    made = pd.Owner(ports)
+    assert made.offer().open
+    no_desktop["value"] = False
+    pd.window_seen()
+    assert not made.offer().open
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+def test_a_window_read_during_a_look_for_an_offer_outdates_it(world, fresh: bool) -> None:
+    def look() -> bool:
+        pd.window_seen()
+        return True
+
+    ports = world.ports()
+    ports.no_desktop = look
+    assert not pd.Owner(ports).offer(fresh=fresh).open
+
+
+def test_a_later_fresh_look_is_not_replaced_by_an_earlier_one(world) -> None:
+    ports = world.ports()
+    made = pd.Owner(ports)
+
+    def slow() -> bool:
+        # A fresh look begins and ends while this one runs, and finds a desktop.
+        world.now += 1
+        ports.no_desktop = lambda: False
+        assert not made.offer(fresh=True).no_desktop
+        return True
+
+    ports.no_desktop = slow
+    assert not made.offer().no_desktop
+    assert not made.offer().no_desktop
+
+
 def test_the_host_check_alone_never_looks_for_a_desktop(world) -> None:
     def never() -> bool:
         raise AssertionError("looked for a desktop")

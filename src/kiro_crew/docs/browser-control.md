@@ -30,6 +30,9 @@ next chat message.
 | A server, no display, or a remote gateway | Kiro's own Chromium, headless | none |
 | Chrome's remote-debugging policy is off | Kiro's own Chromium | none |
 
+On Windows, Chrome or Edge is found in the usual install folders, in any other folder
+Windows has it registered in, and in the folders of your `PATH`.
+
 The agent acts only on tabs it opened; it never touches the ones you have open.
 Kiro's own Chromium keeps its own profile (so a login you did during a takeover
 stays signed in next time), and the agent cannot read that profile's files.

@@ -500,7 +500,7 @@ const SETTINGS_FRAMES = [
         const tip = await page.getByTestId(`permissions-hint-${grant}`).getByRole('button', { name: 'More information' }).getAttribute('title')
         assert(`${grant}: an info tip on its name`, tip === GRANT_HINT[grant], tip)
       }
-      assert('renamed switch', (await page.getByTestId('desktop-agent-card').innerText()).includes('Screenshots in Ask Kiro Crew'))
+      assert('renamed switch', (await page.getByTestId('desktop-agent-card').innerText()).includes('Screenshots and live view in Ask Kiro Crew'))
     },
   },
   {
