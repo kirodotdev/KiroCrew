@@ -284,7 +284,7 @@ names its responsibility, bound in the class under that owner's header.
 | `acp/runtime_session_setup.py` | what `session/new` and `session/load` are built from and checked against: the working directory, the MCP server array (the mirrored projection, the stub session, the pooled and unpooled control planes, the member panel), KAS custom agents, the derived-spec and member-projection checks, the unresolved-reference guard, the session-open mount check, the start budget and the copy of the native launch sources, with the record of what a start withheld (the withdrawn worker stubs, `withheld_not_delivered`, `withheld_for_scope`) in `acp/session_start_withheld.py`, which it imports back |
 | `acp/runtime_session_create.py` | `session/new` end to end: `create_session`, the collector hand-off of a start that outlives its budget and the late-session teardown, the finish every answered start shares, and the entitlement probe session, with the words for an agent the engine did not register as a mode (`_known_mode_refusal`) in `acp/session_mode_refusal.py`, which it imports back The late session of a model-list probe is closed by `acp/session_late_probe.py` |
 | `acp/runtime_session_load.py` | `session/load` end to end: resuming a prior session and waiting for its managed MCP servers |
-| `acp/load_replay_fabric.py` | Runtime Fabric only: how much of the stored conversation a KAS `session/load` replays, and what then proves that the history came back |
+| `acp/load_replay_fabric.py` | Runtime Fabric only: how much of the stored conversation a KAS `session/load` replays |
 | `acp/start_steps_fabric.py` | Runtime Fabric only: which steps of a KAS start are needed: parking a re-open a person waits on in the start agent first, and the `session/set_mode` to the session's agent |
 | `acp/runtime_session_registry.py` | the sessions this runtime holds and how each one leaves: init frames staged before a session id is known, the start-stall MCP diagnostics, turn-active marks, and terminate and unregister |
 | `acp/runtime_mode_activation.py` | putting a started session on its agent: the bracketed `session/set_mode` with its skill-view aliases and the one-at-a-time projection generation, the spawn-agent checks, and the model an agent switch selected |
@@ -2888,20 +2888,16 @@ re-injection load and every other backend pass `False`. The provider also record
 the refused id (`_resume_refused_sid`); when a resume prefetch saw the refusal, the
 next prefetch of that id is refused before it starts a process ([session](session.md)).
 
-With the Runtime Fabric on, every KAS load asks for the replay of the last turn
-only (`acp/load_replay_fabric.py`: `_meta.kiro.replayLimit: 1`, on the parking load
-below too). The engine still reads the whole record and the model gets the same
-conversation; what is left out is the frames the reader drops one by one on the
-event loop. The proof then reads two things: a replayed frame arrived, or the
-answer counts entries before the replayed turn
-(`_meta.replayWindow.remainingOlder` above zero). A chat of one turn has frames and
-no older entry, a last turn cut off at its start has older entries and may have no
-frame, and an emptied, cut away or deleted history has neither. A load that must
-prove its history also sends `requireExisting: true`: for an id with no stored
-record the engine then answers `Session '<id>' not found` and makes none, and the
-provider records the refused id from that answer as it does from
-`AcpResumeNotRestored`. An engine that reads neither field replays everything, and
-its frames decide as they do with the fabric off.
+With the Runtime Fabric on, every KAS load through `AcpRuntime.load_session` asks for
+the replay of the last turn only (`acp/load_replay_fabric.py`:
+`_meta.kiro.replayLimit: 1`, on the parking load below too). The engine still reads the
+whole record and the model gets the same conversation; what is left out is the frames
+the reader drops one by one on the event loop. The proof stays a replayed frame: the
+engine replays from where a turn starts, a prompt or its own turn start, and shows both,
+so a history that came back shows a frame and an emptied or deleted one none. An engine
+that does not know the limit replays everything. The load does not send
+`requireExisting`: with it the engine refuses a conversation whose session file is lost
+though every message of it is there, which comes back without it.
 
 `AcpRuntime.load_session` has a second caller on KAS: applying a dashboard MCP
 config change to a LIVE session (`acp/session_provider_mcp_reinject.py`,

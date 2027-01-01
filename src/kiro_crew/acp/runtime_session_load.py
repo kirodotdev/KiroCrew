@@ -290,7 +290,7 @@ async def load_session(
     if not self._can_load_session:
         raise AcpRuntimeError("Backend does not advertise session/load support")
     if runtime_fabric_on():
-        from kiro_crew.acp import abandoned_load_fabric, load_replay_fabric  # noqa: PLC0415
+        from kiro_crew.acp import abandoned_load_fabric  # noqa: PLC0415
 
         await abandoned_load_fabric.wait_closed(self, resume_sid)
     # A Bot chat's load (``current_start_key``) first waits out a close of an
@@ -759,6 +759,7 @@ async def load_session(
         if before_send is not None and not await before_send(mcp_fingerprint):
             raise McpProjectionUnchanged([*launch_snapshots, *crew_bridged], prereg_clients)
     if runtime_fabric_on():
+        from kiro_crew.acp.load_replay_fabric import last_turn_only  # noqa: PLC0415
         from kiro_crew.acp.start_steps_fabric import parking_needed, switch_needed  # noqa: PLC0415
         from kiro_crew.session_scratch_fabric import with_session_scratch  # noqa: PLC0415
 
@@ -769,9 +770,7 @@ async def load_session(
             parked or not parking_needed(self, load_params, kas_agents or [], session_key or "")
         ):
             parking = None
-        load_params, parking = load_replay_fabric.last_turn_only(
-            self.acp_backend, load_params, parking, must_exist=require_replay
-        )
+        load_params, parking = last_turn_only(self.acp_backend, load_params, parking)
     budget = await self._session_start_budget()
     _add_start_phase(phases, "session_load.compose", compose_t0)
     _merge_start_phases(phases, compose_steps)
@@ -873,8 +872,6 @@ async def load_session(
             # queue; close the window for both if it bites.
             kas_registry_loopback.forget(pid=self.pid, session_id=resume_sid)
 
-    if runtime_fabric_on():
-        replayed_turn_frames += load_replay_fabric.older_entries(resp)
     if require_replay and not replayed_turn_frames:
         # Free the resident session but keep its stored record: on KAS the
         # teardown verb deletes the record, and a refusal that was wrong would

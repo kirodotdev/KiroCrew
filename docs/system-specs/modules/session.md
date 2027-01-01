@@ -6120,9 +6120,7 @@ instead.
 
 A refused speculative resume is remembered apart from that marker. A KAS
 `session/load` that replays no earlier turn raises `AcpResumeNotRestored`, and the
-provider records the refused id (`AcpProvider._resume_refused_sid`). With the Runtime
-Fabric on the same is recorded when the engine answers that it has no record of the id
-([acp-client](acp-client.md), "A KAS resume must prove history came back"). When a resume
+provider records the refused id (`AcpProvider._resume_refused_sid`). When a resume
 prefetch (`speculative_resume=True`) then comes back not resumed, `get_or_create`
 keeps that id per key in memory (`SessionRegistryState.refused_resume_sids`)
 before it raises `SpeculativeResumeRefused`, and a later prefetch of the same id
