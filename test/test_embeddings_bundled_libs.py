@@ -168,6 +168,24 @@ def _install_recording_llama_cpp(monkeypatch, vendor: Path) -> None:
     importlib.invalidate_caches()
 
 
+def _as_gate_platform(monkeypatch, gate: ModuleType, plat: str) -> None:
+    """The gate module alone reads ``sys.platform`` as *plat*, checking ``libllama.so``."""
+    monkeypatch.setattr(gate, "sys", SimpleNamespace(platform=plat))
+    monkeypatch.setattr(gate, "_LOADER_LIB_NAMES", {plat: ("libllama.so",)})
+
+
+def _no_link_reparse_point(monkeypatch, gate: ModuleType, place: Path) -> None:
+    """``os.readlink`` as Windows answers for a tag neither SYMLINK nor MOUNT_POINT."""
+    real = os.readlink
+
+    def readlink(path, *args, **kwargs):
+        if Path(path) == place:
+            raise ValueError("not a symbolic link")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(gate.os, "readlink", readlink)
+
+
 def _bundled_libs_dir_of_another_install(root: Path, *, present: bool) -> Path:
     """A different install's bundled libs directory, shaped as a loader leaves it in the environment."""
     libs = (
@@ -502,6 +520,43 @@ class TestBundledLinuxX86CpuGate:
         assert "llama_cpp" not in sys.modules
         assert f"passes through {checkout.resolve()}," in caplog.text
         assert f"resolved path {(outside / 'gpu').resolve()};" in caplog.text
+
+    @pytest.mark.parametrize("plat", ["win32", "linux"])
+    def test_a_windows_reparse_point_that_is_no_link_is_walked_through(
+        self, tmp_path: Path, monkeypatch, plat: str
+    ) -> None:
+        """Windows ``os.readlink`` raises ``ValueError`` for a reparse point that is
+        neither a symlink nor a junction (OneDrive, dedup). There it is not a link,
+        as ``ntpath`` reads it; anywhere else that error still refuses."""
+        from kiro_crew import embeddings_lib_path_gate as gate
+        from kiro_crew import github_runner
+
+        checkout = tmp_path / "checkout"
+        checkout.mkdir()
+        gpu = tmp_path / "outside" / "cloud" / "gpu"
+        gpu.mkdir(parents=True)
+        _as_gate_platform(monkeypatch, gate, plat)
+        _no_link_reparse_point(monkeypatch, gate, gpu.parent)
+        monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: (checkout,))
+
+        if plat == "win32":
+            assert gate._resolution_places(gpu)[-2:] == [gpu.parent, gpu]
+            assert gate.checked_override_dir(str(gpu)) == gpu.resolve()
+        else:
+            with pytest.raises(ValueError):
+                gate._resolution_places(gpu)
+            assert gate.checked_override_dir(str(gpu)) is None
+
+    @pytest.mark.parametrize("plat", ["win32", "linux"])
+    def test_a_nul_in_a_place_is_not_read_as_no_link(
+        self, tmp_path: Path, monkeypatch, plat: str
+    ) -> None:
+        """A NUL makes ``os.readlink`` raise ``ValueError`` on every platform."""
+        from kiro_crew import embeddings_lib_path_gate as gate
+
+        _as_gate_platform(monkeypatch, gate, plat)
+        with pytest.raises(ValueError):
+            gate._resolution_places(Path(f"{tmp_path}{os.sep}g\0pu"))
 
     def test_a_check_that_cannot_load_refuses(self, tmp_path: Path, monkeypatch, caplog) -> None:
         """The check lives in a module imported only for an override; if it cannot load, refuse."""

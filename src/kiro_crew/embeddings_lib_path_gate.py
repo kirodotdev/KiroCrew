@@ -79,6 +79,13 @@ def _resolution_places(path: Path) -> list[Path]:
                 raise
             cur = step
             continue
+        except ValueError:
+            # Windows: a reparse point that is neither a symlink nor a junction
+            # (ntpath reads it as not a link). A NUL raises it on every platform.
+            if sys.platform != "win32" or "\0" in str(step):
+                raise
+            cur = step
+            continue
         hops += 1
         if hops > 40:
             raise OSError(errno.ELOOP, "too many levels of symbolic links", str(step))
