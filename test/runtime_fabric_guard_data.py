@@ -1029,6 +1029,10 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.kas_record_files", "_owns_dependents"),
         ("kiro_crew.kas_record_files", "delete_unheld"),
         ("kiro_crew.released_sessions", "sweep"),
+        ("kiro_crew.config.load_memo", "own_copy"),
+        ("kiro_crew.config.loader_config", "KiroCrewConfig.load"),
+        ("kiro_crew.config.loader_pipeline", "persist_write_back"),
+        ("kiro_crew.platform.bootstrap", "bootstrap_context"),
     }
 )
 
