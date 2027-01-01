@@ -181,6 +181,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # The name of the program that holds a chat's session, redacted before its notice row
         # is appended; the transcript broadcast is the registered sink.
         "dashboard/chat_recovery_fabric.py",
+        # Masks an engine's id of a call only to find the call's row, which is stored under
+        # the masked id; it emits nothing.
+        "dashboard/cut_commands_fabric.py",
         # `kirocrew project-settings status`: values and hook commands, redacted before
         # they are printed to the owner's own terminal.
         "project_settings_cli.py",
