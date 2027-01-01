@@ -413,6 +413,14 @@ def PROCESS_GRANT(_session_key: str, _decider: Any) -> bool:
     return safety_override().is_active()
 
 
+def _channel_yolo() -> bool:
+    """Whether YOLO answers a channel turn's approvals: the process-wide grant, as
+    ``PROCESS_GRANT`` reads it."""
+    from kiro_crew.safety_override import safety_override as _override
+
+    return _override().is_active()
+
+
 @dataclass(frozen=True)
 class Approvals:
     """A dispatcher's trust sources beyond its decider.

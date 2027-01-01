@@ -135,6 +135,7 @@ credential store) and overrides `weixin.token`.
 | Group messages ignored | Expected: iLink bot identities do not receive group events |
 | An image, voice note or file isn't read | The message arrived but the file was skipped — the security event log (`~/.kiro/crew/security_events.jsonl`) has a `weixin.attachment_skip` event with the file name and the reason. Video is never read; send a screenshot instead |
 | Cannot sign in or connect from a host that needs a forward proxy | Set `HTTPS_PROXY` in the gateway's environment, or a proxy in the OS proxy settings (macOS System Settings, Windows), which is used when no proxy variable is set (`NO_PROXY` alone still uses it); the QR sign-in, the long-poll and replies go through it, as do images and files in both directions, and a host in `NO_PROXY` is reached directly |
+| After a restart the poller keeps backing off on the same `getupdates` error | The saved sync cursor may be one iLink no longer accepts. Stop the gateway, delete `~/.kiro/crew/routing/weixin-<account>.sync.json`, and start it again: the next poll starts a fresh sync, as every start did before the cursor was saved |
 | Startup error about `aiohttp` | `aiohttp` is a core dependency, so the environment is broken; reinstall Kiro Crew |
 
 ## Related docs

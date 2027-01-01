@@ -186,8 +186,9 @@ class ContextTokenStore:
             logger.warning("weixin: failed to persist reply context for %s: %s", _safe_id(account_id), exc)
 
 
-#: Most answered-message ids a checkpoint holds. Past it the transport passes the
-#: oldest running turn's batch instead of dropping an id it still needs.
+#: Most answered-message ids a checkpoint holds. Past it the transport forgets the
+#: oldest ids and keeps the checkpoint before the running turn: a restart may then
+#: answer one of those again, but no unfinished message is passed.
 SYNC_ANSWERED_IDS_CAP = 500
 
 

@@ -225,7 +225,6 @@ class WeixinTransport(MessagingTransport):
         self._checkpoint_lock = asyncio.Lock()
         self._answered_before: frozenset[str] = frozenset()
         self._carry_answered: list[str] = []
-        self._restored_cursor = ""
         # Whether a session still runs a turn (the shared session manager's
         # ``is_busy``, which every channel's turns count toward); a steered
         # message is answered only once its session is idle (see _run_dispatch).
@@ -486,7 +485,6 @@ class WeixinTransport(MessagingTransport):
             # earlier batch finishing can drop the id of a later redelivered message.
             self._answered_before = frozenset(answered)
             self._carry_answered = list(answered)
-            self._restored_cursor = cursor
         self._running = True
         self._poll_task = asyncio.create_task(self._poll_loop())
         self._client._poll_task = self._poll_task

@@ -73,6 +73,7 @@ from kiro_crew.messaging.dispatch_contract import (
     TurnOutcome,
     TurnRecord,
     Verdict,
+    _channel_yolo,
     _monitor_result,
     _MonitorGenerationChanged,
     _SenderNoLongerAdmitted,
@@ -1995,11 +1996,3 @@ _EXPORTS.update(_facade_mirror.install(_sys.modules[__name__], _OWNERS, excluded
 _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 #: What a star import binds: every public name of the unsplit module's namespace.
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
-
-
-def _channel_yolo() -> bool:
-    """Whether YOLO answers a channel turn's approvals: the process-wide grant, as
-    ``dispatch_contract.PROCESS_GRANT`` reads it."""
-    from kiro_crew.safety_override import safety_override as _override
-
-    return _override().is_active()
