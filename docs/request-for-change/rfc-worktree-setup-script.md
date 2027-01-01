@@ -1,5 +1,6 @@
 ---
 title: Worktree setup script -- run a repository's own setup step when Kiro Crew makes a worktree, with consent, off the first turn
+summary: "Nothing built; it changes no code. Acceptance requested from a maintainer. Verified at `4ecc3158e0`, the four paths that make a person's worktree run git with `core.hooksPath` at `os.devnull`, so no repository step runs after create. Proposes a repository-declared `.kiro/worktree-setup.json` script, run in the background from a gateway-owned copy of the checked bytes in sandbox mode `standard`, only after the owner approves its digest for that repository, with a failure notice carrying exit code and output."
 status: draft
 author: CTTY, with Kiro Crew
 created: 2026-12-23
