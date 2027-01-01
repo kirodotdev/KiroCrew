@@ -7246,7 +7246,7 @@ deadline, see [Production deadlines are not test
 boundaries](#production-deadlines-are-not-test-boundaries).
 
 ```python
-# Wrong: 210 calls, each polling an unchanging fake tree for WAIT_SECS
+# Wrong: every click that is sent polls an unchanging fake tree for WAIT_SECS
 for there in lives:
     _dispatch(TOOL_CLICK, **call)
 
@@ -7255,7 +7255,7 @@ monkeypatch.setattr(what_changed, "WAIT_SECS", 0)
 ```
 
 Measured on an eight-vCPU Linux host, `-n0` with `--cov --cov-branch`, three runs
-each, call time: the per-tool `tools/list` sum took 75 s, and 1.6 s once it
+each, call time: the per-tool `tools/list` sum took 75 s, and 0.8 s once it
 listed each server once; one case of the unchanging-tree click test took 81 s and
 about 3 s with the wait at zero.
 
