@@ -955,6 +955,10 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.chat_turn.mcp_session", "_show_mcp_oauth_request"),
         ("kiro_crew.dashboard.token_auth_callers", "_live_session_keys_on_chain"),
         ("kiro_crew.messaging.identity", "_sessions_on_pid"),
+        ("kiro_crew.acp.batch_guard", "note_dispatched"),
+        ("kiro_crew.acp.batch_guard", "note_refined"),
+        ("kiro_crew.acp.batch_guard", "screen_approval"),
+        ("kiro_crew.acp.batch_guard_tokens", "_pieces"),
     }
 )
 

@@ -449,3 +449,6 @@ src/kiro_crew/workflows/shared_nodes.py	L4
 src/kiro_crew/start_priority.py	L3
 src/kiro_crew/session_peer_lookup_fabric.py	L7b
 src/kiro_crew/dashboard/token_auth_callers.py	L9
+src/kiro_crew/acp/batch_guard_fabric.py	L6b
+src/kiro_crew/acp/batch_guard.py	L6b
+src/kiro_crew/acp/batch_guard_tokens.py	L6b

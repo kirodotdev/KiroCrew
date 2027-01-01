@@ -1,4 +1,12 @@
 main	main_digest	reconciled	span	twins
+kiro_crew.acp.batch_guard:BatchWindow._arg_tokens	83b8814bfb48592b	3662db329f4c		kiro_crew.acp.batch_guard_fabric:_said
+kiro_crew.acp.batch_guard:BatchWindow.refresh	07ae646de59879c2	3662db329f4c		kiro_crew.acp.batch_guard_fabric:_said
+kiro_crew.acp.batch_guard:classify	ab65afbc69dfb69e	3662db329f4c		kiro_crew.acp.batch_guard_fabric:_classed
+kiro_crew.acp.batch_guard:is_creator	90e368bdb18d558b	3662db329f4c		kiro_crew.acp.batch_guard_fabric:_classed
+kiro_crew.acp.batch_guard:note_dispatched	85e7939a2920fa44	3662db329f4c		kiro_crew.acp.batch_guard_fabric:dispatched
+kiro_crew.acp.batch_guard:note_refined	24d7c395c3854c1f	3662db329f4c		kiro_crew.acp.batch_guard_fabric:refresh
+kiro_crew.acp.batch_guard:screen_approval	6e3d50affdac250c	3662db329f4c	[["window.refresh(", 1]]	kiro_crew.acp.batch_guard_fabric:refresh
+kiro_crew.acp.batch_guard_tokens:_piece_tokens	cd159e5483afb5b6	3662db329f4c		kiro_crew.acp.batch_guard_fabric:token_text
 kiro_crew.acp.chat_runtime_sharing:ChatRuntimeKey.build	72a98785bc412b8d	61a91b5eb74a		kiro_crew.acp.chat_runtime_sharing_fabric:ChatRuntimeKey.build
 kiro_crew.acp.chat_runtime_sharing:chat_runtime_cap	c73808db20879024	c0e3a653c34b		kiro_crew.acp.chat_runtime_sharing_fabric:chat_runtime_cap
 kiro_crew.acp.chat_runtime_sharing:chat_sharing_ineligible_reason	21f89831d1d37d2b	9653a2b5896a		kiro_crew.acp.chat_runtime_sharing_fabric:chat_sharing_ineligible_reason
