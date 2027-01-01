@@ -1,5 +1,6 @@
 ---
 title: A remote crew asks its hub to browse
+summary: "Nothing built; it changes no code. Answers [#49663](https://github.com/kirodotdev/KiroCrew/issues/49663); acceptance requested from a maintainer. Verified at `1346d63d43`: remote dispatch only pulls from hub to crew (`remote_ingest.py`, `peer_call`), the peer path fence admits only `api/chat` and `api/stream`, no route lets a crew queue browser work for its hub, and the crew does not learn its hub's identity."
 status: draft
 author: smeyffret
 created: 2026-11-04

@@ -1,5 +1,6 @@
 ---
 title: Starred Bots first in the Bots panel, in the left dock's order, reorderable
+summary: "Answers [#36088](https://github.com/kirodotdev/KiroCrew/issues/36088) (`tier:T3`, parked). Accepted 2026-12-11 by maintainer iamwhatever, who approved and merged [#48976](https://github.com/kirodotdev/KiroCrew/pull/48976). Shipped in [#36966](https://github.com/kirodotdev/KiroCrew/pull/36966); verified at `23d03e971a` with it applied: the Bots panel lists the starred Bots first under both sorts, in the left dock's `star_order` (`starredFirst` in `pages/members/rosterStarOrder.tsx`, over `dockMateOrder` in `lib/dockMates.ts`), under a Starred label (`StarredRowsLabel`), and a drag or Alt+ArrowUp / Alt+ArrowDown moves a starred row through the dock's write path (`useStarOrderReorder` in `hooks/useStarOrderReorder.ts`). With no starred Bot, both sorts list what `sortRoster` in `pages/members/rosterFilter.ts` lists. [crew-mode](../system-specs/modules/crew-mode.md) owns the shipped behaviour."
 status: implemented
 author: jingchaodev, with Kiro Crew
 created: 2026-12-08

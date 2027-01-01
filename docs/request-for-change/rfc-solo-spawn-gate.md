@@ -1,5 +1,6 @@
 ---
 title: Solo-Spawn Gate — a one-task sub-agent has to say why
+summary: "Shipped via [#11710](https://github.com/kirodotdev/KiroCrew/pull/11710); removal decided 2026-09-24 after a local `spawn.solo` audit showed 33 of 34 one-task calls allowed, and done by [#13458](https://github.com/kirodotdev/KiroCrew/pull/13458). Verified at `9348a25a34`: `src/kiro_crew/solo_spawn.py` and `test/test_spawn_solo_gate.py` are gone, and delegation policy is prompt guidance owned by [subagent.md](../system-specs/modules/subagent.md)"
 status: superseded
 author: iamwhatever
 created: 2026-09-18

@@ -1,5 +1,6 @@
 ---
 title: Channel card catalog — one validated, redacted card spec rendered to Slack, Teams, Discord and plain text
+summary: "Phase 1 is on main from [#35974](https://github.com/kirodotdev/KiroCrew/pull/35974): the `messaging/cards` package (spec, Slack renderer, limits) and the Stop/working builders in `slack/blocks.py`. Phase 2 (`send`, plain text) onward is not built. Re-audited 2026-11-14 against `1d08e941b3`."
 status: partial
 author: kseam
 created: 2026-11-10

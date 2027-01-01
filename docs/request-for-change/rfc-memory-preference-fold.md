@@ -1,5 +1,6 @@
 ---
 title: Fold near-duplicate preferences out of the session-start preferences block
+summary: "Accepted 2026-12-29 by maintainer bolichen97 in [the decision on #54875](https://github.com/kirodotdev/KiroCrew/pull/54875#issuecomment-8208515854). Nothing built on main; tracks [#54442](https://github.com/kirodotdev/KiroCrew/issues/54442). `get_preferences_context` (`src/kiro_crew/vector_memory_runtime/semantic.py`) still renders every eligible `pref.*` row with no fold."
 status: accepted
 author: dma9527
 created: 2026-12-17

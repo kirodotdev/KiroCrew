@@ -1,5 +1,6 @@
 ---
 title: Token-efficient monitors — probe first, wake on change
+summary: "Shipped by the eight-PR stack ([#5180](https://github.com/kirodotdev/KiroCrew/pull/5180) through [#5305](https://github.com/kirodotdev/KiroCrew/pull/5305)). Verified at `80bd0a81f`: `monitoring/controller.py` carries `MonitorController` — typed probes that request a turn only for an accepted wake claim — with its injectable per-provider mapping, and `mcp_tools/control_parts/monitor.py` carries the session-bound `monitor_watch` / `monitor_inspect` / `monitor_stop` tools. The review-readiness adapters cover GitHub, GitLab, Azure DevOps and Bitbucket"
 status: implemented
 author: kseam
 created: 2026-08-22
