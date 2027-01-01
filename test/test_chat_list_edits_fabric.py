@@ -24,6 +24,7 @@ from kiro_crew import fabric_slots_push
 from kiro_crew.dashboard import chat_list_edits_fabric as edits
 from kiro_crew.dashboard import crew_api_chat_list_events as list_events
 from kiro_crew.dashboard import crew_api_chat_turn_events as turn_events
+from kiro_crew.dashboard.chat_utils_slots import slot_history_key
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.dashboard.state_parts.slot_directory import SlotOrigin
 from kiro_crew.testing.wait import finished
@@ -42,9 +43,11 @@ class _Kit:
         self.parents: dict[str, Any] = {}
 
     async def told(self) -> list[tuple[str, dict[str, Any]]]:
-        """The lines written since the last read, once every queued one is."""
-        newest = turn_events._NEWEST.get(self.state)
-        if newest is not None:
+        """The lines written since the last read, once every queued one is, and every one
+        these ask for."""
+        newest = None
+        while (queued := turn_events._NEWEST.get(self.state)) is not newest:
+            newest = queued
             await finished(newest, "the queued lines are written")
         lines = _brief(_lines(self.log))
         new, self.read = lines[self.read :], len(lines)
@@ -114,10 +117,10 @@ async def test_a_rename_is_told_from_its_own_row(kit) -> None:
     await kit.told()
     kit.built.clear()
     kit.rename(WORKER, "Fix the login page")
-    assert set(kit.built) == {WORKER}
     assert await kit.told() == [
         ("chat.updated", {"chat": _chat(WORKER), "changed": ["title"], "status": "idle"})
     ]
+    assert set(kit.built) == {WORKER}
     assert await kit.whole_list_adds_nothing(), "the rename lost the chat's parent"
 
 
@@ -283,3 +286,73 @@ async def test_a_short_list_is_compared_whole_on_the_next_loop_step(kit, monkeyp
     await asyncio.sleep(0)
     assert set(kit.built) == set(CHATS)
     assert [data["changed"] for _kind, data in await kit.told()] == [["title"]]
+
+
+def _a_conductor_closes(kit: _Kit) -> None:
+    kit.parents[WORKER] = None
+    kit.close(LEAD)
+
+
+def _a_chat_closes_while_a_result_tab_shows_it(kit: _Kit) -> None:
+    kit.close(WORKER)
+
+
+def _a_chat_is_named_after_a_change_no_one_was_told(kit: _Kit) -> None:
+    kit.state._slots[OTHER].title = "Changed with no push"
+    kit.rename(WORKER, "Fix the login page")
+
+
+@pytest.mark.parametrize(
+    ("edit", "tells"),
+    [
+        (_a_conductor_closes, {("chat.closed", LEAD), ("chat.updated", WORKER)}),
+        (_a_chat_closes_while_a_result_tab_shows_it, {("chat.closed", WORKER)}),
+        (
+            _a_chat_is_named_after_a_change_no_one_was_told,
+            {("chat.updated", WORKER), ("chat.updated", OTHER)},
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_short_list_is_compared_whole_after_an_edit_told_behind_a_waiting_one(
+    kit, monkeypatch, edit: Any, tells: set[tuple[str, str]]
+) -> None:
+    """No slots broadcast follows these edits, and each changes what its own row does not show."""
+    kit.move(WORKER, LEAD)
+    kit.open("workflow-1")
+    kit.state._slots["workflow-1"].linked_session_key = slot_history_key(kit.state._slots[WORKER])
+    await kit.told()
+    assert await kit.whole_list_adds_nothing()
+    monkeypatch.setattr(fabric_slots_push, "_SLICED_PASS_MIN_ROWS", len(CHATS) + 2)
+    writes = asyncio.Event()
+    list_events._chain(kit.state, writes.wait, on_loop=True)
+    list_events.observe(kit.state, kit.state.serialize_slots())  # a broadcast's list waits
+    edit(kit)
+    assert kit.state in edits._EDITS
+    writes.set()
+    told = await kit.told()
+    assert {(kind, data["chat"]) for kind, data in told} == {(k, _chat(key)) for k, key in tells}
+    assert await kit.whole_list_adds_nothing()
+
+
+@pytest.mark.asyncio
+async def test_the_edits_of_a_short_list_ask_for_one_whole_list_at_a_time(kit, monkeypatch) -> None:
+    monkeypatch.setattr(fabric_slots_push, "_SLICED_PASS_MIN_ROWS", len(CHATS) + 1)
+    waiting, most = list_events._WAITING[kit.state], 0
+    writes = asyncio.Event()
+    list_events._chain(kit.state, writes.wait, on_loop=True)
+    list_events.observe(kit.state, kit.state.serialize_slots())
+    for n in range(20):
+        kit.rename(WORKER, f"Title {n}")
+        list_events._chain(kit.state, lambda: None)  # what keeps the next edit off this line
+    real = list_events.observe
+
+    def observe(state: Any, rows: Any) -> None:
+        nonlocal most
+        real(state, rows)
+        most = max(most, len(waiting.items))
+
+    monkeypatch.setattr(list_events, "observe", observe)
+    writes.set()
+    assert len(await kit.told()) == 20
+    assert most == 1

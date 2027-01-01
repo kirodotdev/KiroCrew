@@ -14,8 +14,9 @@ line that compares what it touched and nothing else:
 
 The line takes its place on the chain when the edit is made, so a chat's rename or move
 reads before the turn that starts after it, and no line waits for one. Edits join the
-line made last while it has not started. The comparison after each slots broadcast is
-unchanged and brings what a line here leaves out.
+line made last while it has not started. What a line here leaves out, such as the row of a
+closed conductor's worker, comes with the next whole list: after a slots broadcast, and for
+a shorter list as soon as its line is written.
 """
 
 from __future__ import annotations
@@ -138,6 +139,7 @@ async def _tell(state: DashboardState, edits: _Edits) -> None:
         del _EDITS[state]  # an edit from here on takes a line of its own
     book, owner_id = list_events._book(state), str(getattr(state, "owner_id", "") or "")
     await list_events.stream_write(lambda: _write_edits(book, owner_id, edits))
+    list_events.observe_soon(state)  # asks for nothing while :func:`told_by_row`
 
 
 def _write_edits(book: list_events._Book, owner_id: str, edits: _Edits) -> None:

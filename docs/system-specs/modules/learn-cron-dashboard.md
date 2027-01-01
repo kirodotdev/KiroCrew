@@ -4532,7 +4532,9 @@ The owners, lowest layer first:
   (`crew_api_chat_list_fabric.ChatLines`); past that the readers resync. The comparison
   after a slots broadcast is unchanged. A shorter list is compared whole on the next loop
   step, except that while a whole list waits to be compared its edits take such a line too:
-  a list for each of them would fill the 64 places of the lists. With the fabric off every
+  a list for each of them would fill the 64 places of the lists. Once that line is written
+  the list is compared whole, unless a newer one waits by then, for what no edited row
+  shows, such as the `parent_id` of a closed conductor's worker. With the fabric off every
   list is compared whole.
   The startup restore holds no such block, so a turn, an approval card or a new chat
   sends its list while chats still come back. What a restored chat's own build asks for
