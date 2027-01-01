@@ -470,6 +470,18 @@ class TestTokenCommand:
         assert "Invalid TTL" in captured.err
         assert captured.out == ""
 
+    @pytest.mark.parametrize("ttl", ["0m", "0h"])
+    def test_zero_ttl_is_refused_not_widened(self, tmp_path, capsys, monkeypatch, ttl):
+        from kiro_crew.cli_server import _token
+
+        self._stub_token_env(tmp_path, monkeypatch)
+        with pytest.raises(SystemExit) as excinfo:
+            _token(argparse.Namespace(ttl=ttl, port=7777))
+        assert excinfo.value.code == 1
+        captured = capsys.readouterr()
+        assert "Invalid TTL" in captured.err
+        assert captured.out == ""
+
     def test_missing_secret_error_goes_to_stderr(self, tmp_path, capsys, monkeypatch):
         from kiro_crew.cli_server import _token
 
