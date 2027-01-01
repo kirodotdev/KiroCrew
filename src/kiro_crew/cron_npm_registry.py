@@ -9,7 +9,10 @@ The gateway is not sandboxed, so it reads the file here and writes a copy that h
 only registry addresses into the run's own scratch directory, then points
 ``npm_config_userconfig`` at it. The real file stays hidden. npm reads the copy at the
 *user* level, so a project ``.npmrc``, ``--registry`` and the job's own
-``npm_config_registry`` still win, exactly as outside the sandbox.
+``npm_config_registry`` still win, exactly as outside the sandbox. Precedence is per
+key: a ``@scope:registry`` in the copy still sends that scope to its own registry when
+the job passes ``--registry``; to send a scope elsewhere, pass
+``--@scope:registry=<url>``.
 
 Allowlist, never a denylist: a line reaches the copy only when its key is ``registry``
 or ``@scope:registry``. A value is expanded the way npm expands it (``${VAR}`` from the

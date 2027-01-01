@@ -23,7 +23,8 @@ memory floor (``agent.spawn_min_memory_gb: 4.0`` stalls the queue on a 16 GB lap
 session), ``agent.kas_api_key_sign_in: false`` (a ``KIRO_API_KEY`` signs nothing
 in), ``memory.index.mode: "off"`` in a file a pre-0.16 build wrote (every
 recall on a large store reads the whole store), ``browser.windows.idle_minutes: 15``
-(a chat's browser window closes with an unsent form in it) and, on Windows only,
+(a chat's browser window closes with an unsent form in it),
+``browser.windows.max_open: 4`` (a fifth chat is told the browser is busy) and, on Windows only,
 ``agent.sandbox_allow_unsandboxed_exec: false`` (it refuses every KAS spawn there,
 where an undeclared key resolves to true). A wide
 numeric range is not the test: ``instances.warm_set_cap`` 5 is an ordinary config.
@@ -246,9 +247,9 @@ def _written_before_memory_index_on(base: dict) -> bool:
 
 def _written_before_windows_stay(base: dict) -> bool:
     """Whether a build up to 0.19.0 last wrote *base*: only such a file can hold
-    ``browser.windows.idle_minutes: 15`` as the default a full rewrite materialized. 0.19.0
-    itself is among them, since main carried that number before the default moved: one that
-    was set on purpose from then on is acknowledged as it is written.
+    ``browser.windows.idle_minutes: 15`` or ``max_open: 4`` as the default a full rewrite
+    materialized. 0.19.0 itself is among them: its release line carries those numbers. One that
+    `config set` writes is acknowledged as it is written.
     A file with no stamp holds a choice."""
     line = _stamp_release_line(_stamp(base))
     return line is not None and line <= (0, 19, 0)
@@ -776,7 +777,20 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
         old_default=15,
         new_default=None,
         new_default_display="unset (the window stays as long as its chat)",
-        changed_in="0.19.0",
+        changed_in="#63328",
+        auto_adopt=True,
+        applies=_written_before_windows_stay,
+    ),
+    # A window stays with its chat, so four places fill up in a day's work and the fifth chat
+    # is told the browser is busy.
+    #
+    # auto_adopt: the same saves wrote the 4. Any other number is the owner's and stays, and
+    # so does a 4 that `config set` writes from now on.
+    SupersededDefault(
+        dotted_key="browser.windows.max_open",
+        old_default=4,
+        new_default=12,
+        changed_in="#63591",
         auto_adopt=True,
         applies=_written_before_windows_stay,
     ),

@@ -52,12 +52,12 @@ async def test_each_chat_window_has_its_own_owner_that_names_no_chat() -> None:
 async def test_the_window_settings_are_held_to_their_range() -> None:
     from kiro_crew.config.sections_browser import BrowserWindowsConfig
 
-    assert BrowserWindowsConfig.from_raw(None) == BrowserWindowsConfig(4, None)
+    assert BrowserWindowsConfig.from_raw(None) == BrowserWindowsConfig(12, None)
     assert BrowserWindowsConfig.from_raw({"max_open": 0, "idle_minutes": 99999}) == (
         BrowserWindowsConfig(1, 24 * 60)
     )
     assert BrowserWindowsConfig.from_raw({"max_open": "x", "idle_minutes": True}) == (
-        BrowserWindowsConfig(4, None)
+        BrowserWindowsConfig(12, None)
     )
     # An owner's own time counts as it did; 0 is no time.
     assert BrowserWindowsConfig.from_raw({"idle_minutes": 15}).idle_minutes == 15
@@ -396,7 +396,7 @@ async def test_past_the_deadline_the_cap_answers_browser_busy_with_what_frees_a_
     assert busy == {
         "ok": False,
         "code": "browser_busy",
-        "error": windows.full_text(1, on_screen=True),
+        "error": windows.full_text(1, short=False, on_screen=True),
     }
     assert "browser.windows.max_open" in busy["error"]
     # A refused op has no ``leave``, so it left no idle timeout behind.

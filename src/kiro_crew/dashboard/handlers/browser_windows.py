@@ -106,13 +106,16 @@ async def enter(key: str, supervisor: Any, state: Any = None) -> dict[str, Any] 
     One deadline from arrival, :data:`LOCK_WAIT_S`, covers both waits: for a free
     window under the cap (:func:`make_room` closes one that nobody needs), then for this
     chat's own earlier op. The windows of sub-agent and cron runs that have ended are closed
-    first (:func:`reap_ended`), so a finished run never holds a slot. A window a close took
-    away while this op waited for its lock is admitted again before the op runs.
-    :func:`leave` lets go.
+    first (:func:`reap_ended`), so a finished run never holds a slot. While memory is short
+    and the cap is ``DEFAULT_MAX_OPEN``, whoever wrote that number, a window past
+    ``SHORT_MAX_OPEN`` comes only in the place of one that :func:`make_room` closed for it. A
+    window a close took away while this op waited for its lock is admitted again before the op
+    runs. :func:`leave` lets go.
     """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + LOCK_WAIT_S
-    max_open, idle_s = await asyncio.to_thread(windows.limits)
+    limit, idle_s = await asyncio.to_thread(windows.limits)
+    short, max_open = False, limit
 
     def live() -> Any:
         # Read on every pass: a wait may outlast the browser it began on.
@@ -122,18 +125,36 @@ async def enter(key: str, supervisor: Any, state: Any = None) -> dict[str, Any] 
         now = live()
         return not windows.is_open(key, now) and len(windows.open_keys(now)) >= max_open
 
+    async def most() -> int:
+        """How many windows may be open now. Asked on every pass: other programs take memory
+        and give it back while this op waits."""
+        nonlocal short, max_open
+        short = (
+            limit == windows.DEFAULT_MAX_OPEN
+            and not windows.is_open(key, live())
+            and await asyncio.to_thread(_memory_short)
+        )
+        max_open = windows.SHORT_MAX_OPEN if short else limit
+        return max_open
+
+    async def room() -> bool:
+        """Close a window for this chat, which takes its place here and now: while memory is
+        short, :func:`most` lets none in past ``SHORT_MAX_OPEN``."""
+        relay = live()
+        before = min(len(windows.open_keys(relay)), limit)
+        made = await make_room(relay, keep=key, deadline=deadline, wanted=wanted, short=short)
+        if made and live() is relay:
+            await windows.admit(key, relay, loop.time(), before)
+        return made
+
     async def admitted() -> dict[str, Any] | None:
         full = await windows.admit(
-            key,
-            live(),
-            deadline,
-            max_open,
-            current=live,
-            make_room=lambda: make_room(live(), keep=key, deadline=deadline, wanted=wanted),
+            key, live(), deadline, limit, current=live, make_room=room, most=most
         )
         if full is None:
             return None
-        return _busy(windows.full_text(full, on_screen=not getattr(live(), "headless", False)))
+        on_screen = not getattr(live(), "headless", False)
+        return _busy(windows.full_text(full, short=short, on_screen=on_screen))
 
     await reap_ended(state, live(), keep=key)
     if busy := await admitted():
@@ -471,6 +492,9 @@ async def make_room(
         keys = sorted(windows.open_keys(relay), key=windows.idle_for, reverse=True)
         on_screen = not getattr(relay, "headless", False)
         for step, key in ((step, key) for step in range(3) for key in keys):
+            # No wait from here to the lock: an op of its chat could take that meanwhile.
+            if short and not await asyncio.to_thread(_memory_short):
+                return False  # it came back while the page of another window was asked
             if not wanted():
                 return True
             idle, looks, unused = windows.idle_for(key), step, unused_s
@@ -500,7 +524,7 @@ async def make_room(
             try:
                 async with windows.window_lock(key):
                     # On a screen a tab of the person's own can be in the chat's context.
-                    if not await close_window(key, unless=stays, keep_context=on_screen):
+                    if not await close_window(key, unless=stays, keep_others=on_screen):
                         continue
             except Exception:  # noqa: BLE001 - another chat's op is waiting; the slot is freed
                 logger.warning(
@@ -570,10 +594,10 @@ async def close_window(
     *,
     unless_in_control: bool = False,
     unless: Callable[[], Awaitable[bool]] | None = None,
-    keep_context: bool = False,
+    keep_others: bool = False,
 ) -> bool:
     """Close *key*'s window: stream, tabs, context, worker and slot. Under its lock. With
-    *keep_context* the browser context stays, and any tab in it that is not the agent's.
+    *keep_others* a browser context that holds a tab which is not the agent's stays, and the tab.
 
     It holds the takeover fence (``LiveHub.op_fence``) throughout, so a person's
     claim either lands first or is refused once this is done (``window_closing``).
@@ -587,11 +611,29 @@ async def close_window(
         if (unless_in_control and hub.in_control(key)) or (unless is not None and await unless()):
             return False
         hub.window_closing(key)
-        await _close_fenced(hub, key, keep_context)
+        await _close_fenced(hub, key, keep_others)
     return True
 
 
-async def _close_fenced(hub: Any, key: str, keep_context: bool) -> None:
+async def _holds_other_tab(relay: Any, key: str, ours: set[str]) -> bool:
+    """Whether *key*'s browser context holds a tab that is none of *ours*. One that cannot be
+    read does."""
+    context = relay.session_context(key)
+    if not context:
+        return False
+    try:
+        return any(
+            info.get("browserContextId") == context
+            and info.get("type") == "page"
+            and info.get("targetId") not in ours
+            for info in (await relay.send("Target.getTargets", {}))["targetInfos"]
+        )
+    except Exception:  # noqa: BLE001 - nobody can say: the context stays
+        logger.debug("browser: the tabs of a chat's context could not be read", exc_info=True)
+        return True
+
+
+async def _close_fenced(hub: Any, key: str, keep_others: bool) -> None:
     from kiro_crew.dashboard.handlers import browser_live, browser_ops
 
     try:
@@ -600,10 +642,12 @@ async def _close_fenced(hub: Any, key: str, keep_context: bool) -> None:
             relay = browser_live._current_relay()
             if relay is not None:
                 browser_ops.claim_popups(hub, key, relay)
+                ours = hub.targets_of(key)
                 try:
-                    await relay.close_agent_targets(hub.targets_of(key))
+                    await relay.close_agent_targets(ours)
                 finally:
-                    if not keep_context:
+                    # With the agent's tabs gone it has no window left to open another tab from.
+                    if not (keep_others and await _holds_other_tab(relay, key, ours)):
                         await relay.dispose_session_context(key)
         finally:
             # The worker stops even when the browser side failed: once the slot goes,
