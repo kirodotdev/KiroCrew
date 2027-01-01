@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import sys
 import types
 from pathlib import Path
@@ -289,10 +290,12 @@ _EDGE_POLICY = r"SOFTWARE\Policies\Microsoft\Edge"
 
 
 def _fake_winreg(policies: dict[tuple[str, str], object]) -> types.ModuleType:
-    """A ``winreg`` holding only *policies*: (hive, key) to ``RemoteDebuggingAllowed``."""
+    """A ``winreg`` holding only *policies*: (hive, key) to the one value read there, or
+    to that value and its type."""
     mod = types.ModuleType("winreg")
     mod.HKEY_LOCAL_MACHINE = "HKLM"  # type: ignore[attr-defined]
     mod.HKEY_CURRENT_USER = "HKCU"  # type: ignore[attr-defined]
+    mod.REG_EXPAND_SZ = 2  # type: ignore[attr-defined]
 
     def open_key(hive: str, key: str) -> contextlib.nullcontext[tuple[str, str]]:
         if (hive, key) not in policies:
@@ -303,11 +306,118 @@ def _fake_winreg(policies: dict[tuple[str, str], object]) -> types.ModuleType:
         value = policies[handle]
         if isinstance(value, OSError):
             raise value
-        return value, 4
+        return value if isinstance(value, tuple) else (value, 4)
 
     mod.OpenKey = open_key  # type: ignore[attr-defined]
     mod.QueryValueEx = query  # type: ignore[attr-defined]
     return mod
+
+
+_APP_PATHS = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"
+_WIN_BROWSERS = {"chrome": "Google/Chrome", "edge": "Microsoft/Edge"}
+_WIN_PROGRAMS = {"chrome": "chrome.exe", "edge": "msedge.exe"}
+
+
+def _program(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"MZ")
+    return path
+
+
+@pytest.mark.parametrize("browser", ["chrome", "edge"])
+def test_windows_looks_in_the_roots_then_the_registry_then_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, browser: str
+) -> None:
+    """Each place is taken away in turn, and the next one is found."""
+    program = _WIN_PROGRAMS[browser]
+    root = _program(tmp_path / "pf" / _WIN_BROWSERS[browser] / "Application" / program)
+    machine = _program(tmp_path / "for all" / program)
+    person = _program(tmp_path / "for one" / program)
+    on_path = _program(tmp_path / "on path" / program)
+    key = rf"{_APP_PATHS}\{program}"
+    registry: dict[tuple[str, str], object] = {
+        ("HKLM", key): f'"{machine}"',  # some installers quote it
+        ("HKCU", key): str(person),
+    }
+    monkeypatch.setitem(sys.modules, "winreg", _fake_winreg(registry))
+    env = {
+        "PROGRAMFILES": str(tmp_path / "pf"),
+        "PATH": os.pathsep.join((str(tmp_path / "nothing here"), f'"{on_path.parent}"')),
+    }
+
+    def found() -> tuple[Path | None, str]:
+        facts = discover.probe_host("win32", home=tmp_path, env=env)
+        other = facts.edge if browser == "chrome" else facts.chrome
+        assert other is None
+        picked = choose_browser(None, "win32", facts=facts, kiro_chromium=_KIRO)
+        return getattr(facts, browser), picked.kind
+
+    kind = "user_chrome" if browser == "chrome" else "edge"
+    for place in (root, machine, person, on_path):
+        assert found() == (place, kind)
+        place.unlink()
+    assert found() == (None, "kiro_chromium")
+
+
+@pytest.mark.parametrize(("kind", "found"), [(1, "%HERE%"), (2, "opened")])
+def test_windows_opens_a_variable_only_in_a_registry_value_of_that_type(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: int, found: str
+) -> None:
+    for folder in ("%HERE%", "opened"):
+        _program(tmp_path / folder / "chrome.exe")
+    value = str(tmp_path / "%HERE%" / "chrome.exe")
+    reg = _fake_winreg({("HKCU", rf"{_APP_PATHS}\chrome.exe"): (value, kind)})
+    reg.ExpandEnvironmentStrings = (  # type: ignore[attr-defined]
+        lambda text: text.replace("%HERE%", "opened")
+    )
+    monkeypatch.setitem(sys.modules, "winreg", reg)
+    facts = discover.probe_host("win32", home=tmp_path, env={})
+    assert facts.chrome == tmp_path / found / "chrome.exe"
+
+
+def test_a_quoted_folder_on_the_windows_path_may_hold_the_separator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "winreg", _fake_winreg({}))
+    chrome = _program(tmp_path / f"a{os.pathsep}b" / "chrome.exe")
+    edge = _program(tmp_path / "c" / "msedge.exe")
+    path = f'"{chrome.parent}"{os.pathsep}{edge.parent}'
+    facts = discover.probe_host("win32", home=tmp_path, env={"PATH": path})
+    assert (facts.chrome, facts.edge) == (chrome, edge)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", "chrome.exe", r"bin\chrome.exe", r"\bin\chrome.exe", 7, None, b"chrome.exe"]
+    + [PermissionError("denied")],
+)
+def test_windows_passes_over_a_registry_value_that_names_no_full_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: object
+) -> None:
+    """A bare name would be looked up in the folder the gateway was started in."""
+    _program(tmp_path / "chrome.exe")
+    monkeypatch.chdir(tmp_path)
+    registry = {("HKLM", rf"{_APP_PATHS}\chrome.exe"): value}
+    monkeypatch.setitem(sys.modules, "winreg", _fake_winreg(registry))
+    asked: list[Path] = []
+    monkeypatch.setattr(discover, "_first_file", asked.extend)
+    for path in ("", ".", os.pathsep, r"\bin" if os.name == "nt" else "bin"):
+        discover.probe_host("win32", home=tmp_path, env={"PATH": path, "PROGRAMFILES": "pf"})
+    assert asked == []
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_the_registry_is_read_on_windows_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    exe = _program(tmp_path / "chrome.exe")
+    registry: dict[tuple[str, str], object] = {("HKLM", rf"{_APP_PATHS}\chrome.exe"): str(exe)}
+    monkeypatch.setitem(sys.modules, "winreg", _fake_winreg(registry))
+    monkeypatch.setattr(discover, "_SYSTEM_ROOT", tmp_path / "root")
+    monkeypatch.setattr(discover.shutil, "which", lambda _name: None)
+    env = {"PATH": str(tmp_path)}
+    facts = discover.probe_host(platform, home=tmp_path, env=env)
+    assert (facts.chrome, facts.edge) == (None, None)
 
 
 @pytest.mark.parametrize(

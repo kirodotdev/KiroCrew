@@ -468,6 +468,12 @@ child only, never its descendants, and carries no command line or path.
 
 A snap-packaged Chromium is skipped: snap confinement breaks the debugging port.
 
+On Windows, Chrome and Edge are each looked for under `%PROGRAMFILES%`,
+`%PROGRAMFILES(X86)%` and `%LOCALAPPDATA%`, then where Windows has the program
+registered (the `App Paths` key, `HKLM` before `HKCU`), then in the folders of `PATH`.
+Only a full path counts: a bare name or a relative folder would be looked up in the
+gateway's working directory.
+
 On Linux the user-data directory follows the binary found: Chromium reads `chromium`,
 every other reads `google-chrome`. A link goes by the name nearest the program that
 tells the product: the program's own, its folder's (`/usr/lib/chromium/chrome`), then
@@ -2335,7 +2341,9 @@ and keeps that replay frame from being recorded as masked. A frame owner in a
 closed root whose document the browser did not hand back inline runs out of
 process and nothing looked inside it, so it counts as one such field. `press_key` refuses
 select, copy and cut chords on a focused, filled field `secretish` names, as it
-already does on a quick-ask field. While the census finds any secret field in a closed root, or cannot
+already does on a quick-ask field. It refuses them too while focus is anywhere in a frame
+that a secret field holds, of the page's own origin or another, the frame's body with no
+field focused included. While the census finds any secret field in a closed root, or cannot
 be taken, every modified key is refused, since focus inside a closed root reads
 as its host. The replay also paints over filled fields the walker's secret rule
 names (`named` in the mask query), which the owner's live card leaves visible. A
@@ -2390,7 +2398,8 @@ beside a `<ruby>` out of the line or table parts out of their table.
 An image skipped by `content-visibility` gives its text. A frame whose document has
 no body gives nothing. What is typed into inside a custom element with a secret
 name takes that name where it has none of its own: no `name`, no `id` and no `autocomplete` (`on`,
-`off` and blank are none). A one-letter box takes it always. A field with a name of its own is
+`off` and blank are none). On an `<input>` or `<textarea>`, a `name` or `id` that is only the word
+`value`, `input` or `field` counts as blank; any other word, as in `username`, is a name. A one-letter box takes it always. A field with a name of its own is
 judged by that name alone, and a list to choose from never takes one. A label is no name, since a
 code box often has one: so an ordinary field with only a label, in an element with a secret name,
 gives no value either; its label and ref stay, and `type` works. Every reader decides so from the

@@ -112,7 +112,7 @@ async def focused_field(ctx: _ops.OpContext, top: dict[str, Any]) -> dict[str, A
             where = {"ref": inner.get("ref"), "frame": inner.get("at")} if inner else where
         # The page around a frame inside a secret field says so; the frame cannot. Of what holds
         # a frame in a closed root no page can tell: what is typed there is kept as a length.
-        if inner is not None and top.get("secretish"):
+        if inner is not None and (top.get("secretish") or top.get("secret")):
             inner = {**inner, "secretish": True, "secret": True}
         elif inner and not top.get("frame") and top.get("tag") not in ("object", "embed"):
             inner = {**inner, "secretish": True}
