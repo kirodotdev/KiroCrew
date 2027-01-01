@@ -2,7 +2,7 @@
  * A Bot's chat (the Members page thread) draws the Background tasks bar, so a
  * job the Bot runs can be stopped from the dashboard as in any chat.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
@@ -15,6 +15,7 @@ import notificationsReducer from '../store/notificationsSlice'
 import type { RootState } from '../store'
 import { api } from '../api/client'
 import ChatPane from './ChatPane'
+import { readIndexCss } from '../test/indexCssSource'
 
 vi.mock('../api/client', () => ({
   api: {
@@ -40,6 +41,7 @@ vi.mock('../hooks/useAgents', () => ({ useAgents: () => ({ agents: [], defaultAg
 vi.mock('../hooks/useWebSocket', () => ({ useWebSocket: () => ({ subscribeLogs: () => {} }) }))
 
 const SLOT = 'member-rtbot.memory-1'
+const OTHER_SLOT = 'member-rtbot.memory-2'
 
 const RUNNING = {
   slot: SLOT, enabled: true, backend: 'kas', actions: { cancel: true, move: true, output: true }, wake_paused_until: null,
@@ -86,24 +88,27 @@ describe('ChatPane background tasks in a Bot chat', () => {
       } as Partial<RootState>,
     })
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    const pane = (shown?: boolean) => (
+    const pane = (shown?: boolean, slot = SLOT) => (
       <Provider store={store}>
         <QueryClientProvider client={client}>
           <ThemeProvider>
             <MemoryRouter>
-              <ChatPane slotKey={SLOT} frameless crewmate={{ name: 'rtbot' }} historyKnown={false} backgroundTasks={shown} />
+              <ChatPane slotKey={slot} frameless crewmate={{ name: 'rtbot' }} historyKnown={false} backgroundTasks={shown} />
             </MemoryRouter>
           </ThemeProvider>
         </QueryClientProvider>
       </Provider>
     )
     const view = render(pane(backgroundTasks))
-    return (shown: boolean) => view.rerender(pane(shown))
+    return {
+      show: (shown: boolean) => view.rerender(pane(shown)),
+      switchTo: (slot: string) => view.rerender(pane(backgroundTasks, slot)),
+    }
   }
 
   it('shows no Stop while the host withholds it, and keeps the bar mounted', async () => {
     vi.mocked(api.backgroundTasks).mockResolvedValue(RUNNING)
-    const show = renderBotPane(false)
+    const { show } = renderBotPane(false)
     const stop = await screen.findByTestId('background-task-stop')
     expect(stop).not.toBeVisible()
     show(true)
@@ -143,5 +148,41 @@ describe('ChatPane background tasks in a Bot chat', () => {
     Object.defineProperty(box, 'scrollHeight', { configurable: true, value: 100 })
     box.firstElementChild!.dispatchEvent(new Event('animationend', { bubbles: true }))
     expect(box.dataset.overflowing).toBe('false')
+  })
+
+  it('still measures a new row after the pane switches to another Bot', async () => {
+    const { switchTo } = renderBotPane()
+    await screen.findByTestId('activity-dock')
+    const box = screen.getByTestId('bot-activity-dock-scroll')
+    const first = screen.getByTestId('activity-dock')
+    switchTo(OTHER_SLOT)
+    await waitFor(() => expect(first.isConnected).toBe(false))
+    const dock = await screen.findByTestId('activity-dock')
+    // What is watched inside the box holds the list now shown.
+    const watched = [...observed.keys()].filter(el => el !== box && box.contains(el) && el.contains(dock))
+    expect(watched).toHaveLength(1)
+    Object.defineProperty(box, 'scrollHeight', { configurable: true, value: 500 })
+    Object.defineProperty(box, 'clientHeight', { configurable: true, value: 100 })
+    observed.get(watched[0])!()
+    expect(box.dataset.overflowing).toBe('true')
+  })
+
+  it('lets input through the padding beside the bar, and catches it on the bar', async () => {
+    // The stylesheet's own rules: they decide what a wheel over the padding reaches.
+    const style = document.createElement('style')
+    style.textContent = readIndexCss().split('\n').filter(l => l.startsWith('.dock-inert')).join('\n')
+    document.head.appendChild(style)
+    onTestFinished(() => { style.remove() })
+    renderBotPane()
+    const dock = await screen.findByTestId('activity-dock')
+    const box = screen.getByTestId('bot-activity-dock-scroll')
+    const events = (el: Element) => getComputedStyle(el).pointerEvents
+    expect(events(box)).toBe('none')
+    expect(events(box.firstElementChild!)).toBe('none')
+    expect(events(dock)).toBe('none')
+    expect(events(dock.firstElementChild!)).toBe('auto')
+    // Overflowing, the box takes what the padding lets through, its scrollbar included.
+    box.dataset.overflowing = 'true'
+    expect(events(box)).toBe('auto')
   })
 })

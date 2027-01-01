@@ -286,6 +286,22 @@ def test_a_dashboard_caller_who_may_not_cancel_the_run_cannot_stop_its_job(
     assert resp.status in (401, 403) and held.cancels == []
 
 
+def test_the_lists_owner_only_refusal_names_itself_in_a_header(held, cron_open, monkeypatch):
+    """A reader whose deadline cut the body still tells it from any other 403."""
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers.source_providers.is_owner_dashboard_request",
+        lambda _r: False,
+    )
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers.source_providers.stale_owner_session_response",
+        lambda _r: None,
+    )
+    req = _request(_cron_state(), {"job_id": "nightly"}, app="")
+    resp = asyncio.run(routes.api_cron_background_jobs(req))
+    assert resp.status == 403 and _json(resp)["code"] == "owner_only"
+    assert resp.headers.get("X-Crew-Refusal") == "owner_only"
+
+
 def test_an_app_cannot_stop_a_job_of_another_apps_cron_run(held, cron_open, monkeypatch):
     async def _foreign(*_a: Any, **_kw: Any) -> web.Response:
         return web.json_response({"error": "not yours"}, status=403)
