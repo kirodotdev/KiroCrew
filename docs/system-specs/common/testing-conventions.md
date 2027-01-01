@@ -6669,6 +6669,42 @@ the spec would have hidden a real defect. So before you touch the spec, read the
   request refused. Measured on an 8-core Linux DevSpace, 4 workers, 6 cores held busy,
   `--repeat-each=50 --retries=0`: 36 of 50 before the fix (13 at this step), 50 of 50 after.
 
+- **Received is the state from before a tap that landed elsewhere.**
+  `sidebar-mobile-row-menu.spec.ts` tapped the phone sessions toggle as soon as it showed,
+  and it stayed `aria-expanded="false"`. The failure's page snapshot shows what took the
+  tap: the crew switcher's `Local dashboard` chip, focused, with its tooltip up. The
+  switcher mounts at the top bar's left end when the instances read or the Team Crews read
+  (`GET /api/relay-viewer/crews`) answers with something to show, and a failed Team Crews
+  read counts. The offline gate cannot reach the relay, so that read answers 502, and the
+  switcher moves the toggle right. Playwright checks the tap's target at the first touch
+  event only, so a move between the touch and the click it makes goes unseen. Before the
+  first tap on the bar's left group, settle the bar with
+  `website/playwright/helpers/phoneTopBar.ts` together with `goto` in `Promise.all`. It
+  waits for both reads, and for the switcher whenever the Team Crews answer mounts it (a
+  failure such as the offline gate's 502, or a list with a Crew, an `offDomain` count, or
+  a named account while the instances feature is on): its code is a lazy chunk that can
+  arrive after the read.
+
+  ```ts
+  // WRONG: the toggle can still move after it first shows
+  await page.goto('/chat')
+  await expect(toggle).toBeVisible({ timeout: 15000 })
+  await toggle.tap()
+
+  // RIGHT
+  await Promise.all([phoneTopBarSettled(page), page.goto('/chat')])
+  await expect(toggle).toBeVisible({ timeout: 15000 })
+  await toggle.tap()
+  ```
+
+  Measured on Linux x86_64, `--retries=0`, forced (the Team Crews read held, then
+  answered 502 as the first touch lands, with that touch held 250 ms): 29 of 30 red before
+  the fix, every one a tap on the chip; 30 of 30 green after. With the read answered at
+  once and the switcher's chunk held until the first touch instead, a wait for the two
+  reads alone was 10 of 10 red, and the helper 10 of 10 green. A person's quick tap can hit
+  the same move. If that ever matters, the fix is in the product, a bar that keeps the
+  switcher's place, not a wait.
+
 - **The error names `route.fetch` and no value.** `Target page, context or browser has been
   closed`: the test ended while its `page.route` handler was still inside `route.fetch()`.
   Here the spec is at fault. Drop its handlers in `afterEach` with
