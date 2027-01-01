@@ -1,5 +1,6 @@
 ---
 title: Fold quiet background-wake replies once a newer reply from the same source supersedes them
+summary: "Nothing built; it changes no code. Acceptance requested from a maintainer. Verified at `f1fbce8662`, a cron, auto-nudge, monitor or heartbeat turn that ended with `nothing_to_do` always draws at full height; the grouping hides only superseded steer rows and a fan-out's interim replies. Proposes folding such a quiet, short turn into a one-line stub once a newer ended turn from the same source exists, display only."
 status: draft
 author: CTTY (drafted with an agent session)
 created: 2026-12-29
