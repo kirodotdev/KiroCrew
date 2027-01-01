@@ -4605,8 +4605,10 @@ offloads its calls reads off its read loop, on the 16 threads that answer `tools
 (`LoopFabric.call_policy`). So a chat the gateway is slow to answer holds no call of a
 session whose rules are read. A session's first call and a `tools/list` need one of those
 threads themselves: once 16 reads hang, they wait for a free one, up to 5 s for every 16
-reads ahead of them, a person's first. A caller without a number is served from main's maps,
-as every caller is with the switch off.
+reads ahead of them, a person's first. A server that does not offload (`kirocrew-computer`
+and `kirocrew-secrets`, shared only when an operator turns it on) reads on its loop, so each
+read that hangs holds its other chats for up to 5 s. A caller without a number is served
+from main's maps, as every caller is with the switch off.
 
 `managedToolPolicy` and `includeMcpJson` are in
 `bridges._FRAMEWORK_OWNED_AGENT_KEYS`, so they are refreshed from the template on
