@@ -47,6 +47,7 @@ vi.mock('../lib/voicePlayback', async importOriginal => ({
     unlock() {}
     stop() { played.push('stopped') }
     close() {}
+    latency() { return null }
   },
 }))
 

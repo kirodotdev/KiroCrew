@@ -383,14 +383,13 @@ def test_summarization_failed_notice_carries_the_reason() -> None:
     assert events[0].title == "transcript too long"
 
 
-def test_summarization_failed_notice_falls_back_to_the_raw_shape() -> None:
+def test_summarization_failed_notice_without_a_reason_shows_no_payload() -> None:
     handle = _handle(ACP_BACKEND_KAS)
     events = _update(
         handle,
         {"sessionUpdate": "session_info_update", "_meta": {"kiro": {"kind": "summarization_failed"}}},
     )
-    assert "no reason reported" in events[0].title
-    assert "summarization_failed" in events[0].title
+    assert events[0].title == "no reason reported by the agent"
 
 
 def test_session_info_missing_or_malformed_meta_is_safe() -> None:

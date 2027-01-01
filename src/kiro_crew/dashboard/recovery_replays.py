@@ -117,6 +117,11 @@ class ReplayRevocation(NamedTuple):
     def revoked(self) -> bool:
         return self.rebound or self.stopped or self.superseded
 
+    @property
+    def only_rebound(self) -> bool:
+        """The chat moved to another session, with no Stop and no newer input."""
+        return self.rebound and not (self.superseded or self.stopped)
+
     def __repr__(self) -> str:
         return (
             f"ReplayRevocation(rebound={self.rebound}, stopped={self.stopped}, "
@@ -332,7 +337,7 @@ def consumed_in(phase: ConsumePhase) -> tuple[ReplayFamily, ...]:
 def _cancel_reason(revocation: ReplayRevocation) -> str:
     # A rebind reads as a move only when the replay was neither superseded nor
     # stopped; a newer message outranks a Stop.
-    if revocation.rebound and not (revocation.superseded or revocation.stopped):
+    if revocation.only_rebound:
         return "this chat moved to another session."
     if revocation.superseded:
         return "your newer message runs instead."
@@ -363,7 +368,7 @@ def cancel_notice(family: ReplayFamily, revocation: ReplayRevocation) -> str:
 
 def _cancel_reason_name(revocation: ReplayRevocation) -> str:
     # Same precedence as ``_cancel_reason``.
-    if revocation.rebound and not (revocation.superseded or revocation.stopped):
+    if revocation.only_rebound:
         return "rebound"
     if revocation.superseded:
         return "superseded"

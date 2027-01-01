@@ -32,11 +32,11 @@ _COMPACTION_DETAIL_KEYS = (
     "name",
 )
 
+# What a notice says when the payload names no reason.
+_COMPACTION_NO_REASON = "no reason reported by the agent"
+
 # A named reason holding one of these words says nothing the notice does not
-# already say. KAS's ``summarization_failed`` frame reported literally "error",
-# which rendered as "Compaction failed: error" — no reason, and nothing to grep
-# server-side. Rejecting them falls through to the raw shape, which at least
-# carries the payload the backend actually sent.
+# already say: KAS's ``summarization_failed`` frame reports literally "error".
 _COMPACTION_DETAIL_PLACEHOLDERS = frozenset(
     {"error", "errored", "failed", "failure", "none", "null", "unknown", "unknown error"}
 )
@@ -85,15 +85,16 @@ def _walk_compaction_payload(value: object, depth: int = 0):
             yield from _walk_compaction_payload(child, depth + 1)
 
 
-def compaction_failure_detail(params: dict) -> str:
+def compaction_failure_detail(params: dict, *, with_raw: bool = False) -> str:
     """Best-effort reason text from a ``failed`` compaction notification.
 
     kiro-cli carries no dedicated error field today: ``summary`` is
     populated on success but typically empty on failure, which collapses the
     user-facing notice to "unknown error" with nothing to report or grep.
-    Prefer any named reason the payload does carry, else fall
-    back to the raw shape so the notice says something concrete. Redacted
-    here (not at each call site) because this reaches the dashboard.
+    Prefer any named reason the payload does carry, else say that none was
+    given. *with_raw* adds the payload to that sentence: it is for a log line,
+    where the payload is the only evidence, never for a row a person reads.
+    Redacted here (not at each call site) because this reaches the dashboard.
 
     Nested by design: KAS reports the real reason under ``cause``, and the
     previous one-level read saw only the flat sibling — a placeholder word —
@@ -114,8 +115,13 @@ def compaction_failure_detail(params: dict) -> str:
         if rank < best_rank:
             best_rank, detail = rank, text
     if not detail:
-        # No named reason anywhere — the raw params ARE the only evidence.
-        detail = f"no reason reported by the agent (raw: {params})"
+        # A failed status can carry its explanation in ``summary`` alone. Display only:
+        # the retry verdict never reads it, since a summary is conversation text.
+        summary = params.get("summary")
+        text = summary.strip() if isinstance(summary, str) else ""
+        detail = "" if text.lower() in _COMPACTION_DETAIL_PLACEHOLDERS else text
+    if not detail:
+        detail = _COMPACTION_NO_REASON + (f" (raw: {params})" if with_raw else "")
     # redact_text is the single-source scrub (exfil URLs + credentials) every
     # other LLM-influenced surface uses, including the sibling KAS summary.
     return redact_text(detail)[:_COMPACTION_DETAIL_MAX_CHARS]

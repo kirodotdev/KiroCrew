@@ -29,6 +29,7 @@ between the check and the insert. No state that matters lives in memory.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 import time
@@ -113,6 +114,16 @@ class Store:
         self.db = sqlite3.connect(str(path), timeout=BUSY_TIMEOUT_MS / 1000, isolation_level=None)
         self.db.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
         self.db.execute("PRAGMA journal_mode = WAL")
+        # A process drops every POSIX lock it holds on a file when it closes any
+        # descriptor of it, so a default close here could find no lock and delete
+        # the -wal another process still writes through. Skip that step, as
+        # kiro_crew.sqlite_wal.keep_wal_on_close does: the next opener reads the -wal.
+        # A runtime SQLite older than the headers refuses the option, and CPython can
+        # report that refusal as a SystemError with no SQLite error: keep the default.
+        option = getattr(sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE", None)
+        if option is not None:
+            with contextlib.suppress(sqlite3.Error, SystemError):
+                self.db.setconfig(option, True)
         self.db.executescript(SCHEMA)
 
     def close(self) -> None:

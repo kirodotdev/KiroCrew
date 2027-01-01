@@ -571,8 +571,7 @@ def test_is_sandbox_init_failure_output(haystack, expected):
         ),
         (
             {"a": {"b": {"c": {"d": {"e": {"f": {"g": {"h": {"message": "throttled"}}}}}}}}},
-            "no reason reported by the agent (raw: {'a': {'b': {'c': {'d': {'e': {'f': "
-            "{'g': {'h': {'message': 'throttled'}}}}}}}}})",
+            "no reason reported by the agent",
         ),
     ],
 )
