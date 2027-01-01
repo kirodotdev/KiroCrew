@@ -824,6 +824,10 @@ async def test_a_run_nobody_cut_waits_for_its_step_alone(runtime_fabric_on) -> N
         assert ended.value.value == what
 
 
+#: Read by a worker thread, for which a turn waits. A short one is read at once.
+_LONG_TEXT = "x" * chat_tool_data._INLINE_CHARS
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("kind", "goes_on"),
@@ -833,7 +837,7 @@ async def test_a_turn_goes_on_past_a_cut_for_a_result_alone(
     fabric: bool, monkeypatch: pytest.MonkeyPatch, kind: str, goes_on: bool
 ) -> None:
     """Its call has run. What follows another frame could still approve one."""
-    facts = ToolCallFacts(raw_input={"command": "ls"})
+    facts = ToolCallFacts(raw_input={"command": _LONG_TEXT})
     event = LLMEvent(kind=kind, tool_call_id="call-1", tool_facts=facts)
     read: list[Any] = []
 
@@ -897,7 +901,7 @@ async def test_a_run_cut_at_a_result_goes_on_for_its_hooks_alone(
         tool_output="text",
         tool_final=True,
         tool_status="completed",
-        tool_facts=ToolCallFacts(raw_input={"path": "notes.txt"}),
+        tool_facts=ToolCallFacts(raw_input={"path": "notes.txt", "text": _LONG_TEXT}),
     )
     behind = dataclasses.replace(asked, request_id="r2", **asks)
     fire = ScriptHookStore.fire
