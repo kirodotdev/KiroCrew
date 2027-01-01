@@ -4518,6 +4518,29 @@ view: a stage opened for another of its sessions closes the older one.
   Undo compares with what its Apply wrote), and the Undo of a check-ins card
   that resumed a paused check-in pauses that same job again (`hold`), and is
   refused when that job is gone;
+- **Wake gate** (`dashboard/heartbeat_gate.py`). After the page refresh scripts
+  and the prompt's reads, a Heartbeat compares a fingerprint of the Bot's own
+  state with the one stored (on the dashboard state, per slug) when its last wake
+  started: goal text and milestone text, target and links (not readings); each
+  worker report in `work_vocab.wake_statuses` (`worker_report_revision`); the
+  person-wait fingerprint; the newest row a person typed in the thread
+  (`HUMAN_TURN_META_KEY`); each open item's passed `wake_at` and due recheck; each
+  out-of-date Dashboard field per stale period (`member_stale_state`) and the
+  upgrade hint. Goals change on any difference; every other part only on a token
+  it did not hold, so the Bot's own work ending never wakes it. Nothing changed:
+  `skipped: nothing changed since the last wake`, no turn; a skip stores what it
+  saw. A started wake is held as pending and becomes what the Bot has seen only
+  once a check-in turn on the thread completed on the model after it
+  (`chat_turn.turn_stats` calls `heartbeat_gate.reached` on a non-synthetic
+  completion of a `goal_checkin` turn). Stale
+  or unanswered needs-you rows (`ledger_attention.rows`) and undelivered reports are
+  a `stalls` part. A thread without the session tools is not gated (small steps).
+  The first Heartbeat of a process always wakes. When it passes, `heartbeat_hooks.after_gate` is awaited
+  (empty; a raise is logged) and the prompt names what changed. A new Bot
+  (`heartbeat_default: "owed"`, stamped by `POST /api/agents`) gets its Heartbeat
+  on in the write that adds its first goal when that save carries no Heartbeat
+  answer (`member_goals.set_goal`, scheduled by `locked_goal_write`'s
+  `default_on`).
 - the **Heartbeat**, a fourth cadence of the same record (`member_goals.CADENCE_HEARTBEAT`; related:
   the RFC "Mate heartbeat", rfc-crewmate-heartbeat.md under
   docs/request-for-change; its switch is the first row of the Schedules tab's
@@ -4607,11 +4630,12 @@ view: a stage opened for another of its sessions closes the older one.
   under the progress block, the prompt asks for `nothing_to_do` at once, with
   no text before it, when nothing can move forward. The rest of the prompt
   is written as principles: look at the goals, milestones and open work-ledger
-  items; move forward what it can, one thing or several (met milestones or
-  work waiting on the user still leave a step that needs no one -- the next
-  improvement, new milestones, a draft the user can review -- while a step
-  that cannot be undone or reaches outside waits, recorded on the Dashboard
-  tab); hand long work to a
+  items, starting from what changed (the wake gate's line, below); move
+  forward what it can, one thing or several (when what changed leaves every
+  milestone met, the next step can be the next improvement, new milestones, or
+  a draft the user can review -- while a step that cannot be undone or reaches
+  outside waits, recorded on the Dashboard tab); read `[CURRENT DATE]` against
+  the open items' `wake_at` and its promises, due work first; hand long work to a
   worker session (`session_create`, `session_send`, then
   `session_read_message` on later wakes) rather than a sub-agent when the thread
   holds the `session_*` tools (the live session's `member_dispatch_mounted`,

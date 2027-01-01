@@ -423,6 +423,10 @@ def _create_blocking(app_name: str, name: str, description: str) -> AppMember:
         write_mate_config(key, unbound=True)
         member.kiro_agent = key
         provision_member_memory(cfg, key)
+        from kiro_crew.member_goals_default import owe_heartbeat_default_for
+
+        # Before publication: its first goal turns its Heartbeat on (member_goals).
+        owe_heartbeat_default_for(cfg, key)
         new_workspace = provision_member_workspace(cfg, key)
         # Publishes the record, its store and its workspace in one locked write.
         persist_member_config(cfg, key, create=True, new_workspace=new_workspace)

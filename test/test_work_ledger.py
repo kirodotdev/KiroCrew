@@ -1610,6 +1610,11 @@ _PERMITTED_STORE_IMPORTERS = frozenset(
         # ``work`` fold the crew log already published. It opens no store file,
         # resolves no caller, and its only reader is the owner's own slot frame.
         "dashboard/crew_work.py",
+        # The Heartbeat's wake gate reads the Bot thread's OWN ledger, keyed by
+        # ``session_ledger.ledger_key`` of the slot the gateway resolved from the Bot's
+        # DM binding: each item's report fields, ``wake_at``, a due recheck and an
+        # undelivered record. No request, no supplied key, nothing written.
+        "dashboard/heartbeat_gate.py",
         # The operator-run cleanup sweep behind ``kirocrew ledger-sweep``.
         # It is a seam deliberately, and it does not weaken the rule the
         # allowlist exists for: it resolves NO caller identity — there is no

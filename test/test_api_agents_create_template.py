@@ -615,6 +615,19 @@ class TestFirstGreetingOwed:
         assert has_mate_config("Nul")
 
     @pytest.mark.asyncio
+    async def test_a_new_bot_owes_its_heartbeat_default_under_its_member_id(self):
+        """Its first goal turns its Heartbeat on (``member_goals.set_goal``)."""
+        from kiro_crew import member_goals
+
+        status, data = await _post(
+            {"name": "scout", "kiro_agent": "kirocrew"}, _fake_config(), installed=("kirocrew",)
+        )
+        assert status == 200
+        rec = member_goals.read_goals(data["member_id"], "scout")
+        assert rec["heartbeat_default"] == member_goals.HEARTBEAT_DEFAULT_OWED
+        assert rec["schedules"][member_goals.CADENCE_HEARTBEAT] is False
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("flag", [None, False, "true", 1])
     async def test_a_create_without_the_flag_owes_nothing(self, flag):
         cfg = _fake_config()

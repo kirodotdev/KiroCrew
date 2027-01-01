@@ -205,6 +205,10 @@ def _create_private(template: str) -> bool:
     try:
         require_member_memory_creation(ASSISTANT_MEMBER_NAME)
         provision_member_memory(config, ASSISTANT_MEMBER_NAME)
+        from kiro_crew.member_goals_default import owe_heartbeat_default_for
+
+        # Before publication: its first goal turns its Heartbeat on (member_goals).
+        owe_heartbeat_default_for(config, ASSISTANT_MEMBER_NAME)
         new_workspace = provision_member_workspace(config, ASSISTANT_MEMBER_NAME)
         persist_member_config(
             config, ASSISTANT_MEMBER_NAME, create=True, new_workspace=new_workspace

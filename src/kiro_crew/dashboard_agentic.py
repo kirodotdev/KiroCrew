@@ -1503,14 +1503,16 @@ def member_stale_line(slug: str, member: str) -> str:
         return ""
 
 
-def member_stale_state(slug: str, member: str) -> tuple[list[tuple[str, str]], str]:
+def member_stale_state(
+    slug: str, member: str, *, prime: bool = True
+) -> tuple[list[tuple[str, str]], str]:
     """Crewmate *member*'s out-of-date agentic fields and the line naming them.
 
     ``([(name, written_at), ...], line)``: each field :func:`stale_fields` lists, with
     the write stamp it went stale from (``""`` for a field never written), so a caller
     can tell a new stale period (a later stamp) from the one it already acted on. Under
     :func:`member_stale_line`'s gates; anything they refuse, or a slot with no warm
-    fold yet, is ``([], "")``. Blocking IO. TOTAL.
+    fold yet, is ``([], "")`` (a missing fold is scheduled only with *prime*). Blocking IO. TOTAL.
     """
     import time
 
@@ -1523,7 +1525,7 @@ def member_stale_state(slug: str, member: str) -> tuple[list[tuple[str, str]], s
         slot = _member_slot(member, slug)
         written_at = _agentic_written_at(slot) if slot else None
         if written_at is None:
-            if slot:
+            if slot and prime:
                 # No warm fold (a Bot nobody opened since a restart): fold it in the
                 # background so a later stale-wake tick can read it.
                 from kiro_crew.crew_log import slot_prime

@@ -845,6 +845,7 @@ async def _api_kirocrew_agents_create(request: web.Request) -> web.Response:
         # or storage failure leaves it, since the store is still there to take.
         adopt_refused = False
         name_clash = False
+        from kiro_crew import member_goals_default as member_goals_mod
         from kiro_crew.mate_config import (
             MateConfigError,
             capture_mate_config,
@@ -877,8 +878,15 @@ async def _api_kirocrew_agents_create(request: web.Request) -> web.Response:
                     except UnknownMemoryStore:
                         adopt_refused = True
                         raise
+                    # The deleted Bot's unused first-goal default is not this Bot's.
+                    await _drained_to_thread(
+                        lambda: member_goals_mod.owe_heartbeat_default_for(cfg, name, adopted=True)
+                    )
                 else:
                     await _drained_to_thread(provision_member_memory, cfg, name)
+                    # Before the binding is published, so no goal save reaches the Bot
+                    # unstamped: its first goal turns its Heartbeat on (member_goals).
+                    await _drained_to_thread(member_goals_mod.owe_heartbeat_default_for, cfg, name)
                 new_workspace = await _drained_to_thread(provision_member_workspace, cfg, name)
                 await _drained_to_thread(
                     lambda: persist_member_config(

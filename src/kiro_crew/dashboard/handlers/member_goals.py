@@ -311,6 +311,7 @@ async def locked_goal_write(
     fn: Any,
     *,
     turned_on: list[str] | None = None,
+    default_on: list[str] | None = None,
 ) -> dict[str, Any]:
     """Run the goal-record write *fn* ``(slug, member) -> record`` and return the record.
 
@@ -321,10 +322,19 @@ async def locked_goal_write(
     is what refuses a newer edit. Raises :class:`member_goals.GoalError`,
     :class:`member_goals.GoalsUnreadable`, :class:`OSError` or
     :class:`ScheduleFailed`.
+
+    *default_on* is filled by *fn* with the switches its write turned on by default (a new
+    Bot's first goal, ``member_goals.set_goal``'s ``heartbeat_on``). They are scheduled
+    like an Undo's; one that cannot be is off again and logged, and the goal stays saved.
     """
     async with _schedule_lock(slug):
         rec = await asyncio.to_thread(fn, slug, member)
-        if turned_on:
+        if default_on:
+            if await _sync_or_turn_off(state, slug, member, cfg, rec, list(default_on)):
+                logger.warning("the default Heartbeat of %r could not be scheduled", slug)
+                # The switch is off again: answer the record as stored.
+                rec = await asyncio.to_thread(member_goals.read_goals, slug, member)
+        elif turned_on:
             # An Undo of the last goal's removal turned these check-ins back on.
             if await _sync_or_turn_off(state, slug, member, cfg, rec, turned_on):
                 raise ScheduleFailed(slug)
@@ -348,6 +358,7 @@ async def _owner_write(
     *,
     extra: Any = None,
     turned_on: list[str] | None = None,
+    default_on: list[str] | None = None,
 ) -> web.Response:
     who = await _owner_member(request, operation, member, write=True)
     if isinstance(who, web.Response):
@@ -358,7 +369,13 @@ async def _owner_write(
     try:
         with undo_keeps_readings(request):
             rec = await locked_goal_write(
-                request.app.get("state"), slug, member, cfg, fn, turned_on=turned_on
+                request.app.get("state"),
+                slug,
+                member,
+                cfg,
+                fn,
+                turned_on=turned_on,
+                default_on=default_on,
             )
     except member_goals.GoalError as exc:
         return _goal_refusal(exc)
@@ -407,6 +424,7 @@ async def api_member_goals_long_term(request: web.Request) -> web.Response:
     raw = request.get(REQ_CARD_RAW_RESTORE)
     restore_from = _raw_goal_text(raw, goal_id) if isinstance(raw, dict) else None
     saved: list[dict[str, Any]] = []
+    default_on: list[str] = []
 
     def fn(slug: str, member: str) -> dict[str, Any]:
         change_cards_goal_guard.check(request, slug, member)
@@ -422,6 +440,8 @@ async def api_member_goals_long_term(request: web.Request) -> web.Response:
         )
         change_cards_goal_guard.keep_left(request, member)
         saved.append({"slug": slug, "member": member, **result})
+        if result.get("heartbeat_on"):
+            default_on.append(member_goals.CADENCE_HEARTBEAT)
         return result["record"]
 
     resp = await _owner_write(
@@ -434,6 +454,7 @@ async def api_member_goals_long_term(request: web.Request) -> web.Response:
             if saved
             else {}
         ),
+        default_on=default_on,
     )
     # A new goal or a real change to one (not an Undo putting an old one back,
     # not a small edit) sends the crewmate its goal-setup nudge: understand it,

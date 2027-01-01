@@ -505,8 +505,11 @@ The first section of a Bot's **Schedules** tab (Profile card), **Proactive**,
 holds what wakes the Bot on its own rather than a schedule you wrote. With no
 goal set, its switches are off and it says **Set a goal to turn these on.**
 
-- **Heartbeat.** The first switch, off by default and only available once a goal
-  is set. While it is on,
+- **Heartbeat.** The first switch, only available once a goal is set. For a Bot
+  made after 2027-01-01 it turns on with the Bot's first goal saved on the
+  **Goals** tab (a goal card shows its Heartbeat box ticked; untick it to keep it
+  off). Once you turn it off it stays off. For an older Bot it stays off until
+  you turn it on. While it is on,
   the Bot wakes in its own chat every 10 minutes, 30 minutes, hour (the
   default), 2 hours or 4 hours, looks for what it can move forward toward
   its goals,
@@ -518,7 +521,10 @@ goal set, its switches are off and it says **Set a goal to turn these on.**
   its task list, and it writes in the chat only when it needs your decision,
   when something you asked for is done, or when something needs your attention
   now. When it has nothing to move, it ends the wake without a word. Anything
-  it does write during a wake shows in the chat. A wake is skipped while the chat is busy or a monitor loop is running in it. Each run uses credits. The
+  it does write during a wake shows in the chat. A wake runs only when something changed since the last one: a goal or
+  milestone you edited, a worker's report (done, blocked, a question), a message
+  you wrote, a time set on a task that came due, or a Dashboard field that went
+  out of date. Otherwise it is skipped without using the model. A wake is also skipped while the chat is busy or a monitor loop is running in it. Each run uses credits. The
   Bot can suggest turning it on with a card; only you can press it.
   A wake cannot reset the bot's conversation, because no person sent it. A long
   chat is still kept small: when it is over 200K tokens and idle for 5 minutes

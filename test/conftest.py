@@ -905,6 +905,18 @@ def __getattr__(name: str):
 
 
 @per_test_guard
+def _no_heartbeat_landings(_floor_monkeypatch):
+    """Give each test an empty count of check-in turns that landed on the model.
+
+    A landing one test counted must not acknowledge a later test's Heartbeat wake.
+    Patched only when the module is already imported.
+    """
+    module = sys.modules.get("kiro_crew.dashboard.heartbeat_gate")
+    if module is not None:
+        _floor_monkeypatch.setattr(module, "_REACHED", {})
+
+
+@per_test_guard
 def _cold_sessionless_log_window(_floor_monkeypatch):
     """Give each test fresh session-less log counts and last-emission timestamps.
 
