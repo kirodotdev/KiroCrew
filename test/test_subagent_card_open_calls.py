@@ -606,7 +606,7 @@ async def test_a_record_write_that_never_returns_holds_neither_the_rows_nor_the_
 
 
 @pytest.mark.asyncio
-async def test_rows_sent_past_the_bound_are_kept_and_not_written(
+async def test_rows_sent_past_the_bound_are_kept_and_their_write_is_still_queued(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Every reading of the clock is past the bound the ending started with.
@@ -626,9 +626,10 @@ async def test_rows_sent_past_the_bound_are_kept_and_not_written(
     )
 
     assert [row["tool_call_id"] for row in ended.info.tool_calls] == ["tc-1"]
-    assert written == []
-    # The count of rows since the record's rewrite stands: nothing was written.
-    assert ended.info.tool_call_appends == 7
+    # The ending stopped waiting at the bound; the write was queued and lands.
+    await async_wait_until(lambda: len(written) == 1, describe=lambda: "the write never landed")
+    assert [w[0] for w in written] == ["oc-past"]
+    assert ended.info.tool_call_appends == 8
 
 
 @pytest.mark.asyncio
@@ -651,7 +652,7 @@ async def test_a_record_write_that_fails_at_the_ending_is_logged_and_costs_no_re
 
 
 @pytest.mark.asyncio
-async def test_an_encoding_that_outlasts_the_bound_starts_no_write(
+async def test_an_encoding_that_outlasts_the_bound_still_queues_the_write(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # The clock stands until the rows are encoded, which alone takes it past the bound.
@@ -673,8 +674,9 @@ async def test_an_encoding_that_outlasts_the_bound_starts_no_write(
     )
 
     assert [row["tool_call_id"] for row in ended.info.tool_calls] == ["tc-1"]
-    assert written == []
-    assert ended.info.tool_call_appends == 0
+    await async_wait_until(lambda: len(written) == 1, describe=lambda: "the write never landed")
+    assert [w[0] for w in written] == ["oc-slow-encode"]
+    assert ended.info.tool_call_appends == 1
 
 
 @pytest.mark.asyncio

@@ -229,9 +229,9 @@ class CardToolResults:
         A cancel of the run is requested again after the rows' write, for the rest of its ending.
         The rows share one write, after the last is sent, behind the run's earlier writes
         (:func:`_start_record`), so it never runs beside another. It has one bound from the
-        ending's start (``cancel_all()`` gathers run tasks with no timeout): past it before
-        the write is queued, the rows are sent and kept and nothing is written; a write
-        already queued lands after the run's earlier writes.
+        ending's start (``cancel_all()`` gathers run tasks with no timeout): past it the
+        ending stops waiting, and the write, queued all the same, lands after the run's
+        earlier writes.
         """
         from kiro_crew import subagent as ns
 
@@ -264,8 +264,8 @@ class CardToolResults:
         """Record *rows*, an ending's kept rows, in one write waited for until *write_by* only.
 
         A count that reaches or passes :data:`KEPT_CALLS` rewrites the record to the kept
-        rows. Past *write_by* nothing is written and the count stands, as the record does. A
-        write still behind an earlier one at *write_by* is left to land after it.
+        rows. The write is queued whatever the clock says; *write_by* bounds only how long
+        this waits for it, and a write still behind an earlier one then lands after it.
         """
         if not rows or info.memory_mode != "persistent":
             return
@@ -273,14 +273,10 @@ class CardToolResults:
         replace = count >= KEPT_CALLS
         kept = info.tool_calls if replace else rows
         text = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in kept)
-        # Read after the encoding, so a slow encode cannot start a write past the bound.
-        left = write_by - time.monotonic()
-        if left <= 0:
-            return
         info.tool_call_appends = 0 if replace else count
         # ``asyncio.wait`` never cancels its member: a write that started finishes.
         writer = _start_record(info, text, replace)
-        await asyncio.wait({writer}, timeout=left)
+        await asyncio.wait({writer}, timeout=max(0.0, write_by - time.monotonic()))
         if writer.done():
             writer.result()
 
