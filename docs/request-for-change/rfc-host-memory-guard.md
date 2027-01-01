@@ -443,7 +443,7 @@ cool-down (`pick_growing`). A tree that grew under 256 MB
 (`GROWTH_TREE_MIN_MB`), or is under the 512 MB floor, is never picked, so a
 fall that no Crew tree causes stops nothing. Before it picks, the pass asks the
 watch whether the fall still goes on (`fall_continues`): it has not when the
-watch's `levelled_off` is set, that is its rule no longer calls for `fall` or
+watch's `levelled_off` is set, that is its rule does not call for `fall` or
 the last 2 s fell under 0.5 GB/s. With no reading or no watch the answer is
 yes, so a stale watch never lets a runaway go. The fall is the last 5 s and the growth is the next second: when one
 chat's build has levelled off by then, the tree that grew in that second, often

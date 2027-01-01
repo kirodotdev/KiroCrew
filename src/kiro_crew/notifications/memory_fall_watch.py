@@ -91,7 +91,7 @@ def levelled_off(readings: "deque[tuple[float, float]]", critical_gb: float) -> 
     """Whether *readings* show the fall has levelled off. Pure.
 
     True only on a measured window (:func:`fall_rate_gb_per_sec` is not None) that
-    no longer calls for ``fall``, or whose last :data:`RECENT_SECS` fall slower than
+    does not call for ``fall``, or whose last :data:`RECENT_SECS` fall slower than
     :data:`FALL_MIN_GB_PER_SEC`. Too few readings, an unread gap or the guard's off
     switch show nothing, so they read False: the guard then acts as it would
     without the check. The guard asks this after its 1 s re-measure: a fall that
