@@ -49,7 +49,7 @@ For a chat turn the same case is already handled: the next turn runs one tier up
 
 ### What is not measured
 
-How often a derived `simple` target ends a start at a limit stop is not known. `kirocrew usage models --by-tier` prints how runs on each tier ended, and its `Error` column counts every failed ending together. Counting the limit stops apart in that view is a separate, read-only change and not part of this proposal. This document claims the mechanism and makes no claim about a rate.
+How often a derived `simple` target ends a start at a limit stop is not measured here. `kirocrew usage models --by-tier` already counts them: its `Limit` column (`limit_stops` in the JSON output, from `model_outcomes` in `usage_model_outcomes.py`) shows each model and routed tier's runs whose latest recorded stop reason is a limit stop. This document reports no measured rate from that view; it claims the mechanism and makes no claim about a rate.
 
 ## Goals
 
@@ -107,9 +107,9 @@ A forgotten key costs at most one more limit stop. Nothing is persisted, for the
 
 ## 4. What is recorded
 
-The route row a start already gets (`record_spawn_outcome`, `subject: "subagent"`, with the run id) carries the tier the start ran at. A raised start's row also carries `escalated_from: "simple"`, the field `build_outcome` already writes for a raised chat turn, so a reader tells a raised start from one answered `medium`.
+The route row a start already gets (`record_spawn_outcome`, `subject: "subagent"`, with the run id) carries the tier the routing decision chose. A raised start's row also carries `escalated_from: "simple"`, the field `build_outcome` already writes for a raised chat turn, so a reader tells a raised start from one answered `medium`.
 
-`SubagentInfo.routed_tier`, and with it the usage row and `kirocrew usage models --by-tier`, keeps the tier the start ran at. Credits are then counted where they were spent (section 9, question 5).
+`SubagentInfo.routed_tier`, and with it the usage row and `kirocrew usage models --by-tier`, keeps the tier the routing decision chose. That is not proof the tier's model served the run: when the window guard refuses a `simple` target, `routed_spawn_model` returns `("", "simple")`, `_route_unpinned_start` still saves `simple`, and the start inherits its parent's model. The model column, not the tier, shows where credits were spent (section 9, question 5).
 
 ## 5. What does not change
 
@@ -156,7 +156,7 @@ No new consent, scope or request. The floor is held in memory and is never read 
 2. **When does the floor clear?** Proposed: on the first raised start that ends ok, the chat rule. The alternative is to hold it for the parent session, which #3267's "stay escalated for that unit of work" also reads as. Clearing early sends the next `simple` answer back to the cheap target; in a batch of like tasks that can repeat the limit stop every other start.
 3. **Should a limit stop at `medium` raise the next start to `complex`?** Proposed: no. For a chat turn it does. A sub-agent run is often one long turn with many tool calls, so `max_turn_requests` can mean a long task as much as a weak model, and the derived `complex` target is the dearest model.
 4. **Both stops, or `max_tokens` alone, for a start?** Proposed: both, so chat turns and starts share one definition. Question 3's reason applies here too.
-5. **Which tier does `routed_tier` keep for a raised start?** Proposed: the tier it ran at, with the answered tier on the route row as `escalated_from`.
+5. **Which tier does `routed_tier` keep for a raised start?** Proposed: the raised tier the routing decision chose, with the answered tier on the route row as `escalated_from`.
 
 ## 10. Audit table: code facts at `8632619183`
 
