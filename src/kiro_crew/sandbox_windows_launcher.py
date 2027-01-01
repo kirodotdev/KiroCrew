@@ -398,7 +398,7 @@ def is_under(path, root):
     return target == base or target.startswith(base.rstrip("\\/") + os.sep)
 
 
-def is_inside_entry(path, root, strict=False):
+def is_inside_entry(path, root, strict=False, *, match_absent=True):
     """:func:`is_under`, where the folder on *path*'s way whose name folds to *root*'s
     must also be *root* itself: a case-sensitive folder can hold ``Hooks`` and
     ``hooks`` side by side, and only one of them is *root*. A hide rule keeps
@@ -407,7 +407,8 @@ def is_inside_entry(path, root, strict=False):
     shortcut: while either name does not exist yet, its folded name alone decides, as
     in :func:`is_under`; enough where a wrong yes only makes the mask stricter. A caller
     that leaves something off the mask on a yes passes *strict*: two names spelled
-    differently, of which one exists, are then two entries.
+    differently, of which one exists, are then two entries. Before creating a folder,
+    pass ``match_absent=False`` to distinguish the spellings even when both are absent.
     """
     if not is_under(path, root):
         return False
@@ -421,7 +422,7 @@ def is_inside_entry(path, root, strict=False):
         return os.path.samefile(head, base)
     except OSError:
         if strict and head != base:
-            return not (os.path.lexists(head) or os.path.lexists(base))
+            return match_absent and not (os.path.lexists(head) or os.path.lexists(base))
         return True
 
 
@@ -1266,9 +1267,12 @@ class Mask:
             return False
         return self._is_hidden(target)
 
-    def _is_hidden(self, path):
+    def _is_hidden(self, path, *, match_absent=True):
         """Whether *path* is a hidden path, or inside one, and not at its case sibling."""
-        return any(is_inside_entry(path, hidden, strict=True) for hidden in self._hide)
+        return any(
+            is_inside_entry(path, hidden, strict=True, match_absent=match_absent)
+            for hidden in self._hide
+        )
 
     def _write_label(self, path, _is_dir):
         """Everything in a write folder is writable, but a hidden path inside it, also
@@ -1304,7 +1308,7 @@ class Mask:
             held = any(is_inside_entry(folder, root) for root in write)
             if folder not in self._kiro_hooks and not held:
                 continue
-            if self._is_hidden(folder):
+            if self._is_hidden(folder, match_absent=False):
                 continue
             if not held:
                 try:
@@ -1356,23 +1360,22 @@ class Mask:
                 close_entry(self._kernel32, handle)
 
     def label_kiro_hooks(self):
-        """Label each configured hooks folder that no write folder holds read-only, with
-        what is in it, as :meth:`_write_label` does inside one. An earlier session whose
-        project held the folder left it writable, and this session's walk never reaches it.
+        """Label configured hooks folders and the Kiro folders held by write folders.
 
-        A hidden path and a file with a second name are left as they are, as in a write
-        folder's walk, and a hooks folder on the credential mask is left to the hide pass.
-        A missing folder, a link, or an entry that cannot be labelled is passed by, since
-        nothing here refuses a session.
+        Visit them directly: a write walk can stop at a case sibling above them.
+        Keep hidden entries and files with a second name as they are. A missing
+        folder, a link, or an entry that cannot be labelled is passed by.
         """
         writes = self.write_folders()
-        for hooks in self._kiro_hooks:
-            if any(is_inside_entry(hooks, folder) for folder in writes):
-                continue  # Its write folder's walk has labelled it.
-            if self._is_hidden(hooks):
+        for folder in self._kiro_read_only:
+            if folder not in self._kiro_hooks and not any(
+                is_inside_entry(folder, root) for root in writes
+            ):
+                continue
+            if self._is_hidden(folder):
                 continue
             try:
-                held = open_entry(self._kernel32, hooks)
+                held = open_entry(self._kernel32, folder)
             except OSError:
                 continue
             if held is None:
@@ -1381,8 +1384,8 @@ class Mask:
                 # Held, it and every folder above it stay put, so the walk labels the
                 # folder named and not one a link put on the way meanwhile.
                 real = final_path(self._kernel32, held[0])
-                if os.path.normcase(real) == os.path.normcase(hooks):
-                    self._walk(hooks, self._write_label, lambda _entry, _error: None)
+                if os.path.normcase(real) == os.path.normcase(folder):
+                    self._walk(folder, self._write_label, lambda _entry, _error: None)
             except OSError:
                 continue
             finally:

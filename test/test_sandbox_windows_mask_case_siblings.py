@@ -28,13 +28,27 @@ from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
+def _missing_capability(reason):
+    if sys.platform == "win32" and os.environ.get("GITHUB_ACTIONS") == "true":
+        pytest.fail(reason)
+    pytest.skip(reason)
+
+
+def _require_launcher():
+    if not ON_WINDOWS:
+        pytest.skip("the launcher runs on Windows only")
+    reason = sandbox_windows._host_refusal()
+    if reason:
+        _missing_capability(f"this host cannot apply the mask: {reason}")
+
+
 @pytest.fixture
 def repo(monkeypatch, tmp_path):
     """``home/repo`` holding the distinct folders ``Hooks`` and ``hooks``, with names
     folded as Windows folds them. On Windows ``home/repo`` is made case-sensitive, so
     the file IDs Windows gives the two folders are what tells them apart; elsewhere a
     case-sensitive volume holds them, and only the folding is Windows'. A folder that
-    still folds names fails the test on Windows, where it must run, and skips it elsewhere."""
+    still folds names fails on a GitHub Windows runner and skips elsewhere."""
     repo = tmp_path / "home" / "repo"
     repo.mkdir(parents=True)
     fsutil = ""
@@ -50,14 +64,20 @@ def repo(monkeypatch, tmp_path):
     (repo / "Hooks").mkdir()
     if (repo / "hooks").exists():
         reason = f"this folder folds names, so it cannot hold Hooks and hooks apart{fsutil}"
-        if sys.platform == "win32":
-            pytest.fail(reason)
-        pytest.skip(reason)
+        _missing_capability(reason)
     for name in ("Hooks", "hooks"):
         (repo / name / "lib").mkdir(parents=True, exist_ok=True)
         (repo / name / "guard.json").write_text("{}", encoding="utf-8")
     monkeypatch.setattr(os.path, "normcase", str.lower)
     return repo
+
+
+@pytest.mark.skipif(not ON_WINDOWS, reason="checks Windows file IDs")
+def test_windows_distinguishes_the_two_file_names(repo) -> None:
+    upper, lower = repo / "Key.json", repo / "key.json"
+    upper.touch()
+    lower.touch()
+    assert upper.stat().st_ino != lower.stat().st_ino
 
 
 def test_a_project_at_the_hooks_folders_case_sibling_starts(repo, tmp_path) -> None:
@@ -152,11 +172,7 @@ def test_a_real_masked_session_is_refused_only_for_the_folder_holding_a_policy_f
 ) -> None:
     """The launcher itself, on a Windows host: with a policy file in ``Hooks``, a
     session writing ``hooks`` starts and one writing ``Hooks`` is refused."""
-    if not ON_WINDOWS:
-        pytest.skip("the launcher runs on Windows only")
-    reason = sandbox_windows._host_refusal()
-    if reason:
-        pytest.skip(f"this host cannot apply the mask: {reason}")
+    _require_launcher()
     home = tmp_path / "home"
     (home / ".aws").mkdir()
     (tmp_path / "data").mkdir()
@@ -345,16 +361,45 @@ def test_a_hooks_folder_beside_a_hidden_path_is_read_only(
     assert written.wanted["home/repo/Hooks/guard.json"] == launcher.HIDE
 
 
+def test_an_absent_kiro_folder_is_created_under_its_own_spelling(monkeypatch, tmp_path, repo):
+    folder = repo / "Agents"
+    mask, _, _ = _keeper(
+        monkeypatch,
+        tmp_path,
+        refuse=set(),
+        write=[str(repo)],
+        hide=[str(repo / "agents")],
+        kiro_cli=[str(folder)],
+    )
+    mask._make_kiro_folders()
+    assert folder.is_dir()
+    assert not (repo / "agents").exists()
+
+
+def test_kiro_folders_below_a_case_sibling_are_labelled(monkeypatch, tmp_path, repo):
+    hooks, agents = (repo / "hooks" / name for name in ("configured", "agents"))
+    mask, written, _ = _keeper(
+        monkeypatch,
+        tmp_path,
+        refuse=set(),
+        write=[str(repo)],
+        project=str(repo),
+        hide=[str(repo / "Hooks")],
+        kiro_hooks=[str(hooks)],
+        kiro_cli=[str(agents)],
+    )
+    mask.apply(b"user")
+    assert "home/repo/hooks" not in written.wanted
+    for folder in (hooks, agents):
+        assert written.wanted.get(f"home/repo/hooks/{folder.name}") == launcher.EXPOSE
+
+
 @pytest.mark.parametrize("exposed", ["key.json", "KEY.json"])
 def test_a_real_masked_session_reads_only_the_exposed_file(repo, tmp_path, exposed) -> None:
     """The launcher itself, on a Windows host: in a hidden case-sensitive folder the
     harness reads the exposed file and not its case sibling, also when the exposed file
     (``KEY.json``) does not exist."""
-    if not ON_WINDOWS:
-        pytest.skip("the launcher runs on Windows only")
-    reason = sandbox_windows._host_refusal()
-    if reason:
-        pytest.skip(f"this host cannot apply the mask: {reason}")
+    _require_launcher()
     (tmp_path / "data").mkdir()
     project = tmp_path / "home" / "project"
     project.mkdir()
