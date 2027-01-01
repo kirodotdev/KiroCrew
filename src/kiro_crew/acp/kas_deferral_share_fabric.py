@@ -623,7 +623,7 @@ def _report_tool(own: Collection[str], patterns: Iterable[str], session_key: str
     """``work_report``, for the chat of a conductor another session opened: it hands its
     result in with it, and behind the loader the load resends the whole conversation. Any
     other conductor seldom needs it, and its definition is a tenth of their list."""
-    if _READS_ITEM not in own or _REPORTS_ITEM in own:
+    if _READS_ITEM not in own:
         return []
     leases = cast("FabricRuntimeOwnership", runtime_ownership.table())
     return reached(patterns, [_REPORTS_ITEM]) if leases.is_dispatched_chat(session_key) else []
