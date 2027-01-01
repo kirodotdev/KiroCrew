@@ -50,7 +50,11 @@ Example: "Connect GitHub, and tell me when someone comments on my pull requests.
 1. The agent searches the app registry and the MCP registry and says in one line
    what it will add.
 2. A card appears in the chat. It shows what changes and, for an app, every agent
-   tool and permission the app asks for. The person presses **Apply**.
+   tool and permission the app asks for. The person presses **Apply**, which approves
+   the agent tools and installs the app, and the install approves the permissions an
+   install always approves; a permission an install never approves (a connection
+   call, the browser, a Bot) is approved on the app's page, and an app that asks to
+   approve tool calls in chats gets no card.
 3. A sign-in the change needs (OAuth, a token, a password) is a field or a button on
    the same card. It opens the provider's window, and the card turns done when the
    sign-in completes.
@@ -74,7 +78,7 @@ derives the preview, the risk, the apply plan and the undo.
 | Hooks, schedules, workflows | `hook.create`, `schedule.create`, `schedule.update`, `workflow.save`, `workflow.update` |
 | Bots | `crewmate.*` |
 | Connections, secrets | `connection.connect`, `secret.save` |
-| **Apps (new)** | install from the official registry or a registry the owner added, update, uninstall, enable, disable. The card lists the app's agent tools and grants; the press approves them, the same per-tool approval the app's page gives today |
+| **Apps (new)** | install from the official registry or a registry the owner added, update, uninstall, enable, disable. The card lists the app's agent tools and its other grants; the press approves the agent tools, the same per-tool approval the app's page gives today, the install approves the grants every install approves, and a grant an install never approves stays waiting for its own disclosure on the app's page |
 | **Skills (new)** | install a skill from the skill registry, remove one |
 | **Plugins (new)** | import a Claude Code or Codex plugin as an app (the existing `kirocrew app import`) |
 | **Restart (new)** | raised by the gateway itself, never chosen by the agent (see [When a restart cannot be avoided](#when-a-restart-cannot-be-avoided)) |

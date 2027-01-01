@@ -1727,16 +1727,22 @@ so it compares the immutable `member_id` the card's own create returned against 
 crew's own, re-read inside the config deletion lock before the row is removed: an owner
 who deleted and recreated the same name between apply and Undo leaves a different Bot
 wearing it, so the Undo answers `409 changed_since_apply` and keeps the replacement and
-its crew log rather than erasing it. The remaining destructive reverses get no Undo at
-all: an `mcp.install` or `mcp.add_custom` (uninstall), a `connection.connect`
-(disconnect), a `trust.app` (revoke) and a `denied_command` add (rule delete) all delete
-through stores that take no revision or fingerprint, so an Undo could not tell the entry
-the card wrote from one the owner put back under the same name. Those cards still apply;
-their preview and result carry `undo_unavailable_reason: no_identity_check`
-(`change_card_catalog.offers_no_undo`), and the change is reversed from its settings page.
-A `denied_command` toggle keeps its Undo, which is a `PATCH` rather than a delete.
-A `schedule.update` also offers no Undo (`no_identity_check`): its inverse is a cron
-`PATCH`, which writes unconditionally and could overwrite an edit another tab saved. A
+its crew log rather than erasing it. A `trust.app` (revoke), a `denied_command` add (rule
+delete), a `workflow.save` (remove) and a `hook.create` (delete) Undo is a delete guarded
+by the fingerprint the post-apply read recorded (`change_card_undo_plans`,
+`dashboard/guarded_undo_readers.py`): the route recomputes it under the lock it deletes
+under and answers `409 changed_since_apply`, deleting nothing, when the grant, rule,
+workflow or hook changed since the apply, and a step with no recorded fingerprint fails
+closed. A `schedule.update` Undo is a cron `PATCH` of the old fields pinned to the
+`after.revision` its apply read, compared under the cron store's lock, so another tab's
+edit since is kept. The remaining destructive reverses get no Undo at all: an
+`mcp.install` or `mcp.add_custom` (uninstall) and a `connection.connect` (disconnect)
+delete by name through writes that check no revision under their lock, so an Undo could
+not tell the entry the card wrote from one the owner put back under the same name. Those
+cards still apply; their preview and result carry `undo_unavailable_reason:
+no_identity_check` (`change_card_catalog.offers_no_undo`), and the change is reversed
+from its settings page. A `denied_command` toggle keeps its Undo, which is a `PATCH`
+rather than a delete. A
 `crewmate.update` Undo is a `PUT` of the old fields armed with the `member_id` its apply
 snapshot recorded; the update route compares it with the live crew's under its config lock
 and answers `409 changed_since_apply` when the name now belongs to a different mate.
@@ -9036,10 +9042,10 @@ route answers 404 `guidance_off_in_lts`, the chat and Board chips are not drawn
 |---|---|---|
 | Guidance file | `~/.kiro/crew/workers/<name>.md`, `<workspace root>/.kiro/crew/workers/<name>.md` | Frontmatter `name` (the file's stem, lower-case words joined by hyphens) and `description`, then a body. Every other key is ignored and listed as ignored. A project file replaces a global one of the same name. Read through `safe_read_file_bytes_nolink` inside its folder, at most 32 KiB: a link or a file outside the folder is `unreadable`. Decoded as UTF-8 with one leading byte-order mark dropped, as the steering listing does; a conductor rules file is read the same way. |
 | Offered files | `worker_guidance.offered` | Every usable file of both layers, by name, for every conductor chat: there is no per-chat list and no default. A child conductor is offered its own workspace's files. A `ConductorRecord.worker_guidance` (`{allowed, default}`) an older build stored is kept as stored (a header write and a rebuild keep it) and read by nothing. |
-| Dispatch | `work_dispatch(guidance=)` -> the record route's create (`work_ledger_conductor._dispatch_guidance`) | Refused before the create: `guidance_wrong_agent` (not `kirocrew-worker` with `agent_kind` omitted or `template`), `guidance_unresolved` (no usable file has the name). Omitted: the item runs with none. The body is kept under `work-ledger/guidance/<sha256>.md`; the item records `guidance: {name, path, hash}` (server-owned, no crew-log entry, kept by a rebuild). A batch `work_dispatch` (`items`, `POST /api/work-ledger/dispatch`) is judged the same way once, for its one agent, before any item exists: a refusal creates none, and every item records the same guidance. |
-| Worker prompt | `context_assembly/agent_spec._render_contract` | For `kirocrew-worker`, the bound item's kept body under `## Worker guidance (from <path>)`, after every placeholder is filled and with structural markers neutralized. Read through the session's binding, so a re-bound worker follows its new item. A body whose hash no longer matches is not read. |
+| Dispatch | `work_dispatch(guidance=)` -> the record route's create (`work_ledger_conductor._dispatch_guidance`) | Refused before the create: `guidance_wrong_agent` (not `kirocrew-worker` or a Bot's `kirocrew-mate-worker` with `agent_kind` omitted or `template`, `worker_guidance.WORKER_AGENTS`), `guidance_unresolved` (no usable file has the name). Omitted: the item runs with none. The body is kept under `work-ledger/guidance/<sha256>.md`; the item records `guidance: {name, path, hash}` (server-owned, no crew-log entry, kept by a rebuild). A batch `work_dispatch` (`items`, `POST /api/work-ledger/dispatch`) is judged the same way once, for its one agent, before any item exists: a refusal creates none, and every item records the same guidance. |
+| Worker prompt | `context_assembly/agent_spec._render_contract` | For `kirocrew-worker` and `kirocrew-mate-worker`, the bound item's kept body under `## Worker guidance (from <path>)`, after every placeholder is filled and with structural markers neutralized. Read through the session's binding, so a re-bound worker follows its new item. A body whose hash no longer matches is not read. |
 | Conductor rules | `~/.kiro/crew/conductor.md`, then `<workspace root>/.kiro/crew/conductor.md` | Appended after a shipped conductor's (`CONDUCTOR_TEMPLATES`) whole contract in `_resolve_agent_prompt`, each under `## Conductor rules (from <path>)`. |
-| Conductor note | `context_assembly/turn.interactive_guidance` | One `- <name>: <description>` row per offered file (at most 50 per layer, as listed), after how to pick: one file per stock worker item whose description fits its work, none when nothing fits. No note when no file is usable. |
+| Conductor note | `context_assembly/turn.interactive_guidance` | One `- <name>: <description>` row per offered file (at most 50 per layer, as listed), after how to pick: one file per stock worker item whose description fits its work, none when nothing fits. No note when no file is usable. A Bot's chat (`kirocrew-mate-conductor`) gets the same note, worded for `kirocrew-mate-worker` items, only while it is taught one-call `work_dispatch` (`member.dispatches_in_one_call`): its four pre-approved calls carry no guidance. It gets no conductor rules. |
 | Chips | `components/crew/WorkerGuidanceChip.tsx` | The chip at the top of the Board's Status view Overview, only when viewing the root chat: a read-only list of every file with its layer, name and description as the note shows them, a line on how the conductor picks, which workspace file hides a global one, and each broken file with its error; and each Board item's guidance name with its path on hover. Its Conductor rules section always lists both `conductor.md` places from `rules_layers` (the route's `rule_layers`), each with who it reaches (global: every chat on a built-in conductor, `CONDUCTOR_TEMPLATES`; workspace: those of that workspace) and its state: `found` (read), `unusable` (there but not read), `missing`, or `no_workspace`. |
 
 A guidance or rules file is text only. It never grants a tool, an MCP server, a

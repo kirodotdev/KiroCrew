@@ -1,0 +1,956 @@
+[
+  {
+    "after": null,
+    "before": {
+      "installed": false,
+      "row": {
+        "clone_target_refused": false,
+        "grants": {
+          "api": [
+            "/api/notes"
+          ],
+          "events": [
+            "notification"
+          ],
+          "unattended": true
+        },
+        "in_registry": true,
+        "lists_manifest": true,
+        "official": false,
+        "registry": "team",
+        "tools": [
+          {
+            "description": "Post one note.",
+            "entry": "notes_pad_note@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "name": "notes_pad_note"
+          }
+        ],
+        "trust_repository": "https://example.invalid/notes-pad.git",
+        "version": "1.2.0"
+      },
+      "trust_mismatch": false,
+      "trust_needed": true
+    },
+    "changes": [
+      {
+        "after": "installed",
+        "before": "not_installed",
+        "field": "app_state",
+        "label": "App"
+      },
+      {
+        "after": "1.2.0",
+        "field": "app_version",
+        "label": "Version"
+      },
+      {
+        "after": "Post one note.",
+        "field": "app_agent_tool",
+        "label": "notes_pad_note"
+      },
+      {
+        "after": "/api/notes",
+        "field": "app_grant_install",
+        "label": "api"
+      },
+      {
+        "after": "notification",
+        "field": "app_grant_install",
+        "label": "events"
+      },
+      {
+        "after": "yes",
+        "field": "app_grant_install",
+        "label": "unattended"
+      },
+      {
+        "after": "https://example.invalid/notes-pad.git",
+        "field": "app_trust",
+        "label": "Code from"
+      }
+    ],
+    "context": {},
+    "created_at": 1798753808.3257034,
+    "dismissed": false,
+    "editable": [],
+    "error": null,
+    "evidence": [],
+    "expires_at": 1798840208.3257034,
+    "finished_at": null,
+    "id": "cc_muA32OjUIjyz_rMa",
+    "inflight": null,
+    "kind": "app.install",
+    "next_run_at": null,
+    "once": false,
+    "params": {
+      "name": "notes-pad"
+    },
+    "plan": {
+      "apply": [
+        {
+          "body": {
+            "repository": "https://example.invalid/notes-pad.git"
+          },
+          "method": "POST",
+          "path": "/api/security/trusted-apps/notes-pad"
+        },
+        {
+          "body": {
+            "name": "notes-pad",
+            "shownGrants": {
+              "permissions": {
+                "api": [
+                  "/api/notes"
+                ],
+                "events": [
+                  "notification"
+                ],
+                "unattended": true
+              }
+            }
+          },
+          "method": "POST",
+          "path": "/api/apps/registry/install"
+        },
+        {
+          "body": {
+            "grantsConsent": {
+              "agentTools": [
+                "notes_pad_note@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              ]
+            }
+          },
+          "method": "POST",
+          "path": "/api/apps/notes-pad/enable"
+        }
+      ],
+      "undo": null
+    },
+    "progress": null,
+    "raised_on_person_turn": false,
+    "reason": "you asked for it",
+    "reported_status": null,
+    "result": null,
+    "revision": 1,
+    "risk": "widen",
+    "run_at_local": null,
+    "scope": null,
+    "session_key": "dashboard:chat-1",
+    "slot_key": "chat-1",
+    "status": "pending",
+    "timezone": null,
+    "title": "Install app notes-pad",
+    "undo_evidence": [],
+    "undo_label": "undo",
+    "undo_unavailable_reason": null,
+    "widen": false
+  },
+  {
+    "after": null,
+    "before": {
+      "installed": false,
+      "row": {
+        "clone_target_refused": false,
+        "grants": {
+          "api": [
+            "/api/notes"
+          ],
+          "cron": [],
+          "events": [
+            "notification"
+          ],
+          "mcpTools": [],
+          "memory": "",
+          "network": false,
+          "unattended": true
+        },
+        "in_registry": true,
+        "lists_manifest": true,
+        "official": false,
+        "registry": "team",
+        "tools": [
+          {
+            "description": "Post one note.",
+            "entry": "notes_pad_note@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "name": "notes_pad_note"
+          }
+        ],
+        "trust_repository": "https://example.invalid/notes-pad.git",
+        "version": "1.2.0"
+      },
+      "trust_mismatch": false,
+      "trust_needed": true
+    },
+    "changes": [
+      {
+        "after": "installed",
+        "before": "not_installed",
+        "field": "app_state",
+        "label": "App"
+      },
+      {
+        "after": "1.2.0",
+        "field": "app_version",
+        "label": "Version"
+      },
+      {
+        "after": "Post one note.",
+        "field": "app_agent_tool",
+        "label": "notes_pad_note"
+      },
+      {
+        "after": "/api/notes",
+        "field": "app_grant_install",
+        "label": "api"
+      },
+      {
+        "after": "",
+        "field": "app_grant_install",
+        "label": "cron"
+      },
+      {
+        "after": "notification",
+        "field": "app_grant_install",
+        "label": "events"
+      },
+      {
+        "after": "",
+        "field": "app_grant_install",
+        "label": "mcpTools"
+      },
+      {
+        "after": "",
+        "field": "app_grant_install",
+        "label": "memory"
+      },
+      {
+        "after": "False",
+        "field": "app_grant_install",
+        "label": "network"
+      },
+      {
+        "after": "yes",
+        "field": "app_grant_install",
+        "label": "unattended"
+      },
+      {
+        "after": "https://example.invalid/notes-pad.git",
+        "field": "app_trust",
+        "label": "Code from"
+      }
+    ],
+    "context": {},
+    "created_at": 1798753808.3279612,
+    "dismissed": false,
+    "editable": [],
+    "error": null,
+    "evidence": [],
+    "expires_at": 1798840208.3279612,
+    "finished_at": null,
+    "id": "cc__d_XDUz2VS7RpBAQ",
+    "inflight": null,
+    "kind": "app.install",
+    "next_run_at": null,
+    "once": false,
+    "params": {
+      "name": "notes-pad"
+    },
+    "plan": {
+      "apply": [
+        {
+          "body": {
+            "repository": "https://example.invalid/notes-pad.git"
+          },
+          "method": "POST",
+          "path": "/api/security/trusted-apps/notes-pad"
+        },
+        {
+          "body": {
+            "name": "notes-pad",
+            "shownGrants": {
+              "permissions": {
+                "api": [
+                  "/api/notes"
+                ],
+                "cron": [],
+                "events": [
+                  "notification"
+                ],
+                "mcpTools": [],
+                "memory": "",
+                "network": false,
+                "unattended": true
+              }
+            }
+          },
+          "method": "POST",
+          "path": "/api/apps/registry/install"
+        },
+        {
+          "body": {
+            "grantsConsent": {
+              "agentTools": [
+                "notes_pad_note@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              ]
+            }
+          },
+          "method": "POST",
+          "path": "/api/apps/notes-pad/enable"
+        }
+      ],
+      "undo": null
+    },
+    "progress": null,
+    "raised_on_person_turn": false,
+    "reason": "you asked for it",
+    "reported_status": null,
+    "result": null,
+    "revision": 1,
+    "risk": "widen",
+    "run_at_local": null,
+    "scope": null,
+    "session_key": "dashboard:chat-1",
+    "slot_key": "chat-1",
+    "status": "pending",
+    "timezone": null,
+    "title": "Install app notes-pad",
+    "undo_evidence": [],
+    "undo_label": "undo",
+    "undo_unavailable_reason": null,
+    "widen": false
+  },
+  {
+    "after": null,
+    "before": {
+      "approved_tools": [
+        "notes_pad_note@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "enabled": true,
+      "from_registry": true,
+      "installed": true,
+      "installed_grants": {
+        "approved": {
+          "api": []
+        },
+        "permissions": {
+          "api": [
+            "/api/notes"
+          ]
+        }
+      },
+      "local_trust_only": false,
+      "row": {
+        "clone_target_refused": false,
+        "grants": {
+          "api": [
+            "/api/notes"
+          ],
+          "events": [
+            "notification"
+          ],
+          "unattended": true
+        },
+        "in_registry": true,
+        "lists_manifest": true,
+        "official": false,
+        "registry": "team",
+        "tools": [
+          {
+            "description": "Post one note.",
+            "entry": "notes_pad_note@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "name": "notes_pad_note"
+          }
+        ],
+        "trust_repository": "https://example.invalid/notes-pad.git",
+        "version": "1.2.0"
+      },
+      "source": "registry:notes-pad",
+      "tools": [
+        {
+          "description": "Post one note.",
+          "entry": "notes_pad_note@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "notes_pad_note"
+        }
+      ],
+      "version": "1.0.0"
+    },
+    "changes": [
+      {
+        "after": "1.2.0",
+        "before": "1.0.0",
+        "field": "app_version",
+        "label": "Version"
+      },
+      {
+        "after": "Post one note.",
+        "field": "app_agent_tool",
+        "label": "notes_pad_note"
+      }
+    ],
+    "context": {},
+    "created_at": 1798753808.3285584,
+    "dismissed": false,
+    "editable": [],
+    "error": null,
+    "evidence": [],
+    "expires_at": 1798840208.3285584,
+    "finished_at": null,
+    "id": "cc_3zq8brgiePOTrKsm",
+    "inflight": null,
+    "kind": "app.update",
+    "next_run_at": null,
+    "once": false,
+    "params": {
+      "name": "notes-pad"
+    },
+    "plan": {
+      "apply": [
+        {
+          "body": {},
+          "method": "POST",
+          "path": "/api/apps/notes-pad/update"
+        },
+        {
+          "body": {
+            "grantsConsent": {
+              "agentTools": [
+                "notes_pad_note@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              ]
+            }
+          },
+          "method": "POST",
+          "path": "/api/apps/notes-pad/enable"
+        }
+      ],
+      "undo": null
+    },
+    "progress": null,
+    "raised_on_person_turn": false,
+    "reason": "you asked for it",
+    "reported_status": null,
+    "result": null,
+    "revision": 1,
+    "risk": "code_exec",
+    "run_at_local": null,
+    "scope": null,
+    "session_key": "dashboard:chat-1",
+    "slot_key": "chat-1",
+    "status": "pending",
+    "timezone": null,
+    "title": "Update app notes-pad",
+    "undo_evidence": [],
+    "undo_label": "undo",
+    "undo_unavailable_reason": "registry_keeps_no_earlier_version",
+    "widen": false
+  },
+  {
+    "after": null,
+    "before": {
+      "approved_tools": [
+        "notes_pad_note@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "enabled": true,
+      "from_registry": true,
+      "installed": true,
+      "installed_grants": {
+        "approved": {
+          "api": []
+        },
+        "permissions": {
+          "api": [
+            "/api/notes"
+          ]
+        }
+      },
+      "local_trust_only": false,
+      "row": {
+        "in_registry": true,
+        "version": "1.0.0"
+      },
+      "source": "registry:notes-pad",
+      "tools": [
+        {
+          "description": "Post one note.",
+          "entry": "notes_pad_note@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "notes_pad_note"
+        }
+      ],
+      "version": "1.0.0"
+    },
+    "changes": [
+      {
+        "after": "removed",
+        "before": "installed",
+        "field": "app_state",
+        "label": "App"
+      },
+      {
+        "after": "kept",
+        "field": "app_data",
+        "label": "Its data"
+      }
+    ],
+    "context": {},
+    "created_at": 1798753808.3288305,
+    "dismissed": false,
+    "editable": [],
+    "error": null,
+    "evidence": [],
+    "expires_at": 1798840208.3288305,
+    "finished_at": null,
+    "id": "cc_cYK4ZSpYWsvxcSTN",
+    "inflight": null,
+    "kind": "app.uninstall",
+    "next_run_at": null,
+    "once": false,
+    "params": {
+      "name": "notes-pad"
+    },
+    "plan": {
+      "apply": [
+        {
+          "body": {},
+          "method": "POST",
+          "path": "/api/apps/notes-pad/uninstall"
+        }
+      ],
+      "undo": null
+    },
+    "progress": null,
+    "raised_on_person_turn": false,
+    "reason": "you asked for it",
+    "reported_status": null,
+    "result": null,
+    "revision": 1,
+    "risk": "tighten",
+    "run_at_local": null,
+    "scope": null,
+    "session_key": "dashboard:chat-1",
+    "slot_key": "chat-1",
+    "status": "pending",
+    "timezone": null,
+    "title": "Uninstall app notes-pad",
+    "undo_evidence": [],
+    "undo_label": "undo",
+    "undo_unavailable_reason": null,
+    "widen": false
+  },
+  {
+    "after": null,
+    "before": {
+      "enabled": false,
+      "installed": true,
+      "tools": [
+        {
+          "description": "Post one note.",
+          "entry": "notes_pad_note@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "notes_pad_note"
+        }
+      ]
+    },
+    "changes": [
+      {
+        "after": "on",
+        "before": "off",
+        "field": "app_switch",
+        "label": "notes-pad"
+      },
+      {
+        "after": "Post one note.",
+        "field": "app_agent_tool",
+        "label": "notes_pad_note"
+      }
+    ],
+    "context": {},
+    "created_at": 1798753808.329414,
+    "dismissed": false,
+    "editable": [],
+    "error": null,
+    "evidence": [],
+    "expires_at": 1798840208.329414,
+    "finished_at": null,
+    "id": "cc_AptoTATHCHUdkPsI",
+    "inflight": null,
+    "kind": "app.enable",
+    "next_run_at": null,
+    "once": false,
+    "params": {
+      "name": "notes-pad"
+    },
+    "plan": {
+      "apply": [
+        {
+          "body": {
+            "grantsConsent": {
+              "agentTools": [
+                "notes_pad_note@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              ]
+            }
+          },
+          "method": "POST",
+          "path": "/api/apps/notes-pad/enable"
+        }
+      ],
+      "undo": null
+    },
+    "progress": null,
+    "raised_on_person_turn": false,
+    "reason": "you asked for it",
+    "reported_status": null,
+    "result": null,
+    "revision": 1,
+    "risk": "code_exec",
+    "run_at_local": null,
+    "scope": null,
+    "session_key": "dashboard:chat-1",
+    "slot_key": "chat-1",
+    "status": "pending",
+    "timezone": null,
+    "title": "Turn on app notes-pad",
+    "undo_evidence": [],
+    "undo_label": "undo",
+    "undo_unavailable_reason": null,
+    "widen": false
+  },
+  {
+    "after": null,
+    "before": {
+      "enabled": true,
+      "installed": true,
+      "tools": [
+        {
+          "description": "Post one note.",
+          "entry": "notes_pad_note@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "notes_pad_note"
+        }
+      ]
+    },
+    "changes": [
+      {
+        "after": "off",
+        "before": "on",
+        "field": "app_switch",
+        "label": "notes-pad"
+      }
+    ],
+    "context": {},
+    "created_at": 1798753808.3296058,
+    "dismissed": false,
+    "editable": [],
+    "error": null,
+    "evidence": [],
+    "expires_at": 1798840208.3296058,
+    "finished_at": null,
+    "id": "cc__NTBzobMBgOjOlZJ",
+    "inflight": null,
+    "kind": "app.disable",
+    "next_run_at": null,
+    "once": false,
+    "params": {
+      "name": "notes-pad"
+    },
+    "plan": {
+      "apply": [
+        {
+          "body": {},
+          "method": "POST",
+          "path": "/api/apps/notes-pad/disable"
+        }
+      ],
+      "undo": null
+    },
+    "progress": null,
+    "raised_on_person_turn": false,
+    "reason": "you asked for it",
+    "reported_status": null,
+    "result": null,
+    "revision": 1,
+    "risk": "tighten",
+    "run_at_local": null,
+    "scope": null,
+    "session_key": "dashboard:chat-1",
+    "slot_key": "chat-1",
+    "status": "pending",
+    "timezone": null,
+    "title": "Turn off app notes-pad",
+    "undo_evidence": [],
+    "undo_label": "undo",
+    "undo_unavailable_reason": null,
+    "widen": false
+  },
+  {
+    "after": null,
+    "before": {
+      "bundle_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "code_files": [
+        "scripts/run.sh"
+      ],
+      "description": "A fake skill",
+      "files": [
+        "SKILL.md",
+        "scripts/run.sh"
+      ],
+      "installed": false,
+      "key": "fakeprov/fake-skill",
+      "registry_name": "Fake Registry",
+      "skill_name": "Fake Skill"
+    },
+    "changes": [
+      {
+        "after": "Fake Skill",
+        "field": "skill_name",
+        "label": "Skill"
+      },
+      {
+        "after": "A fake skill",
+        "field": "description",
+        "label": "Description"
+      },
+      {
+        "after": "Fake Registry: fake-skill",
+        "field": "skill_from",
+        "label": "Source"
+      },
+      {
+        "after": "added",
+        "field": "skill_file",
+        "label": "SKILL.md"
+      },
+      {
+        "after": "added_runs_code",
+        "field": "skill_file",
+        "label": "scripts/run.sh"
+      }
+    ],
+    "context": {},
+    "created_at": 1798753808.332359,
+    "dismissed": false,
+    "editable": [],
+    "error": null,
+    "evidence": [],
+    "expires_at": 1798840208.332359,
+    "finished_at": null,
+    "id": "cc_vL-GAwAaf90uEd-_",
+    "inflight": null,
+    "kind": "skill.install",
+    "next_run_at": null,
+    "once": false,
+    "params": {
+      "provider": "fakeprov",
+      "skill_id": "fake-skill"
+    },
+    "plan": {
+      "apply": [
+        {
+          "body": {
+            "bundle_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "overwrite": false,
+            "provider": "fakeprov",
+            "skill_id": "fake-skill"
+          },
+          "method": "POST",
+          "path": "/api/skills/-/discover/install"
+        }
+      ],
+      "undo": null
+    },
+    "progress": null,
+    "raised_on_person_turn": false,
+    "reason": "you asked for it",
+    "reported_status": null,
+    "result": null,
+    "revision": 1,
+    "risk": "code_exec",
+    "run_at_local": null,
+    "scope": null,
+    "session_key": "dashboard:chat-1",
+    "slot_key": "chat-1",
+    "status": "pending",
+    "timezone": null,
+    "title": "Install skill Fake Skill",
+    "undo_evidence": [],
+    "undo_label": "undo",
+    "undo_unavailable_reason": null,
+    "widen": false
+  },
+  {
+    "after": null,
+    "before": {
+      "installed": true,
+      "read_only": false
+    },
+    "changes": [
+      {
+        "after": "removed",
+        "before": "installed",
+        "field": "skill_state",
+        "label": "Skill"
+      },
+      {
+        "after": "fakeprov/fake-skill",
+        "field": "skill_folder",
+        "label": "Folder"
+      }
+    ],
+    "context": {},
+    "created_at": 1798753808.3326006,
+    "dismissed": false,
+    "editable": [],
+    "error": null,
+    "evidence": [],
+    "expires_at": 1798840208.3326006,
+    "finished_at": null,
+    "id": "cc_a0-jDlaLF7BmuBaT",
+    "inflight": null,
+    "kind": "skill.remove",
+    "next_run_at": null,
+    "once": false,
+    "params": {
+      "name": "fakeprov/fake-skill"
+    },
+    "plan": {
+      "apply": [
+        {
+          "body": null,
+          "method": "DELETE",
+          "path": "/api/skills/fakeprov/fake-skill"
+        }
+      ],
+      "undo": null
+    },
+    "progress": null,
+    "raised_on_person_turn": false,
+    "reason": "you asked for it",
+    "reported_status": null,
+    "result": null,
+    "revision": 1,
+    "risk": "tighten",
+    "run_at_local": null,
+    "scope": null,
+    "session_key": "dashboard:chat-1",
+    "slot_key": "chat-1",
+    "status": "pending",
+    "timezone": null,
+    "title": "Remove skill fakeprov/fake-skill",
+    "undo_evidence": [],
+    "undo_label": "undo",
+    "undo_unavailable_reason": "skill_files_not_kept",
+    "widen": false
+  },
+  {
+    "after": null,
+    "before": {
+      "app_name": "demo-plugin",
+      "digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "installed": false,
+      "mcp_servers": [
+        {
+          "command": "node server.js --port …",
+          "name": "notes"
+        }
+      ],
+      "skills": [
+        "search-notes"
+      ],
+      "source": "/work/src/demo-plugin",
+      "trust_needed": true,
+      "unmapped": [
+        {
+          "kind": "hooks",
+          "reason": "not supported"
+        }
+      ]
+    },
+    "changes": [
+      {
+        "after": "/work/src/demo-plugin",
+        "field": "plugin_folder",
+        "label": "Folder"
+      },
+      {
+        "after": "demo-plugin",
+        "field": "app_name",
+        "label": "App"
+      },
+      {
+        "after": "search-notes",
+        "field": "plugin_skill",
+        "label": "Skill"
+      },
+      {
+        "after": "notes: node server.js --port …",
+        "field": "plugin_server",
+        "label": "MCP server"
+      },
+      {
+        "after": "hooks: not supported",
+        "field": "plugin_not_imported",
+        "label": "Not imported"
+      },
+      {
+        "after": "demo-plugin",
+        "field": "app_trust",
+        "label": "Code from"
+      }
+    ],
+    "context": {},
+    "created_at": 1798753808.3332925,
+    "dismissed": false,
+    "editable": [],
+    "error": null,
+    "evidence": [],
+    "expires_at": 1798840208.3332925,
+    "finished_at": null,
+    "id": "cc_TaEoq9Iy11dovLZ9",
+    "inflight": null,
+    "kind": "plugin.import",
+    "next_run_at": null,
+    "once": false,
+    "params": {
+      "source_path": "src/demo-plugin"
+    },
+    "plan": {
+      "apply": [
+        {
+          "body": {
+            "expected_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "name": "demo-plugin",
+            "source_path": "/work/src/demo-plugin",
+            "workspace": null
+          },
+          "method": "POST",
+          "path": "/api/apps/import-plugin"
+        },
+        {
+          "body": {},
+          "method": "POST",
+          "path": "/api/security/trusted-apps/demo-plugin"
+        },
+        {
+          "body": {},
+          "method": "POST",
+          "path": "/api/apps/demo-plugin/enable"
+        }
+      ],
+      "undo": null
+    },
+    "progress": null,
+    "raised_on_person_turn": false,
+    "reason": "you asked for it",
+    "reported_status": null,
+    "result": null,
+    "revision": 1,
+    "risk": "widen",
+    "run_at_local": null,
+    "scope": null,
+    "session_key": "dashboard:chat-1",
+    "slot_key": "chat-1",
+    "status": "pending",
+    "timezone": null,
+    "title": "Import plugin demo-plugin as an app",
+    "undo_evidence": [],
+    "undo_label": "undo",
+    "undo_unavailable_reason": null,
+    "widen": false
+  }
+]

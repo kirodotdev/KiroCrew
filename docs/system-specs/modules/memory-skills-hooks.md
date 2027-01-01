@@ -10439,6 +10439,42 @@ dashboard action. The install writes the bundle into a staging directory beside 
 instruction file and reports the sibling file list so the agent knows when the
 in-context copy is not sufficient rather than trying and failing.
 
+**An agent asks for an install through a card.** `propose_change` raises
+`skill.install {provider, skill_id, name?}` and `skill.remove {name}`
+(`change_card_skill_kinds.py`); the person's press is the dashboard request the
+install route admits, so installing stays a deliberate dashboard action. The
+gateway fetches the bundle the install route would fetch, from the same provider, and
+digests it the way that route does (`dashboard/skill_card_readers.py`); the card lists
+every file as `added` (`added, runs code` for a script; past the first 50 files only
+the scripts, then a count), `code_exec` when any file is a
+script or not a document, and refuses
+`already_installed` (a card never overwrites). Its one step is
+`POST /api/skills/-/discover/install` with that `bundle_sha256` and `overwrite: false`,
+so a bundle that changed since the preview is refused 409 `bundle_changed`. Undo is
+`DELETE /api/skills/{key}` of the key the install answered, refused once the folder's
+fingerprint differs from what the apply left (an edit since). `skill.remove {name}`
+acts on the one skill the Skills page lists with that key or that name
+(`skill_card_readers._keys_listed_as`): it refuses a name more than one listed skill
+has, as a key or a name, and a folder that holds no skill (`not_found`), and its card
+names the folder it deletes (`skill_folder`). It is
+`tighten`, refuses a skill managed on disk (`read_only_skill`) and has no Undo
+(`skill_files_not_kept`); its snapshot carries the folder's fingerprint, so an edit
+between the preview and the press refuses the press (`changed_since_preview`). The
+delete compares again under `_SKILL_WRITE_LOCK`, right before it removes the folder:
+the card's parent arms the fingerprint the card read (the read after the apply for an
+install's Undo, the preview's read for a removal), and the DELETE handler
+(`prompts_skill_edits._delete_as_carded`) answers `409 changed_since_apply` or
+`changed_since_preview` when the folder's `folder_fingerprint` differs, so a
+Skills-page save that lands after the press's own check is kept. The fingerprint is
+`plugin_import_checks.tree_digest`: each file's contents and run bit, and each link
+by where it points, so a link added to the folder or a script made runnable refuses
+the delete like an edit. One `lstat` decides whether the folder is there: a link or a
+junction in its place is not the folder, the same as a missing one. Both routes are in `change_card_catalog.HOOKED_ROUTES` and not
+in `MEMORY_ROUTES`; the delete's key spans segments
+(`change_card_catalog.MULTI_SEGMENT_ROUTES`). A Shared Crew teammate's removal press, or
+Undo of an install, is refused by the `library.delete` owner rule, as the Skills
+page's delete is. Pinned by `test/test_change_card_skill_kinds.py`.
+
 **Both tools label their output untrusted**, because a registry publisher's text
 reaches the model verbatim: `skill_fetch` prefixes the body, and `skill_discover`
 leads with the label. The gateway's `_redact_external` scrubs credential shapes,
@@ -11888,8 +11924,13 @@ refuses a bot deleted since, and a folder that now resolves elsewhere than the c
 showed. The folder check runs in the store, where it resolves the folder
 (`ScriptHookStore.create(..., confirmed_folder=True)` raises `hook_scope.FolderMoved`),
 and the value that passed is the value saved: no second resolution after the handler's
-waits can widen the scope to another tree. The card offers no Undo
-(`change_card_catalog_plans.offers_no_undo`): the Hooks tab edits, switches off and deletes the hook.
+waits can widen the scope to another tree. The card's Undo deletes the hook the create
+returned (`change_card_undo_plans`) through `DELETE /api/hooks/{hook_id}`, hooked for it,
+only while the hook still has the fingerprint the post-apply read recorded: every field
+the Hooks tab edits, never the run record a firing updates
+(`undo_identity_guard.hook_fingerprint`). `ScriptHookStore.delete(..., still=...)` judges
+it under the store's mutex, so a hook edited since is kept and the route answers
+`409 changed_since_apply`. The Hooks tab edits, switches off and deletes the hook as before.
 
 Where a Hooks-page hook fires is `kiro_crew.hook_scope`, a stdlib-only module outside
 this package that its owners import at call time: the `scope_bot` / `scope_folder`

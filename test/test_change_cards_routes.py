@@ -1208,7 +1208,7 @@ def test_a_manual_save_the_hook_cannot_capture_reaches_the_route_unrecorded(
         (
             "trust.app",
             {"name": "clock", "repository": "example/clock"},
-            {"trusted": False},
+            {"trusted": False, "known": True, "repository": "example/clock"},
             {},
             "POST",
             "/api/security/trusted-apps/clock",

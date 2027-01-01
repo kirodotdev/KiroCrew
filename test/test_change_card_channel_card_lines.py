@@ -25,7 +25,12 @@ from kiro_crew.messaging.cards import Platform, gateway_link
 CHAT = gateway_link("http://127.0.0.1:7777/chat?slot=s1", "Open in dashboard")
 PLATFORMS = [Platform.SLACK, Platform.DISCORD]
 _LOCALE = Path(__file__).resolve().parents[1] / "website/src/i18n/locales/en.manual.json"
-WORDS = json.loads(_LOCALE.read_text(encoding="utf-8"))["components"]["changeCards"]
+WORDS = {
+    key: text.replace("{{productName}}", "Kiro Crew") if isinstance(text, str) else text
+    for key, text in json.loads(_LOCALE.read_text(encoding="utf-8"))["components"][
+        "changeCards"
+    ].items()
+}
 _RESTART = {"method": "POST", "path": "/api/sessions/restart", "body": {}}
 _STUB = {"method": "POST", "path": "/api/mcp-gateway/servers/stub", "body": {"stub": True}}
 _SAVE = {"method": "POST", "path": "/api/mcp-gateway/servers", "body": {}}
@@ -199,6 +204,9 @@ def test_a_card_that_runs_code_and_widens_shows_both_warnings(platform) -> None:
     shown = _read(card, platform)
     assert WORDS["risk_code_exec"] in shown
     assert WORDS["risk_widen"] in shown
+    # A Crew reached from another computer runs the code where it runs, not where the
+    # card is read.
+    assert "the computer that runs Kiro Crew" in shown
 
 
 def test_both_warnings_stand_above_slacks_buttons() -> None:
