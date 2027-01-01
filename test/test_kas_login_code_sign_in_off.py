@@ -466,6 +466,36 @@ async def test_the_terminal_says_how_many_were_hidden_when_sign_in_finishes(
     assert "Signed in to Kiro Crew" in output
 
 
+@pytest.mark.asyncio
+async def test_the_terminal_says_how_many_were_hidden_when_it_picks_a_profile(
+    tmp_path, monkeypatch, capsys
+):
+    from test_cli_kas_login import _FakeService
+
+    from kiro_crew.auth import service
+
+    choice = {
+        "status": "choose_profile",
+        "profiles": [{"arn": _US, "name": "US"}, {"arn": _FRA, "name": "Frankfurt"}],
+        "selected": _US,
+        "hidden_profiles": 1,
+    }
+    monkeypatch.setattr(_FakeService, "polls", [choice, {"status": "authorized"}])
+    monkeypatch.setattr(_FakeService, "begun", [])
+    monkeypatch.setattr(_FakeService, "picks", [])
+    monkeypatch.setattr(_FakeService, "closed", 0)
+    monkeypatch.setattr(service, "KasLoginService", _FakeService)
+    monkeypatch.setattr(cli_kas_login, "POLL_INTERVAL_SECS", 0)
+    assert (
+        await cli_kas_login._run_device_login(
+            TokenStore(tmp_path), provider="idc", start_url=_START, region="us-east-1"
+        )
+        == 0
+    )
+    output = capsys.readouterr().out
+    assert output.count("don't allow sign-in with a code are hidden (1)") == 1
+
+
 def test_the_terminal_says_how_many_are_hidden(capsys):
     cli_kas_login._say_hidden({"hidden_profiles": 2})
     assert "don't allow sign-in with a code are hidden (2)" in capsys.readouterr().out
