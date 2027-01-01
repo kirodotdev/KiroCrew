@@ -107,7 +107,6 @@ def post_compaction_parts(
     native_launch_sources: Collection[str],
     query_text: str = "",
     steering_off: frozenset[str] = frozenset(),
-    soul_voice: bool = False,
     auto_language: str = "",
     spawns_forbidden: bool = False,
     history: Mapping[str, str] | None = None,
@@ -122,8 +121,7 @@ def post_compaction_parts(
     activity index, the skills index (same gate and glob restriction as session
     start), the owner's preferences and the learned-lessons block (same store,
     gates and budgets as session start, ranked against *query_text*, the user's
-    own text for this turn), the CURRENT reply-style preferences (less the style
-    level for a *soul_voice* Bot), the Claude Code
+    own text for this turn), the CURRENT reply-style preferences, the Claude Code
     backend's steering resources (same gate as session start) and the CURRENT
     folder steering. The caller re-injects the UI language, the orientation parts (user
     profile, workspace, docs), a Bot's operating mode and the member section, the last
@@ -236,7 +234,6 @@ def post_compaction_parts(
     _prefs = (
         _sections._build_response_preferences_section(
             load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c),
-            soul_voice=soul_voice,
             auto_language=auto_language,
         )
         if _sections._response_preferences_apply(session_key or "", runtime_source)

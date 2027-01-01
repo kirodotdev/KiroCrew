@@ -874,9 +874,12 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
     memberSoul: (slug: string, member: string) =>
       fetch(
         '/api/members/' + encodeURIComponent(slug) + '/soul?member=' + encodeURIComponent(member),
-      ).then(j) as Promise<{ soul: string; voice: boolean; max_chars: number }>,
-    saveMemberSoul: (slug: string, member: string, soul: string, voice: boolean) =>
-      put('/api/members/' + encodeURIComponent(slug) + '/soul', { member, soul, voice }).then(j) as Promise<{ ok: boolean }>,
+      ).then(j) as Promise<{ soul: string; enabled: boolean | null; enabled_default: boolean; default_soul: string; max_chars: number }>,
+    // `enabled`: whether any Focus reaches the prompt (`null`: never set, so
+    // `enabled_default` decides); on with no `soul` text, it is `default_soul`.
+    // `enabled` undefined: the key is left out, so the stored switch is kept.
+    saveMemberSoul: (slug: string, member: string, soul: string, enabled?: boolean | null) =>
+      put('/api/members/' + encodeURIComponent(slug) + '/soul', enabled === undefined ? { member, soul } : { member, soul, enabled }).then(j) as Promise<{ ok: boolean }>,
     // A Bot's channel connections (Profile card > Channels, behind the
     // slack_v2 preview, which needs mcp_events). Owner only; writes from the gateway's own machine
     // only. A read never carries a token, only whether one is stored.

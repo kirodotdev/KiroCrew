@@ -326,14 +326,17 @@ Click the face on the Profile card to change the Bot's avatar there:
 pick in the avatar builder, and **Apply** saves it, with no editor to open.
 
 Each Bot has its own **Focus**, in the crew editor's Focus section: what the
-Bot pays attention to and how it replies, in your words, up to 4,000
-characters. It is added to the Bot's prompt as a description, not a rule, so
-the Bot's permanent rules come first. With **Use this in place of the reply
-style** on, the Bot replies the way its Focus says instead of the reply style
-in Settings; your reply language still applies. Off, it uses the Settings
-reply style like every other chat. Only you can write a Bot's Focus; empty
-text removes it. (This section was called Soul before; what you saved there
-is kept.)
+Bot values, in your words, up to 4,000 characters. Its rules say what it may
+do; where they leave a choice, it chooses by its Focus. Safety rules and its
+permanent rules still come first, and it never changes how the Bot talks: the
+reply style in Settings always applies. The switch **Use a focus** says
+whether any Focus reaches the Bot's prompt: on, the Bot follows your text, or,
+when your text is empty, the default Focus shown under the switch; off, it gets
+no Focus. A switch you never set follows Kiro Crew's default, which is on; turn it off
+to give the Bot no Focus.
+Only you can write a Bot's Focus. While your text is saved, the Bot does not
+read the project folder's `SOUL.md`. (This section was called Soul before;
+what you saved there is kept, and stays on.)
 
 Renaming changes only the name a Bot shows: its agent name, short name,
 chat, schedules and memory stay where they are, and `--display-name=` goes

@@ -423,16 +423,36 @@ def _resolve_member(cfg: Any, member: str, *, strict: bool) -> tuple[str, str, A
     return member, alias, crew
 
 
-def member_soul(member: str, *, member_is_id: bool) -> tuple[str, bool]:
-    """``(text, voice)`` of the Soul of the member a turn runs as.
+#: Whether a Bot whose owner never set its Focus switch has its Focus on, so such a
+#: Bot follows its own text or the default Focus. A stored choice, on or off, is
+#: never overridden by this.
+FOCUS_ON_WHEN_UNSET = True
 
-    Resolved as :func:`build_member_section` resolves it (*member_is_id* is its
-    ``strict``), so a turn whose member section carries no Soul is never told its
-    Soul replaces the reply style. ``("", False)`` for no member, one that does not
-    resolve, or one with no Soul of its own. Blocking file IO.
+
+def default_member_soul() -> str:
+    """The default Focus: what a Bot with its Focus switch on and no Focus text of
+    its own follows."""
+    return _prompt("conductor.soul_default")
+
+
+def effective_member_soul(text: str, enabled: bool | None) -> str:
+    """The Focus that reaches a Bot's prompt: none while its switch is off (*enabled*
+    ``None`` is unset and takes :data:`FOCUS_ON_WHEN_UNSET`); else its own *text*,
+    or the default Focus when it has none."""
+    on = FOCUS_ON_WHEN_UNSET if enabled is None else enabled
+    return (text or default_member_soul()) if on else ""
+
+
+def member_soul(member: str, *, member_is_id: bool) -> str:
+    """The own Focus text of the member a turn runs as, whatever its switch says.
+
+    It decides whether the folder's ``SOUL.md`` is left out. Resolved as
+    :func:`build_member_section` resolves it (*member_is_id* is its ``strict``).
+    ``""`` for no member, one that does not resolve, one with no text of its own,
+    or one whose text the payload scrub empties. Blocking file IO.
     """
     if not member:
-        return "", False
+        return ""
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.config import load_memo
     from kiro_crew.members import read_member_soul
@@ -444,13 +464,11 @@ def member_soul(member: str, *, member_is_id: bool) -> tuple[str, bool]:
             strict=member_is_id,
         )
     except (ctx.MemberSlugError, ValueError):
-        return "", False
-    text, voice = read_member_soul(slug, name)
-    # The section shows the scrubbed text and skips an empty one; a Soul the scrub
-    # empties must not drop the reply style with nothing in its place.
+        return ""
+    text, _enabled = read_member_soul(slug, name)
     if not _markers._scrub_member_payload(text).strip():
-        return "", False
-    return text, voice
+        return ""
+    return text
 
 
 def build_member_section(
@@ -461,7 +479,7 @@ def build_member_section(
     desk_withheld: bool = False,
     dispatch_mounted: bool | None = None,
     briefing_out: list[str] | None = None,
-    soul_override: tuple[str, bool] | None = None,
+    soul_override: tuple[str, bool | None] | None = None,
     dashboard_state: Any = None,
     crew_text_out: list[str] | None = None,
     own_library: bool = True,
@@ -587,7 +605,11 @@ def build_member_section(
     goals = _read_goal_block(slug, member)
     from kiro_crew.members import read_member_soul
 
-    soul, soul_voice = read_member_soul(slug, member) if soul_override is None else soul_override
+    own_soul = read_member_soul(slug, member) if soul_override is None else soul_override
+    soul = effective_member_soul(*own_soul)
+    # The default Focus is Kiro Crew's own text, not the owner's: it rides on top
+    # of the essentials cap, like every other block the product writes.
+    default_soul = bool(soul) and not own_soul[0]
     from kiro_crew.member_mate_tools import binding_has_file_write, binding_has_mate_tools
 
     has_mate_tools = binding_has_mate_tools(crew, crew_key)
@@ -677,7 +699,13 @@ def build_member_section(
             + (_prompt(off_key) if off_key else "")
         )
 
-    parts = ["\n".join(identity)]
+    # The Focus opens the section: the values the Bot chooses by wherever the
+    # rules after it leave a choice. Its header keeps the rules above it; data
+    # the user wrote, never a rule, and never how the Bot talks.
+    parts = [_prompt("conductor.soul_head") + soul + "\n\n"] if soul else []
+    if default_soul and crew_text_out is not None:
+        crew_text_out.append(parts[0])
+    parts.append("\n".join(identity))
     if not desk_withheld:
         parts.append("\n\n")
         parts.append(
@@ -725,12 +753,6 @@ def build_member_section(
             else "conductor.goal_readings_no_tools"
         )
         parts.append(_fill("conductor.goals_head", readings=readings) + goals)
-    if soul:
-        # Below the rules and goals, so both outrank it; data the user wrote, not a
-        # rule. With its voice switch on, the turn leaves out the global reply style
-        # (member_soul_voice), and the header says the Soul takes its place.
-        voice = _prompt("conductor.soul_voice") if soul_voice else ""
-        parts.append(_fill("conductor.soul_head", voice=voice) + soul)
     # Where the span a delivery acknowledges apart begins: the briefing, else the
     # ``[DASHBOARD]`` block. Nothing is appended between the two.
     volatile_from: int | None = None
@@ -805,7 +827,7 @@ def build_v2_essentials(
     briefing_out: list[str] | None = None,
     loads_project_memory: bool = False,
     user_memory_loaded: frozenset[str] = frozenset(),
-    soul_override: tuple[str, bool] | None = None,
+    soul_override: tuple[str, bool | None] | None = None,
     own_library: bool = True,
     own_worker: bool = False,
     recalls: bool = True,
@@ -816,7 +838,7 @@ def build_v2_essentials(
     ``recalls`` says whether the session's agent can call ``memory_recall``; the
     on-demand memory note names it and is left out otherwise.
 
-    ``soul_override``, when given, is a Soul save's candidate ``(text, voice)``,
+    ``soul_override``, when given, is a Soul save's candidate ``(text, enabled)``,
     built in place of the stored Soul so the save can be refused when it would
     push the envelope over its cap.
 
@@ -931,11 +953,12 @@ def build_v2_essentials(
     # A prompt Kiro Crew writes for its own agent (a conductor's charter) is not
     # the user's to trim, so it rides on top of the cap the rest shares.
     generated_sources: set[str] = set()
-    # A Bot with a Soul of its own has it in its member section, so the folder's
-    # SOUL.md (shared by every Bot working there) is left out for it.
+    # A Bot with Focus text of its own leaves out the folder's SOUL.md (shared by
+    # every Bot working there). It reads the own text, whatever the switch says,
+    # so a Bot on the default Focus still reads the folder's SOUL.md.
     project_soul = not (
-        soul_override if soul_override is not None else member_soul(owner, member_is_id=True)
-    )[0]
+        soul_override[0] if soul_override is not None else member_soul(owner, member_is_id=True)
+    )
     documents = documents_for_member(
         template,
         project,

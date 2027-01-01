@@ -8,8 +8,12 @@ import { membersRosterQuery } from '../../api/membersQuery'
 import { i18nT } from '../../i18n/t'
 import { useHeldReadError } from '../../utils/queryReadFailed'
 
-/** The Bot editor's Soul section: who this Bot is and, with the switch on, how it
- *  talks in place of the reply style set in Settings. Its own Save, like the
+/** The Bot editor's Focus section (stored as its Soul): the values this Bot
+ *  chooses by where its rules leave a choice. It never sets how the Bot talks.
+ *  The switch says whether any Focus reaches the prompt: on, the text here, or
+ *  the default Focus shown under it when the text is empty. A switch the owner
+ *  never set reads `enabled: null` and shows the shipped default; only a flip
+ *  stores a choice, so a later change of that default never overrides one. Its own Save, like the
  *  memory cards, because it is stored apart from the Bot's config
  *  (`PUT /api/members/{slug}/soul`, owner only).
  *
@@ -36,7 +40,10 @@ export default function CrewSoulCard({ member, onDirtyChange }: {
     refetchOnMount: 'always',
   })
   // The person's unsaved text and switch, or null while they match the server.
-  const [draft, setDraft] = useState<{ soul: string; voice: boolean } | null>(null)
+  // `touched`: the owner flipped the switch in this draft. Only then does the
+  // save send it; a text-only save sends none, so the gateway keeps the stored
+  // switch and refuses the save (409) if another tab changed it meanwhile.
+  const [draft, setDraft] = useState<{ soul: string; enabled: boolean | null; touched: boolean } | null>(null)
   const dirtySignal = useRef(onDirtyChange)
   dirtySignal.current = onDirtyChange
   useEffect(() => { dirtySignal.current?.(draft !== null) }, [draft])
@@ -46,10 +53,15 @@ export default function CrewSoulCard({ member, onDirtyChange }: {
   useEffect(() => () => { if (savedTimer.current) clearTimeout(savedTimer.current) }, [])
 
   const save = useMutation({
-    mutationFn: (value: { soul: string; voice: boolean }) => api.saveMemberSoul(slug, member, value.soul, value.voice),
+    mutationFn: (value: { soul: string; enabled: boolean | null; touched: boolean }) =>
+      api.saveMemberSoul(slug, member, value.soul, value.touched ? value.enabled : undefined),
     onSuccess: (_result, value) => {
       // Keep text typed while the save was in flight (same rule as MemoryDocCard).
-      setDraft(prev => (prev && prev.soul === value.soul && prev.voice === value.voice ? null : prev))
+      setDraft(prev => {
+        if (!prev || prev.enabled !== value.enabled) return prev
+        if (prev.soul === value.soul && prev.touched === value.touched) return null
+        return value.touched ? { ...prev, touched: false } : prev
+      })
       setSaved(true)
       savedTimer.current = setTimeout(() => setSaved(false), 2000)
       void queryClient.invalidateQueries({ queryKey })
@@ -57,13 +69,13 @@ export default function CrewSoulCard({ member, onDirtyChange }: {
   })
 
   const maxChars = soul.data?.max_chars ?? 4000
-  // A Bot with no Soul yet starts with the switch on: the owner asked that a
-  // Bot's Soul set how it talks; they turn it off to keep the Settings style.
-  const value = draft ?? { soul: soul.data?.soul ?? '', voice: soul.data?.soul ? soul.data.voice : true }
+  const value = draft ?? { soul: soul.data?.soul ?? '', enabled: soul.data?.enabled ?? null, touched: false }
+  const switchOn = value.enabled ?? soul.data?.enabled_default ?? false
+  const defaultSoul = soul.data?.default_soul ?? ''
   const editable = soul.isSuccess && !soul.isFetching
   const charCount = Array.from(value.soul).length
   const tooLong = charCount > maxChars
-  const edit = (next: Partial<{ soul: string; voice: boolean }>) => setDraft({ ...value, ...next })
+  const edit = (next: Partial<{ soul: string; enabled: boolean | null; touched: boolean }>) => setDraft({ ...value, ...next })
   const readError = soul.error ?? rosterError ?? (roster.isSuccess && !slug ? new Error(i18nT('crewEditorNext.soul_no_bot')) : null)
 
   return (
@@ -92,19 +104,32 @@ export default function CrewSoulCard({ member, onDirtyChange }: {
         {i18nT('crewEditorNext.soul_count', { used: charCount, max: maxChars })}
       </span>
       <div className="flex items-start justify-between gap-3">
-        <label htmlFor="next-soul-voice" className="flex min-w-0 flex-col gap-0.5">
-          <span className="text-[13px] text-text">{i18nT('crewEditorNext.soul_voice_label')}</span>
-          <span id="next-soul-voice-hint" className="text-[11px] text-muted">{i18nT('crewEditorNext.soul_voice_hint')}</span>
+        <label htmlFor="next-soul-enabled" className="flex min-w-0 flex-col gap-0.5">
+          <span className="text-[13px] text-text">{i18nT('crewEditorNext.soul_enabled_label')}</span>
+          <span id="next-soul-enabled-hint" className="text-[11px] text-muted">{i18nT(!switchOn && value.soul.trim() ? 'crewEditorNext.soul_enabled_off_hint' : 'crewEditorNext.soul_enabled_hint')}</span>
         </label>
         <Toggle
-          id="next-soul-voice"
-          checked={value.voice}
-          onChange={voice => edit({ voice })}
-          disabled={!editable || !value.soul.trim()}
-          describedBy="next-soul-voice-hint"
-          label={i18nT('crewEditorNext.soul_voice_label')}
+          id="next-soul-enabled"
+          checked={switchOn}
+          onChange={enabled => edit({ enabled, touched: true })}
+          disabled={!editable}
+          describedBy="next-soul-enabled-hint"
+          label={i18nT('crewEditorNext.soul_enabled_label')}
         />
       </div>
+      {/* Reference text, not a field: shown only while the switch is on and the
+          box above is empty, the one case where it is what the Bot follows. */}
+      {defaultSoul && switchOn && !value.soul.trim() && (
+        <div className="flex flex-col gap-1" data-testid="next-soul-default">
+          <span className="text-[11px] font-medium text-muted">{i18nT('crewEditorNext.soul_default_caption')}</span>
+          <p
+            className="m-0 whitespace-pre-wrap border-l-2 border-border pl-3 text-[12px] leading-relaxed text-muted"
+            data-testid="next-soul-default-text"
+          >
+            {defaultSoul}
+          </p>
+        </div>
+      )}
       {/* No hand-off: a failed save leaves the Soul draft only in this
           textarea, and the hand-off navigates to /chat and would discard it
           along with the open editor's other unsaved edits. */}

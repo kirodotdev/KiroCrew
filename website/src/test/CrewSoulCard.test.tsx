@@ -22,7 +22,7 @@ import { MEMBERS_ROSTER_QUERY_KEY } from '../api/membersQuery'
 
 beforeEach(() => {
   H.api.members.mockReset()
-  H.api.memberSoul.mockReset().mockResolvedValue({ soul: '', voice: false, max_chars: 4000 })
+  H.api.memberSoul.mockReset().mockResolvedValue({ soul: '', enabled: null, enabled_default: false, default_soul: '', max_chars: 4000 })
 })
 
 describe('CrewSoulCard after a failed roster read', () => {

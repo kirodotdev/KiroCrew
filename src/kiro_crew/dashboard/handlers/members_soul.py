@@ -1,8 +1,8 @@
 """A Bot's own Soul: ``GET`` and ``PUT /api/members/{slug}/soul``.
 
 The owner-gated read and the one write path for the Soul layer
-(:func:`kiro_crew.members.write_member_soul`): who the Bot is and, with its voice
-switch on, how it talks in place of the global reply style. Same gates as the
+(:func:`kiro_crew.members.write_member_soul`): the values the Bot chooses by where
+its rules leave it a choice. Same gates as the
 permanent rules (:mod:`kiro_crew.dashboard.handlers.members_rules`): app tokens
 are refused, only the owner reads or writes, the body names the exact Bot the slug
 belongs to, and a slug two Bots share is refused rather than guessed.
@@ -54,7 +54,10 @@ async def api_member_soul_get(request: web.Request) -> web.Response:
 
     ``member`` (query, REQUIRED) is the exact Bot name, as on the rules read: the
     slug is lossy, and the name-scoped read keeps a colliding slug from showing
-    another Bot's Soul. No Soul reads as ``{"soul": "", "voice": false}``.
+    another Bot's Soul. No Soul reads as ``{"soul": "", "enabled": null}``.
+    ``enabled`` is the owner's Focus switch, ``null`` when never set, which then
+    takes ``enabled_default``; ``default_soul`` is the default Focus, which a Bot
+    with its switch on and no text of its own follows.
     """
     denied = await _deny_app_caller(request, "members.soul")
     if denied is not None:
@@ -70,20 +73,32 @@ async def api_member_soul_get(request: web.Request) -> web.Response:
     member = request.query.get("member", "")
     if not members_mod.is_dispatchable_member_name(member):
         return _soul_refusal("member query parameter required", "missing_member")
-    soul, voice = await asyncio.to_thread(members_mod.read_member_soul, slug, member)
+    from kiro_crew.context_assembly.member import FOCUS_ON_WHEN_UNSET, default_member_soul
+
+    soul, enabled = await asyncio.to_thread(members_mod.read_member_soul, slug, member)
     _soul_audit(request, "members.soul.read", slug)
     return web.json_response(
-        {"slug": slug, "soul": soul, "voice": voice, "max_chars": members_mod.MEMBER_SOUL_MAX_CHARS}
+        {
+            "slug": slug,
+            "soul": soul,
+            "enabled": enabled,
+            "enabled_default": FOCUS_ON_WHEN_UNSET,
+            "default_soul": default_member_soul(),
+            "max_chars": members_mod.MEMBER_SOUL_MAX_CHARS,
+        }
     )
 
 
 async def api_member_soul_put(request: web.Request) -> web.Response:
     """PUT /api/members/{slug}/soul — write a Bot's own Soul.
 
-    Body ``{"member": <exact name>, "soul": <text>, "voice": <bool>}``. ``soul`` is
-    required (absent is not empty); ``""`` clears the Soul, and the Bot reads its
-    folder's ``SOUL.md`` and the global reply style again. Over-cap text is refused
-    with 400, never cut.
+    Body ``{"member": <exact name>, "soul": <text>, "enabled": <bool or null>}``.
+    ``soul`` is required (absent is not empty); ``""`` with no ``enabled`` choice
+    clears the Soul, and the Bot reads its folder's ``SOUL.md`` again. Over-cap text is refused
+    with 400, never cut. A body with no ``enabled`` key (a client that predates the
+    switch) keeps the stored switch, empty text included, so it never turns an
+    explicit off back into the default. A ``voice`` field, which such a client still
+    sends, is ignored: a Focus never sets how the Bot talks.
     """
     denied = await _deny_app_caller(request, "members.soul")
     if denied is not None:
@@ -110,11 +125,18 @@ async def api_member_soul_put(request: web.Request) -> web.Response:
     if "soul" not in body:
         return _soul_refusal("soul field required", "missing_soul")
     soul = body["soul"]
-    voice = body.get("voice", False)
+    # null: the owner made no choice, and the shipped default decides. Absent: a
+    # client that predates the switch. It keeps the stored switch, and is refused
+    # if that switch changes before the write.
+    keep_enabled = "enabled" not in body
+    if keep_enabled:
+        _stored_text, enabled = await asyncio.to_thread(members_mod.read_member_soul, slug, member)
+    else:
+        enabled = body.get("enabled")
     if not isinstance(soul, str):
         return _soul_refusal("soul must be a string", "invalid_soul")
-    if not isinstance(voice, bool):
-        return _soul_refusal("voice must be true or false", "invalid_voice")
+    if enabled is not None and not isinstance(enabled, bool):
+        return _soul_refusal("enabled must be true, false or null", "invalid_enabled")
     if len(soul) > members_mod.MEMBER_SOUL_MAX_CHARS:
         return _soul_refusal(
             f"soul exceeds {members_mod.MEMBER_SOUL_MAX_CHARS} characters", "soul_too_long"
@@ -158,7 +180,7 @@ async def api_member_soul_put(request: web.Request) -> web.Response:
             # An empty override dict makes this the validator pass: the largest
             # envelope any harness can build, as a profile save measures.
             profile_overrides={},
-            soul_override=(soul.strip(), bool(soul.strip()) and voice),
+            soul_override=(soul.strip(), enabled),
         )
 
     try:
@@ -167,7 +189,18 @@ async def api_member_soul_put(request: web.Request) -> web.Response:
         return _soul_refusal(str(exc), "essential_context_invalid")
     try:
         await asyncio.to_thread(
-            members_mod.write_member_soul, slug, member=member, text=soul, voice=voice
+            members_mod.write_member_soul,
+            slug,
+            member=member,
+            text=soul,
+            enabled=enabled,
+            keep_enabled=keep_enabled,
+        )
+    except members_mod.MemberSoulChanged:
+        return _soul_refusal(
+            "the Focus switch changed while saving; reload and save again",
+            "soul_changed",
+            status=409,
         )
     except ValueError:
         return _soul_refusal(
@@ -178,8 +211,8 @@ async def api_member_soul_put(request: web.Request) -> web.Response:
         return _soul_refusal("could not save the Focus", "soul_write_failed", status=500)
     _soul_audit(request, "members.soul.write", slug)
     # A warm thread injected its member section at session start; flag it so the
-    # next turn re-injects the section with the new Soul, and the reply-style frame
-    # with or without the style level. A no-op when no session is warm.
+    # next turn re-injects the section with the new Soul. A no-op when no session
+    # is warm.
     try:
         state: DashboardState = request.app["state"]
         binding = await asyncio.to_thread(members_mod.read_dm_binding, slug)

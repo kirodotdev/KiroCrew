@@ -390,8 +390,19 @@ def test_a_fitting_envelope_carries_no_omission_notice(env):
     assert "essential-context#omitted" not in _member_message(env)
 
 
+def _focus_off(env) -> None:
+    """Turn the Bot's Focus off, so the cap a refusal names is the one these tests count.
+
+    The shipped default Focus is Kiro Crew's own text and rides on top of the cap.
+    """
+    from kiro_crew.members import write_member_soul
+
+    write_member_soul(env.member, member="writer", text="", enabled=False)
+
+
 @pytest.mark.parametrize("core", ["prompt", "SOUL.md"])
 def test_an_over_budget_core_still_refuses_with_the_source_named(env, core):
+    _focus_off(env)
     if core == "prompt":
         spec = env.project / ".kiro" / "agents" / "writer-template.json"
         data = json.loads(spec.read_text(encoding="utf-8"))
@@ -418,6 +429,7 @@ def test_a_prompt_crew_writes_for_its_own_agent_leaves_the_guides_their_room(env
     counts: its guides leave from the tail and a profile save that overflows the
     core is refused, as before.
     """
+    _focus_off(env)
     cfg = KiroCrewConfig.load()
     cfg.agents["writer"].kiro_agent = "kirocrew-ledger-conductor"
     cfg.save()

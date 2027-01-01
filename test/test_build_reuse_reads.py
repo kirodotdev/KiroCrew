@@ -133,7 +133,7 @@ def test_a_block_that_does_not_opt_in_keeps_neither_the_spec_nor_the_soul(
     tmp_path, spec_reads, soul_reads, identities
 ):
     spec = _spec(tmp_path)
-    members.write_member_soul("writer", member="writer", text="Short answers.", voice=True)
+    members.write_member_soul("writer", member="writer", text="Short answers.", enabled=True)
     with build_reuse.one_build():  # a session start's block
         for _ in range(2):
             assert _read_agent_spec(spec, operation="op", source="src") == SPEC
@@ -281,23 +281,23 @@ def test_a_refused_spec_read_is_never_kept_so_each_writes_its_denial_row(
 
 
 def test_a_soul_record_is_read_once_and_its_member_checked_on_every_ask(soul_reads):
-    members.write_member_soul("writer", member="writer", text="Short answers.", voice=True)
+    members.write_member_soul("writer", member="writer", text="Short answers.", enabled=True)
     with _build():
         assert members.read_member_soul("writer", "writer") == ("Short answers.", True)
         assert members.read_member_soul("writer", "writer") == ("Short answers.", True)
         # Name-scoped: the record, written for "writer", reads as none for another member.
-        assert members.read_member_soul("writer", "other") == ("", False)
+        assert members.read_member_soul("writer", "other") == ("", None)
         # A Bot with no Soul has no file to keep, so each ask looks again.
-        assert members.read_member_soul("absent", "absent") == ("", False)
-        assert members.read_member_soul("absent", "absent") == ("", False)
+        assert members.read_member_soul("absent", "absent") == ("", None)
+        assert members.read_member_soul("absent", "absent") == ("", None)
     assert soul_reads == {"writer.json": 1, "absent.json": 2}
 
 
 def test_a_soul_saved_during_the_block_is_read_again(soul_reads):
-    members.write_member_soul("writer", member="writer", text="Short answers.", voice=True)
+    members.write_member_soul("writer", member="writer", text="Short answers.", enabled=True)
     with _build():
         assert members.read_member_soul("writer", "writer") == ("Short answers.", True)
-        members.write_member_soul("writer", member="writer", text="Long answers.", voice=False)
+        members.write_member_soul("writer", member="writer", text="Long answers.", enabled=False)
         assert members.read_member_soul("writer", "writer") == ("Long answers.", False)
     assert soul_reads == {"writer.json": 2}
 
