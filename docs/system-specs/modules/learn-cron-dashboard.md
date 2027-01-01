@@ -3374,8 +3374,11 @@ an in-app leave or browser Back, and Escape, a press outside the dialog, its X a
 Cancel ask first (`DiscardJobDraftDialog.tsx`), except while a save is in flight. The
 Logs tab asks too, as it takes the form away. Pause, Resume, Run now, Cancel run and an
 answer about a script's secrets leave a form with typed work open; without any they
-close the dialog. The four buttons change in place then, so the repeats of a double
-press and of a held Enter on them are dropped.
+close the dialog, unless another tab is active when the request ends. The four buttons change
+in place then, so the repeats of a double press and of a held Enter on them are dropped.
+The list's rows drop those repeats on Run, Cancel and Resume too. These three, and Run now
+and Cancel run in the form, also drop a key press within 500 ms of the key press before on the
+same button: two quick presses would start a run and cut it.
 Typed work is a field the person moved, so a job changed elsewhere under an
 untouched form does not count.
 
