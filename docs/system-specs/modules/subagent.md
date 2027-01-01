@@ -2381,7 +2381,9 @@ under the `interactive` and `reads` approval modes climbs too
    parent, see `turn_session.approval_policy_of` (step 1 of the `parent_policy`
    chain below). A scheduled job on Trust counts too, one its Bot lends it included,
    which no stored policy carries (`turn_session.job_mode_starts`; for a workflow
-   start, its launch's `answering_mode.Answer.with_no_chat`)
+   start, its launch's `answering_mode.Answer.with_no_chat`). So does a run that follows
+   its chat's approve-for-me, on every backend (audit reason `approve_for_me`); a
+   workflow start never does
 4. **`hooks.auto_approve_subagent_spawn`**: skips approval, runs immediately
 
 A run a non-owner's channel turn started, continued or steered, or one under such
@@ -2692,7 +2694,10 @@ ladder decides it in strict priority order and answers it on the wire:
    trust a stored `"auto"` was read from reaches a run already going: see
    *Revoked parent trust* below. With no `"auto"`, a run no chat is behind takes the
    live mode of the scheduled job it follows, the Trust its Bot lends it included, or
-   the gateway's YOLO, read on each request (`turn_session.ParentMode`).
+   the gateway's YOLO, read on each request (`turn_session.ParentMode`). A call that
+   none of these approves runs on Kiro Agent's verdict while the chat's Approve for me
+   reaches the run (`tool_permission.ApproveForMe`, [security](security.md), "KAS
+   approve-for-me").
 4. **Interactive callback** — the per-subagent `on_tool_approval_factory` when
    one is set, else `on_tool_approval` (races dashboard + Slack, 2h timeout).
    The gateway's `on_tool_approval` returns a `HostSpawnDecision` for an answer
@@ -2729,7 +2734,14 @@ another value the run waits each card out. With no answer by then:
   for the session on another card, is not kept: it answers the call made again itself. A yes to
   a call that creates a file, when one was made there while the card was open, is told with
   that, as in a chat (`deferred_approvals.files_made_since`): by the next prompt alone, and the
-  yes waits for it. A call approved by any other route closes its card and drops its yes.
+  yes waits for it. A call approved by any other route closes its card and drops its yes. A
+  no to a call, at once or late, ends every yes kept for it, whatever that card asked for; a
+  card that expires ends none. A call Kiro Agent flagged follows the chat's rule for it
+  ([security](security.md), Approve for me): its open card answers the call however it comes
+  again, and no grant or verdict runs it meanwhile (`LateApprovals.flagged_card_waits`); its
+  card takes the place of an open one that did not say so, and drops the yes such a card got;
+  and its yes also answers the same call unflagged, once. Its deny-rule card counts for that
+  one call (`child_deny_override`).
 - The call made again after a late approval is the turn its first ask was counted as
   (`LateApprovals.counted`, once for each approved card, by the call's first request: KAS
   asks for a command and then for its folder), so a run at its `max_turns` still
@@ -2771,7 +2783,31 @@ every queued message's asker does (`continuation.QueuedFollowUp`), the owner's o
 dashboard keeping what the run has; a retry when the failed run did and the owner, or a
 turn that follows, asks for it. A run that waits in the queue keeps it
 (`SubagentManager.carry_spawn_follows`). No record says which turn asked, so a run a
-restart resumes follows none. The mode is then that chat's YOLO or Trust, or, under a
+restart resumes follows none.
+
+Approve for me is a second, stricter flag kept beside that one
+(`SubagentInfo._approve_for_me`): the same routes set it only where the mode answers the
+turn that asks (`approve_for_me.asking_turn_holds`), so a wake-up, a cron delivery or a
+sub-agent's completion, which follow Trust, start runs that ask. A run that follows passes
+it on to a run it starts. An interrupting steer from a turn the mode does not answer ends
+it for the run once its text is handed over (`steer_run`'s `before_delivery`); the owner's
+own steer in the dashboard keeps it. A follow-up the owner writes there follows as the run
+does when it is sent, so such a steer ends it for that too. Neither a steer nor a follow-up
+gives it back, also when it waited while another one ended the mode. What it answers is in [security](security.md), "KAS approve-for-me".
+
+| Sub-agent of a chat on Approve for me | What it does |
+|---|---|
+| One that a turn of the owner starts with `spawn_run`, and one that it starts in turn | Follows the mode |
+| One that Kiro Agent runs itself inside the chat's turn | Runs in the chat's own session and mode |
+| One that a Bot's chat starts on a turn of the owner | Follows the mode; a start that a limit of the Bot holds asks |
+| One that a wake-up, another sub-agent's result, a dashboard card's reply, an app or a messaging channel starts | Asks |
+| One under a scheduled job | Follows the job, never this mode |
+| A step of a workflow, and one that a step starts | Asks |
+| One that goes on with a conversation another session started | Asks |
+| One that a gateway restart resumes | Asks for its calls |
+| A worker of a conductor or of a Bot | Is a chat with a mode of its own |
+
+The mode is then that chat's YOLO or Trust, or, under a
 cron or a channel conversation, a live gateway YOLO, else Trust while the run holds the
 `"auto"` its parent stored (`_parent_auto_lineage` keeps it where the spawn's own
 `approval_mode` or `auto_approve_subagent_tools` would grant the run without it). It
@@ -2822,7 +2858,8 @@ widening a live parent that chose no policy.
 and before its first turn, but its slot still holds its approval mode. Step 4 reads it
 through `slot_approval_seed.open_chat_policy`, which answers what the chat's next turn
 would store. Under Normal, Trust reads or Approve for me that is nothing, so the run is
-denied the global mode and its calls ask, as they do under the live session. A
+denied the global mode and its calls ask, as they do under the live session (under
+Approve for me, those the engine's verdict does not answer). A
 continuation in an open chat on Trust is denied it too where the open chat that started
 the conversation asks, and its prompts are asked under that chat, as there. A Bot's
 session that has had no turn since the restart takes its Profile's mode first. This only

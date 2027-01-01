@@ -402,7 +402,7 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
         )
     agent_id = request.match_info["agent_id"]
     from kiro_crew.cron_service import run_mode
-    from kiro_crew.dashboard import answering_mode, deny_override
+    from kiro_crew.dashboard import answering_mode, approve_for_me, deny_override
     from kiro_crew.dashboard.handlers._shared import _run_of_key
     from kiro_crew.messaging import owner_grants
 
@@ -410,6 +410,8 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
     # reads it. The run it applies to is read once it is admitted, below.
     keeps_following = deny_override.steer_keeps_following(request, state)
     turn_asks = request.get("internal_auth") is True
+    turn_holds = approve_for_me.asking_turn_holds(request, state)
+    arrived_askers = approve_for_me.asking_agents(request, state)
     from kiro_crew.shared_crew import turn_sender
 
     # The teammates the run already rests on, and those who ask for this.
@@ -489,10 +491,18 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
     # (``deny_override.asked_work_follows``).
     followup_follows = keeps_following and (turn_asks or answering_mode.run_follows(steered))
     if mode == "follow_up":
+        # A person's follows as the run does when it is sent: a steer may end that first.
+        afm = turn_holds if turn_asks else None
+        joined = steered if steered is not None and not steered.done and turn_holds else None
+        if joined is not None:
+            askers = joined._approve_for_me_askers
+            now = joined._approve_for_me_askers = approve_for_me.with_askers(askers, arrived_askers)
         # Only the asker's: the dispatch adds whoever the run rests on by then
         # (``turn_sender.of_follow_ups``), so a steer refused meanwhile adds nobody.
-        with deny_override.spawn_mode(state, followup_follows, asking):
+        with deny_override.spawn_mode(state, followup_follows, asking, approve_for_me=afm):
             ok, detail = await state.subagents.follow_up_run(agent_id, message)
+        if joined is not None and not ok and joined._approve_for_me_askers is now:
+            joined._approve_for_me_askers = askers  # nobody asked for anything
     else:
         token = None
         if steered is not None:
@@ -501,13 +511,29 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
             # not at all for an asker who does not keep it.
             token = turn_sender.run_steered(steered, asking, stops_following=not keeps_following)
         late = getattr(steered, "_late_approvals", None) if not keeps_following else None
+        on_afm = steered if getattr(steered, "_approve_for_me", False) is True else None
+        if not turn_asks:
+            on_afm = None
+
+        def _redirected() -> None:
+            # Right before the text is handed over: a refusal before that leaves the run,
+            # and its yeses, as they were. A steer that does not keep authority ends every
+            # earlier yes to a call the run asked for. One from a turn the chat's
+            # approve-for-me does not answer ends that mode for the run, and another one's
+            # agents count as the run's askers do.
+            if late is not None:
+                late.note_redirected()
+            if on_afm is not None:
+                # A steer that waited gives no mode back that another one took meanwhile.
+                on_afm._approve_for_me = on_afm._approve_for_me and turn_holds
+                on_afm._approve_for_me_askers = approve_for_me.with_askers(
+                    on_afm._approve_for_me_askers, arrived_askers
+                )
+
         try:
-            # A steer that does not keep authority ends every earlier yes to a call the
-            # run asked for, right before its text is handed over: a refusal before that
-            # leaves the run, and its yeses, as they were.
             ok, detail = await (
-                state.subagents.steer_run(agent_id, message, before_delivery=late.note_redirected)
-                if late is not None
+                state.subagents.steer_run(agent_id, message, before_delivery=_redirected)
+                if late is not None or on_afm is not None
                 else state.subagents.steer_run(agent_id, message)
             )
         except BaseException:
@@ -891,11 +917,14 @@ async def api_spawn_retry(request: web.Request) -> web.Response:
     completed) is never reopened. The replacement follows its chat's mode when the
     failed run did and the caller leaves it so (``deny_override.steer_keeps_following``).
     """
-    from kiro_crew.dashboard import answering_mode, deny_override
+    from kiro_crew.dashboard import answering_mode, approve_for_me, deny_override
 
     state: DashboardState = request.app["state"]
     # Read before the handler awaits anything, as the spawn route reads it.
     keeps_following = deny_override.steer_keeps_following(request, state)
+    turn_asks = request.get("internal_auth") is True
+    turn_holds = approve_for_me.asking_turn_holds(request, state)
+    arrived_askers = approve_for_me.asking_agents(request, state)
     retry_asking = deny_override.asking_senders(request, state)
     if not state.subagents:
         return web.json_response({"error": "subagents not available"}, status=503)
@@ -985,7 +1014,14 @@ async def api_spawn_retry(request: web.Request) -> web.Response:
         from kiro_crew.shared_crew.turn_sender import merge as merge_senders
 
         retry_senders = merge_senders(getattr(old, "_spawn_senders", ()), retry_asking)
-        with deny_override.spawn_mode(state, follows, retry_senders):
+        # As the failed run did, and only while the mode answers a turn that asks for it.
+        afm = getattr(old, "_approve_for_me", False) is True and (turn_holds or not turn_asks)
+        askers = approve_for_me.with_askers(
+            getattr(old, "_approve_for_me_askers", None), arrived_askers
+        )
+        with deny_override.spawn_mode(
+            state, follows, retry_senders, approve_for_me=afm, askers=askers
+        ):
             return await _retry_failed_run(state, agent_id, old, admission=child_admission)
     finally:
         # Releases a claim still pending: every path that started nothing. A

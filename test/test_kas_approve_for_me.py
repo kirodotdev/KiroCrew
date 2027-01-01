@@ -212,6 +212,14 @@ def test_a_prompt_with_a_picture_and_a_request_with_no_kiro_meta_are_left_alone(
     assert other == {"prompt": [text]}
 
 
+def test_a_sub_agents_prompt_keeps_the_sentence_that_stands_for_it():
+    text = {"type": "text", "text": _LONG_CONTEXT + "rm -rf old"}
+    kiro = {"displayText": afm.SUBAGENT_DISPLAY_TEXT}
+    params: dict[str, Any] = {"prompt": [text], "_meta": {"kiro": dict(kiro)}}
+    afm.show_own_words(_Handle("on"), params, "rm -rf old")
+    assert params["_meta"] == {"kiro": kiro}
+
+
 @pytest.mark.parametrize("letter", ["a", "\n", '"', "\U0001f600"])
 def test_words_the_check_would_cut_are_not_sent(letter):
     """The part it would not read may take the request back. JSON escapes count."""
