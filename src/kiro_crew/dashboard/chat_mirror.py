@@ -833,7 +833,6 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
         return outcome
     link, conversation_id, thread_id, accepts_inbound, _release_after_failure = outcome
 
-
     try:
         # Recheck at the actual send boundary as well: target resolution can
         # yield while governance is updated. ``link`` is what the map stored -- this

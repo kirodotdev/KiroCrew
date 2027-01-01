@@ -39,9 +39,9 @@ CONDUCTOR_ALREADY_MIRRORED_MESSAGE = (
 # Unattended tabs have no owner-DM exception to use, so the other-surface
 # wording would send the reader looking for a link that does not exist.
 CONDUCTOR_UNATTENDED_MESSAGE = (
-    "This Conductor runs in a scheduled or automated tab, not your own dashboard "
-    "tab. It cannot use the owner-DM Slack exception, so linking it would stop it "
-    "managing workers. Run the Conductor in your own dashboard tab to link Slack."
+    "This Conductor runs in a scheduled or automated tab and was not linked to "
+    "Slack. Open it in your own dashboard tab, then connect Slack \u00b7 Direct "
+    "Message."
 )
 
 
@@ -302,8 +302,8 @@ def _conductor_unlinked_note(code: str) -> str:
     if code == "conductor_unattended":
         return (
             "\U0001f50c _Not linked: this Conductor runs in a scheduled or "
-            "automated tab, so it cannot use the owner-DM Slack exception. Run "
-            "the Conductor in your own dashboard tab to link Slack._"
+            "automated tab. Open it in your own dashboard tab, then connect "
+            "Slack \u00b7 Direct Message._"
         )
     if code == "conductor_already_mirrored":
         return (

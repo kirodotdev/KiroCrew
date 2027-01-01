@@ -705,7 +705,8 @@ async def test_a_scheduled_conductor_cannot_use_the_owner_dm_exception(tmp_path,
         await link_slot_to_slack(state, slot)
 
     assert caught.value.code == "conductor_unattended"
-    assert "cannot use the owner-DM Slack exception" in caught.value.message
+    assert "scheduled or automated tab" in caught.value.message
+    assert "owner-DM" not in caught.value.message
     assert state.slack_client.open_dm.await_count == 0
     assert state.slack_client.post_message.await_count == 0
     assert state.sessions.get_slack_link("cron:job1") == (None, None)
