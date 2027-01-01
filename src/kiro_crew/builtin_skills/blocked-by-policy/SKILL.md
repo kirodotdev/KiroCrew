@@ -167,7 +167,8 @@ The refusal is about what the action would DO — move a local file's contents o
 this host — not about how it is written, so it must not be re-spelled. The rule
 matches the request shape: `-d @file`, `--data-binary @file`,
 `--data-urlencode @file`, `-F field=@file`, `wget --post-file`,
-and `/dev/tcp/` redirects. A form that got past it would mean the control was
+`Invoke-WebRequest -InFile`, `Start-BitsTransfer -TransferType Upload`,
+`bitsadmin /upload` and `/dev/tcp/` redirects. A form that got past it would mean the control was
 defeated rather than satisfied, so those bytes must not leave through you by any
 route.
 
