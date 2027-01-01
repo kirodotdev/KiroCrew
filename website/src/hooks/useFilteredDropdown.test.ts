@@ -48,4 +48,18 @@ describe('useFilteredDropdown', () => {
     expect(filtered(models, 'model').map(m => m.name)).toEqual(['mate'])
     expect(filtered(models, 'opu').map(m => m.name)).toEqual(['opus'])
   })
+
+  // #62953: a phone keyboard puts a space behind a word it suggests.
+  it.each([
+    ['scout ', ['scout', 'scout-two']],
+    [' scout', ['scout', 'scout-two']],
+    ['  scout-two ', ['scout-two']],
+    ['scout\t', ['scout', 'scout-two']],
+    ['   ', ['scout', 'scout-two', 'writer']],
+    ['weekly report ', ['writer']],
+    ['weeklyreport', []],
+  ])('ignores the spaces around %j and keeps the one inside', (needle, names) => {
+    const rows = [{ name: 'scout' }, { name: 'scout-two' }, { name: 'writer', display_name: 'Weekly report' }]
+    expect(filtered(rows, needle).map(r => r.name)).toEqual(names)
+  })
 })

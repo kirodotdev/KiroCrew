@@ -8,6 +8,7 @@ POST /api/spawn/lost api_spawn_lost
 POST /api/spawn/mark-collected api_spawn_mark_collected
 POST /api/mcp-apps/call api_mcp_apps_call
 POST /api/mcp-apps/message api_mcp_apps_message
+POST /api/mcp-apps/rebuild api_mcp_apps_rebuild
 HEAD /api/spawn api_spawn_list
 GET /api/spawn api_spawn_list
 POST /api/spawn/stop-all api_spawn_stop_all
@@ -60,6 +61,8 @@ POST /api/mediated-secret-capability api_mediated_secret_capability
 POST /api/mediated-secret-request api_mediated_secret_request
 POST /api/connection-proxy api_connection_proxy
 DELETE /api/connection-proxy api_connection_proxy
+POST /api/remote-mcp-share api_remote_mcp_share
+DELETE /api/remote-mcp-share api_remote_mcp_share
 POST /api/aws-access api_aws_access
 POST /api/slack/permissions api_slack_permissions
 POST /api/automation api_automation
@@ -73,6 +76,7 @@ GET /api/desktop-agent-sessions/find api_desktop_agent_sessions_find
 POST /api/desktop-agent-sessions/open api_desktop_agent_open_in_app
 POST /api/desktop-agent-screen/draw api_desktop_agent_screen_draw
 POST /api/desktop-agent-screen/clear api_desktop_agent_screen_clear
+POST /api/desktop-agent-screen/clear-items api_desktop_agent_screen_clear_items
 HEAD /api/crew-api/remote-credential-record api_crew_api_remote_credential_record
 GET /api/crew-api/remote-credential-record api_crew_api_remote_credential_record
 HEAD /api/crew-board api_work_ledger_board
@@ -159,6 +163,7 @@ POST /api/member/self/goals/report api_member_self_goal_report
 POST /api/member/self/notes api_member_self_notes
 HEAD /api/members/{slug}/usage api_member_usage
 GET /api/members/{slug}/usage api_member_usage
+POST /api/member-routing/decision api_member_routing_decision
 PUT /api/members/{slug}/goals/long-term api_member_goals_long_term
 PUT /api/members/{slug}/goals/key-results api_member_goals_key_results
 PUT /api/members/{slug}/goals/schedules api_member_goals_schedules
@@ -323,6 +328,11 @@ POST /api/monitors/{monitor_id}/clear api_monitor_clear
 POST /api/monitors/{monitor_id}/restart api_monitor_restart
 HEAD /api/monitor-contract api_monitor_contract
 GET /api/monitor-contract api_monitor_contract
+HEAD /api/chat-schedules/slot/{slot_key} api_chat_schedules_get
+GET /api/chat-schedules/slot/{slot_key} api_chat_schedules_get
+PATCH /api/chat-schedules/slot/{slot_key}/{job_id} api_chat_schedule_update
+DELETE /api/chat-schedules/slot/{slot_key}/{job_id} api_chat_schedule_delete
+POST /api/chat-schedules/slot/{slot_key}/{job_id}/run api_chat_schedule_run
 POST /api/ask-question api_ask_question
 HEAD /api/ask-question/pending api_ask_question_pending
 GET /api/ask-question/pending api_ask_question_pending
@@ -331,6 +341,15 @@ POST /api/ask-question/{ask_id}/answer api_ask_question_answer
 POST /api/agent-ask/open api_agent_ask_open
 POST /api/agent-ask/{ask_id}/wait api_agent_ask_wait
 POST /api/agent-ask/{ask_id}/withdraw api_agent_ask_withdraw
+HEAD /api/decision-cards api_decision_cards_list
+GET /api/decision-cards api_decision_cards_list
+HEAD /api/decision-cards/{card_id}/frame api_decision_card_frame
+GET /api/decision-cards/{card_id}/frame api_decision_card_frame
+HEAD /api/decision-cards/{card_id}/picture/{name} api_decision_card_picture
+GET /api/decision-cards/{card_id}/picture/{name} api_decision_card_picture
+POST /api/agent-decision/open api_agent_decision_open
+POST /api/agent-decision/{card_id}/withdraw api_agent_decision_withdraw
+POST /api/agent-decision/list api_agent_decision_list
 HEAD /api/artifacts api_artifacts_list
 GET /api/artifacts api_artifacts_list
 POST /api/workflows/author api_workflow_author

@@ -11,6 +11,18 @@ from __future__ import annotations
 from typing import Any
 
 
+def names_no_owner_yet(update: dict[str, Any]) -> bool:
+    """Whether *update* is a claude-agent-acp frame, whose ``tool_call`` may name no owner.
+
+    The adapter sends a sub-agent's call to the parent session eagerly, unstamped and
+    with its full arguments, when Claude Code asks permission for it before the Agent
+    call has streamed (``client_native_children._late_child_mark``). Only the call's
+    later ``tool_call_update`` says whose it is.
+    """
+    meta = update.get("_meta")
+    return isinstance(meta, dict) and isinstance(meta.get("claudeCode"), dict)
+
+
 def parent_tool_use(update: dict[str, Any]) -> str:
     """The Agent call a frame is stamped with, or ``""`` for an unstamped frame.
 

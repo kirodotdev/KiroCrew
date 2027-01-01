@@ -236,6 +236,18 @@ tool call before it runs, or block it outright.
 | `ApprovalRequested` | the approval card for a dashboard chat turn's own tool call starts waiting for an answer | nothing (notify-only, see [The approval events](#the-approval-events)) |
 | `ApprovalDecided` | that card is answered or ends, after its `ApprovalRequested` run finished | nothing (notify-only) |
 
+A workflow step's agent turn fires the same hooks as a chat turn: `AgentSpawn` on
+its new session, `UserPromptSubmit` with the step's prompt, `PreToolUse` and
+`PostToolUse` around each tool call, and `Stop` with its reply. A step's `Stop` hook
+observes the reply and cannot request another turn, so the continuation contract below
+does not apply to steps. These hooks are governed as in a chat turn: the surface's profile
+decides, except that a task profile bound to the agent whose own (user) spec
+supplied a hook may decide that hook in its place on a sealed host. A profile bound
+to the step's agent, to the app that started the run, or to the surface of the chat
+that started it can then refuse more of them, and never allows one the rules above
+refuse. A hook scoped to a folder or a bot fires for a step when it would fire for
+the chat that started the run.
+
 A spawned sub-agent fires `AgentSpawn` (on a new session) and `UserPromptSubmit`
 (with the task its parent wrote) before its prompt is sent, and their exit-0
 stdout is added to that prompt the same way.
@@ -467,6 +479,13 @@ platforms**: `/bin/sh -c <command>` on POSIX, `%ComSpec% /c "<command>"` on
 Windows. Write `$KIROCREW_HOOK_EVENT` on one and `%KIROCREW_HOOK_EVENT%` on the
 other; single quotes group nothing under `cmd.exe`.
 
+On POSIX, when the command's first word is a path to a script that starts with a
+UTF-8 byte-order mark or has a CR before its first line feed (a file saved by a
+Windows editor), the hook is not run and reports `blocked`, so a `PreToolUse`
+guard refuses the tool instead of running as other bytes than you saved. Convert
+the file with `dos2unix`. A script started any other way (`bash guard.sh`,
+`cd dir && ./guard.sh`, `$HOME/guard.sh`; only `~` is expanded) is not checked.
+
 Both platforms get `KIROCREW_HOOK_EVENT` and `KIROCREW_HOOK_CONTEXT` in the
 environment, and the hook-event JSON on stdin. `KIROCREW_HOOK_CONTEXT` is capped
 at 500 characters on every event. Read the full text from stdin instead: `prompt`
@@ -671,8 +690,8 @@ person), and tick boxes for where it runs: the bot
 and its tasks when the chat is a bot's, the folder of the chat's project when it has
 one, or all chats. **Create hook** stores what the card shows at that moment; the
 answer the agent gets names the scope that was created, the Hooks tab shows it in
-the row's Runs in column. The card has no Undo: the Hooks tab edits, switches off
-and deletes the hook.
+the row's Runs in column. The card's Undo deletes that hook, unless it was edited
+on the Hooks tab since; the Hooks tab edits, switches off and deletes the hook.
 
 A hook made from a card is a hook like any other: it is listed on the Hooks tab with
 your own hooks, and you edit, switch off or delete it there.

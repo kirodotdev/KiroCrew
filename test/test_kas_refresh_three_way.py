@@ -435,7 +435,7 @@ class TestRetryAfter:
                 await answer_get_access_token()
             assert fake.await_count == 1
         held = refresh._held_failures["identity_center"]
-        assert len(held) == 4 and held[3] == 120.0
+        assert held[3] == 120.0
 
     @pytest.mark.asyncio
     async def test_a_short_retry_after_waits_that_long_before_the_next_try(

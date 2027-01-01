@@ -31,15 +31,18 @@ from kiro_crew.agent import (
 )
 from kiro_crew.dashboard.handlers.mcp_config_entries import (
     _get_kirocrew_entry,
+    _kiro_global_key_for_row,
     _kirocrew_entry_is_muted,
     _scope_has_entry,
 )
 from kiro_crew.dashboard.handlers.mcp_config_files import (
+    AmbiguousServerKey,
     _config_entry_for,
     _extra_mcp_scopes,
     _global_mcp_json,
+    _read_global_mcp_text,
 )
-from kiro_crew.mcp_hot_reload import live_sessions_apply_mcp_live, mark_sessions_for_mcp_change
+from kiro_crew.mcp_hot_reload import mark_sessions_for_mcp_change, sessions_apply_mcp_live
 from kiro_crew.mcp_provenance import COPIED_KEY, WITHHELD_KEY
 from kiro_crew.mcp_utils import mcp_server_alias, without_mcp_refs
 from kiro_crew.platform.governance import may_skip_gate_now
@@ -469,12 +472,14 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
         # code-page save) reads as no entry, and as no file read for the grant.
         gservers: Any = {}
         try:
-            gdata = loads_mcp_config(
-                _global_mcp_json().read_text(encoding="utf-8"), jsonc=True, blank_ok=True
-            )
+            gdata = loads_mcp_config(_read_global_mcp_text(), jsonc=True, blank_ok=True)
             gservers = gdata.get("mcpServers", {})
-            spec: Any = _config_entry_for(gservers, name)
-        except FileNotFoundError:
+            # The key the server switch resolves: a raw key aliasing onto a name
+            # the store declares is another server, so nothing is copied for it.
+            key = _kiro_global_key_for_row(gservers, name, server=True)
+            spec: Any = gservers.get(key) if key is not None else None
+            spec = spec if isinstance(spec, dict) else None
+        except (FileNotFoundError, AmbiguousServerKey):
             spec = None
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             gservers, spec = None, None
@@ -679,9 +684,7 @@ def _sync_mcp_to_agent_batch_unlocked(names: list[str], enabled: bool) -> None:
         mcp_servers = cfg.setdefault("mcpServers", {})
         gread: Any = None  # the global's servers for the grant; None when unreadable
         try:
-            gdata = loads_mcp_config(
-                _global_mcp_json().read_text(encoding="utf-8"), jsonc=True, blank_ok=True
-            )
+            gdata = loads_mcp_config(_read_global_mcp_text(), jsonc=True, blank_ok=True)
             gread = gdata.get("mcpServers", {})
         except FileNotFoundError:
             gdata, gread = {}, {}
@@ -835,12 +838,10 @@ def _mcp_hot_reload_active(request: web.Request) -> bool:
     """
     try:
         sessions = request.app["state"].sessions
-        providers = list(sessions.active_providers()) + list(sessions.warm_providers())
-        mark_sessions_for_mcp_change(sessions)
-        return live_sessions_apply_mcp_live(providers)
     except Exception:
         logger.warning("MCP hot-reload gate failed; resetting sessions instead", exc_info=True)
         return False
+    return sessions_apply_mcp_live(sessions)
 
 
 def _mark_live_sessions(request: web.Request) -> None:

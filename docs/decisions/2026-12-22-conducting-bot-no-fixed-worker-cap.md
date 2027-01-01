@@ -1,5 +1,6 @@
 # A Bot whose workers conduct has no fixed limit of 4: Workers at once 0 sets no limit
 
+Summary: A Bot's `Workers at once` of 0 sets no limit of its own whether or not its workers conduct; an owner-set number is used as is and no fixed number stands in for 0 (supersedes, in part, the 2026-11-22 entry's "4 when the owner has set none").
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-12-22
 Supersedes: 2026-11-22-a-bots-owner-can-let-its-workers-conduct.md (in part: "while the switch is on, `Workers at once` always applies, 4 when the owner has set none"; the rest of that entry stands)

@@ -36,7 +36,7 @@ import hashlib
 import json
 import math
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -318,6 +318,10 @@ def _loop_state(row: Mapping[str, Any]) -> str:
     return "on"
 
 
+#: ``schedule_bridge.MOVED_REASON``, spelled here: this module reads only stores.
+_MOVED_REASON = "moved_to_schedule"
+
+
 def _loop_rows(
     raw: bytes,
     service_running: bool = True,
@@ -345,6 +349,8 @@ def _loop_rows(
     for row in loops:
         if not isinstance(row, dict):
             continue
+        if row.get("active") is False and row.get("stopped_reason") == _MOVED_REASON:
+            continue  # Carried to the quiet-time schedule: no loop of this store now.
         slot = row.get("slot_key") if isinstance(row.get("slot_key"), str) else ""
         monitor = row.get("monitor")
         target = (monitor.get("target") if isinstance(monitor, dict) else None) or slot
@@ -382,21 +388,25 @@ def _loop_rows(
 
 
 def _loop_job_rows(jobs: list[Mapping[str, Any]]) -> list[AutomationRow]:
-    """The plain loops on the quiet-time schedule, as the service reads them (its
-    ``list_all`` views, in the saved row's field names): rows of the same kind as a saved
-    loop's, which they read as on the page."""
+    """The loops other stores keep, as the service reads them (its bridges' views, in the
+    saved row's field names): the plain loops on the quiet-time schedule and the watches
+    on MCP events, rows of the same kind as a saved loop's or monitor's."""
     rows = []
     for job in jobs:
         slot = job.get("slot_key") if isinstance(job.get("slot_key"), str) else ""
         state = _loop_state(job)
+        # A watch carries its monitor's kind and target, as a saved monitor row does.
+        raw = job.get("monitor")
+        monitor: Mapping[str, Any] = raw if isinstance(raw, Mapping) else {}
+        target = monitor.get("target") if isinstance(monitor.get("target"), str) else ""
         rows.append(
             AutomationRow(
                 source="autonudge",
                 id=_row_id(job.get("id")),
-                kind="loop",
+                kind=_loop_kind(dict(job)),
                 name=_text(job.get("banner") or ""),
                 owner=_text(slot),
-                target=_text(slot),
+                target=_text(target or slot),
                 next_fire=_stamp(job.get("next_due_ts")) if state == "on" else None,
                 last_fire=_stamp(job.get("last_fire_ts")),
                 state=state,
@@ -594,9 +604,9 @@ def _resource_rows(
     """Each held and each paused URI, in the state the subscription list itself
     shows (``resource_subscriptions._row``: a per-holder or per-URI pause, or the
     daily wake limit). *service_running*: this gateway holds a live subscription
-    service; the configured switch alone is not read, since a change to it takes
-    effect only when the gateway restarts. *wakes_per_day*: the running service's
-    daily limit (0 = none); None infers no limit pause, as ``rows_for`` does.
+    service; the configured switch alone is not read, since the service runs only
+    while a broker is up. *wakes_per_day*: the running service's daily limit
+    (0 = none); None infers no limit pause, as ``rows_for`` does.
     *dormant*: the running service's reasons for records it keeps unstarted, by
     (session, server); the store does not hold them."""
     from kiro_crew.dashboard.handlers.resource_subscriptions import rows_for
@@ -705,6 +715,7 @@ def collect(
     autonudge_running: bool = True,
     autonudge_loaded: Mapping[str, Mapping[str, Any]] | None = None,
     autonudge_jobs: list[Mapping[str, Any]] | None = None,
+    autonudge_hidden: Collection[str] = (),
     heartbeat_running: bool = True,
     subscriptions_running: bool = True,
     subscriptions_wakes_per_day: int | None = None,
@@ -721,7 +732,9 @@ def collect(
     service that is not running is listed, as not running. *autonudge_loaded* is
     what :func:`_loop_rows` takes as *loaded*, and *autonudge_jobs* every loop it reads:
     those the AutoNudge store's rows do not hold (the quiet-time schedule's,
-    :func:`_loop_job_rows`) are listed with them, whether or not that file exists. *subscriptions_wakes_per_day* is
+    :func:`_loop_job_rows`) are listed with them, whether or not that file exists; a row
+    the service hides (*autonudge_hidden*: one a loop job replaced) or one carried to the
+    schedule (stopped ``moved_to_schedule``) is not listed. *subscriptions_wakes_per_day* is
     the running service's daily wake limit, *subscriptions_dormant* its unstarted
     records' reasons, as :func:`_resource_rows` takes them.
     The caller reads config and the
@@ -745,10 +758,12 @@ def collect(
         ),
     }
     reports = [_report(source, locators[source], build) for source, build in builders.items()]
-    if autonudge_jobs:
-        loops = next(r for r in reports if r.source == "autonudge")
-        saved = {row.id for row in loops.rows}
-        loops.rows.extend(row for row in _loop_job_rows(autonudge_jobs) if row.id not in saved)
+    loops = next(r for r in reports if r.source == "autonudge")
+    jobs = _loop_job_rows(autonudge_jobs or [])
+    # A loop carried to the schedule keeps its id: its job is the row now. A row carried
+    # or replaced is no loop any more, whether or not its job is still there.
+    gone = {row.id for row in jobs} | set(autonudge_hidden)
+    loops.rows[:] = [row for row in loops.rows if row.id not in gone] + jobs
     hooks = next(r for r in reports if r.source == "webhook_source")
     if legacy_webhook_token and hooks.state == STORE_MISSING:
         # No store file: intake still accepts the config token, with the switch on.

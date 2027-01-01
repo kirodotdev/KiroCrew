@@ -47,7 +47,9 @@ can add. The search box filters both.
 | **Off** | Chats do not get it | turn it on in the details |
 
 **Sign-ins**, at the bottom, holds one switch, **Remember sign-ins across sessions**:
-off, each new Kiro Agent chat asks you to sign in again.
+off, Kiro Agent keeps its MCP sign-ins only until its program stops, so a new chat can ask you
+to sign in again. On, new Kiro Agent chats reuse your saved MCP sign-ins, also in chats of people you share Kiro Crew with. Turning it off keeps
+your saved sign-ins.
 
 ## The vendor catalogue
 
@@ -132,8 +134,11 @@ entry fails the whole paste rather than half-applying it. A name already configu
 anywhere is refused rather than overwritten.
 
 Adding, removing or switching a server can restart your open chats, as sharing one
-does. A busy chat restarts when its reply ends, but its running calls to shared servers
-can fail before that. The page says so above the list.
+does. A busy chat restarts when its reply ends. The page says so above the list. Calls
+running on other servers go on. A server you turn off or remove takes no new calls, and
+a call running on it has a minute to end. Some changes still restart every shared server,
+for example sharing the first one or turning off the last: then every running call to a
+shared server has 10 seconds to end, and every open chat restarts.
 
 **MCP Servers** is the place to add or turn on a server. The default agent's spec,
 `~/.kiro/agents/kirocrew.json`, is rebuilt on every gateway start from this list,
@@ -233,8 +238,8 @@ does. Bland's server never asks before running one. Kiro Crew does not ask eithe
 a scheduled job set to `approval_mode: "auto"`, or wherever `agent.approval_mode`
 applies while it is at its default, `"auto"`, messaging-channel sessions included.
 
-1. Set `agent.approval_mode` to `"interactive"`, then restart the gateway: the
-   setting applies only at a restart.
+1. Set `agent.approval_mode` to `"interactive"`. Every chat and channel follows it
+   from its next turn.
 2. Create a full-access API key in the Bland dashboard, and add
    `BLAND_API_KEY=<your key>` to `~/.kiro/crew/.env`.
 3. Add the server on **MCP Servers**, and enable it:
@@ -402,6 +407,10 @@ and `repo` also grants read and write on private repositories. A GitHub connecti
 made before the card asked for `repo` keeps its old grant: press **Disconnect**,
 then **Connect**, so GitHub asks for the new access. **Reconnect** alone can ask
 for the old access again, because it keeps the scopes stored with the entry.
+
+A card asks for its own list of scopes. To ask for others, edit the `scopes` list of
+its entry in `mcp.json`, then press **Reconnect**: Kiro Crew asks for exactly that list.
+Disconnect removes the entry, so a later Connect asks for the card's own scopes again.
 
 Do not hand-write a client secret into a server entry instead. A secret there sits in
 plaintext in a file the agent can read. For a remote server you added yourself whose
@@ -654,8 +663,8 @@ the **Share** column, named **Enable MCP sharing** (`mcp_gateway.stub_servers`,
 which [MCP Apps](mcp-apps.md) calls routing). Turning it on reads the command the
 server runs and approves exactly that launch; the row's **Details** shows it, with
 env names only, never a secret value. A row's switch takes effect at once and can
-restart your open chats. A busy chat restarts when its reply ends, but its running
-calls to shared servers can fail before that. The page says so above the rows. If
+restart your open chats. A busy chat restarts when its reply ends, and calls running on
+other servers go on. The page says so above the rows. If
 the change cannot go live, the page asks you to restart Kiro Crew. When a server's PATH
 changes, Details names the folders added and removed. A row's state is one of:
 
@@ -683,7 +692,12 @@ way it always did.
 
 **Sharing assessment** is read-only: what Kiro Crew observed about each server, and
 whether that argues for or against sharing it. Nothing on it changes anything; the
-switches are under **Per-server sharing**.
+switches are under **Per-server sharing**. A server can read as not measured
+until Kiro Crew measures it. The button measures the local servers in the list that are
+switched on. It leaves out one whose env names a vault secret, and one only another agent declares. A
+measurement compares how a server answers two different callers when they connect. It runs no
+tool, so it cannot see what a tool call would keep. Measured and no objection found are
+therefore normal results, and sharing stays your choice.
 
 ## Behind enterprise MCP governance
 

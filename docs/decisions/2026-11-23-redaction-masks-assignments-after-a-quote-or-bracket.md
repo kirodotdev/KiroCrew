@@ -1,5 +1,6 @@
 # Redaction masks a labelled assignment after a word, a comma, a quote or a bracket
 
+Summary: The redactor masks a labelled `KEY=value` after a word, `,`, `'`, `"`, `[` or `{`; the earlier owner ruling not to widen the assignment reader for quoted strings is superseded for quoted and bracketed assignments.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-23
 

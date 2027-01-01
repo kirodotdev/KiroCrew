@@ -49,7 +49,8 @@ def _reset_history_archive_segment_memo(request, _floor_monkeypatch):
     row offsets in ``_offsets_memo``; ``history_archive_tail`` remembers which chats own a
     segment in ``_OWNERS`` and which it logged in ``_UNCLEAR_LOGGED``; ``history_projection_reads`` holds each
     segment's file-change rows in ``_segment_file_changes``; ``history_line_writes`` holds
-    the first-line writes of each transcript in ``_writes``. So a test that searches or rotates archives
+    the first-line writes of each transcript in ``_writes``; ``history_late_results`` holds
+    where it found carried results in ``_scanned``. So a test that searches or rotates archives
     would otherwise leave its cached segments and spent budget for the next test on the
     same worker. The stub logs' reads are set here too: one guard, one import.
     """
@@ -64,6 +65,7 @@ def _reset_history_archive_segment_memo(request, _floor_monkeypatch):
             ("kiro_crew.history_projection_reads", "_segment_file_changes"),
             ("kiro_crew.history_archive_tail", "_UNCLEAR_LOGGED"),
             ("kiro_crew.history_line_writes", "_writes"),
+            ("kiro_crew.history_late_results", "_scanned"),
         ):
             memo = getattr(sys.modules.get(module_name), name, None)
             if memo is not None:

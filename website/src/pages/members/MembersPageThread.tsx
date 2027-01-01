@@ -14,7 +14,7 @@
  * a component's effects in registration order, so moving one is a behaviour
  * change even when every test of the moved code still passes.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type Dispatch, type SetStateAction, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type Dispatch, type SetStateAction, type RefObject } from 'react'
 import { type NavigateFunction, type Location, type SetURLSearchParams } from 'react-router-dom'
 import { RotateCw } from 'lucide-react'
 import { useReducedMotion } from 'framer-motion'
@@ -31,6 +31,7 @@ import { useMutation, type QueryClient } from '@tanstack/react-query'
 import { timeAgo } from '../../utils/timeAgo'
 import { findReport, type ErrorReport } from '../../utils/errorReport'
 import { useAppDispatch, useAppSelector } from '../../store'
+import { hasMessageJumpFor, requestMessageJump } from '../../lib/pendingMessageJump'
 import { selectSlotStreamState } from '../../store/chatSlice'
 import { markSlotRead, confirmOrphanUnread } from '../../store/dashboardSlice'
 import { localCovered } from '../../store/instancesSlice'
@@ -573,6 +574,29 @@ export function useMembersPageThreadView({
   // purpose: the roster's read marking above keeps its own meaning of a viewed
   // thread.
   const chatUncovered = threadShown && !(layout.panelVisible && !layout.beside) && !profileFloating && !rosterDrawerMounted
+  // Mark unread on a reply here is held from the moment it is set in the open
+  // thread until the thread is opened again, as in a Sessions chat. Opening
+  // the thread lands on the marked reply, and the read effect below reads it.
+  // A layout effect, so it runs before that read in the same commit.
+  const markedReply = useAppSelector((s) => (activeSlot ? s.dashboard.unreadFrom?.[activeSlot] : undefined))
+  const markHeld = useRef(false)
+  const openedSlot = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    if (!activeSlot) {
+      // No Bot open (a team view): the next Bot opened is a fresh open.
+      openedSlot.current = null
+      markHeld.current = false
+      return
+    }
+    if (openedSlot.current !== activeSlot) {
+      openedSlot.current = activeSlot
+      markHeld.current = false
+      // A link to one of its messages, still waiting, lands there instead.
+      if (markedReply && !hasMessageJumpFor(activeSlot)) requestMessageJump({ slotKey: activeSlot, ...markedReply })
+    } else {
+      markHeld.current = !!markedReply
+    }
+  }, [activeSlot, markedReply])
   useEffect(() => {
     // Viewing the thread is the read — but only a VISIBLE view is a view. A
     // hidden member tab neither clears its own badge nor relays one; on
@@ -582,7 +606,7 @@ export function useMembersPageThreadView({
     // lit, and a visible view here retires that too. Throttled per slot by
     // the relay module; watermarked at the slot's newest known message ts.
     if (activeSlot && threadShown) {
-      if (activeSlotUnread) {
+      if (activeSlotUnread && !markHeld.current) {
         dispatch(markSlotRead(activeSlot))
         void dispatch(confirmOrphanUnread(activeSlot))
       }
@@ -710,7 +734,7 @@ export function MembersPageThreadColumn({
   // cannot stream in under the entrance; it fades back as the face lands.
   const entranceOnStage = !!entrance && entrance.phase === 'stage'
   const {
-    openMemberSideChat, openCrewWorkLog, sessionRoster, retryThreadsFlag, threadsFlagFailed,
+    openMemberSideChat, openMemberPins, hostPinError, openCrewWorkLog, sessionRoster, retryThreadsFlag, threadsFlagFailed,
     threadsFlagRetrying, threadsOn, threadsQuery, threadHooks, actionError, setActionError, actionInfo,
     openFileGuarded, openFolderGuarded, openSessionGuarded, closedSessionActions, openBotCapabilities,
   } = sidePanel
@@ -724,7 +748,7 @@ export function MembersPageThreadColumn({
   // The thread answers the move-to-background chord on its dictation key's
   // terms (`pushToTalk` below): its pane is not `focused`, and the Crew
   // composer has no stop key, so neither answers it there.
-  useMoveToBackgroundShortcut(activeSlot && threadView.chatUncovered && !sidePanel.panelSessionFocused ? activeSlot : null)
+  useMoveToBackgroundShortcut(thread.confirmedSlot && threadView.chatUncovered && !sidePanel.panelSessionFocused ? thread.confirmedSlot : null)
   const { patrol } = rosterSignals
   const { openMember, openArtifactInThread } = navigation
   const { closeTeamView, teamMembers } = teamView
@@ -1292,6 +1316,12 @@ export function MembersPageThreadColumn({
                         // reads as no, so a first open stays as it is.
                         historyKnown={active?.has_dm_message === true}
                         openSideChat={openMemberSideChat}
+                        // Pin and Mark unread only on the slot the gateway confirmed
+                        // for this Bot: a cached key kept through a refusal is shown, never written.
+                        onShowPins={thread.confirmedSlot === activeSlot ? openMemberPins : undefined}
+                        hostPinError={hostPinError}
+                        // Same rule for Stop: no job bar on an unconfirmed slot.
+                        backgroundTasks={thread.confirmedSlot === activeSlot}
                         threads={threadHooks}
                         onFileOpen={openFileGuarded}
                         onFolderOpen={openFolderGuarded}

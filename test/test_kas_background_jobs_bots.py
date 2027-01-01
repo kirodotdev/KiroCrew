@@ -1,10 +1,11 @@
-"""KAS background jobs in a Bot's own thread: who gets them, and the wake turn that asks nobody.
+"""KAS background jobs in a Bot's chats: who gets them, and the wake turn that asks nobody.
 
 A Bot's ``member-<slug>`` thread gets jobs as a plain chat does
 (``kas_background_jobs.is_bot_thread``). Other people write there, and only a typed
 message names who may answer a turn's cards, so a turn a job's end starts there takes
 the chat's Trust and YOLO as any other turn does and declines each card no grant
-answered (``dashboard.background_tasks.wake_asks_nobody``). Design record:
+answered (``dashboard.background_tasks.wake_asks_nobody``). The same holds in its worker's
+chat, so a worker gets jobs only where its Bot and its own chat are in Trust. Design record:
 ``docs/request-for-change/rfc-crew-background-jobs.md`` (Revision 2).
 """
 
@@ -71,7 +72,7 @@ def test_a_bots_own_thread_gets_jobs(_jobs_on, key):
         # A Bot still on another agent, whose spec may start sub-agents.
         (_THREAD, "alice"),
         (_THREAD, "kirocrew"),
-        # A Bot's worker, and a dispatched worker on a member-shaped key.
+        # A worker's agent on the Bot's own thread key.
         (_THREAD, "kirocrew-mate-worker"),
         (_THREAD, "kirocrew-worker"),
         # Only the owner-minted dashboard namespace.
@@ -84,6 +85,65 @@ def test_a_bots_own_thread_gets_jobs(_jobs_on, key):
 def test_no_other_bot_session_gets_jobs(_jobs_on, key, agent):
     assert jobs.is_bot_thread(key, agent) is False
     assert jobs.session_gets_jobs(key, agent, _CAPS) is False
+
+
+def _bot_of_worker(monkeypatch, mode, preview=False):
+    """The Bot of ``dashboard:chat-9`` is in *mode*, or no Bot names it for ``""``. The chat
+    itself is in Trust (``test_bot_worker_jobs.py`` has the other modes)."""
+    import kiro_crew.cron_service.owner_grant as owner_grant
+    import kiro_crew.shared_crew.preview as shared
+
+    monkeypatch.setattr(owner_grant, "creator_grant", lambda key: ("m-1" if mode else "", mode))
+    monkeypatch.setattr(shared, "preview_enabled", lambda: preview)
+    monkeypatch.setattr(bt, "worker_chat_left_trust", lambda key, agent: False)
+
+
+@pytest.mark.parametrize(
+    ("mode", "preview", "gets"),
+    [
+        ("trust", False, True),
+        ("trust_reads", False, False),
+        ("normal", False, False),
+        ("", False, False),  # no Bot's record names this chat
+        ("trust", True, False),
+    ],
+)
+def test_a_bots_worker_gets_jobs_only_where_trust_answers_its_wake(
+    _jobs_on, monkeypatch, mode, preview, gets
+):
+    _bot_of_worker(monkeypatch, mode, preview)
+    key, agent = "dashboard:chat-9", "kirocrew-mate-worker"
+    assert jobs.session_gets_jobs(key, agent, _CAPS) is gets
+    assert bt.chat_gets_jobs(key, agent) is gets
+    assert bt.jobs_need_cold_start(key, agent) is gets
+    # Only a Bot's worker reads its Bot's mode.
+    assert bt.chat_gets_jobs(key, "kirocrew-worker") is True
+    assert bt.chat_gets_jobs(_THREAD, _BOT_AGENT) is True
+
+
+@pytest.mark.parametrize(
+    ("bot_mode", "gets"), [("", True), ("trust", True), ("trust_reads", False), ("normal", False)]
+)
+def test_a_workers_jobs_follow_the_mode_in_its_bots_record(_jobs_on, monkeypatch, bot_mode, gets):
+    """From the session's execution record and the config, an unset mode read as Trust."""
+    import kiro_crew.approval_mode_policy as policy
+    import kiro_crew.execution_context as execution_context
+    import kiro_crew.shared_crew.preview as shared
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    record = SimpleNamespace(
+        selection_kind="template", template_id="kirocrew-mate-worker", member_id="m-1"
+    )
+    config = SimpleNamespace(agents={"ada": SimpleNamespace(approval_mode=bot_mode)})
+    monkeypatch.setattr(execution_context, "read_session_execution", lambda key: record)
+    monkeypatch.setattr(
+        execution_context, "member_config_for_id", lambda cfg, mid: ("ada", cfg.agents["ada"])
+    )
+    monkeypatch.setattr(KiroCrewConfig, "load", lambda *a, **kw: config)
+    monkeypatch.setattr(policy, "clamp_session_mode", lambda mode: mode)
+    monkeypatch.setattr(shared, "preview_enabled", lambda: False)
+    monkeypatch.setattr(bt, "worker_chat_left_trust", lambda key, agent: False)
+    assert bt.chat_gets_jobs("dashboard:chat-9", "kirocrew-mate-worker") is gets
 
 
 def test_with_agent_started_turns_off_a_bots_thread_starts_as_on_main(monkeypatch):
@@ -132,6 +192,15 @@ def test_only_a_wake_turn_in_a_bots_chat_asks_nobody():
     app_turn = SimpleNamespace(key="member-a.memory-a-g2.app-x", linked_session_key="", mode="")
     assert dash_bt.wake_asks_nobody(wake, app_turn) is True
     assert dash_bt.wake_asks_nobody(wake, SimpleNamespace()) is True
+
+
+def test_a_card_in_a_bots_workers_job_turn_asks_nobody_as_in_its_bots_thread():
+    from kiro_crew import members
+
+    members.note_crewmate_worker_session("dashboard:chat-9", "m-1")
+    worker = SimpleNamespace(key="chat-9", linked_session_key="", mode="")
+    assert dash_bt.wake_asks_nobody(SimpleNamespace(_kas_wake=True), worker) is True
+    assert dash_bt.wake_asks_nobody(SimpleNamespace(_kas_wake=False), worker) is False
 
 
 # ── one real turn on a Bot's thread ──

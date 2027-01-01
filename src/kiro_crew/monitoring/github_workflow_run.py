@@ -40,10 +40,10 @@ from kiro_crew.github_runner import (
     run_gh,
 )
 from kiro_crew.monitoring.github_provider_errors import (
-    PROVIDER_REASON_BY_KIND,
     REASON_SHARED_COOLDOWN,
     SharedCooldown,
     classify_cli_error,
+    cli_failure,
     provider_exception_kind,
     shared_cooldown,
     shared_cooldown_summary,
@@ -366,8 +366,7 @@ def _process_failure(
 ) -> GitHubWorkflowRunProbeResult | None:
     if proc.returncode == 0:
         return None
-    kind = _classify_cli_error(proc.stderr if isinstance(proc.stderr, str) else "")
-    return _provider_error(kind, PROVIDER_REASON_BY_KIND[kind])
+    return _provider_error(*cli_failure(proc.stderr if isinstance(proc.stderr, str) else ""))
 
 
 # ``gh`` stderr classification and the process-wide GitHub cooldowns are

@@ -23,11 +23,11 @@ from configparser import ConfigParser
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_text
 
 ROOT = Path(__file__).resolve().parents[1]
 CI_TEXT = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-JOBS = yaml.safe_load(CI_TEXT)["jobs"]
+JOBS = load_yaml_text(CI_TEXT)["jobs"]
 SPARSE_JOBS = ("coverage-combine", "coverage-gate")
 
 

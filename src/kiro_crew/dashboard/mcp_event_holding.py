@@ -1,9 +1,10 @@
 """Start and stop MCP event subscriptions with the MCP broker.
 
-Called from the broker's ready step only while ``mcp_gateway.event_subscriptions.enabled``
-is on, so with the switch off nothing here is imported. The holders run on the broker's
+Called by :mod:`kiro_crew.dashboard.mcp_subscription_switches` while
+``mcp_gateway.event_subscriptions.enabled`` is on: at the broker's ready step, and when the
+switch turns on. With it off nothing here is imported. The holders run on the broker's
 daemon; they start once the gateway is ready, as resource holders do, and stop with the
-broker's task.
+task, which the broker's stop or the switch turned off cancels.
 """
 
 from __future__ import annotations
@@ -35,8 +36,13 @@ def hold_mcp_events(
     orch: Any, manager: Any, stubs: frozenset[str], owned: frozenset[str] = frozenset()
 ) -> None:
     """Start *orch*'s MCP event source in the background, for the servers in *stubs* and
-    the servers the gateway owns and offers (*owned*, ``mcp_gateway.owned_targets``)."""
-    servers = frozenset(stubs) | frozenset(owned)
+    the servers the gateway owns and offers (*owned*, ``mcp_gateway.owned_targets``).
+
+    The routed set is read from *orch* at each question: it changes while the broker runs
+    (``mcp_broker._replace_mcp_targets``)."""
+
+    def servers() -> frozenset[str]:
+        return frozenset(getattr(orch, "_mcp_stub_servers_started", stubs)) | frozenset(owned)
 
     async def run() -> None:
         from kiro_crew.config.paths import data_home
@@ -53,7 +59,7 @@ def hold_mcp_events(
                     found = await start_mcp_events(
                         orch,
                         lambda: manager.socket_path,
-                        lambda: servers,
+                        servers,
                         home=data_home(),
                         **({"owned": frozenset(owned)} if owned else {}),
                     )

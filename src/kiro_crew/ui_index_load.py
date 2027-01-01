@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -204,7 +205,9 @@ def _check_location(
                 raise IndexUnavailable("malformed requirement")
 
 
-def _parse(raw: Any) -> _Index:
+def _parse(raw: Any, *, stored: Any = None) -> _Index:
+    """The index *raw* names, validated whole. *stored*: the forms the fill computed for
+    it (:func:`_stored_forms`), used instead of computing them when they fit."""
     if not isinstance(raw, dict) or raw.get("schema_version") != SCHEMA_VERSION:
         raise IndexUnavailable("unsupported index schema")
     locations, labels, locales = raw.get("locations"), raw.get("labels"), raw.get("locales")
@@ -257,10 +260,99 @@ def _parse(raw: Any) -> _Index:
         conditions=conditions,
         reveal_states=reveal_states,
     )
+    texts = _stored_texts(stored, by_id, idx.labels)
+    if texts is not None:
+        idx.texts = texts
+        return idx
     shared: dict[object, Any] = {}
     for loc_id, loc in by_id.items():
         idx.texts[loc_id] = _forms(idx.labels, loc, shared)
     return idx
+
+
+#: The ``helper_codegen`` kind the committed index's search forms are stored under.
+_FORMS_KIND = b"ui-forms"
+
+
+def forms_material(text: str) -> bytes | None:
+    """What the committed index's search forms are computed from: a digest of the index
+    *text* and of the source of the two modules that compute them (this one and
+    ``ui_index_match``), or ``None`` when a source cannot be read. Keying on all of it
+    means a stored value only ever answers the exact text and code that made it."""
+    from kiro_crew import ui_index_match  # noqa: PLC0415  already loaded: this module imports it
+
+    try:
+        digest = hashlib.blake2b(person=b"kc-ui-forms")
+    except (AttributeError, ValueError):
+        return None
+    # In pieces: one encoded copy of the whole text would be a megabyte a server's
+    # heap keeps after it is freed.
+    for at in range(0, len(text), 1 << 16):
+        digest.update(text[at : at + (1 << 16)].encode("utf-8", "surrogatepass"))
+    try:
+        for module in (ui_index_match, sys.modules[__name__]):
+            if module.__file__ is None:
+                return None
+            digest.update(b"\0" + Path(module.__file__).read_bytes())
+    except (OSError, TypeError):
+        return None
+    return digest.digest()
+
+
+def _stored_forms(text: str) -> Any:
+    """The search forms the opt-2 fill computed for this exact index text and code, or
+    ``None`` (no ``-X pycache_prefix``, no cache file, or no entry): a chat server's first
+    ``find_ui`` then skips computing some 13,000 forms. See :mod:`kiro_crew.helper_codegen`."""
+    if not sys.pycache_prefix:
+        return None
+    material = forms_material(text)
+    if material is None:
+        return None
+    from kiro_crew import helper_codegen  # noqa: PLC0415  only a server under the opt-2 cache
+
+    return helper_codegen.stored(_FORMS_KIND, material)
+
+
+def _stored_texts(
+    stored: Any, by_id: dict[str, dict[str, Any]], labels: dict[str, dict[str, str]]
+) -> dict[str, dict[str, tuple[_Text, ...]]] | None:
+    """*stored* (``helper_codegen_record.stored_forms_value``) as ``_Index.texts``, keyed
+    by ``by_id``'s and *labels*' own key objects, or ``None`` when it does not fit this
+    index, so the forms are computed as before."""
+    try:
+        order, locales, norm, compact, cjk, tokens, content, core, term, key, layout = stored
+        if order != sys.byteorder or locales != tuple(labels):
+            return None
+        names = list(labels)
+        made = [
+            _Text(*fields)
+            for fields in zip(
+                norm,
+                compact,
+                map(bool, cjk),
+                tokens,
+                content,
+                core,
+                map(bool, term),
+                key,
+                strict=True,
+            )
+        ]
+        numbers = memoryview(layout).cast("I")
+        at = 0
+        texts: dict[str, dict[str, tuple[_Text, ...]]] = {}
+        for loc_id in by_id:
+            per: dict[str, tuple[_Text, ...]] = {}
+            at += 1
+            for _ in range(numbers[at - 1]):
+                locale, count = names[numbers[at]], numbers[at + 1]
+                at += 2
+                per[locale] = tuple([made[n] for n in numbers[at : at + count]])
+                at += count
+            texts[loc_id] = per
+    except Exception:  # noqa: BLE001 - a stored value that does not fit is no cache
+        return None
+    return texts if at == len(numbers) else None
 
 
 def _forms(
@@ -398,6 +490,17 @@ def _read_auto(idx: _Index, target: Path | None) -> None:
         idx.auto_reason = str(exc)
 
 
+def held_raw(target: Path) -> Any:
+    """The committed index :func:`load_index` holds, as parsed (``_Index.raw``), when it
+    read it from *target* as the file is now (same mtime and size), else ``None``. For
+    ``guide_catalog``'s readers of the same file; read only."""
+    key, idx = _cache["key"], _cache["index"]
+    if key is None or idx is None:
+        return None
+    stamp = _stat_key(target)
+    return idx.raw if stamp is not None and key[0] == stamp else None
+
+
 def load_index(path: Path | None = None, auto_path: Path | None = None) -> _Index:
     """The parsed index, cached per (file, mtime, size) of both files; one entry, process-wide.
 
@@ -419,10 +522,11 @@ def load_index(path: Path | None = None, auto_path: Path | None = None) -> _Inde
     if key[2] > MAX_INDEX_BYTES:
         raise IndexUnavailable("index file is too large")
     try:
-        raw = parse_index_text(target.read_text(encoding="utf-8"))
+        text = target.read_text(encoding="utf-8")
+        raw = parse_index_text(text)
     except (OSError, ValueError) as exc:
         raise IndexUnavailable("index file is unreadable") from exc
-    idx = _parse(raw)
+    idx = _parse(raw, stored=_stored_forms(text))
     _read_auto(idx, auto_target)
     _cache["key"], _cache["index"] = full_key, idx
     return idx

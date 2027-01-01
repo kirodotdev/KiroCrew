@@ -7,10 +7,10 @@ Each function here whose first parameter is ``self`` is an ``AcpSessionHandle`` 
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_abandoned_steering``, ``_awaited_responses``,
-``_cancel_grace_secs``, ``_cancel_ts``, ``_cancelled``, ``_ingress_seq``,
-``_own_ingress_seq``, ``_release_task``, ``_session_key``, ``_stale_probe``,
-``_steering_answers``.
+Instance fields written: ``_abandoned_steering``, ``_approved_shell_calls``,
+``_awaited_responses``, ``_cancel_grace_secs``, ``_cancel_ts``, ``_cancelled``,
+``_ingress_seq``, ``_own_ingress_seq``, ``_release_task``, ``_session_key``,
+``_stale_probe``, ``_steering_answers``.
 
 Instance fields read: ``_pending_elicitations``, ``_prompt_or_tool_seen``, ``_queue``,
 ``_runtime``, ``_session_id``, ``_steering_settled``, ``crew_background``,
@@ -138,6 +138,8 @@ async def cancel(
     # A cancelled turn's approved mediated-secret calls must not run later on
     # their delivered grants: revoke them before the cancel goes out.
     mediated_request_capability.invalidate_session(self._session_key or "")
+    # Nor is a folder round of a command it approved read as a listing.
+    self._approved_shell_calls.clear()
     self._cancelled = True
     self._cancel_hook_tasks()
     self._cancel_ts = time.monotonic()

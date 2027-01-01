@@ -548,11 +548,11 @@ export function ArtifactDetailPageHeader({
                 <button
                   type="button"
                   onClick={() => { void openCompanionChat() }}
-                  className={`p-1.5 rounded-md border cursor-pointer transition-all ${panel === 'chat' ? 'border-accent text-accent bg-accent-subtle' : 'border-border text-muted hover:text-text hover:border-border-strong'}`}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[12px] font-medium cursor-pointer transition-all ${panel === 'chat' ? 'border-accent text-accent bg-accent-subtle' : 'border-border text-muted hover:text-text hover:border-border-strong'}`}
                   aria-label={i18nT('pages.artifactDetailPage.toggle_agent_chat')}
                   aria-pressed={panel === 'chat'}
                 >
-                  <Sparkles size={13} />
+                  <Sparkles size={13} aria-hidden="true" /> {i18nT('components.artifactChatPanel.agent_chat')}
                 </button>
               </HoverTip>
             </>

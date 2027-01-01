@@ -92,7 +92,7 @@ documented by their own in-panel help.
 | Kiro account | Signing in to Kiro and your plan's credit reading; shown when the build offers Kiro sign-in or has a credit reading | [Coming from kiro-cli](coming-from-kiro-cli.md) |
 | General | Language; Controls (touch layout, top bar search, reopen where you left off, trackpad swipe, Command Bar); in the desktop app, whether closing the window keeps the app running or quits it, whether the tray icon shows, and whether minimizing hides the window to the tray; bringing data in from another AI agent, and backing up or restoring Kiro Crew configuration | [Snapshot and restore](snapshot-and-restore.md) |
 | Usage | Sessions, messages and token usage, and WakaTime | — |
-| Agent Harness | Which agent new sessions start | — |
+| Agent Harness | Which agent new chats and each bot run on, and how to set one up | — |
 | Chat | Composer behaviour, queued messages, feature tips, chat or CLI view, session colors | [Feature Tips](feature-tips.md) |
 | Display | Appearance (theme, light or dark, zoom and font), which pages the sidebar lists, terminal, remote editor | — |
 | Voice | Speech-to-text and spoken replies | [Configuration](configuration.md) |

@@ -350,6 +350,45 @@ def slot_turn_rows(
     number guard are this module's: a patch of one through the usage facade does not
     reach this walk.
     """
+    out: list[dict[str, Any]] = []
+    for _ts, obj in slot_rows(
+        lambda obj: str(obj.get("slot") or "") == slot,
+        days,
+        app=app,
+        until=until,
+        list_shards=list_shards,
+        now=now,
+    ):
+        row: dict[str, Any] = {
+            "ts": str(obj.get("ts") or ""),
+            "model": str(obj.get("model") or ""),
+        }
+        for field in TURN_USAGE_FIELDS:
+            value = _usage_number(obj.get(field))
+            if value is not None:
+                row[field] = value
+        if isinstance(obj.get("delivered"), bool):
+            row["delivered"] = obj["delivered"]
+        out.append(row)
+    return out
+
+
+def slot_rows(
+    keep: Callable[[dict[str, Any]], bool],
+    days: float,
+    *,
+    app: str | None = None,
+    until: float | None = None,
+    list_shards: Callable[[float, float | None], list[Path]] | None = None,
+    now: float | None = None,
+) -> list[tuple[float, dict[str, Any]]]:
+    """The window's ``tokens`` rows *keep* accepts, as ``(ts, row)``, oldest first.
+
+    The walk under :func:`slot_turn_rows`, which reads one key; a caller that reads a
+    session under more than one key (a tab and the session it is linked to) passes its
+    own test. *app*, the window, *list_shards* and *now* are :func:`slot_turn_rows`'s.
+    Each row is the shard's own dict, unfiltered beyond the slot, the app and the window.
+    """
     lister = shards_in_window if list_shards is None else list_shards
     timed: list[tuple[float, dict[str, Any]]] = []
     end = until if until is not None else (time.time() if now is None else now)
@@ -365,7 +404,7 @@ def slot_turn_rows(
                         continue
                     if not isinstance(obj, dict) or obj.get("_type") != "tokens":
                         continue
-                    if str(obj.get("slot") or "") != slot:
+                    if not keep(obj):
                         continue
                     if app is not None and str(obj.get("app") or "") != app:
                         continue
@@ -374,22 +413,12 @@ def slot_turn_rows(
                         # An unparseable timestamp cannot prove it is inside the
                         # window; accounting excludes what it cannot date.
                         continue
-                    row: dict[str, Any] = {
-                        "ts": str(obj.get("ts") or ""),
-                        "model": str(obj.get("model") or ""),
-                    }
-                    for field in TURN_USAGE_FIELDS:
-                        value = _usage_number(obj.get(field))
-                        if value is not None:
-                            row[field] = value
-                    if isinstance(obj.get("delivered"), bool):
-                        row["delivered"] = obj["delivered"]
-                    timed.append((ts, row))
+                    timed.append((ts, obj))
         except (OSError, UnicodeDecodeError):
             continue
     # Stable: rows with the same ``ts`` keep the order they were read in.
     timed.sort(key=lambda pair: pair[0])
-    return [row for _ts, row in timed]
+    return timed
 
 
 #: Keys that are not a session at all, and so are not rows.

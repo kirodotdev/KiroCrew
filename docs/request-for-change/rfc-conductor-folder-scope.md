@@ -1,5 +1,6 @@
 ---
 title: Conductor folder scope — an agent opens sessions and folders only inside its own folder
+summary: "Nothing built. Verified at `0be5bcd9ea`: the app/member nest fence in `create_folder_record` (`dashboard/chat_folders_records.py`, the `forbidden_parent` test) is skipped when `request_app == \"\"`, which is what `folder_principal` returns for a conductor, the team lead or any agent on the person's store, so such an agent may file a new session or create a folder under any folder in the tree; `create_session` (`session_control_parts/session_create.py`) checks only that `folder_id` exists; `agent_creator_key` (`chat_folders_records.py`) already tells an agent create from the person's, which is how the design finds the calling agent; its reach is that agent slot's own `folder_id` subtree, or the top level only when it is unfiled. Tracking issue [#22953](https://github.com/kirodotdev/KiroCrew/issues/22953)."
 status: draft
 author: zezhexu
 created: 2026-10-22

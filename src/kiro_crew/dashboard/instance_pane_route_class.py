@@ -187,6 +187,7 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         #  - apps, whose backend runs on the remote, and the registries they
         #    install from.
         ("POST", "/api/apps/install"),
+        ("POST", "/api/apps/import-plugin"),
         ("POST", "/api/apps/market/install"),
         ("POST", "/api/apps/market/install/confirm"),
         ("POST", "/api/apps/registry/install"),
@@ -364,6 +365,10 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         # that would outlive this pane's own capability.
         ("POST", "/api/instances/{id}/pane-relay"),
         ("POST", "/api/instances/{id}/pane-relay/renew"),
+        # A rebuilt MCP App render answers the app's callback secret, which stays
+        # valid for the record's 24 h, past the pane's own capability. A relayed
+        # pane uses a secret it was sent live; it is never handed one again.
+        ("POST", "/api/mcp-apps/rebuild"),
     }
 )
 
@@ -646,13 +651,14 @@ def _loose_patterns(routes: frozenset[tuple[str, str]]) -> _Patterns:
 #: agents), hand back a sign-in prompt, call out of the pod, or sit under a route that
 #: does: a ``{token}`` matches any run of characters, so a listed route takes the live
 #: routes under it, and each of those is named here too (the other reads under
-#: ``/api/skills/``, a launch job's task).
+#: ``/api/skills/``, a launch job's task, an answered decision card's picture).
 APP_REFUSED_READS: dict[tuple[str, str], str] = {
     ("GET", "/api/browse-files"): "a listing of files on the pod's computer",
     ("GET", "/api/file-search"): "a search of file names on the pod's computer",
     ("GET", "/api/sel/events"): "the security audit log",
     ("GET", "/api/memory/history"): "the memory history",
     ("GET", "/api/chat/slots/{slot}/export"): "a chat's export",
+    ("GET", "/api/chat/slots/{slot}/card-picture/{name}"): "a picture kept in a chat",
     ("GET", "/api/knowledge/export"): "the knowledge export",
     ("GET", "/api/telemetry/prompt-as-sent"): "a prompt as it was sent",
     ("GET", "/api/browse-dirs"): "a listing of folders on the pod's computer",

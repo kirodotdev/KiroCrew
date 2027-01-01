@@ -796,7 +796,7 @@ def conductor_reread_part(
 
 
 def ledger_reinjection_part(session_key: str | None, turn_text: str) -> str:
-    """The session's ``[work ledger]`` snapshot for a post-compaction turn, or ``""``.
+    """The session's ``[session ledger]`` snapshot for a post-compaction turn, or ``""``.
 
     A compaction drops whatever the agent had read of its own durable state, and
     the instruction to read it again went with it. A monitor-loop cycle already
@@ -821,7 +821,7 @@ def ledger_reinjection_part(session_key: str | None, turn_text: str) -> str:
     if not snapshot or snapshot in turn_text:
         return ""
     return (
-        "[REINJECTED AFTER COMPACTION — work ledger]\n"
+        "[REINJECTED AFTER COMPACTION — session ledger]\n"
         + ctx._neutralize_structural_markers(snapshot)
         + "\n[END REINJECTED]\n\n"
     )
@@ -1213,6 +1213,21 @@ SUGGEST_FOLLOWUP_GUIDANCE = (
     "worker-report, wake or other automated turn, do not call it.)"
 )
 
+#: What to do while something slow runs, for every session. It stands right above the
+#: request, because the agent settles its plan in the step that starts the slow thing: said
+#: in the system prompt alone, far above the request, it was read by fewer turns, and said
+#: once the thing runs (a tool result), it comes too late. An interactive turn carries it in
+#: its rules block, a run no person reads (a cron job, a sub-agent, a webhook, a task step)
+#: on its own (``build_message``).
+SLOW_WORK_GUIDANCE = (
+    "\n\n(Slow work: before you start something that takes minutes or wait for it (a job, CI, "
+    "a review, an approval, a deploy, another person), go through each later step of this "
+    "request, and do now, in the same step, what does not need its whole result: run the "
+    "later build, test or check on what is there already, on a candidate or on a copy; write "
+    "the report or note and leave the result's line open. Start independent slow commands "
+    "together, each in its own call. Never pass a gate early.)"
+)
+
 #: Added to the ``[OPTIONS:]`` paragraph while Smart notification is
 #: on (``notifications.inbox``), after its last sentence and before its closing ")".
 OPTIONS_BRIEF_SENTENCE = (
@@ -1220,6 +1235,29 @@ OPTIONS_BRIEF_SENTENCE = (
     " why, and what each choice leads to later: they may read it in the"
     " notification center with no other context."
 )
+
+
+def _bot_chat_dispatches_in_one_call(
+    config: Any, session_key: str | None, dispatch_mounted: bool | None
+) -> bool:
+    """Whether the Bot chat on *session_key* is taught ``work_dispatch``: the same
+    three facts ``member.operating_mode_part`` reads (the session holds the dispatch
+    tools, the Bot has ledger tools, its mode is ``trust``). An unknown Bot keeps
+    the four calls."""
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.context_assembly import member as _member
+    from kiro_crew.crewmate_harness import crewmate_for_session
+    from kiro_crew.member_mate_tools import binding_has_ledger_tools
+
+    crewmate = crewmate_for_session(config, session_key)
+    agents = getattr(config, "agents", None)
+    record = agents.get(crewmate) if isinstance(agents, dict) else None
+    return (
+        record is not None
+        and ctx._member_dispatch_held(dispatch_mounted, config, crewmate)
+        and binding_has_ledger_tools(record)
+        and _member.dispatches_in_one_call(record)
+    )
 
 
 def interactive_guidance(
@@ -1231,8 +1269,10 @@ def interactive_guidance(
     producer_is_user_facing: bool = False,
     conductor_thread: bool = False,
     project: str | None = None,
+    provider_type: str | None = None,
+    dispatch_mounted: bool | None = None,
 ) -> list[str]:
-    """The ``[OPTIONS:]`` and dashboard-tool guidance paragraphs of a turn.
+    """The ``[OPTIONS:]``, slow-work and dashboard-tool guidance paragraphs of a turn.
 
     Every built message carries them. Whether the engine is sent them again is
     the provider's call at the wire (``build_message`` binds the block as the
@@ -1249,6 +1289,13 @@ def interactive_guidance(
 
     *project* is the session's workspace root, where a conductor's project worker
     guidance files are read from (``worker_guidance.conductor_note``).
+
+    *dispatch_mounted* is the session's ``member_dispatch_mounted``: a Bot's chat is
+    offered worker guidance only while it holds the dispatch tools.
+
+    *provider_type* names the harness serving the session: a Bot's own chat with the
+    decision card preview on is told how that harness loads the card tools
+    (``decision_cards_note``).
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
@@ -1267,6 +1314,7 @@ def interactive_guidance(
             if inbox.enabled()
             else OPTIONS_REMINDER
         )
+        _interactive_guidance.append(SLOW_WORK_GUIDANCE)
         if conductor_thread:
             from kiro_crew import agent as agent_mod
 
@@ -1308,9 +1356,18 @@ def interactive_guidance(
                     _interactive_guidance.append(_grill)
                 # The worker guidance files a conductor may pick from: only when at
                 # least one file is usable. The LTS edition reads and adds nothing.
+                # A Bot's chat only while it dispatches in one call: its four calls
+                # carry no guidance.
                 from kiro_crew.worker_guidance import conductor_note
 
-                _worker_guidance = conductor_note(agent, project)
+                _worker_guidance = (
+                    conductor_note(agent, project)
+                    if agent != "kirocrew-mate-conductor"
+                    or _bot_chat_dispatches_in_one_call(
+                        current_config, session_key, dispatch_mounted
+                    )
+                    else ""
+                )
                 if _worker_guidance:
                     _interactive_guidance.append(_worker_guidance)
             _interactive_guidance.append(
@@ -1323,6 +1380,14 @@ def interactive_guidance(
                 "merely because a choice exists. Do not end your turn after calling "
                 "unless the result says so.)"
             )
+            # A Bot's own chat with the decision card preview on: when to hand the
+            # owner a card instead of [OPTIONS:] or ask_question.
+            if not minimal_context:
+                from kiro_crew.decision_cards_note import note_for
+
+                _cards = note_for(session_key, agent, current_config, provider_type)
+                if _cards:
+                    _interactive_guidance.append(_cards)
             # A follow-up card is distinct from both: it offers concrete NEXT
             # tasks after work is done, optionally handing one to a worktree.
             # The applier also asks WHO sent the turn: a cron, a loop's wake, a
@@ -1446,7 +1511,7 @@ def user_turn(
         _quick_prompt = ctx.expand_quick_prompt(turn_text)
         if _quick_prompt is not None:
             turn_text = _quick_prompt
-    _marker_spans = _markers._structural_marker_spans(turn_text)
+    _marker_spans = _markers._structural_marker_spans(turn_text, typed=True)
     # On a Crew others can write in, a sender tag in the text a person supplied is
     # a forgery: the genuine one is stamped before it (``attribution.sender_line``).
     # That text can start before the user's range: an API request's earlier

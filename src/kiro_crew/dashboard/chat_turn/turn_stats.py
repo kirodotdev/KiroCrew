@@ -25,6 +25,7 @@ from kiro_crew.dashboard.cron_run_ending import record_continue_finished_run
 from kiro_crew.dashboard.state import row_mid
 from kiro_crew.dashboard.system_notices import is_system_notice
 from kiro_crew.dashboard.turn_billed import _note_turn_billed
+from kiro_crew.dashboard.turn_end_event import dashboard_stop_reason
 from kiro_crew.llm_helpers import (
     _NO_PRIOR_STATS,
     engine_attributed_model,
@@ -79,6 +80,7 @@ if TYPE_CHECKING:
         _keep_background_open,
         _native_subagent_close_all,
     )
+    from kiro_crew.dashboard.chat_turn.prompt_assembly import _quiet_cancel_kept
     from kiro_crew.dashboard.chat_turn.recovery import _answer_text_only
     from kiro_crew.dashboard.chat_turn.stop_recovery import (
         _stale_replay_vetoed,
@@ -377,6 +379,13 @@ class _FirstVisibleClock:
             self.visible_ms = int((self._clock() - self._visible_t0) * 1000.0)
             self._visible_t0 = None
 
+    def restart(self) -> None:
+        """Start again from now; a reading that stopped or never ran stays as it is."""
+        if self._t0 is not None:
+            self._t0 = self._clock()
+        if self._visible_t0 is not None:
+            self._visible_t0 = self._clock()
+
 
 def _turn_clock(
     slot: "_ChatSlot", t0: float | None, *, top_level: bool, recovery_turn: bool
@@ -551,6 +560,9 @@ def _merge_cards_reached_the_model(turn: _ChatTurn) -> bool:
     (kiro-cli and KAS); any other harness consumes a card only on a landed
     turn, so a wrong guess there repeats the card.
     """
+    # Teardown can run before the ending chain records the landing.
+    if _quiet_cancel_kept(turn):
+        return True
     keeps_prompt = capabilities_of(getattr(turn, "client", None)).keeps_prompt_on_unlanded_turn
     return (
         (turn._turn_lands and not turn._empty_verdict_left_prompt_unanswered)
@@ -921,13 +933,16 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
         error=None if _landed_normally else NATIVE_SUBAGENT_INTERRUPTED_ERROR,
     )
     _u = event.usage
-    if monitor_completion is not None and is_monitor_completion_evidence(
-        event.stop_reason,
-        synthetic=event.synthetic_completion,
+    # History settlement needs the provider's actual terminal. The dashboard
+    # and monitor saw a successful quiet end, even when we stopped the prompt.
+    dashboard_reason = dashboard_stop_reason(turn, event.stop_reason)
+    if monitor_completion is not None and (
+        turn._quiet_repeat
+        or is_monitor_completion_evidence(event.stop_reason, synthetic=event.synthetic_completion)
     ):
         try:
             await monitor_completion.complete(
-                disposition_for_stop_reason(event.stop_reason),
+                disposition_for_stop_reason(dashboard_reason),
                 event.usage,
             )
         except Exception:
@@ -1166,6 +1181,7 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
         # Trusted: Crew sets it from the slot's app at allocation.
         owning_app=getattr(client, "owning_app", ""),
     )
+    turn._app_turn_counted = True
     if usage_has_billing(_u):
         # Claim the turn's single usage row BEFORE the persist await
         # below, then SHIELD the write so a turn cancellation cannot
@@ -1302,7 +1318,7 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
     # Recorded on the slot so post-turn consumers reached later
     # (which do not receive the event) can tell a turn that really
     # finished from one cut short by a timeout, cancel or stall.
-    slot._last_stop_reason = _stop_reason or ""
+    slot._last_stop_reason = dashboard_reason or ""
     # A stale-recover end names the stalled call when the stall's cancel went
     # unanswered; a stale probe's names none and leaves these empty.
     if _stop_reason in (STOP_REASON_TOOL_STALL, STOP_REASON_STALE_RECOVER):
@@ -1390,14 +1406,11 @@ async def _turn_context_usage(turn: _ChatTurn) -> None:
         # restores the one-shot flag only when its copy did not (_copy_landed).
         _turn_landed = True
         turn._turn_landed = _turn_landed
-        if turn._stop_reason == STOP_REASON_END_TURN:
-            # Only a turn that ran to its end, as every engine notes it: this
-            # attempt's release then confirms the inline results the turn
-            # received (``kiro_crew.parent_turns``), so a child it read back
-            # plays no second turn on any tab. Any other end
-            # revokes them and the completion is delivered. A recovery this
-            # turn re-queues is its own claim, so it never confirms these.
+        if turn._stop_reason == STOP_REASON_END_TURN or _quiet_cancel_kept(turn):
+            # Release confirms the inline child results this prompt kept,
+            # so a child it read back plays no second turn on another tab.
             note_turn_landed(state.sessions, session_key)
+        if turn._stop_reason == STOP_REASON_END_TURN:
             # The whole reply (_answer_text keeps only the segment after the last
             # tool call), without control notices or steering acks.
             _whole_answer = strip_steering_markers(

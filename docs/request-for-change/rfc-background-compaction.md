@@ -1,5 +1,6 @@
 ---
 title: Background compaction for KAS chats — write the summary early, switch at a turn start
+summary: "Answers [#54458](https://github.com/kirodotdev/KiroCrew/issues/54458). The owner answered its four questions on 2026-12-17 (section 7): switch on a warm cache, only between two turns; the summary on the chat's own model; every KAS dashboard chat except cron, first behind the `background_compaction` Feature Preview (default off) and, by the owner's 2026-12-25 decision 9, on by default now on every channel with LTS included, as the setting `session.background_compaction` (Settings > Chat > Advanced; an old preview value is not carried over), with context-cap chats keeping their cap; switch at the autocompact setting held at 80%, start 10 points below; only at a setting of 50% or more and a window of 400K tokens or more; the seed held to half the switch line, with no new attempt until the reading grows 10 points past a switch's landing; a default-on bar of two weeks' attempt logs, superseded by decision 9. Phase 1 landed in [#54693](https://github.com/kirodotdev/KiroCrew/pull/54693); the default-on change is [#59524](https://github.com/kirodotdev/KiroCrew/pull/59524), not yet on main. Verified at `0f99788055a`: on KAS, `_gate_rung` in `session_compaction.py` declines Crew's threshold at the global setting and KAS summarizes mid-turn at about 80%; the only Crew-owned switch is the context cap (`dashboard/chat_turn/context_cap.py`)."
 status: in-progress
 author: zejiangg
 created: 2026-12-16
@@ -47,7 +48,8 @@ main. Every other harness is out of scope and keeps today's path unchanged.
 | `codex` | codex | yes, `/compact`, inline | only with `model_auto_compact_token_limit` set | inferred | no | out of scope |
 | `opencode`, `goose`, `pi`, `copilot`, `mimocode` | the harness | yes, inline | not recorded | inferred | no | out of scope |
 | `deepseek` | nobody | no | no | yes: Crew recycles it (`ACP_BACKENDS_CONTEXT_RECYCLE`) with a text replay and no summary | recycle only | out of scope |
-| `strands`, `antigravity` | in no compaction set | no | unknown | unknown | no | out of scope |
+| `strands` | Crew's gate module inside the Strands worker | yes, inline | the project's own context manager, not recorded | inferred | no | out of scope |
+| `antigravity` | in no compaction set | no | unknown | unknown | no | out of scope |
 
 On every out-of-scope backend, and on KAS whenever any condition in section 4.3 fails,
 compaction is exactly today's: Crew's threshold `/compact`, the harness's own
@@ -219,6 +221,7 @@ summary for larger inputs is phase 3.
 | The delta is huge | The seed cap in section 4.1: rows alone over it return that session to today's compaction; summary + rows over it drop the summary, and the next turn end starts one from the current row. |
 | A turn is running at switch time | No switch. The check runs only at a turn start, and `discard_conversation(skip_if_busy=True)` refuses under the same lock as the pop. |
 | A Kiro Workflows run or a background job holds the session | No switch: the discard refuses under the same lock while `slot_retention.kas_run_held` answers True. |
+| A job ended and the turn its end starts is on its way or unread | No switch: that turn runs in the session the switch would end, and nothing starts it again. The discard refuses while `background_tasks.jobs_held` answers True; the ready summary waits for the next turn start. |
 | An Incognito or Temporary chat | No summary is derived from it (the chat learns nothing): its session keeps today's compaction, and the transcript read is the guarded one, which withholds a private transcript. |
 | A very large or unreadable transcript | The summary, digest and delta read at most 64 MiB of transcript files, checked before any row is parsed; over it, or on a read error, the summary is declined (today's compaction) or the cold start replays the ordinary tail. |
 | The summary fails or times out | Drop it and log one line. That session gets today's compaction back for a 10-minute cooldown (Crew's threshold gate opens for it), then is covered again. |

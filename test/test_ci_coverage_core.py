@@ -37,8 +37,8 @@ from pathlib import Path
 
 import coverage
 import pytest
-import yaml
 from coverage.exceptions import ConfigError, CoverageWarning
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 from scripts.ci import coverage_core
@@ -46,7 +46,7 @@ from scripts.ci import coverage_core
 ROOT = Path(__file__).resolve().parents[1]
 SETUP_CFG = ROOT / "setup.cfg"
 WORKFLOW_PATH = ROOT / ".github" / "workflows" / "ci.yml"
-WORKFLOW = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
+WORKFLOW = load_yaml_file(WORKFLOW_PATH)
 JOBS = WORKFLOW["jobs"]
 # PyYAML reads the workflow's bare `on` key as the boolean True.
 TRIGGERS = sorted(WORKFLOW.get("on") or WORKFLOW[True])
@@ -256,16 +256,16 @@ def test_coverage_names_the_fallback_exactly_when_branch_arcs_are_asked_for(expo
     def warn(message: str, slug: str | None = None, once: bool = False) -> None:
         warned.append(f"{message} ({slug})")
 
-    core = Core(warn=warn, config=cov.config, dynamic_contexts=False, metacov=False)
+    core = Core(warn=warn, debug=None, config=cov.config, dynamic_contexts=False)
     if exported:
         assert core.tracer_class.__name__ == "SysMonitor" and not warned
     else:
         assert core.tracer_class.__name__ != "SysMonitor"
         assert [coverage_core.FALLBACK_MARK in message for message in warned] == [True]
-    # The mark is the slug in the parentheses coverage.py's warning ends with.
+    # The mark is the slug, in parentheses, that coverage.py puts after a warning's text.
     with pytest.warns(CoverageWarning) as caught:
         cov._warn("probe", slug=coverage_core.FALLBACK_MARK.strip("()"))
-    assert str(caught[0].message).endswith(coverage_core.FALLBACK_MARK)
+    assert str(caught[0].message).startswith(f"probe {coverage_core.FALLBACK_MARK}")
 
 
 # ── The check fails closed ─────────────────────────────────────────────────
@@ -489,7 +489,7 @@ def test_every_combine_download_has_exactly_one_uploading_lane():
 def test_no_env_block_sets_a_switch_variable():
     """An ``env:`` expression can evaluate to '', which coverage.py refuses."""
     for path in sorted(WORKFLOW_PATH.parent.glob("*.yml")):
-        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        document = load_yaml_file(path)
         for block in _env_blocks(document):
             assert not set(block) & set(coverage_core.SWITCH_ENV), path.name
 

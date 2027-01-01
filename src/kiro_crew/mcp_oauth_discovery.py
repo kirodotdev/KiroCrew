@@ -134,13 +134,14 @@ def _kiro_settings_mcp_json() -> Path:
 
 def _servers_from_settings_registry() -> dict[str, Any]:
     from kiro_crew.hooks import safe_read_file
+    from kiro_crew.mcp_file_save import read_settled
     from kiro_crew.user_json import loads_user_jsonc
 
     path = _kiro_settings_mcp_json()
     if not path.is_file():
         return {}
     try:
-        data = loads_user_jsonc(safe_read_file(str(path)))
+        data = loads_user_jsonc(read_settled(path, lambda: safe_read_file(str(path))))
     except Exception:
         logger.debug("Cannot read %s for OAuth discovery", path, exc_info=True)
         return {}

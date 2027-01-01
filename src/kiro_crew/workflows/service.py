@@ -570,9 +570,10 @@ class WorkflowService:
             )
         await self.registry.record_event_async(run_id, event)
 
-    async def pause(self, run_id: str) -> bool:
-        handle = self.registry.get(run_id)
-        if handle is not None:
+    async def pause(self, run_id: str, *, reopen_task_id: Optional[str] = None) -> bool:
+        if reopen_task_id is not None:  # a plan edit holds an ended run paused, no task bound
+            return await self.registry.reopen_host_run_paused_async(run_id, task_id=reopen_task_id)
+        if (handle := self.registry.get(run_id)) is not None:
             handle.task = None
         if not self.registry.set_status(run_id, STATUS_PAUSED, persist=False):
             return False
@@ -586,12 +587,12 @@ class WorkflowService:
         self._host_stream(run_id)
         return await self.bind_task(run_id, task, task_id=task_id)
 
-    async def finish(self, run_id: str, result: Any) -> None:
+    async def finish(self, run_id: str, result: Any, *, duration_s: float = 0.0) -> None:
         stream = self._terminal_stream(run_id)
         if stream is not None:
             await self.registry.record_event_async(
                 run_id,
-                stream.run_finished(self._now_fn(), result=result, duration_s=0.0),
+                stream.run_finished(self._now_fn(), result=result, duration_s=duration_s),
             )
         await self.registry.mark_terminal_async(run_id, STATUS_FINISHED, result=result)
 
@@ -628,9 +629,10 @@ class WorkflowService:
         message: str,
         max_cycles: int = 0,
         notify: Optional[Callable[[str], None]] = None,
+        launch: Any = None,
     ) -> None:
-        """Wire ``ctx.nudge`` → AutoNudge: arm a same-session monitoring loop on
-        the workflow's ORIGINATING session (dashboard slot / channel).
+        """Wire ``ctx.nudge`` → AutoNudge: arm a same-session monitoring loop on the
+        workflow's ORIGINATING session, with its start's right while it holds (``follows_now``).
 
         SECURITY: ``session_key`` is caller-influenced (workflow endpoints derive
         it from the ``X-Session-Key`` header), so this MUST NOT arm a loop
@@ -653,10 +655,8 @@ class WorkflowService:
         """
 
         def _say(msg: str) -> None:
-            if notify is None:
-                return
             try:
-                notify(msg)
+                notify(msg) if notify is not None else None
             except Exception:  # noqa: BLE001 - visibility must never break the run
                 logger.debug("ctx.nudge notify failed", exc_info=True)
 
@@ -674,6 +674,8 @@ class WorkflowService:
             )
             return
 
+        follows_now = lambda: getattr(launch, "follows_now", False) is True  # noqa: E731
+
         async def _arm() -> None:
             try:
                 error = await authorizer(
@@ -681,6 +683,7 @@ class WorkflowService:
                     message=message,
                     idle_secs=idle_secs,
                     max_cycles=max_cycles,
+                    **({"follows": True, "lends": follows_now} if follows_now() else {}),
                 )
             except asyncio.CancelledError:
                 # Drain timeout at run teardown cancelled this wrapper while the
@@ -825,12 +828,10 @@ class WorkflowService:
         # remove it). None → the service default.
         ceiling = clamp_run_timeout(timeout_secs, default=self._timeout_secs)
 
-        # Native ports wired for every run of this service. ``nudge`` bridges
-        # ``ctx.nudge`` to AutoNudge (the port is session-agnostic — the runner
-        # supplies each run's originating session_key at call time; the closure
-        # binds run_id so arms are tracked per run and drained at teardown).
+        # Ports of every run. ``nudge`` bridges ``ctx.nudge`` to AutoNudge with the run's
+        # session_key, its run_id (arms drain at teardown) and its start's right.
         def _nudge(**kw: Any) -> None:
-            self._nudge_port(run_id=run_id, **kw)
+            self._nudge_port(run_id=run_id, launch=launch, **kw)
 
         ports: dict[str, Any] = {"nudge": _nudge}
         session_port = self._session_port

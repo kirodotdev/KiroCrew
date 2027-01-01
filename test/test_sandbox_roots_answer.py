@@ -345,6 +345,8 @@ def test_an_answer_keeps_a_stall_another_spawn_recorded_meanwhile(
     prefix = security_paths._stall_prefix(str(answers))
     other_spawns_stall = (1e12, 1)
     real = _PoolWedgedOn(hooks_home / "nothing-wedges")
+    # Windows asks the resolver only about a folder on a network volume.
+    _drive_table(monkeypatch, answers)
 
     class _OtherSpawnStallsMeanwhile:
         def call_op(self, op: int, payload: bytes, timeout: float | None = None) -> bytes:
@@ -418,3 +420,102 @@ def test_a_wrapped_spawn_is_refused_before_its_first_read_of_a_hung_data_home(
     assert not stalled, "the spawn read the data home before the bounded check"
     assert pool.wedged
     assert isinstance(outcome[0], sandbox.SandboxCeilingUnsealable)
+
+
+@pytest.fixture
+def windows_home(hooks_home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """*hooks_home* on a Windows host, whatever runs the test: the home read where Windows
+    reads it, and no sample of the resolver's child, as Windows gives none."""
+    from kiro_crew import platform_compat, sandbox_windows
+
+    monkeypatch.setenv("USERPROFILE", str(hooks_home))
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(sandbox_windows, "config_dir", lambda: hooks_home / ".kiro" / "crew")
+    return hooks_home
+
+
+def _drive_table(monkeypatch: pytest.MonkeyPatch, network: Path | None) -> None:
+    """Windows' drive table, faked: *network* and what sits under it on a network volume,
+    every other folder on a local disk."""
+    from kiro_crew import windows_acl
+
+    def volume_is_remote(path: str) -> bool:
+        return network is not None and os.path.normcase(os.fspath(path)).startswith(
+            os.path.normcase(str(network))
+        )
+
+    monkeypatch.setattr(windows_acl, "volume_is_remote", volume_is_remote)
+
+
+@pytest.mark.parametrize("volume", ["network", "local"])
+def test_on_windows_only_a_network_volume_is_probed_and_can_refuse_the_spawn(
+    windows_home: Path, monkeypatch: pytest.MonkeyPatch, volume: str
+) -> None:
+    """Windows gives no sample of the resolver's child, so only a network volume is
+    probed. A network timeout refuses the spawn; a local folder cannot refuse and is
+    skipped without charging the resolver cooldown."""
+    from kiro_crew import sandbox_roots_answer
+
+    hooks = windows_home / ".kiro" / "hooks"
+    _drive_table(monkeypatch, hooks if volume == "network" else None)
+    pool = _PoolWedgedOn(hooks, syscall=None)
+    monkeypatch.setattr(security_paths, "path_resolve_executor", lambda: pool)
+    refused = None
+    try:
+        sandbox_roots_answer.refuse_unless_spawn_roots_answer(str(windows_home / ".kiro" / "crew"))
+    except sandbox.SandboxCeilingUnsealable as exc:
+        refused = exc
+    if volume == "network":
+        assert pool.wedged == 1
+        assert refused is not None
+        assert str(hooks) in str(refused)
+        assert security_paths._stall_prefix(str(hooks)) in security_paths._path_resolve_degraded
+    else:
+        assert pool.wedged == 0
+        assert refused is None
+        assert security_paths._path_resolve_degraded == {}
+
+
+@pytest.mark.parametrize("hung", ["home", "data home"])
+def test_the_windows_mask_is_refused_before_it_resolves_a_hung_share(
+    windows_home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hung: str
+) -> None:
+    """``mask_argv`` resolves the home folder and the data home with no deadline, so the
+    bounded check runs ahead of both, and a share there that stopped answering refuses
+    the masked spawn within the resolver's bound, naming the folder."""
+    from kiro_crew import sandbox_windows
+
+    folder = windows_home if hung == "home" else windows_home / ".kiro" / "crew"
+    _drive_table(monkeypatch, folder)
+    pool = _PoolWedgedOn(folder, syscall=None)
+    monkeypatch.setattr(security_paths, "path_resolve_executor", lambda: pool)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    monkeypatch.setattr(sandbox_windows, "_ensure_run_dir", lambda: str(run_dir))
+    release = _hang_in_process_on(folder, monkeypatch)
+    outcome: list[BaseException | None] = []
+
+    def spawn() -> None:
+        try:
+            sandbox_windows.mask_argv(
+                ["codex"], mode="auto", hidden=[str(tmp_path / ".aws")], state=()
+            )
+            outcome.append(None)
+        except BaseException as exc:  # noqa: BLE001 -- the outcome is what is under test
+            outcome.append(exc)
+
+    worker = threading.Thread(target=spawn, daemon=True)
+    try:
+        worker.start()
+        worker.join(_BOUND_SECS)
+        stalled = worker.is_alive()
+    finally:
+        release.set()
+        worker.join(60)
+    assert not stalled, f"the mask resolved the {hung} before the bounded check"
+    assert pool.wedged
+    assert isinstance(outcome[0], sandbox.SandboxCeilingUnsealable)
+    assert str(folder) in str(outcome[0])
+    if hung == "home":
+        # The data home lies under the home, so only this tells the two checks apart.
+        assert str(windows_home / ".kiro") not in str(outcome[0])

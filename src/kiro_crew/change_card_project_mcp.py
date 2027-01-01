@@ -83,6 +83,7 @@ def _pair_rows(
 ) -> list[dict[str, Any]]:
     """The add and remove lists of one env or headers map; *was* holds value digests."""
     from kiro_crew.change_card_catalog_plans import _display, _plain
+    from kiro_crew.change_card_mcp_server import PAIR_NAMES_KEY, pair_names
     from kiro_crew.project_mcp_approvals import _digest
 
     now = now if isinstance(now, Mapping) else {}
@@ -94,7 +95,7 @@ def _pair_rows(
         removed = sorted(k for k in was if k not in now or k in added)
     if not added and not removed:
         return []
-    row: dict[str, Any] = {"label": label}
+    row: dict[str, Any] = {"label": label, PAIR_NAMES_KEY: pair_names(added, removed)}
     if added:
         row["add"] = [_display(f"{k}{sep}{_plain(now[k])}") for k in added]
     if removed:

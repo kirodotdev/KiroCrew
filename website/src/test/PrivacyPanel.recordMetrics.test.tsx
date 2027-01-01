@@ -365,7 +365,7 @@ describe('PrivacyPanel metric-recording switch', () => {
     mount({})
     const sw = await screen.findByRole('switch', { name: LABEL })
     await userEvent.click(sw)
-    expect(await screen.findByRole('alert')).toHaveTextContent(/would start sending metrics/)
+    expect(await screen.findByRole('alert')).toHaveTextContent(/would send metrics off this machine/)
     expect(screen.queryByText(/Try again/)).not.toBeInTheDocument()
   })
 

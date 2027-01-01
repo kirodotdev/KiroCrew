@@ -86,6 +86,7 @@ from kiro_crew.agent_parts.kirocrew_launcher import (
     _bin_is_usable,
     _console_script_python,
     _interpreter_runnable,
+    _is_bundle_launcher,
     _kirocrew_bin_subpath,
     _kirocrew_mcp_invocation,
     _launcher_works,

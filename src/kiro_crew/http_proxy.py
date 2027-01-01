@@ -193,6 +193,20 @@ def resolve_proxy(url: str, *, for_aiohttp: bool = True) -> str | None:
     return proxy
 
 
+def with_proxy_scheme(env: Mapping[str, str]) -> dict[str, str]:
+    """The proxy variables of *env* written ``host:port``, each with ``http://`` in front.
+
+    For a child whose client takes the target's scheme for such a value: it then speaks
+    TLS to a plain HTTP proxy and hangs. ``http`` is how :func:`usable_entry` and curl read
+    the form. A value that has a scheme, or names no host, is left out, as is ``NO_PROXY``.
+    """
+    return {
+        name: f"http://{value}"
+        for name, value in env.items()
+        if name.upper() in _PROXY_ENV_VARS and "://" not in value and _scheme(f"http://{value}")
+    }
+
+
 def child_proxy(env: Mapping[str, str]) -> tuple[str, list[dict[str, Any]]] | None:
     """The proxy a child started with *env* should use, and the hosts it reaches directly.
 

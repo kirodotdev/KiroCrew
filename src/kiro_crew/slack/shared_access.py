@@ -342,6 +342,9 @@ _SHARED_ACTION_PREFIXES = (
     "mc_inline_stop_",
     "mc_tool_approve_",
     "mc_tool_deny_",
+    # Deny with reason (``slack.approval_reason``): its handler admits only the
+    # person whose turn posted the prompt, as Deny's does.
+    "mc_tool_reason_",
     "mc_tool_trust_",
     "options_choice_",
     "options_several",

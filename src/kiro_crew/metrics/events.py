@@ -77,6 +77,38 @@ CHILD_PERMISSION_ROUTED = "kirocrew.acp.child_permission.routed"
 #: it drops by design, so they stay out of ``update``.
 DROPPED_FRAMES = "kirocrew.acp.dropped_frames"
 
+#: One per request Kiro limited, on any session of this process. ``cause`` is a
+#: ``KIRO_LIMIT_CAUSE_*``. ``outcome`` says who met it: ``retrying`` is a wait the
+#: engine announced and absorbs itself (``acp/kas_wait_notices.py``), ``failed`` a
+#: prompt that ended on the limit (``acp/user_rate_limit_errors.py``). One prompt can
+#: count under both. ``in_flight`` is :func:`in_flight_bucket` of the prompts this
+#: process had with Kiro at that moment, so the counts show at what load the limit
+#: answers without a number for it anywhere in the code.
+KIRO_LIMITED_REQUESTS = "kirocrew.acp.kiro_limited_requests"
+
+#: The user's own rate limit, shared by every model and session.
+KIRO_LIMIT_CAUSE_USER_LIMIT = "user_limit"
+#: The model is short of capacity.
+KIRO_LIMIT_CAUSE_MODEL_LOAD = "model_load"
+#: The organization's own gateway in front of Kiro.
+KIRO_LIMIT_CAUSE_GATEWAY = "gateway"
+
+KIRO_LIMIT_OUTCOME_RETRYING = "retrying"
+KIRO_LIMIT_OUTCOME_FAILED = "failed"
+
+#: Every value ``in_flight`` can carry, by its lowest count; ``unknown`` with no gate
+#: installed to count prompts.
+_IN_FLIGHT_BUCKETS = ((20, "20+"), (10, "10-19"), (5, "5-9"), (2, "2-4"), (0, "0-1"))
+IN_FLIGHT_UNKNOWN = "unknown"
+
+
+def in_flight_bucket(count: int | None) -> str:
+    """The closed-set bucket of *count* prompts in flight; ``unknown`` for None."""
+    if count is None:
+        return IN_FLIGHT_UNKNOWN
+    return next((name for low, name in _IN_FLIGHT_BUCKETS if count >= low), IN_FLIGHT_UNKNOWN)
+
+
 #: One point per ``session/set_mode`` that did not land on the freshly prepared
 #: skill-view alias on the first try (``acp/runtime_mode_activation.py::_activate_mode_bracketed``).
 #: ``outcome`` is the closed enum ``loaded_after_retry`` (the host loaded it after a

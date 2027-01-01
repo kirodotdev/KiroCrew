@@ -750,75 +750,81 @@ class TestDoctorLiveConnection:
 
 
 class TestDoctorLiveStateReader:
-    """`_discord_live_state`: loopback, bounded, and silent on every failure."""
+    """`_discord_live_state`: an owner read, bounded, and silent on every failure."""
 
-    def test_no_port_never_touches_the_network(self, monkeypatch) -> None:
-        # Recorded rather than raised: the reader swallows every exception by
-        # design, so a raising stub would be silently absorbed and the test
-        # would pass against a reader that DID make the request.
-        attempts: list[object] = []
+    @pytest.fixture
+    def owner_reads(self, monkeypatch) -> list[tuple[int, str, str]]:
+        """Record every owner read; refuse the token-less loopback path outright.
 
-        def record(req: Any, timeout: float | None = None) -> None:
-            attempts.append(req)
-            raise urllib.error.URLError("unreachable")
+        The token middleware refuses ``/api/discord/config`` without a token, so
+        a reader that still dialled it bare would always read "unavailable".
+        Recorded rather than raised: the reader swallows every exception.
+        """
+        from kiro_crew import cli_server
 
-        monkeypatch.setattr(loopback_http, "loopback_urlopen", record)
+        self.bare: list[object] = []
 
+        def bare_urlopen(req: Any, timeout: float | None = None) -> None:
+            self.bare.append(req)
+            raise urllib.error.HTTPError("u", 403, "Forbidden", {}, None)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(loopback_http, "loopback_urlopen", bare_urlopen)
+        seen: list[tuple[int, str, str]] = []
+        self.payload: object = None
+
+        def owner_get(port: int, route: str, *, operation: str) -> object:
+            seen.append((port, route, operation))
+            return self.payload
+
+        monkeypatch.setattr(cli_server, "_owner_get", owner_get)
+        return seen
+
+    def test_no_port_never_touches_the_network(self, owner_reads) -> None:
         assert cli_doctor._discord_live_state(None) is None
-        assert attempts == []
+        assert owner_reads == []
+        assert self.bare == []
 
-    def test_reads_the_loopback_endpoint(self, monkeypatch) -> None:
-        seen: list[str] = []
+    def test_reads_the_config_as_the_owner(self, owner_reads) -> None:
+        self.payload = {"connected": False, "connect_error": "4014 Disallowed intents"}
 
-        class _Resp:
-            def read(self) -> bytes:
-                return b'{"connected": true}'
+        assert cli_doctor._discord_live_state(8765) == {
+            "connected": False,
+            "connect_error": "4014 Disallowed intents",
+        }
+        assert owner_reads == [(8765, "discord/config", "doctor_discord_read")]
+        assert self.bare == []
 
-            def __enter__(self) -> "_Resp":
-                return self
+    def test_keeps_only_the_liveness_fields(self, owner_reads) -> None:
+        self.payload = {
+            "connected": True,
+            "connect_error": "",
+            "bot_token_preview": "abc…xyz",
+            "allowed_user_ids": ["1"],
+        }
 
-            def __exit__(self, *exc: object) -> None:
-                return None
+        assert cli_doctor._discord_live_state(8765) == {"connected": True, "connect_error": ""}
 
-        def fake_urlopen(req: Any, timeout: float | None = None) -> "_Resp":
-            seen.append(str(getattr(req, "full_url", req)))
-            return _Resp()
-
-        monkeypatch.setattr(loopback_http, "loopback_urlopen", fake_urlopen)
-
-        assert cli_doctor._discord_live_state(8765) == {"connected": True}
-        assert seen == ["http://127.0.0.1:8765/api/discord/config"]
-
-    @pytest.mark.parametrize(
-        "failure",
-        [
-            urllib.error.URLError("down"),
-            urllib.error.HTTPError("u", 401, "unauthorized", {}, None),  # type: ignore[arg-type]
-            OSError("reset"),
-        ],
-    )
-    def test_every_failure_reads_as_unavailable(self, monkeypatch, failure: Exception) -> None:
-        def fake_urlopen(req: Any, timeout: float | None = None) -> None:
-            raise failure
-
-        monkeypatch.setattr(loopback_http, "loopback_urlopen", fake_urlopen)
+    @pytest.mark.parametrize("payload", [None, [1, 2], "x"])
+    def test_a_failed_or_non_object_read_is_unavailable(self, owner_reads, payload) -> None:
+        self.payload = payload
 
         assert cli_doctor._discord_live_state(8765) is None
 
-    def test_a_non_object_body_reads_as_unavailable(self, monkeypatch) -> None:
-        class _Resp:
-            def read(self) -> bytes:
-                return b"[1, 2]"
+    def test_a_disconnected_channel_is_an_issue(self, owner_reads, monkeypatch, capsys) -> None:
+        self.payload = {"connected": False, "connect_error": "4014 Disallowed intents"}
+        live = cli_doctor._discord_live_state(8765)
 
-            def __enter__(self) -> "_Resp":
-                return self
+        out, issues = _render(
+            monkeypatch,
+            capsys,
+            cfg=_cfg(enabled=True, allowed_user_ids=[_USER_ID]),
+            token=_TOKEN,
+            live=live,
+        )
 
-            def __exit__(self, *exc: object) -> None:
-                return None
-
-        monkeypatch.setattr(loopback_http, "loopback_urlopen", lambda req, timeout=None: _Resp())
-
-        assert cli_doctor._discord_live_state(8765) is None
+        assert "connection:  ❌ not connected" in out
+        assert "4014 Disallowed intents" in out
+        assert "discord: channel not connected" in issues
 
 
 class TestDoctorInstallUrl:

@@ -584,6 +584,16 @@ ACP_BACKENDS_MCP_SSE_BY_TYPE = frozenset({ACP_BACKEND_COPILOT, ACP_BACKEND_STRAN
 # place of one that did not come up, with no tools.
 ACP_BACKENDS_MCP_FAILURE_ENDS_START = frozenset({ACP_BACKEND_DEEPSEEK})
 
+# Backends that start the session but end every turn while one server of its array does
+# not load. MEASURED on antigravity 1.4.4 and 1.5.2 (macOS arm64) with a remote
+# server that answers 401 and with a local process that exits at once: ``session/new``
+# succeeds, and each prompt answers "The MCP server '<name>' failed to initialize: ..."
+# and ``end_turn``. Crew's relay stands in only for a server whose last status check
+# failed: a remote one Crew's check reads as needing a sign-in may be signed in on the
+# harness's own side, which a relay would hide (``acp.mcp_relay_launch``). A turn that
+# still ends on one is failed by name (``acp.antigravity_mcp_failure``).
+ACP_BACKENDS_MCP_FAILURE_ENDS_TURN = frozenset({ACP_BACKEND_ANTIGRAVITY})
+
 # Backends that start a chat past a server that fails, but wait for one that never
 # answers for longer than a user waits. MEASURED with a process that reads its input and
 # says nothing: goose and copilot had not started after 150 s, and strands ended its

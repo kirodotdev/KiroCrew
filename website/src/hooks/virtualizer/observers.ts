@@ -257,6 +257,10 @@ export function useResizeObserver(ctx: {
   const { deferForRailSettle, scheduleResizeSync, cancelRailSettle } = ctx.sync
   const { followResizeBatch } = ctx.pinning
   const { recomputeWindow } = ctx.ops
+  // Whether the scroller had no height when it was last seen, null before that.
+  // Kept when the observer is attached again: a hide or a show that falls
+  // between two observers is still told.
+  const boxCollapsedRef = useRef<boolean | null>(null)
 
   // ---- ResizeObserver: track mounted-item heights + follow streaming/widgets ----
   // Native overflow-anchor handles visual stability when scrolled up; this
@@ -267,19 +271,23 @@ export function useResizeObserver(ctx: {
     if (typeof ResizeObserver === 'undefined') return
     let scheduled = false
     let rafId = 0
-    // Whether the scroller had no height at the last fire (see below).
-    let boxCollapsed = scrollerRef.current !== null && scrollerCollapsed(scrollerRef.current)
+    // The box got a height after being laid out at zero (a Remote Crew pane
+    // shown after warming display:none): an entry placed against the
+    // collapsed box is re-run now (see replaceCollapsedEntry). A box that
+    // collapses under the reader records their row first (noteCollapsedBox).
+    const seeBox = (el: HTMLDivElement) => {
+      const was = boxCollapsedRef.current
+      const collapsed = scrollerCollapsed(el)
+      boxCollapsedRef.current = collapsed
+      if (was === false && collapsed) noteCollapsedBox()
+      if (was === true && !collapsed) replaceCollapsedEntry()
+    }
+    // Seen at once: a box with no size gets no first delivery.
+    if (scrollerRef.current) seeBox(scrollerRef.current)
     const ro = new ResizeObserver((entries) => {
       const el = scrollerRef.current
       if (!el) return
-      // The box got a height after being laid out at zero (a Remote Crew pane
-      // shown after warming display:none): an entry placed against the
-      // collapsed box is re-run now (see replaceCollapsedEntry). A box that
-      // collapses under the reader records their row first (noteCollapsedBox).
-      const regrown = boxCollapsed && !scrollerCollapsed(el)
-      if (!boxCollapsed && scrollerCollapsed(el)) noteCollapsedBox()
-      boxCollapsed = scrollerCollapsed(el)
-      if (regrown) replaceCollapsedEntry()
+      seeBox(el)
 
       // Record every measurement and classify the fire, then act on it in this
       // order: hold a released reader against a reprice above them; let the

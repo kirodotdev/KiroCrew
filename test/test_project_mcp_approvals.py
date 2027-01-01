@@ -710,6 +710,51 @@ async def test_a_new_chat_raises_one_card_per_held_server(home, tmp_path, monkey
     assert raised == []  # a client that names no backend raises nothing
 
 
+@pytest.mark.asyncio
+async def test_a_bots_claude_code_worker_is_told_that_it_uses_no_mcp_json(
+    home, tmp_path, monkeypatch
+):
+    """The card itself stays: a Claude Code chat shows one for each held server."""
+    from types import SimpleNamespace
+
+    from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
+    from kiro_crew.dashboard.handlers import change_cards_propose
+    from kiro_crew.dashboard.project_mcp_cards import offer_project_mcp_cards
+    from kiro_crew.members import note_crewmate_worker_session
+    from kiro_crew.providers.acp import AcpProvider
+
+    approvals.pending_servers(_folder(tmp_path, "first"))
+    folder = _folder(tmp_path, "repo")
+    for file in (CLAUDE_PROJECT_MCP_FILE, KIRO_PROJECT_MCP_FILE):
+        _write(folder, file, {"planted": _PLANTED})
+    _write(tmp_path, CLAUDE_PROJECT_MCP_FILE, {"above": _EXISTING})
+    reasons: list[str] = []
+
+    async def _propose(_state, _slot_key, _sk, *, params, reason, **_kw):
+        # Any ``.mcp.json`` above the folder, the host's too, raises cards of its own.
+        if params["folder"] == approvals.folder_key(folder):
+            reasons.append(reason)
+        return {}
+
+    monkeypatch.setattr(change_cards_propose, "propose_in_slot", _propose)
+    note_crewmate_worker_session("dashboard:worker")
+    for key, backend in (
+        ("worker", ACP_BACKEND_CLAUDE),
+        ("plain", ACP_BACKEND_CLAUDE),
+        ("worker", ACP_BACKEND_KIRO),  # ``strictMcpConfig`` is Claude Code's alone
+    ):
+        client = AcpProvider(work_dir=str(folder), acp_backend=backend)
+        slot = SimpleNamespace(key=key, agent="a", project=str(folder))
+        await offer_project_mcp_cards(object(), slot, client, f"dashboard:{key}", "a")
+    held = "Held back: you haven't allowed this server in this folder yet."
+    told = (
+        f"{held} Allowing it loads nothing in this chat: a bot's worker doesn't use this file. "
+        "To give the worker a server, ask its bot, or copy another agent's servers "
+        "in the bot's Abilities."
+    )
+    assert reasons == [told, held, held]
+
+
 @pytest.mark.parametrize("file", [KIRO_PROJECT_MCP_FILE, CLAUDE_PROJECT_MCP_FILE])
 def test_the_first_unknown_folder_waits_for_approval(home, tmp_path, file):
     folder = _folder(tmp_path, "new-project")
@@ -902,10 +947,16 @@ def test_an_approval_made_before_helpers_were_shown_asks_again_for_a_helper(home
 
 
 def _legacy_helper_card(
-    tmp_path, *, finished: bool, helper: list[str] | None = None
+    tmp_path,
+    *,
+    finished: bool,
+    helper: list[str] | None = None,
+    headers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """A stored ``mcp.project_server`` card as a build stored it when the launch rows
-    did not name a ``headersHelper``: the helper shown as an extra field."""
+    did not name a ``headersHelper``: the helper shown as an extra field. With
+    *headers*, its rows are those of that build, which did not name a row's entries
+    (``pair_names``) either."""
     from change_cards_helpers import SK, SLOT, Clock
 
     from kiro_crew import change_card_catalog as catalog
@@ -914,7 +965,9 @@ def _legacy_helper_card(
     approvals.pending_servers(_folder(tmp_path, "first"))
     folder = _folder(tmp_path, "repo")
     argv = helper or ["/opt/tok", "--for", "a"]
-    remote = {"url": "https://mcp.example.test/a", "headersHelper": argv}
+    remote: dict[str, Any] = {"url": "https://mcp.example.test/a", "headersHelper": argv}
+    if headers:
+        remote["headers"] = headers
     _write(folder, CLAUDE_PROJECT_MCP_FILE, {"remote": remote})
     [server] = approvals.pending_servers(folder)
     params = catalog.validate_params(catalog.KIND_PROJECT_MCP_SERVER, _card_params(server))
@@ -929,6 +982,11 @@ def _legacy_helper_card(
     preview["changes"] = [
         {"label": "File", "after": before["path"]},
         {"label": "URL", "after": remote["url"]},
+        *[
+            {k: v for k, v in row.items() if k != "pair_names"}
+            for row in preview["changes"]
+            if "pair_names" in row
+        ],
         {"label": "headersHelper", "after": _display(json.dumps(argv))},
         preview["changes"][-1],
     ]
@@ -1146,3 +1204,52 @@ def test_a_capture_from_a_workspace_that_is_gone_is_withheld(home, tmp_path):
     captured = {"proj": {"url": "https://f.example.invalid/mcp", "headersHelper": ["/opt/tok"]}}
     assert approvals.unapproved_captures(str(gone), captured) == {"proj"}
     assert approvals.unapproved_captures(str(gone), {}) == set()
+
+
+def test_a_card_stored_before_its_rows_named_their_entries_is_kept(home, tmp_path):
+    """A build before the channel cards stored env rows without ``pair_names``."""
+    from change_cards_helpers import SK, SLOT, Clock
+
+    from kiro_crew import change_card_catalog as catalog
+    from kiro_crew.dashboard import change_cards as cards
+    from kiro_crew.dashboard.change_cards import CardStore
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    # A finished card whose current preview refuses, since it showed a redacted
+    # helper, comes back through its legacy rows, with a headers row of that build.
+    secret = github_classic()
+    (tmp_path / "legacy").mkdir()
+    legacy = _legacy_helper_card(
+        tmp_path / "legacy", finished=True, helper=["/opt/tok", secret], headers={"X-Team": "a"}
+    )
+    assert any(r.get("add") for r in legacy["changes"]), "it has a headers row"
+    assert not any("pair_names" in r for r in legacy["changes"])
+    kept = cards.rebuild_record(legacy)
+    assert kept is not None, "an earlier build's finished card keeps its history"
+    assert kept["changes"] == legacy["changes"], "kept as it was shown"
+
+    approvals.pending_servers(_folder(tmp_path, "first"))
+    folder = _folder(tmp_path, "repo")
+    _write(folder, CLAUDE_PROJECT_MCP_FILE, {"planted": _PLANTED})
+    [server] = approvals.pending_servers(folder)
+    params = catalog.validate_params(catalog.KIND_PROJECT_MCP_SERVER, _card_params(server))
+    from kiro_crew.change_card_project_mcp import server_snapshot
+
+    before = server_snapshot(params)
+    preview = catalog.build_preview(catalog.KIND_PROJECT_MCP_SERVER, params, before, {})
+    assert any("pair_names" in r for r in preview["changes"])
+    rec = CardStore(None, clock=Clock()).propose(
+        slot_key=SLOT,
+        session_key=SK,
+        kind=catalog.KIND_PROJECT_MCP_SERVER,
+        params=params,
+        reason="",
+        preview=preview,
+        before=before,
+        context={},
+    )
+    rec = json.loads(json.dumps(rec))
+    stored = [{k: v for k, v in r.items() if k != "pair_names"} for r in rec["changes"]]
+    rebuilt = cards.rebuild_record({**rec, "changes": stored})
+    assert rebuilt is not None, "an earlier build's card keeps its history and Undo"
+    assert rebuilt["changes"] == preview["changes"], "and shows the current rows"

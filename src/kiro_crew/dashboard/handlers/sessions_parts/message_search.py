@@ -154,6 +154,9 @@ def message_hits(
     pass as the paging corpus (``read_messages_chained_full``). Hits are in
     transcript order; only the first *max_hits* carry an excerpt, all are counted.
     """
+    # Imported here for the reason ``_excerpt`` gives.
+    from kiro_crew.messaging.steer_ack import strip_steering_acks
+
     hits: list[dict] = []
     count = 0
     if not query.needles:
@@ -164,6 +167,8 @@ def message_hits(
         content = msg.get("content")
         if not isinstance(content, str) or not content:
             continue
+        if msg["role"] == "assistant":
+            content = strip_steering_acks(content)  # the chat draws it as a chip, not as text
         if since is not None:
             at = _iso_epoch(msg.get("ts"))
             if at is not None and at < since:

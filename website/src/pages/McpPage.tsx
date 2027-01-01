@@ -121,8 +121,8 @@ function McpPageBody() {
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
-        {/* Before the act, not after it: each of the three restarts the shared process that
-            runs the servers. Sharing has its own line for its own switches. */}
+        {/* Before the act, not after it: a chat that cannot take the change live restarts.
+            Sharing has its own line for its own switches. */}
         {view !== 'sharing' && <p id={MCP_CHANGE_NOTE_ID} className="mb-4 mt-0 text-[12.5px] text-text">{i18nT('pages.mcpServers.change_restarts_chats')}</p>}
         {/* Mounted on the other views too (hidden): the list holds staged, unapplied
             switches in its own state. */}

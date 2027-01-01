@@ -394,6 +394,11 @@ class TestFolderWatcherScan:
     @pytest.mark.parametrize("props", [
         {"max_files": "5"},          # a string from a hand-written add-source body
         {"max_files": 0.5},          # positive, but truncates to a cap of 0
+        {"max_files": -1},           # a negative int would slice from the end
+        {"max_files": -4},
+        {"max_files": True},         # a bool is an int in Python, not a cap
+        {"max_files": False},
+        {"max_files": None},
         {"ignore_patterns": "*.log"},  # a bare string, not a list
         {"ignore_patterns": [1]},    # a non-string entry
     ])

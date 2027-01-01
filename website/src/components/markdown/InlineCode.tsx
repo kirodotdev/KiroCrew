@@ -1,6 +1,6 @@
 import React, { useContext, useId, useState } from 'react'
 import { ExternalLink, Folder, MessageSquare } from 'lucide-react'
-import { fileIcon } from '../../utils/fileIcons'
+import { fileTypeIcon } from '../../lib/fileTypeIcon'
 import { wholeMatchAutolinkHref } from '../../utils/autolinkRules'
 import type { GatewayPlatform } from '../../hooks/useGatewayPlatform'
 import ErrorNotice from '../ErrorNotice'
@@ -96,7 +96,7 @@ const CHIP_BASE = 'bg-bg-elevated px-1.5 py-0.5 rounded text-sm font-mono'
  *  underline that links wear, the pointer hand, and (at each call site) a
  *  leading glyph. A chip that only copies must NOT use this: looking like a
  *  link is a promise to go somewhere. */
-const CHIP_ACTIONABLE = `${CHIP_BASE} text-accent cursor-pointer hover:underline`
+const CHIP_ACTIONABLE = `${CHIP_BASE} mc-md-chrome text-accent cursor-pointer hover:underline`
 
 /** Geometry of a path chip's leading glyph, shared by the confirmed chip and by
  *  the reserve that stands in for it while the path is unconfirmed.
@@ -129,7 +129,7 @@ const CHIP_GLYPH_GEOMETRY = 'inline align-middle mr-1'
  * space, not a mark.
  */
 function ChipGlyphReserve({ path }: { path: string }) {
-  const Glyph = fileIcon(path)
+  const Glyph = fileTypeIcon(path).Icon
   return <Glyph size={CHIP_GLYPH_SIZE} aria-hidden="true" className={`${CHIP_GLYPH_GEOMETRY} opacity-0`} />
 }
 
@@ -682,7 +682,7 @@ export function InlineCode({ children, ...props }: { children?: React.ReactNode 
   // chip `inline-flex` to align the glyph turned it atomic, so a long path could
   // no longer break across lines and overflowed its container instead — the
   // render gate caught this as layout/unbreakable-token on the artifacts surface.
-  const Glyph = isDir ? Folder : fileIcon(path)
+  const Glyph = isDir ? Folder : fileTypeIcon(path).Icon
   /** stopPropagation keeps the container's artifact-link delegation from also
    *  firing for a click that this chip has already handled. */
   const act = (e: React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>) => {
@@ -761,7 +761,7 @@ export function InlineCode({ children, ...props }: { children?: React.ReactNode 
     {/* askAgent on: a transcript chip holds no draft; the host composer's
         draft is persisted per slot. */}
     {reveal.error && (
-      <ErrorNotice variant="inline" className="ml-1.5 align-baseline" message={reveal.error} askAgent onDismiss={reveal.clear} testId="md-chip-reveal-error" />
+      <ErrorNotice variant="inline" className="mc-md-chrome ml-1.5 align-baseline" message={reveal.error} askAgent onDismiss={reveal.clear} testId="md-chip-reveal-error" />
     )}
     {pathCopy.failureBubble}
     {shiftCopy.failureBubble}

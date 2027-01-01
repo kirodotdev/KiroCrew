@@ -907,7 +907,7 @@ TURN_STARTS = {
     ("dashboard/chat_turn/queue_cycle.py", "_run_pending_synthesis"): "sub-agent synthesis",
     ("dashboard/session_deliver.py", "_deliver_peer"): "inject on an idle chat",
     ("dashboard/session_deliver.py", "_run_peer_chat"): "inject on an idle chat",
-    ("dashboard/chat_turn/agent_started.py", "_on_agent_turn"): "agent-started turn, nudge",
+    ("dashboard/chat_turn/agent_started.py", "_spawn_agent_turn"): "agent-started turn, nudge",
     ("dashboard/chat_regenerate.py", "api_chat_slot_regenerate"): "regenerate",
     ("dashboard/chat_regenerate.py", "api_chat_slot_edit_resend"): "edit and resend",
     ("dashboard/chat_regenerate.py", "_edit_resend_dispatch"): "edit and resend",

@@ -381,6 +381,27 @@ class SessionConfig:
             "chat recycled in the last 24 hours.",
         ),
     )
+    pressure_recycle: bool = field(
+        default=False,
+        metadata=_meta(
+            "Idle Session Pressure Recycle",
+            "When memory pressure holds and the memory guard finds no tool process to "
+            "stop, recycle long-idle sessions one at a time. Never a busy, persistent "
+            "or channel session.",
+        ),
+    )
+    pressure_recycle_hold_secs: int = field(
+        default=60,
+        metadata=_meta("Pressure Recycle Hold (s)", "Pressure must hold this long first."),
+    )
+    pressure_recycle_min_idle_secs: int = field(
+        default=1800,
+        metadata=_meta("Pressure Recycle Idle Floor (s)", "Only sessions idle this long."),
+    )
+    pressure_recycle_stop_psi: float = field(
+        default=5.0,
+        metadata=_meta("Pressure Recycle Stop Bar (%)", "Stops when the stall falls to this."),
+    )
     watchdog_end_leftovers_mid_turn: bool = field(
         default=False,
         metadata=_meta(
@@ -441,6 +462,17 @@ class KiroCrewAgentConfig:
     member_id: str = field(
         default="",
         metadata=_meta("Member ID", "Immutable identity assigned when member memory is created."),
+    )
+    bot_id: str = field(
+        default="",
+        metadata=_meta(
+            "Bot ID",
+            "This Bot's own id (bot_ and a UUID v4), which owns its event subscriptions. "
+            "Written when the Bot "
+            "is created (or at the first event subscription of a Bot made before it), kept "
+            "through a rename and never reused: a Bot that adopts this one's kept memory "
+            "gets its own. Not a Slack or WeCom bot id.",
+        ),
     )
     kiro_agent: str = field(
         default="",

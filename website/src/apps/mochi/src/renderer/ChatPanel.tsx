@@ -9,7 +9,7 @@
  * (message markdown) and `ChatPanelBubble.tsx` (one message bubble). Owners never
  * import this module.
  */
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Eraser,
   LayoutDashboard,
@@ -28,6 +28,7 @@ import Clickable from '../../../../components/Clickable'
 import ErrorNotice from '../../../../components/ErrorNotice'
 import { useImeGuard } from '../../../../hooks/useImeGuard'
 import { usePointerMotion } from '../../../../hooks/usePointerMotion'
+import { extractSteeringAcks } from '../../../../app-sdk/protocol/steering'
 import type { ChatMessage } from '../shared/types'
 import { applyTheme, type ThemeId } from '../shared/themes'
 import { formatShortcut } from '../shared/shortcut'
@@ -156,6 +157,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
   const openLightbox = (src: string) => { api?.openLightbox?.(src) }
 
   const [streaming, setStreaming] = useState('')
+  const streamed = useMemo(() => extractSteeringAcks(streaming, { hidePartial: true }).cleaned, [streaming])
   const [isWaiting, setIsWaiting] = useState(false)
   const [slotRunning, setSlotRunning] = useState(false)
   /**
@@ -415,7 +417,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
       if (Array.isArray(history)) {
         // The bridge answers untyped rows, so the shape is asserted per FIELD here
         // rather than trusted wholesale: the filter is what guarantees `role` is one
-        // of the two this panel renders, and a row missing a timestamp gets 0.
+        // of the two this panel renders, a row whose `ts` is no date gets 0, and one
+        // from a clock that is ahead of this one gets now.
         // The server row id (`meta.mid`) is kept so a patch frame for a row loaded
         // here still finds it (see the `_patch` branch below).
         const mapped = history
@@ -424,7 +427,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
             const mid = (m.meta as { mid?: unknown } | null | undefined)?.mid
             return {
               id: `hist-${i}`, role: m.role as ChatMessage['role'], content: m.content as string,
-              timestamp: (m.timestamp as number) || 0,
+              timestamp: Math.min(Date.parse(String(m.ts)) || 0, Date.now()),
               ...(typeof mid === 'string' && mid ? { meta: { mid } } : {}),
             }
           })
@@ -450,7 +453,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
       streamBuffer += content
       if (!streamRaf) {
         streamRaf = requestAnimationFrame(() => {
-          setStreaming((prev: string) => prev + streamBuffer)
+          // Taken out first: React may run the updater after the buffer is emptied.
+          const text = streamBuffer
+          setStreaming((prev: string) => prev + text)
           streamBuffer = ''
           streamRaf = null
         })
@@ -460,7 +465,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
     // Channel 1: stream done — flush any remaining buffer and cancel pending RAF
     const offDone = api?.onChatDone?.(() => {
       if (streamRaf) { cancelAnimationFrame(streamRaf); streamRaf = null }
-      if (streamBuffer) { setStreaming((prev: string) => prev + streamBuffer); streamBuffer = '' }
+      if (streamBuffer) { const text = streamBuffer; setStreaming((prev: string) => prev + text); streamBuffer = '' }
       // Clearing the turn indicators is normally the job of the slots frame's
       // running true->false TRANSITION, because a bare `!running` also describes
       // the idle pushes that happen mid-turn. But a transition needs the RISING
@@ -1124,7 +1129,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
             <Bubble message={msg} onOption={sendText} onImageClick={openLightboxCb}
               animate={!msg.id.startsWith('hist-')}
               onApproval={handleApproval}
-              onEdit={(content) => {
+              // The panel keeps no `ts` of a stored row, so an edit could not name it.
+              onEdit={msg.id.startsWith('hist-') ? undefined : (content) => {
                 // The pending edit owns the composer until the gateway answers.
                 if (editPendingRef.current) return
                 api?.stopGeneration?.() // no-op when idle, avoids stale closure issue
@@ -1148,7 +1154,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
 
         {/* Footer: streaming + waiting indicator */}
         <div style={{ padding: '0 10px 6px', display: 'flex', flexDirection: 'column' }}>
-          {streaming && (
+          {streamed && (
             <div style={{ alignSelf: 'flex-start', maxWidth: '85%' }}>
               <div style={{ position: 'relative' }}>
                 <div style={{
@@ -1157,13 +1163,13 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
                   background: 'var(--bubble-assistant)',
                 }}>
                   <div style={{ wordBreak: 'break-word', fontSize: 12, lineHeight: 1.4, overflow: 'hidden' }}>
-                    <StreamingMarkdown content={streaming} />
+                    <StreamingMarkdown content={streamed} />
                   </div>
                 </div>
               </div>
             </div>
           )}
-          {(turnActive || isWaiting || slotRunning) && !streaming && (
+          {(turnActive || isWaiting || slotRunning) && !streamed && (
             <div style={{ ...bStyle('assistant'), opacity: 0.6, display: 'flex', alignItems: 'center', gap: 8 }}>
               <span style={{ display: 'inline-flex', gap: 3, alignItems: 'center' }}>
                 {[0, 1, 2].map((i) => (
@@ -1348,9 +1354,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
         @keyframes pawBounce { 0%,60%,100% { transform: translateY(0); opacity: 0.4; } 30% { transform: translateY(-4px) scale(1.1); opacity: 1; } }
         @keyframes pillIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
         @keyframes blink { 0%,100% { opacity: 1; } 50% { opacity: 0; } }
-        .msg-bubble:hover .copy-md-btn { opacity: 1 !important; }
+        .msg-bubble:hover .copy-md-btn, .msg-bubble .copy-md-btn:focus-visible { opacity: 1 !important; }
         .msg-bubble .copy-md-btn { transition-delay: 0s; }
-        .msg-bubble:not(:hover) .copy-md-btn { transition-delay: 0.3s; }
+        .msg-bubble:not(:hover) .copy-md-btn:not(:focus-visible) { transition-delay: 0.3s; }
       `}</style>
 
       {/* Edit mode banner */}

@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 import pytest
 
+from kiro_crew.hooks import ScriptHookStore
 from kiro_crew.portability import apply_import_zip
 
 MARKER = {"agent": {"provider": "archive-marker"}}
@@ -158,7 +159,7 @@ def test_the_pick_installs_the_overlay_so_none_is_reported_not_installed(tmp_pat
 
 
 HOOK_DOC = {
-    "hooks": [{"id": "h1", "name": "shell-hook", "event": "userPromptSubmit", "command": "echo x"}]
+    "hooks": [{"id": "h1", "name": "shell-hook", "event": "UserPromptSubmit", "command": "echo x"}]
 }
 
 
@@ -186,3 +187,123 @@ def test_replace_names_disabled_hooks_only_when_it_installs_hooks_json(
     if not named:
         assert "disabled_hooks" not in summary
         assert json.loads((home / "hooks.json").read_text(encoding="utf-8")) == {"hooks": []}
+
+
+@pytest.mark.parametrize(
+    ("document", "installed"),
+    [
+        (b'{"hooks": [', False),
+        (b"[]", False),
+        (b'{"hooks": {}}', False),
+        (b'{"hooks": [null]}', False),
+        (b'{"hooks": [{"id": "a"}, {"id": "a"}]}', False),
+        (b'{"hooks": [{"id": "a"}, {"id": "b", "event": "Gone"}]}', False),
+        (b'{"hooks": [{"id": "a", "event": "PreToolUse", "matcher": ["x"]}]}', False),
+        (
+            b'{"hooks": [{"id": "a", "event": "PreToolUse", "matcher": ["x"], "enabled": false}]}',
+            True,
+        ),
+        (b'{"hooks": [{"id": "a", "event": "PreToolUse", "command": null}]}', False),
+        (b'{"hooks": [{"id": "a", "event": "PreToolUse", "run_count": null}]}', False),
+        (b'{"hooks": [{"id": "a", "event": "PreToolUse", "run_count": 3}]}', True),
+        (b'{"hooks": [{"id": "a", "event": "Stop", "command": null, "run_count": null}]}', True),
+        (b'{"hooks": [{"id": "a", "event": "PreToolUse", "matcher": "x"}]}', True),
+        (b'{"hooks": [{"id": "a", "event": "PostToolUse", "matcher": ["x"]}]}', True),
+        (json.dumps({"hooks": [{"id": "a", "skills": ["s"]}]}).encode("utf-16"), True),
+    ],
+    ids=[
+        "torn",
+        "not-an-object",
+        "no-list",
+        "null",
+        "same-id",
+        "unknown-event",
+        "matcher-not-text",
+        "matcher-not-text-but-off",
+        "command-null",
+        "count-null",
+        "count-number",
+        "nulls-on-no-gate",
+        "matcher-text",
+        "matcher-not-text-on-no-gate",
+        "utf-16",
+    ],
+)
+def test_the_pick_installs_only_a_hooks_file_the_store_can_load(tmp_path, document, installed):
+    home = _live_home(tmp_path, with_settings=True)
+    live = (home / "hooks.json").read_bytes()
+    zip_path = tmp_path / "h.zip"
+    with zipfile.ZipFile(str(zip_path), "w") as zf:
+        zf.writestr("snap/MANIFEST.json", json.dumps({"version": 2}))
+        zf.writestr("snap/config.json", json.dumps(MARKER))
+        zf.writestr("snap/hooks.json", document)
+
+    summary = _import(zip_path, home, include_settings=True)
+
+    # Installed as UTF-8: `register_hook` and the webhook readers of this file take no other.
+    expected = json.dumps(json.loads(document), indent=2).encode("utf-8") if installed else live
+    assert (home / "hooks.json").read_bytes() == expected
+    assert summary.get("refused_merges", []) == ([] if installed else ["hooks"])
+    assert "config.json" in summary["settings_installed"], "the rest is imported"
+
+
+@pytest.mark.parametrize(
+    ("entries", "named"),
+    [
+        ([None], "hook 1 cannot be loaded"),
+        ([{"id": "a"}, {"id": "a"}], "hook 2 id 'a' repeats an earlier id"),
+        ([{"id": "a"}, {"id": "b", "event": "Gone"}], "hook 2 id 'b' event 'Gone' cannot be"),
+        ([{"event": "PreToolUse", "matcher": ["x"]}], "hook 1 event 'PreToolUse' has a matcher"),
+        ([{"event": "PreToolUse", "command": None}], "'PreToolUse' has a command that is not"),
+        ([{"event": "PreToolUse", "run_count": "2"}], "'PreToolUse' has a run_count that is not"),
+        ([None] * 5, "hook 5 cannot be loaded))"),
+        ([None] * 9, "hook 5 cannot be loaded; 4 later entries not checked))"),
+    ],
+    ids=[
+        "null",
+        "same-id",
+        "unknown-event",
+        "matcher-not-text",
+        "command-null",
+        "count-text",
+        "five",
+        "more-than-five",
+    ],
+)
+def test_the_answer_names_the_entry_that_kept_the_hooks_out(tmp_path, entries, named):
+    home = _live_home(tmp_path, with_settings=True)
+    zip_path = tmp_path / "h.zip"
+    with zipfile.ZipFile(str(zip_path), "w") as zf:
+        zf.writestr("snap/MANIFEST.json", json.dumps({"version": 2}))
+        zf.writestr("snap/hooks.json", json.dumps({"hooks": entries}))
+
+    summary = _import(zip_path, home, include_settings=True)
+
+    assert named in next(item for item in summary["items"] if item.startswith("hooks ("))
+
+
+@pytest.mark.parametrize(
+    ("live", "pick", "hooks"),
+    [
+        (None, True, ["a"]),
+        (b'{"hooks": [', True, ["a"]),
+        (b'{"hooks": [{"id": "live"}, null]}', True, ["a"]),
+        (b'{"hooks": [{"id": "live"}]}', False, ["live"]),
+    ],
+    ids=["none", "damaged", "a-bad-entry-too", "kept"],
+)
+def test_one_bad_entry_refuses_only_a_file_that_would_replace_a_working_one(
+    tmp_path, live, pick, hooks
+):
+    home = _live_home(tmp_path, with_settings=False)
+    if live is not None:
+        (home / "hooks.json").write_bytes(live)
+    zip_path = tmp_path / "h.zip"
+    with zipfile.ZipFile(str(zip_path), "w") as zf:
+        zf.writestr("snap/MANIFEST.json", json.dumps({"version": 2}))
+        zf.writestr("snap/hooks.json", '{"hooks": [{"id": "a"}, {"id": "b", "event": "Gone"}]}')
+
+    summary = _import(zip_path, home, include_settings=pick)
+
+    assert [hook.id for hook in ScriptHookStore(config_dir=home).list_all()] == hooks
+    assert "refused_merges" not in summary

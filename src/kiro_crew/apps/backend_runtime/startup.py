@@ -23,6 +23,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from kiro_crew.apps import boot_latch
 from kiro_crew.apps.backend_runtime import _FACADE, _facade
 from kiro_crew.apps.backend_runtime.ports import (
     _MAX_PORT,
@@ -159,6 +160,11 @@ def _settle_app_resources(apps: list[dict[str, Any]]) -> dict[str, AppRefusal]:
             exc,
         )
         return refused
+    else:
+        try:
+            boot_latch.mark_entries_left(apps, refused, keep_something)
+        except Exception:  # noqa: BLE001 - settled() is not reached: nothing is healed
+            logger.warning("Boot: could not check what is left of apps", exc_info=True)
     for name, refusal in refused.items():
         if name not in keep_something:
             logger.warning(
@@ -190,6 +196,7 @@ def _take_down_apps_turned_off_since(
             continue
         logger.info("Boot: app %s was turned off meanwhile; taking its resources down", name)
         for resource_kind, exc in _take_down(name):
+            boot_latch.mark(name)
             logger.error("Boot: could not take down the %s of app %s: %s", resource_kind, name, exc)
 
 
@@ -221,6 +228,7 @@ def _scrub_disabled_app_servers(apps: list[dict[str, Any]]) -> None:
                     name,
                 )
         except Exception as exc:  # noqa: BLE001 — boot must never crash on reconcile
+            boot_latch.mark(name)
             logger.warning("Boot MCP reconcile failed for disabled app %s: %s", name, exc)
 
 

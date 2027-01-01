@@ -876,9 +876,13 @@ async def test_patch_refuses_unset_on_a_curated_key(tmp_config) -> None:
     assert "unset is not allowed" in body["error"]
 
 
-def test_only_pinned_memory_is_a_resettable_curated_key() -> None:
+def test_only_the_keys_that_had_a_generic_reset_are_resettable_curated_keys() -> None:
+    # Each was schema-derived, and so took ``unset``, before a Settings switch got
+    # it a curated rule: pinned memory, and the Developer page's event and wake switches.
+    from kiro_crew.dashboard.dev_switches_at_start import DEV_SWITCH_KEYS
+
     resettable = {path for path, spec in _EDITABLE_CONFIG.items() if spec.get("resettable")}
-    assert resettable == {"memory.pinned_memory"}
+    assert resettable == {"memory.pinned_memory", *DEV_SWITCH_KEYS}
 
 
 async def test_the_curated_pinned_memory_key_keeps_its_reset(tmp_config) -> None:

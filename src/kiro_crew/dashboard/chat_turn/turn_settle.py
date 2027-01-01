@@ -488,9 +488,11 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
 
     # What the turn produced OF ITS OWN: `assistant_text` minus any backend
     # control notice that arrived as assistant text (the claude adapter's
-    # "Compacting..."). The notice stays in `assistant_text` — it is real
+    # "Compacting..."). A notice it shows stays in `assistant_text` — it is real
     # output and must stream, flush and persist — but it is not an answer,
-    # and the branch below is what decides whether one was given.
+    # and the branch below is what decides whether one was given. A proven
+    # notice (`AcpEvent.notice_proven`) is shown only where no card stands for
+    # it (`stream_chunks._settle_held_notices`); elsewhere it never gets here.
     #
     # A run the live stream held at the turn's last tool call or approval
     # prompt is settled first: nothing more will join it, and it either goes

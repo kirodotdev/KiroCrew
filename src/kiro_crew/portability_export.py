@@ -33,7 +33,8 @@ from kiro_crew.history import (
     THREADS_SIDECAR_SUFFIX,
     ConversationLog,
 )
-from kiro_crew.memory_stores import is_host_local_store_state
+from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME, is_host_local_store_state
+from kiro_crew.owner_only_files import SQLITE_SIDECAR_SUFFIXES
 from kiro_crew.portability_archive import (
     _MAX_IMPORT_MEMBERS,
     _MAX_IMPORT_UNCOMPRESSED,
@@ -53,7 +54,12 @@ from kiro_crew.portability_archive import (
 )
 from kiro_crew.portability_templates import MAX_TEMPLATE_WARNINGS, _clip
 from kiro_crew.security import is_sensitive_path
-from kiro_crew.snapshot import _DB_SIDECAR_GLOBS
+from kiro_crew.snapshot import (
+    _DB_SIDECAR_GLOBS,
+    PRODUCT_TREE_DATABASES,
+    _chain_is_link_free,
+    is_product_tree_database,
+)
 
 if TYPE_CHECKING:
     from typing import IO
@@ -170,7 +176,14 @@ def _keep_store_for_export(rel: PurePath) -> bool:
     that copy would be replayed into a database it never belonged to. Lexical only, like
     the filter it extends.
     """
-    if not _keep_for_export(rel):
+    # A store may be named like a folder the export leaves out (``uploads``), so its own
+    # name is not judged, only what is in it.
+    inside = (
+        PurePath(rel.parts[0], *rel.parts[2:])
+        if len(rel.parts) > 2 and _database_below(PurePath(*rel.parts[:2])) is not None
+        else rel
+    )
+    if not _keep_for_export(inside):
         return False
     posix = PurePosixPath(*rel.parts)
     if is_host_local_store_state(posix.parts):
@@ -184,8 +197,15 @@ def _walk_contained(
     keep: Callable[[PurePath], bool],
     *,
     fenced_ok: bool = False,
+    on_database: Callable[[PurePath, Path, os.stat_result], None] | None = None,
 ) -> Iterator[tuple[PurePath, int]]:
     """Yield ``(rel, fd)`` for every regular file under ``root_real / rel_dir``.
+
+    A database the gateway may hold open (`is_product_tree_database`) goes to
+    *on_database* as ``(rel, path, checked)`` instead, and is never opened here: closing
+    any descriptor of a file drops the POSIX record locks this process holds on it, its
+    SQLite connection's included. The callback reads it through SQLite, which takes only
+    a path, and compares the file there with *checked*, the one this walk admitted.
 
     The export's own enumeration, in place of ``rglob``. ``rglob`` DESCENDS a
     Windows junction, and every by-name question then asked about what it yields
@@ -223,16 +243,42 @@ def _walk_contained(
     *keep* is asked about relative paths only and must not touch the filesystem.
     It is applied to FILES only, exactly where the old loop applied it: matching
     a directory NAME does not prune its contents, because ``_is_excluded``
-    decides that through ``parts`` and did so before.
+    decides that through ``parts`` and did so before. The one exception is an entry at a
+    database's own name: with *on_database* it is never walked, and it stops the export
+    when it is not a regular file. A folder on the way to a database in the selected
+    tree also stops the export by database name when it is a link or cannot be opened
+    or listed. A missing folder is still skipped; no probe looks through a refused one.
 
     On POSIX ``pin_directory`` is ``O_RDONLY | O_DIRECTORY | O_NOFOLLOW``. Its
     refusal of a symlinked directory is real there and is what ``rglob`` already
-    did, so the set of exported files is unchanged; the anti-rename property is
-    NOT real there -- POSIX has no such lock -- and nothing here relies on it.
+    did. Non-database trees keep skipping it; database trees refuse an incomplete
+    export. The anti-rename property is NOT real there -- POSIX has no such lock --
+    and nothing here relies on it.
     Containment on POSIX rests where it always did, on ``_open_verified``
     checking the descriptor's real path.
     """
-    yield from _walk_pinned(root_real, PurePath(), rel_dir.parts, keep, fenced_ok=fenced_ok)
+    yield from _walk_pinned(
+        root_real,
+        PurePath(),
+        rel_dir.parts,
+        keep,
+        fenced_ok=fenced_ok,
+        on_database=on_database,
+    )
+
+
+def _database_below(folder: PurePath) -> PurePath | None:
+    """Name a live database below *folder* lexically, without looking through it."""
+    if not platform_compat.IS_POSIX:  # case does not tell two folders apart there
+        folder = PurePath(folder.as_posix().lower())
+    for database in sorted(PRODUCT_TREE_DATABASES):
+        rel = PurePath(database)
+        if folder in rel.parents:
+            return rel
+    if folder == PurePath(MEMORY_STORES_DIR_NAME):
+        return folder / "<name>" / "memory.db"
+    candidate = folder / "memory.db"
+    return candidate if is_product_tree_database(candidate.as_posix()) else None
 
 
 def _walk_pinned(
@@ -242,6 +288,7 @@ def _walk_pinned(
     keep: Callable[[PurePath], bool],
     *,
     fenced_ok: bool = False,
+    on_database: Callable[[PurePath, Path, os.stat_result], None] | None = None,
 ) -> Iterator[tuple[PurePath, int]]:
     """Pin ``root_real / rel_dir``, then walk it -- or step into *descend*'s first name.
 
@@ -259,36 +306,160 @@ def _walk_pinned(
     fails at its own open rather than being followed.
     """
     here = os.path.join(root_real, *rel_dir.parts)
+    database = None
+    if on_database is not None:
+        tree = rel_dir.joinpath(*descend)
+        database = _database_below(tree)
+        lower_tree = PurePath(tree.as_posix().lower())
+        if platform_compat.IS_POSIX and database is None and lower_tree != tree:
+            lower_database = _database_below(lower_tree)
+            if lower_database is not None and _same_entry(
+                here, os.path.join(root_real, *PurePath(rel_dir.as_posix().lower()).parts)
+            ):
+                database = lower_database
     try:
         pin = platform_compat.pin_directory(here)
-    except OSError:
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        if database is not None:
+            raise _unverified(
+                database, f"cannot be reached: {rel_dir.as_posix()} cannot be opened"
+            ) from exc
         return  # not a real directory, or a reparse point: refused, not followed
     try:
         if descend:
             yield from _walk_pinned(
-                root_real, rel_dir / descend[0], descend[1:], keep, fenced_ok=fenced_ok
+                root_real,
+                rel_dir / descend[0],
+                descend[1:],
+                keep,
+                fenced_ok=fenced_ok,
+                on_database=on_database,
             )
             return
         try:
             with os.scandir(here) as scan:
                 entries = sorted(scan, key=lambda e: e.name)
-        except OSError:
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            if database is not None:
+                raise _unverified(
+                    database, f"cannot be reached: {rel_dir.as_posix()} cannot be listed"
+                ) from exc
             return
         for entry in entries:
-            if _entry_is_link(entry):
+            rel = source_rel = rel_dir / entry.name
+            is_link = _entry_is_link(entry)
+            is_database = is_product_tree_database(rel.as_posix())
+            lower = rel.as_posix().lower()
+            if platform_compat.IS_POSIX and lower != rel.as_posix() and not is_database:
+                is_sidecar = not entry.is_dir(follow_symlinks=False) and any(
+                    lower.endswith(suffix) and is_product_tree_database(lower[: -len(suffix)])
+                    for suffix in SQLITE_SIDECAR_SUFFIXES
+                )
+                is_database_folder = (
+                    on_database is not None
+                    and (is_link or entry.is_dir(follow_symlinks=False))
+                    and _database_below(PurePath(lower)) is not None
+                )
+                if (
+                    is_sidecar or is_product_tree_database(lower) or is_database_folder
+                ) and _same_entry(
+                    os.path.join(root_real, *rel.parts),
+                    os.path.join(root_real, *PurePath(lower).parts),
+                ):
+                    if is_sidecar:
+                        continue
+                    is_database = is_product_tree_database(lower)
+                    # A named store keeps the folder its other files are in.
+                    if rel.parts[0] == MEMORY_STORES_DIR_NAME:
+                        rel = rel.with_name(rel.name.lower())
+                    else:
+                        rel = PurePath(lower)
+            if on_database is not None and is_database:
+                if keep(rel):
+                    if is_link:
+                        raise _unverified(rel, "is a link or not a regular file")
+                    checked = _checked_database(root_real, source_rel, fenced_ok=fenced_ok)
+                    if checked is not None:
+                        on_database(rel, Path(root_real, *source_rel.parts), checked)
                 continue
-            rel = rel_dir / entry.name
+            if is_link:
+                below = _database_below(rel) if on_database is not None else None
+                if below is not None:
+                    raise _unverified(
+                        below, f"cannot be reached: {source_rel.as_posix()} is a link"
+                    )
+                continue
             if entry.is_dir(follow_symlinks=False):
-                yield from _walk_pinned(root_real, rel, (), keep, fenced_ok=fenced_ok)
+                yield from _walk_pinned(
+                    root_real, source_rel, (), keep, fenced_ok=fenced_ok, on_database=on_database
+                )
             elif entry.is_file(follow_symlinks=False) and keep(rel):
                 fd = _open_verified(
-                    os.path.join(root_real, *rel.parts), root_real, fenced_ok=fenced_ok
+                    os.path.join(root_real, *source_rel.parts), root_real, fenced_ok=fenced_ok
                 )
                 if fd is not None:
                     yield rel, fd
     finally:
         with contextlib.suppress(OSError):
             os.close(pin)
+
+
+def _same_entry(spelled: str, lower: str) -> bool:
+    """Whether two spellings that differ in case name one entry, asked without following it.
+
+    Only POSIX needs to ask: closing a descriptor drops record locks there. Case alone is
+    not identity: a distinct ``Knowledge/`` on a case-sensitive volume is an ordinary folder.
+    A missing entry or a non-directory ancestor cannot match. Other lookup errors
+    propagate, stopping the export rather than treating uncertainty as identity.
+    """
+    try:
+        return os.path.samestat(os.lstat(spelled), os.lstat(lower))
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+class DatabaseUnverified(OSError):
+    """An export that stopped rather than leave a live database out of the archive.
+
+    Its text names the database, and the folder in the way, relative to the data home, so
+    the page that asked for the export may show it.
+    """
+
+
+def _unverified(rel: PurePath, why: str) -> DatabaseUnverified:
+    """The error that stops an export rather than leave the database *rel* out of it."""
+    return DatabaseUnverified(f"The export stopped: the database {rel.as_posix()} {why}")
+
+
+def _checked_database(root_real: str, rel: PurePath, *, fenced_ok: bool) -> os.stat_result | None:
+    """:func:`_open_verified`'s checks for a live database, made without opening it.
+
+    Its identity when it is reachable through no link, a regular file with one name. None
+    when it is gone, or when the agent fence covers it and not *fenced_ok*. A database that
+    is there but fails a check raises: a backup must never go without one and say nothing.
+    """
+    target = os.path.join(root_real, *rel.parts)
+    if not fenced_ok and is_sensitive_path(target):
+        return None
+    try:
+        st = os.lstat(target)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise _unverified(rel, f"cannot be looked up ({exc.strerror})") from exc
+    if not stat.S_ISREG(st.st_mode):
+        raise _unverified(rel, "is a link or not a regular file")
+    if st.st_nlink > 1:
+        raise _unverified(rel, "has another hard link; remove that link and export again")
+    if not _chain_is_link_free(Path(root_real), rel.parts):
+        raise _unverified(
+            rel, "cannot be reached without following a link, or a folder on the way is closed"
+        )
+    return st
 
 
 def _open_verified(target: str, root_real: str, *, fenced_ok: bool = False) -> int | None:
@@ -308,6 +479,10 @@ def _open_verified(target: str, root_real: str, *, fenced_ok: bool = False) -> i
     the tree (the member signing key) out of the archive.
     """
     try:
+        # Asked before the open too: a second name of a database this process holds open
+        # would, once opened and closed, drop its locks (see `_walk_contained`).
+        if os.lstat(target).st_nlink > 1:
+            return None
         fd = platform_compat.open_file_no_reparse(target, nonblocking=True)
     except OSError:
         return None
@@ -471,6 +646,9 @@ def _write_sessions(
     *order* is the stem order to attempt, most-recent-first (the pre-pass's plan);
     ``None`` discovers and sorts the candidates here.
     """
+    # Imported here so the facade does not serve the name.
+    from kiro_crew.chat_sandbox_floor import has_floor
+
     stems = order if order is not None else _session_candidates(mc_real)
 
     manifest_base = _session_manifest_base(manifest, len(stems))
@@ -496,6 +674,11 @@ def _write_sessions(
                 # reaches it, and a restricted transcript (and its companions) must
                 # never travel.
                 if _transcript_header_verdict(_read_first_line_fd(transcript_fd)) is not None:
+                    withheld += 1
+                    continue
+                if has_floor(stem):
+                    # No archive carries a floor: imported, the chat would start looser.
+                    logger.warning("Export: left out chat %r, its sandbox floor stays here", stem)
                     withheld += 1
                     continue
                 members = 1
@@ -587,6 +770,8 @@ def _plan_sessions(
     member is sized by its logical page total (committed WAL included), the same
     bytes its backup writes, so the estimate does not undercount an active store.
     """
+    from kiro_crew.chat_sandbox_floor import has_floor
+
     candidates = _session_candidates(mc_real)
 
     manifest_base = _session_manifest_base(manifest, len(candidates))
@@ -602,7 +787,9 @@ def _plan_sessions(
             with _open_contained_file(mc_real, rel) as transcript_fd:
                 if transcript_fd is None:
                     continue
-                if _transcript_header_verdict(_read_first_line_fd(transcript_fd)) is not None:
+                if _transcript_header_verdict(
+                    _read_first_line_fd(transcript_fd)
+                ) is not None or has_floor(stem):
                     continue  # the writer counts the authoritative withheld total
                 members = 1
                 manifest_need = _manifest_entry_size(f"{prefix}/{rel.as_posix()}")

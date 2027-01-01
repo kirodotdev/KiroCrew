@@ -24,6 +24,7 @@ from kiro_crew.dashboard.state import (
     row_mid,
 )
 from kiro_crew.deny_notice import (
+    DENY_CAUSE_ANSWER_FAILED,
     DENY_CAUSE_APPROVAL_DEFERRED,
     DENY_CAUSE_NEW_FILE_THERE,
     REFUSED_TURN_RESUME_MAX,
@@ -102,6 +103,7 @@ async def _defer_approval(
         named=_named_call(event, card, [yes.title for _, yes in earlier]),
         turn=turn,
         creates=creates,
+        flagged=deferred_approvals.says_flagged(card.meta),
     )
     turn._approval_deferred = True
     # Before the first await below: a turn cancelled there still leaves a card someone
@@ -163,6 +165,7 @@ def _hold_yes(
         if late is not None:
             yes.expires_at = late.expires_at
             yes.holds = late.holds
+            yes.flagged = late.flagged
         yes.by_mode = yes.by_mode or by_session
         yes.title = _redact_display_text(event.title or "")
         turn._call_yeses.setdefault(event.tool_call_id, []).append((key, yes))
@@ -179,11 +182,12 @@ def _answer_kept(
     """What the card of *row* was answered with, for the same call made again."""
     from kiro_crew.dashboard import session_approvals
 
+    shown = parse_cls_meta(row.get("cls") or "") or {}
     return deferred_approvals.LateAnswer(
         # The chat's read-only auto-approve is already on: the call needs only its yes.
         outcome="approved" if answered == "approved_trust_reads" else answered,
         allowed=allowed,
-        resolved=str((parse_cls_meta(row.get("cls") or "") or {}).get("resolved") or ""),
+        resolved=str(shown.get("resolved") or ""),
         # "Trust reads" is also the person's own yes to a call that is no read.
         by_mode=answered != "approved_trust_reads"
         and (swept_by_yolo(row) or answered_by_a_mode(row)),
@@ -191,6 +195,7 @@ def _answer_kept(
         reason=reason,
         expires_at=deferred_approvals.late_answer_deadline(),
         holds=deferred_approvals.holds_of(future),
+        flagged=deferred_approvals.says_flagged(shown),
     )
 
 
@@ -208,7 +213,12 @@ def _decision_log(turn: _ChatTurn, event: Any) -> Callable[..., None]:
 
 
 def _log_card_end(
-    entry: deferred_approvals.DeferredApproval, decided: str, *, by_session: bool, cancelled: bool
+    entry: deferred_approvals.DeferredApproval,
+    decided: str,
+    *,
+    by_session: bool,
+    cancelled: bool,
+    failed: str,
 ) -> None:
     """Log how *entry*'s card ended: the log has its call as declined for now.
 
@@ -221,6 +231,10 @@ def _log_card_end(
     if stopped or cancelled:
         why = "stopped" if stopped else "cancelled"
         entry.log(outcome="rejected", metadata={"reason": why, "by": "host"})
+        return
+    if failed:
+        metadata = {"reason": "host_declined", "cause": failed, "by": "host"}
+        entry.log(outcome="rejected", metadata=metadata)
         return
     metadata = {"reason": "late_answer"}
     outcome = "rejected_once" if decided == "rejected_once" else "rejected"
@@ -260,7 +274,7 @@ async def _decline_for_now(turn: _ChatTurn, event: Any, warning: str = "") -> No
             tool_row("refused", f"{title} ({shown})"),
             "msg msg-tool",
             meta={
-                **(_tool_meta(event) or {}),
+                **(_tool_meta(event, refusal=True) or {}),
                 HOST_DECLINE_CAUSE_META_KEY: DENY_CAUSE_APPROVAL_DEFERRED,
             },
         )
@@ -301,7 +315,6 @@ async def _finish_deferred(
     """Wait for *entry*'s answer however long it takes, close its card, and pass it on."""
     from kiro_crew.dashboard import approval_news
 
-    cards = entry.card.slot._deferred_approvals
     try:
         kept = await _keep_deferred(
             turn,
@@ -312,8 +325,7 @@ async def _finish_deferred(
         )
     finally:
         # Not before its yes is kept: until then the same call made again is this card's.
-        if cards.get(entry.request_id) is entry:
-            del cards[entry.request_id]
+        deferred_approvals.let_go(entry.card.slot, entry)
         approval_news.note_open_cards(entry.card.state)
     if kept is not None:
         card = entry.card
@@ -368,12 +380,15 @@ async def _keep_deferred(
         is_override = bool(card.meta.get(DENY_OVERRIDE_META_KEY))
         decided = override_decision(answered)[0] if is_override else answered
         # Before the close, which can wait on Slack.
-        _log_card_end(entry, decided, by_session=any(by_session), cancelled=cancelled)
+        failed = DENY_CAUSE_ANSWER_FAILED if session_approvals.is_failed_yes(future) else ""
+        _log_card_end(
+            entry, decided, by_session=any(by_session), cancelled=cancelled, failed=failed
+        )
         if not (cancelled or entry.retired):
             # Now: the close can wait on Slack, and the next prompt may not.
             _tell_ended(entry, decided)
         reason, stopped = await _close_approval(
-            card, decided, host_cancelled=cancelled or entry.retired
+            card, decided, host_cause=failed, host_cancelled=cancelled or entry.retired
         )
     if entry.retired or stopped:
         # Nobody answered. The row was settled before the future, so the close above told
@@ -402,7 +417,7 @@ async def _keep_deferred(
     made: list[str] = []
     if allowed and entry.creates:
         made = await asyncio.to_thread(deferred_approvals.files_made_since, entry.creates)
-    if decided == "rejected" and not is_override:
+    if decided == "rejected" and not is_override and not failed:
         _reject_group(turn, card.state, chat, entry.group)
     if chat._late_answers is not entry.answers:
         # The work ended after the answer: before this woke, or while the card closed
@@ -423,6 +438,7 @@ async def _keep_deferred(
         entry.named,
         allowed,
         written=_redact_display_text(reason),
+        host_cause=failed,
         by_person=not answer.by_mode,
         made=made,
     )
@@ -490,11 +506,17 @@ def _hold_loops(slot: Any) -> None:
             service.notify_approval_stalled(slot.key)
     except Exception:
         logger.debug("autonudge.notify_approval_stalled failed", exc_info=True)
+    # A pull request watch on MCP events has no loop here; its wake turn is told.
+    from kiro_crew.dashboard.mcp_watch_turns import approval_stalled
+
+    approval_stalled(slot.key)
 
 
 async def _trust_reads(state: Any, slot: Any) -> None:
     """Turn on the chat's read-only auto-approve, as a card's "trust reads" answer asks."""
+    own = slot._own_mode  # the owner's press on the card (``mode_scope.keep_own_mode``)
     slot._trust_reads = True
+    slot._own_mode = own if own == "trust_reads" else ""
     # A person chose this slot's mode: its creator's changes stop reaching it.
     slot._posture_inherited = False
     from kiro_crew.dashboard import mode_scope
@@ -558,6 +580,6 @@ async def _pass_on_answer(
     if slot.is_closing or state._slots.get(slot.key) is not slot:
         return
     if not answer.allowed and not answer.reason:
-        approval_news.tell_rejected(state, slot, entry, text)
+        await approval_news.tell_rejected(state, slot, entry, text)
         return
     approval_news.start_turn(state, slot, text, asked_by, saves_nothing=entry.saves_nothing)

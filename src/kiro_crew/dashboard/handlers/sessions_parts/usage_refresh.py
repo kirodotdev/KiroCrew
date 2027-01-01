@@ -290,7 +290,7 @@ def _cache_vault_failure(
         return
     if vault_fp:
         # Known here even when the marker names no account (a key with no balance).
-        usage_limit_pause.note_account((vault_fp, None))
+        usage_limit_pause.note_account((vault_fp, None), answered=False)
     unavailable: dict[str, object] = {"available": False}
     if reason is not None:
         unavailable["reason"] = reason

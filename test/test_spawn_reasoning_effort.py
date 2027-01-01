@@ -605,13 +605,15 @@ class TestEffortDropReason:
     def test_capable_explicit_model_is_silent(self):
         assert self._reason("sonnet-test-model", "high") == ""
 
-    def test_ergo_explicit_model_reports_the_level_applied(self):
+    @pytest.mark.parametrize("backend", [None, "", "kas"])
+    def test_ergo_explicit_model_reports_the_level_dropped(self, backend):
         from kiro_crew.subagent import effort_applied_note, effort_drop_reason
 
         with _hermetic_cfg(backend=None):
-            assert effort_drop_reason("amazon-ergo", "high", "", backend=None) == ""
-            applied = effort_applied_note("amazon-ergo", "high", "", backend=None)
-        assert applied.startswith("amazon-ergo → ")
+            reason = effort_drop_reason("amazon-ergo", "high", "", backend=backend)
+            applied = effort_applied_note("amazon-ergo", "high", "", backend=backend)
+        assert reason == "model 'amazon-ergo' does not support effort configuration"
+        assert applied == ""
 
     def test_capable_role_pin_is_silent(self):
         assert self._reason("", "high", role_models={"subagent": "sonnet-test-model"}) == ""
@@ -944,7 +946,6 @@ class TestEffortAppliedNote:
             pytest.param(
                 "gpt-5.6-sol", "medium", "reasoning.effort", id="test_gpt_family_names_reasoning"
             ),
-            pytest.param("amazon-ergo", "high", "reasoning.effort", id="test_ergo_names_reasoning"),
         ],
     )
     def test_the_note_names_the_model_and_its_field(self, model, effort, field):

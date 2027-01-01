@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import inspect
 import logging
 import os
@@ -126,6 +127,17 @@ async def notify(
 # ── Progress Persistence ──
 
 
+def _spec_mark(spec_content: str) -> str:
+    """The short mark of a spec's text that the progress file carries."""
+    return hashlib.sha256(spec_content.strip().encode("utf-8", "surrogatepass")).hexdigest()[:16]
+
+
+def _quoted(text: str) -> str:
+    """*text*, which can be a command's output, so that no line of it reads as one of the
+    progress file's own: every line after the first is indented."""
+    return "\n    ".join(text.splitlines())
+
+
 def save_progress(run: Project) -> None:
     """Write TASK_PROGRESS.md next to the spec file, when the run has one."""
     if run.execution_context and run.execution_context.memory_mode != "persistent":
@@ -142,6 +154,7 @@ def save_progress(run: Project) -> None:
         lines: list[str] = [
             "# Task Progress\n",
             f"**Spec:** `{Path(run.spec_path).name}`\n",
+            f"**Text:** `{_spec_mark(run.spec_content)}`\n",
             f"**Status:** {run.status}\n",
             f"**Elapsed:** {int(elapsed)}s\n",
             f"**Tokens:** {run.tokens_used}\n",
@@ -155,11 +168,11 @@ def save_progress(run: Project) -> None:
             if task.attempts > 1:
                 line += f" (attempts: {task.attempts})"
             if task.error:
-                line += f"\n  - Error: {task.error[:200]}"
+                line += f"\n  - Error: {_quoted(task.error[:200])}"
             lines.append(line)
 
         if run.error:
-            lines.append(f"\n## Error\n{run.error}\n")
+            lines.append(f"\n## Error\n    {_quoted(run.error)}\n")
 
         _rewrite_in_place(progress_path, "\n".join(lines))
     except Exception:
@@ -213,7 +226,9 @@ def _rewrite_in_place(path: Path, text: str) -> None:
 # ── Checkpoint Resume ──
 
 
-def load_checkpoint_steps(spec_path: Path) -> set[tuple[str, str]] | None:
+def load_checkpoint_steps(
+    spec_path: Path, spec_content: str | None = None
+) -> set[tuple[str, str]] | None:
     """Read TASK_PROGRESS.md and return each completed task as ``(number, title)``.
 
     The number is the digits the line carries, as written, and the title is
@@ -225,6 +240,11 @@ def load_checkpoint_steps(spec_path: Path) -> set[tuple[str, str]] | None:
     spec wrote it on its ``**Spec:**`` line, so a file written for a DIFFERENT spec is
     no checkpoint for this one and also returns None. A file with no ``**Spec:**``
     line is read as before.
+
+    A checkpoint carries on work that is not finished, so a file whose run is
+    ``completed`` returns None too. So does one written for another text of the spec
+    than *spec_content*, when that is given; a file that names no text is taken as
+    written for this one.
     """
     progress = spec_path.parent / PROGRESS_FILE
     if not progress.exists():
@@ -235,10 +255,19 @@ def load_checkpoint_steps(spec_path: Path) -> set[tuple[str, str]] | None:
         return None
 
     completed: set[tuple[str, str]] = set()
+    in_header = True  # the run's own lines; below them a failed step's output can stand
     for line in content.splitlines():
+        in_header = in_header and line.strip() != "## Tasks"
         spec_match = re.match(r"^\*\*Spec:\*\* `(.+)`\s*$", line)
-        if spec_match:
+        if spec_match and in_header:
             if spec_match.group(1) != spec_path.name:
+                return None
+            continue
+        if in_header and re.fullmatch(r"\*\*Status:\*\* completed\s*", line):
+            return None
+        text_match = re.fullmatch(r"\*\*Text:\*\* `(.+)`\s*", line)
+        if text_match and in_header:
+            if spec_content is not None and text_match.group(1) != _spec_mark(spec_content):
                 return None
             continue
         match = re.match(

@@ -17,13 +17,13 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 import pytest_asyncio
-import yaml
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 from jsonschema import Draft202012Validator
 from test_crew_api_approvals import _native
 from test_shared_crew_teammate_owner_access import _publish
+from yaml_helpers import load_yaml_file
 
 from kiro_crew import agent_sdk
 from kiro_crew.acp import types as acp_types
@@ -52,10 +52,8 @@ from kiro_crew.testing.wait import await_until
 SPEC_DIR = (
     Path(__file__).resolve().parents[1] / "docs" / "request-for-change" / "assets" / "crew-api"
 )
-COMPONENTS = yaml.safe_load((SPEC_DIR / "components.yaml").read_text(encoding="utf-8"))
-OPERATION = yaml.safe_load((SPEC_DIR / "crew-public.yaml").read_text(encoding="utf-8"))["paths"][
-    "/v1/responses"
-]["post"]
+COMPONENTS = load_yaml_file(SPEC_DIR / "components.yaml")
+OPERATION = load_yaml_file(SPEC_DIR / "crew-public.yaml")["paths"]["/v1/responses"]["post"]
 DOCUMENTED = {int(status) for status in OPERATION["responses"]}
 
 OWNER = "U_OWNER"

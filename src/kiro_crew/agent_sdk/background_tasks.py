@@ -1430,6 +1430,11 @@ def provider_job_wake_seq(provider: Any) -> tuple[int, int]:
     return started, ended
 
 
+def provider_waiting_turn(provider: Any) -> object | None:
+    """The first frame of the turn *provider*'s agent began, while nobody reads it; else None."""
+    return getattr(getattr(_session_client(provider), "_handle", None), "_agent_turn_start", None)
+
+
 def provider_wake_request(provider: Any, request_id: Any, session_key: str) -> bool:
     """Whether *request_id* on *provider* is an ask a job's wake turn raised.
 
@@ -1461,7 +1466,8 @@ def provider_engine_has_jobs(provider: Any) -> bool | None:
 CHAT_PLAIN = "plain"
 CHAT_WORKER = "worker"
 CHAT_CONDUCTOR = "conductor"
-#: A Bot's thread, app turn, worker or conductor: a non-owner starts the job.
+#: A Bot's thread, an app's turn for it, its conductor anywhere, and its worker outside
+#: an owner-minted chat. Its worker's own chat is a :data:`CHAT_WORKER`.
 CHAT_BOT = "bot"
 #: A messaging channel's own session (``slack:``, ``discord:``, ...): its turns do not
 #: run on a dashboard slot, so nothing reads a wake there.
@@ -1489,7 +1495,8 @@ def chat_kind(session_key: str, agent: str) -> str:
     """Which kind of chat *session_key* / *agent* is, for which sessions get jobs.
 
     A positive test per kind: only a key the owner's gateway minted
-    (``is_owner_minted_session_key``) can be a plain chat, a worker or a conductor, and
+    (``is_owner_minted_session_key``) can be a plain chat, a worker (a Bot's included)
+    or a conductor, and
     only ``slack:<thread ts>`` (``messaging.link.is_legacy_slack_key`` on its thread)
     a native Slack thread. Every other key shape is a kind that stays off.
     """
@@ -1506,13 +1513,15 @@ def chat_kind(session_key: str, agent: str) -> str:
     from kiro_crew.worker_guidance import WORKER_AGENT
 
     key = session_key or ""
+    owner_minted = is_owner_minted_session_key(key)
     if (
         is_member_session_key(key)
         or is_member_app_turn_key(key)
-        or agent in (MATE_WORKER_AGENT, MATE_CONDUCTOR_AGENT)
+        or agent == MATE_CONDUCTOR_AGENT
+        or (agent == MATE_WORKER_AGENT and not owner_minted)
     ):
         return CHAT_BOT
-    if not is_owner_minted_session_key(key):
+    if not owner_minted:
         namespace, _, thread = key.partition(":")
         if (
             namespace == SLACK_NAMESPACE
@@ -1533,7 +1542,7 @@ def chat_kind(session_key: str, agent: str) -> str:
         return CHAT_OTHER
     if is_one_turn(key):
         return CHAT_ONE_TURN
-    if agent == WORKER_AGENT:
+    if agent in (WORKER_AGENT, MATE_WORKER_AGENT):
         return CHAT_WORKER
     if agent in conductor_agents():
         return CHAT_CONDUCTOR
@@ -1583,12 +1592,57 @@ def is_bot_thread(session_key: str, agent: str) -> bool:
     )
 
 
+def _bot_worker_without_trust(session_key: str, agent: str) -> bool:
+    """Whether *session_key* / *agent* is a Bot's worker whose job turns take no Trust.
+
+    A card in a turn a job's end starts in a Bot's chat is declined unasked
+    (``dashboard.background_tasks.wake_asks_nobody``), so its worker gets jobs only where
+    Trust answers there: the Bot's own mode and the worker's chat are both in Trust, and the
+    Shared Crew preview, under which its Bot's sends count as someone else's
+    (``creator_vouches``), is off. Any other worker runs its commands in its turn. An
+    unreadable record or config reads as no Trust (``creator_grant``), as does a session no
+    open chat runs on. A chat that leaves Trust later is reloaded without jobs
+    (``dashboard.bot_worker_jobs``). BLOCKING: reads the session's record and the config.
+    """
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
+    if agent != MATE_WORKER_AGENT:
+        return False
+    from kiro_crew.cron_service.owner_grant import creator_grant
+    from kiro_crew.shared_crew.preview import preview_enabled
+
+    return (
+        worker_chat_left_trust(session_key, agent)
+        or creator_grant(session_key)[1] != "trust"
+        or preview_enabled()
+    )
+
+
+def worker_chat_left_trust(session_key: str, agent: str) -> bool:
+    """Whether *session_key* / *agent* is a Bot's worker whose own chat is not in Trust.
+
+    A Bot's cron run or sub-agent on the worker's agent has no chat, and is none.
+    """
+    from kiro_crew.dashboard.bot_worker_jobs import chat_in_trust
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
+    return (
+        agent == MATE_WORKER_AGENT
+        and chat_kind(session_key, agent) == CHAT_WORKER
+        and not chat_in_trust(session_key)
+    )
+
+
 def chat_gets_jobs(session_key: str, agent: str) -> bool:
     """Whether *session_key* / *agent* is a kind of chat jobs are for (:data:`JOB_CHAT_KINDS`)
-    or a Bot's own thread (:func:`is_bot_thread`), and is not bound to another crew's
-    item. BLOCKING: reads the session's binding."""
+    or a Bot's own thread (:func:`is_bot_thread`), and is neither a Bot's worker
+    without Trust nor bound to another crew's item. BLOCKING: reads the session's binding."""
     eligible = chat_kind(session_key, agent) in JOB_CHAT_KINDS or is_bot_thread(session_key, agent)
-    return eligible and not _bound_to_another_crew(session_key)
+    return (
+        eligible
+        and not _bot_worker_without_trust(session_key, agent)
+        and not _bound_to_another_crew(session_key)
+    )
 
 
 #: Native Slack thread key -> whether its last typed turn ran it bound to a Bot or a

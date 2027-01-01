@@ -1,5 +1,6 @@
 # A PostToolUse hook is told when its tool output was cut
 
+Summary: Where Kiro Crew fires `PostToolUse` itself, `tool_response` carries `truncated` and `output_length` beside the redacted `output` cut to 2,000 characters; the bound itself is unchanged.
 Decided by: Bolin Chen (bolichen97), Kiro Crew maintainer
 Date: 2026-11-22
 

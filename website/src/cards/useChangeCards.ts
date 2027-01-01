@@ -8,7 +8,7 @@
  */
 import { useCallback } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { cardsApi, cardsQueryKey, mergeCard, type Card } from '../api/cards'
+import { cardsApi, cardsQueryKey, storeCard, type Card } from '../api/cards'
 
 const LIVE: ReadonlySet<string> = new Set(['pending', 'applying'])
 
@@ -34,7 +34,7 @@ export function useChangeCards(slot: string | null) {
 
   /** Fold a card the gateway just returned into the cache. */
   const store = useCallback((c: Card | null) => {
-    if (c) queryClient.setQueryData<Card[]>(cardsQueryKey(c.slot_key), prev => mergeCard(prev, c))
+    if (c) storeCard(queryClient, c)
   }, [queryClient])
 
   /** Re-read the slot's cards: the result of an apply or undo is the gateway's. */

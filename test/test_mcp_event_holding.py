@@ -69,6 +69,32 @@ async def test_events_start_with_the_broker_and_stop_with_its_task(
 
 
 @pytest.mark.asyncio
+async def test_a_server_added_to_the_running_broker_is_fronted_for_events_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[Any] = []
+
+    async def start(_orch: Any, _socket: Any, servers: Any, *, home: Path, owned: Any) -> None:
+        asked.append(servers)
+
+    monkeypatch.setattr(mcp_event_sink, "start_mcp_events", start)
+    monkeypatch.setattr("kiro_crew.config.paths.data_home", lambda: Path("home-of-test"))
+    orch = _orch()
+    orch._mcp_stub_servers_started = frozenset({"fake"})
+    mcp_event_holding.hold_mcp_events(
+        orch, SimpleNamespace(socket_path=None), frozenset({"fake"}), frozenset({"owned"})
+    )
+    await asyncio.wait_for(orch._mcp_event_subscription_task, FALLBACK_TIMEOUT_SECS)
+    (servers,) = asked
+    assert servers() == {"fake", "owned"}
+
+    # ``mcp_broker._replace_mcp_targets`` adds one server and drops the other.
+    orch._mcp_stub_servers_started = frozenset({"new"})
+
+    assert servers() == {"new", "owned"}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", [None, Refused("store_newer", "events store version 9")])
 async def test_events_that_do_not_start_end_the_task_and_leave_the_broker(
     monkeypatch: pytest.MonkeyPatch, outcome: Any

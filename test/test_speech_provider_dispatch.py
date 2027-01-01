@@ -644,6 +644,7 @@ class TestTtsDispatch:
         frames = [(c.args[0], c.args[1]) for c in state.broadcast_ws.call_args_list]
         assert [kind for kind, _ in frames] == ["voice_chunk", "voice_chunk", "voice_complete"]
         assert [p["sentence"] for k, p in frames if k == "voice_chunk"] == ["first", "second"]
+        assert [p["words"] for k, p in frames if k == "voice_chunk"] == ["first", "second"]
         assert all(p["audioMime"] == "audio/wav" for _, p in frames)
         assert acme.spoken[0][0] == "hello"
 

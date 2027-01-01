@@ -1,8 +1,6 @@
 """The strict ``desktop_app_text`` scope: the text of the window a fast desktop run works in.
 
-A yes given for what is heard near the Mac (``desktop_text``) was never a yes to what its
-apps show, so neither scope stands for the other, and a record written before this one
-existed reads as no.
+No other yes stands for it, and a record written before it existed reads as no.
 """
 
 from __future__ import annotations
@@ -32,7 +30,6 @@ def _saved(**scopes: Any) -> dict:
 
 def test_the_point_needs_its_own_scope() -> None:
     assert gate.POINT_SCOPE_KEYS[POINT] == "desktop_app_text"
-    assert gate.POINT_SCOPE_KEYS["voice.addressed"] == "desktop_text"
 
 
 @pytest.mark.parametrize("value", [None, False, "true", 1, [True]])
@@ -44,18 +41,20 @@ def test_only_a_literal_true_is_a_yes(keystone: Path, value: Any) -> None:
     assert consent.consented_desktop_app_text() is False
 
 
-def test_a_yes_to_what_is_heard_is_not_a_yes_to_the_window(keystone: Path) -> None:
-    state = _saved(desktop_text=True)
-    assert consent.consented_desktop_text(state) is True
-    assert consent.consented_desktop_app_text(state) is False
-    assert gate._scope_consented(POINT, state) is False
-    assert gate._scope_consented("voice.addressed", state) is True
-
-
-def test_a_yes_to_the_window_is_not_a_yes_to_what_is_heard(keystone: Path) -> None:
-    state = _saved(desktop_app_text=True)
-    assert gate._scope_consented(POINT, state) is True
-    assert gate._scope_consented("voice.addressed", state) is False
+def test_a_stored_yes_of_the_gone_speech_scope_grants_nothing_and_goes_with_a_write(
+    keystone: Path,
+) -> None:
+    """``desktop_text`` was the scope of a point that is gone. A record that holds it reads as
+    it did, and the next write takes it out, so an older build does not find the yes again."""
+    gone = {"enabled": True, "endpoint": ENDPOINT, "desktop_text": True, "tool_args": True}
+    keystone.write_text(json.dumps(gone), encoding="utf-8")
+    assert consent.permits(ENDPOINT) is True
+    assert consent.consented_tool_args() is True
+    assert consent.consented_desktop_app_text() is False
+    consent.save_enabled(True, endpoint=ENDPOINT, tool_args=consent.KEEP_TOOL_ARGS)
+    stored = json.loads(keystone.read_text(encoding="utf-8"))
+    assert "desktop_text" not in stored
+    assert stored["tool_args"] is True
 
 
 def test_a_save_that_does_not_name_it_keeps_it_and_turning_off_clears_it(keystone: Path) -> None:

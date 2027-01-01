@@ -32,6 +32,7 @@ import {
   POINT_NEEDS_SCOPE,
   POINT_REFUSED,
   POINT_TOO_SLOW,
+  addressWithoutSecrets,
   browserEgressLine,
   readDecisions,
   readModelRoute,
@@ -445,7 +446,6 @@ export function DecisionsCard() {
     'memory.recall': i18nT('pages.developer.featurePreviewsTab.decisions_point_memory_recall'),
     'nudge.wake': i18nT('pages.developer.featurePreviewsTab.decisions_point_nudge_wake'),
     'browser.step': i18nT('pages.developer.featurePreviewsTab.decisions_point_browser_step'),
-    'voice.addressed': i18nT('pages.developer.featurePreviewsTab.decisions_point_voice_addressed'),
     'computer.task': i18nT('pages.developer.featurePreviewsTab.decisions_point_computer_task'),
   }
   const POINT_WHAT: Record<string, string> = {
@@ -460,7 +460,6 @@ export function DecisionsCard() {
     ),
     'nudge.wake': i18nT('pages.developer.featurePreviewsTab.decisions_what_nudge_wake'),
     'browser.step': i18nT('pages.developer.featurePreviewsTab.decisions_what_browser_step'),
-    'voice.addressed': i18nT('pages.developer.featurePreviewsTab.decisions_what_voice_addressed'),
     'computer.task': i18nT('pages.developer.featurePreviewsTab.decisions_what_computer_task'),
   }
   const STATUS_WORD: Record<string, string> = {
@@ -489,7 +488,6 @@ export function DecisionsCard() {
     compaction: i18nT('pages.developer.featurePreviewsTab.decisions_compaction'),
     memory_text: i18nT('pages.developer.featurePreviewsTab.decisions_memory_text'),
     nudge_evidence: i18nT('pages.developer.featurePreviewsTab.decisions_nudge_evidence'),
-    desktop_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_text'),
     desktop_app_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_app_text'),
     browser: i18nT('pages.developer.featurePreviewsTab.decisions_browser'),
   }
@@ -546,7 +544,6 @@ export function DecisionsCard() {
         {textKeys}
       </>
     ),
-    desktop_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_text_desc'),
     // In words of its own: they say to whom the text goes, where the shared lines leave it open.
     desktop_app_text: (
       <>
@@ -573,7 +570,6 @@ export function DecisionsCard() {
       textLimits,
     ].join(' '),
     browser: i18nT('pages.developer.featurePreviewsTab.decisions_browser_hint'),
-    desktop_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_text_hint'),
     desktop_app_text: [
       i18nT('pages.developer.featurePreviewsTab.decisions_desktop_app_text_hint'),
       i18nT('pages.developer.featurePreviewsTab.decisions_desktop_app_text_hint_more'),
@@ -625,7 +621,6 @@ export function DecisionsCard() {
     compaction: view.compaction,
     memory_text: view.memoryText,
     nudge_evidence: view.nudgeEvidence,
-    desktop_text: view.desktopText,
     desktop_app_text: view.desktopAppText,
     browser: view.browser,
   }
@@ -652,6 +647,15 @@ export function DecisionsCard() {
     }
     return STATUS_WORD[row.status] ?? offWord
   }
+
+  // The terms the panel's own line is drawn on, so the row and its panel agree.
+  const scopeLapsedOn = (row: DecisionPointRow) =>
+    row.needsScope !== null &&
+    view.enabled && !view.endpointMoved && !view.withdrawn &&
+    row.needsScope in SCOPE_LAPSED && view.lapsedScopes.includes(row.needsScope) &&
+    SCOPE_GRANTED[row.needsScope] !== true &&
+    row.status !== POINT_REFUSED
+  const lapsedWord = i18nT('pages.developer.featurePreviewsTab.decisions_point_ok_lapsed')
 
   /* ── Keyboard: the list is one tab stop and the arrows move within it ────── */
   const moveHighlight = (delta: number) => {
@@ -728,6 +732,11 @@ export function DecisionsCard() {
   // The label of the edition entry the config names, for the "Sent to" line; `null`
   // for every other address.
   const sentToEntry = sentToEntryLabel(providerQ.data, view.configuredEndpoint)
+  // Both addresses of the moved warning. Drawn only as a pair that reads as two: with no old
+  // address recorded, or where only a part that is not shown differs, they explain nothing.
+  const agreedAddress = sentToEntryLabel(providerQ.data, view.consentedEndpoint) ?? addressWithoutSecrets(view.consentedEndpoint)
+  const currentAddress = sentToEntry ?? addressWithoutSecrets(view.configuredEndpoint)
+  const movedAddresses = moved && agreedAddress !== null && currentAddress !== null && agreedAddress !== currentAddress
 
   // Controls once drawn stay MOUNTED, hidden, while governance withholds them, so what
   // the reader typed into them (the hosted API key, a SageMaker endpoint, a budget)
@@ -755,7 +764,6 @@ export function DecisionsCard() {
           is asserted against. `settingsCoverage.test.ts` fails when that happens. */}
       <SettingsToggle
         label={i18nT('pages.developer.featurePreviewsTab.decisions')}
-        hint={i18nT('pages.developer.featurePreviewsTab.decisions_desc')}
         descriptionBadge={heldBy && <span className="font-medium text-warn" data-testid="decisions-held-by">{heldBy}</span>}
         checked={view.enabled}
         onChange={value => consentMut.mutate({ value, endpoint: view.configuredEndpoint })}
@@ -789,7 +797,19 @@ export function DecisionsCard() {
       {moved && (
         <p id={MOVED_NOTE_ID} role="alert" data-testid="decisions-endpoint-moved" className="text-[12px] text-warn m-0 flex items-start gap-1.5">
           <AlertTriangle size={13} className="flex-none mt-0.5" aria-hidden="true" />
-          <span>{i18nT('pages.developer.featurePreviewsTab.decisions_endpoint_moved')}</span>
+          <span className="min-w-0 [overflow-wrap:anywhere]">
+            {i18nT('pages.developer.featurePreviewsTab.decisions_endpoint_moved')}
+            {movedAddresses && (
+              <>
+                <span className="block mt-1" data-testid="decisions-agreed-address">
+                  {i18nT('pages.developer.featurePreviewsTab.decisions_endpoint_moved_agreed', { address: agreedAddress })}
+                </span>
+                <span className="block" data-testid="decisions-current-address">
+                  {i18nT('pages.developer.featurePreviewsTab.decisions_endpoint_moved_current', { address: currentAddress })}
+                </span>
+              </>
+            )}
+          </span>
         </p>
       )}
       {/* The egress fact carries body weight, not muted fine print: it is what a
@@ -1150,23 +1170,35 @@ export function DecisionsCard() {
                       reachable on hover. A row whose name is cut off is a row a reader
                       cannot scan, and the widest consent this card governs is the one
                       with the longest name. */}
-                  <span className="truncate" title={nameOf(row.id)}>
-                    {nameOf(row.id)}
-                  </span>
-                  {/* Trailing: the status chip. The name yields before it does — the
-                      state is what the row is scanned for. `aria-hidden` because the
-                      row's description states it in full below. */}
-                  <span
-                    aria-hidden
-                    className={`ml-auto shrink-0 rounded px-1 text-[10px] font-medium ${
-                      row.status === POINT_ACTIVE
-                        ? 'text-accent'
-                        : WARNS.includes(row.status)
-                          ? 'text-warn'
-                          : 'text-muted'
-                    }`}
-                  >
-                    {statusWord(row)}
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate" title={nameOf(row.id)}>
+                        {nameOf(row.id)}
+                      </span>
+                      {/* Trailing: the status chip. The name yields before it does — the
+                          state is what the row is scanned for. `aria-hidden` because the
+                          row's description states it in full below. */}
+                      <span
+                        aria-hidden
+                        className={`ml-auto shrink-0 rounded px-1 text-[10px] font-medium ${
+                          row.status === POINT_ACTIVE
+                            ? 'text-accent'
+                            : WARNS.includes(row.status)
+                              ? 'text-warn'
+                              : 'text-muted'
+                        }`}
+                      >
+                        {statusWord(row)}
+                      </span>
+                    </span>
+                    {/* On a line of its own: the chip keeps saying what runs now, which for the
+                        judge can be the small model. */}
+                    {scopeLapsedOn(row) && (
+                      <span aria-hidden className="flex items-start gap-1 text-[11px] font-medium text-warn" data-testid="decisions-row-lapsed">
+                        <AlertTriangle size={11} className="mt-0.5 flex-none" aria-hidden="true" />
+                        <span className="min-w-0">{lapsedWord}</span>
+                      </span>
+                    )}
                   </span>
                 </button>
               ))}
@@ -1185,6 +1217,7 @@ export function DecisionsCard() {
                     what: POINT_WHAT[row.id] ?? row.id,
                     status: statusWord(row),
                   })}
+                  {scopeLapsedOn(row) && <>{' '}{lapsedWord}</>}
                 </p>
               ))}
             </div>

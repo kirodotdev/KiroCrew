@@ -12,11 +12,17 @@ large and imports nothing from ``taskq``) so a third copy cannot drift.
 
 The scope is the caller's hint when it gives one, else ``provider:<model>``
 for the model the error names (a throttle on one model must not park tasks
-that use another), else ``provider:acp``.
+that use another), else ``provider:acp``. Kiro's per-user request limit is the
+exception while the request limit gate is active (``acp.request_limit_gate``):
+every model counts toward it, so its throttle takes the one scope
+``provider:kiro-user``, and its ``retry_at`` is no earlier than the end of the
+gate's cool-down, so a parked task wakes when the gate would admit its prompt.
+With the gate off, it takes the scope above.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import re
 import time
 from typing import Any
@@ -47,8 +53,18 @@ def _client() -> Any:
     return provider_error_client()
 
 
+#: Kiro's per-user request limit, shared by every model (``user_rate_limit``).
+SCOPE_USER_RATE = "provider:kiro-user"
+
+
 def scope_for(exc: BaseException, hint: str) -> str:
-    """The caller's hint wins; else the rejected model names the scope."""
+    """The per-user limit's one scope while the gate is active; else the caller's hint;
+    else the rejected model."""
+    if getattr(exc, "user_rate_limit_gated", False) is True:
+        from kiro_crew.agent_sdk.request_limit import paces
+
+        if paces(exc):
+            return SCOPE_USER_RATE
     if hint:
         return hint
     model = getattr(exc, "rejected_model", None) or getattr(exc, "model", None)
@@ -189,7 +205,8 @@ def classify(exc: BaseException, scope: str = "") -> DependencySignal | None:
         return None
     effective_scope = scope_for(exc, scope)
     if any(
-        getattr(exc, tag, False) for tag in ("auth_required", "sign_in_needed", "signed_in_refused")
+        getattr(exc, tag, False)
+        for tag in ("auth_required", "sign_in_needed", "signed_in_refused", "organization_blocked")
     ):
         return DependencySignal(
             kind=KIND_AUTH_FAILED,
@@ -201,30 +218,40 @@ def classify(exc: BaseException, scope: str = "") -> DependencySignal | None:
     # then, not a terminal quota (the rule: kiro_crew.usage_limit_pause). Anything
     # else keeps the text verdict below.
     from kiro_crew.usage_limit_pause import SCOPE as USAGE_LIMIT_SCOPE
-    from kiro_crew.usage_limit_pause import limit_reset_at, note_hold
+    from kiro_crew.usage_limit_pause import limit_reset_at, note_hold, reset_from_usage
 
+    looked_up_at, from_usage = time.time(), reset_from_usage(exc)
     reset_at = limit_reset_at(exc, _http.observed_now(exc))
     if reset_at is not None:
         # Every runner that parks reads its signal here, so background passes hold too.
-        note_hold(reset_at)
+        note_hold(reset_at, from_usage=from_usage)
         return DependencySignal(
             kind=KIND_QUOTA_EXHAUSTED,
             dependency_scope=USAGE_LIMIT_SCOPE,
             source=SOURCE,
             retry_at=reset_at,
             detail=cut_head(str(exc), 200),
+            as_of=looked_up_at if from_usage else None,
         )
     transient = getattr(exc, "transient", None)
-    return classify_text(
+    signal = classify_text(
         str(exc),
         scope=effective_scope,
         transient_hint=transient if isinstance(transient, bool) else None,
         now=_http.observed_now(exc),
     )
+    if signal is not None and effective_scope == SCOPE_USER_RATE:
+        from kiro_crew.agent_sdk.request_limit import cool_until_wall
+
+        gate_end = cool_until_wall()
+        if gate_end is not None and (signal.retry_at is None or signal.retry_at < gate_end):
+            signal = dataclasses.replace(signal, retry_at=gate_end)
+    return signal
 
 
 __all__ = [
     "SCOPE_DEFAULT",
+    "SCOPE_USER_RATE",
     "SOURCE",
     "classify",
     "classify_raw_error",

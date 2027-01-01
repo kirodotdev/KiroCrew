@@ -35,7 +35,8 @@ def settings_value_error(key: str, value: object) -> str | None:
     as text, and the profile block a session starts with names nothing for it. A rule
     with a clamp function stays as it was: Settings stores the clamped value there, and
     so does the loader. The two ``memory.history_*`` numbers have no PATCH rule and are
-    held to the lowest value the loader keeps. An object value is checked leaf by leaf, and a refusal names the leaf.
+    held to the lowest value the loader keeps, and a number Settings shows read-only is
+    held to the range the loader clamps it to (:func:`_loader_range_error`). An object value is checked leaf by leaf, and a refusal names the leaf.
     ``agent.model``, ``agent.role_models.<role>`` and ``agents.<name>.model`` refuse the
     chat picker's Auto (decision model) entry, which no backend serves as a model id,
     and a value that is neither text nor null, which is no model id either.
@@ -161,7 +162,9 @@ def _value_error(parts: list[str], value: object) -> str | None:
     from kiro_crew.dashboard.core_config_schema import _editable_config_spec
 
     spec = _editable_config_spec(key)
-    if spec is None or spec["type"] not in ("int", "float") or spec.get("clamp_fn"):
+    if spec is None:
+        return _loader_range_error(key, value)
+    if spec["type"] not in ("int", "float") or spec.get("clamp_fn"):
         return None
     low, high = spec.get("min", 0), spec.get("max", 999999)
     if "exclusive_min" in spec and not spec["exclusive_min"] < value <= high:
@@ -172,6 +175,36 @@ def _value_error(parts: list[str], value: object) -> str | None:
         off = f", or {spec['off_value']}" if "off_value" in spec else ""
         return f"must be between {low} and {high}{off}"
     return None
+
+
+def _loader_range_error(key: str, value: int | float) -> str | None:
+    """Why the loader would clamp *value* at *key*, a number with no Settings rule.
+
+    Settings shows a few numbers read-only (the approval wait, the sub-agent caps and
+    time limit), so they have no PATCH range. The loader clamps them all the same, and
+    warns of a tampered file about a value this command saved. For the two keys where 0
+    means automatic or no limit, a smaller positive number than the floor is raised too.
+    """
+    from kiro_crew.config import loader_builders as loader
+
+    floors = {
+        "agent.max_subagents": loader.MAX_SUBAGENTS_FIXED_FLOOR,
+        "agent.subagent_timeout_secs": loader.SUBAGENT_TIMEOUT_MIN,
+    }
+    ranges = {f"{s}.{k}": (low, high) for s, k, low, high in loader._SECURITY_BOUNDED_FIELDS}
+    if key not in floors and key not in ranges:
+        return None
+    low, high = ranges.get(key, (0, None))
+    off = ""
+    if key in floors:
+        if value == 0:
+            return None
+        low, off = floors[key], ", or 0"
+    if value >= low and (high is None or value <= high):
+        return None
+    return (
+        f"must be {low} or more{off}" if high is None else f"must be between {low} and {high}{off}"
+    )
 
 
 def _is_model_pin(parts: list[str]) -> bool:

@@ -226,6 +226,8 @@ class TestSecurityConductorInstaller(
         allowed = set(data["allowedTools"])
         assert "@kirocrew-core/monitor_start" in allowed
         assert "@kirocrew-core/resource_status" in allowed
+        for verb in ("schedule", "list", "cancel", "monitor_stop"):
+            assert f"@kirocrew-core/{verb}" in allowed
         assert "@kirocrew-core/session_ledger_record" in allowed
         assert "@kirocrew-core/ask_question" in allowed
         for gated in (

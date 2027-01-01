@@ -19,16 +19,14 @@ Tools:
 
 from __future__ import annotations
 
-import contextlib
 import copy
 import importlib as _importlib
 import json
 import re as _re
 import sys as _sys
-import threading
 import time
 from contextvars import ContextVar
-from pathlib import Path
+from pathlib import Path  # noqa: F401 -- tests reach pathlib through mcp_core.Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import _facade_mirror
@@ -64,8 +62,6 @@ from kiro_crew.history_search import (  # noqa: F401
     tiered_first_hit,
 )
 from kiro_crew.knowledge.dedup import dedup_sweep
-from kiro_crew.knowledge.embedder import create_embedder_from_config
-from kiro_crew.knowledge.retrieval import HybridRetriever, vector_leg
 from kiro_crew.knowledge.store import KnowledgeStore
 from kiro_crew.loopback_http import loopback_urlopen  # noqa: F401
 from kiro_crew.mcp_caller import (  # noqa: F401
@@ -130,7 +126,6 @@ from kiro_crew.session_directive import (
     refuse_if_markerless,
 )
 from kiro_crew.session_token_sig import session_key_from_env_token  # noqa: F401
-from kiro_crew.skills import SkillsLoader
 from kiro_crew.trigger_match import rank_triggered  # noqa: F401
 from kiro_crew.validation import (
     MCP_CORE_SCHEMAS,
@@ -145,27 +140,28 @@ from kiro_crew.validation import (
 # and stops a future import cleanup from deleting a binding nothing in this file
 # appears to use.
 _HANDLER_SURFACE = (
-    HybridRetriever,
-    SkillsLoader,
+    KnowledgeStore,
     dedup_sweep,
     list_agents,
     outbox_dir,
     sel,
     summarize_result,
     time,
-    vector_leg,
 )
 
 
-#: Names only the AutoNudge tools need -> the module that defines them. ``autonudge``
-#: loads the monitor stack (``irq``, the probes), which no other call reaches, so the
-#: server imports it on first use instead of at boot. ``mcp_core.<name>`` still reads them
-#: (the module ``__getattr__`` below), so a ``monkeypatch.setattr`` / ``mock.patch``
-#: through the facade works as before; this module's own code reads them through
-#: :func:`_on_first_use`, which looks in its globals first, so such a patch still wins.
+#: Names only some tools need -> the module that defines them, imported on first use
+#: instead of at boot. ``autonudge`` loads the monitor stack (``irq``, the probes), which
+#: only the AutoNudge tools reach. ``skills`` loads the skill runtime and the cron service
+#: (about 90 modules and 100 ms of a chat's first core call), which only the skill tools
+#: reach. ``mcp_core.<name>`` still reads them (the module ``__getattr__`` below), so a
+#: ``monkeypatch.setattr`` / ``mock.patch`` through the facade works as before; this
+#: module's own code reads them through :func:`_on_first_use`, which looks in its
+#: globals first, so such a patch still wins.
 _ON_FIRST_USE: dict[str, str] = {
     "binding_key_for": "kiro_crew.autonudge",
     "structured_monitor_binding_key_for": "kiro_crew.autonudge",
+    "SkillsLoader": "kiro_crew.skills",
 }
 
 
@@ -211,80 +207,6 @@ WAIT_STALENESS_PING_SECS = 60.0
 # lower. 32 KiB (~8k tokens) covers essentially every real SKILL.md while
 # keeping one fetch from dominating the window.
 _SKILL_FETCH_MAX_CHARS = 32 * 1024
-
-
-# ── Knowledge-search store/embedder cache ──
-#
-# local_knowledge_search runs per LLM tool call in a long-lived MCP server.
-# Rebuilding KnowledgeStore every call re-runs the schema DDL, an orphan-cleanup
-# DELETE transaction, and a full SELECT of all entities/relations into the
-# in-memory graph; rebuilding the embedder re-runs the model availability probe
-# (up to 3s when configured). We cache both, keyed on a signature of the DB
-# files (main + -wal, since WAL commits land in -wal) and config.json, so
-# out-of-band dashboard ingestion or config edits trigger a rebuild on the next
-# call. The MCP stdio loop services calls serially, but a lock keeps this safe
-# if that ever changes.
-_KNOWLEDGE_CACHE_LOCK = threading.Lock()
-# (signature_tuple, KnowledgeStore, embedder_or_None)
-_KNOWLEDGE_CACHE: tuple[tuple, Any, Any] | None = None
-
-
-def _knowledge_db_signature(db_path: Path, cfg_path: Path) -> tuple:
-    """Cheap fingerprint of the knowledge DB (+WAL) and config files.
-
-    Any ingestion (which writes the main DB or its -wal sidecar) or config edit
-    changes this, busting the cache so a fresh search sees new data / embedder.
-    """
-    sig: list = []
-    wal_path = db_path.with_name(db_path.name + "-wal")
-    for p in (db_path, wal_path, cfg_path):
-        try:
-            st = p.stat()
-            sig.append((str(p), st.st_mtime_ns, st.st_size))
-        except OSError:
-            sig.append((str(p), None))
-    return tuple(sig)
-
-
-def _get_knowledge_search(db_path: Path, cfg_path: Path) -> tuple[Any, Any]:
-    """Return a cached ``(KnowledgeStore, embedder)`` pair, rebuilding on change.
-
-    Rebuilds (and closes the prior connection) only when the DB/WAL/config
-    signature changes; otherwise reuses the live store + embedder, avoiding the
-    per-call schema/migrate/graph-load and embedder availability probe.
-    """
-    global _KNOWLEDGE_CACHE
-    sig = _knowledge_db_signature(db_path, cfg_path)
-    with _KNOWLEDGE_CACHE_LOCK:
-        if _KNOWLEDGE_CACHE is not None and _KNOWLEDGE_CACHE[0] == sig:
-            return _KNOWLEDGE_CACHE[1], _KNOWLEDGE_CACHE[2]
-        # Rebuild. Build the new store FIRST; only close the stale store after
-        # the build succeeds. If KnowledgeStore.__init__ raises (locked or
-        # corrupt DB, disk-full during the migrate DELETE), we leave the existing
-        # cache entry intact for the next caller.
-        prev = _KNOWLEDGE_CACHE
-        store = KnowledgeStore(str(db_path))
-        try:
-            cfg = json.loads(read_config_text(cfg_path)) if cfg_path.exists() else {}
-        except Exception:
-            cfg = {}
-        if not isinstance(cfg, dict):
-            cfg = {}
-        embedder = create_embedder_from_config(cfg)
-        # Close the stale store only AFTER the full rebuild (store + cfg +
-        # embedder) succeeds. If any step above raised, the existing cache entry
-        # is left intact and usable for the next call. close() closes only the
-        # connection this thread holds; each search closes its own when it ends.
-        if prev is not None:
-            with contextlib.suppress(Exception):
-                prev[1].close()
-        # Re-fingerprint AFTER building: KnowledgeStore.__init__ creates/migrates
-        # the DB (writing the file + -wal), so the pre-build signature no longer
-        # matches the on-disk state. Caching under the post-build signature lets
-        # the next idle call hit the cache instead of rebuilding every time.
-        post_sig = _knowledge_db_signature(db_path, cfg_path)
-        _KNOWLEDGE_CACHE = (post_sig, store, embedder)
-        return store, embedder
 
 
 def _autonudge_binding_key(sk: str) -> str | None:
@@ -864,6 +786,7 @@ if TYPE_CHECKING:  # the names of _ON_FIRST_USE, for type checkers and IDEs
         binding_key_for,
         structured_monitor_binding_key_for,
     )
+    from kiro_crew.skills import SkillsLoader  # noqa: F401
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.mcp_core_parts.crew import (  # noqa: F401

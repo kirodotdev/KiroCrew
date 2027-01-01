@@ -136,7 +136,8 @@ _rebuild_incomplete: bool = False
 
 
 #: The spec path the last completed ``rebuild_agent_config`` wrote, with the MCP config
-#: files as that rebuild found them before merging (``mcp_sources.sources_fingerprint``).
+#: files as that rebuild found them before merging (``mcp_sources.sources_fingerprint``;
+#: ``b""`` for a file its merge then could not read, which matches no file on disk).
 #: :func:`ensure_agent_materialized` rebuilds before a default-agent session when the
 #: files on disk differ from it. ``None`` until a rebuild completes in this process; with
 #: nothing to compare against, the spec on disk is kept.
@@ -757,6 +758,15 @@ def rebuild_agent_config(
     # while this rebuild runs still differs at the next session start.
     sources_read = mcp_sources.sources_fingerprint()
     sources = mcp_sources.merge_mcp_sources(config)
+    # A file fingerprinted above that the merge then got no answer from, though it
+    # has one or cannot be read now (another program holds it, say), was not merged.
+    # ``b""`` is no file's digest, so the next session start rebuilds for it. A file
+    # with no answer to give (malformed) keeps its digest: a rebuild changes nothing.
+    missed = {name for name in sources.unanswered if mcp_sources.unmerged(name)}
+    sources_read = tuple(
+        (name, b"" if digest is not None and name in missed else digest)
+        for name, digest in sources_read
+    )
 
     # Resolve MCP commands to absolute paths and validate.
     #

@@ -23,7 +23,7 @@ from kiro_crew.dashboard.handlers import computer_use_desktop_agent as mod
 from kiro_crew.edition_locks import effective_previews
 
 OWNER = "owner-subject"
-NEW_ASKS = ("summon", "ask", "addressed")
+NEW_ASKS = ("summon", "ask")
 
 
 @pytest.fixture
@@ -76,9 +76,8 @@ def test_an_override_that_cannot_be_read_is_off(
     assert mod.preview_on() is on
 
 
-@pytest.mark.parametrize("torn", ["{ not json", json.dumps({"dashboard": False})])
 def test_a_file_that_breaks_while_the_gateway_runs_is_off_until_it_is_repaired(
-    config: Any, monkeypatch: pytest.MonkeyPatch, torn: str
+    config: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     kept: Any = None
     monkeypatch.setattr(live, "snapshot", lambda: kept)
@@ -89,11 +88,34 @@ def test_a_file_that_breaks_while_the_gateway_runs_is_off_until_it_is_repaired(
         kept = live.load_last_valid(kept)
         return mod.preview_on()
 
+    torn = "{ not json"
     assert read(_switch(True)) is True
     assert read(torn) is False
     assert read(_switch(True)) is True
     assert read(_switch(False)) is False
     assert read(torn) is False, "an older on never comes back"
+
+
+def test_a_dashboard_section_that_stops_reading_keeps_the_last_switch_read(
+    config: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The file parses, so nothing it holds can be an unread ``false``: the section in
+    force is the last one a read parsed, on or off, never its defaults."""
+    kept: Any = None
+    monkeypatch.setattr(live, "snapshot", lambda: kept)
+
+    def read(text: str) -> bool:
+        nonlocal kept
+        config(text)
+        kept = live.load_last_valid(kept)
+        return mod.preview_on()
+
+    broken = json.dumps({"dashboard": False})
+    assert read(_switch(True)) is True
+    assert read(broken) is True
+    assert read(_switch(False)) is False
+    assert read(broken) is False, "an older on never comes back"
+    assert read(_switch(True)) is True
 
 
 def test_an_override_that_breaks_is_off_and_is_no_change_of_the_previews(

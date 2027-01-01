@@ -223,10 +223,18 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
     jobs = [_job_snapshot(j) for j in jobs]
 
     def _build() -> str:
+        from kiro_crew.config import KiroCrewConfig
+        from kiro_crew.config import live as live_config
         from kiro_crew.cron_service.auto_vouch import withheld_note
         from kiro_crew.cron_service.mcp_check import McpCheck, missing_mcp_servers
+        from kiro_crew.cron_service.owner_grant import lends_normal_job_trust
         from kiro_crew.dashboard import crew_api_schedule_runs
 
+        # Read only for a job a Bot made; unreadable lends nothing, as at a fire.
+        config = None
+        if any(j.owner_member_id for j in jobs):
+            with contextlib.suppress(Exception):
+                config = live_config.snapshot() or KiroCrewConfig.load()
         # One read of each MCP source for the whole list.
         mcp_check = McpCheck()
         data = [
@@ -281,6 +289,8 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 "target_id": _r(j.target_id) or None,
                 # "" not null: the stored default, and a value PATCH accepts.
                 "approval_mode": _r(j.approval_mode or ""),
+                # On Normal the job still runs unasked: its Bot's Profile is on Trust.
+                "bot_trust": lends_normal_job_trust(j, config),
                 # A routine that works in apps: it is on Normal or on Trust, never on Reads.
                 "works_in_apps": j.works_in_apps is True,
                 # The chat session that owns this job. Ownership decides chat-side
@@ -389,6 +399,8 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 # tell whether the job's result is still the one it carries.
                 "last_result_ts": j.last_result_ts or None,
                 "last_error": _result_text(withheld_note(j) or j.last_error or "") or None,
+                # A change of the routine paused it, beside how its last run went.
+                "routine_ended": j.routine_ended is True,
                 "is_running": live[j.id][1],
                 "running_since": live[j.id][2],
                 # Epoch time a claimed run starts executing, while it waits out

@@ -913,7 +913,10 @@ not credential-shaped (`TOKEN`, `SECRET`, `PASSWORD`, `KEY`, `accessKey` …), a
 credential redactor would not rewrite it. So `FEATURE_X_ENABLED=true` reaches the
 server, and `LOG_LEVEL=debug`, a number, a URL or `API_KEY=…` does not; withheld keys are named in the log. A new chat shows a one-line notice only for a local (command) server Crew and the edition do not ship whose env the local launcher could not carry, and only when turning on Share for it fixes that (no lost key is one the gateway keeps from a shared server): it names the server, never a key, a value or a config term, and points to Share in MCP Servers → Sharing. A remote (url) server whose headers stay withheld (an `sse` entry, below) is named in the log only, since nothing on Crew's side supplies them. A value that is exactly `${NAME}`
 survives on any server when the edition lists `NAME` through
-`McpToolingProvider.kas_relayed_env_references()` (the public build lists none);
+`McpToolingProvider.kas_relayed_env_references()` (the public build lists none),
+or when `NAME` is in the session's own extra environment under a name `agent.env`
+would accept (no credential, no name Crew, the sandbox or the launch owns, such as
+`PATH`, `KIROCREW_*` or `CODEX_HOME`) and the agent env scrub keeps;
 KAS resolves it at spawn, so only the name crosses the wire. Any other reference
 is withheld, because KAS's own environment holds credentials such as
 `KIRO_API_KEY`. A withheld value still reaches a stdio server, as it does on
@@ -1003,7 +1006,9 @@ in `mcpServers`, so it starts in the engine's first connect batch. Where it is m
 own entry, unless that entry declares only a restriction, `disabled` /
 `disabledTools`, which then narrows the approved entry), with its `@server` mount added to `tools` and nothing added to
 `allowedTools`; a managed server launches with its current invocation, not the stored one, which names an
-installed version's runtime (`with_managed_launch`):
+installed version's runtime (`with_managed_launch`), and any other command inside the
+desktop app's runtime follows a renamed runtime directory
+(`platform_compat.current_bundle_command`):
 
 | Template | Merged by | Reaches |
 |---|---|---|
@@ -1094,6 +1099,14 @@ On KAS, `to_client_custom_agent` sends a valid object with only the keys KAS's
 a sensitive location and a relative one may not use `..`; each other key must
 have its schema type. Any other object is dropped and the session-start notice
 names it as `resources[<index>]`, because one KAS refuses drops the whole agent.
+A KAS session offers the `knowledge` tool, which searches these bases, when the agent's `tools` list covers it
+and kiro-cli's `chat.enableKnowledge` is not `false` (unset means on); the handshake carries that setting once per
+process, so a change applies to the next one. The value is read from the workspace that started the process,
+so a sub-agent sharing it gets that value even if its own workspace sets another.
+Engine 0.66.179 asks for approval only for an `add` of an existing path and for an `update`. `search`, `show`,
+`status`, a text `add`, `remove`, `clear` and `cancel` run without `session/request_permission`, so Crew's
+approval gate does not see them; a search reads the indexed content with no prompt, filtered only by
+`fs_read` deny rules.
 In capability management (`agent_capabilities._rows`) each object is a
 `resources` row of its own, keyed `<type>:<name>` (`<type>:<source>` when it has
 no name; `agent_capabilities_resources.py`). The key comes from the object's
@@ -1282,7 +1295,7 @@ every other mirrored harness.
 | `includePowers` | not read | wire field when the spec states a bool | not read |
 | `resources` `skill://` | Crew injects the mapped set; the native launch view carries no `skill://` | forwarded on the wire, and Crew injects the mapped set | Crew injects the mapped set |
 | `resources` `file://` | loaded natively | loaded natively | Crew injects, from `kirocrew.json` only |
-| `resources` `knowledgeBase` | honoured | wire field when valid; a dropped one is named in the session-start notice | not read |
+| `resources` `knowledgeBase` | honoured | wire field when valid; a dropped one is named in the session-start notice; the `knowledge` tool needs `chat.enableKnowledge` not `false` | not read |
 | `hooks` | honoured | dropped from the wire projection; fired by Crew's turn loop | Crew's gate, renamed events |
 | `toolsSettings` | honoured | no wire slot; session-start notice | not read |
 | `toolAliases` | honoured | no wire slot; session-start notice unless Crew's Connections pass wrote every pair | not read |
@@ -1708,7 +1721,10 @@ read and write the calling
 Bot's own goal record directly; `save_notes`, which replaces its own
 briefing; `memory_list`, which reads one page of its own facts, experiences or lessons;
 `propose_memory_changes`, which only offers a card of deletes and edits to
-them). An existing spec gains
+them; `decision_card`, `decision_card_withdraw` and `decision_card_list`, which open,
+take back and list the Bot's own decision cards, listed only while the
+`decision_cards` Feature Preview is on: a card asks the person nothing by itself and
+spends nothing, and its answer arrives later as a message in the Bot's chat). An existing spec gains
 the ref and those grants once
 (`mate_platform_granted.json`). Every tool acts on the calling Bot alone
 and refuses outside its own dashboard turn. A Bot created on a template
@@ -1798,7 +1814,7 @@ fence requirement, the JSON-twin precedence, and which backends run the form.
 | Field | Reader |
 |---|---|
 | both on-disk forms, the parser | `src/kiro_crew/agent_spec_format.py` |
-| reading a spec file at all: the agents directory, the fenced read, project-scope discovery, the caches and the directory revision | `src/kiro_crew/agent_discovery.py`, the facade the discovery readers in the next two rows are reached through too, over the owners in `src/kiro_crew/agent_discovery_parts/`: `spec_reads.py`, `project_agents.py`, `spec_snapshot.py`, `dir_revision.py`; new discovery code goes to the owner whose responsibility it is, listed in `agent_discovery_parts/__init__.py` |
+| reading a spec file at all: the agents directory, the fenced read, project-scope discovery, the caches and the directory revision | `src/kiro_crew/agent_discovery.py`, the facade the discovery readers in the next two rows are reached through too, over the owners in `src/kiro_crew/agent_discovery_parts/`: `spec_reads.py`, `project_agents.py`, `spec_snapshot.py`, `dir_revision.py`; new discovery code goes to the owner whose responsibility it is, listed in `agent_discovery_parts/__init__.py`. Inside a Bot turn's essentials build, a `build_reuse.one_build(opt_in=True)` block keeps `build_reuse.AGENT_SPEC`; an unfenced regular spec with exactly one link is read once while its identity stays equal (`src/kiro_crew/build_reuse.py`) |
 | `name`, `description`, `model`, `welcomeMessage`, the roster | `src/kiro_crew/agent_discovery_parts/spec_fields.py` (`AgentInfo`, `spec_str`, `spec_model`, `spec_welcome_message`), `src/kiro_crew/agent_discovery_parts/agent_roster.py` (`list_agents`, `agent_model_map`, `agent_welcome_message`) |
 | `resources` `skill://` | `src/kiro_crew/agent_discovery_parts/spec_fields.py` (`skill_resource_uris`, `expand_skill_uri`, `skill_uri_for_path`), `src/kiro_crew/agent_discovery_parts/skill_scope.py` (`agent_skill_globs`); a generated spec's own mapping: `src/kiro_crew/agent_materialization/skill_resources.py` |
 | `resources` `file://`, the injection decision | `src/kiro_crew/context_assembly/agent_spec.py` (`_load_steering_resources`), `src/kiro_crew/context.py` (`_skills_injection_plan`) |

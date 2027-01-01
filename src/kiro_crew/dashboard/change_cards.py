@@ -28,7 +28,9 @@ data home after each change (off the event loop, behind a file lock), so cards
 survive a gateway restart. Finished cards are pruned after seven days.
 
 That file is a ``VISIBLE`` crew-home leaf: the agent can write it. So nothing
-read back from it is trusted as written:
+read back from it is trusted as written (the size-capped read, the locked write and
+the record MAC are :mod:`kiro_crew.dashboard.signed_json_store`'s, shared with the
+decision-card store):
 
 * every record carries a keyed MAC under a vault subkey (the vault is ``HIDDEN``
   in every sandbox mode), so a record the gateway did not write -- or one it
@@ -56,13 +58,9 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import hashlib
-import hmac
 import importlib as _importlib
 import json
 import logging
-import os
-import re
 import secrets
 import sys as _sys
 import time
@@ -75,11 +73,11 @@ from typing import TYPE_CHECKING, Any, Callable
 from kiro_crew import _facade_mirror
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew.change_card_owner_action import ANSWERED_BY, is_outcome_unknown
+from kiro_crew.change_card_restart import shown_in
+from kiro_crew.dashboard import signed_json_store
 from kiro_crew.dashboard.card_store_room import StoreRoom
 from kiro_crew.dashboard.change_cards_records import (
     _INTERRUPTED_MESSAGE,
-    _MAC_FIELD,
-    _MAC_RE,
     _MESSAGE_MAX,
     _NOTHING_APPLIED_MESSAGE,
     _PRIVATE_KEYS,
@@ -95,7 +93,6 @@ from kiro_crew.dashboard.change_cards_records import (
     INFLIGHT_STALE_SECONDS,
     MAX_LIVE_CARDS_PER_SLOT,
     MAX_STORED_CARDS,
-    REPORTED_STATUSES,
     STATUS_APPLIED,
     STATUS_APPLYING,
     STATUS_CANCELLED,
@@ -110,9 +107,11 @@ from kiro_crew.dashboard.change_cards_records import (
     CardError,
     _jsonable,
     _proposal,
-    canonical,
     derived_fields,
+    mark_heard,
+    outcome_of,
     rebuild_record,
+    unheard,
     valid_card_id,
 )
 from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
@@ -134,9 +133,7 @@ def _store_unavailable() -> "CardError":
 
 
 def _read_store(path: Path) -> str:
-    if path.stat().st_size > STORE_FILE_MAX:
-        raise OSError("change cards store exceeds its size limit")
-    return path.read_text(encoding="utf-8")
+    return signed_json_store.read_capped(path, STORE_FILE_MAX, "change cards")
 
 
 class CardStore:
@@ -177,21 +174,15 @@ class CardStore:
     def _store_key(self) -> bytes:
         """The MAC key for the persisted records (a vault subkey). Raises on failure."""
         if self._mac_key is None:
-            if self._key_source is not None:
-                key = self._key_source()
-            else:
-                from kiro_crew.secrets import SecretVault
-
-                assert self._path is not None
-                key = SecretVault(self._path.parent).derive_subkey(STORE_MAC_PURPOSE)
-            if not isinstance(key, bytes) or len(key) < 16:
-                raise ValueError("change card store key unavailable")
-            self._mac_key = key
+            vault_dir = self._path.parent if self._path is not None else None
+            self._mac_key = signed_json_store.derive_key(
+                self._key_source, vault_dir, STORE_MAC_PURPOSE, "change card"
+            )
         return self._mac_key
 
     @staticmethod
     def _mac(key: bytes, rec: dict[str, Any]) -> str:
-        return hmac.new(key, canonical(rec).encode("utf-8"), hashlib.sha256).hexdigest()
+        return signed_json_store.record_mac(key, rec)
 
     def _ensure_loaded(self) -> None:
         """Load the persisted cards once; ``503 store_unavailable`` while it cannot.
@@ -283,16 +274,10 @@ class CardStore:
         """*item* as the gateway wrote it with its derived fields rebuilt, or ``None``."""
         if not isinstance(item, dict) or not valid_card_id(item.get("id")):
             return None
-        rec = dict(item)
-        mac = rec.pop(_MAC_FIELD, None)
-        # Only a lowercase hex SHA-256 digest can be a MAC this store wrote;
-        # anything else (a non-ASCII string makes ``compare_digest`` raise) is
-        # one unverifiable record, never a reason to stop loading the rest.
-        if not isinstance(mac, str) or not _MAC_RE.fullmatch(mac):
+        rec = signed_json_store.verified(key, item)
+        if rec is None:
             return None
         try:
-            if not hmac.compare_digest(mac, self._mac(key, rec)):
-                return None
             return rebuild_record(rec)
         except Exception:
             logger.debug("change card record could not be verified", exc_info=True)
@@ -313,7 +298,10 @@ class CardStore:
         """The store as written to disk: every record carries its MAC."""
         self._ensure_loaded()
         key = key if key is not None else self._store_key()
-        signed = [{**rec, _MAC_FIELD: self._mac(key, rec)} for rec in self._cards.values()]
+        signed = [
+            {**rec, signed_json_store.MAC_FIELD: self._mac(key, rec)}
+            for rec in self._cards.values()
+        ]
         return json.dumps({"version": 1, "cards": signed}, ensure_ascii=False)
 
     async def flush(self, *, strict: bool = False) -> None:
@@ -386,6 +374,15 @@ class CardStore:
         ):
             # The same for an Undo that stopped between two of its steps.
             out["undo_resume"] = {"step": len(undo_done), "responses": copy.deepcopy(undo_done)}
+        before = rec.get("before")
+        if rec.get("kind") == catalog.KIND_SETTING_CHANGE and isinstance(before, dict):
+            # The part the press restarts, as this build words it: built here, never
+            # stored, so a stored card rebuilds to the rows it already holds.
+            if before.get("store") == catalog.STORE_KIROCREW:
+                from kiro_crew.config.component_restart import part_restart_rows
+
+                rows = part_restart_rows(str(before.get("key") or ""))
+                out["changes"] = [*(out.get("changes") or []), *rows]
         return out
 
     def pending(self, slot_key: str | None) -> list[dict[str, Any]]:
@@ -394,7 +391,7 @@ class CardStore:
         out = []
         for rec in self._cards.values():
             self._refresh(rec)
-            if slot_key is not None and rec["slot_key"] != slot_key:
+            if slot_key is not None and slot_key not in shown_in(rec):
                 continue
             if rec.get("dismissed"):
                 continue
@@ -420,7 +417,7 @@ class CardStore:
             return False
         now = self._clock()
         return any(
-            rec["slot_key"] == slot_key and self._is_open(rec, now) for rec in self._cards.values()
+            slot_key in shown_in(rec) and self._is_open(rec, now) for rec in self._cards.values()
         )
 
     def next_close_in(self) -> float | None:
@@ -451,7 +448,8 @@ class CardStore:
         if not self._loaded:
             return frozenset()
         now = self._clock()
-        return frozenset(rec["slot_key"] for rec in self._cards.values() if self._is_open(rec, now))
+        open_cards = (rec for rec in self._cards.values() if self._is_open(rec, now))
+        return frozenset(key for rec in open_cards for key in shown_in(rec))
 
     @contextmanager
     def running_here(self, rec: dict[str, Any]) -> Iterator[None]:
@@ -531,7 +529,7 @@ class CardStore:
         self._ensure_loaded()
         newest = 0.0
         for rec in self._cards.values():
-            if rec["slot_key"] != slot_key or rec.get("status") not in statuses:
+            if slot_key not in shown_in(rec) or rec.get("status") not in statuses:
                 continue
             finished = rec.get("finished_at")
             if isinstance(finished, (int, float)):
@@ -542,11 +540,11 @@ class CardStore:
         self._ensure_loaded()
         if card_id:
             rec = self.get(card_id)
-            if rec["slot_key"] != slot_key:
+            if slot_key not in shown_in(rec):
                 raise CardError(404, "not_found", "no such card in this conversation")
             return rec
         for rec in reversed(self._cards.values()):
-            if rec["slot_key"] == slot_key:
+            if slot_key in shown_in(rec):
                 self._refresh(rec)
                 return rec
         raise CardError(404, "not_found", "this conversation has no change card")
@@ -663,12 +661,12 @@ class CardStore:
         )
 
     def retire_closed_slots(self, slot_is_open: Callable[[str], bool]) -> list[dict[str, Any]]:
-        """Cancel live proposals whose conversation is gone: nobody can confirm them."""
+        """Cancel live proposals whose conversations are all gone: nobody can confirm them."""
         self._ensure_loaded()
         out = []
         for rec in self._cards.values():
             if rec["status"] == STATUS_PENDING and not rec.get("inflight"):
-                if not slot_is_open(rec["slot_key"]):
+                if not any(slot_is_open(key) for key in shown_in(rec)):
                     self._finish(rec, STATUS_CANCELLED)
                     out.append(self.public(rec))
         return out
@@ -735,6 +733,7 @@ class CardStore:
         preview: dict[str, Any],
         before: dict[str, Any],
         context: dict[str, Any],
+        raised_on_person_turn: bool = False,
     ) -> dict[str, Any]:
         self._ensure_loaded()
         live = sum(
@@ -782,6 +781,8 @@ class CardStore:
             "reported_status": None,
             "dismissed": False,
             "finished_at": None,
+            # Whether a person's request raised it (``guide_turn_origin``). Private.
+            "raised_on_person_turn": raised_on_person_turn is True,
         }
         self._apply_preview(rec, preview, before, context)
         if not self.room.fits(rec, self._seq + 1, oldest):
@@ -879,11 +880,7 @@ class CardStore:
         # would run, answer 2xx and leave the card applying, so the card is refused.
         for i, s in enumerate(preview["apply"]):
             path = s["path"].partition("?")[0]
-            if not any(
-                method == s["method"]
-                and re.fullmatch(re.sub(r"\\\{[^}]*\\\}", "[^/]+", re.escape(template)), path)
-                for method, template in catalog.HOOKED_ROUTES
-            ):
+            if not catalog.step_names_hooked_route(s["method"], path):
                 raise CardError(
                     400, "step_not_recorded", f"step {i + 1} ({s['method']}) records no card step"
                 )
@@ -908,9 +905,11 @@ class CardStore:
         preview: dict[str, Any],
         before: dict[str, Any],
         context: dict[str, Any],
+        joined: bool = False,
     ) -> dict[str, Any]:
         self._require_open(rec, revision)
-        catalog.check_editable(rec["kind"], rec["params"], params)
+        if not joined:  # *joined*: the gateway's own join (``pending_restart``), no edit
+            catalog.check_editable(rec["kind"], rec["params"], params)
         prior = copy.deepcopy(rec)
         rec["params"] = copy.deepcopy(params)
         rec["revision"] += 1
@@ -1360,38 +1359,20 @@ class CardStore:
 
     # ── results back to the proposing agent ──
 
+    def unheard_ids(self, slot_key: str) -> list[str]:
+        """The cards whose outcome :meth:`take_unreported` would tell this slot's agent."""
+        self._ensure_loaded()
+        return [cid for cid, rec in self._cards.items() if unheard(rec, slot_key)]
+
     def take_unreported(self, slot_key: str) -> list[dict[str, Any]]:
         """Outcomes this slot's agent has not heard yet; marks them heard."""
         self._ensure_loaded()
         out = []
         for rec in self._cards.values():
-            if rec["slot_key"] != slot_key or rec["status"] not in REPORTED_STATUSES:
+            if not unheard(rec, slot_key):
                 continue
-            # A memory.send card can move partial -> undone -> partial in one press
-            # with a different end each time: the end is part of what was heard.
-            outcome = (rec.get("result") or {}).get("copy_outcome")
-            if rec.get("reported_status") == rec["status"] and rec.get("reported_outcome") == (
-                outcome if isinstance(outcome, dict) else None
-            ):
-                continue
-            rec["reported_status"] = rec["status"]
-            rec["reported_outcome"] = copy.deepcopy(outcome) if isinstance(outcome, dict) else None
-            out.append(
-                {
-                    "id": rec["id"],
-                    "kind": rec["kind"],
-                    "title": rec["title"],
-                    "status": rec["status"],
-                    "summary": (rec.get("result") or {}).get("summary", ""),
-                    "error": (rec.get("error") or {}).get("message", ""),
-                    # How a memory.send card's copy ended short (``mark_copy_short``).
-                    **(
-                        {"copy_outcome": (rec.get("result") or {})["copy_outcome"]}
-                        if isinstance((rec.get("result") or {}).get("copy_outcome"), dict)
-                        else {}
-                    ),
-                }
-            )
+            mark_heard(rec, slot_key)
+            out.append(outcome_of(rec, slot_key))
         if out:
             self._dirty()
         return out
@@ -1408,20 +1389,11 @@ def _coerce_int(value: object) -> object:
 
 
 def _write_locked(path: Path, payload: str) -> None:
-    from kiro_crew.atomic_write import atomic_write
-    from kiro_crew.platform_compat import file_lock, open_create_or_existing
-
     if len(payload.encode("utf-8")) > STORE_FILE_MAX:
         # :func:`_read_store` refuses a file past this: never write one it cannot read.
         raise OSError("change cards store would exceed its size limit")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = path.with_name(path.name + ".lock")
-    fd = open_create_or_existing(str(lock_path), os.O_RDWR, 0o600)
-    try:
-        with file_lock(fd, exclusive=True):
-            atomic_write(path, payload, restrict_to_owner=True)
-    finally:
-        os.close(fd)
+    # The patch seam tests and the facade name; the write itself is the shared one.
+    signed_json_store.write_locked(path, payload)
 
 
 def card_store_for(state: Any) -> CardStore:
@@ -1504,11 +1476,16 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CARD_ID_RE,
         _DERIVED_KEYS,
         _PRE_APPLY_STATUSES,
+        REPORTED_STATUSES,
+        _legacy_no_undo,
         _legacy_preview,
         _param_text_refusal,
+        _rows_match,
         _same,
+        _without_pair_names,
         check_param_text,
         clean_reason,
+        status_in,
     )
     from kiro_crew.dashboard.change_cards_settings import (  # noqa: F401
         _DASHBOARD_LINE,
@@ -1537,6 +1514,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _fit,
         _flatten_like,
         _help_text,
+        _is_path,
         _key_withheld,
         _kirocrew_target,
         _ranked,
@@ -1569,7 +1547,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.change_card_mcp_server import KIND_MCP_SERVER  # noqa: F401
+    from kiro_crew.change_card_restart import DECLINED_IN_KEY, PERSON_ASKS_KEY  # noqa: F401
     from kiro_crew.config.schema import requires_restart  # noqa: F401
+    from kiro_crew.dashboard.signed_json_store import canonical  # noqa: F401
     from kiro_crew.update_deferral import with_skip_list  # noqa: F401
 
 # This module is the facade of the change cards: every name is reached through it as

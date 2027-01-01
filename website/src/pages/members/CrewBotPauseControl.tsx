@@ -47,7 +47,7 @@ export default function CrewBotPauseControl({ slug, threadKey, threadOpen }: {
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState<'pause' | 'resume' | null>(null)
   // An app's wake turn runs on the app's session, which Pause does not stop.
-  const running = (workers ?? []).filter(w => w.status === 'working' && !w.woken_by).length
+  const running = (workers ?? []).filter(w => (w.pause_stops ?? w.status === 'working') && !w.woken_by).length
 
   const act = async (which: 'pause' | 'resume') => {
     if (which === 'pause' && !await confirm({

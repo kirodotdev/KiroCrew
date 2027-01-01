@@ -1,5 +1,6 @@
 # A headless Windows desktop install updates from its gateway
 
+Summary: A Windows desktop install whose gateway runs without the desktop app checks the app's own release feed and offers the update in the dashboard and `kirocrew update`; at a restart or stop a person causes, a detached helper verifies the signed installer (feed sha512, Authenticode signature, timestamp and pinned signer, no downgrade), installs it silently in the install's scope and starts the gateway again; a gateway the app hosts keeps deferring to the app.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-26
 

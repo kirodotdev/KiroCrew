@@ -18,7 +18,6 @@ stub's, so a launch the operator has not approved is refused as before.
 from __future__ import annotations
 
 import dataclasses
-import json
 import logging
 from pathlib import Path
 
@@ -40,7 +39,7 @@ def with_current_launch(spec: HolderSpec, overlay_dir: Path) -> HolderSpec:
     """
     from kiro_crew.mcp_gateway.mate_overlays import MATE_IDENTITY_PREFIX, MATE_WORKER_AGENT
     from kiro_crew.mcp_gateway.session_servers import pooled_session_servers
-    from kiro_crew.mcp_gateway.stub import _launch_fields, read_stub_flags
+    from kiro_crew.mcp_gateway.stub import current_launch, read_stub_flags
 
     agent = spec.register.get("agent_name")
     if not isinstance(agent, str) or not agent:
@@ -60,10 +59,7 @@ def with_current_launch(spec: HolderSpec, overlay_dir: Path) -> HolderSpec:
         flags = read_stub_flags(entry.get("args")) if entry is not None else None
         if flags is None or flags.refuse or flags.agent != agent:
             return spec
-        if flags.env_file:
-            # Read as no env at all below when it is damaged, which is not an edit.
-            json.loads(Path(flags.env_file).read_text(encoding="utf-8"))
-        launch, _fingerprint = _launch_fields(flags)
+        launch = current_launch(flags)
     except Exception:  # noqa: BLE001 - the Register it has is still the best answer
         logger.warning("event holder: the launch of %r could not be read", spec.server)
         return spec

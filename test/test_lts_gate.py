@@ -417,6 +417,7 @@ async def test_closed_gate_answers_every_v1_path_in_the_crew_api_shape(lts: None
             ("GET", "/v1/models"),
             ("GET", "/v1/not-a-route"),
             ("GET", "/v1/crew/owner/settings"),
+            ("PATCH", "/v1/crew/owner/settings"),
         ):
             resp = await client.request(method, path)
             assert resp.status == 403, path

@@ -244,6 +244,7 @@ from conftest_opt_in import (  # noqa: E402,F401 -- bound for pytest and importe
     plant_day_link,
     posix_test_shell,
     rss_runtimes_read_under_ceiling,
+    sessions_hold_their_runtimes,
     short_sock_dir,
     umask_022,
 )
@@ -270,6 +271,7 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _drop_live_config_snapshot,
     _ensure_event_loop,
     _fake_computer_use_backend,
+    _forget_app_boot_latch,
     _forget_app_declared_row_listings,
     _forget_app_turn_approver,
     _forget_crew_api_grant_request_counts,
@@ -359,10 +361,13 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
     _isolate_kas_approve_for_me,
     _isolate_kas_model_catalog_recording,
     _kas_projection_relays_no_runner_auth_env,
+    _no_request_limit_gate,
+    _reset_given_up_engines,
     _reset_kas_agent_config_error_reports,
     _reset_kas_parent_notes,
     _reset_kas_secret_storage_unknown_kind_warnings,
     _reset_kas_skill_facts,
+    _reset_last_seen_costs,
     _reset_live_requested_auto_clients,
     _reset_mcp_reinject_load_timed_out,
     _reset_seed_provenance,
@@ -397,9 +402,12 @@ from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and im
     _forget_open_tree_swap_trees,
     _forget_parsed_app_declarations,
     _reopen_sign_in_renewals,
+    _reset_app_event_runs,
 )
 from conftest_resets_artifacts import _forget_artifact_creation_marks  # noqa: E402,F401
+from conftest_resets_artifacts import _forget_masked_artifact_bodies  # noqa: E402,F401
 from conftest_resets_aws_vend import _fresh_aws_vend_state  # noqa: E402,F401
+from conftest_resets_background_pools import _reset_background_pools  # noqa: E402,F401
 from conftest_resets_bot_chat import _fresh_bot_chat_app_tools_state  # noqa: E402,F401
 from conftest_resets_bot_messaging import _forget_running_bot_messaging  # noqa: E402,F401
 from conftest_resets_bot_wake import _reset_grant_wake_slots  # noqa: E402,F401
@@ -407,10 +415,12 @@ from conftest_resets_browser_host_vet import (  # noqa: E402,F401 -- bound for p
     _no_browser_host_lookups,
 )
 from conftest_resets_browser_windows import _fresh_browser_windows  # noqa: E402,F401
+from conftest_resets_bundled_audit_vet import _forget_kept_bundled_audit_allows  # noqa: E402,F401
 from conftest_resets_channel_host import _forget_channel_host_start  # noqa: E402,F401
 from conftest_resets_channel_settings import _forget_channel_settings_build  # noqa: E402,F401
 from conftest_resets_channel_titles import _forget_channel_title_skips  # noqa: E402,F401
 from conftest_resets_chat_slot_crew_log import _fresh_chat_slot_crew_log_budgets  # noqa: E402,F401
+from conftest_resets_chat_workflow_launch import _fresh_workflow_launch_picks  # noqa: E402,F401
 from conftest_resets_child_watcher import _forget_attached_child_watcher  # noqa: E402,F401
 from conftest_resets_claude_program import _forget_found_claude  # noqa: E402,F401
 from conftest_resets_command_line_unread import (  # noqa: E402,F401 -- bound for pytest
@@ -481,11 +491,13 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
     _forget_inventory_gauges,
     _forget_open_mcp_questions,
     _forget_page_summary_runs,
+    _forget_pr_watch_turns,
     _forget_seen_notifications_file,
     _forget_workers_a_person_ended,
     _fresh_kas_workflow_dashboard_state,
     _isolate_builtin_template_scan,
     _no_full_chat_lapse_timers,
+    _no_live_voice_memory,
     _reset_creator_titles,
     _reset_crew_workers_cache,
 )
@@ -504,6 +516,7 @@ from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest a
     _reset_decision_burst_windows,
 )
 from conftest_resets_desktop_session import _no_desktop_session  # noqa: E402,F401
+from conftest_resets_dev_switches import _no_recorded_dev_switches  # noqa: E402,F401
 from conftest_resets_diag import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_diag_ondemand_baseline,
 )
@@ -511,6 +524,7 @@ from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and
     _forget_discord_component_registries,
     _forget_discord_intent_answers,
 )
+from conftest_resets_duplex_nova import _forget_nova_sign_ins  # noqa: E402,F401
 from conftest_resets_essential_delivery import (  # noqa: E402,F401 -- bound for pytest
     _forget_retained_essential_receipts,
 )
@@ -531,9 +545,11 @@ from conftest_resets_git_coord import _drop_held_git_output_reads  # noqa: E402,
 from conftest_resets_governance_fallback import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_declared_fallback_recorded_yet,
 )
+from conftest_resets_held_text import _reset_held_texts  # noqa: E402,F401
 from conftest_resets_history_archive import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_history_archive_segment_memo,
 )
+from conftest_resets_history_state import _forget_searched_transcripts  # noqa: E402,F401
 from conftest_resets_host_grants import _fresh_frozen_host_grants_warning  # noqa: E402,F401
 from conftest_resets_host_pods import _forget_host_pod_runner_choice  # noqa: E402,F401
 from conftest_resets_host_sign_in_probe import _forget_host_sign_in_probe  # noqa: E402,F401
@@ -637,14 +653,17 @@ from conftest_resets_remote_dispatch import (  # noqa: E402,F401 -- bound for py
     _forget_pending_close_scans,
     _forget_remote_crew_versions,
 )
+from conftest_resets_remote_share import _reset_remote_mcp_shares  # noqa: E402,F401
 from conftest_resets_required_harness import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_required_harness_session_picks,
 )
 from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_boot_exit_proof,
     _forget_running_build,
     _reset_restart_pending_holds,
 )
 from conftest_resets_result_tool import _forget_result_tools  # noqa: E402,F401
+from conftest_resets_run_dirs import _reset_deferred_work_dir_reclaims  # noqa: E402,F401
 from conftest_resets_run_scope import _fresh_run_cleanups_in_flight  # noqa: E402,F401
 from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_first_policy_reads,
@@ -654,17 +673,18 @@ from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and
     _no_unsealed_spawn_carried_over,
     _pin_scope_oom_policy_answer,
 )
-from conftest_resets_sandbox_git_control import (  # noqa: E402,F401 -- bound for pytest and importers
-    _forget_git_config_walks,
-)
+from conftest_resets_sandbox_floor import _forget_chat_sandbox_floors  # noqa: E402,F401
+from conftest_resets_sandbox_git_control import _forget_git_config_walks  # noqa: E402,F401
 from conftest_resets_sandbox_spawn import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_aws_key_drop_log,
 )
 from conftest_resets_scratch import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_scratch_moved_notes,
     _forget_unpersisted_scratch_refusals,
     _forget_unsaveable_scratch_trees,
     _fresh_released_sessions_warning,
     _fresh_update_ownership,
+    _no_unreadable_host_processes,
     _reset_kept_tree_warnings,
     _reset_stripped_quarantine_trees,
 )
@@ -692,6 +712,7 @@ from conftest_resets_shared_crew import (  # noqa: E402,F401 -- bound for pytest
     _forget_shared_crew_access_set,
     _forget_unadmitted_turns,
     _reset_ssm_invite_store,
+    _restore_tailnet_access_answer,
 )
 from conftest_resets_skill_catalog import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_shared_skill_walks,
@@ -717,6 +738,7 @@ from conftest_resets_source_providers import (  # noqa: E402,F401 -- bound for p
 from conftest_resets_spawn_call_receipts import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_spawn_call_receipts,
 )
+from conftest_resets_spawn_instead import _no_spawn_instead_line_carried  # noqa: E402,F401
 from conftest_resets_stop_declines import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_stop_declines_in_flight,
 )
@@ -741,6 +763,9 @@ from conftest_resets_unreadable_files import (  # noqa: E402,F401 -- bound for p
 from conftest_resets_usage_wrapped import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_wrapped_subtotals,
 )
+from conftest_resets_voice_reply import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_system_voices,
+)
 from conftest_resets_webhook_inbox import _no_running_webhook_inbox  # noqa: E402,F401
 from conftest_resets_workflows import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_workflow_steps,
@@ -757,6 +782,8 @@ from conftest_slack import (  # noqa: E402,F401 -- bound for pytest and importer
     _clean_slack_thread_state,
     _enterprise_bypass,
     _no_board_host_name_lookup,
+    _reset_board_short_home_memo,
+    _reset_change_card_channel,
     _reset_channel_handler_locks,
     _reset_channel_handler_threads,
     _reset_code_channel_audience,
@@ -932,6 +959,8 @@ def _empty_spawned_child_attribution(_floor_monkeypatch):
     if module is not None and hasattr(module, "_spawned_children"):
         _floor_monkeypatch.setattr(module, "_spawned_children", weakref.WeakKeyDictionary())
         _floor_monkeypatch.setattr(module, "_spawned_sessions", {})
+        _floor_monkeypatch.setattr(module, "_retiring_adopted", {})
+        _floor_monkeypatch.setattr(module, "_verified_adopted", {})
         _floor_monkeypatch.setattr(module, "_spawned_job_roots", {})
 
 
@@ -1164,7 +1193,10 @@ def _reset_overlay_refresher():
     """Clear the MCP broker's overlay-refresh hook after each test.
 
     A test that starts a broker registers its orchestrator's refresh in a module
-    global; left set, a later test's app registration would call into it. The module
+    global (``_refresher``, with the broker restart beside it in ``_restarter`` and
+    its target map in ``_targets``, which the same call clears); left set, a later
+    test's app registration would
+    call into it. The module
     is read through ``sys.modules``: one never imported holds no hook, and an import
     here would run while the test's own ``sys.modules`` patches still hold.
     """

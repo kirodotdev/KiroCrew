@@ -4,7 +4,7 @@
  * publish panel, the artifact body beside the comments sidebar or the companion
  * chat column, the meta line, the thread popover and the activity timeline.
  */
-import { memo, useEffect, useMemo, type ComponentProps, type ComponentType, type ReactNode, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
+import { memo, useEffect, useMemo, useState, type ComponentProps, type ComponentType, type ReactNode, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 import { Trans } from 'react-i18next'
 import WebAppArtifactCard from '../components/WebAppArtifactCard'
 import TruncatedText from '../components/TruncatedText'
@@ -449,6 +449,7 @@ export function ArtifactDetailPageBody({
     activeCommentId, bodyScrollNonce, unreadRootIds, openThreadHandler, activateFromSidebar,
   } = threadsRead
   const { copyError, setCopyError } = menuRead
+  const [noticeSlot, setNoticeSlot] = useState<HTMLDivElement | null>(null)
   /** ONE definition, ONE mount point at the top of the chat column: the copy names the composer
    *  beneath it, so a page-top placement would put the instruction a column from what it means. */
   const contextNotice = (
@@ -471,7 +472,9 @@ export function ArtifactDetailPageBody({
   // read-only views.
   const showCronWarning = editing && artifact.source === 'cron'
   const hasPublishPanel = artifact.kind !== 'webapp' && artifact.kind !== 'image'
-  return (
+  return (<>
+    {/* A widget button's notice: outside the scroll area, so it stays in view and covers nothing. */}
+    <div ref={setNoticeSlot} className="px-4 md:px-6 shrink-0" />
     <div ref={scrollRef} className="px-4 md:px-6 pb-8 overflow-y-auto flex-1 min-h-0">
       {artifact.description && (
         <div className="mb-3 text-sm text-muted italic">{artifact.description}</div>
@@ -600,6 +603,9 @@ export function ArtifactDetailPageBody({
                 scrollToCommentId={iframeScrollTarget}
                 activeId={activeCommentId}
                 unreadRootIds={unreadRootIds}
+                shown={!narrowPanelOpen}
+                chatClosed={!isMobile && panel !== 'chat'} // on a phone the chat takes the widget's place
+                noticeSlot={noticeSlot}
               />
               {/* The frame's selections arrive through the bridge as
                   `iframeSelection`; the toolbar opens the same composer from
@@ -789,5 +795,5 @@ export function ArtifactDetailPageBody({
         />
       </div>
     </div>
-  )
+  </>)
 }

@@ -14,6 +14,22 @@ from conftest_guards import per_test_guard
 
 
 @per_test_guard
+def _reset_app_event_runs():
+    """A test must not inherit hook tasks or worker futures from another loop."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.apps.lifecycle")
+        if module is not None:
+            module._EVENT_RUNS.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _forget_app_auto_update_state():
     """Give every test an app update loop with no stop, hold, applying app or outcome.
 

@@ -1,5 +1,6 @@
 # WeChat dashboard links go to listed senders, and the owner's session only to the named owner
 
+Summary: WeChat's `/dashboard` sends a login link, opened within five minutes for a one-hour session, only to a sender in `weixin.allowed_user_ids` (an `open`-policy guest is refused); the link opens the owner's own dashboard session only for `weixin.owner_user_id`, and any other listed sender's link opens a session under their own id.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-09
 

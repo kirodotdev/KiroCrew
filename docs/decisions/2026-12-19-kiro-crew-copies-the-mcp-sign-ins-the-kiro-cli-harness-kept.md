@@ -1,5 +1,6 @@
 # Kiro Crew copies the MCP sign-ins the Kiro CLI harness kept, once per install that used Kiro CLI
 
+Summary: Once per install that used Kiro CLI, Kiro Crew copies the MCP OAuth sign-ins the Kiro CLI harness kept (kiro-cli v2's `~/.aws/sso/cache` token and registration pair) into its own vault for configured remote servers it has no sign-in for; read only, never overwrites, logs no value; kiro-cli 3.x's terminal `~/.kiro/secrets.json` is not copied.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-19
 

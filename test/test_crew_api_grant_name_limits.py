@@ -14,8 +14,8 @@ from pathlib import Path
 
 import jsonschema
 import pytest
-import yaml
 from aiohttp.test_utils import make_mocked_request
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.dashboard import crew_api_auth
 from kiro_crew.dashboard import crew_api_owner_remote as owner_remote
@@ -23,9 +23,7 @@ from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard import local_authorization_entry as entry
 
 _SPEC = Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api"
-_SCHEMAS = yaml.safe_load((_SPEC / "crew-owner.yaml").read_text(encoding="utf-8"))["components"][
-    "schemas"
-]
+_SCHEMAS = load_yaml_file(_SPEC / "crew-owner.yaml")["components"]["schemas"]
 _KINDS = {
     la.KIND_ENTRY: "CreateEntryGrantRequest",
     la.KIND_OWNER_REMOTE: "CreateOwnerRemoteGrantRequest",

@@ -138,6 +138,7 @@ from kiro_crew.mcp_cleanup import (
     KIROCREW_BIN_MCP_SERVERS,
     mcp_entry_is_muted,
 )
+from kiro_crew.mcp_file_save import HalfSaved, read_settled
 from kiro_crew.platform.governance import (
     registry_local_control_plane_permitted as _registry_local_control_plane_permitted,
 )
@@ -334,7 +335,7 @@ def _read_mcp_settings(path: Path) -> dict[str, Any]:
     The same single leading BOM ahead of a document is dropped and the document
     is parsed normally. A UTF-16 or UTF-32 mark, or bytes that are not UTF-8, are
     refused before parsing; anything else goes to the parser, which fails closed.
-    Every refusal is a :class:`SettingsReadRefusal` carrying a fixed reason.
+    Interrupted Linux registry saves raise HalfSaved or BlockingIOError.
 
     Off the event loop, a gated read that fails transiently is retried (see
     :data:`_SETTINGS_READ_BACKOFF_SECS`): the first attempt, one immediate
@@ -343,9 +344,8 @@ def _read_mcp_settings(path: Path) -> dict[str, Any]:
     failing still raises: the caller's fail-closed reading of "unreadable" is
     unchanged.
 
-    On a thread running an event loop, exactly ONE attempt runs, with no re-check
-    and no pause: the same single gated read the caller made before retries
-    existed. Every attempt is two to three bounded sensitive-path resolutions
+    On the event loop there is one attempt to obtain readable bytes. Linux registry
+    bytes must also settle. Each gated read involves bounded sensitive-path resolutions
     (``validate_file_path``, ``safe_read_file_bytes``'s own ``validate_file_path``,
     then the descriptor check's ``is_sensitive_path``), and each resolution can
     block the calling thread for its 2 s budget plus up to 3 s of grace. The
@@ -378,7 +378,7 @@ def _read_mcp_settings(path: Path) -> dict[str, Any]:
         except FileNotFoundError:
             return {}
         try:
-            raw = safe_read_file_bytes(spelled)
+            raw = read_settled(path, lambda: safe_read_file_bytes(spelled))
         except FileTooLargeError as exc:
             raise SettingsReadRefusal(
                 "MCP settings exceed the safe read limit", _UNREADABLE_TOO_LARGE
@@ -405,13 +405,11 @@ def _read_mcp_settings(path: Path) -> dict[str, Any]:
         # and refuse every search agent's session over a file with nothing in it.
         return {}
     try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise SettingsReadRefusal("MCP settings are not UTF-8", _UNREADABLE_NOT_UTF8) from exc
-    try:
         # JSONC-tolerant, like discovery: a commented file's restrictions
         # (``disabledTools``, muted servers) must still be enforced.
-        settings = loads_user_jsonc(text)
+        settings = loads_user_jsonc(raw.decode("utf-8"))
+    except UnicodeDecodeError as exc:
+        raise SettingsReadRefusal("MCP settings are not UTF-8", _UNREADABLE_NOT_UTF8) from exc
     except RecursionError as exc:
         raise SettingsReadRefusal(
             "MCP settings exceed the JSON nesting limit", _UNREADABLE_TOO_DEEP
@@ -442,8 +440,8 @@ def _global_settings(*, strict: bool = False) -> dict[str, Any]:
     """
     try:
         return _read_mcp_settings(_agent_mod._kiro_mcp_json())
-    except (OSError, ValueError):
-        if strict:
+    except (OSError, ValueError) as exc:
+        if strict or isinstance(exc, (HalfSaved, BlockingIOError)):
             raise
         logger.debug("session MCP: global settings unreadable")
         return {}
@@ -760,11 +758,14 @@ def session_mcp_deny_rules(agent: str | None, *, work_dir: str | Path | None = N
     """
     pairs = session_mcp_disabled_tools(agent, work_dir=work_dir)
     if agent == Path(_agent_mod.AGENT_FILENAME).stem:
-        with contextlib.suppress(OSError, ValueError, RecursionError):
-            # Deliberate: a store that cannot be read adds no rule, like an absent one.
-            store = load_mcp_servers(_agent_mod._user_dir() / "mcp.json")
+        try:
+            store = load_mcp_servers(_agent_mod._user_dir() / "mcp.json", settled=True)
             own = {"mcpServers": {n: store[n] for n in CONTROL_PLANE_SERVERS if n in store}}
             pairs |= session_mcp_disabled_tools(None, spec=own, settings={})
+        except (HalfSaved, BlockingIOError):
+            raise
+        except (OSError, ValueError, RecursionError):
+            pass  # An ordinary unreadable store adds no rule, like an absent one.
     return sorted({claude_mcp_tool_name(server, tool) for server, tool in pairs})
 
 
@@ -856,7 +857,7 @@ def _alias_held_elsewhere(alias: str) -> bool:
     list never projects onto it (``mcp_aliases.raw_tools_project_onto_alias``).
     """
     paths = (_agent_mod._user_dir() / "mcp.json", *_agent_mod._extra_mcp_scope_globals())
-    return any(alias in load_mcp_servers(path) for path in paths)
+    return any(alias in load_mcp_servers(path, settled=True) for path in paths)
 
 
 def session_mcp_server_is_disabled(
@@ -1582,16 +1583,13 @@ def _settings_file_identity(path: Path, *, hold: contextlib.ExitStack | None = N
 def _read_native_sources_once(
     reads: list[tuple[str, Path, Any]],
 ) -> list[NativeSettingsSource]:
-    """One gated read of every settings source, returned in global-first order.
-
-    The global file is read LAST: it is the one the dashboard's tool toggle
-    writes, so no retry pause on the project read can fall between the global
-    read and session start.
-    """
+    """Read global last to avoid delaying its tool toggles. Return sources global-first."""
     sources: list[NativeSettingsSource] = []
     for label, path, read in reversed(reads):
         try:
             settings = read(path)
+        except (HalfSaved, BlockingIOError):
+            raise
         except (OSError, ValueError) as exc:
             raise NativeSettingsUnreadable(label, path, _unreadable_reason(exc)) from exc
         declared = settings.get("mcpServers", {}) if isinstance(settings, dict) else {}

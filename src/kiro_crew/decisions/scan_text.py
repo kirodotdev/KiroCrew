@@ -44,7 +44,25 @@ MAX_UNCLIPPED_SCAN_CHARS = 8192
 
 
 class UnreadDepthError(ValueError):
-    """A string still held escapes after :data:`MAX_LEVELS` levels, so it is not cleared."""
+    """A string still held escapes after the levels its reader undoes, so it is not cleared."""
+
+
+def escape_layers(text: str, decode: Callable[[str], str], passes: int) -> Iterator[str]:
+    """*text* after each pass of *decode*, until a pass changes nothing.
+
+    Raises :class:`UnreadDepthError` when pass number *passes* still changes it, without
+    yielding what that pass read: a caller must then refuse the text, not clear the layers
+    it was given. The last pass only proves that nothing is left, so *passes* clears one
+    level less. *decode* runs as the caller asks for the next layer, never ahead of it.
+    """
+    for left in range(passes, 0, -1):
+        inner = decode(text)
+        if inner == text:
+            return
+        if left > 1:
+            yield inner
+        text = inner
+    raise UnreadDepthError("escaped deeper than the scan reads")
 
 
 def _inner(text: str) -> str:
@@ -69,23 +87,16 @@ def readings(text: str) -> Iterator[str]:
 
     Raises :class:`UnreadDepthError` past :data:`MAX_LEVELS`.
     """
-    for _level in range(MAX_LEVELS):
-        inner = _inner(text)
-        if inner == text:
-            return
-        yield inner
-        text = inner
-    if _inner(text) != text:
-        raise UnreadDepthError("escaped deeper than the scan reads")
+    return escape_layers(text, _inner, MAX_LEVELS + 1)
 
 
 def _too_deep(text: str) -> bool:
-    for _level in range(MAX_LEVELS):
-        inner = _inner(text)
-        if inner == text:
-            return False
-        text = inner
-    return _inner(text) != text
+    try:
+        for _reading in readings(text):
+            pass
+    except UnreadDepthError:
+        return True
+    return False
 
 
 def without_unread(text: str) -> str:
@@ -134,6 +145,7 @@ def redact_readings(text: str, redact: Callable[[str], str]) -> str:
 
     with escapes_as_written():
         result = current = without_unread(redact(text))
+        # Not ``escape_layers``: each level is redacted before the next is undone.
         for _level in range(MAX_LEVELS + 1):
             inner = _inner(current)
             if inner == current:

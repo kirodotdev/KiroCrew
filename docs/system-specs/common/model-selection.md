@@ -1172,7 +1172,8 @@ its own once the cache refreshes with a list that carries it.
   that level before the setting write completes.
 - **Pin a cheaper model** for the worker roles only through
   `agent.role_models.<role>` (`background`, `subagent`, `subagent_light`, the
-  four task-kind roles `subagent_<kind>` below, `optimizer`), read by `AgentConfig.resolve_model(role)` in
+  four task-kind roles `subagent_<kind>` below, `optimizer`; `ask_panel` is a role too, see
+  "The one shipped preference"), read by `AgentConfig.resolve_model(role)` in
   `config/sections_agent.py`; the prompt optimizer reads its `optimizer` pin
   directly, and unset leaves it on the model the `kirocrew-lite` spec
   resolves. Roles default to
@@ -1437,6 +1438,32 @@ not fallbacks: `kirocrew eval run --suite tasks` measures every arm on one state
 model on purpose, so it pins that model unless `--crew-model` / `--claude-model` name
 another, and refuses `auto` (a run on an alias says nothing about which model ran).
 No product path reads them.
+
+## The one shipped preference
+
+A new chat of the Ask Kiro Crew panel starts on Claude Sonnet 5.6
+(`ASK_PANEL_MODEL` in `model_registry.py`) while `agent.role_models.ask_panel` is unset. This
+is an exception to "The default is `"auto"`", made by the repository owner, who named the
+model for this panel ([decision](https://github.com/kirodotdev/KiroCrew/pull/62890#issuecomment-8221362477)):
+the panel is for quick requests, mostly spoken, where a large model is slow.
+
+The failure this page guards against, an id that the account cannot run, is kept away by a
+condition, not by hope: the id is used only when the account's own list holds it, in that
+list's spelling (`dashboard/desktop_chat_defaults.py`). On KAS that is the `model` select
+recorded for the signed-in account, elsewhere the newest live session's list for that
+account. A list saved earlier does not count: it does not say whose account it was. With no list, or without the id in it, the chat stores no model and starts as any
+other chat does. What is left is a list that is out of date: an account that lost the model
+after its list was read, or another account signed in on a harness other than Kiro's while a
+session of the earlier one is still open. The session's start then judges the pin as it judges
+a person's. The low effort goes with this
+model alone.
+
+It is a preference and no fallback: nothing falls back to it, and no other code may read the
+constant. The person's value wins, for this role a chosen `"auto"` too, which means the chat
+default: `coerce_role_models` keeps it for `ask_panel` alone, since unset means something else
+there. A person's model that the list does not hold is dropped, and the chat starts on the
+default, not on the preference. `agent.role_efforts.ask_panel` wins over the low effort. A new
+exception of this kind needs the owner's decision and its own paragraph here.
 
 ## The gate
 

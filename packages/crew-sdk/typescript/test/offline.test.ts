@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import * as sdk from '../src/index.js';
-import { cancelChatTurn, createChat, createChatMessage, createCrew, createInboundWebhook, CrewApiError, getConversation, getOwnerBotHealth, listModels, StreamClosedError, unwrap } from '../src/index.js';
+import { cancelChatTurn, createChat, createChatMessage, createCrew, createInboundWebhook, CrewApiError, deleteQueuedChatMessage, getConversation, getOwnerBotHealth, listModels, listOwnerBotMcpServers, StreamClosedError, unwrap } from '../src/index.js';
 import type { Error as CrewErrorBody, OwnerQuestion } from '../src/index.js';
 
 // Compiled to dist/test/, so the spec is three levels up.
@@ -139,6 +139,21 @@ test('cancelChatTurn names the turn and reads the 200', async () => {
   assert.equal(request.method, 'POST');
   assert.equal(new URL(request.url).pathname, '/v1/crew/chats/chat_1/cancel');
   assert.deepEqual(await request.json(), { response_id: 'resp_1' });
+});
+
+test('a message can wait and be taken back', async () => {
+  const answers = [
+    json(202, { id: 'msg_1', object: 'chat.message', chat: 'chat_1', status: 'queued', response_id: null }),
+    json(200, { id: 'msg_1', object: 'chat.queued_message', deleted: true }),
+  ];
+  const { seen, fetch } = fake(() => answers.shift()!);
+  const { client } = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
+  unwrap(await createChatMessage({ client, path: { chat_id: 'chat_1' }, body: { text: 'hello', when_busy: 'queue' } }));
+  const gone = unwrap(await deleteQueuedChatMessage({ client, path: { chat_id: 'chat_1', message_id: 'msg_1' } }));
+  assert.equal(gone.deleted, true);
+  assert.deepEqual(await seen[0]!.json(), { text: 'hello', when_busy: 'queue' });
+  assert.equal(seen[1]!.method, 'DELETE');
+  assert.equal(new URL(seen[1]!.url).pathname, '/v1/crew/chats/chat_1/queue/msg_1');
 });
 
 test('a refusal is typed, and unwrap throws it', async () => {
@@ -641,4 +656,26 @@ test('the capabilities say whether questions can be answered', async () => {
 test('openaiOptions change only the address and the key', async () => {
   const crew = createCrew({ baseUrl: 'http://127.0.0.1:5476/', token: 'tok-1' });
   assert.deepEqual(await crew.openaiOptions(), { baseURL: 'http://127.0.0.1:5476/v1', apiKey: 'tok-1' });
+});
+
+test("a Bot's servers decode whatever an app registered", async () => {
+  const row = { object: 'crew.bot_mcp_server', revision: 'r1', status: { state: 'not_checked' } };
+  const data = [
+    { ...row, name: 'notes:args', command: '/n', args: [], env: {} },
+    { ...row, name: 'notes:text', command: '/n', args: ['80'], env: { PORT: { set: true, stored_in: 'app_registration' } } },
+    { ...row, name: 'notes:none' },
+    { ...row, name: 'later', url: 'https://a.example.com/', headers: { A: { set: true, stored_in: 'somewhere_new' } } },
+  ];
+  const { fetch } = fake(() => json(200, { object: 'list', revision: 'r1', data }));
+  const crew = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
+  const listed = unwrap(await listOwnerBotMcpServers({ client: crew.client, path: { slug: 'desk' } }));
+  assert.deepEqual(
+    listed.data.map((server) => server.args),
+    [[], ['80'], undefined, undefined],
+  );
+  // Assigned to a string: a closed union would not compile with the last one.
+  const later: string | undefined = listed.data[3]?.headers?.['A']?.stored_in;
+  assert.equal(later, 'somewhere_new');
+  assert.equal(listed.data[1]?.env?.['PORT']?.stored_in, 'app_registration');
+  assert.equal(listed.data[2]?.command, undefined);
 });

@@ -37,9 +37,9 @@ from kiro_crew.dashboard.handlers.mcp_config_files import (
     AmbiguousServerKey,
     _config_entry_for,
     _config_key_for,
-    _global_mcp_json,
     _kirocrew_mcp_json,
     _load_json_or_empty,
+    _read_global_mcp_text,
     _string_identifier,
 )
 from kiro_crew.dashboard.state import DashboardState
@@ -412,11 +412,8 @@ def _read_global_mcps() -> Any:
     retryable 503, because folding it into ``{}`` would show every server as
     enabled mid-write.
     """
-    from kiro_crew.atomic_write import read_bytes_with_retry
-
     try:
-        raw = read_bytes_with_retry(_global_mcp_json()).decode("utf-8")
-        data = loads_mcp_config(raw, jsonc=True, blank_ok=True)
+        data = loads_mcp_config(_read_global_mcp_text(), jsonc=True, blank_ok=True)
         return data.get("mcpServers", {})
     except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError):
         return {}

@@ -1,5 +1,6 @@
 # A refused watched-folder file is read again once extraction works
 
+Summary: While a harness refusal lasts, a refused watched-folder file still reads `failed` with the refusal's text and Retry, the scan still stops at the first refusal and each folder makes at most one refused read per sweep, a folder with no new or changed file included, with no ingestion job and no source status change for that read; once extraction works a later sweep reads the file again with no Retry, and a `failed` folder file whose content changes is read again once per change (supersedes, in part, the 2026-12-07 entry's Retry clause for a refused watched-folder file).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-18
 Supersedes: 2026-12-07-a-knowledge-sweep-stops-reading-at-the-first-extraction-refusal.md (in part: "A refused watched-folder file still reads `failed` with that text and Retry")

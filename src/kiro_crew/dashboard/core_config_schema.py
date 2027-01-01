@@ -88,6 +88,7 @@ from kiro_crew.config.sections import (
     validate_deepseek_env_patch,
     validate_strands_env_patch,
 )
+from kiro_crew.config.sections_computer_use import DESKTOP_AGENT_START_MODES
 from kiro_crew.config.service_sections import LOW_BATTERY_PCT_MAX, ON_BATTERY_MODES
 from kiro_crew.config.strands_providers import validate_strands_providers_patch
 from kiro_crew.context_management import RESULT_FILE_MAX_BYTES
@@ -208,6 +209,19 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # The remote-dispatch preview switch (Settings → Developer → Feature previews,
     # rfc-conductor-remote-dispatch.md). Read on every call, so no restart.
     "work_ledger.remote_dispatch": {"type": "bool"},
+    # The Event and wake switches (Settings → Developer → Feature previews,
+    # ``DevSwitchesSection.tsx``). Each is read at gateway start, so a restart applies it.
+    # Resettable: the schema-derived rule they had before took ``unset``, and no
+    # guard here needs stepping around.
+    "mcp_gateway.event_subscriptions.enabled": {"type": "bool", "resettable": True},
+    "mcp_gateway.resource_subscriptions.enabled": {"type": "bool", "resettable": True},
+    "mcp_gateway.resource_subscriptions.event_service": {"type": "bool", "resettable": True},
+    "channel_servers.webhook_inbox": {"type": "bool", "resettable": True},
+    "channel_servers.loops_on_schedule": {"type": "bool", "resettable": True},
+    "channel_servers.wake_policy_at_claim": {"type": "bool", "resettable": True},
+    "channel_servers.webhook_wake_inbox": {"type": "bool", "resettable": True},
+    "channel_servers.missed_minute_at_start": {"type": "bool", "resettable": True},
+    "channel_servers.patrol_wake_outbox": {"type": "bool", "resettable": True},
     # Task Runner's switch (Settings > Display > Sidebar). Every start reads it, so no restart.
     "taskrunner.enabled": {"type": "bool"},
     # Default model for new sessions. Membership can NOT be validated against a
@@ -244,6 +258,18 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "validate_fn": _validate_role_model,
     },
     "agent.role_models.optimizer": {
+        "type": "str",
+        "max_len": _MODEL_PIN_MAX_LEN,
+        "pattern": _MODEL_PIN_PATTERN,
+        "validate_fn": _validate_role_model,
+    },
+    # What a new Ask Kiro Crew chat starts on. The machine owner's alone (``OWNER_RULES``).
+    "computer_use.desktop_agent.start_mode": {
+        "type": "enum",
+        "values": list(DESKTOP_AGENT_START_MODES),
+    },
+    # New Ask Kiro Crew chats. "" is the shipped preference and "auto" the chat default.
+    "agent.role_models.ask_panel": {
         "type": "str",
         "max_len": _MODEL_PIN_MAX_LEN,
         "pattern": _MODEL_PIN_PATTERN,
@@ -289,6 +315,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "agent.role_efforts.subagent": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     "agent.role_efforts.subagent_light": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     "agent.role_efforts.optimizer": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
+    "agent.role_efforts.ask_panel": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     # A Bot chat's turns that no person sent; effort-only, so no role_models row.
     "agent.role_efforts.bot_background": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     # The task-kind roles' efforts, paired with their model rows.
@@ -814,7 +841,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "max_item_len": 253,
         "item_pattern": CREDENTIAL_DOMAIN_PATTERN,
     },
-    # The Preview tab's allowlist (Settings -> Browser -> Local preview). A list
+    # The Preview tab's allowlist (Settings -> Browser -> More -> Local addresses). A list
     # of `host:port` loopback origins, or owner-typed dev names (`myapp.test:80`)
     # and RFC 1918 IPv4 addresses (`10.0.0.1:80`, a router) for the agent's
     # browser only; `item_pattern` refuses any other shape at

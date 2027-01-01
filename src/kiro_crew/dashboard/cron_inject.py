@@ -1399,7 +1399,12 @@ def _copy_hidden_rows_to_history(
 
 
 def _history_copy_row(row: dict[str, Any]) -> dict[str, Any]:
-    """*row* as a History copy stores it: an agent's text redacted, as a fork redacts it."""
+    """*row* as a History copy stores it: an agent's text redacted, as a fork redacts it,
+    and without the tool results it carries for rows that are not copied."""
+    from kiro_crew.history_late_results import without_carried
+
+    if isinstance(row.get("meta"), dict):
+        row = {**row, "meta": without_carried(row["meta"])}
     if row.get("role") == "user" or not isinstance(row.get("content"), str):
         return row
     content, _ = redact_exfiltration_urls(row["content"])

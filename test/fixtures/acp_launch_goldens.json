@@ -6,6 +6,7 @@
     ],
     "env_added": {
       "ANTIGRAVITY_HARNESS_PATH": "/opt/bin/localharness_external",
+      "KIROCREW_MCP_RELAY_NOTES": "<scratch>",
       "KIROCREW_RUNTIME_PYTHON": "<interpreter>",
       "KIROCREW_SESSION_KEY": "golden-session",
       "KIROCREW_SPAWNED": "1",

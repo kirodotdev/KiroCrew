@@ -24,8 +24,50 @@ export type MonitorWrite = {
 
 export type MonitorResponse = { ok: true; monitor: unknown }
 
-export function createMonitorsEndpoints({ post, patch, j, jfetch: fetch }: ClientTransport) {
+/** One schedule the chat's agent set with the `schedule` tool, as
+ *  `GET /api/chat-schedules/slot/{slot}` lists it. */
+export type ChatSchedule = {
+  id: string
+  /** `once`: one time; `repeat`: a cron rule; `quiet`: after each quiet time. */
+  kind: 'once' | 'repeat' | 'quiet'
+  text: string
+  at_ts: number | null
+  every_secs: number | null
+  cron_expr: string | null
+  next_ts: number | null
+  active: boolean
+  paused_by_user: boolean
+  running: boolean
+  last_run_ts: number | null
+  failed: boolean
+  /** A wake-up of it was sent and has not ended yet. */
+  pending: boolean
+}
+
+export type ChatSchedulesResponse = { enabled: boolean; schedules: ChatSchedule[] }
+
+export function createMonitorsEndpoints({ post, patch, del, j, jfetch: fetch }: ClientTransport) {
+  const chatSchedule = (slot: string, id: string) =>
+    '/api/chat-schedules/slot/' + encodeURIComponent(slot) + '/' + encodeURIComponent(id)
   const loops = {
+    /** The schedules of one chat. `enabled: false` on a gateway with no chat inbox. */
+    chatSchedules: (slot: string): Promise<ChatSchedulesResponse> =>
+      fetch('/api/chat-schedules/slot/' + encodeURIComponent(slot)).then(j),
+    /** Pause (`false`) or resume (`true`) one schedule; nothing else of it changes. */
+    chatScheduleSetActive: (slot: string, id: string, active: boolean): Promise<{ ok: true; schedule: ChatSchedule | null }> =>
+      patch(chatSchedule(slot, id), { active }).then(j) as Promise<{ ok: true; schedule: ChatSchedule | null }>,
+    /** Wake the chat with this schedule's text now. A paused one answers 409. */
+    chatScheduleRun: (slot: string, id: string): Promise<{ ok: true }> =>
+      post(chatSchedule(slot, id) + '/run').then(j) as Promise<{ ok: true }>,
+    /** Stop and remove the schedule, as the agent's `cancel` tool does. */
+    chatScheduleRemove: (slot: string, id: string): Promise<{ ok: true }> =>
+      del(chatSchedule(slot, id)).then(j) as Promise<{ ok: true }>,
+    /** Run a goal loop's next cycle now (the goal editor's Nudge now sends the same request). */
+    autonudgeFire: (id: string): Promise<{ loop: unknown }> =>
+      post('/api/autonudge/' + encodeURIComponent(id) + '/fire').then(j) as Promise<{ loop: unknown }>,
+    /** Remove a goal loop for good (the popover's clear). */
+    autonudgeClear: (id: string): Promise<unknown> =>
+      del('/api/autonudge/' + encodeURIComponent(id) + '?intent=clear').then(j),
     /** All goal loops across sessions — every record the service holds, ACTIVE
      *  OR STOPPED (a stopped loop keeps `active: false` + `stopped_reason`, which
      *  is how a surface can say WHY a patrol went quiet). Returns

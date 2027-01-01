@@ -286,7 +286,15 @@ class TestHandshakeNeverDefer:
         _floor_monkeypatch.delenv(MANDATORY_MCPS_ENV, raising=False)
 
     def _caps(
-        self, monkeypatch, spec, *, agent=None, backend=ACP_BACKEND_KAS, enabled=True, whole=False
+        self,
+        monkeypatch,
+        spec,
+        *,
+        agent=None,
+        backend=ACP_BACKEND_KAS,
+        enabled=True,
+        whole=False,
+        known=None,
     ):
         from kiro_crew.acp import kas_secret_storage, runtime_spawn_launch
 
@@ -294,7 +302,7 @@ class TestHandshakeNeverDefer:
         monkeypatch.setattr(
             runtime_spawn_launch,
             "_known_server_tool_names",
-            {"kirocrew-core": ["memory_recall", "skill_search"]}.get,
+            (known or {"kirocrew-core": ["memory_recall", "skill_search"]}).get,
             raising=False,
         )
         rt = AcpRuntime(acp_backend=backend)
@@ -467,6 +475,20 @@ class TestHandshakeNeverDefer:
             "srv::one",
         ]
 
+    @pytest.mark.parametrize("enabled", [True, False], ids=["tool-search-on", "tool-search-off"])
+    def test_a_bots_chat_keeps_its_session_level_dispatch_tools_direct(self, monkeypatch, enabled):
+        """A Bot's chat gets ``kirocrew-dashboard`` at session level, so its spec file
+        never names it; its dispatch tools are listed with Tool Search on or off,
+        before any probe has cached that server's tool list."""
+        spec = {"tools": ["tool_search", "@kirocrew-core", "@kirocrew-work"]}
+        known = {"kirocrew-core": ["nothing_to_do"]}
+        wire = self._caps(
+            monkeypatch, spec, agent="kirocrew-mate-conductor", enabled=enabled, known=known
+        )
+        assert "kirocrew-dashboard::work_dispatch" in wire["neverDefer"]
+        assert "kirocrew-dashboard::session_create" in wire["neverDefer"]
+        assert "kirocrew-work::work_ledger_record" in wire["neverDefer"]
+
     def test_tool_search_on_with_the_loader_still_sends_only_the_job_tools(self, monkeypatch):
         spec = {"tools": ["tool_search", "@kirocrew-core", "@srv/one"]}
         wire = self._caps(monkeypatch, spec, agent="kirocrew", enabled=True)
@@ -579,6 +601,7 @@ class TestHandshakeCodeIntelligence:
         # The handshake states background jobs on; each session start states its own.
         assert kiro["settings"] == {
             "codeIntelligence": self._ON,
+            "knowledge": self._ON,
             "universalBackgroundTool": {"enabled": True, "autoMoveToBackground": True},
         }
         assert kiro["telemetryEnabled"] is telemetry_on
@@ -590,6 +613,7 @@ class TestHandshakeCodeIntelligence:
         kiro = self._caps(monkeypatch, tool_search=True, telemetry_on=telemetry_on)["_meta"]["kiro"]
         assert set(kiro["settings"]) == {
             "codeIntelligence",
+            "knowledge",
             "toolSearch",
             "universalBackgroundTool",
         }
@@ -617,6 +641,32 @@ class TestHandshakeCodeIntelligence:
         kiro = self._caps(monkeypatch, tool_search=tool_search)["_meta"]["kiro"]
         assert kiro["settings"]["codeIntelligence"] == {"enabled": enabled}
         assert ("toolSearch" in kiro["settings"]) is tool_search
+
+    @pytest.mark.parametrize("tool_search", [False, True])
+    @pytest.mark.parametrize(
+        ("global_value", "workspace_value", "enabled"),
+        [
+            (None, None, True),
+            (False, None, False),
+            (False, True, True),
+            (None, False, False),
+            (False, "no", False),
+        ],
+    )
+    def test_kiro_cli_enable_knowledge_decides_it(
+        self, monkeypatch, tool_search, global_value, workspace_value, enabled
+    ):
+        """kiro-cli's ``chat.enableKnowledge``, the workspace file winning; unset is on."""
+        for path, value in (
+            (self._global_cli, global_value),
+            (self._work / ".kiro" / "settings" / "cli.json", workspace_value),
+        ):
+            if value is not None:
+                path.write_text(json.dumps({"chat.enableKnowledge": value}))
+        kiro = self._caps(monkeypatch, tool_search=tool_search)["_meta"]["kiro"]
+        assert kiro["settings"]["knowledge"] == {"enabled": enabled}
+        # Each setting reads its own key: knowledge off leaves code intelligence on.
+        assert kiro["settings"]["codeIntelligence"] == self._ON
 
 
 class TestKnownServerToolNames:
@@ -662,6 +712,7 @@ class TestWithClientMetaSettings:
         out = with_client_meta_settings(KAS_CLIENT_CAPABILITIES, {"toolSearch": {"enabled": True}})
         assert out["_meta"]["kiro"]["settings"] == {
             "codeIntelligence": {"enabled": True},
+            "knowledge": {"enabled": True},
             "toolSearch": {"enabled": True},
         }
         assert {k: v for k, v in out.items() if k != "_meta"} == {
@@ -673,7 +724,8 @@ class TestWithClientMetaSettings:
         with_client_meta_settings(KAS_CLIENT_CAPABILITIES, {"toolSearch": {"enabled": True}})
         assert json.dumps(KAS_CLIENT_CAPABILITIES, sort_keys=True) == before
         assert KAS_CLIENT_CAPABILITIES["_meta"]["kiro"]["settings"] == {
-            "codeIntelligence": {"enabled": True}
+            "codeIntelligence": {"enabled": True},
+            "knowledge": {"enabled": True},
         }
 
     def test_empty_settings_is_an_equal_copy(self):

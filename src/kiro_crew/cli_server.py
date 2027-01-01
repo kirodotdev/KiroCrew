@@ -316,6 +316,11 @@ async def _gateway(
     from kiro_crew.config import loosening_provenance
 
     await asyncio.to_thread(loosening_provenance.adopt_interrupted_save)
+    # Not deferrable either: every session start reads these two files, and a sandbox holds
+    # only a note folder that exists. Bound: two folders; two small files, only after a stop.
+    from kiro_crew import mcp_file_save
+
+    await asyncio.to_thread(mcp_file_save.finish_interrupted)
     # A link whose target is gone reads as absent, but it is the owner's file: a
     # default saved through it would replace the owner's settings.
     cfg_file = config_path()

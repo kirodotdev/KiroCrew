@@ -356,6 +356,16 @@ class TestAnAdoptedTreeWhoseWheelCopyIsGone:
         assert seams._builtin_providers["fixture_seam"][0] == "fixture-app"
         assert adopted_tree["asked"] == ["fixture-app"]
 
+    def test_its_records_log_through_kiro_crew(self, adopted_tree, monkeypatch):
+        import logging
+
+        from kiro_crew.apps import adopted_seams
+
+        root_logger = logging.getLogger(adopted_seams.namespace_root("fixture-app"))
+        monkeypatch.setattr(root_logger, "parent", root_logger.parent)  # restored after
+        assert seams.provider("fixture_seam") is not None
+        assert root_logger.parent is logging.getLogger("kiro_crew")
+
     def test_the_running_copys_unload_hands_the_seam_back_to_it(self, adopted_tree):
         from kiro_crew.apps import module_loader
 

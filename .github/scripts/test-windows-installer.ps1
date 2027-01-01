@@ -493,12 +493,12 @@ if ($env:GITHUB_STEP_SUMMARY) {
 
 # The commands Settings shows for a file-only setting must run AS PASTED in each shell
 # a Windows user has, against the INSTALLED launcher. Three things are proved here, none
-# of them by a unit test: the gateway's own resolver names the bundle's `.cmd` shim, the
+# of them by a unit test: the gateway's own resolver names the bundle's `bin\kirocrew.exe`, the
 # production formatter turns that launcher into prefixes with the right quoting, and
 # Windows PowerShell 5.1, PowerShell 7 and cmd.exe each deliver a padded Unicode token to
 # the CLI as ONE argument (5.1 drops a separate empty argument before a `.cmd` shim, which
 # is why the value rides attached as `--value-base64=<token>`).
-$expectedLauncher = Join-Path $installLocation "resources\backend-dist\kirocrew-backend\bin\kirocrew.cmd"
+$expectedLauncher = Join-Path $installLocation "resources\backend-dist\kirocrew-backend\bin\kirocrew.exe"
 if (-not (Test-Path -LiteralPath $expectedLauncher -PathType Leaf)) {
   throw "The installed kirocrew launcher is missing: $expectedLauncher"
 }
@@ -532,7 +532,7 @@ try {
     throw "The bundled launcher resolver exited with code $LASTEXITCODE."
   }
   if ($resolvedLauncher -ine $expectedLauncher) {
-    throw "The gateway resolves the launcher '$resolvedLauncher'; expected the bundled shim '$expectedLauncher'."
+    throw "The gateway resolves the launcher '$resolvedLauncher'; expected the bundled launcher '$expectedLauncher'."
   }
 
   # Feed that same resolved value to the production formatter.

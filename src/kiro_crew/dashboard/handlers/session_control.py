@@ -19,7 +19,7 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew import conductor_patrol, session_ledger
+from kiro_crew import conductor_patrol
 from kiro_crew.dashboard import ready_worker
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import session_control_queue as scq
@@ -626,23 +626,10 @@ async def _create(request: web.Request, yolo: yolo_lineage.Ask | None) -> web.Re
             **await _deliver_first_message(request, state, result, first_message),
         }
     if not dry_run and isinstance(result, dict):
-        # A create is a dispatch, and a dispatch needs a patrol reading what
-        # comes back: the same default patrol a ledger bind arms, through the
-        # same outside-arm authorizer (``conductor_patrol.ensure_patrol``).
-        # Never raises, and the create already committed.
-        from kiro_crew.dashboard.handlers.work_ledger import holds_ledger
-
-        caller = session_ledger.ledger_key(_read_session_key(request))
-        ledger = await holds_ledger(caller)
-        # Attested only while the caller holds a ledger: without one nothing is armed.
-        attested = await conductor_patrol.attested_caller_slot(request, state) if ledger else ""
-        patrol, reason = await conductor_patrol.ensure_patrol(
-            state, caller, has_ledger=ledger, source="session-create", attested_caller=attested
+        # A create is a dispatch, and a dispatch needs a patrol reading what comes back.
+        result = await conductor_patrol.patrol_after_dispatch(
+            request, state, _read_session_key(request), result, source="session-create"
         )
-        result = {**result, "patrol": patrol, "patrol_reason": reason}
-        note = conductor_patrol.patrol_note(state, caller, reason, has_ledger=ledger)
-        if note:
-            result["patrol_note"] = note
         await _add_worker_capabilities(request, state, result)
         _write_crew_dispatch_notice(state, _read_session_key(request), result)
     return web.json_response(result)
@@ -1103,6 +1090,16 @@ async def api_session_control_revive(request: web.Request) -> web.Response:
         )
     except sc.SessionControlError as exc:
         return _refusal(exc)
+    # Closing a conductor ends its patrol and closes its workers. One that opens a worker
+    # again waits for its reports again.
+    result = await conductor_patrol.patrol_after_dispatch(
+        request,
+        state,
+        _read_session_key(request),
+        result,
+        source="session-revive",
+        reopened=True,
+    )
     return web.json_response(result)
 
 
@@ -1175,11 +1172,24 @@ async def _send(request: web.Request) -> web.Response:
         )
         # A crewmate's conductor messaging a worker of its own that was archived
         # (the idle sweep, a closed tab) revives it first, under revive's fence.
-        target = await sc.revive_own_archived_worker(
+        target, reopened = await sc.revive_own_archived_worker(
             state,
             _read_session_key(request),
             _target(body),
             caller_fenced=_carried_fence(request),
+        )
+        # Before the delivery, which can still be refused: the worker is open either way.
+        patrol = (
+            await conductor_patrol.patrol_after_dispatch(
+                request,
+                state,
+                _read_session_key(request),
+                {},
+                source="session-send",
+                reopened=True,
+            )
+            if reopened
+            else {}
         )
         result = await sc.send_to_target(
             state,
@@ -1225,7 +1235,7 @@ async def _send(request: web.Request) -> web.Response:
             message=message,
         )
     if isinstance(result, dict):
-        result = dict(result)
+        result = {**result, **patrol}
         await _add_worker_capabilities(request, state, result)
     return web.json_response(result)
 

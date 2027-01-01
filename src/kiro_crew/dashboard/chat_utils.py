@@ -173,7 +173,7 @@ def _redact_tool_field(text: str | None, *, limit: int = _MAX_TOOL_FIELD) -> str
 
 
 #: Wire frame pushed onto ``slot._pending`` at a turn's end, before the queue
-#: drain or the cycle's end writes anything (``chat_turn.queue_drain._mark_turn_end``); a
+#: drain or the cycle's end writes anything (``chat_turn.turn_end_row._mark_turn_end``); a
 #: recovery the ending turn queued for itself is the same turn and gets none.
 #: ``done`` marks the end of the whole queue cycle; this marks the end of one
 #: turn, which is where an app's stream on a user's session stops
@@ -449,6 +449,10 @@ def _broadcast_auto_tool(state: DashboardState, slot: _ChatSlot, event: "LLMEven
     kind = redact(event.tool_kind)
     from kiro_crew.security import redact
 
+    if getattr(event, "folder_round", False) is True:
+        # KAS's folder round of a shell call is part of that call: the live view keeps
+        # the command as the running call, and the round's own row is drawn done.
+        return title
     tcid = redact(event.tool_call_id or "")
     state.broadcast_ws(
         "tool_call",
@@ -464,6 +468,15 @@ def _broadcast_auto_tool(state: DashboardState, slot: _ChatSlot, event: "LLMEven
         },
     )
     return title
+
+
+def folder_round_row_id(tcid: str) -> str:
+    """The row id of KAS's folder round of call *tcid* (``kas_folder_round``).
+
+    Not the call's own: a result or patch keyed on the call id stays on the
+    command's row, and no frame but the listing's names this one.
+    """
+    return f"{tcid}#folder"
 
 
 def _append_compaction_notice(state: DashboardState, slot: _ChatSlot, msg_text: str) -> None:
@@ -765,10 +778,15 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         AUTOMATION_NOTICE_KIND,
         AUTOMATION_STEER_META,
         AUTOMATION_STEER_WIRE_KEY,
+        CARD_IDS_META_KEY,
+        CARD_RESULT_KIND,
         CARRIED_USER_SEGMENT_META_KEY,
         COMPOSER_SEND_META,
         CONTEXT_OVERFLOW_KIND,
         CRON_NOTIFICATION_KIND,
+        DECISION_CARD_FACE_META_KEY,
+        DECISION_CARD_ID_META_KEY,
+        DECISION_CARD_OPEN_META_KEY,
         DRAINS_ALONE_META,
         EMPTY_TURN_NOTICE_KIND,
         FALSE_TOOL_BLOCKER_REPLAY_KIND,
@@ -807,6 +825,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         TEXT_INJECTED_META_KEY,
         TOOLS_WITHHELD_NOTICE_KIND,
         TRANSIENT_RETRY_KIND,
+        TYPED_ONLY_META_KEY,
         USAGE_LIMIT_KIND,
         WEBHOOK_MESSAGE_KIND,
         WEBHOOK_UNREAD_KEY,
@@ -823,6 +842,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _resumes_signout,
         _stamped_turn_actor,
         app_inject_row,
+        card_answer_rewrite_refusal,
+        card_ids_of,
         carries_attachments,
         has_recovery_provenance,
         instruction_revision,
@@ -834,6 +855,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         payload_for_replay,
         persons_send,
         project_hook_files_notice_meta,
+        queue_card_meta,
         released_by_hold,
         releases_past_subagent_hold,
         resource_inject_row,
@@ -875,6 +897,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _maybe_consolidate,
         _maybe_inject_persona,
         _owe_listing_refresh,
+        _own_link,
         _pay_listing_refresh,
         _publish_new_slot,
         _publish_saved_link,
@@ -887,6 +910,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         dashboard_slot_key,
         effective_session_key,
         listing_slot_snapshot,
+        own_cron_link,
+        own_linked_session_key,
         reject_if_slot_under_construction,
         replacement_shares_transcript,
         restore_replacement_if_handover_did_not_land,

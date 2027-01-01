@@ -21,8 +21,10 @@ holds the first prompt behind that readiness barrier, and a relay that never
 reports leaves every KAS-routed session (crew-member DMs by default) timing out
 before its first turn. Each entry carries ``_meta.kiro.resource.source.origin =
 client`` and a one-tool catalog, the two facts the barrier reads as "this
-session's own server is reachable". The plain kiro-cli spawn (no engine flag)
-sends none of this, exactly like kiro-cli v2.
+session's own server is reachable". After ``session/set_mode`` the relay also
+sends the session's ``model`` select (``_report_model_select``), which the host
+waits for on the bundle route before a new session's first prompt. The plain
+kiro-cli spawn (no engine flag) sends none of this, exactly like kiro-cli v2.
 
 Prompt-driven behaviour on ``session/prompt`` (the reply is always sent last):
 
@@ -125,6 +127,13 @@ answer's ``result.accessToken`` equals the variable's value the prompt fails wit
 (no answer, an error, the wrong token) and never echoes a token. A plain kiro-cli
 spawn (no engine flag) never sends the request, and with the variable unset
 nothing changes.
+
+With ``KIROCREW_FAKE_ACP_RATE_DIR`` naming a directory, every prompt first spends
+a request limit that every fake process sharing the directory counts, and fails
+with Kiro's per-user limit frame when it runs out
+(:mod:`kiro_crew.testing.fake_acp_rate_limit` documents the knobs). An
+interpreter that cannot import ``kiro_crew``, even from this file's own checkout,
+ignores the directory.
 
 Observing a cancel mid-turn requires reading stdin while a prompt is streaming,
 so ``main()`` reads on a background thread into a queue rather than looping
@@ -272,6 +281,8 @@ ERROR_MESSAGE = "fake ACP backend: injected failure"
 #: Names the reply script (``kiro_crew.testing.scripted_replies.SCRIPT_ENV``,
 #: spelled here so this module stays stdlib-only at import time).
 SCRIPT_ENV = "KIROCREW_FAKE_ACP_SCRIPT"
+#: Names the shared per-user request limit's directory (``fake_acp_rate_limit``).
+RATE_DIR_ENV = "KIROCREW_FAKE_ACP_RATE_DIR"
 _SCRIPT_TOOL_IDS = itertools.count(1)
 #: Characters per scripted message chunk. A character grows to at most 12 bytes
 #: once JSON-escaped, so a chunk stays near 3 MiB, well under the 10 MiB line
@@ -588,6 +599,36 @@ def _report_mcp_ready(session_id: str, mode_id: str | None = None) -> None:
         {
             "sessionId": session_id,
             "tags": [{"source": "mcp", "tag": f"@{name}/{MCP_CATALOG_TOOL}"} for name in names],
+        },
+    )
+
+
+def _report_model_select(session_id: str) -> None:
+    """KAS wire: the session's ``model`` select, in a ``config_option_update``.
+
+    From engine 0.66.117 ``session/new`` answers without the select and the engine
+    sends it about 0.3 s later, after the host's ``session/set_mode``. On the
+    bundle route the host holds the session's first prompt until it arrives, for up
+    to ``session_handle_model_selection._KAS_SELECT_WAIT_SECS``, so the fake sends
+    it once set_mode is answered. It lists ``auto`` alone, the select an engine
+    sends before its model list lands: the fake runs any model, and the host
+    judges no pin against an ``auto``-only select (``kas_model_select_known``).
+    """
+    if not _KAS_RELAY:
+        return
+    _update(
+        session_id,
+        {
+            "sessionUpdate": "config_option_update",
+            "configOptions": [
+                {
+                    "id": "model",
+                    "name": "Model",
+                    "type": "select",
+                    "currentValue": "auto",
+                    "options": [{"value": "auto", "name": "Auto"}],
+                }
+            ],
         },
     )
 
@@ -1302,6 +1343,7 @@ def _handle(msg: dict[str, Any]) -> None:
         _report_mcp_ready(
             str(params.get("sessionId", "")), mode_id if isinstance(mode_id, str) else None
         )
+        _report_model_select(str(params.get("sessionId", "")))
     elif method == "session/prompt":
         params = msg.get("params") or {}
         session_id = str(params.get("sessionId", ""))
@@ -1316,6 +1358,22 @@ def _handle(msg: dict[str, Any]) -> None:
         servers, cwd = session
         text = _prompt_text(params)
         _TURN = None
+        if os.environ.get(RATE_DIR_ENV):
+            # A shared per-user request limit (fake_acp_rate_limit): the turn's calls
+            # spend it first, and an empty bucket fails the prompt as Kiro does. The
+            # limit needs kiro_crew, so an interpreter without it ignores the directory.
+            try:
+                from kiro_crew.testing import fake_acp_rate_limit
+            except ImportError:
+                sys.stderr.write(
+                    f"fake ACP backend: {RATE_DIR_ENV} ignored: "
+                    "kiro_crew is not importable by this interpreter\n"
+                )
+            else:
+                refused = fake_acp_rate_limit.run_turn(session_id, text)
+                if refused is not None:
+                    _send({"jsonrpc": "2.0", "id": req_id, "error": refused})
+                    return
         if _resume_on() and not text.lstrip().startswith(NAMING_PROMPT_OPENING):
             _TURN = {"sid": session_id, "prompt": text, "reply": []}
         store = _native_store()
@@ -1494,5 +1552,19 @@ def main() -> None:
         _handle(msg)
 
 
+def _put_own_package_first() -> None:
+    """Let a run by path import the ``kiro_crew`` this file belongs to.
+
+    The interpreter of the shebang may have no ``kiro_crew`` installed, or another
+    checkout's. Without this one, the script and the request limit that a variable
+    turned on would be skipped.
+    """
+    source = os.path.realpath(__file__)
+    for _ in range(3):  # testing/, kiro_crew/, and the directory that holds it
+        source = os.path.dirname(source)
+    sys.path.insert(0, source)
+
+
 if __name__ == "__main__":
+    _put_own_package_first()
     main()

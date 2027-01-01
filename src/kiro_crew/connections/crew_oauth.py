@@ -35,9 +35,11 @@ import secrets
 import time
 import urllib.parse
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from kiro_crew.connections.callback_timing import _CALLBACK_PAGE_WAIT_SECS
+from kiro_crew.connections.crew_oauth_entry import entry_scopes
 from kiro_crew.connections.renewal_tasks import run_to_end
 
 logger = logging.getLogger(__name__)
@@ -82,7 +84,7 @@ DCR_SLUGS = frozenset({"atlassian", "notion", "linear", "stripe", "vercel", "git
 #: token, else the access token); without it the revoke is GitHub's token-scoped
 #: DELETE. ``authorize_params`` are added to the consent URL. Slugs with the same
 #: ``grant_group``, client id and account share one upstream grant.
-#: ``extra_scopes`` are appended to the registry's scopes. ``issuer`` is the vendor's
+#: ``extra_scopes`` are appended to the scopes asked for. ``issuer`` is the vendor's
 #: published ``issuer`` (RFC 9207), set only where the vendor's public metadata also says its
 #: authorization response carries ``iss`` (Google: its metadata's
 #: ``authorization_response_iss_parameter_supported``): a callback whose ``iss`` names any
@@ -179,15 +181,17 @@ class CrewOAuthError(Exception):
     """A failure with a coarse, value-free code (``needs_auth``, ``exchange_failed``…).
 
     *port* is set only on ``callback_port_busy``: the loopback port that would not bind.
+    *file* is set only on ``config_unreadable``: the config file to repair.
     *revision* is set by :func:`access_grant`: the stored grant it could not renew.
     *rejected* is set when the provider's token endpoint refused that grant's
     refresh token, not when Crew had none to send.
     """
 
-    def __init__(self, code: str, *, port: int | None = None) -> None:
+    def __init__(self, code: str, *, port: int | None = None, file: Path | None = None) -> None:
         super().__init__(code)
         self.code = code
         self.port = port
+        self.file = file
         self.revision: str | None = None
         self.rejected = False
 
@@ -954,11 +958,19 @@ def callback_refusal(error: Any) -> str:
     return CALLBACK_ERROR_CODES.get(error, CALLBACK_REFUSED)
 
 
-def authorize_url(slug: str, client_id: str, redirect: str, state: str, challenge: str) -> str:
+def authorize_url(
+    slug: str,
+    client_id: str,
+    redirect: str,
+    state: str,
+    challenge: str,
+    scopes: list[str] | None = None,
+) -> str:
+    """The consent URL; *scopes* (:func:`entry_scopes`) replace the registry's."""
     from kiro_crew.connections.registry import get_provider
 
     provider = get_provider(slug)
-    scopes = (provider.get("recommended_scopes") if provider else None) or []
+    scopes = scopes or (provider.get("recommended_scopes") if provider else None) or []
     query = {
         "response_type": "code",
         "client_id": client_id,
@@ -967,7 +979,7 @@ def authorize_url(slug: str, client_id: str, redirect: str, state: str, challeng
         "code_challenge": challenge,
         "code_challenge_method": "S256",
     }
-    scopes = [*scopes, *_ENDPOINTS[slug].get("extra_scopes", ())]
+    scopes = list(dict.fromkeys([*scopes, *_ENDPOINTS[slug].get("extra_scopes", ())]))
     if scopes:
         query["scope"] = " ".join(str(s) for s in scopes)
     query.update(_ENDPOINTS[slug].get("authorize_params", {}))
@@ -1007,17 +1019,21 @@ class SignIn:
         self._closing = False
         self._write: asyncio.Future[None] | None = None
         self._dcr: Any = None
+        # The entry's own scopes for a registry card; ``None``: the card's.
+        self._scopes: list[str] | None = None
         self._listening = False
 
     async def start(self) -> str:
         """Bind the callback listener and return the consent URL."""
         from kiro_crew.connections.registry import CALLBACK_PATH, get_provider, redirect_uri
 
+        if self._custom is None:
+            self._scopes = await asyncio.to_thread(entry_scopes, self.slug)
         if self.slug in DCR_SLUGS or self._custom is not None:
             from kiro_crew.connections import crew_oauth_dcr as dcr
 
             if self._custom is None:
-                self._dcr = await dcr.prepare(self.slug)
+                self._dcr = await dcr.prepare(self.slug, scopes=self._scopes)
             else:
                 from kiro_crew.mcp_utils import kiro_entry_scopes
 
@@ -1059,7 +1075,7 @@ class SignIn:
         self._client = client
         self._redirect = redirect
         self.url = authorize_url(
-            self.slug, client.client_id, redirect, self._state, self._challenge
+            self.slug, client.client_id, redirect, self._state, self._challenge, self._scopes
         )
         return self.url
 
@@ -1668,6 +1684,38 @@ async def _disconnect(slug: str, store: TokenStore) -> dict[str, bool]:
     return {"removed": removed, "revoked": revoked}
 
 
+async def cancel_owner_sign_ins(servers: dict[str, str]) -> None:
+    """Cancel a Crew sign-in still waiting for consent on an owner server that lost its use.
+
+    *servers* maps each name to the url its owner record named, as for
+    :func:`forget_owner_grants`; call this first, so a consent finished later on a
+    sign-in already waiting for it cannot store a pair that nothing would clean up
+    (one still starting, with no sign-in on its row yet, is not reached). Only a row
+    whose sign-in is for that exact name and url is cancelled, so a card's own row
+    under the same name is left alone. Never raises: the config change that ended the
+    entry has landed.
+    """
+    from kiro_crew.connections import mint
+
+    for name, url in servers.items():
+        try:
+            async with mint._mints_lock:
+                entry = mint._mints.get(name)
+                sign_in = entry.get("client") if entry is not None else None
+                custom = getattr(sign_in, "_custom", None) if isinstance(sign_in, SignIn) else None
+                token = entry.get("token") if entry is not None else None
+            if (
+                isinstance(custom, dict)
+                and custom.get("slug") == name
+                and custom.get("mcp_url") == url
+            ):
+                await mint.cancel_mint(name, token)
+        except Exception:  # noqa: BLE001 -- the config change already landed
+            logger.warning(
+                "could not cancel the sign-in of owner MCP server %r", name, exc_info=True
+            )
+
+
 async def forget_owner_grants(servers: dict[str, str]) -> None:
     """Revoke and delete what Crew holds for owner-added servers left without a use for it.
 
@@ -1779,6 +1827,10 @@ async def _start_mint_row(
         failed: dict[str, Any] = {"state": "failed", "reason": f"crew_oauth_{exc.code}"}
         if exc.port is not None:
             failed["port"] = exc.port
+        if exc.file is not None:
+            from kiro_crew.dashboard.handlers.mcp import _shown_path
+
+            failed["config_file"] = _shown_path(exc.file)
         await _set_row(row, token, failed)
         _audit("connections_crew_oauth_sign_in", "error", slug, exc.code)
         return token
@@ -1793,7 +1845,9 @@ async def _start_mint_row(
 
         vetted = dcr_authorize_url(sign_in._dcr, fixed, fixed)
     else:
-        vetted = authorize_url(slug, sign_in._client.client_id, sign_in._redirect, fixed, fixed)
+        vetted = authorize_url(
+            slug, sign_in._client.client_id, sign_in._redirect, fixed, fixed, sign_in._scopes
+        )
     if custom is not None:
         # An owner-added server's consent host is on no builtin list. The sign-in
         # itself just discovered this endpoint from the owner-recorded url (the

@@ -522,14 +522,27 @@ async def api_ask_question_dismiss(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+def _is_step_card(pending: Any, answers: dict[str, str]) -> bool:
+    """Whether *answers* answer a browser step's card (``browser_card_ask``), by its question.
+
+    That card shows a whole script, so its question is longer than an agent's may be. The
+    ``browser`` tool reads the choice alone, so none of it reaches a tool result.
+    """
+    from kiro_crew.dashboard.crew_api_question_index import _approves_a_step
+
+    questions = (pending.get("questions") if isinstance(pending, dict) else None) or []
+    return _approves_a_step(questions) and set(answers) == {q.get("question") for q in questions}
+
+
 def _parse_answer_body(
     body: dict,
+    pending: Any = None,
 ) -> "tuple[dict[str, str] | None, str | None] | web.Response":
     """The ``(answers, reason)`` an answer body asks for, or the 400 refusing it.
 
     Shared by ``POST /api/ask-question/{ask_id}/answer`` and the app-facing
     ``POST /api/chat/slots/{slot}/question/answer`` so both bound and coerce an
-    answer the same way.
+    answer the same way. *pending* is the card it is for (:func:`_is_step_card`).
     """
     reason: str | None = None
     if body.get("dismissed"):
@@ -569,8 +582,9 @@ def _parse_answer_body(
         # the card up (the frontend only clears on success or a 404), so the user
         # can shorten and retry.
         answers = {str(k): str(v) for k, v in raw.items()}
+        step_card = _is_step_card(pending, answers)
         for k, v in answers.items():
-            if len(k) > _ASK_MAX_QUESTION_LEN:
+            if len(k) > _ASK_MAX_QUESTION_LEN and not step_card:
                 return web.json_response(
                     {
                         "error": f"question key exceeds {_ASK_MAX_QUESTION_LEN} characters",
@@ -589,7 +603,9 @@ def _parse_answer_body(
                     },
                     status=400,
                 )
-        if not fits_tool_result(format_ask_answers(answers.items()), MAX_TOOL_RESULT_CHARS):
+        if not step_card and not fits_tool_result(
+            format_ask_answers(answers.items()), MAX_TOOL_RESULT_CHARS
+        ):
             # The tool row keeps only MAX_TOOL_RESULT_CHARS after redaction, so a bigger set would land cut.
             return web.json_response(
                 {
@@ -692,7 +708,7 @@ async def api_ask_question_answer(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "body must be a JSON object", "code": "invalid_body"}, status=400
         )
-    parsed = _parse_answer_body(body)
+    parsed = _parse_answer_body(body, state._pending_questions.get(ask_id))
     if isinstance(parsed, web.Response):
         return parsed
     answers, reason = parsed

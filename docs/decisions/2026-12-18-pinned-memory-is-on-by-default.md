@@ -1,5 +1,6 @@
 # Pinned memory is on by default, and the Settings -> Memory switch turns it off
 
+Summary: Pinned memory (`memory.pinned_memory`) is on (`enforce`) by default, so a standing rule a person teaches in a dashboard chat is pinned and comes back whole after every compaction; the Settings -> Memory switch turns it off, and every other rule of the 2026-12-03 entry stands (supersedes, for the default only, the 2026-12-03 pinned-memory entry).
 Decided by: Ray Xu (maintainer, @buluoray)
 Date: 2026-12-18
 Supersedes: 2026-12-03-pinned-memory-ships-as-a-preview-off-by-default.md

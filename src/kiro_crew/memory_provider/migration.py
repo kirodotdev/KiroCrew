@@ -619,15 +619,27 @@ async def iter_pages(
 async def iter_items(
     provider: MemoryProvider, scope: ProviderScope, *, status: str | None = None
 ) -> AsyncIterator[MemoryItem]:
-    """Every item *provider* lists for *scope*; past ``MAX_ITEMS`` it raises."""
+    """Every item *provider* lists for *scope*, once; past ``MAX_ITEMS`` read it raises.
+
+    A provider may list an item again when a section it pages reads itself again from
+    its start (Crew's lessons file after a row it returned changed). An item equal to
+    one already yielded, its meta in any order, is dropped here, so an export writes it
+    once, while two different items that share an id are both yielded. The cap counts
+    every item read, repeats included, so a provider that lists the same page forever
+    still stops.
+    """
     seen = 0
+    yielded: set[bytes] = set()
     async for items, _ in iter_pages(provider, scope, status=status):
         for item in items:
             if seen >= MAX_ITEMS:
                 # More remain past the cap: a move or export never ends as if whole.
                 raise ProviderError(f"stopped after {MAX_ITEMS} items; the rest were not read")
-            yield item
             seen += 1
+            listing = hashlib.sha256(json.dumps(item.to_wire(), sort_keys=True).encode()).digest()
+            if listing not in yielded:
+                yielded.add(listing)
+                yield item
 
 
 # ── Running a job ────────────────────────────────────────────────────────────

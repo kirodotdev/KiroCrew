@@ -1,7 +1,7 @@
 /**
  * The desktop agent panel's one surface (`DesktopAgentSurface.tsx`): it stays
- * the same element through every face, with the ghost on it, while its size
- * and keeps its 18 pt corners on every face; it tells the fit only once it arrived; the
+ * the same element through every face while its size moves,
+ * and keeps the same round corners on each; it tells the fit only once it arrived; the
  * face it leaves fades out as a still copy that names nothing; and under
  * reduced motion it takes each size at once with no copy. Its edge follows
  * what it shows: a change of face or of size is one motion, the move and both
@@ -88,6 +88,7 @@ const painted = () => act(async () => {
   await new Promise<void>(resolve => { setTimeout(resolve) })
 })
 
+import { actAs } from './desktopAgentActs'
 import DesktopAgentSurface from './DesktopAgentSurface'
 import { FACE_CHANGE } from './desktopAgentMotion'
 import { ROOM_HEIGHT_VAR, ROOM_WIDTH_VAR, WINDOW_GROW_WAIT_MS, useIslandFit, type IslandFit, type IslandReport, type IslandSize } from './useIslandWindow'
@@ -102,12 +103,11 @@ const contentRef = vi.fn()
 const fitAt = (box: IslandSize | null, held = false, clamp: IslandSize | null = null): IslandFit =>
   ({ box, held, clamp, contentRef, settled, check: () => ({ held, clamp, box }) })
 
-type CoverPress = NonNullable<Parameters<typeof DesktopAgentSurface>[0]['coverPress']>
-function Faces({ face, box, still = false, held = false, clamp = null, coverPress, words = 'Working', onShow }: { face: IslandView; box: IslandSize | null; still?: boolean; held?: boolean; clamp?: IslandSize | null; coverPress?: CoverPress; words?: string; onShow?: (shown: boolean) => void }) {
+function Faces({ face, box, still = false, held = false, clamp = null, onOpen, words = 'Working', onShow }: { face: IslandView; box: IslandSize | null; still?: boolean; held?: boolean; clamp?: IslandSize | null; onOpen?: () => void; words?: string; onShow?: (shown: boolean) => void }) {
   return (
-    <DesktopAgentSurface onShow={onShow} face={face} fit={fitAt(box, held, clamp)} still={still} ghost={<span data-testid="ghost" />} coverPress={coverPress}>
+    <DesktopAgentSurface onShow={onShow} face={face} fit={fitAt(box, held, clamp)} still={still} onOpen={onOpen}>
       {face === 'mark' ? (
-        <div data-testid="mark-face" role="status">{words}</div>
+        <div data-testid="mark-face" role="status" {...actAs('open')}>{words}</div>
       ) : (
         <div data-testid="pill-face" style={{ overflow: 'auto' }}>
           <input id="field" data-testid="field" defaultValue="" aria-label="Ask" />
@@ -161,23 +161,21 @@ describe('DesktopAgentSurface', () => {
     expect(onShow).toHaveBeenLastCalledWith(true)
   })
 
-  it('stays one element through every face, and so does the ghost on it', () => {
+  it('stays one element through every face', () => {
     const view = render(<Faces face="pill" box={PILL} />)
     const first = surface()
-    const ghost = screen.getByTestId('ghost')
     for (const face of ['mark', 'island', 'mark', 'pill'] as const) {
       view.rerender(<Faces face={face} box={face === 'mark' ? MARK : PILL} />)
       expect(surface()).toBe(first)
       expect(surface()).toHaveAttribute('data-face', face)
-      expect(screen.getByTestId('ghost')).toBe(ghost)
     }
   })
 
-  it('rounds every face, the orb included, at 18 pt', () => {
+  it('rounds every face the same', () => {
     const view = render(<Faces face="orb" box={{ width: 36, height: 36 }} />)
     for (const face of ['orb', 'pill', 'mark', 'island'] as const) {
       view.rerender(<Faces face={face} box={PILL} still />)
-      expect(surface()).toHaveClass('rounded-[18px]')
+      expect(surface()).toHaveClass('rounded-(--da-round)')
     }
   })
 
@@ -409,12 +407,11 @@ describe('DesktopAgentSurface: a face only inside room it fits', () => {
     expect(leaving().style.pointerEvents).toBe('auto')
   })
 
-  it('a press on a copy of the capsule does what a press on the capsule does, and one on a copy of another face does nothing', async () => {
+  it('a press on a copy of the one line opens the run, and one on a copy of another face does nothing', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const opens = vi.fn()
-    const press = { mark: opens }
-    const view = render(<Faces face="mark" box={MARK} coverPress={press} />)
-    view.rerender(<Faces face="pill" box={MARK} held coverPress={press} />)
+    const view = render(<Faces face="mark" box={MARK} onOpen={opens} />)
+    view.rerender(<Faces face="pill" box={MARK} held onOpen={opens} />)
     fireEvent.pointerDown(leaving(), { pointerId: 1, button: 0 })
     expect(opens).not.toHaveBeenCalled()
     fireEvent.pointerUp(leaving(), { pointerId: 1, button: 0 })
@@ -422,10 +419,10 @@ describe('DesktopAgentSurface: a face only inside room it fits', () => {
     pointer('pointerup')
     act(() => { vi.runOnlyPendingTimers() })
     // The pill shows, then waits for the island under a copy of the pill.
-    view.rerender(<Faces face="pill" box={PILL} coverPress={press} />)
+    view.rerender(<Faces face="pill" box={PILL} onOpen={opens} />)
     await act(async () => { for (const run of fx.runs.filter(open)) run.finish(); await drain() })
     expect(inView(faceEl())).toBe(true)
-    view.rerender(<Faces face="island" box={PILL} held coverPress={press} />)
+    view.rerender(<Faces face="island" box={PILL} held onOpen={opens} />)
     expect(leaving().style.pointerEvents).toBe('auto')
     fireEvent.pointerDown(leaving(), { pointerId: 1, button: 0 })
     fireEvent.pointerUp(leaving(), { pointerId: 1, button: 0 })
@@ -664,7 +661,7 @@ describe('DesktopAgentSurface with the fit: nothing shows past the size the wind
   function Panel({ face, size, win, still = false }: { face: IslandView; size: IslandSize; win: Win; still?: boolean }) {
     const fit = useIslandFit(win.report)
     return (
-      <DesktopAgentSurface face={face} fit={fit} still={still} ghost={<span data-testid="ghost" />}>
+      <DesktopAgentSurface face={face} fit={fit} still={still}>
         <div data-natural={`${size.width}x${size.height}`}><input aria-label="Ask" data-testid="field" /></div>
       </DesktopAgentSurface>
     )

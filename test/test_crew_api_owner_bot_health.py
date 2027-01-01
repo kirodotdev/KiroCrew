@@ -27,7 +27,9 @@ from test_app_session_bot_identity import PRIVATE_BOT, _add_bots
 from kiro_crew import members as members_mod
 from kiro_crew.acp import raw_sdk_tasks
 from kiro_crew.acp.client import AcpClient
+from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.session_provider_untracked import native_turn_running
+from kiro_crew.acp.types import EVENT_THINKING_CHUNK, JsonRpcMessage
 from kiro_crew.agent_sdk import background_tasks
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE
 from kiro_crew.config.paths import data_home
@@ -63,7 +65,7 @@ from kiro_crew.providers.acp import AcpProvider
 from kiro_crew.providers.base import LLMProvider
 from kiro_crew.slack import events_queue
 from kiro_crew.testing.clock import ManualClock
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout
 from kiro_crew.workflows.registry import RunRegistry
 
 PATH = "/v1/crew/owner/bots/{slug}/health"
@@ -322,6 +324,88 @@ def test_last_activity_is_when_the_turn_last_moved(chat, monkeypatch) -> None:
     assert (turn["started_at"], turn["last_activity_at"]) == (49_900, 50_000)
     chat.slot._acp_client._handle._ingress_seq += 1
     assert health._turn(chat.state, chat.slot)["last_activity_at"] == 50_090
+
+
+def _thought(text: str, *, ownerless: bool = False) -> JsonRpcMessage:
+    update = {
+        "sessionUpdate": "agent_thought_chunk",
+        "content": {"type": "text", "text": text},
+    }
+    msg = JsonRpcMessage(method="session/update", params={"sessionId": "sA", "update": update})
+    msg.fanout_no_owner = ownerless
+    if ownerless:
+        del msg.params["sessionId"]
+    return msg
+
+
+def _thinking_turn(path: str, chunks: int) -> tuple[Any, Any]:
+    """What the slot holds, and the event stream, of a turn that sends only thinking."""
+    end = JsonRpcMessage(id=1, result={"stopReason": "end_turn"})
+    thoughts = [_thought(f"step {n}") for n in range(chunks)]
+    if path == "session_handle":
+        runtime = MagicMock(pid=None, send_notification=AsyncMock())
+        handle = AcpSessionHandle("sA", asyncio.Queue(), runtime)
+        for msg in (*thoughts, end):
+            handle._queue.put_nowait(msg)
+        return SimpleNamespace(_handle=handle), handle._dispatch_events(
+            req_id=1, timeout=default_timeout()
+        )
+
+    client = AcpClient(acp_backend=ACP_BACKEND_CLAUDE)
+    client._session_id = "sA"
+
+    async def prompt_loop(*_args: Any):
+        for msg in thoughts:
+            yield "update", msg
+        yield "complete", end
+
+    client._prompt_loop = prompt_loop  # type: ignore[method-assign]
+    return client, client._dispatch_events(req_id=1, timeout=default_timeout())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["own_client", "session_handle"])
+async def test_streamed_thinking_is_progress_and_silence_after_it_is_not(
+    chat, monkeypatch, path
+) -> None:
+    mono, wall = [1000.0], [50_000.0]
+    clock = SimpleNamespace(monotonic=lambda: mono[0], time=lambda: wall[0])
+    monkeypatch.setattr(health, "time", clock)
+    monkeypatch.setattr(_ChatSlot, "turn_started_wall", lambda _self: 49_900.0)
+    _run(chat.slot)
+    chat.slot._acp_client, events = _thinking_turn(path, chunks=4)
+
+    def read_after(secs: float) -> tuple[bool, int]:
+        mono[0] += secs
+        wall[0] += secs
+        turn = health._turn(chat.state, chat.slot)
+        return turn["stalled"], turn["last_activity_at"]
+
+    window = int(session_health.STALL_AFTER_SECS)
+    step = window // 2 + 1  # the second chunk is already past the window
+    reads = [read_after(0)]
+    async for event in events:
+        if event.kind == EVENT_THINKING_CHUNK:
+            reads.append(read_after(step))
+            if len(reads) == 5:
+                silent = read_after(window)
+    assert reads == [(False, 50_000 + n * step) for n in range(5)]
+    assert silent == (True, 50_000 + 4 * step)
+
+
+def test_thinking_that_may_be_another_sessions_is_not_progress(chat, monkeypatch) -> None:
+    now = [1000.0]
+    clock = SimpleNamespace(monotonic=lambda: now[0], time=lambda: 50_000.0)
+    monkeypatch.setattr(health, "time", clock)
+    _run(chat.slot)
+    chat.slot._acp_client, _events = _thinking_turn("session_handle", chunks=0)
+    handle = chat.slot._acp_client._handle
+    assert health._turn(chat.state, chat.slot)["stalled"] is False
+    now[0] += session_health.STALL_AFTER_SECS
+    # On an engine that serves several chats, a frame that names no session reaches each.
+    seen = handle._handle_update(_thought("a peer's", ownerless=True))
+    assert [event.kind for event in seen] == [EVENT_THINKING_CHUNK]
+    assert health._turn(chat.state, chat.slot)["stalled"] is True
 
 
 @pytest.mark.asyncio

@@ -402,9 +402,7 @@ CREDENTIAL_RELOAD_RETRY_NOTICE = (
     "⟳ The agent could not load its cloud credentials — restarting it to load them again…"
 )
 #: The same one retry, after Kiro refused a valid sign-in and Crew renewed it.
-SIGN_IN_RENEWED_RETRY_NOTICE = (
-    "⟳ Kiro refused this message. Your sign-in was renewed. Trying once more…"
-)
+SIGN_IN_RENEWED_RETRY_NOTICE = "⟳ Kiro couldn't confirm your access. Trying once more…"
 
 
 def credential_retry_notice(exc: BaseException | str) -> str:

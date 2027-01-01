@@ -122,7 +122,7 @@ PROBE_SECS = 2.0
 SPAWN_APP_SECS = 10.0
 #: How long the owner thread is given to end when the gateway stops.
 JOIN_SECS = 30.0
-#: How long one read of the offer (:meth:`Owner.offer`) is reused.
+#: How long one look for a desktop session (:func:`_last_look`) is reused.
 OFFER_CACHE_SECS = 30.0
 SEL_OPERATION = "computer_use.private_desktop"
 REGISTRY_NAME = "org.a11y.atspi.Registry"
@@ -635,7 +635,8 @@ class Owner:
         self._stuck_sessions: set[int] = set()
         self._generation = 0
         self._last_tick = 0.0
-        self._offer: "tuple[float, Offer] | None" = None
+        #: The last offer and the look (:func:`_last_look`) it was built on.
+        self._offer: "tuple[tuple[float, bool], Offer] | None" = None
         #: A call ran on the current start; its stop is then told to the next call once.
         self._used = False
         self._unheard_stop = False
@@ -795,19 +796,21 @@ class Owner:
             return self._snapshot.generation
 
     def offer(self, *, fresh: bool = False) -> Offer:
-        """Whether the private desktop is offered here; one read serves 30 s. Never raises.
+        """Whether the private desktop is offered here. Never raises.
+
+        One read serves as long as the look for a desktop it was built on (:func:`_last_look`).
 
         *fresh* reads the host again whatever the last read was, as the owner's Settings
         do. Blocking: it may look for a desktop session. The read is the native driver's,
         the only one the private desktop is offered under.
         """
-        now = self._ports.clock()
+        look = _last_look(self._ports.no_desktop, self._ports.clock, fresh=fresh)
         with self._lock:
             cached = self._offer
-        if not fresh and cached is not None and now - cached[0] < OFFER_CACHE_SECS:
+        if cached is not None and cached[0] is look:
             return cached[1]
+        no_desktop = look[1]
         try:
-            no_desktop = self._ports.no_desktop()
             if no_desktop:
                 # Where it would be offered, the host check needs the registered leaf.
                 self._ready()
@@ -816,7 +819,7 @@ class Owner:
             logger.debug("private desktop offer could not be read", exc_info=True)
             found = Offer(False, host.Availability(False))
         with self._lock:
-            self._offer = (now, found)
+            self._offer = (look, found)
         return found
 
     def availability(self) -> host.Availability:
@@ -1577,8 +1580,32 @@ def offer_refusal(state: "dict | None", backend: Any) -> "str | None":
 #: The states no tool call ends: the person has to act. Each other one ends by itself or
 #: with the agent's next call.
 _NEEDS_THE_PERSON = frozenset({STATE_LATCHED, STATE_STUCK, STATE_UNAVAILABLE})
-#: The last look for a desktop by :func:`no_desktop_here`, and when it was made.
+#: The last look for a desktop (:func:`_last_look`), and when it was made.
 _presence: "tuple[float, bool] | None" = None
+
+
+def _last_look(
+    find: Callable[[], bool], clock: Callable[[], float], *, fresh: bool = False
+) -> "tuple[float, bool]":
+    """When a desktop was last looked for, and whether *find* found none. Never raises.
+
+    The one copy of that answer: it serves 30 s, or until :func:`window_seen`. *fresh* looks
+    again. A look that fails does not say there is none.
+    """
+    global _presence
+    now, seen = clock(), _presence
+    if not fresh and seen is not None and now - seen[0] < OFFER_CACHE_SECS:
+        return seen
+    try:
+        none_found = find()
+    except Exception:  # noqa: BLE001 -- a desktop that cannot be looked for is not denied
+        logger.debug("a desktop session could not be looked for", exc_info=True)
+        none_found = False
+    newer = _presence
+    # Kept unless a window was seen, or a later look began, while this one ran.
+    if newer is None or newer is seen or -math.inf < newer[0] < now:
+        _presence = newer = (now, none_found)
+    return newer
 
 
 def no_desktop_here(backend: Any) -> "bool | None":
@@ -1586,11 +1613,10 @@ def no_desktop_here(backend: Any) -> "bool | None":
 
     What the live view says when no call can reach a window. With the private desktop on,
     that is a state no call ends, or a program it needs is missing. With it off, it is a display forwarded over the network,
-    which the driver keeps to and cannot use, or no desktop session found; one look
-    serves 30 s, or until :func:`window_seen`. It makes no owner and starts nothing. ``None`` under every other driver,
+    which the driver keeps to and cannot use, or no desktop session found
+    (:func:`_last_look`). It makes no owner and starts nothing. ``None`` under every other driver,
     which answers for itself. Never raises.
     """
-    global _presence
     if backend_mod.platform_id_for_current_os() != PLATFORM_LINUX:
         return None
     try:
@@ -1607,13 +1633,7 @@ def no_desktop_here(backend: Any) -> "bool | None":
             return snapshot.missing or snapshot.state in _NEEDS_THE_PERSON
         if _forwarded_display(os.environ):
             return True
-        now, seen = time.monotonic(), _presence
-        if seen is None or now - seen[0] >= OFFER_CACHE_SECS:
-            looked = (now, _no_desktop_found())
-            if _presence is seen:  # Else a window was seen while this looked.
-                _presence = looked
-            seen = _presence or looked
-        return seen[1]
+        return _last_look(_no_desktop_found, time.monotonic)[1]
     except Exception:  # noqa: BLE001 -- a desktop that cannot be looked for is not denied
         logger.debug("desktop presence could not be read", exc_info=True)
         return False
@@ -1622,7 +1642,7 @@ def no_desktop_here(backend: Any) -> "bool | None":
 def window_seen() -> None:
     """The native driver read a window, so what an earlier look found is out of date."""
     global _presence
-    _presence = (time.monotonic() - OFFER_CACHE_SECS, False)
+    _presence = (-math.inf, False)
 
 
 def _program_identity(name: str) -> str:

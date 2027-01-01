@@ -1279,6 +1279,31 @@ class TestIdentityProbeInputs:
         assert identity.ok is False
         assert "ExpiredToken" in identity.detail
 
+    @pytest.mark.parametrize(
+        ("code", "said", "helps"),
+        [
+            (255, "Error when retrieving token from sso: Token has expired", True),
+            (254, "An error occurred (ExpiredToken) when calling GetCallerIdentity", True),
+            (253, "Unable to locate credentials. You can configure credentials", True),
+            (255, "Error loading SSO Token: Token for certificate-admin does not exist", True),
+            (255, "The SSO session associated with this profile has expired", True),
+            (255, "The config profile (expired-credentials) could not be found", False),
+            (255, "SSL: CERTIFICATE_VERIFY_FAILED: certificate has expired", False),
+            (254, "An error occurred (SignatureDoesNotMatch): Signature expired", False),
+            (254, "An error occurred (RequestExpired): Request has expired.", False),
+            (255, "Could not connect to the endpoint URL", False),
+            (124, "aws timed out after 15s", False),
+        ],
+    )
+    def test_a_new_sign_in_is_named_only_where_it_helps(self, home, code, said, helps):
+        with (
+            patch("shutil.which", return_value="/usr/bin/aws"),
+            patch.object(aws_consent, "_run_aws", return_value=(code, "", said)),
+        ):
+            identity = asyncio.run(aws_consent.probe_identity("", "", use_cache=False))
+        assert (identity.ok, identity.sign_in) == (False, helps)
+        assert said in identity.detail
+
     def test_missing_cli_is_reported_not_raised(self, home):
         with patch("shutil.which", return_value=None):
             identity = asyncio.run(aws_consent.probe_identity("", "", use_cache=False))

@@ -1,5 +1,6 @@
 # A conductor gets the engine's in-turn sub-agents behind the kas_subagents preview
 
+Summary: Behind the default-off `kas_subagents` preview, a conductor (a Bot's, or one Ultra Mode runs) gets the engine's in-turn sub-agent tool like every other KAS chat, its children held to the conductor's own spec and limits, and that chat draws the engine sub-agent card; with the preview off or unset nothing changes. Supersedes the 2026-10-17 crewmate-chat entry and the 2026-11-04 conductor entry in part, for this preview only.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-24
 Supersedes: 2026-10-17-crewmate-chat-hands-off-to-worker-sessions.md (in part, for the `kas_subagents` preview only: "has no ... other sub-agent tool" no longer holds for the engine's own in-turn sub-agent tool while the preview is on, and "draws no tool row at all" no longer holds for the engine sub-agent card that tool draws; the chat still has no `spawn_run` or `spawn_sub_agents` and still hands work to worker sessions)

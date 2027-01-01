@@ -434,6 +434,92 @@ def minimal_env(**extra: str) -> dict[str, str]:
     return env
 
 
+def _gateway_site_dirs() -> list[str]:
+    """Existing install-scheme directories available with ``-s`` and no path env."""
+    import site
+    import sysconfig
+
+    paths = sysconfig.get_paths()
+    candidates = [paths.get("purelib"), paths.get("platlib")]
+    if sys.prefix != sys.base_prefix:
+        include_system_site = False
+        config_path = os.path.join(sys.prefix, "pyvenv.cfg")
+        with contextlib.suppress(OSError, UnicodeError):
+            with open(config_path, encoding="utf-8") as config:
+                for line in config:
+                    key, separator, value = line.partition("=")
+                    if separator and key.strip().casefold() == "include-system-site-packages":
+                        include_system_site = value.strip().casefold() == "true"
+                        break
+        if include_system_site:
+            base_paths = sysconfig.get_paths(
+                vars={"base": sys.base_prefix, "platbase": sys.base_exec_prefix}
+            )
+            candidates.extend([base_paths.get("purelib"), base_paths.get("platlib")])
+            for system_site in site.getsitepackages([sys.base_prefix, sys.base_exec_prefix]):
+                is_prefix = False
+                for prefix in (sys.base_prefix, sys.base_exec_prefix):
+                    with contextlib.suppress(OSError):
+                        if os.path.samefile(system_site, prefix):
+                            is_prefix = True
+                            break
+                if not is_prefix:
+                    candidates.append(system_site)
+    found: list[str] = []
+    for raw in candidates:
+        if not raw or not os.path.isdir(raw):
+            continue
+        duplicate = False
+        for existing in found:
+            with contextlib.suppress(OSError):
+                if os.path.samefile(raw, existing):
+                    duplicate = True
+                    break
+        if not duplicate:
+            found.append(raw)
+    return found
+
+
+def without_gateway_site_pythonpath(env: dict[str, str], cwd: str) -> dict[str, str]:
+    """Remove redundant interpreter site directories from *env*'s ``PYTHONPATH``.
+
+    An app backend can start a Python program of its own (an MCP server in its
+    own virtualenv, for example). Such a child inherits the backend's
+    ``PYTHONPATH``, and an entry naming the gateway interpreter's site-packages
+    can make it import the gateway's packages ahead of its own. Only install-
+    scheme directories that the backend interpreter receives without
+    ``PYTHONPATH`` and with its user site disabled are removed. Source-checkout
+    roots and user-site directories remain available when they are the backend's
+    only route to the SDK. Relative and empty entries are interpreted against
+    the backend's *cwd*. Unmatched entries are kept byte-for-byte and in order.
+    """
+    raw = env.get("PYTHONPATH")
+    if not raw:
+        # Python ignores an empty PYTHONPATH, so it names no directory to remove.
+        return env
+    site_dirs = _gateway_site_dirs()
+    kept: list[str] = []
+    for part in raw.split(os.pathsep):
+        candidate = part or os.curdir
+        if not os.path.isabs(candidate):
+            candidate = os.path.join(cwd, candidate)
+        matches_gateway = False
+        for site_dir in site_dirs:
+            with contextlib.suppress(OSError):
+                if os.path.samefile(candidate, site_dir):
+                    matches_gateway = True
+                    break
+        if not matches_gateway:
+            kept.append(part)
+    if not kept:
+        env.pop("PYTHONPATH", None)
+    elif kept == [""]:
+        env["PYTHONPATH"] = os.curdir
+    else:
+        env["PYTHONPATH"] = os.pathsep.join(kept)
+    return env
+
+
 # Env keys that let git present the gateway's *ambient* identity to a remote:
 # the SSH agent socket, and any GIT_SSH / GIT_SSH_COMMAND override that could
 # route auth through the owner's keys. Stripped for index-originated clones.

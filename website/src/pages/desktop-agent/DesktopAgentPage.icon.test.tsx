@@ -1,7 +1,7 @@
 /**
  * The desktop agent's panel while nobody attends to it: one icon in every
- * state, with no word, field, button on the screen or card, and no way to lose
- * something by it. Stop still answers the shortcut pressed again and the menu
+ * state, with no field, button or card, and no way to lose something by it. While
+ * a run is live one line stands beside it: what it does, or that it waits. Stop still answers the shortcut pressed again and the menu
  * bar in every live state; a send that was refused leaves a mark, never the
  * resting icon; nothing moves under reduced motion or while the panel is
  * hidden. When the person attends is `useAttention.test.tsx`'s, what each mark
@@ -12,9 +12,8 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { bridge, endDesktopAgentPageCase, enter, field, fx, iconRuns, installBridge, mount, panel, panelHidden, panelShown, ready, reply, resetDesktopAgentPageCase, sendDispatched, sendFailed, shellStop, shortcut, SLOT, state, tool, type, viewIs } from '../../test/desktopAgentPageSetup'
 import { api } from '../../api/client'
 import { DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
-import { appendSlotMessage, clearSlotCache, setQuestionCard, setQuestionNotice } from '../../store/chatSlice'
+import { appendSlotMessage, clearQuestionCard, clearSlotCache, setQuestionCard, setQuestionNotice } from '../../store/chatSlice'
 import { i18nT } from '../../i18n/t'
-import { actOf } from './desktopAgentActs'
 import DesktopAgentPage from './DesktopAgentPage'
 import { REVEAL_IN_MS } from './useAttention'
 import { INPUT_MODE_STORAGE_KEY } from './useDesktopAgentPanel'
@@ -27,12 +26,13 @@ const mark = () => screen.queryByTestId('desktop-agent-icon-mark')?.dataset.mark
 const life = () => screen.getByTestId('desktop-agent-ghost-body').dataset.desktopAgentLife
 /** The approval hook says *approval* from now on. */
 const tells = (view: View, approval: typeof fx.approval) => { fx.approval = approval; view.rerender(<DesktopAgentPage />) }
-/** One icon: the orb's button alone, and beside it only what a screen reader and Tab reach. */
-function onlyTheIcon() {
-  expect(panel()).toHaveAttribute('data-view', 'orb')
-  const face = document.querySelector('[data-desktop-agent-face]') as HTMLElement
-  const shown = [...face.querySelectorAll('button, input, textarea, [role="alert"], [data-card]')].filter(el => !el.classList.contains('sr-only'))
+/** One icon: its button alone, and beside it no words, or the one *line* of a live run. */
+function onlyTheIcon(line?: string) {
+  expect(panel()).toHaveAttribute('data-view', line === undefined ? 'orb' : 'mark')
+  const shown = [...screen.getByTestId('desktop-agent-frame').querySelectorAll('button, input, textarea, [role="alert"], [data-card]')]
   expect(shown.map(el => (el as HTMLElement).dataset.testid)).toEqual(['desktop-agent-orb'])
+  const face = document.querySelector('[data-desktop-agent-face]') as HTMLElement
+  expect(face.textContent).toBe(line ?? '')
 }
 
 beforeEach(() => {
@@ -47,23 +47,23 @@ afterEach(() => {
 })
 
 /** Each live state, as the icon shows it. */
-const LIVE: [string, string, (view: View) => void][] = [
-  ['at work', 'working', () => {}],
-  ['paused', 'paused', view => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('paused')) }],
+const LIVE: [string, string, (view: View) => void, string][] = [
+  ['at work', 'working', () => {}, 'Working in Calculator'],
+  ['paused', 'paused', view => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('paused')) }, 'Paused'],
   ['with an approval waiting', 'attention', view => {
     view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1') }))
     view.store.dispatch(appendSlotMessage({ slot: SLOT, message: CARD }))
-  }],
-  ['with a question waiting', 'attention', view => { view.store.dispatch(setQuestionCard({ slot: SLOT, ask_id: 'ask-1', questions: QUESTIONS })) }],
+  }, 'Needs your OK'],
+  ['with a question waiting', 'attention', view => { view.store.dispatch(setQuestionCard({ slot: SLOT, ask_id: 'ask-1', questions: QUESTIONS })) }, 'Has a question'],
 ]
 
 describe('the icon: a live run', () => {
-  it.each(LIVE)('%s, is one icon, and the shortcut pressed again stops the run', async (_what, ring, becomes) => {
+  it.each(LIVE)('%s, is one icon and its line, and the shortcut pressed again stops the run', async (_what, ring, becomes, line) => {
     const view = mount(state('running'))
     await iconRuns()
     act(() => { becomes(view) })
     await ringIs(ring)
-    onlyTheIcon()
+    onlyTheIcon(line)
     act(() => shortcut())
     await waitFor(() => expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1))
     expect(api.summonDesktopAgent).not.toHaveBeenCalled()
@@ -78,7 +78,7 @@ describe('the icon: a live run', () => {
     expect(bridge.reportState).toHaveBeenLastCalledWith(expect.objectContaining({ live: true }))
     act(() => shellStop())
     await ringIs('stopping')
-    onlyTheIcon()
+    onlyTheIcon('Stopping')
   })
 
   it.each(LIVE.flatMap(([what, ring, becomes]) => [
@@ -107,7 +107,7 @@ describe('the icon: a live run', () => {
     type('open Notes')
     enter()
     await ringIs('sending')
-    onlyTheIcon()
+    onlyTheIcon('Working')
     await waitFor(() => expect(api.askDesktopAgent).toHaveBeenCalledTimes(1))
     act(() => shortcut())
     await waitFor(() => expect(api.stopDesktopAgent).toHaveBeenCalled())
@@ -143,13 +143,13 @@ describe('the icon: nothing is lost', () => {
   it.each([
     ['an approval', LIVE[2], 'Click in Notes'],
     ['a question', LIVE[3], QUESTIONS[0].question],
-  ] as const)('%s that waits is heard on the icon, with no face opened', async (_what, [, ring, becomes], words) => {
+  ] as const)('%s that waits is heard on the icon, with no face opened', async (_what, [, ring, becomes, line], words) => {
     fx.approval = { approvalLabel: 'Click in Notes' }
     const view = mount(state('running'))
     await iconRuns()
     act(() => { becomes(view) })
     await ringIs(ring)
-    onlyTheIcon()
+    onlyTheIcon(line)
     expect(mark()).toBe('needs')
     expect(screen.getByTestId('desktop-agent-card-said')).toHaveTextContent(words)
   })
@@ -186,13 +186,24 @@ describe('the icon: nothing is lost', () => {
     await waitFor(() => expect(document.activeElement).toBe(field()))
   })
 
-  it('the icon of a run is one with the row\'s orb, so a click on its copy as the row comes opens the run', async () => {
-    mount(state('running'))
+  it('the icon is the same button on every face, and stays where it is', async () => {
+    const view = mount(state('running'))
     await iconRuns()
-    const icon = actOf(screen.getByTestId('desktop-agent-orb'))
+    const icon = screen.getByTestId('desktop-agent-icon')
+    const button = screen.getByTestId('desktop-agent-orb')
+    const stays = () => {
+      expect(screen.getByTestId('desktop-agent-icon')).toBe(icon)
+      expect(screen.getByTestId('desktop-agent-orb')).toBe(button)
+      expect(screen.getByTestId('desktop-agent-frame').firstElementChild).toBe(icon)
+      expect(screen.getByTestId('desktop-agent-surface')).not.toContainElement(icon)
+    }
+    stays()
     fireEvent.pointerEnter(screen.getByTestId('desktop-agent-frame'), { pointerType: 'mouse' })
-    await viewIs('mark')
-    expect(actOf(screen.getByTestId('desktop-agent-mark'))).toBe(icon)
+    await viewIs('island')
+    stays()
+    act(() => { LIVE[2][2](view) })
+    await screen.findByTestId('desktop-agent-approval')
+    stays()
   })
 
   it('with the microphone on, a screen reader hears that a run did not get done, not only its last step', async () => {
@@ -239,7 +250,7 @@ describe('the icon: nothing is lost', () => {
     act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('running')) })
     await ringIs('working')
     expect(mark()).toBe('mic')
-    expect(screen.getByTestId('desktop-agent-orb')).toHaveAccessibleName('Steps')
+    expect(screen.getByTestId('desktop-agent-orb')).toHaveAccessibleName('Ask Kiro Crew')
     expect(screen.getByTestId('desktop-agent-orb')).toHaveAccessibleDescription('Listening')
   })
 
@@ -254,12 +265,11 @@ describe('the icon: nothing is lost', () => {
     expect(mark()).toBeUndefined()
     const frame = screen.getByTestId('desktop-agent-frame')
     fireEvent.pointerEnter(frame, { pointerType: 'mouse' })
-    // The run's row has no room for it: the opened run does.
     await viewIs('island')
     expect(within(frame).getByTestId('desktop-agent-approval-status')).toHaveTextContent(gone)
     expect(screen.queryByTestId('desktop-agent-approval-error')).toBeNull()
     fireEvent.pointerLeave(frame, { pointerType: 'mouse' })
-    await viewIs('orb')
+    await viewIs('mark')
     // It still stands, and was read: not said again. The next one is.
     expect(screen.getByTestId('desktop-agent-note-said')).toBeEmptyDOMElement()
     tells(view, { approvalNotice: 'Rejected by Kim', approvalNoticeKind: 'settled' })
@@ -279,19 +289,18 @@ describe('the icon: nothing is lost', () => {
     await waitFor(() => expect(mark()).toBeUndefined())
   })
 
-  it('the clock of a notice waits while only the icon shows, and beside a run\'s one row, and runs while a face can show it', async () => {
+  it('the clock of a notice waits while only the icon and its line show, and runs while a face can show it', async () => {
     const view = mount(state('running'))
     await iconRuns()
     expect(fx.noticeWaits).toBe(true)
     const frame = screen.getByTestId('desktop-agent-frame')
     fireEvent.pointerEnter(frame, { pointerType: 'mouse' })
-    await viewIs('mark')
-    expect(fx.noticeWaits).toBe(true)
+    await viewIs('island')
     tells(view, { approvalNotice: 'Approved by Sam', approvalNoticeKind: 'settled' })
     await viewIs('island')
     await waitFor(() => expect(fx.noticeWaits).toBe(false))
     fireEvent.pointerLeave(frame, { pointerType: 'mouse' })
-    await viewIs('orb')
+    await viewIs('mark')
     expect(fx.noticeWaits).toBe(true)
   })
 
@@ -304,9 +313,9 @@ describe('the icon: nothing is lost', () => {
   })
 
   it.each([
-    ['status', 'Rejected by Sam', 'done', 'desktop-agent-ending-note', 'desktop-agent-ending-error'],
-    ['error', 'failed', 'done', 'desktop-agent-ending-error', 'desktop-agent-ending-note'],
-  ] as const)('on a run that ended, an unseen %s notice is on its row, as what it is', async (kind, notice, ended, shown, not) => {
+    ['status', 'Rejected by Sam', 'done', 'desktop-agent-approval-status', 'desktop-agent-approval-error'],
+    ['error', 'failed', 'done', 'desktop-agent-approval-error', 'desktop-agent-approval-status'],
+  ] as const)('on a run that ended, an unseen %s notice is under its reply, as what it is', async (kind, notice, ended, shown, not) => {
     const view = mount(state('running'))
     await iconRuns()
     fx.approval = { approvalNotice: <>{notice}</>, approvalNoticeKind: kind }
@@ -317,7 +326,7 @@ describe('the icon: nothing is lost', () => {
     })
     await ringIs(ended)
     fireEvent.pointerEnter(screen.getByTestId('desktop-agent-frame'), { pointerType: 'mouse' })
-    await viewIs('mark')
+    await viewIs('island')
     expect(screen.getByTestId(shown)).toHaveTextContent(kind === 'error' ? i18nT('desktopAgent.panel.answer_not_sent') : notice)
     expect(screen.queryByTestId(not)).toBeNull()
   })
@@ -337,9 +346,8 @@ describe('the icon: nothing is lost', () => {
     expect(life()).toBe('none')
     const frame = screen.getByTestId('desktop-agent-frame')
     fireEvent.pointerEnter(frame, { pointerType: 'mouse' })
-    await viewIs('mark')
-    expect(screen.getByTestId('desktop-agent-caption')).toHaveTextContent(said)
-    expect(screen.getByTestId('desktop-agent-caption').closest('[class*="line-clamp"]')).toBeNull()
+    await viewIs('island')
+    expect(screen.getByTestId('desktop-agent-reply')).toHaveTextContent(said)
     fireEvent.pointerLeave(frame, { pointerType: 'mouse' })
     await viewIs('orb')
     expect(mark()).toBeUndefined()
@@ -361,6 +369,19 @@ describe('the icon: nothing is lost', () => {
       view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('idle', { run: { state: 'idle', reason: 'done', target_app: '' } }))
     })
     await waitFor(() => expect(mark()).toBe('done'))
+    onlyTheIcon()
+  })
+
+  it.each(LIVE.slice(2))('%s as the run ends keeps its line, until the person has answered', async (_what, ring, becomes, line) => {
+    const view = mount(state('running'))
+    await iconRuns()
+    act(() => { becomes(view) })
+    await ringIs(ring)
+    act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('idle')) })
+    await waitFor(() => expect(panel()).toHaveAttribute('data-live', 'false'))
+    onlyTheIcon(line)
+    act(() => { view.store.dispatch(clearSlotCache(SLOT)); view.store.dispatch(clearQuestionCard({ slot: SLOT })) })
+    await viewIs('orb')
     onlyTheIcon()
   })
 
@@ -388,7 +409,7 @@ describe('the icon: nothing is lost', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Next question' }))
     expect(screen.getByTestId('compact-question-text')).toHaveTextContent('Which day?')
     fireEvent.pointerLeave(frame, { pointerType: 'mouse' })
-    await viewIs('orb')
+    await viewIs('mark')
     fireEvent.pointerEnter(frame, { pointerType: 'mouse' })
     expect(await screen.findByTestId('compact-question-text')).toHaveTextContent('Which day?')
   })
@@ -419,7 +440,7 @@ describe('the icon: nothing is lost', () => {
     act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1') })) })
     expect(screen.getByTestId('desktop-agent-note-said')).toBeEmptyDOMElement()
     fireEvent.pointerEnter(screen.getByTestId('desktop-agent-frame'), { pointerType: 'mouse' })
-    await viewIs('mark')
+    await viewIs('island')
   })
 
   it('on an older shell, whose window keeps its center, a hover opens nothing over a run: a press does', async () => {
@@ -430,7 +451,7 @@ describe('the icon: nothing is lost', () => {
     try {
       fireEvent.pointerEnter(screen.getByTestId('desktop-agent-frame'), { pointerType: 'mouse' })
       act(() => { vi.advanceTimersByTime(REVEAL_IN_MS) })
-      onlyTheIcon()
+      onlyTheIcon('Working in Calculator')
     } finally {
       vi.useRealTimers()
     }
@@ -438,16 +459,16 @@ describe('the icon: nothing is lost', () => {
     await viewIs('island')
   })
 
-  it('a step with the same words as the one before is said again', async () => {
+  it('a step of a run is neither shown nor said: the line stays as it is', async () => {
     const view = mount(state('running'))
     await iconRuns()
-    const said = () => screen.getByTestId('desktop-agent-step-said').firstElementChild
     act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1') })) })
-    const first = said()
-    expect(first).toHaveTextContent('Click in Notes')
-    act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-2') })) })
-    expect(said()).toHaveTextContent('Click in Notes')
-    expect(said()).not.toBe(first)
+    onlyTheIcon('Working in Calculator')
+    expect(screen.getByTestId('desktop-agent-step-said')).toBeEmptyDOMElement()
+    fireEvent.pointerEnter(screen.getByTestId('desktop-agent-frame'), { pointerType: 'mouse' })
+    await viewIs('island')
+    expect(panel()).not.toHaveTextContent('Click')
+    expect(screen.getByTestId('desktop-agent-now')).toHaveTextContent('Working in Calculator')
   })
 
   it('a microphone that is on shows on the icon, and its stop on a hover', async () => {

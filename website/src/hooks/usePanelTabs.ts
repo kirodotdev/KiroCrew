@@ -15,6 +15,7 @@ import {
 import { pathBasename, stripTrailingSeparators, uploadDisplayName } from '../utils/pathBasename'
 import { normalizeWindowsPath } from '../utils/fileTokens'
 import { FILE_DIFF_PAGED_QUERY_FAMILIES } from '../components/largeDiff/fileDiffQueries'
+import { setUnloadGuard } from '../lib/unloadGuard'
 
 /** A file tab's identity. A Windows path is folded to one spelling first, so
  *  `C:\p\a.ts`, `C:\p/a.ts` and `C:/p/a.ts` (a chat chip, the Files tree and
@@ -580,8 +581,7 @@ function syncUnloadGuard(): void {
   const dirty = Object.values(store).some(b => b.tabs.some(holdsUnsavedEdits))
   if (dirty === unloadArmed) return
   unloadArmed = dirty
-  if (dirty) window.addEventListener('beforeunload', warnUnload)
-  else window.removeEventListener('beforeunload', warnUnload)
+  setUnloadGuard(warnUnload, dirty)
 }
 
 /* ── Plain opens of the side panel ─────────────────────────────────────────

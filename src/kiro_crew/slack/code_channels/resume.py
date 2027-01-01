@@ -1898,47 +1898,54 @@ async def _stop_resumed(
     channel = thread_runtime.room_id(binding)
     stopped: list[str] = []
     failed: list[str] = []
-    for key, dispatch in _resumed_turns(record):
-        resources = f"channel={channel} session={key}"
-        slot = state.get_slot(key) if state is not None else None
-        if slot is None:
-            continue
-        if key == binding.session_key:
-            own = slot is conductor and _is_the_channels_session(state, binding, slot)
-        else:
-            own = _is_own_worker(state, binding.session_key, slot)
-        if not own:
-            surface.audit(
-                user, STOP_OPERATION, "denied", resources, "not this channel's session any more"
+    pressed: list[Any] = []
+    async with crew_pause.saving_stops(pressed):
+        for key, dispatch in _resumed_turns(record):
+            resources = f"channel={channel} session={key}"
+            slot = state.get_slot(key) if state is not None else None
+            if slot is None:
+                continue
+            if key == binding.session_key:
+                own = slot is conductor and _is_the_channels_session(state, binding, slot)
+            else:
+                own = _is_own_worker(state, binding.session_key, slot)
+            if not own:
+                surface.audit(
+                    user, STOP_OPERATION, "denied", resources, "not this channel's session any more"
+                )
+                continue
+            newer = (
+                "" if _dispatch_token(slot, lineage=True) == dispatch else "a newer turn started"
             )
-            continue
-        newer = "" if _dispatch_token(slot, lineage=True) == dispatch else "a newer turn started"
-        if newer:
-            # Stop means "what the restart resumed": a later turn is the owner's own.
-            surface.audit(user, STOP_OPERATION, "denied", resources, newer)
-            continue
-        # The resumed run's own task, not ``running``: a later send's admission
-        # reservation reads as running before its dispatch moves the generation.
-        if not getattr(slot, "turn_running", False):
-            crew_pause.note_idle_stop(slot)
-            surface.audit(user, STOP_OPERATION, "allowed", f"{resources} result=idle")
-            continue
-        try:
-            # A person's Stop: Resume all does not continue this turn.
-            result = await crew_pause.stop_for_person(
-                slot, stop_slot_turn(state, slot, source="slack", escalate=False)
-            )
-        except Exception:
-            logger.warning("code channel %s: resumed session not stopped", channel, exc_info=True)
-            surface.audit(user, STOP_OPERATION, "error", resources, "stop failed")
-            failed.append("a session did not stop")
-            continue
-        if (result or {}).get("compacting"):
-            # Declined: the session is compacting its context and is still running.
-            surface.audit(user, STOP_OPERATION, "error", resources, "declined while compacting")
-            failed.append("it is compacting its context")
-            continue
-        info = str((result or {}).get("info") or "stopping")
-        surface.audit(user, STOP_OPERATION, "allowed", f"{resources} result={info}")
-        stopped.append(key)
+            if newer:
+                # Stop means "what the restart resumed": a later turn is the owner's own.
+                surface.audit(user, STOP_OPERATION, "denied", resources, newer)
+                continue
+            pressed.append(slot)
+            # The resumed run's own task, not ``running``: a later send's admission
+            # reservation reads as running before its dispatch moves the generation.
+            if not getattr(slot, "turn_running", False):
+                crew_pause.note_idle_stop(slot)
+                surface.audit(user, STOP_OPERATION, "allowed", f"{resources} result=idle")
+                continue
+            try:
+                # A person's Stop: Resume all does not continue this turn.
+                result = await crew_pause.stop_for_person(
+                    slot, stop_slot_turn(state, slot, source="slack", escalate=False), save=False
+                )
+            except Exception:
+                logger.warning(
+                    "code channel %s: resumed session not stopped", channel, exc_info=True
+                )
+                surface.audit(user, STOP_OPERATION, "error", resources, "stop failed")
+                failed.append("a session did not stop")
+                continue
+            if (result or {}).get("compacting"):
+                # Declined: the session is compacting its context and is still running.
+                surface.audit(user, STOP_OPERATION, "error", resources, "declined while compacting")
+                failed.append("it is compacting its context")
+                continue
+            info = str((result or {}).get("info") or "stopping")
+            surface.audit(user, STOP_OPERATION, "allowed", f"{resources} result={info}")
+            stopped.append(key)
     return stopped, failed

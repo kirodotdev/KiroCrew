@@ -39,6 +39,7 @@ from kiro_crew.env import (
     describe_search_path,
     emit_env,
     expand_spec_args,
+    spec_launch_command,
 )
 from kiro_crew.mcp_cleanup import (
     adopt_copied_launch,
@@ -330,6 +331,18 @@ def _load_scope(path: Path) -> tuple[dict[str, Any], bool]:
     return servers, read and ("mcpServers" in data or not data)
 
 
+def unmerged(path: str) -> bool:
+    """Whether *path*, which gave :func:`_load_scope` no answer, cannot be read or has one now."""
+    try:
+        skip = Path(path).is_fifo() or Path(path).is_char_device()  # never opened: a read can wait
+        data = None if skip else user_json.loads_user_jsonc(Path(path).read_bytes().decode("utf-8"))
+    except OSError:
+        return True
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(data, dict) and isinstance(data.get("mcpServers", None if data else {}), dict)
+
+
 # The keys that belong WITH a stdio ``command``: a server's arguments and its
 # environment are written for one program. The agent entry carries that program as
 # the RESOLVED absolute path the previous pass wrote (``npx`` ->
@@ -470,6 +483,7 @@ class McpSources(NamedTuple):
     #: Per edition server name, the highest-priority file declaring a server under
     #: it and that declaration, for :func:`unused_own_entries`.
     edition_claims: Mapping[str, tuple[Path, dict]] = MappingProxyType({})
+    unanswered: frozenset[str] = frozenset()  #: files ``_load_scope`` got no answer from
 
     @property
     def scopes(self) -> tuple[tuple[str, dict], ...]:
@@ -573,10 +587,10 @@ def _same_launch(entry: dict, spec: dict, *, server: str) -> bool:
 
         if not (isinstance(entry_cmd, str) and entry_cmd):
             return False
-        # Identity, not liveness: _commands_diverged also reports a resolved pin
-        # whose file is gone, and that pin still names this program (the merge
-        # re-resolves it once adopted). Only that branch is exempted here.
-        if _commands_diverged(source_cmd, entry_cmd) and not (
+        # Identity, not liveness: a resolved pin whose file is gone reads as diverged but
+        # still names this program (the merge re-resolves it), so that branch is exempt.
+        # Both sides follow a moved app runtime, as the declaration's comparison does.
+        if _commands_diverged(source_cmd, spec_launch_command(entry_cmd, server=server)) and not (
             _names_a_location(entry_cmd)
             and _basenames_match(entry_cmd, expand_spec_args([source_cmd], server=server)[0])
         ):
@@ -815,6 +829,7 @@ def merge_mcp_sources(config: dict) -> McpSources:
     kirocrew_store = agent_mod._user_dir() / "mcp.json"
     kirocrew_mcp, store_answered = _load_scope(kirocrew_store)
     shared_mcp, answered = _load_scope(agent_mod._kiro_mcp_json())
+    said = {str(kirocrew_store): store_answered, str(agent_mod._kiro_mcp_json()): answered}
     for name, spec in shared_mcp.items():
         if isinstance(spec, dict) and name not in managed_names:
             if _declares_server(spec):
@@ -847,6 +862,7 @@ def merge_mcp_sources(config: dict) -> McpSources:
     extra_shared_mcp: dict[str, dict] = {}
     for scope_global in _extra_mcp_scope_globals():
         scope_shared_mcp, scope_answered = _load_scope(scope_global)
+        said[str(scope_global)] = scope_answered
         answered = answered and scope_answered
         for name, spec in scope_shared_mcp.items():
             if not isinstance(spec, dict):
@@ -1015,6 +1031,7 @@ def merge_mcp_sources(config: dict) -> McpSources:
         managed_names,
         _replaced,
         MappingProxyType(_claims),
+        frozenset(name for name, ok in said.items() if not ok),
     )
 
 
@@ -1109,7 +1126,7 @@ def seed_edition_servers(mcp: dict) -> None:
     pending = {n: s for n, s in agent_mod._extra_mcp_servers().items() if n not in mcp}
     if not pending:
         return
-    store = user_json.load_mcp_servers(agent_mod._user_dir() / "mcp.json")
+    store = user_json.load_mcp_servers(agent_mod._user_dir() / "mcp.json", settled=True)
     for name, shipped in pending.items():
         entry = dict(shipped)
         own = store.get(name)
@@ -1292,9 +1309,8 @@ def _resolve_spec_command(
     *,
     server: str | None = None,
 ) -> tuple[str | None, str]:
-    # Resolution must search the same home/login-expanded values the spec emits.
-    if isinstance(cmd, str):
-        cmd = expand_spec_args([cmd], server=server)[0]
+    # Resolve the home/login-expanded values the spec emits, on the app's current runtime.
+    cmd = spec_launch_command(cmd, server=server)
     return resolve_command(
         cmd, _expand_env_values(env, server=server) if isinstance(env, dict) else env
     )

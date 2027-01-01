@@ -1,5 +1,6 @@
 # A cron child that exited before its timeout is judged by its exit
 
+Summary: A command or script cron run that reaches its `timeout` after its own child (the shell, or the script's launcher) exited, while a process that child started still holds the output, is judged by that exit from the output read so far and kills nothing, the process being left running; a child still running at the timeout and a run with a cancel recorded time out with their group killed as before.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-19
 

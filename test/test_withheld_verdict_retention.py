@@ -39,6 +39,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -82,7 +83,7 @@ def _discover_verdict_steps() -> dict[str, tuple[str, dict]]:
     """
     found: dict[str, tuple[str, dict]] = {}
     for path in sorted(WORKFLOWS.glob("*.yml")):
-        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        doc = load_yaml_file(path)
         if not isinstance(doc, dict):
             continue
         for job_name, job in (doc.get("jobs") or {}).items():

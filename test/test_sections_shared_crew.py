@@ -85,14 +85,11 @@ def test_effective_limits_resolve_auto_and_cap_per_person():
 _NOT_ACTIVE: frozenset[str] = frozenset()
 
 
-def test_every_key_needs_a_restart_and_says_whether_it_is_active():
+def test_every_key_says_whether_it_is_active():
+    """Which keys restart is pinned by ``test_config_live_shared_crew.py``."""
     from dataclasses import fields
 
-    from kiro_crew.config.schema import requires_restart
-
-    assert requires_restart("dashboard.shared_crew")
     for f in fields(sc.SharedCrewConfig):
-        assert requires_restart(f"dashboard.shared_crew.{f.name}"), f.name
         not_active = f.metadata["help"].startswith("Not active in this build yet.")
         assert not_active is (f.name in _NOT_ACTIVE), f.name
         assert "Takes effect" not in f.metadata["help"], f.name

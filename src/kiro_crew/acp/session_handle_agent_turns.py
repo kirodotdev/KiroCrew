@@ -21,7 +21,7 @@ Each function here whose first parameter is ``self`` is an ``AcpSessionHandle`` 
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: none (its eleven fields are class defaults on the handle).
+Instance fields written: none (its twelve fields are class defaults on the handle).
 
 Instance fields read: ``_abandoned_prompt_id``, ``_awaited_responses``, ``_queue``,
 ``_runtime``, ``_session_id``, ``_turn_done``.
@@ -301,6 +301,31 @@ def _take_agent_turn_frames(self: AcpSessionHandle, stale: JsonRpcMessage | None
             return kept
 
 
+def _hold_job_wake_frame(self: AcpSessionHandle, msg: JsonRpcMessage | None) -> bool:
+    """Whether *msg*, read by a KAS compaction request, is a background job's turn; keep it if so.
+
+    ``_kiro/session/compact`` starts no turn: KAS answers it, at once with a refusal
+    while the job's turn runs. Its reader would take that turn's first frames for its
+    own and end with the answer, and nobody would read the rest, a permission request
+    included. So everything from the job's ``turn_start`` on is put aside, apart from the
+    compaction's own answer and status, and :func:`_rearm_agent_turn` hands it on.
+    """
+    if msg is None or msg.method is None or _is_compaction_status(msg):
+        return False
+    if not self._held_job_wake and not any(start is msg for start, _ in self.job_wake_starts):
+        return False
+    self._held_job_wake = (*self._held_job_wake, msg)
+    return True
+
+
+def _is_compaction_status(msg: JsonRpcMessage) -> bool:
+    """Whether *msg* is KAS reporting on a compaction (``summarization_*``)."""
+    update = msg.params.get("update") if isinstance(msg.params, dict) else None
+    meta = update.get("_meta") if isinstance(update, dict) else None
+    kiro = meta.get("kiro") if isinstance(meta, dict) else None
+    return isinstance(kiro, dict) and str(kiro.get("kind", "")).startswith("summarization_")
+
+
 def _rearm_agent_turn(self: AcpSessionHandle) -> None:
     """After a turn ends, look again at what is still queued for a turn the agent began.
 
@@ -309,9 +334,13 @@ def _rearm_agent_turn(self: AcpSessionHandle) -> None:
     ended stopped at its own cycle's end. Taking the queue and putting it back, in
     order, shows each frame to the hook again now that no turn reads, so the first
     one that starts a turn marks it and calls the chat back. Synchronous: no frame
-    can arrive between the take and the put.
+    can arrive between the take and the put. A job's turn a compaction request put aside
+    (:func:`_hold_job_wake_frame`) goes back first, whatever else holds.
     """
     queue = self._queue
+    if self._held_job_wake:
+        _return_job_wake(self)
+        return
     if (
         not isinstance(queue, AgentTurnQueue)
         or queue.on_frame is None
@@ -328,6 +357,30 @@ def _rearm_agent_turn(self: AcpSessionHandle) -> None:
         except asyncio.QueueEmpty:
             break
     for frame in held:
+        queue.put_nowait(frame)
+
+
+def _return_job_wake(handle: AcpSessionHandle) -> None:
+    """Put the job's turn *handle* holds back at the head of its queue, and hand it off.
+
+    Marked here, not by the queue's hook: the store tells that hook of a job's turn only
+    once per start frame, and the turn may have been handed off already when the
+    compaction request came.
+    """
+    held, handle._held_job_wake = handle._held_job_wake, ()
+    queue = handle._queue
+    frames: list[JsonRpcMessage | None] = list(held)
+    while True:
+        try:
+            frames.append(queue.get_nowait())
+        except asyncio.QueueEmpty:
+            break
+    if handle._abandoned_prompt_id is None:
+        background_tasks.STORE.is_job_wake(handle._session_id, held[0])
+        handle._agent_turn_start = held[0]
+        if handle._on_agent_turn is not None:
+            asyncio.get_running_loop().call_soon(_call_agent_turn_callback, handle._on_agent_turn)
+    for frame in frames:
         queue.put_nowait(frame)
 
 

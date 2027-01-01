@@ -12,6 +12,7 @@ this module, and this module never imports it.
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from typing import Any
@@ -276,6 +277,10 @@ async def _monitor_start(
     from kiro_crew.autonudge_authz import authorize_and_add_nudge
     from kiro_crew.monitoring.models import MonitorCreationSurface
 
+    if args.get("deliver") == "events":
+        return await _monitor_watch_events(
+            state, session_key, args, slot=slot, self_arm_ok=self_arm_ok, gated=True
+        )
     svc = get_instance()
     # Not-applied paths RAISE so the wrapper audits them as denied — a plain
     # return here would be derived as ``success`` and corrupt the SEL chain
@@ -386,7 +391,8 @@ async def _monitor_start(
         + (f"; {first_wake}" if first_wake else "")
         + "."
         + cost
-        + " Reply with one line saying the watch is armed, then end your turn — the "
+        + " Go on with other work the request still needs; with none left, "
+        "reply with one line saying the watch is armed and end your turn — the "
         "loop wakes you. When live state shows the exit condition is met, "
         "send ONE final report, then call monitor_stop (or autonudge_stop) in a "
         "later step."
@@ -407,9 +413,15 @@ async def _monitor_watch_events(
     *,
     slot: Any,
     self_arm_ok: bool,
+    gated: bool = False,
+    replacing: str = "",
 ) -> str:
-    """``monitor_watch`` with ``deliver: "events"``: subscribe the calling chat to its pull
-    request on the gateway's ``kirocrew-watch``, with no monitor loop.
+    """``monitor_watch`` with ``deliver: "events"``: the same watch, held as a watch row of
+    the Event service (``events.pr_watch``) on the gateway's ``kirocrew-watch`` instead
+    of a monitor loop. Its first poll asks ``kirocrew-watch`` for the current state
+    (``start: "current"``), after the arm audit and the policy check, so a pull
+    request already red, ready, merged or closed is decided at once, as a monitor's first
+    probe is, on the same read the cursor starts from.
 
     This call is the only way to such a row (``mcp_event_sink`` refuses the generic
     ``subscribe`` for it), so the tool limits that let this call through (the harness's,
@@ -418,17 +430,23 @@ async def _monitor_watch_events(
     (``autonudge_authz.authorize_arm``, the ones ``authorize_and_add_nudge`` makes, asked
     again as the row is saved), a stop retained as evidence on the session, and the
     critical audit before anything is created.
+
+    With *gated*, the call is ``monitor_start`` with ``deliver: "events"``: the row is a
+    gated watch (``events.pr_watch_gated``) that wakes the chat with the owner's message,
+    judged by the ``monitor_start`` ceiling.
     """
     import asyncio
 
     from kiro_crew.autonudge import get_instance
     from kiro_crew.autonudge_authz import audit_arm, authorize_arm
+    from kiro_crew.autonudge_service import event_bridge
     from kiro_crew.autonudge_service.model import _stopped_row_is_replaceable
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
     from kiro_crew.dashboard.mcp_event_sink import binding_of, gateway_owned
+    from kiro_crew.events.api import SOURCE_WATCH
     from kiro_crew.events.mcp_source import Refused
-    from kiro_crew.monitoring.models import DEFAULT_MONITOR_CADENCE_SECS, agent_stop_admits_rearm
+    from kiro_crew.monitoring.models import agent_stop_admits_rearm
     from kiro_crew.scheduling.chat_wakes import conversation_of
 
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
@@ -436,16 +454,17 @@ async def _monitor_watch_events(
         raise _DirectiveDenied(
             _EVENTS_NOT_SET_UP + "MCP event subscriptions are off on this Kiro Crew."
         )
+    tool_name = "monitor_start" if gated else "monitor_watch"
     binding = _structured_binding(session_key)
     if not binding:
-        raise _DirectiveDenied("monitor_watch is not supported from this session type.")
+        raise _DirectiveDenied(f"{tool_name} is not supported from this session type.")
     admission, error, status = authorize_arm(
         state,
         binding,
         initiator_slot_key=binding if self_arm_ok else "",
         source="mcp-directive",
         caller="session-directive",
-        tool_name="monitor_watch",
+        tool_name=tool_name,
     )
     if admission is None:
         raise _DirectiveDenied(f"{_EVENTS_NOT_SET_UP}{error} [status {status}]")
@@ -458,11 +477,13 @@ async def _monitor_watch_events(
         )
     svc = found_svc
 
-    def stop_kept() -> bool:
-        """Whether the session holds a stop a person recorded (``mutations``' rule)."""
+    def own_kept() -> Any:
+        """The chat's own loop when it holds a stop a person recorded (``mutations``' rule)."""
         retained = svc.get_by_slot(binding)
-        return bool(
+        kept = bool(
             retained is not None
+            # A Restart of that very watch is the owner's own re-arm of it.
+            and not (replacing and getattr(retained, "id", "") == replacing)
             and not retained.active
             and not _stopped_row_is_replaceable(retained)
             and not (
@@ -472,9 +493,29 @@ async def _monitor_watch_events(
                 )
             )
         )
+        return retained if kept else None
 
+    def kept_on_slot() -> Any:
+        """A stop a person recorded on the session: its own loop's, else, for the agent's
+        arm, that of any watch on MCP events there, whatever loop holds the chat
+        (``watch_controls.typed_stopped`` and ``typed_stop_promoted`` write that record)."""
+        if replacing:
+            # A Restart is the owner's own: no other stop of theirs in the chat holds it.
+            return None
+        own = own_kept()
+        if own is not None:
+            return own
+        return event_bridge.person_stopped(svc, binding)
+
+    def stop_kept() -> bool:
+        return kept_on_slot() is not None
+
+    if not replacing and event_bridge.unread(svc):
+        # A stop a person kept is not known until the rows are read: the agent's arm is
+        # held, never let over it.
+        raise _DirectiveDenied(_EVENTS_NOT_SET_UP + event_bridge.loading_note(svc))
     if stop_kept():
-        retained = svc.get_by_slot(binding)
+        retained = kept_on_slot()
         raise _DirectiveDenied(
             _EVENTS_NOT_SET_UP
             + "the session's stopped automation is retained as evidence (stop reason: "
@@ -501,21 +542,17 @@ async def _monitor_watch_events(
         chat = conversation_of(slot)
     if chat is None:
         raise _DirectiveDenied(_EVENTS_NOT_SET_UP + "this chat is not saved yet.")
-    target = str(args["target"])
-    # The interval the server reads, spelled out, so one watch is one row whatever the
-    # caller left at its default (the row's id digests its arguments).
-    arguments: dict[str, Any] = {
-        "url": target,
-        "interval_secs": int(args.get("interval_secs") or DEFAULT_MONITOR_CADENCE_SECS),
-    }
-    text = str(args.get("wake_instructions") or "").strip() or (
-        f"The pull request {target} changed. Read it and do what it needs."
-    )
+    if gated:
+        initial, target, interval = await _gated_initial(args, binding)
+        arguments: dict[str, Any] = {"url": target, "start": "current", "interval_secs": interval}
+        text = ""
+    else:
+        initial, target, arguments, text = _typed_initial(args, binding)
     audit_refusal = await audit_arm(
         binding,
         source="mcp-directive",
         caller="session-directive",
-        tool_name="monitor_watch",
+        tool_name=tool_name,
         metadata={"server": EVENTS_WATCH_SERVER, "target": target},
     )
     if audit_refusal:
@@ -532,22 +569,186 @@ async def _monitor_watch_events(
             # Asked again as the row is saved and as its poll starts: the slot still
             # admits the arm, and no stop was kept on the session meanwhile.
             admit=lambda: admission() and not stop_kept(),
+            kind=SOURCE_WATCH,
+            state=initial,
+            restart=replacing,
         )
     except Refused as refused:
         raise _DirectiveDenied(f"{_EVENTS_NOT_SET_UP}{refused.code}: {refused.reason}") from refused
+    if held.get("finished"):
+        # Its first reading decided it: already stopped, with the stop notice sent.
+        return (
+            f"Watch on MCP events {held['id']} on {target} stopped on its first reading: "
+            f"{held['finished']}. Nothing is left to cancel."
+        )
     if held.get("paused"):
-        state_text = f"paused {held['paused']}: no change wakes this chat until then"
+        state_text = f"paused {held['paused']}"
     elif held.get("started"):
-        state_text = f"each change of {target} wakes this chat once"
+        how = "with your message, when a tick needs you" if gated else "as a monitor does"
+        state_text = f"every {arguments['interval_secs']}s, waking this chat {how}"
     else:
-        state_text = "waiting for its first read; changes wake this chat once that read is stored"
+        state_text = "waiting for its first read"
     _surface_arm_success(
         state, slot, f"watch on MCP events {held['id']} on {target} ({state_text})"
     )
+    # A gated row names its pull request: a bare number was resolved from the session log.
+    on = f" on {target}" if gated else ""
     return (
-        f"Watch on MCP events {held['id']} set up on this session: {state_text}. "
+        f"Watch on MCP events {held['id']}{on} set up on this session: {state_text}. "
         'list(kind: "subscriptions") shows it; cancel with its id ends it.'
     )
+
+
+async def restart_events_watch(
+    state: Any, made_by: str, monitor: Any, loop_id: str, interval: int
+) -> str:
+    """Restart, from the popover, a stopped typed watch on MCP events: the same watch armed
+    again on its row, with its settings, through the arm every ``deliver: "events"`` watch
+    takes (``_monitor_watch_events``): its binding checks and its audit. *interval* is the
+    one it was armed with, which names its row. Raises :class:`_DirectiveDenied` in words."""
+    budgets = monitor.budgets
+    args = {
+        "kind": monitor.kind,
+        "target": monitor.target,
+        "objective": monitor.objective,
+        "cadence_secs": interval or monitor.cadence_secs,
+        "max_runtime_secs": budgets.max_runtime_secs,
+        "max_agent_turns": budgets.max_agent_turns,
+        "max_tokens": budgets.max_tokens,
+        "max_provider_errors": budgets.max_provider_errors,
+        "wake_instructions": monitor.wake_instructions,
+        "wake_on_terminal": monitor.wake_on_terminal,
+    }
+    return await _monitor_watch_events(
+        state, made_by, args, slot=None, self_arm_ok=False, replacing=loop_id
+    )
+
+
+def _typed_initial(args: dict[str, Any], binding: str) -> tuple[dict, str, dict, str]:
+    """``monitor_watch``'s row: ``(initial state, target, arguments, wake text)``."""
+    from kiro_crew.events import pr_watch
+    from kiro_crew.events.mcp_source import redacted
+    from kiro_crew.monitoring.models import (
+        DEFAULT_MONITOR_CADENCE_SECS,
+        MonitorBudgets,
+        MonitorCreationSurface,
+        MonitorState,
+    )
+
+    target = str(args["target"])
+    # The interval the server reads, spelled out, so one watch is one row whatever the
+    # caller left at its default (the row's id digests its arguments).
+    arguments: dict[str, Any] = {
+        "url": target,
+        # The first poll sends the current state as one change (``kirocrew-watch``).
+        "start": "current",
+        # The tool's directive names it as a monitor's (``cadence_secs``).
+        "interval_secs": int(
+            args.get("cadence_secs") or args.get("interval_secs") or DEFAULT_MONITOR_CADENCE_SECS
+        ),
+    }
+    # Redacted once, here: the row's instruction and the watch's state keep this copy.
+    text = redacted(str(args.get("wake_instructions") or "").strip())
+    monitor = MonitorState(
+        kind=str(args["kind"]),
+        target=target,
+        objective=str(args["objective"]),
+        created_ts=time.time(),
+        creation_surface=MonitorCreationSurface.DASHBOARD,
+        # The tool spells out every budget; one missing takes the watch's own default.
+        budgets=MonitorBudgets(
+            **{
+                name: int(args[name])
+                for name in (
+                    "max_runtime_secs",
+                    "max_agent_turns",
+                    "max_tokens",
+                    "max_provider_errors",
+                )
+                if args.get(name) is not None
+            }
+        ),
+        cadence_secs=arguments["interval_secs"],
+        wake_instructions=text,
+        wake_on_terminal=bool(args.get("wake_on_terminal") or False),
+    )
+    initial = pr_watch.new_state(monitor)
+    initial["slot"] = binding
+    return initial, target, arguments, text
+
+
+async def _gated_initial(args: dict[str, Any], binding: str) -> tuple[dict, str, int]:
+    """``monitor_start``'s gated row: ``(initial state, pull request URL, interval)``.
+
+    The message and the judge brief are redacted first, as the loop's arm redacts them
+    (``authorize_and_add_nudge``, ``scrubbed_judge_spec``), and the pull request is
+    inferred from what is stored, the session log read off the event loop for a bare
+    ``PR <number>``, as the loop's arm infers it (``autonudge.infer_subject``)."""
+    import asyncio
+
+    from kiro_crew import autonudge
+    from kiro_crew.events import pr_watch_gated
+    from kiro_crew.monitoring import gated_rules as rules
+    from kiro_crew.probes import GH_PR
+    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+
+    if str(args.get("banner") or "").strip():
+        raise _DirectiveDenied(
+            _EVENTS_NOT_SET_UP + "a watch on MCP events shows its wake, not a banner."
+        )
+    now = time.time()
+    message, _ = redact_exfiltration_urls(str(args.get("message") or "").strip())
+    message, _ = redact_credentials(message)
+    if not message:
+        raise _DirectiveDenied(_EVENTS_NOT_SET_UP + "the message is empty.")
+    if len(message) > pr_watch_gated.MESSAGE_CHARS_MAX:
+        raise _DirectiveDenied(
+            _EVENTS_NOT_SET_UP + pr_watch_gated.message_too_long(pr_watch_gated.MESSAGE_CHARS_MAX)
+        )
+    raw_judge = args.get("judge") if isinstance(args.get("judge"), dict) else None
+    judge = autonudge.scrubbed_judge_spec(raw_judge) if raw_judge else None
+    texts = await asyncio.to_thread(autonudge.read_session_texts, message, binding)
+    target = autonudge.infer_subject(message, judge, slot_key=binding, session_texts=texts)
+    monitor = autonudge.infer_monitor(
+        message, now, judge=judge, slot_key=binding, session_texts=texts
+    )
+    if target is None or monitor is None or target.kind != GH_PR:
+        raise _DirectiveDenied(
+            _EVENTS_NOT_SET_UP + "the message names no single GitHub pull request to watch."
+        )
+    if rules.names_a_session(message, judge):
+        raise _DirectiveDenied(_EVENTS_NOT_SET_UP + rules.SESSION_TARGET_REFUSAL)
+    if target.host_key not in ("default", "github.com"):
+        raise _DirectiveDenied(
+            _EVENTS_NOT_SET_UP + f"{target.subject} is not a github.com pull request."
+        )
+    slug, _, number = target.subject.partition("#")
+    url = f"https://github.com/{slug}/pull/{number}"
+    # The holder polls that github.com URL, so the row's own read is pinned there too: a
+    # bare ``PR <number>`` resolves hostless, and the gateway's default ``gh`` host may be
+    # another server holding another repository under the same slug.
+    probe = json.loads(target.message)
+    probe["host"] = "github.com"
+    interval = int(args.get("idle_secs") or 300)
+    monitor.cadence_secs = interval
+    # The tool capped it by default because its replay could not read the session log;
+    # the subject resolved here, so the watch is gated and takes no cap, as the loop's.
+    max_cycles = 0 if args.get("max_cycles_default") else int(args.get("max_cycles") or 0)
+    # Armed now, after the session log was read: a suspend during that read spends nothing.
+    now = time.time()
+    initial = pr_watch_gated.new_state(
+        monitor,
+        row_hint=f"gw{int(now * 1000)}",
+        slot_key=binding,
+        message=message,
+        judge=judge,
+        max_cycles=max_cycles,
+        max_runtime_secs=float(args.get("max_runtime_secs") or 0),
+        probe=json.dumps(probe),
+        now=now,
+    )
+    initial["slot"] = binding
+    return initial, url, interval
 
 
 async def _monitor_watch(
@@ -671,9 +872,14 @@ async def _monitor_update(
     binding = _binding(session_key)
     if not binding:
         raise _DirectiveDenied("monitor_update is not supported from this session type.")
-    loop = svc.get_by_slot(binding)
+    from kiro_crew.autonudge_service import event_bridge
+
+    loop = event_bridge.slot_or_watch(svc, binding)
     if not loop:
-        raise _DirectiveDenied("No active monitor loop on this session to update.")
+        # While watches on MCP events are not read yet, "no loop" is not known.
+        raise _DirectiveDenied(
+            event_bridge.loading_note(svc) or "No active monitor loop on this session to update."
+        )
     if not allow_rearm and not loop.active:
         # SELF-WAKE REVIVAL: a delivered wake can outlive a Stop, so a stopped
         # loop is NOT a wake's to revive -- with one exception the bound-revival
@@ -705,7 +911,7 @@ async def _monitor_update(
     if is_structured_monitor_loop(loop):
         if _structured_binding(session_key) != binding:
             raise _DirectiveDenied("monitor_update is not supported from this session type.")
-        return await _structured_monitor_update(
+        result = await _structured_monitor_update(
             state,
             svc,
             loop,
@@ -713,6 +919,7 @@ async def _monitor_update(
             initiator=binding if self_arm_ok else "",
             producer_is_channel=producer_is_channel,
         )
+        return _with_event_watch(svc, binding, loop.id, result)
     structured_only = sorted(
         set(patch)
         & {
@@ -944,9 +1151,19 @@ async def _monitor_update(
         # The authorizer already audited its own refusal; agree with it.
         raise _DirectiveDenied(f"Failed to update monitor loop: {error}")
     fields = ", ".join(sorted(k for k in patch if k != "active"))
-    return f"Monitor loop {loop.id} updated on this session ({fields})." + (
+    result = f"Monitor loop {loop.id} updated on this session ({fields})." + (
         " The stopped loop has been re-armed." if revived else ""
     )
+    return _with_event_watch(svc, binding, loop.id, result)
+
+
+def _with_event_watch(svc: Any, binding: str, acted_on: str, result: str) -> str:
+    """*result*, and the line naming a watch on MCP events the chat still holds beside the
+    loop just stopped: it is not stopped, and the line says how to reach it."""
+    from kiro_crew.autonudge_service import event_bridge
+
+    beside = event_bridge.other_line(svc, binding, acted_on=acted_on)
+    return f"{result}\n{beside}" if beside else result
 
 
 def _no_loop_message(svc: Any, binding: str) -> str:
@@ -967,9 +1184,14 @@ def _no_loop_message(svc: Any, binding: str) -> str:
     caller's question is whether ITS OWN stop took effect. The keys themselves
     go to the log instead, which no model reads.
     """
+    from kiro_crew.autonudge_service import event_bridge
+
+    # While watches on MCP events are not read yet, "nothing" is not known.
+    loading = event_bridge.loading_note(svc)
+    # ``list_all`` leaves watches on MCP events out: the count stays what it was.
     active = [lp for lp in svc.list_all() if getattr(lp, "active", True)]
     if not active:
-        return "No active auto-nudge loop on this session — nothing to stop."
+        return loading or "No active auto-nudge loop on this session — nothing to stop."
     # SERVER-SIDE ONLY, and the reason this branch logs at all: a miss has two
     # candidate causes — a slot-key spelling the binding lookup does not model,
     # or an arming path that registered a key this session later resolves
@@ -982,12 +1204,13 @@ def _no_loop_message(svc: Any, binding: str) -> str:
         binding,
         ", ".join(sorted(repr(getattr(lp, "slot_key", "")) for lp in active)),
     )
-    return (
+    answer = (
         "NOTHING WAS STOPPED. No auto-nudge loop is bound to this session "
         f"(binding: {binding}), but {len(active)} auto-nudge loop(s) are running on "
         "other sessions. A loop can only be stopped from the session it is bound "
         "to, so this call could not reach them."
     )
+    return f"{answer}\n{loading}" if loading else answer
 
 
 async def _structured_monitor_update(
@@ -1256,10 +1479,12 @@ async def _monitor_stop(
     binding = _binding(session_key)
     if not binding:
         raise _DirectiveDenied("monitor_stop is not supported from this session type.")
-    loop = svc.get_by_slot(binding)
+    from kiro_crew.autonudge_service import event_bridge
+
+    loop = event_bridge.slot_or_watch(svc, binding)
     if not loop:
         return _no_loop_message(svc, binding)
-    return await _stop_resolved_loop(
+    result = await _stop_resolved_loop(
         slot,
         svc,
         binding,
@@ -1267,6 +1492,7 @@ async def _monitor_stop(
         args,
         wake_loop_id=wake_loop_id,
     )
+    return _with_event_watch(svc, binding, loop.id, result)
 
 
 async def _autonudge_stop(
@@ -1289,10 +1515,12 @@ async def _autonudge_stop(
     binding = _binding(session_key)
     if not binding:
         raise _DirectiveDenied("autonudge_stop is not supported from this session type.")
-    loop = svc.get_by_slot(binding)
+    from kiro_crew.autonudge_service import event_bridge
+
+    loop = event_bridge.slot_or_watch(svc, binding)
     if not loop:
         return _no_loop_message(svc, binding)
-    return await _stop_resolved_loop(
+    result = await _stop_resolved_loop(
         slot,
         svc,
         binding,
@@ -1300,3 +1528,4 @@ async def _autonudge_stop(
         args,
         wake_loop_id=wake_loop_id,
     )
+    return _with_event_watch(svc, binding, loop.id, result)

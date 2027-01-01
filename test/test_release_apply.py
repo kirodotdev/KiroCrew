@@ -9,6 +9,7 @@ What is pinned:
   own interpreter with the apply's build context;
 * the wheel route then has the new tree prepare its first start, and only a cancel of
   that child stops the update;
+* the new tree is synced to disk last, before the wheel engine points the link at it;
 * while the engine child runs, both routes' progress lines say how long it has run;
 * the engine step itself runs ``<new python> -I -P -m kiro_crew kas install
   --if-in-use`` through the update's one child spawn, and a nonzero exit is an
@@ -25,6 +26,9 @@ from __future__ import annotations
 import ast
 import asyncio
 import dataclasses
+import errno
+import os
+import stat
 import threading
 from pathlib import Path
 
@@ -205,7 +209,15 @@ class TestWheelRelease:
         assert passed["expected_version"] == "9.9.9"
         assert passed["trusted_env"] is False
         ctx = _BuildContext(trusted_env=False)
+        synced: list[tuple[Path, int]] = []
+        monkeypatch.setattr(
+            release_apply,
+            "_sync_new_tree",
+            lambda tree, _cancel: synced.append((tree, len(prepared))),
+        )
         passed["install_engine"](tmp_path / "crew-venv-9.9.9", ctx)
+        # The whole tree, once nothing writes into it any more.
+        assert synced == [(tmp_path / "crew-venv-9.9.9", 1)]
         [(python, engine_ctx)] = engine_calls
         assert python == tmp_path / "crew-venv-9.9.9" / "bin" / "python3"
         # The apply's own context, plus the step's "still running" line.
@@ -259,6 +271,64 @@ class TestWheelRelease:
         assert len(progress) == 1 and progress[0].startswith("Note: "), progress
         assert progress[0].endswith(expected)
         assert [r.getMessage() for r in caplog.records] == progress
+
+    @pytest.mark.parametrize("refused", [False, True], ids=["synced", "disk-refuses"])
+    def test_the_new_tree_is_on_disk_before_it_is_promoted(self, monkeypatch, tmp_path, refused):
+        tree = tmp_path / "crew-venv-9.9.9"
+        (tree / "bin").mkdir(parents=True)
+        launcher = tree / "bin" / "kirocrew"
+        launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+        synced: set[tuple[int, int]] = set()
+        real_fsync = os.fsync
+
+        def fsync(fd):
+            found = os.fstat(fd)
+            if refused and stat.S_ISREG(found.st_mode):
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+            real_fsync(fd)
+            synced.add((found.st_dev, found.st_ino))
+
+        promoted: list[bool] = []
+
+        def apply(**kwargs):
+            kwargs["install_engine"](tree, _BuildContext())
+            found = os.stat(launcher)
+            promoted.append((found.st_dev, found.st_ino) in synced)
+            return tree
+
+        monkeypatch.setattr(os, "fsync", fsync)
+        monkeypatch.setattr(wheel_engine, "apply_wheel_update", apply)
+        release = release_apply.WheelRelease(
+            channel="stable",
+            feed_base="https://f",
+            artifact_base="https://a",
+            expected_version="9.9.9",
+        )
+        if refused:
+            with pytest.raises(WheelUpdateError, match="could not be put on disk"):
+                release_apply.apply_release(release)
+            assert promoted == []
+        else:
+            assert release_apply.apply_release(release) == tree
+            assert promoted == [True]
+
+    def test_a_cancel_stops_the_sync_before_the_next_files(self, monkeypatch, tmp_path):
+        from kiro_crew.apps import tree_sync
+
+        for i in range(6):
+            (tmp_path / f"f{i}").write_text("x", encoding="utf-8")
+        cancel = release_apply.ApplyCancel()
+        done: list[str] = []
+
+        def sync(path):
+            done.append(path)
+            cancel.set()
+
+        monkeypatch.setattr(tree_sync, "_BATCH", 2)
+        monkeypatch.setattr(tree_sync, "_sync_file", sync)
+        with pytest.raises(release_apply.WheelUpdateCancelled):
+            release_apply._sync_new_tree(tmp_path, cancel)
+        assert len(done) == 2
 
     def test_a_bundle_route_engine_failure_never_promotes(self, monkeypatch, tmp_path):
         promoted: list[bool] = []

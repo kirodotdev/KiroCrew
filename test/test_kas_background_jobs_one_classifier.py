@@ -32,6 +32,8 @@ def _gate(_floor_monkeypatch):
     patch = _floor_monkeypatch.setattr
     patch(crew_mode, "conductor_agents", lambda cfg=None: frozenset({_CONDUCTOR}))
     patch(jobs, "started_turns_on", lambda cfg=None: True)
+    # Its Bot is in Trust (``test_kas_background_jobs_bots.py`` has the other modes).
+    patch(bt, "_bot_worker_without_trust", lambda key, agent: False)
     patch(bt, "_SLACK_BINDINGS", {})
     bt.note_slack_binding(_UNBOUND, bound=False)  # its typed turn ran with no Bot binding
     bt.note_slack_binding(_BOUND, bound=True)  # `!bot` or a channel's Crew agent record
@@ -39,8 +41,7 @@ def _gate(_floor_monkeypatch):
 
 _HEX = "0123456789abcdef0123456789abcdef"
 
-# (key, agent) -> (kind, gets jobs). The gets column is main's answer before the fold:
-# ``chat_gets_jobs`` or the separate native-thread check.
+# (key, agent) -> (kind, gets jobs).
 _EVERY_KIND = [
     ("dashboard:chat-1", "kirocrew", bt.CHAT_PLAIN, True),
     ("dashboard_chat-1", "default", bt.CHAT_PLAIN, True),
@@ -48,7 +49,11 @@ _EVERY_KIND = [
     ("dashboard:chat-1", _CONDUCTOR, bt.CHAT_CONDUCTOR, True),
     ("dashboard:member-ada", "kirocrew", bt.CHAT_BOT, False),
     ("dashboard:member-ada", "kirocrew-mate-conductor", bt.CHAT_BOT, True),  # a Bot's thread
-    ("dashboard:chat-1", "kirocrew-mate-worker", bt.CHAT_BOT, False),
+    ("dashboard:chat-1", "kirocrew-mate-worker", bt.CHAT_WORKER, True),  # its Bot in Trust
+    ("dashboard:chat-1", "kirocrew-mate-conductor", bt.CHAT_BOT, False),
+    ("dashboard:member-ada", "kirocrew-mate-worker", bt.CHAT_BOT, False),
+    ("cron:nightly", "kirocrew-mate-worker", bt.CHAT_BOT, False),
+    ("subagent:abc", "kirocrew-mate-worker", bt.CHAT_BOT, False),
     (_UNBOUND, "default", bt.CHAT_SLACK_THREAD, True),
     (_UNBOUND, "kirocrew", bt.CHAT_SLACK_THREAD, True),
     (_UNBOUND, "kirocrew-worker", bt.CHAT_CHANNEL, False),
@@ -67,6 +72,7 @@ _EVERY_KIND = [
     # A chat that runs one API turn: nobody reads there again once it ends.
     (f"dashboard:resp-{_HEX}", "kirocrew", "one_turn", False),
     (f"dashboard:resp-{_HEX}", "kirocrew-worker", "one_turn", False),
+    (f"dashboard:resp-{_HEX}", "kirocrew-mate-worker", "one_turn", False),
     (f"dashboard:resp-g-{_HEX}", "kirocrew", "one_turn", False),
     (f"dashboard:resp-r-{_HEX}", "kirocrew", "one_turn", False),
     (f"dashboard:oai-chatcmpl-{_HEX}", "kirocrew", "one_turn", False),
@@ -82,7 +88,7 @@ _EVERY_KIND = [
 
 
 @pytest.mark.parametrize(("key", "agent", "kind", "gets"), _EVERY_KIND)
-def test_every_kind_of_chat_gets_jobs_exactly_where_it_did(key, agent, kind, gets):
+def test_every_kind_of_chat_gets_jobs_exactly_where_this_table_says(key, agent, kind, gets):
     assert bt.chat_kind(key, agent) == kind
     assert (kind in bt.JOB_CHAT_KINDS or bt.is_bot_thread(key, agent)) is gets
     # Every caller reads the one rule.

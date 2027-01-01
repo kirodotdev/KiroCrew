@@ -1,0 +1,2 @@
+-5
+The transcript audit reads its rows through history_late_results.saved_rows, the reader that also puts a call's late-saved arguments on its own row, so the audit's own loop that parsed each line and skipped the metadata line is gone.

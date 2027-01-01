@@ -495,6 +495,16 @@ class ResourceWakeDispatcher:
                 pending.texts.append(event.text)
                 pending.chars += len(event.text)
 
+    def set_timing(self, window_secs: float, wakes_per_day: int) -> None:
+        """Take a new coalescing window and daily limit for the windows armed from now.
+
+        A window already armed fires on the delay it was armed with; the limit is
+        read at each fire, so a lower one pauses the next wake past it.
+        """
+        self._window = window_secs
+        self._retry_window = max(window_secs, OWED_RETRY_SECS)
+        self._limit = wakes_per_day
+
     def window_tasks(self) -> list["asyncio.Task[None]"]:
         """The window tasks now pending, for a caller that waits on them."""
         return [p.task for p in self._pending.values() if p.task is not None]

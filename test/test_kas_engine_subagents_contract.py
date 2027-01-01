@@ -73,8 +73,8 @@ def test_replace_names_only_the_engines_tool_where_both_spawn_tools_are_gone():
     assert engine.NAMED_AGENT_SENTENCE in before and "names an agent" not in after
     # The three spawn_run steps become the in-turn steps; the fallback stays named.
     assert engine.ENGINE_STEPS in after
-    assert "Report the dispatch and **END YOUR TURN**" not in after
-    assert "Report the dispatch and **END YOUR TURN**" in before
+    assert "\n2. Report the dispatch" not in after
+    assert "\n2. Report the dispatch" in before
     bullet = next(line for line in after.splitlines() if line.startswith("- `invoke_sub_agent`"))
     assert "These are the ONLY subagent mechanisms" in bullet
     # The spawn tools are named only for a chat whose mount was refused, which keeps them.
@@ -91,11 +91,40 @@ def test_a_prompt_copied_from_an_older_release_names_the_engines_tool_too():
         "`spawn_sub_agents` blocks for inline results; use only if you cannot end the "
         "turn without them."
     )
-    copied = _PROMPT.replace(engine.SPAWN_SUB_AGENTS_SENTENCE, older)
+    step = next(line for line in _PROMPT.splitlines() if line.startswith("2. Report the dispatch"))
+    older_step = (
+        "2. Report the dispatch and **END YOUR TURN**. Only when the spawn receipt says parent "
+        "work is supported may you keep one independent task yourself and first finish at most "
+        "one minute of it. Do not poll or duplicate child work. `spawn_continue` always means "
+        "yield immediately."
+    )
+    first = ', or give writers on one repository their own tree with `isolate: "worktree"`.'
+    assert _PROMPT.count(first) == 1
+    copied = _PROMPT.replace(engine.SPAWN_SUB_AGENTS_SENTENCE, older).replace(step, older_step)
+    copied = copied.replace(first, ".")
     assert engine.SPAWN_RUN_LEAD + older in _render("", copied)
     after = _render("replace", copied)
     assert older not in after and engine.SPAWN_RUN_LEAD not in after
+    assert older_step not in after and engine.ENGINE_STEPS in after
     assert engine.ENGINE_ONLY_SUB_AGENT_SENTENCE in after
+
+
+@pytest.mark.parametrize(
+    ("shipped", "edited"),
+    [
+        ("2. Report the dispatch.", "2. Report the dispatch in the release ticket."),
+        ("for as long as there is any", "for ten minutes at most"),
+        ("always means yield immediately.", "always means yield. Always give me the run ids."),
+        ("serialize overlapping writers", "never run two writers"),
+        ("while any remains.", "while any remains. Post each outcome in the ticket."),
+    ],
+)
+def test_an_orchestration_step_the_person_edited_is_kept(shipped, edited):
+    """The engine's steps replace the shipped three only, in this or an older wording."""
+    assert _PROMPT.count(shipped) == 1
+    copied = _PROMPT.replace(shipped, edited)
+    after = _render("replace", copied)
+    assert edited in after and engine.ENGINE_STEPS not in after
 
 
 def test_crew_renders_todays_contract():

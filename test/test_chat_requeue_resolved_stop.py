@@ -21,6 +21,7 @@ is awaited, and a Stop that lands in that wait must drop the retry.
 from __future__ import annotations
 
 import asyncio
+import inspect
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -330,14 +331,20 @@ async def _run_with_teardown(
         # The retry is already queued: this is the wait the Stop lands in.
         if not landed:
             landed.append(bool(slot._queue))
-            during_teardown(slot, sessions)
+            return during_teardown(slot, sessions)
+
+    async def _reset(*_a, **_kw):
+        pressed = _teardown()
+        if inspect.isawaitable(pressed):
+            await pressed
 
     if arm in _NO_RESET:
         state.sessions.release = MagicMock(side_effect=_teardown)
     else:
-        state.sessions.reset = AsyncMock(side_effect=_teardown)
+        state.sessions.reset = AsyncMock(side_effect=_reset)
     slot.append("user", _MESSAGE, "msg msg-u")
-    await _run_chat(state, slot, _MESSAGE, **run_kwargs)
+    # A task of its own, as in the gateway: a press waits for the turn's runner to end.
+    await asyncio.create_task(_run_chat(state, slot, _MESSAGE, **run_kwargs))
     await _drain(state)
     assert landed == [True]
     return calls, slot
@@ -384,6 +391,45 @@ async def test_a_stop_during_the_teardown_drops_the_queued_retry(tmp_path, monke
     assert [m["content"] for m in slot.messages if m.get("role") == "user"] == [_MESSAGE]
     notices = [m["content"] for m in slot.messages if m.get("role") == "notice"]
     assert notices == ["ℹ️ Auto-continue cancelled — the turn was stopped, nothing was run."]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stopped", [False, True], ids=["run-now", "run-now-then-stop"])
+@pytest.mark.parametrize("arm", ["process-died", "compaction-failed"])
+async def test_a_run_now_during_the_teardown_is_no_stop_of_the_queued_retry(
+    tmp_path, monkeypatch, arm, stopped
+):
+    """The chat still reads as running, so Run now sends a stop, and that moves both counts."""
+    from kiro_crew.dashboard import chat_handlers
+
+    presses: list[asyncio.Task] = []
+
+    async def _press(slot, sessions):
+        key = effective_session_key(slot)
+        sent = asyncio.Event()
+
+        async def _stop_turn(_key, **_kw):
+            sessions.note_stop(key)
+            sent.set()
+            return "idle"
+
+        state = slot._on_message.__self__
+        state.sessions.stop_turn = _stop_turn
+        claim = chat_handlers._claim_run_now(slot)
+        assert slot.queue_promote_by_id(slot._queue[0]["id"])
+        press = chat_handlers._interrupt_claimed_turn(state, slot, key, claim, {})
+        presses.append(asyncio.create_task(press))
+        await sent.wait()
+        if stopped:
+            _session_stop(slot, sessions)
+
+    calls, slot = await _run_with_teardown(tmp_path, monkeypatch, arm, _press)
+    await asyncio.wait_for(asyncio.gather(*presses), 30)
+
+    assert len(calls) == (1 if stopped else 2)
+    assert slot._queue == []
+    dropped = [m for m in slot.messages if "Auto-continue cancelled" in str(m.get("content"))]
+    assert bool(dropped) is stopped
 
 
 @pytest.mark.asyncio

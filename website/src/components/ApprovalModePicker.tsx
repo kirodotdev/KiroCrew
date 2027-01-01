@@ -45,7 +45,7 @@ export type ApprovalModeKey = (typeof APPROVAL_SEGMENTS)[number]['key']
 /** Localized label / tooltip / description for a segment, read at call time.
  *  Static literal keys (no runtime assembly) keep the dead-key and dynamic-key
  *  i18n guards happy. */
-function segmentText(key: ApprovalModeKey): { label: string; desc: string } {
+export function segmentText(key: ApprovalModeKey): { label: string; desc: string } {
   switch (key) {
     case 'trust_reads':
       return {
@@ -78,7 +78,7 @@ function segmentText(key: ApprovalModeKey): { label: string; desc: string } {
 
 /** The one short line under a mode's name. The full text of each mode lives in
  *  Settings > Security > How approvals work, which the menu links to. */
-function segmentLine(key: ApprovalModeKey): string {
+export function segmentLine(key: ApprovalModeKey): string {
   switch (key) {
     case 'trust_reads': return i18nT('components.approvalModePicker.reads_line')
     case 'approve_for_me': return i18nT('components.approvalModePicker.approve_for_me_line')
@@ -579,10 +579,11 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
         }}
         // Return focus to the picker trigger on dismissal instead of dropping
         // it on <body> — unless the dismissal opened the menu, which manages
-        // its own focus (openRef: state would be stale in Radix's callback).
+        // its own focus (openRef: state would be stale in Radix's callback), or the
+        // person is typing: a card that arrives closes the callout by itself.
         onCloseAutoFocus={e => {
           e.preventDefault()
-          if (!openRef.current) triggerBtnRef.current?.focus()
+          if (!openRef.current && !activeElementIsEditable()) triggerBtnRef.current?.focus()
         }}
         onEscapeKeyDown={() => (onNudgeHide ?? onNudgeDismiss)?.()}
         // Dismissal semantics, complete: buttons and ANY menu open dismiss

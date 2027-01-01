@@ -212,6 +212,19 @@ def _log_refusals(refusals: tuple[sandbox_plan.Refusal, ...] | list[sandbox_plan
         logger.warning(refusal.message, *refusal.args)
 
 
+def _carveout_candidates(request: sandbox_plan.SandboxRequest) -> tuple[str, ...]:
+    """The ``extra_writable_dirs`` spellings the plan validates, for the host to probe.
+
+    The namespace plan folds crew-home alias spellings and validates the folded
+    spelling, so the host probes that one; the Seatbelt plan validates them as given.
+    """
+    if request.backend == sandbox_plan.BACKEND_NAMESPACE:
+        aliases = request.crew_home_aliases
+        fold = sandbox_plan.fold_crew_home_alias
+        return tuple(fold(path, aliases) for path in request.extra_writable_dirs)
+    return tuple(request.extra_writable_dirs)
+
+
 def _carveout_probes(candidates: tuple[str, ...]) -> dict[str, sandbox_plan.CarveoutProbe]:
     """What this host says about each absolute write carve-out candidate.
 
@@ -823,6 +836,15 @@ def _live_plan_host(
         )
         if guard not in readonly_ancestor_guards
     )
+    # A literal write deny on the project folder itself makes ``access(W_OK)`` on it
+    # false, and build tools that check it (Gradle 9) refuse to run. Its own guard is
+    # rendered as an unlink deny instead, which still refuses renaming it.
+    folder = request.project_folder
+    roots = (
+        set() if namespace or not folder else {os.path.normpath(folder), os.path.realpath(folder)}
+    )
+    project_root_guards = tuple(g for g in project_ancestor_guards if g in roots)
+    project_ancestor_guards = tuple(g for g in project_ancestor_guards if g not in roots)
     # On the namespace backend, the folder of each app that declares a credential mask,
     # ``apps/<app>``, is pinned AFTER every mask instead of with the other pins before
     # them; the set of pinned folders stays the same. A keep-data uninstall, and an install
@@ -926,7 +948,7 @@ def _live_plan_host(
             app_dir_pins.setdefault(os.path.realpath(guard), guard)
     caller_ancestor_guards = tuple(g for g in caller_ancestor_guards if g not in caller_after_masks)
 
-    carveout_probes = tuple(_carveout_probes(sandbox_plan.carveout_candidates(request)).values())
+    carveout_probes = tuple(_carveout_probes(_carveout_candidates(request)).values())
     operator_paths, operator_exceptions = configured_readonly_layer()
     # Every installed app's folder is read-only too, its ``data/`` writable, except the
     # folder of an app this spawn installs or runs a lifecycle script for. Call-time
@@ -1038,6 +1060,7 @@ def _live_plan_host(
         *install_root_targets,
         *readonly_ancestor_guards,
         *project_ancestor_guards,
+        *project_root_guards,
     ]
     # A symlinked data home gives each sealed checkout root a second, canonical
     # spelling; the installer's carve-out is probed under both.
@@ -1113,6 +1136,7 @@ def _live_plan_host(
         install_root_targets=install_root_targets,
         readonly_ancestor_guards=readonly_ancestor_guards,
         project_ancestor_guards=project_ancestor_guards,
+        project_root_guards=project_root_guards,
         caller_ancestor_guards=caller_ancestor_guards,
         mask_parent_pins=mask_parent_pins,
         git_control_readonly=git_control.readonly,

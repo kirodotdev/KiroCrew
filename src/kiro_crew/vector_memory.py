@@ -539,7 +539,12 @@ def _read_pooled(store: "VectorMemoryStore", sql: str, params: Sequence[object],
     held = getattr(lock, "held_by_current_thread", None)
     if held is None or held() or not store._readers.enabled:
         return _ON_SHARED_CONNECTION
-    if db.in_transaction and lock.acquire(blocking=False):
+    # Read ``in_transaction`` only under the lock. Since SQLite 3.54 it takes the
+    # connection's mutex while this thread holds the GIL, and a statement that calls
+    # a Python function (``memory_lower``) holds that mutex while it waits for the
+    # GIL. When another thread holds the lock, a locked section is running, so the
+    # read goes to the pool.
+    if lock.acquire(blocking=False):
         try:
             if db.in_transaction:
                 return _ON_SHARED_CONNECTION
@@ -1039,7 +1044,7 @@ class VectorMemoryStore:
         offset: int = 0,
         *,
         q: str = "",
-        after_key: str | None = None,
+        after_key: str | bytes | None = None,
         exclude_lessons: bool = False,
         consolidation_columns: bool = False,
     ) -> list[dict]:
@@ -1520,9 +1525,11 @@ class VectorMemoryStore:
         """Whether any active row decodes to RENDERABLE lesson data, ignoring scope."""
         return _lessons.has_any_lesson(self)
 
-    def get_lessons(self, limit: int | None = None, offset: int = 0) -> list[dict]:
-        """Return lesson.* entries ordered by most recently updated."""
-        return _lessons.get_lessons(self, limit, offset)
+    def get_lessons(
+        self, limit: int | None = None, offset: int = 0, *, after_key: str | None = None
+    ) -> list[dict]:
+        """Return lesson.* entries ordered by most recently updated, or by key after one."""
+        return _lessons.get_lessons(self, limit, offset, after_key=after_key)
 
     def count_lessons(self) -> int:
         """Return the number of live lessons without materializing them."""

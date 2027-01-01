@@ -45,6 +45,7 @@ from kiro_crew.apps.manifest import AppManifest, has_stdio_mcp_server, is_module
 from kiro_crew.dashboard.urls import is_loopback
 from kiro_crew.env import emit_env
 from kiro_crew.executors import maintenance_executor
+from kiro_crew.mcp_file_save import read_mcp_text
 from kiro_crew.mcp_provenance import SOURCE_KEY
 from kiro_crew.platform.governance import strip_ungoverned_auto_approve
 from kiro_crew.security import is_sensitive_path
@@ -1340,8 +1341,7 @@ def scrub_backend_mcp_url(app_name: str, unreconciled: list[str] | None = None) 
 def _shared_mcp_names() -> tuple[str, ...]:
     """The server names in the shared file, read once per pass while it is unchanged.
 
-    Read without its lock: the file is replaced whole, and a name found here is looked
-    for again under the lock before anything is removed.
+    The cleanup holds the shared file lock for this check and the following update.
     """
     from kiro_crew.build_reuse import SHARED_MCP_NAMES, reuse_file
 
@@ -1349,9 +1349,9 @@ def _shared_mcp_names() -> tuple[str, ...]:
         SHARED_MCP_NAMES,
         _LEGACY_SHARED_MCP_PATH,
         lambda: tuple(
-            loads_mcp_config(
-                _LEGACY_SHARED_MCP_PATH.read_text(encoding="utf-8"), blank_ok=True
-            ).get("mcpServers", {})
+            loads_mcp_config(read_mcp_text(_LEGACY_SHARED_MCP_PATH), blank_ok=True).get(
+                "mcpServers", {}
+            )
         ),
         weight=lambda names: sum(map(len, names)),
     )
@@ -1370,8 +1370,6 @@ def _scrub_legacy_shared_mcp(app_name: str) -> int:
     try:
         if not _LEGACY_SHARED_MCP_PATH.is_file():
             return 0
-        if not any(name.startswith(prefix) for name in _shared_mcp_names()):
-            return 0
         # Hold the shared file's own lock across read+remove+write: this file can
         # be written concurrently (Kiro IDE, another kiro-cli agent, another
         # Kiro Crew process), and an unlocked stale read-modify-write here would
@@ -1379,9 +1377,9 @@ def _scrub_legacy_shared_mcp(app_name: str) -> int:
         # rename. It is a DIFFERENT sidecar than _mcp_lock's default (that guards
         # kirocrew.json), so pass the legacy path explicitly.
         with _mcp_lock(target=_LEGACY_SHARED_MCP_PATH):
-            data = loads_mcp_config(
-                _LEGACY_SHARED_MCP_PATH.read_text(encoding="utf-8"), blank_ok=True
-            )
+            if not any(name.startswith(prefix) for name in _shared_mcp_names()):
+                return 0
+            data = loads_mcp_config(read_mcp_text(_LEGACY_SHARED_MCP_PATH), blank_ok=True)
             servers = data.get("mcpServers", {})
             stale = [k for k in servers if k.startswith(prefix)]
             if not stale:

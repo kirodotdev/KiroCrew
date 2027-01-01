@@ -281,6 +281,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
     fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
 
     await waitFor(() => expect(api.patchConfig).toHaveBeenCalledWith('agent.acp_backend', 'claude'))
     expect(await screen.findByText('Dashboard loaded')).toBeInTheDocument()
@@ -309,6 +310,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
     fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
     const notice = await screen.findByTestId('other-agent-switch-error')
     expect(notice).toHaveTextContent(sentence)
     expect(notice).not.toHaveTextContent('Could not save the agent choice')
@@ -342,6 +344,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
       )
       fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
       fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
       const notice = await screen.findByTestId('other-agent-switch-error')
       await waitFor(() => expect(scrolled.some(el => el.contains(notice))).toBe(true))
       const wrapper = scrolled.find(el => el.contains(notice))
@@ -369,6 +372,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
     fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
     const notice = await screen.findByTestId('other-agent-switch-error')
     // The save failed; the agent did not. The row still says the agent is ready,
     // and a notice that blamed the agent would leave the reader with two
@@ -394,6 +398,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
     expect(screen.getByTestId('other-agent-switch-error')).toHaveTextContent('Could not save the agent choice.')
     vi.mocked(api.patchConfig).mockResolvedValue({})
     fireEvent.click(screen.getByRole('button', { name: /Use Claude Code/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
     await waitFor(() => expect(api.patchConfig).toHaveBeenCalledTimes(2))
     expect(api.patchConfig).toHaveBeenLastCalledWith('agent.acp_backend', 'claude')
     await waitFor(() => expect(screen.queryByTestId('other-agent-switch-error')).not.toBeInTheDocument())
@@ -431,6 +436,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
     fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
     const notice = await screen.findByTestId('other-agent-switch-error')
     expect(notice).toHaveTextContent('Agent selection was saved, but setup completion could not be recorded. Try again.')
     expect(notice).not.toHaveTextContent('Could not save the agent choice')
@@ -456,6 +462,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
     fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
 
     await waitFor(() => expect(api.patchConfig).toHaveBeenCalledWith('agent.acp_backend', 'claude'))
     expect(await screen.findByText('Dashboard loaded')).toBeInTheDocument()
@@ -475,6 +482,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
     fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
     await screen.findByTestId('other-agent-switch-error')
     expect(api.kirocrewConfig).toHaveBeenCalledTimes(1)
     expect(screen.queryByText('Dashboard loaded')).not.toBeInTheDocument()

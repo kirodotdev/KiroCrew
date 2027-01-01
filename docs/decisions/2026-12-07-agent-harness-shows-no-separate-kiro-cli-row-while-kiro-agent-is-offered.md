@@ -1,5 +1,6 @@
 # Settings > Agent Harness shows no separate Kiro CLI row while Kiro Agent is offered
 
+Summary: Settings > Agent Harness lists no separate Kiro CLI row while Kiro Agent is offered and a Kiro CLI pick would run on KAS; the row returns when Kiro Agent is not offered, and stays while Kiro CLI is the loaded choice or a pick keeps its own v2 launch.
 Decided by: bolichen97 (maintainer)
 Date: 2026-12-07
 

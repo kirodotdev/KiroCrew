@@ -64,6 +64,7 @@ CHECK_TIMEOUT_SECS = 5.0
 
 #: The longest sentence a duplex voice provider may say about itself in Settings.
 MAX_DESCRIPTION_CHARS = 200
+MIN_CONVERSATION_SECS = 120
 #: The longest address of a duplex voice provider's page about itself.
 MAX_URL_CHARS = 300
 
@@ -115,19 +116,24 @@ def registered_tts_names() -> Tuple[str, ...]:
     return _names(_read("tts_providers", ()))
 
 
+#: Core's own duplex voice provider (``duplex_nova.NAME``), which no edition may replace.
+DUPLEX_BUILTIN = "amazon-nova-sonic"
 #: The edition's duplex voice providers as the full bootstrap installed them, for the life of the
 #: process: an edition can not change without a restart. Core has none.
 _duplex: "Tuple[DuplexProvider, ...]" = ()
 
 
 def duplex_providers() -> "Tuple[DuplexProvider, ...]":
-    """The edition's duplex voice providers, in registration order, as they were at boot."""
-    return _duplex
+    """Core's own duplex voice provider, then the edition's as they were at boot."""
+    # Imported here: the config loader imports this module in every process.
+    from kiro_crew.duplex_nova import PROVIDER
+
+    return (PROVIDER, *_duplex)
 
 
 def duplex_provider(name: str) -> "Optional[DuplexProvider]":
-    """The edition's duplex voice provider called *name*, or ``None``."""
-    return next((p for p in _duplex if p.name == name), None)
+    """The duplex voice provider called *name*, or ``None``."""
+    return next((p for p in duplex_providers() if p.name == name), None)
 
 
 def _default(fn_name: str) -> Optional[str]:
@@ -198,12 +204,24 @@ def learn_more_url(provider: Any) -> str:
     return url if named and "@" not in parts.netloc else ""
 
 
+def converses(provider: Any) -> bool:
+    """Whether *provider* is a ``ConversingProvider``: its model can talk with the person by
+    itself. Optional, so one built before it does not."""
+    secs = getattr(provider, "conversation_secs", None)
+    # Shorter than that, one session would be renewed before it is of use.
+    lasts = isinstance(secs, (int, float)) and secs >= MIN_CONVERSATION_SECS
+    can = getattr(provider, "converses", False) is True
+    return can and lasts and callable(getattr(provider, "open_conversation", None))
+
+
 def _checked_duplex(registry: Any) -> "Tuple[DuplexProvider, ...]":
     """*registry*'s duplex voice providers, refused as :func:`validate_speech_registry` does."""
     # Optional, so a registry built before it has none.
     offer = getattr(registry, "duplex_providers", None)
     duplex = tuple(offer() or ()) if callable(offer) else ()
-    _checked_names(duplex, "duplex voice", frozenset({"off"}), "means no provider")
+    _checked_names(
+        duplex, "duplex voice", frozenset({"off", DUPLEX_BUILTIN}), "is core's own or no provider"
+    )
     for provider in duplex:
         # Refused, not cut: the end of the sentence may be the part that says what is kept.
         said = _text(getattr(provider, "description", None), MAX_DESCRIPTION_CHARS + 1)

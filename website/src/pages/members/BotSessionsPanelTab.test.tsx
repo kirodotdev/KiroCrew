@@ -427,6 +427,15 @@ describe('BotSessionsPanelTab app wake', () => {
     expect(screen.getByTestId('bot-session-wake-approve')).not.toHaveClass('bg-accent')
   })
 
+  it('says that the safety check flagged the call', async () => {
+    mountWake(
+      [{ key: 'resp-g-wabc', title: '', agent: 'ada', messages: 1, running: true, pending_approval: true,
+        pending_approval_info: { origin: 'native', request_id: 'r1', request_mid: 'm1', tool: 'Send a message', tool_input: '{}', tool_kind: 'execute', safety_flagged: '1' } }],
+      RUNNING,
+    )
+    expect(await screen.findByTestId('bot-session-wake-approval')).toContainElement(screen.getByTestId('safety-flag'))
+  })
+
   it('names the service a yes covers for the session', async () => {
     mountWake(
       [{ key: 'resp-g-wabc', title: '', agent: 'ada', messages: 1, running: true, pending_approval: true,

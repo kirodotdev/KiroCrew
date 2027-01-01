@@ -10,6 +10,7 @@ of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_answer_tasks``, ``_audit_tasks``, ``_kas_host_auth_logged``,
 ``_kas_host_auth_failure_logged``, ``_kas_served_token_digest``, ``_kas_sign_in_not_renewed``,
+``_kas_organization_blocked``,
 ``_mcp_consent_hooks``, ``_mcp_reattempts``, ``_mcp_sign_in``, ``_mcp_sign_in_apart``,
 ``_mcp_sign_in_ended_hooks``, ``_mcp_sign_in_offers``.
 
@@ -28,6 +29,7 @@ from kiro_crew.acp import kas_mcp_lazy_sign_in as _lazy_sign_in
 from kiro_crew.acp import kas_secret_storage
 from kiro_crew.acp._dispatch import redact_text
 from kiro_crew.acp._dispatch import reject_option_id as _reject_option_id
+from kiro_crew.acp._dispatch import rejects_once as _rejects_once
 from kiro_crew.acp.client import _is_safe_oauth_url, _loggable_request_id
 from kiro_crew.acp.kas_host_auth import (
     HostAuthCallbackError,
@@ -43,10 +45,13 @@ from kiro_crew.acp.mcp_session_report import NAME_CAP, sanitize_sink_text
 from kiro_crew.acp.runtime_wire import AcpRuntimeStdinStalled
 from kiro_crew.acp.session_handle import AcpRuntimeDead
 from kiro_crew.acp.types import (
+    ACP_BACKEND_KAS,
     METHOD_KAS_MCP_RESET_SERVER,
     METHOD_MCP_OAUTH_REQUEST,
     JsonRpcMessage,
+    rejection_reason_meta,
 )
+from kiro_crew.deny_notice import DENY_CAUSE_UNROUTABLE, host_reject_reason
 from kiro_crew.metrics.events import CHILD_PERMISSION_DENIED, emit_counter
 
 if TYPE_CHECKING:
@@ -216,8 +221,17 @@ async def _answer_unroutable_permission(
     """
     params = msg.params if isinstance(msg.params, dict) else {}
     option_id = _reject_option_id(params)
+    result: dict[str, Any]
     if option_id is not None:
         result = {"outcome": {"outcome": "selected", "optionId": option_id}}
+        if self.acp_backend == ACP_BACKEND_KAS and _rejects_once(params, option_id):
+            why = {
+                "roster_overflow_auto_reject": "more helper sessions are open than it can track",
+                "workflow_sink_error": "its workflow handling failed on this request",
+            }.get(reason, "no open session reads requests from the session that asked")
+            result["_meta"] = rejection_reason_meta(
+                host_reject_reason(why, cause=DENY_CAUSE_UNROUTABLE)
+            )
     else:
         result = {"outcome": {"outcome": "cancelled"}}
     tool_call = params.get("toolCall")
@@ -412,6 +426,9 @@ async def _answer_host_request(
         reason = str(exc)
         # Before the answer goes out: the engine's own error for the turn follows it.
         self._kas_sign_in_not_renewed = isinstance(exc, HostSignInNotRenewed)
+        self._kas_organization_blocked = (
+            isinstance(exc, HostSignInNotRenewed) and exc.organization_blocked
+        )
         if self._kas_host_auth_failure_logged != reason:
             self._kas_host_auth_failure_logged = reason
             logger.warning(
@@ -436,7 +453,7 @@ async def _answer_host_request(
         return
     # A served callback ends the failure run, so the next failure warns again.
     self._kas_host_auth_failure_logged = None
-    self._kas_sign_in_not_renewed = False
+    self._kas_sign_in_not_renewed = self._kas_organization_blocked = False
     if digest is not None:
         self._kas_served_token_digest = digest
     if not self._kas_host_auth_logged:

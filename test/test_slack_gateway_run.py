@@ -31,6 +31,7 @@ from slack_gateway_helpers import (
     _mock_context_builder,
     _mock_dashboard_state,
     _mock_sessions,
+    _record_threshold_requests,
     stop_after_boot,
 )
 
@@ -512,6 +513,8 @@ class TestRunFreezesBootHeap:
             ),
         )
         was_enabled = gc.isenabled()
+        # run() raises the gen-2 threshold; restored below so this worker's GC stays as it was.
+        threshold = gc.get_threshold()
         # What the gateway's console-script entry leaves it in during the boot import.
         gc.disable()
         kiro_crew.shutdown_event.set()
@@ -532,26 +535,32 @@ class TestRunFreezesBootHeap:
             assert gc.isenabled(), "cyclic GC must be back on once boot is done"
         finally:
             kiro_crew.shutdown_event.clear()
+            gc.set_threshold(*threshold)
             if was_enabled:
                 gc.enable()
         return freezes
 
     @pytest.mark.asyncio
     async def test_dashboard_boot_freezes_once_after_the_dashboard_binds(self, monkeypatch):
+        before = gc.get_threshold()
         orch = _make_orchestrator()
         freezes = await self._run_and_record_freezes(orch, monkeypatch)
         # Exactly once, after _init_dashboard was awaited, and before GC is re-enabled.
         assert freezes == [(1, 0, False)]
+        # The boot's threshold change does not outlive the test (no test side effects).
+        assert gc.get_threshold() == before
 
     @pytest.mark.asyncio
     async def test_api_only_boot_freezes_once_after_the_api_server_binds(self, monkeypatch):
+        before = gc.get_threshold()
         orch = _make_orchestrator(no_dashboard=True)
         freezes = await self._run_and_record_freezes(orch, monkeypatch)
         assert freezes == [(0, 1, False)]
+        assert gc.get_threshold() == before
 
 
 class TestRunGcWarmFreeze:
-    """``KIROCREW_GC_WARM_FREEZE``: off changes nothing; on, gen-2 threshold 100 and one warm freeze."""
+    """Gen-2 threshold 100 always; ``KIROCREW_GC_WARM_FREEZE`` on adds one warm freeze."""
 
     @pytest.fixture(autouse=True)
     def _restore_gc(self):
@@ -633,15 +642,19 @@ class TestRunGcWarmFreeze:
         return warm, freezes
 
     @pytest.mark.asyncio
-    async def test_switch_off_freezes_only_at_bind_and_keeps_thresholds(self, monkeypatch):
+    async def test_switch_off_freezes_only_at_bind_and_still_sets_threshold(self, monkeypatch):
         import gc
 
+        from kiro_crew import gc_tuning
+
+        requests = _record_threshold_requests(monkeypatch)
         warm, freezes = await self._boot(monkeypatch, switch=None)
         warm.set()
         for _ in range(3):
             await asyncio.sleep(0)
         assert freezes == [False]
-        assert gc.get_threshold() == (700, 10, 10)
+        assert requests[-1] == (700, 10, gc_tuning.GEN2_THRESHOLD)
+        assert gc.get_threshold()[:2] == (700, 10)
 
     @pytest.mark.asyncio
     async def test_switch_on_sets_threshold_and_freezes_once_after_warm_up(self, monkeypatch):
@@ -649,8 +662,10 @@ class TestRunGcWarmFreeze:
 
         from kiro_crew import gc_tuning
 
+        requests = _record_threshold_requests(monkeypatch)
         warm, freezes = await self._boot(monkeypatch, switch="1")
-        assert gc.get_threshold() == (700, 10, gc_tuning.GEN2_THRESHOLD)
+        assert requests[-1] == (700, 10, gc_tuning.GEN2_THRESHOLD)
+        assert gc.get_threshold()[:2] == (700, 10)
         # Warm-up has not finished: only the bind-time freeze so far.
         assert freezes == [False]
 
@@ -955,6 +970,8 @@ class TestOrphanNoticeRelease:
             mtime_of=lambda _key: None,
             read_messages=MagicMock(return_value=[{"role": "user", "content": "hello"}]),
             _meta_cache=_LRUCache(4),
+            _dir=tmp_path,
+            search_state_lines=lambda _should_stop: None,
         )
         state.sessions.channel_key_for_stem = lambda stem: (
             "slack:1.1" if stem == "slack_1.1" else ""

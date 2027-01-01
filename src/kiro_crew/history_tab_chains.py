@@ -161,7 +161,7 @@ class TabChainReads:
                 try:
                     # By stem, the spelling the listing caches under, so the listing
                     # and this index share one read of the line.
-                    metadata, readable = self._log._read_metadata_status(path.stem)
+                    metadata, readable = self._log.first_line_status(path.stem)
                 except Exception:
                     # A read that raises skips the key, as one reporting unreadable does below.
                     return None

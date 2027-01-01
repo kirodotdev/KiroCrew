@@ -1,5 +1,6 @@
 # Turning YOLO on answers a waiting soft-confirm or override card that YOLO would not have drawn
 
+Summary: When YOLO is turned on and reaches a dashboard chat, a waiting soft-confirm card is approved and a waiting deny-rule override card is answered Allow once, only where a live YOLO would have drawn no card; floors, pins, MCP forms that ask for values, the first AWS account confirmation and cards on a turn YOLO would not have answered stay open (supersedes, in part, the 2026-12-12 irreversible cloud commands entry's line that such a card stays open).
 Decided by: Bolin Chen (bolichen97), maintainer and tech lead
 Date: 2026-12-13
 Supersedes: 2026-12-12-irreversible-cloud-commands-ask-once-under-normal-and-trust-not-yolo.md (in part: its line that a card already open when YOLO is turned on stays open)

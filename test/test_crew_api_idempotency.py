@@ -54,9 +54,14 @@ KEY = "retry-7f3a"
 THING = "/things/{thing_id}"
 
 
+#: Where the tests' clocks start: a moment in 2023. Files are stamped from the clock here,
+#: and a volume that stores no date before 1980 cannot hold a stamp from a clock in 1970.
+_START = 1_700_000_000.0
+
+
 class _Clock:
     def __init__(self) -> None:
-        self.now = 1_000_000.0
+        self.now = _START + 1_000_000.0
 
     def __call__(self) -> float:
         return self.now

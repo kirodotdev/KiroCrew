@@ -1,5 +1,6 @@
 ---
 title: The developer tools live in Settings > Developer, with no Developer Mode switch
+summary: "Shipped in [#24810](https://github.com/kirodotdev/KiroCrew/pull/24810) (`eceb35e995`): `pages/DeveloperPage.tsx` redirects `/developer?tab=` into Settings > Developer (`settings/developerSubs.ts`), `useDevMode` and `shell/nav/developerMode.ts` are gone, and `website/electron/app-menu.js` shows Toggle Developer Tools. Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: iamwhatever
 created: 2026-10-27

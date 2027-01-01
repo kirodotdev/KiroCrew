@@ -632,9 +632,10 @@ async def api_ws_stt(request: web.Request) -> web.StreamResponse:
                 region=cfg.stt.transcribe_region,
                 credential_resolver=resolver,
             )
-            from kiro_crew.transcribe import _use_configured_proxy
+            from kiro_crew.transcribe import _use_configured_proxy, use_waiting_body
 
             await _use_configured_proxy(client, cfg.stt.transcribe_region)
+            use_waiting_body(client)
         except Exception:
             # Invalid profile, bad region, or constructor error. Without
             # this guard the already-prepare()d WS never closes and no
@@ -911,6 +912,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MAX_MODEL_PREPARE_SECS,
         _MODEL_FETCH_TASKS,
         _MODEL_PROGRESS_INTERVAL_SECS,
+        _STOP_LOCAL_BUFFER_BYTES,
         _prepare_timeout_ms,
         _relay_download_progress,
         _spawn_model_fetch,

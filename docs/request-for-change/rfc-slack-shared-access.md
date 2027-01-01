@@ -1,5 +1,6 @@
 ---
 title: Shared Slack access - the owner opts in to let named Slack users drive the Crew as the owner
+summary: "Records the repository owner's 2026-11-05 decision to let named Slack users drive the Crew as the owner. Built in [#30760](https://github.com/kirodotdev/KiroCrew/pull/30760): `slack.shared_access` (default off), built in `config/section_builders.py`. The 2026-11-20 amendment (a shared user opens and drives code channels of their own, with no new switch) is built in [#40181](https://github.com/kirodotdev/KiroCrew/pull/40181), merged 2026-11-23: `_route_message` in `slack/events.py` admits a shared user in a code channel they opened (`slack/code_channels/shared_refusal.py`)."
 status: partial
 author: kyleseaman
 created: 2026-11-05

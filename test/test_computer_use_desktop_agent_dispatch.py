@@ -60,7 +60,7 @@ from kiro_crew.computer_use.types import (
 )
 from kiro_crew.dashboard.handlers import computer_use as cu_api
 from kiro_crew.dashboard.handlers.computer_use import KeystoneFieldRefused, keystone_patch
-from kiro_crew.testing.fake_computer_use import FakeComputerUseBackend
+from kiro_crew.testing.fake_computer_use import FAKE_WINDOW_BOUNDS, FakeComputerUseBackend
 
 PAYLOAD_SCREENSHOT = gate.PAYLOAD_SCREENSHOT
 DESK = "dashboard:chat-1-100"
@@ -445,42 +445,24 @@ def test_a_desktop_launch_names_the_launched_app_for_the_takeover_poll(
 
 
 @pytest.mark.parametrize(
-    "tool, args, session, takes_down",
+    "tool, args",
     [
-        ("computer_launch_app", DRAW, DESK, True),
-        # It opens no window, so the call never names a target.
-        ("computer_launch_app", FILES, DESK, True),
-        ("computer_click", {**FILES, "element_index": 4}, DESK, True),
-        ("computer_get_state", FILES, DESK, False),
-        ("computer_launch_app", DRAW, OTHER, False),
+        ("computer_launch_app", DRAW),
+        ("computer_click", {**FILES, "element_index": 4}),
+        ("computer_get_state", FILES),
     ],
 )
-def test_the_runs_acting_calls_take_down_what_is_drawn_on_a_window(
-    fake, held, monkeypatch: pytest.MonkeyPatch, tool, args, session, takes_down
+def test_the_runs_calls_leave_what_is_drawn(
+    fake, held, monkeypatch: pytest.MonkeyPatch, tool, args
 ) -> None:
-    from kiro_crew.computer_use import desktop_agent
+    from kiro_crew.computer_use.desktop_agent import drawing
 
     _get_state(DESK)
     held.start_run(DESK)
-    acted: list[int] = []
-    drawn = SimpleNamespace(acted=lambda: acted.append(len(_calls(fake, "launch_app"))))
-    monkeypatch.setattr(desktop_agent, "drawings", lambda: drawn)
-    tools.dispatch_tool(tool, args, session_key=session, attested=True)
-    # As the call begins, so before the app is touched, and again when it is over.
-    launched = len(_calls(fake, "launch_app"))
-    assert acted == ([0, launched] if takes_down else [])
-
-
-def test_a_refused_call_takes_nothing_down(fake, held, monkeypatch: pytest.MonkeyPatch) -> None:
-    from kiro_crew.computer_use import desktop_agent
-
-    held.start_run(DESK)
-    held.turn_ended(DESK)
-    acted: list[int] = []
-    drawn = SimpleNamespace(acted=lambda: acted.append(1), run_changed=lambda _run: None)
-    monkeypatch.setattr(desktop_agent, "drawings", lambda: drawn)
-    tools.dispatch_tool("computer_launch_app", DRAW, session_key=DESK, attested=True)
-    assert acted == [] and _calls(fake, "launch_app") == []
+    ends: list[str] = []
+    monkeypatch.setattr(drawing, "_shared", SimpleNamespace(end=lambda *why: ends.append(why[0])))
+    tools.dispatch_tool(tool, args, session_key=DESK, attested=True)
+    assert ends == []
 
 
 def test_another_sessions_launch_names_no_target(fake, held) -> None:
@@ -648,6 +630,19 @@ def test_a_sky_click_counts_for_its_own_window_only(behind) -> None:
 def test_another_background_click_does_not_open_the_real_one(behind, method: str) -> None:
     _click(click_method=method)
     assert NOT_WITH_THE_MOUSE in _click(click_method="global")
+
+
+def test_an_auto_click_that_went_on_to_sky_click_counts_as_tried(
+    behind, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(behind, "point_click_roles", frozenset({"AXButton"}))
+    monkeypatch.setattr(behind, "posts_points", True)
+    monkeypatch.setattr(behind, "window_bounds", lambda _app: FAKE_WINDOW_BOUNDS)
+    monkeypatch.setattr(behind, "point_target", lambda *_, **__: "no control there")
+    monkeypatch.setattr(behind, "under_sky_click", lambda *_: ())
+    _click()
+    assert NOT_WITH_THE_MOUSE not in _click(click_method="global")
+    assert len(_calls(behind, "click")) == 2
 
 
 def test_a_resume_keeps_what_was_tried_and_the_next_ask_starts_empty(behind, held) -> None:

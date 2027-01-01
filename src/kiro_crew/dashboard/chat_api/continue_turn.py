@@ -31,6 +31,7 @@ if TYPE_CHECKING:
         deny_app_slot_access,
         effective_session_key,
         holds_conversation,
+        holds_spoken_row,
         is_gateway_subagent_card,
         is_stop_event_row,
         is_system_notice,
@@ -39,6 +40,7 @@ if TYPE_CHECKING:
         read_bounded_json,
         relay_archive_refusal,
         sel,
+        unspoken_request_rows,
     )
     from kiro_crew.shared_crew.turn_sender import Senders
 
@@ -156,6 +158,15 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
             released = await asyncio.to_thread(crew_pause.release, slot.key)
             queue = list(slot._queue or [])
             owed = any("stopped" in taken.get("fields", []) for taken in released.values())
+            if any(
+                "stopped" in (fields := taken.get("fields", [])) and "ended" not in fields
+                for taken in released.values()
+            ):
+                from kiro_crew.dashboard import pause_cut_note
+
+                # A queued message may run in place of this Continue, as on Resume all.
+                # Not for a turn the person stopped (``ended``).
+                pause_cut_note.mark(slot)
             restored = bool(queue) and all(e.get(RESTORED_QUEUE_KEY) for e in queue)
             if owed and not slot.running:
                 # As on Resume all: the stopped turn goes on before what queued by itself.
@@ -405,11 +416,32 @@ async def continue_slot_turn(
         # `f"dashboard:{slot.key}"`: a channel-born slot's children register
         # under the channel key, and the dashboard-prefixed form silently
         # matches nothing — `_history_key_for`'s own docstring says as much.
+        # After a crash, until the boot registers or refuses this chat's cut runs, a
+        # Resume would repeat their spawn: refused as if they ran. Read before the probe
+        # too: a hold released while it awaits is a run registered after its snapshot.
+        from kiro_crew import subagent_crash_resume
+
+        subs = getattr(state, "subagents", None)
+        held = subagent_crash_resume.holds(subs, effective_session_key(slot))
         subagents_denied = await _subagents_attached_response(
             state, slot, effective_session_key(slot), "continue"
         )
         if replaced is not None and replaced():
             raise SlotContinueRefusal("not found", "slot_not_found", status=404)
+        if subagents_denied is None and (
+            held or subagent_crash_resume.holds(subs, effective_session_key(slot))
+        ):
+            subagents_denied = web.json_response(
+                {
+                    "error": "sub-agents are running",
+                    "code": "slot_subagents_running",
+                    "runs": [],
+                    "queued": [],
+                    "queued_partial": False,
+                    "deliveries_inflight": 0,
+                },
+                status=409,
+            )
         if subagents_denied is not None:
             raise SlotContinueRefusal(
                 "sub-agents are running", "slot_subagents_running", response=subagents_denied
@@ -465,6 +497,19 @@ async def continue_slot_turn(
         from kiro_crew.dashboard.cut_turn import resume_meta, rows_to_continue
 
         turn_rows = rows_to_continue(slot.messages, below_wakes=below_wakes)
+        # In a chat where nobody has spoken yet, the request is a message no person typed (a
+        # webhook's). Its own rows alone say how its turn ran, never those of the message
+        # before it, and one that does not say takes a card's limits. The press adds no
+        # person's rights to it (below): the sender of that text would get them.
+        unspoken_rows = (
+            []
+            if marks.opened or holds_spoken_row(slot.messages)
+            else unspoken_request_rows(turn_rows)
+        )
+        if unspoken_rows:
+            marks = archived_prefix.request_marks(reversed(unspoken_rows), _owner_id, slot)
+            if marks.crew is None:
+                marks = marks._replace(card=True)
         if require_interrupted and not interrupted:
             # session_retry's own refusal: a turn that finished, or that the user
             # ended with Stop, is not a failure to re-run. Continue would carry on
@@ -513,7 +558,9 @@ async def continue_slot_turn(
             # authenticated-human flag that gates session-mutating effects.
             # The request being continued is a Dashboard card's: so is the continuation, with
             # the same limits (the drain reads the mark off the entry).
-            _now = archived_prefix.request_marks(reversed(turn_rows), _owner_id, slot)
+            _now = archived_prefix.request_marks(
+                reversed(unspoken_rows or turn_rows), _owner_id, slot
+            )
             _is_card = _now.card or marks.is_card()
             _card_meta = {card_send.CARD_ORIGIN_META_KEY: True} if _is_card else {}
             from kiro_crew.dashboard.deny_override import (
@@ -523,6 +570,8 @@ async def continue_slot_turn(
             from kiro_crew.shared_crew import turn_sender as _senders
 
             _teammate = bool(directive_teammate_origin) and is_teammate_session(slot)
+            # Who pressed joins the turn's senders, but for a request nobody typed.
+            _presser = directive_teammate_origin if _teammate and not unspoken_rows else ()
             # Everyone whose words the continued turn ran, which it runs again; None
             # when this process cannot name them all (a restart), so no chat mode.
             # A request the older rows could not show may be a teammate's too.
@@ -559,15 +608,18 @@ async def continue_slot_turn(
                     kind=SYNTHETIC_RECOVERY_KIND,
                     payload=resume_payload,
                     meta=_resume_meta,
-                    directive_user_origin=directive_user_origin and not _card_meta,
+                    directive_user_origin=(
+                        directive_user_origin and not (_card_meta or unspoken_rows)
+                    ),
                     directive_owner_origin=(
-                        directive_owner_origin is True and not (_card_meta or _outside)
+                        directive_owner_origin is True
+                        and not (_card_meta or _outside or unspoken_rows)
                     ),
                     directive_teammate_origin=(
                         _senders.UNNAMED
                         if _reached is None
                         else (
-                            _senders.merge(directive_teammate_origin if _teammate else (), _reached)
+                            _senders.merge(_presser, _reached)
                             if not (_card_meta or _outside)
                             else ()
                         )
@@ -579,9 +631,7 @@ async def continue_slot_turn(
                     # starts rests on them too (``turn_sender.RESTS_ON_KEY``).
                     for _item in slot._queue:
                         if _item.get("id") == _queue_id:
-                            _item[_senders.RESTS_ON_KEY] = _senders.merge(
-                                directive_teammate_origin if _teammate else (), _reached
-                            )
+                            _item[_senders.RESTS_ON_KEY] = _senders.merge(_presser, _reached)
 
     # The queue entry is already committed; audit failure must not strand it.
     try:
@@ -621,7 +671,9 @@ def session_start_failure_streak(messages: list[dict]) -> int:
     ``inject`` whose kind begins new work (``_TURN_OPENING_INJECT_KINDS``,
     the mirror of ``INJECT_KIND_OPENS_TURN`` in ``RecoveryCard.tsx``) -- since
     a failure before such a row belongs to a different turn and must not cost
-    this turn its first Resume. A ``recovery`` inject resumes the SAME turn and
+    this turn its first Resume. A typed ``/agent`` switch line (``meta.announced``) stops it
+    too, though the picker's switch notice is walked past: the next start runs
+    on the agent the person just typed, not the one whose starts failed. A ``recovery`` inject resumes the SAME turn and
     is walked past, which is what makes two Resume-separated failures
     consecutive.
 
@@ -649,6 +701,10 @@ def session_start_failure_streak(messages: list[dict]) -> int:
         if role == "inject" and (
             isinstance(meta, dict) and meta.get("injectKind") in _TURN_OPENING_INJECT_KINDS
         ):
+            break
+        # A typed ``/agent`` switch line puts the next start on another agent,
+        # so a failure before it is not that agent's: the count starts over.
+        if role == "assistant" and isinstance(meta, dict) and meta.get("announced") is True:
             break
         if is_gateway_subagent_card(m):
             continue
@@ -679,12 +735,25 @@ def unsent_resend(
     error_row, text, meta = record
     # Rows that open, answer or end a turn. Any other row (a preparation chip, a
     # skill load, a wire-only marker, a sub-agent card) is passed over on the way back.
+    # So is a typed ``/agent`` switch line: it answers no turn, and the message
+    # before it still never reached an agent.
     anchor_roles = ("user", "inject", "nudge", "subagent", "assistant", "tool", "error")
+
+    def _typed_switch(m: dict) -> bool:
+        meta = m.get("meta")
+        return (
+            isinstance(meta, dict)
+            and meta.get("announced") is True
+            and is_system_notice(m.get("role"), meta)
+        )
+
     anchor = next(
         (
             m
             for m in reversed(messages)
-            if m.get("role") in anchor_roles and not is_gateway_subagent_card(m)
+            if m.get("role") in anchor_roles
+            and not is_gateway_subagent_card(m)
+            and not _typed_switch(m)
         ),
         None,
     )

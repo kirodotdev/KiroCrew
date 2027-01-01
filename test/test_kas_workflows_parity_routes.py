@@ -36,7 +36,7 @@ from kiro_crew.dashboard import server
 from kiro_crew.dashboard.chat_utils import _dequeue_next_message
 from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_MARKER
 from kiro_crew.kas_workflows import router as router_mod
-from kiro_crew.kas_workflows import router_gate, wire
+from kiro_crew.kas_workflows import router_gate, router_launch, wire
 from kiro_crew.kas_workflows.router_base import RunOrigin
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, until_parked
 
@@ -548,6 +548,8 @@ class _Chat(SimpleNamespace):
             "_memory_assignment_from_history": False,
             "workspace": "",
             "agent_kind": "",
+            "workflow_launch": "",
+            "_approve_for_me_missed_restarts": 0,
             "app_agent_owner": "",
             "_app": "",
             "_effort_overlay_clear": False,
@@ -733,10 +735,10 @@ async def test_run_start_fits_the_display_name_to_kas_run_label_rules(kas, tmp_p
 @pytest.mark.parametrize(
     "inputs",
     [
-        {"task": "x" * (router_mod._MAX_LAUNCH_FIELD_CHARS + 1)},
+        {"task": "x" * (router_launch._MAX_LAUNCH_FIELD_CHARS + 1)},
         {"task": "x" * (16 * 1024 + 1)},
-        {"x" * (router_mod._MAX_LAUNCH_FIELD_CHARS + 1): "v"},
-        {f"k{i}": "v" for i in range(router_mod.MAX_LAUNCH_INPUTS + 1)},
+        {"x" * (router_launch._MAX_LAUNCH_FIELD_CHARS + 1): "v"},
+        {f"k{i}": "v" for i in range(router_launch.MAX_LAUNCH_INPUTS + 1)},
     ],
     ids=["value-past-the-field-bound", "value-past-16-kib", "long-name", "one-input-too-many"],
 )

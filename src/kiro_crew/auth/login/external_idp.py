@@ -1,5 +1,8 @@
 """External IdP (enterprise SSO) login via authorization-code against the customer IdP.
 
+Where the browser cannot come back to Kiro Crew, :mod:`.external_idp_device` signs in with
+a code instead, from the same metadata and to the same token.
+
 The portal returns the customer's IdP metadata (issuer, client_id, scopes, etc.); we
 run a standard authorization-code + PKCE flow directly against that IdP's endpoints and
 exchange the code at its token endpoint. ``offline_access`` is ensured in scope so a
@@ -11,6 +14,7 @@ so KAS classifies it as enterprise governance and emits the EXTERNAL_IDP TokenTy
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import urllib.parse
@@ -20,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 
 import aiohttp
 
+from kiro_crew import kiro_cps_hosts
 from kiro_crew.auth.login.endpoints import _REGION_RE, DEFAULT_TOKEN_TTL_SECS, USER_AGENT
 from kiro_crew.auth.store import KasToken
 from kiro_crew.connections.l0_probe import _https_url, _validate_issuer, same_issuer
@@ -44,6 +49,8 @@ class ExternalIdpMetadata:
     token_endpoint: str
     login_hint: str | None = None
     audience: str | None = None
+    # "" when the provider names no usable one: it has no sign-in with a code.
+    device_authorization_endpoint: str = ""
 
     def with_offline_access(self) -> str:
         """Return scopes guaranteed to include offline_access (for refresh tokens)."""
@@ -112,6 +119,32 @@ _MAX_FIELD_LEN = 1024
 _MAX_DISCOVERY_BYTES = 1024 * 1024
 
 
+def check_partition(typed_region: str, named_region: str) -> None:
+    """Refuse a hand-off whose Region is in another AWS partition than the typed one.
+
+    *typed_region* is the Region typed on the organization form ("" = none typed);
+    *named_region* is the one the sign-in page answered with, "" counting as
+    commercial, so a typed GovCloud Region needs the page to confirm it. A named
+    value that is not a Region counts as none, and is never echoed.
+    """
+    if not _REGION_RE.fullmatch(named_region):
+        named_region = ""
+    if not typed_region or kiro_cps_hosts.is_govcloud(named_region) == kiro_cps_hosts.is_govcloud(
+        typed_region
+    ):
+        return
+    if not named_region:
+        raise ExternalIdpAuthError(
+            f"Kiro could not confirm that your organization is in {typed_region}. Check "
+            "the Region and your work e-mail, then try again."
+        )
+    raise ExternalIdpAuthError(
+        f"Your organization was found in {named_region}, but you typed "
+        f"{typed_region}. Leave Region empty, or enter the Region your organization "
+        "uses together with your work e-mail."
+    )
+
+
 def handoff_from_callback(query: Mapping[str, str]) -> PortalIdpHandoff:
     """Parse the portal's external_idp callback leg; raises on a missing or bad field."""
     raw_issuer = query.get("issuer_url")
@@ -164,7 +197,7 @@ async def discover(
     async with session.get(
         url,
         headers={"User-Agent": USER_AGENT},
-        proxy=resolve_proxy(url),
+        proxy=await asyncio.to_thread(resolve_proxy, url),
         allow_redirects=False,
     ) as resp:
         if resp.status != 200:
@@ -194,6 +227,11 @@ async def discover(
         except ValueError as err:
             raise ExternalIdpAuthError(str(err)) from err
     authorization_endpoint, token_endpoint = endpoints
+    device_endpoint = doc.get("device_authorization_endpoint")
+    try:
+        device_endpoint = _https_url(device_endpoint, "device_authorization_endpoint")
+    except ValueError:
+        device_endpoint = ""  # Only the sign-in with a code needs it.
     return ExternalIdpMetadata(
         issuer_url=handoff.issuer_url,
         client_id=handoff.client_id,
@@ -202,6 +240,9 @@ async def discover(
         token_endpoint=token_endpoint,
         login_hint=handoff.login_hint,
         audience=handoff.audience,
+        device_authorization_endpoint=(
+            device_endpoint if len(device_endpoint) <= _MAX_URL_LEN else ""
+        ),
     )
 
 
@@ -234,7 +275,11 @@ async def exchange_code(
             data = await resp.json()
         except (aiohttp.ClientError, ValueError) as err:
             raise ExternalIdpAuthError("token exchange returned an undecodable body") from err
+    return token_from_answer(data, meta)
 
+
+def token_from_answer(data: object, meta: ExternalIdpMetadata) -> KasToken:
+    """The token of a token endpoint's successful answer, however the sign-in was made."""
     if not isinstance(data, dict):
         raise ExternalIdpAuthError("token exchange returned a non-object body")
     access_token = data.get("access_token")
@@ -242,14 +287,18 @@ async def exchange_code(
         raise ExternalIdpAuthError("token exchange returned no access token")
     try:
         expires_in = int(data.get("expires_in") or DEFAULT_TOKEN_TTL_SECS)
-    except (TypeError, ValueError) as err:
+        expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
+    except (TypeError, ValueError, OverflowError) as err:
         raise ExternalIdpAuthError("token exchange returned a non-numeric expiry") from err
+    refresh_token = data.get("refresh_token")
+    if refresh_token is not None and not isinstance(refresh_token, str):
+        raise ExternalIdpAuthError("token exchange returned a refresh token that is not text")
     return KasToken(
         access_token=access_token,
-        expires_at=datetime.now(timezone.utc) + timedelta(seconds=expires_in),
+        expires_at=expires_at,
         provider="ExternalIdp",
         identity="external_idp",
-        refresh_token=data.get("refresh_token"),
+        refresh_token=refresh_token,
         auth_method="external_idp",
         client_id=meta.client_id,
         token_endpoint=meta.token_endpoint,

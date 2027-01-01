@@ -1791,8 +1791,11 @@ def test_only_a_save_of_a_written_page_can_start_a_check():
         )
     )
     assert users == [
+        # a decision card's picture: the same browser, a document of the gateway's own
+        "dashboard/decision_card_picture.py",
         "dashboard/handlers/agent_panel_dashboard.py",
         "dashboard/handlers/agent_panel_snapshot.py",
+        "dashboard/handlers/decision_cards.py",
         "dashboard/handlers/member_dashboard_fields.py",
         "dashboard_page_image.py",
         "dashboard_verify.py",

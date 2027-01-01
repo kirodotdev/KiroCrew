@@ -1194,8 +1194,12 @@ class TestNeverOpenedBot:
         from kiro_crew.channel_host import deliver as deliver_mod
         from kiro_crew.dashboard import slot_approval_seed
 
-        seat = SimpleNamespace(key="chat-7-1", _trust=True, _member_approval_seeded=True)
-        restored = SimpleNamespace(key="chat-8-1", _trust=False, _member_approval_seeded=False)
+        seat = SimpleNamespace(
+            key="chat-7-1", _trust=True, _member_approval_seeded=True, _member_approval_from="trust"
+        )
+        restored = SimpleNamespace(
+            key="chat-8-1", _trust=False, _member_approval_seeded=False, _member_approval_from=None
+        )
         slots = {"dashboard:chat-7-1": seat, "dashboard:chat-8-1": restored}
         applied: list[tuple[str, str]] = []
 
@@ -1218,6 +1222,7 @@ class TestNeverOpenedBot:
         state = SimpleNamespace()
         await bot_messaging.settle_channel_seat(state, "dashboard:chat-7-1", fresh=True)
         assert applied == [("chat-7-1", "normal")] and seat._trust is False
+        assert seat._member_approval_from == "trust"  # what a later edit is told from
         # Restored after a restart (no trust kept): the seed is marked done, so the
         # first turn does not give it the Bot's trust; nothing else changes.
         await bot_messaging.settle_channel_seat(state, "dashboard:chat-8-1")

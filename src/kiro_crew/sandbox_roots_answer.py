@@ -1,24 +1,30 @@
 """Refuse a spawn whose hooks folders or data home do not answer, within the resolver's bound.
 
-Both POSIX launchers walk each Kiro home's hooks folder, the configured hooks folder and
-the data home before the plan exists (``realpath``, ``lstat``, ``mkdir``), in this thread
-and with no deadline. A share there that does not answer would hold the spawn for as long
-as the share does, and every later spawn behind it. So the launchers first ask the
-sensitive-path resolver (:func:`kiro_crew.security.paths_resolver._run_resolution_bounded`)
-to resolve each of those folders, spelled as written, in its child and under its deadline,
-and refuse the spawn when that resolution stalled in the filesystem.
+Every launcher walks each Kiro home's hooks folder, the configured hooks folder and the data
+home before the plan exists (``realpath``, ``lstat``, ``mkdir``), and the Windows mask the
+home folder too, in this thread and with no deadline. A share there that does not answer
+would hold the spawn for as long as the share does, and every later spawn behind it. So the
+launchers first ask the sensitive-path resolver
+(:func:`kiro_crew.security.paths_resolver._run_resolution_bounded`) to resolve each of those
+folders, spelled as written, in its child and under its deadline, and refuse the spawn when
+that resolution stalled in the filesystem. On Windows only folders known to be on network
+volumes are probed, because a miss on any other volume cannot refuse the spawn.
 
 This is a check before the walks, not a bound on them: a share that stops answering after
 it answered here still holds the walk.
 
-Only a stall this check saw refuses, and only when the resolver read its child waiting in
-a filesystem syscall at the deadline (Linux's ``/proc``). With no such sample (another OS,
-an unmapped architecture, a child it could not read) a slow child and a hung share look the
-same, so the spawn goes on as before. The cooldown that stall opened then refuses every spawn root
-under the same prefix without asking the share, naming the folder that stalled, until it
-lapses and the roots are asked afresh; a re-probe the resolver defers re-arms it and still
-refuses. A cooldown some other path opened or extended, and a miss that says nothing about
-the share (no free child, a child on the CPU, a child fault), let the spawn go on.
+Only a stall this check saw refuses, and only when the resolver read its child waiting in a
+filesystem syscall at the deadline (Linux's ``/proc``), or, on Windows, which gives no such
+sample, when the folder sits on a network volume (a share, or a drive letter mapped to one),
+where a hung server is what holds a lookup that long. The drive table is read for the folder
+as written, so a local folder that links onto a share counts as local. Elsewhere with no
+sample (a local Windows disk, macOS, an unmapped architecture, a child it could not read) a
+slow child and a hung share look the same, so the spawn goes on as before. The cooldown that
+stall opened then refuses every spawn root under the same prefix without asking the share,
+naming the folder that stalled, until it lapses and the roots are asked afresh; a re-probe
+the resolver defers re-arms it and still refuses. A cooldown some other path opened or
+extended, and a miss that says nothing about the share (no free child, a child on the CPU, a
+child fault), let the spawn go on.
 """
 
 from __future__ import annotations
@@ -49,12 +55,19 @@ def refuse_unless_paths_answer(paths: Iterable[str]) -> list[str]:
     answered. Each path is resolved on its own, so a stall is charged to its own prefix."""
     # Call-time imports: the security package is heavy, and the launchers that call this
     # load before it.
+    from kiro_crew import platform_compat
     from kiro_crew.sandbox_seals import SandboxCeilingUnsealable
     from kiro_crew.security import paths_resolver
     from kiro_crew.security.paths_resolver import PathResolutionStalled, StallCause
 
     answered: list[str] = []
     for path in dict.fromkeys(paths):
+        # Windows cannot identify the syscall behind a missed deadline. Only a network
+        # volume makes that miss actionable; probing any other volume can only open a
+        # cooldown that unrelated path checks then inherit.
+        if platform_compat.IS_WINDOWS and platform_compat.path_volume_is_remote(path) is not True:
+            answered.append(path)
+            continue
         prefix = paths_resolver._stall_prefix(path)
         with paths_resolver._path_resolve_lock:
             before = paths_resolver._path_resolve_degraded.get(prefix)
@@ -67,7 +80,11 @@ def refuse_unless_paths_answer(paths: Iterable[str]) -> list[str]:
                 entry = paths_resolver._path_resolve_degraded.get(exc.prefix)
             # The resolver charges a full-deadline miss it could not sample as a stall too, so
             # a slow child on a busy host would otherwise refuse every spawn under its prefix.
-            seen_stalling = exc.cause == StallCause.FILESYSTEM_STALL and exc.sampled_in_filesystem
+            seen_stalling = exc.cause == StallCause.FILESYSTEM_STALL and (
+                # Windows gives no sample; its drive table names a share without opening it.
+                exc.sampled_in_filesystem
+                or platform_compat.path_volume_is_remote(path) is True
+            )
             with _STALLED_PREFIXES_LOCK:
                 recorded_entry, stalled = _STALLED_PREFIXES.get(exc.prefix, (None, path))
                 # A deferred re-probe re-arms the cooldown the recorded stall earned

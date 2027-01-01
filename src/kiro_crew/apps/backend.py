@@ -49,6 +49,7 @@ from kiro_crew.apps.registry import minimal_env
 from kiro_crew.apps.registry_pipeline.subprocess_env import (
     NPMRC_NOT_READ_HINT,
     isolated_user_config,
+    without_gateway_site_pythonpath,
 )
 from kiro_crew.apps.setup_mask import app_setup_mask_targets, sel_key_locations
 from kiro_crew.config.loader import config_dir
@@ -114,6 +115,8 @@ from kiro_crew.apps.backend_runtime.ports import (  # noqa: E402
 )
 from kiro_crew.apps.backend_runtime.provisioning import (  # noqa: E402
     _deps_tree_stamp_current,
+    _is_asgi_entry,
+    _is_shell_entry,
     provision_app_deps,
 )
 from kiro_crew.apps.backend_runtime.registration import _set_backend_health  # noqa: E402
@@ -271,39 +274,6 @@ def _npm_child_path(node: str, path: str) -> str:
     """
     path = env_wsl.path_without_windows_drives(path)
     return os.pathsep.join(p for p in (path, os.path.dirname(node)) if p)
-
-
-def _is_asgi_entry(entry: Any) -> bool:
-    """Heuristic: check if a Python entry point looks like an ASGI app."""
-    try:
-        content = entry.read_text(encoding="utf-8", errors="replace")
-        return "FastAPI(" in content and "uvicorn" in content.lower()
-    except OSError:
-        return False
-
-
-def _is_shell_entry(entry: Path) -> bool:
-    """Heuristic: is this entry point a shell launcher script?
-
-    True for a ``.sh`` file, or an extensionless file whose first line
-    is a non-Python shebang (e.g. ``bin/<name>`` with
-    ``#!/usr/bin/env bash``). Files with any other extension (``.py``,
-    ``.js``, ...) and python-shebang launchers are NOT shell entries — they
-    keep their existing interpreter branches. The execute bit does not count:
-    a launcher without it (lost in transit, or a noexec mount) is still a shell
-    script, and the exec branch runs it through its shebang interpreter.
-    """
-    name = entry.name
-    if name.endswith(".sh"):
-        return True
-    if "." in name:
-        return False  # some other extension — not a bare launcher
-    try:
-        with open(entry, "rb") as fh:
-            first_line = fh.readline(256)
-    except OSError:
-        return False
-    return first_line.startswith(b"#!") and b"python" not in first_line
 
 
 def _exec_backend_windows_refusal_text(app_name: str, entry_str: str) -> str:
@@ -1204,6 +1174,10 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
         )
         cwd = str(root)
 
+    # The gateway's own package directories on an inherited PYTHONPATH would
+    # reach every Python program the backend starts ahead of its own packages.
+    without_gateway_site_pythonpath(env, cwd)
+
     # Provisioned-deps launch shim: PYTHONPATH entries are not site dirs, so
     # .pth files in the deps tree (editable installs, namespace shims, import
     # hooks) would silently never be processed - packages that rely on them
@@ -1769,10 +1743,13 @@ if _typing.TYPE_CHECKING:
         retire_windows_app_tracking,
     )
     from kiro_crew.apps.backend_runtime.ports import (  # noqa: F401
+        _INCONCLUSIVE_OWNER,
         _PID_ANCESTRY_MAX_DEPTH,
         _PORT_PROBE_TIMEOUT,
         _SPAWN_SURVIVAL_CHECKS,
         _SPAWN_SURVIVAL_INTERVAL,
+        _adopted_owner_live,
+        _adopted_records_locked,
         _exited_root_left_workers,
         _find_free_port,
         _leads_recorded_session,
@@ -1780,12 +1757,19 @@ if _typing.TYPE_CHECKING:
         _pid_is_self_or_descendant_of,
         _port_is_listening,
         _prune_exited_children_locked,
+        _retire_adopted_locked,
+        _retiring_adopted,
         _spawn_attribution_lock,
         _spawn_owns_listener,
         _spawned_children,
         _spawned_job_members,
         _spawned_job_roots,
         _spawned_sessions,
+        _verified_adopted,
+        adopted_backend_apps,
+        backend_process_apps,
+        backend_process_candidates,
+        backends_may_be_running,
         known_backend_owner,
         port_shortage,
         process_ancestry,
@@ -1892,6 +1876,7 @@ if _typing.TYPE_CHECKING:
         _start_backends,
         _take_down,
         _take_down_apps_turned_off_since,
+        boot_latch,
         concurrent,
         list_apps,
         start_enabled_app_backends,

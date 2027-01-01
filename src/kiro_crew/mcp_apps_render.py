@@ -1327,22 +1327,7 @@ async def handle_tool_result(
                 {
                     "session_key": slot_key,
                     "tool_call_id": tool_call_id,
-                    "server": data.get("server", ""),
-                    "tool": data.get("tool", ""),
-                    "html": data.get("html", ""),
-                    "csp": data.get("csp", ""),
-                    "permissions": data.get("permissions", []),
-                    "spool_id": spool_id,
-                    # Callback capability — owner-WS ONLY. The iframe
-                    # replays this on every callback; the model-visible marker
-                    # (spool_id) authorizes nothing without it.
-                    "callback_secret": data.get("callback_secret", ""),
-                    # App-bound tool data — credential/exfil-URL redacted before
-                    # it crosses into the server-authored iframe (the iframe can
-                    # reach its declared CSP origins).
-                    "structured_content": red_structured,
-                    "tool_input": red_input,
-                    "result_content": red_result,
+                    **_frame_fields(data, spool_id, red_structured, red_input, red_result),
                     **({"sub_agent": sub_agent} if sub_agent else {}),
                 },
             )
@@ -1351,3 +1336,72 @@ async def handle_tool_result(
     except Exception:
         logger.warning("mcp-apps render broadcast failed for %s", spool_id, exc_info=True)
     return ToolResultRender(strip_marker(text), app_on_row)
+
+
+def _frame_fields(
+    data: dict[str, Any],
+    spool_id: str,
+    red_structured: Any,
+    red_input: Any,
+    red_result: Any,
+) -> dict[str, Any]:
+    """The render payload's record-derived fields, shared by the live send and
+    :func:`rebuild_frame` so a rebuilt frame cannot drift from a live one."""
+    return {
+        "server": data.get("server", ""),
+        "tool": data.get("tool", ""),
+        "html": data.get("html", ""),
+        "csp": data.get("csp", ""),
+        "permissions": data.get("permissions", []),
+        "spool_id": spool_id,
+        # Callback capability — owner-only delivery. The iframe replays this on
+        # every callback; the model-visible marker (spool_id) authorizes nothing
+        # without it.
+        "callback_secret": data.get("callback_secret", ""),
+        # App-bound tool data — credential/exfil-URL redacted before it crosses
+        # into the server-authored iframe (the iframe can reach its declared CSP
+        # origins).
+        "structured_content": red_structured,
+        "tool_input": red_input,
+        "result_content": red_result,
+    }
+
+
+def rebuild_frame(
+    record: dict[str, Any], spool_id: str, claim_slot_key: str, row_mid: str
+) -> dict[str, Any] | None:
+    """The render payload for a row whose app was claimed, or ``None``.
+
+    For ``POST /api/mcp-apps/rebuild``: a reload, a reopened chat, or an unattended
+    turn whose one live send reached no browser. *record* is the already-loaded and
+    session-checked spool record (``_gate_app_capability_request``).
+
+    Answers only when the record's claim sidecar names *claim_slot_key* (the
+    canonical producing-session key the claim was written under) AND lists
+    *row_mid* among its ``row_ids``. So the rebuild is keyed on the row identity
+    the claim recorded, never on a marker: a marker echoed into another call, a
+    legacy empty sidecar, a claim written without a key and a timestamp-only claim
+    all answer ``None``. Read-only towards the claim: the render-once gate is
+    exactly as before.
+
+    Blocking (a sidecar read and a recursive redaction over a record of up to
+    ``MAX_SPOOL_BYTES``), so call it through ``asyncio.to_thread``.
+    """
+    if not row_mid or len(row_mid) > _MAX_ROW_ID_LEN or not _SPOOL_ID_RE.match(spool_id):
+        return None
+    try:
+        raw = _read_claim_body(str(_spool_dir() / f"{spool_id}.rendered"))
+        owner = json.loads(raw.decode()) if raw is not None else None
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(owner, dict) or owner.get("slot_key") != claim_slot_key:
+        return None
+    if row_mid not in _bounded_row_ids(owner.get("row_ids")):
+        return None
+    return _frame_fields(
+        record,
+        spool_id,
+        _redact_leaves(record.get("structured_content")),
+        _redact_leaves(record.get("tool_input")),
+        _redact_leaves(record.get("result_content")),
+    )

@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from typing import Callable
 
@@ -161,35 +162,11 @@ _SCRATCH_OWNER_ERROR = (
 
 
 def _default_temp_dir() -> str:
-    """``tempfile``'s default directory, re-resolved if the cached one has vanished.
+    """:func:`kiro_crew.live_temp_dir.live_temp_dir`, checked at every script cron run."""
+    # Here, not at the top: mcp-core loads this module and must not load that one.
+    from kiro_crew.live_temp_dir import live_temp_dir
 
-    ``tempfile`` resolves ``dir=None`` from a process-wide cache seeded ONCE
-    from ``TMPDIR``/``TMP``/``TEMP`` -- an ``execve`` snapshot. The gateway's
-    own value can name a per-process scratch directory (``agent_scratch``)
-    inherited from whichever agent session started it: a directory owned by a
-    pid this process is not, which the hourly sweep reclaims once that owner is
-    dead and the tree has been idle for an hour -- exactly what a daily or
-    weekly job's few-second touch guarantees. ``mkstemp`` then raises ``ENOENT``
-    for a file it is trying to CREATE, and the job silently does not run until
-    the gateway restarts. So the directory is checked at every run, not once:
-    the value that was valid at spawn is the one that goes stale.
-
-    A vanished directory is dropped by re-resolving through ``tempfile``'s own
-    candidate chain (a ``None`` cache re-probes each candidate by creating a
-    file in it, so the dead ``TMPDIR`` is skipped and the platform default
-    wins). It is never recreated: a bare ``makedirs`` under the managed scratch
-    root would put back a directory with no owner record, which the sweep
-    leaves in place for a week and then moves into its quarantine -- a leak in
-    place of a skipped run.
-    Nothing in this process can be using a directory that does not exist, so
-    the re-resolution takes nothing from any other ``tempfile`` caller.
-    """
-    current = tempfile.gettempdir()
-    if os.path.isdir(current):
-        return current
-    logger.warning("cron: temp dir %r has vanished; re-resolving the default temp dir", current)
-    tempfile.tempdir = None
-    return tempfile.gettempdir()
+    return live_temp_dir()
 
 
 # A script child inherits its parent's seccomp filter, and seccomp survives fork /
@@ -323,6 +300,26 @@ def _resolve_dial_port() -> int:
     return resolve_serving_port()
 
 
+# The scheduled launcher runs on the gateway's cron thread pool. Keep the run proof
+# here, not in the signed session-key mapping that other callers of this job share.
+_LIVE_SCRIPT_KEYS: dict[str, str] = {}  # process-cache-ok: each run removes its token in finally
+_SCRIPT_KEYS_LOCK = threading.Lock()
+
+
+def live_script_key(token: str, attested_key: str) -> str:
+    """Return the attested key only for a token this gateway gave its running script."""
+    with _SCRIPT_KEYS_LOCK:
+        return attested_key if _LIVE_SCRIPT_KEYS.get(token) == attested_key else ""
+
+
+def retract_script_session_token(token: str) -> None:
+    from kiro_crew.session_token_sig import retract_session_token
+
+    with _SCRIPT_KEYS_LOCK:
+        _LIVE_SCRIPT_KEYS.pop(token, None)
+    retract_session_token(token)
+
+
 def _publish_script_session_token(clean_env: dict[str, str], job_id: str) -> str:
     """Attach the signed token naming ``cron:<job id>`` to a script child's env.
 
@@ -347,6 +344,9 @@ def _publish_script_session_token(clean_env: dict[str, str], job_id: str) -> str
     from kiro_crew.session_token_sig import publish_session_token
 
     token = mint_stub_session_token()
-    publish_session_token(token, f"cron:{job_id}")
+    key = f"cron:{job_id}"
+    publish_session_token(token, key)
     clean_env[STUB_SESSION_TOKEN_ENV] = token
+    with _SCRIPT_KEYS_LOCK:
+        _LIVE_SCRIPT_KEYS[token] = key
     return token

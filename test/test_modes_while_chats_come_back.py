@@ -516,6 +516,34 @@ async def test_a_press_that_is_refused_leaves_the_kept_modes(home, monkeypatch):
     assert [_mode(state, key) for key in (B, C)] == ["trust", "trust"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refused_by", ["the disk", "a Settings save", "their access ended"])
+async def test_a_refused_press_is_undone_on_disk_before_it_is_answered(
+    home, monkeypatch, refused_by
+):
+    """The process is gone right after the answer: no write that was only scheduled runs."""
+    await _previous_process(home, b="trust", c="approve_for_me")
+    admitted = [True]
+
+    async def _refuses(*_args, still, **_kwargs):
+        if refused_by == "the disk":
+            raise OSError("read-only")
+        admitted[0] = refused_by != "their access ended"
+        assert still() is admitted[0]  # as the write asks it
+        return None
+
+    state = next_start(home)
+    monkeypatch.setattr(chat_trust_restart, "_launch_prompt_write", lambda _target: None)
+    monkeypatch.setattr(mode_scope, "teammate_admission", lambda _request: lambda: admitted[0])
+    monkeypatch.setattr(mode_scope, "_write_default", _refuses)
+    seen = {"shown": mode_scope._all_chats_now()} if refused_by == "a Settings save" else {}
+    async with HeldRestore(state, monkeypatch, at=B) as held, _client(state) as client:
+        status, _ = await _post(client, "/api/chat/all-chats-mode", mode="normal", **seen)
+        assert status == {"the disk": 500, "a Settings save": 409}.get(refused_by, 403)
+        assert (_kept(B), _kept(C)) == ("trust", "approve_for_me")
+        await held.go()
+
+
 async def _press_then(home, monkeypatch, second, *, first: str = "trust", before=None) -> list[str]:
     """All chats is set to *first* while B and C are missing, then *second* runs. What the
     chats hold once they are all back. *before* runs ahead of both."""

@@ -41,8 +41,12 @@ from kiro_crew.constants import (
     DENY_CAUSE_POLICY,
     DENY_CAUSE_SURFACE_POLICY,
 )
-from kiro_crew.credential_errors import KIRO_REFUSED_TEXT
-from kiro_crew.deny_notice import DENY_CAUSE_APPROVAL_DEFERRED, host_reject_kwargs
+from kiro_crew.credential_errors import KIRO_PROFILE_GONE_TEXT, KIRO_REFUSED_TEXT
+from kiro_crew.deny_notice import (
+    DENY_CAUSE_APPROVAL_DEFERRED,
+    host_reject_kwargs,
+    person_reject_kwargs,
+)
 from kiro_crew.late_approvals import ApprovalDeferred
 from kiro_crew.llm_helpers import (
     SESSION_NOT_FOUND_GIVE_UP_TEXT,
@@ -354,6 +358,9 @@ class ChannelAgent:
     _pending_approval_id: str = field(default="", repr=False)
     #: The mode whose switch answered the waiting card, ``""`` when a person did.
     _approval_answered_by: str = field(default="", repr=False)
+    # The reason typed with Reject, kept by the approve endpoint as it settles the Future;
+    # the card takes it as its wait ends (``channel_approval_card``).
+    _rejection_reason: str = field(default="", repr=False)
     # The provider's text when the last lost-session verdict was a credential
     # failure ("" otherwise), so the recovery notices can name the real cause.
     _credential_error: str = field(default="", repr=False)
@@ -1475,15 +1482,20 @@ async def _stream_task(
                     # to the shared notice, answer the wire if cancelled
                     # mid-steer); every deny site in this stream names its
                     # cause, and the reader's own Deny below never calls it.
+                    _why = (
+                        "channel agents reach people only through channel posts; "
+                        "direct-to-user messaging tools do not run here"
+                    )
+                    reject_kwargs = host_reject_kwargs(event, _why, cause=DENY_CAUSE_SURFACE_POLICY)
                     await _steer_host_deny(
                         client,
                         event,
-                        "channel agents reach people only through channel posts; "
-                        "direct-to-user messaging tools do not run here",
+                        _why,
                         cause=DENY_CAUSE_SURFACE_POLICY,
                         title=event.text or event.title or "",
+                        reason_sent=bool(reject_kwargs),
                     )
-                    await client.reject_tool(event.request_id)
+                    await client.reject_tool(event.request_id, **reject_kwargs)
                     continue
                 # The PreToolUse gate outranks every approval tier below: YOLO,
                 # channel trust, a command grant and the human card all sit
@@ -1517,14 +1529,16 @@ async def _stream_task(
                     # The gate judged the call itself: a policy verdict, with
                     # the gate's own reason so the class remediation can key
                     # off it (audit above, steer, then reject).
+                    reject_kwargs = host_reject_kwargs(event, _gate_reason)
                     await _steer_host_deny(
                         client,
                         event,
                         _gate_reason,
                         cause=DENY_CAUSE_POLICY,
                         title=event.text or event.title or "",
+                        reason_sent=bool(reject_kwargs),
                     )
-                    await client.reject_tool(event.request_id)
+                    await client.reject_tool(event.request_id, **reject_kwargs)
                     continue
                 # YOLO mode (global) or channel trust — auto-approve.
                 from kiro_crew import person_ask
@@ -1694,15 +1708,22 @@ async def _stream_task(
                     # The reader's notice above says why in the reader's terms;
                     # the model needs the same fact in its own turn, or it
                     # reads a "user denied" and never learns to split the call.
+                    _why = (
+                        f"this {_what} is {len(sanitized_name)} characters and a channel "
+                        f"approval can show at most {_APPROVAL_FIELD_MAX_CHARS}"
+                    )
+                    reject_kwargs = host_reject_kwargs(
+                        event, _why, cause=DENY_CAUSE_APPROVAL_OVERSIZE
+                    )
                     await _steer_host_deny(
                         client,
                         event,
-                        f"this {_what} is {len(sanitized_name)} characters and a channel "
-                        f"approval can show at most {_APPROVAL_FIELD_MAX_CHARS}",
+                        _why,
                         cause=DENY_CAUSE_APPROVAL_OVERSIZE,
                         title=event.text or event.title or "",
+                        reason_sent=bool(reject_kwargs),
                     )
-                    await client.reject_tool(event.request_id)
+                    await client.reject_tool(event.request_id, **reject_kwargs)
                     continue
                 # A host refusing every name grant, or a command whose own text is refused
                 # every time, records a per-command tier that never auto-approves, so the card
@@ -1752,6 +1773,8 @@ async def _stream_task(
                     "base_command": _base_binary or "",
                     "name_grants_refused": "1" if _grants_refused else "",
                 }
+                if getattr(event, "takes_rejection_reason", False) is True:
+                    approval_meta["rejection_reason_accepted"] = "1"
 
                 async def _answered_already(
                     event: Any = event, cmd: str = _cmd, no_profile: bool = _no_profile
@@ -1838,15 +1861,22 @@ async def _stream_task(
                 # before the reject; a reader's Deny is a real decision
                 # kiro-cli's generic result already describes correctly,
                 # so it gets no notice.
+                _why = f"the channel approval card went unanswered for {answer.window}s"
+                reject_kwargs = (
+                    host_reject_kwargs(event, _why, cause=DENY_CAUSE_APPROVAL_TIMEOUT)
+                    if answer.expired
+                    else person_reject_kwargs(event, answer.reason)
+                )
                 if answer.expired:
                     await _steer_host_deny(
                         client,
                         event,
-                        f"the channel approval card went unanswered for {answer.window}s",
+                        _why,
                         cause=DENY_CAUSE_APPROVAL_TIMEOUT,
                         title=event.text or event.title or "",
+                        reason_sent=bool(reject_kwargs),
                     )
-                await client.reject_tool(event.request_id)
+                await client.reject_tool(event.request_id, **reject_kwargs)
 
             elif event.kind == EVENT_COMPLETE:
                 # A turn the backend never finished is not the agent's reply:
@@ -1875,9 +1905,13 @@ async def _stream_task(
         await channel.post(
             agent.id,
             (
-                KIRO_REFUSED_TEXT
-                if getattr(exc, "signed_in_refused", False) is True
-                else "Error: An error occurred while processing. Check logs for details."
+                KIRO_PROFILE_GONE_TEXT
+                if getattr(exc, "kiro_profile_gone", False) is True
+                else (
+                    KIRO_REFUSED_TEXT
+                    if getattr(exc, "signed_in_refused", False) is True
+                    else "Error: An error occurred while processing. Check logs for details."
+                )
             ),
             from_role=agent.role,
             msg_type="system",

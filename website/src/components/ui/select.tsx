@@ -48,7 +48,8 @@ const SelectTrigger = React.forwardRef<
   // / `aria-busy` attrs and the change guard; this only owns the look, so the
   // dimming stays in the primitive instead of a restyle at the call site.
   // `variant="title"`: a borderless trigger that reads as a page title (the memory store switcher).
-  React.ComponentPropsWithoutRef<typeof SelectPrimitive.Trigger> & { busy?: boolean; variant?: 'title' }
+  // `variant="dense"`: for a height set by the caller; the usual padding would cut the text there.
+  React.ComponentPropsWithoutRef<typeof SelectPrimitive.Trigger> & { busy?: boolean; variant?: 'title' | 'dense' }
 >(({ className, children, busy, variant, ...props }, ref) => {
   const own = React.useContext(SelectTriggerRef)
   const setRef = React.useCallback((el: HTMLButtonElement | null) => {
@@ -70,6 +71,7 @@ const SelectTrigger = React.forwardRef<
       '[&>span]:truncate [&>span]:text-left [&>span]:min-w-0',
       busy && 'opacity-40 pointer-events-none',
       variant === 'title' && 'gap-1 rounded-lg border-none bg-transparent py-0 pl-0 pr-1.5 text-[15px] font-semibold leading-5 shadow-none sm:pr-2',
+      variant === 'dense' && 'py-0',
       className
     )}
     {...props}

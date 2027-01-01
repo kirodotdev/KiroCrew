@@ -757,6 +757,18 @@ def test_a_harness_that_signs_in_on_its_own_says_where_its_terminal_is() -> None
             assert host_auth.HOST_TERMINAL_NOTE in text, declaration.backend
 
 
+def test_the_sign_in_steps_are_the_commands_the_remedy_names() -> None:
+    """The panel shows the steps beside the prose, so the two never name two commands."""
+    stepped = [d for d in host_auth.AGENT_AUTH_DECLARATIONS if d.sign_in_steps]
+    assert len(stepped) >= 7
+    for declaration in stepped:
+        assert host_auth.signs_in_separately(declaration.backend), declaration.backend
+        # Codex's prose names its sign-in without the command.
+        if declaration.backend != "codex":
+            for step in declaration.sign_in_steps:
+                assert step in declaration.sign_in_remedy, declaration.backend
+
+
 def test_the_kiro_signed_out_message_tells_the_user_to_send_again() -> None:
     """The signed-out message ends at sending again, not at starting a new chat.
 

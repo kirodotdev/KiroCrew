@@ -11,6 +11,7 @@ import {
   type TransportOutage,
 } from '../api/transportHealth'
 import { isGatewayConnected, subscribeGatewayConnected } from '../utils/errorReport'
+import { gatewayRestartPendingMs } from '../lib/gatewayRestart'
 import { fmtUnit } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
@@ -23,7 +24,8 @@ function causeText(outage: TransportOutage): string {
     case 'rate_limited': return i18nT('components.connectionBanner.cause_rate_limited')
     case 'relay_offline': return i18nT('components.connectionBanner.cause_relay_offline')
     case 'proxy_unavailable': return i18nT('components.connectionBanner.cause_proxy_unavailable', { status: outage.status })
-    case 'network': return i18nT('components.connectionBanner.cause_network')
+    // A restart that this tab asked for drops the connection too.
+    case 'network': return i18nT(gatewayRestartPendingMs() > 0 ? 'components.restartButton.restarting' : 'components.connectionBanner.cause_network')
   }
 }
 

@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew import autonudge_stop_log
-from kiro_crew.autonudge_service import schedule_bridge
+from kiro_crew.autonudge_service import event_bridge, schedule_bridge
 from kiro_crew.autonudge_service.gate import _clear_short_reading_hold
 from kiro_crew.autonudge_service.maintenance import (
     _assert_mutation_lock_owned,
@@ -339,6 +339,36 @@ async def _add_locked(
     admission: _MutationAdmission | None = None,
 ) -> NudgeLoop:
     async with _maintenance_lock(self._base_dir):
+        if not self._mutation_allowed(admission):
+            raise NudgeAdmissionRefused(
+                SERVICE_SHUTTING_DOWN_MESSAGE,
+                reason=NudgeAdmissionReason.SERVICE_SHUTTING_DOWN,
+            )
+        if admission_check is None or admission_check():
+            # A plain dashboard arm runs on the quiet-time schedule while it runs.
+            routed = await schedule_bridge.route(
+                self,
+                slot_key,
+                message,
+                idle_secs=idle_secs,
+                max_cycles=max_cycles,
+                stop_sentinel_path=stop_sentinel_path,
+                max_runtime_secs=max_runtime_secs,
+                banner=banner,
+                gate=gate,
+                judge=judge,
+                watch=watch,
+                replace_existing=replace_existing,
+                replace_stopped=replace_stopped,
+                self_armed=self_armed,
+                loop_id=loop_id,
+                default_patrol=default_patrol,
+                plain_surface=creation_surface == MonitorCreationSurface.DASHBOARD,
+                retire_stale_stop_sentinel=retire_stale_stop_sentinel,
+                admission=admission,
+            )
+            if routed is not None:
+                return routed
         return await self._add_unserialized(
             slot_key,
             message,
@@ -412,6 +442,11 @@ async def _add_unserialized(
         # persist=False: the offloaded write below persists the combined
         # removal+add atomically, avoiding a duplicate blocking save here.
         existing = self._find_by_slot(slot_key)
+        # A row carried to the schedule, or one a loop job replaced, holds no slot: the job
+        # does. It goes in this arm's save, and no check below reads it.
+        hidden = None if schedule_bridge.shown(self, existing) else existing
+        existing = None if hidden is not None else existing
+        replaced_bridge: Any = None
         if existing is None:
             # A bridge loop holds the slot the same way: one loop per slot across stores.
             held = schedule_bridge.view_by_slot(self, slot_key)
@@ -422,9 +457,10 @@ async def _add_unserialized(
                     # A directive re-arm over the bridge loop's stop: the same evidence
                     # rule as below. It holds no default patrol, monitor or credentials.
                     _refuse_retained_stop(held, default_patrol=default_patrol)
-                bridge = schedule_bridge.by_slot(self, slot_key)
-                if bridge is not None:
-                    await bridge.remove(held.id, "replaced")
+                replaced = schedule_bridge.by_slot(self, slot_key)
+                # Left as it is until the new loop is on disk: a failed arm changes
+                # nothing of it (``schedule_bridge.join_loop_jobs`` settles a leftover).
+                replaced_bridge = (replaced, held) if replaced is not None else None
         restore_existing_provider_credentials = False
         detached_timer: Any = None
         # An agent's own create-only arm replaces the gateway's ACTIVE default
@@ -501,6 +537,8 @@ async def _add_unserialized(
             if displaces_default:
                 detached_timer = detach_firing_default_timer(self, existing)
             self.remove_sync(existing.id, persist=False, emit=False)
+        if hidden is not None:
+            self.remove_sync(hidden.id, persist=False, emit=False)
         now = time.time()
         # Scrubbed ONCE, then used for both the stored field and the subject the
         # monitor is built from. Two calls would be two values: the scrub may
@@ -580,6 +618,8 @@ async def _add_unserialized(
             await asyncio.shield(self._start_persistence(payload, admission=admission))
         except BaseException:
             self._loops.pop(loop.id, None)
+            if hidden is not None:
+                self._loops[hidden.id] = hidden
             if existing is not None:
                 self._loops[existing.id] = existing
                 if restore_existing_provider_credentials:
@@ -605,6 +645,18 @@ async def _add_unserialized(
         )
         if not finished:
             self._arm_from_deadline(loop)
+        if replaced_bridge is not None:
+            try:
+                # One whose removal fails wakes nothing and goes at a later fire.
+                await replaced_bridge[0].retire(replaced_bridge[1].id)
+            except Exception:  # noqa: BLE001 - the arm is stored; its leftover goes later
+                logger.warning(
+                    "AutoNudge: loop job %s is not marked replaced (its removal failed)",
+                    replaced_bridge[1].id,
+                    exc_info=True,
+                )
+        if hidden is not None:
+            self._revoke_self_arm_for(hidden)
         if existing is not None:
             # Committed: the displaced row is gone from the store, so its
             # self-arm entry is revoked now, not before the write.
@@ -667,14 +719,17 @@ async def update(
             "judge": judge,
             "watch": watch,
         }
-        return await schedule_bridge.update(
-            bridge,
-            loop_id,
-            {**{k: v for k, v in patch.items() if v is not None}, "fresh_run": fresh_run},
-            expected_generation=expected_generation,
-            expect_fingerprint=expect_fingerprint,
-            precondition=precondition,
-            on_absent=on_absent,
+        return await schedule_bridge.drained(
+            self,
+            schedule_bridge.update(
+                bridge,
+                loop_id,
+                {**{k: v for k, v in patch.items() if v is not None}, "fresh_run": fresh_run},
+                expected_generation=expected_generation,
+                expect_fingerprint=expect_fingerprint,
+                precondition=precondition,
+                on_absent=on_absent,
+            ),
         )
     admission = self._admit_mutation()
     # CANCELLATION SAFETY: same contract as add(). The mutate+persist runs
@@ -1471,14 +1526,19 @@ async def remove(
     bridge = schedule_bridge.by_id(self, loop_id)
     if bridge is not None:
         schedule_bridge.admit(self)
-        return await schedule_bridge.remove(
-            bridge,
-            loop_id,
-            stop_reason,
-            stop_detail,
-            precondition=precondition,
-            on_absent=on_absent,
+        return await schedule_bridge.drained(
+            self,
+            schedule_bridge.remove(
+                bridge,
+                loop_id,
+                stop_reason,
+                stop_detail,
+                precondition=precondition,
+                on_absent=on_absent,
+            ),
         )
+    if stop_reason != "replaced":
+        await schedule_bridge.retired_first(self, loop_id)
     admission = self._admit_mutation()
     return await _run_admitted_transaction(
         self,
@@ -1537,7 +1597,12 @@ async def remove_by_slot(self: AutoNudgeService, slot_key: str) -> NudgeLoop | N
     if bridge is not None:
         schedule_bridge.admit(self)
         view = bridge.by_slot(slot_key)
-        return await bridge.remove(view.id, "session_closed") if view is not None else None
+        if view is None:
+            return None
+        return await schedule_bridge.drained(self, bridge.remove(view.id, "session_closed"))
+    own = self._find_by_slot(slot_key)
+    if own is not None:
+        await schedule_bridge.retired_first(self, own.id)
     lock = _maintenance_lock(self._base_dir)
     async with lock:
         _claim_mutation_lock(lock)
@@ -1558,6 +1623,7 @@ async def remove_by_slot(self: AutoNudgeService, slot_key: str) -> NudgeLoop | N
             _unclaim_mutation_lock(lock)
 
 
+@event_bridge.routed("clear")
 async def clear_terminal_monitor(self: AutoNudgeService, monitor_id: str) -> bool:
     """Remove a structured monitor row ONLY while it is still terminal.
 

@@ -192,15 +192,7 @@ function SafetySwitchesCard() {
                 disabled={readOnly || busy || held}
                 onChange={on => send(HONOUR, on)}
               />
-              {rowExtras(HONOUR, honour, (
-                // The key is read when the agent's config is written at start
-                // (governance.strip_ungoverned_auto_approve), and no config
-                // subscriber rewrites it on a save, so a change waits for a restart.
-                <div data-testid="safety-switch-restart-note" className="flex items-start gap-2 text-[11px] text-muted leading-relaxed">
-                  <Info size={12} className="shrink-0 mt-px" />
-                  <span>{i18nT('pages.settings.securityPanel.safetySwitches.restart_note')}</span>
-                </div>
-              ))}
+              {rowExtras(HONOUR, honour)}
             </div>
           )}
           {view?.degraded && (

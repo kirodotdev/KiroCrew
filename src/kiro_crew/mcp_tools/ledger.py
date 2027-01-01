@@ -72,7 +72,7 @@ def session_ledger_read(name: str, args: dict[str, Any]) -> str:
         state.get(k) for k in ("goal", "phase", "next", "tried", "artifacts")
     ):
         return (
-            "This session has no work ledger yet. Use session_ledger_record "
+            "This session has no ledger yet. Use session_ledger_record "
             "to start one when doing long-horizon work. If recording answers "
             "crew_log_unavailable, the ledger is kept in this session's crew log "
             "and that log is off because KIROCREW_CREW_LOG is set to 0, false, no, "

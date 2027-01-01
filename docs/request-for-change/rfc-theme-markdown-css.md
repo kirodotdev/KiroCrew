@@ -1,5 +1,6 @@
 ---
 title: Theme Markdown styles — a scoped styles/markdown.css and GFM callouts for the Markdown file preview
+summary: "Accepted by a maintainer on 2026-12-29 ([decision](https://github.com/kirodotdev/KiroCrew/pull/61340#issuecomment-8176962943)); phase 1 is in [#61907](https://github.com/kirodotdev/KiroCrew/pull/61907). Answers [#61336](https://github.com/kirodotdev/KiroCrew/issues/61336). Verified at `b8943d23af`: `overrides.css` is the only stylesheet install accepts, and an unknown file such as `styles/markdown.css` is refused (`_classify_theme_file`), the runtime scoper keeps only single compounds on `body`, `button.primary` and six classes (`_selectorAllowed`), and GFM alerts render as plain blockquotes (`REMARK_BASE_PLUGINS`). Proposes a Level 1 `styles/markdown.css` (pack `formatVersion: 2`) that styles the Markdown file preview only, wrapped by the runtime in an `@scope` block rooted at `.mc-markdown` and bounded by `.mc-md-chrome`, behind its own element allowlist, the existing declaration denylist and refusals for hiding and stacking effects, with every kept declaration `!important` and pack paint kept inside the preview without clipping fixed-position chrome; keeps the font-family ban; suspends with High Contrast; and renders the five GFM alert kinds as `.mc-callout` everywhere."
 status: accepted
 author: rnoack
 created: 2026-12-28

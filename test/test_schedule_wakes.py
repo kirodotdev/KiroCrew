@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.channel_host import inbox_worker, wake_receiver, wake_rights
+from kiro_crew.channel_host import chat_gone, inbox_worker, wake_receiver, wake_rights
 from kiro_crew.channel_host.wake_receiver import build
 from kiro_crew.dashboard.handlers import automation as handler
 from kiro_crew.portable_events.store import SqliteStore
@@ -413,14 +413,14 @@ async def test_a_deleted_chat_loses_its_repeating_schedule_a_closed_one_keeps_it
     from kiro_crew.cron_service import removed_runs
 
     monkeypatch.setattr(chat_wakes, "_WAIT_FLOOR_SECS", 0.2)  # flake-ok: the test's own bound
-    monkeypatch.setattr(chat_wakes, "_is_gone", lambda *_a: gone)
+    monkeypatch.setattr(chat_gone, "is_gone", lambda *_a: gone)
     ended_before_waiter: list[bool] = []
     wakes: ChatWakes
 
     async def end_removed(_cron: Any, _job_ids: Any) -> None:
-        ended_before_waiter.append(
-            bool(wakes._waiters) and all(not waiter.done() for waiter in wakes._waiters.values())
-        )
+        # The fire's wake has not ended yet: its pending event is still on disk.
+        assert wakes.pending is not None
+        ended_before_waiter.append(any(row.pending for row in wakes.pending.rows.values()))
 
     monkeypatch.setattr(removed_runs, "end_removed_runs", end_removed)
     chat.answer = NotNow(inbox_worker.NOT_OPEN)
@@ -431,12 +431,14 @@ async def test_a_deleted_chat_loses_its_repeating_schedule_a_closed_one_keeps_it
         job.timeout_secs = 1
         await wakes._fire(job)
         # A deleted chat's event is dropped and its job removed; a closed chat's event
-        # waits (the chat is told once) and its job stays.
+        # waits (the chat is told once) and its job stays. The job leaves the store
+        # before removal finishes (history cleanup still runs off the loop), so the
+        # deleted case waits on the run-ending step, the last one the asserts read.
         await async_wait_until(
             lambda: (
                 CHAT.inbox in (wakes.reader._notes._told or {})
                 if kept
-                else wakes.cron.get_job(made["id"]) is None
+                else wakes.cron.get_job(made["id"]) is None and bool(ended_before_waiter)
             )
         )
         assert [row["id"] for row in await wakes.list(CHAT)] == ([made["id"]] if kept else [])
@@ -458,7 +460,7 @@ async def test_a_restored_chat_keeps_its_repeating_schedule(
         checks.append((state, conversation, late))
         return len(checks) == 1
 
-    monkeypatch.setattr(chat_wakes, "_is_gone", is_gone)
+    monkeypatch.setattr(chat_gone, "is_gone", is_gone)
     chat.answer = NotNow(inbox_worker.NOT_OPEN)
     wakes = await _wakes()
     try:
@@ -493,7 +495,7 @@ async def test_a_trashed_chat_keeps_its_repeating_schedule(
     wakes = await _wakes()
     try:
         made = await wakes.schedule(CHAT, "check", {"every_secs": 3600}, follows=True)
-        await wakes._forget(CHAT, _orch().dashboard_state, 0)
+        await wakes.reader._forget(CHAT, _orch().dashboard_state, 0)
         assert wakes.cron.get_job(made["id"]) is not None
     finally:
         await wakes.stop()
@@ -511,11 +513,11 @@ async def test_a_stray_file_in_trash_does_not_keep_a_gone_chats_schedule(
     trash = session_storage.trash_root()
     trash.mkdir(parents=True)
     (trash / ".DS_Store").write_text("not a batch")
-    monkeypatch.setattr(chat_wakes, "_is_gone", lambda *_a: True)
+    monkeypatch.setattr(chat_gone, "is_gone", lambda *_a: True)
     wakes = await _wakes()
     try:
         made = await wakes.schedule(CHAT, "check", {"every_secs": 3600}, follows=True)
-        await wakes._forget(CHAT, _orch().dashboard_state, 0)
+        await wakes.reader._forget(CHAT, _orch().dashboard_state, 0)
         assert wakes.cron.get_job(made["id"]) is None
     finally:
         await wakes.stop()
@@ -539,12 +541,12 @@ async def test_forgetting_a_gone_chat_keeps_one_shots_and_ends_removed_repeats(
         ended.extend(job_ids)
 
     monkeypatch.setattr(removed_runs, "end_removed_runs", end_removed)
-    monkeypatch.setattr(chat_wakes, "_is_gone", lambda *_a: True)
+    monkeypatch.setattr(chat_gone, "is_gone", lambda *_a: True)
     try:
         repeating = await wakes.schedule(CHAT, "repeat", {"every_secs": 3600}, follows=True)
         one_shot = await wakes.schedule(CHAT, "once", {"at_ts": time.time() + 600}, follows=True)
         assert await wakes.cron.enable_job_async(one_shot["id"], False)
-        await wakes._forget(CHAT, _orch().dashboard_state, 0)
+        await wakes.reader._forget(CHAT, _orch().dashboard_state, 0)
         kept = wakes.cron.get_job(one_shot["id"])
         assert kept is not None and kept.enabled is False
         assert [job.id for job in wakes._jobs_of(CHAT)] == [one_shot["id"]]
@@ -632,7 +634,7 @@ async def test_another_kiro_event_reaches_the_same_receiver(
         # Signed, so no outside policy is asked; a third party's text stays untrusted.
         assert chat.taken[0]["signed"] is True and chat.taken[0]["crew"] is False
         await wakes.send(CHAT, event)  # again, as after a crash
-        await async_wait_until(lambda: "evt_sub_1_42" in wakes._done)
+        await async_wait_until(lambda: not wakes.reader.reading(CHAT))
         assert len(chat.taken) == 1
     finally:
         await wakes.stop()
@@ -829,7 +831,7 @@ def test_the_tool_sends_one_copy_of_its_arguments(monkeypatch: pytest.MonkeyPatc
     )
     args = {"text": "check", "in_seconds": 60}
     assert tools._call("schedule", args) == "ok"
-    assert sent == [{"op": "schedule", "tool": "schedule", "args": args}]
+    assert sent == [{"op": "schedule", "tool": "schedule", "args": args, "tool_call_id": ""}]
 
 
 def test_the_tools_arguments_are_checked_and_stay_as_sent() -> None:
@@ -865,7 +867,7 @@ async def test_the_route_acts_on_the_copy_it_checked(key: None) -> None:
             self.made: list[str] = []
 
         async def schedule(
-            self, chat: Any, text: str, when: Any, *, follows: bool, lends: Any
+            self, chat: Any, text: str, when: Any, *, follows: bool, lends: Any, agents_of: Any
         ) -> dict:
             self.made.append(text)
             return {"id": "j", "next": time.time() + 60}
@@ -950,7 +952,7 @@ async def test_an_ambiguous_send_keeps_its_occurrence_for_the_next_fire(
         real = wakes._open
         wakes._open = lambda: _Refusing()  # type: ignore[method-assign]
         await wakes._fire(job)
-        first = wakes._pending[job.id]
+        first = wakes.pending.row(job.id).pending
         wakes._open = real  # type: ignore[method-assign]
         job.last_run_ts = (job.last_run_ts or 0) - 600  # a later fire, in another minute
         await asyncio.wait_for(wakes._fire(job), default_timeout())
@@ -960,7 +962,7 @@ async def test_an_ambiguous_send_keeps_its_occurrence_for_the_next_fire(
 
 
 @pytest.mark.asyncio
-async def test_a_late_turn_retires_its_pending_occurrence_and_waiter(
+async def test_a_late_turn_ends_its_pending_occurrence(
     key: None, home: Path, chat: Chat, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(chat_wakes, "_WAIT_FLOOR_SECS", 0.2)  # flake-ok: the test's own bound
@@ -971,11 +973,12 @@ async def test_a_late_turn_retires_its_pending_occurrence_and_waiter(
         job = wakes.cron.get_job(made["id"])
         job.timeout_secs = 1  # only this fire: the floor is all it waits
         await wakes._fire(job)
-        assert job.id in wakes._pending and wakes._waiters
+        assert wakes.pending.row(job.id).pending
         chat.answer = None
         wakes.reader.watch(CHAT, wakes.reader._boxes[CHAT])
         await async_wait_until(lambda: len(chat.taken) == 1)
-        assert job.id not in wakes._pending and not wakes._waiters
+        await async_wait_until(lambda: not wakes.pending.row(job.id).pending)
+        assert wakes.pending.row(job.id).ended == chat.taken[0]["delivery_id"]
     finally:
         await wakes.stop()
 

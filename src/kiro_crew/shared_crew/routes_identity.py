@@ -28,6 +28,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew.dashboard.handlers.crew_board_flight import BoardAnswer, shared_board
+from kiro_crew.history_listing_async import list_sessions_indexed
 from kiro_crew.shared_crew import owner as owner_label
 from kiro_crew.shared_crew.attribution import creator_of_public
 from kiro_crew.shared_crew.codec import ContractError
@@ -120,7 +121,7 @@ async def _catalog_rows(state: Any) -> list[dict[str, Any]]:
     log = getattr(state, "conversation_log", None) if state is not None else None
     if log is None:
         return []
-    return await asyncio.to_thread(log.list_sessions_indexed)
+    return await list_sessions_indexed(log)
 
 
 def _machine_only(key: str) -> bool:

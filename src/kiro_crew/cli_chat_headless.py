@@ -203,6 +203,15 @@ class Result:
 
 
 # ---------- options ----------
+def _supplied(value: Any) -> bool:
+    """Whether a flag was given, a zero (``--timeout 0``) included.
+
+    Each headless-only flag parses to None, False or "" when it was not given. Compared
+    by identity, since ``0.0 == False`` would read a supplied zero as absent.
+    """
+    return value is not None and value is not False and value != ""
+
+
 def options_from_args(args: argparse.Namespace) -> Options:
     """Validate the flags of one headless run; raise :class:`UsageError` on a bad set."""
     message = args.message or ""
@@ -269,13 +278,7 @@ def options_from_args(args: argparse.Namespace) -> Options:
     detach = bool(getattr(args, "detach", False))
     detach_start_secs = _DETACH_START_SECS
     if detach:
-        # Supplied is what counts, a zero (`--timeout 0`) included: each of these
-        # parses to None, False or "" when it was not given. Compared by identity,
-        # since `0.0 == False` would read a supplied zero as absent.
-        def supplied(value: Any) -> bool:
-            return value is not None and value is not False and value != ""
-
-        owned = next((f for f in _OWNED_RUN_FLAGS if supplied(getattr(args, f, None))), "")
+        owned = next((f for f in _OWNED_RUN_FLAGS if _supplied(getattr(args, f, None))), "")
         if owned:
             # A detached run is the gateway's: no CLI is left to enforce a cap,
             # wait for done or close the chats, so a flag that promises one is refused.
@@ -355,10 +358,8 @@ def resolve_folder(client: "GatewayClient", ref: str) -> tuple[str, str]:
 
 def refuse_headless_flags_without_headless(args: argparse.Namespace) -> str:
     """The first headless-only flag set without ``--headless``, or ``""``."""
-    defaults = {"mode": None, "idle_grace": None}
     for name in HEADLESS_ONLY:
-        value = getattr(args, name, None)
-        if value not in (None, False, "", 0) and value != defaults.get(name, None):
+        if _supplied(getattr(args, name, None)):
             return "--" + name.replace("_", "-")
     if getattr(args, "message_file", None):
         return "--message-file"

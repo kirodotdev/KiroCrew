@@ -22,6 +22,12 @@ describe('AgentDropdownList', () => {
     expect(screen.getAllByText('builtin').length).toBeGreaterThan(0)
   })
 
+  // #62953: the filter ignores a space around the words, so the mark does too.
+  it.each(['build ', ' build', '\tbuild '])('marks the matched part of a name for %j', (filter) => {
+    const { container } = render(<AgentDropdownList agents={[{ name: 'builder', source: 'global', selection_kind: 'template' }]} activeAgent="" defaultAgent="" onSelect={() => {}} filter={filter} />)
+    expect([...container.querySelectorAll('mark')].map(m => m.textContent)).toContain('build')
+  })
+
   it('shows "No matches" when agents list is empty', () => {
     render(<AgentDropdownList agents={[]} activeAgent="" defaultAgent="" onSelect={() => {}} />)
     expect(screen.getByText('No matches')).toBeInTheDocument()

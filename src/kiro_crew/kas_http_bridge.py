@@ -11,8 +11,9 @@ the recorded url with the recorded headers, following the streamable-HTTP
 transport (``Mcp-Session-Id``, ``MCP-Protocol-Version``, a JSON or an event-stream
 answer).
 
-A server that refuses ``initialize`` with a 4xx other than 401 or 403 is spoken to
-over the older two-endpoint ``sse`` transport instead, the fallback KAS itself
+A server that refuses ``initialize`` with a 4xx other than 401, 403 or 429 is spoken
+to over the older two-endpoint ``sse`` transport instead (a 429 is a limit, reported
+with its ``Retry-After`` seconds), the fallback KAS itself
 makes: a GET to the url opens an event stream whose ``endpoint`` event names where
 each message is POSTed, and the answers arrive on that stream as ``message``
 events. A stream that ends is opened again by the next message, which first sends
@@ -297,8 +298,23 @@ def _same_origin(url: str, other: str) -> bool:
 
 def _moves_to_sse(status: int) -> bool:
     """Whether a refused ``initialize`` means the older ``sse`` transport, as KAS reads
-    it: any 4xx but a refused credential, which that transport would refuse too."""
-    return 400 <= status < 500 and status not in (401, 403)
+    it: any 4xx but a refused credential or a limit (429), which that transport would
+    refuse too. A 429 moved to ``sse`` was reported as the GET's answer instead (a
+    hosted server answers a session-less GET 400), which hid the limit."""
+    return 400 <= status < 500 and status not in (401, 403, 429)
+
+
+def _limit_detail(exc: urllib.error.HTTPError) -> str:
+    """What a 429 answer says about its limit: ``; retry after N s`` from its
+    ``Retry-After`` (seconds only), else ``""``. The server's body is never quoted:
+    a server-chosen message can echo the credential the request carried, and this
+    text reaches the engine and stderr."""
+    wait = (exc.headers.get("Retry-After") or "").strip() if exc.headers else ""
+    # ASCII digits only: str.isdigit() also takes a superscript such as U+00B2, which
+    # int() refuses, and a raise here would escape the HTTPError handler.
+    if wait.isascii() and wait.isdigit() and len(wait) <= 6:
+        return f"; retry after {int(wait)} s"
+    return ""
 
 
 class _NoAnswer(Exception):
@@ -613,6 +629,8 @@ class Bridge:
         *sent* is the request body the error answered, for a subclass that reads it.
         """
         hint = " (check its headers)" if exc.code in (401, 403) else ""
+        if exc.code == 429:
+            hint = f" (its rate or session limit{_limit_detail(exc)})"
         if exc.code in (301, 302, 303, 307, 308):
             hint = " (a redirect, which the bridge does not follow)"
         return f"answered HTTP {exc.code}{hint}"

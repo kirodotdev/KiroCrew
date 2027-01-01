@@ -373,8 +373,9 @@ def may_drive(window: Any) -> "bool | None":
     return _allowed(title_now(window))
 
 
-def target_may_be_driven(window_id: int, pid: int) -> "bool | None":
-    """:func:`may_drive` for the window of *pid* with this id, on any Space. Never raises.
+def title_of(window_id: int, pid: int) -> "str | None":
+    """The whole title of the window of *pid* with this id, on any Space, or ``None`` when it
+    cannot be known. Never raises.
 
     One that accessibility hands out to nobody goes by its title in the window list, where a
     missing or shortened one says nothing.
@@ -383,14 +384,19 @@ def target_may_be_driven(window_id: int, pid: int) -> "bool | None":
     if handed is None:
         return None
     if handed:
-        return _allowed(handed[0][1])
+        return handed[0][1]
     try:
         listed = (*macos_ffi.window_list(), *windows())
     except Exception:
         logger.debug("the title of window %s could not be read", window_id, exc_info=True)
         return None
     title = next((w.title for w in listed if (w.window_id, w.pid) == (window_id, pid)), "")
-    return _allowed(title) if title and ELIDED not in title else None
+    return title if title and ELIDED not in title else None
+
+
+def target_may_be_driven(window_id: int, pid: int) -> "bool | None":
+    """:func:`may_drive` for the window of *pid* with this id, on any Space. Never raises."""
+    return _allowed(title_of(window_id, pid))
 
 
 def owner_may_be_read(element: Any, app: AppRef) -> bool:
@@ -431,6 +437,18 @@ def has_keys(app: AppRef) -> bool:
             return False
         with _window_of(app_elem, AX_FOCUSED_WINDOW) as now:
             return now is not None and macos_ffi.same_element(now, window)
+
+
+def is_key(app: AppRef) -> "bool | None":
+    """Is the window of the call itself the one its app gives the keys to, and no sheet on it?
+    ``None`` when the app does not say."""
+    with (
+        macos_ffi.ax_read_scope(),
+        macos_ffi.ax_application(app.pid) as app_elem,
+        _window_of(app_elem, AX_FOCUSED_WINDOW) as window,
+    ):
+        found = 0 if window is None else macos_ffi.ax_window_id(window)
+        return found == app.window_id if found and app.window_id else None
 
 
 def _is_on(sheet: Any, app: AppRef) -> "bool | None":
@@ -494,5 +512,6 @@ __all__ = [
     "placed",
     "target_may_be_driven",
     "title_now",
+    "title_of",
     "windows",
 ]

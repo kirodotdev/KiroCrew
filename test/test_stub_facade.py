@@ -32,7 +32,7 @@ import signal
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import owner_import_scan
 import pytest
@@ -69,6 +69,9 @@ class _Run:
         self.payload_error: BaseException | None = None
         self.recaller_started = asyncio.Event()
         self.reconnect_payloads: list[dict[str, Any]] = []
+        #: Edits the server's env file once the stub reconnects, and the launch read then.
+        self.edit_env: Callable[[], object] | None = None
+        self.reread_launch: dict[str, str] = {}
         #: Every payload ``build_register_payload`` returned, a fresh object each time.
         self.built: list[dict[str, Any]] = []
         self.argv = [
@@ -150,10 +153,13 @@ class _Run:
             return 5
 
         async def reconnect_while_draining(
-            socket_path, payload, session, stop, *, poolable, pool_label
+            socket_path, payload, session, stop, *, poolable, pool_label, read_launch=None
         ):
             events.append(("reconnect", session.reason))
             self.reconnect_payloads.append(payload)
+            if self.edit_env is not None:
+                self.edit_env()
+                self.reread_launch = await read_launch() if read_launch else {}
             for name, value in self.reconnect_marks.items():
                 setattr(session, name, value)
             return self.reattach.pop(0)
@@ -328,7 +334,9 @@ async def test_an_unrecognised_log_level_falls_back_to_warning(
     monkeypatch.setattr(
         stub.logging, "basicConfig", lambda **kwargs: levels.append(kwargs["level"])
     )
-    monkeypatch.setenv("KIROCREW_MCP_LOG", "verbose")
+    # A name no library registers: logging's level names are process-wide, and
+    # importing pip registers VERBOSE for every later test on the same worker.
+    monkeypatch.setenv("KIROCREW_MCP_LOG", "no-such-level")
     run.handshake_error = stub.FallbackRequestedError("x")
     assert await run() == "exec"
     assert levels == ["WARNING"]
@@ -419,6 +427,24 @@ async def test_a_payload_rebuild_failure_keeps_the_previous_payload(run: _Run) -
     assert run.reconnect_payloads == [run.built[0]]
     assert run.reconnect_payloads[0] is run.built[0]
     assert ("bridge", "reader-2", False) in run.events
+
+
+@pytest.mark.asyncio
+async def test_the_reconnect_can_read_a_launch_that_was_edited_meanwhile(
+    run: _Run, tmp_path: Path
+) -> None:
+    env_file = tmp_path / "env.json"
+    env_file.write_text('{"TEAM": "red"}', encoding="utf-8")
+    run.argv += ["--env-file", str(env_file)]
+    before = stub._launch_fields(stub._parse_args(run.argv))[0]
+    run.edit_env = lambda: env_file.write_text('{"TEAM": "blue"}', encoding="utf-8")
+    run.bridges = [{"reason": "socket_eof", "init": b'{"id": 1}\n'}, {"reason": "stdin_eof"}]
+    run.reattach = [("reader-2", "writer-2", {"capabilities": []}, "uuid-2")]
+
+    assert await run() == 0
+
+    changed = {k for k, v in run.reread_launch.items() if before[k] != v}
+    assert changed == {"effective_env_hash"}
 
 
 @pytest.mark.asyncio

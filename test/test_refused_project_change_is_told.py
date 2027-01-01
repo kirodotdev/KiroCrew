@@ -16,8 +16,10 @@ import pytest
 from chat_slot_switch_atomicity_helpers import _mock_state
 
 from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.dashboard import refused_request
 from kiro_crew.dashboard import session_directive_apply as sda
 from kiro_crew.dashboard import state as dashboard_state
+from kiro_crew.dashboard.chat_turn.queue_drain import read_tab_notices
 from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.dashboard.transcript_binding import arm_project_reset
 from kiro_crew.members import forget_crewmate_worker_session, note_crewmate_worker_session
@@ -175,3 +177,47 @@ async def test_no_agent_is_told_that_the_person_knows(tmp_path, notices, where):
     why = "No person started" if where == "scheduled-job" else "cannot be used as a project"
     assert why in line and "notice" not in line.removeprefix("[Automation notice] ")
     assert "The person may not have seen this, so say it" in line
+
+
+@pytest.mark.asyncio
+async def test_each_refused_loop_stays_told_when_a_later_one_lands(notices, monkeypatch):
+    slot, state = _chat("")
+    refused = AsyncMock(side_effect=sda._DirectiveDenied("this chat cannot host a loop"))
+    monkeypatch.setattr(sda, "_monitor_start", refused)
+    for _ in range(2):
+        await _ask(state, slot, {"message": "watch it", "idle_secs": 600}, "monitor_start")
+    monkeypatch.setattr(sda, "_monitor_start", AsyncMock(return_value="Loop started."))
+    await _ask(state, slot, {"message": "watch it", "idle_secs": 600}, "monitor_start")
+    assert len(slot._pending_subagent_failures) == 2, "a loop that landed arms neither other one"
+
+
+@pytest.mark.asyncio
+async def test_a_channel_turn_reads_its_notices_once_when_one_is_taken_back(
+    tmp_path, notices, monkeypatch
+):
+    slot, state = _chat("")
+    slot._pending_subagent_failures.append("[other]")
+    await _ask(state, slot, {"project": str(tmp_path / "gone")})
+    slot._pending_subagent_failures.append("[later]")
+    monkeypatch.setitem(read_tab_notices.__globals__, "_displaying_slot", lambda *_: slot)
+    _told, settle = read_tab_notices(state, "slack:1") or ([], None)
+    assert settle is not None
+    refused_request.forget(slot, "set_project")
+    settle(True)
+    assert slot._pending_subagent_failures == []
+
+
+@pytest.mark.asyncio
+async def test_a_channel_turn_settles_only_the_lines_it_read(notices, monkeypatch):
+    slot, state = _chat("")
+    refused = AsyncMock(side_effect=sda._DirectiveDenied("this chat cannot host a loop"))
+    monkeypatch.setattr(sda, "_monitor_start", refused)
+    for _ in range(2):
+        await _ask(state, slot, {"message": "watch it", "idle_secs": 600}, "monitor_start")
+    monkeypatch.setitem(read_tab_notices.__globals__, "_displaying_slot", lambda *_: slot)
+    _told, settle = read_tab_notices(state, "slack:1") or ([], None)
+    assert settle is not None
+    slot._pending_subagent_failures.clear()  # a turn in the tab read them first
+    await _ask(state, slot, {"message": "watch it", "idle_secs": 600}, "monitor_start")
+    settle(True)
+    assert len(slot._pending_subagent_failures) == 1, "the third refusal is still unread"

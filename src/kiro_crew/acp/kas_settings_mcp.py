@@ -126,6 +126,7 @@ def _kiro_home_servers(notices: list[str]) -> dict[str, Any]:
         _unreadable_reason,
     )
     from kiro_crew.config.paths import kiro_home
+    from kiro_crew.mcp_file_save import HalfSaved
 
     path = kiro_home() / "settings" / "mcp.json"
     # ``kiro_home`` resolves links; compare like with like so one file is read once.
@@ -137,6 +138,8 @@ def _kiro_home_servers(notices: list[str]) -> dict[str, Any]:
         pass
     try:
         settings = _read_mcp_settings(path)
+    except (HalfSaved, BlockingIOError):
+        raise
     except (OSError, ValueError) as exc:
         notices.append(
             _unreadable_line(

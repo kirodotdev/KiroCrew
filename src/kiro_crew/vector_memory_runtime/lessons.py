@@ -714,7 +714,13 @@ _NO_BLOB_SQL = "".join(
 )
 
 
-def get_lessons(store: VectorMemoryStore, limit: int | None = None, offset: int = 0) -> list[dict]:
+def get_lessons(
+    store: VectorMemoryStore,
+    limit: int | None = None,
+    offset: int = 0,
+    *,
+    after_key: str | None = None,
+) -> list[dict]:
     """Return lesson.* entries ordered by most recently updated.
 
     ``offset`` skips that many of the NEWEST rows and is honoured only with
@@ -725,10 +731,18 @@ def get_lessons(store: VectorMemoryStore, limit: int | None = None, offset: int 
 
     Rows sharing one ``updated_at`` (routine on a coarse Windows clock) are ordered
     by ``key``, so :func:`rank_lessons` ties and a paged ``LIMIT/OFFSET`` walk run
-    over a total order and never skip or repeat a row. ``key`` is unique in both
-    lineages (``rowid`` is not readable through the crew view); its md5 order gives
-    the same order on every read, not recency.
+    over a total order and never skip or repeat a row while no lesson is written.
+    ``key`` is unique in both lineages (``rowid`` is not readable through the crew
+    view); its md5 order gives the same order on every read, not recency.
+
+    ``after_key`` reads in ``key`` order instead, only the rows whose key sorts after
+    it (``""`` reads from the first): a keyset page for a reader that resumes between
+    pages (a memory move), since an edit moves a lesson's ``updated_at``, never its key.
     """
+    if after_key is not None:
+        sql = _lesson_rows_sql(store, _LESSON_COLUMNS) + " AND key > ? ORDER BY key LIMIT ?"
+        rows = store._fetch_all_locked(sql, (after_key, -1 if limit is None else limit))
+        return [dict(r) for r in rows]
     sql = _lesson_rows_sql(store, _LESSON_COLUMNS) + " ORDER BY updated_at DESC, key"
     # On the same concurrent context-injection path as get_semantic_context
     # (get_lessons_context runs on executor threads while lesson writes are

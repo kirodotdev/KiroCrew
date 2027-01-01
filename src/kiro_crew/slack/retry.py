@@ -19,6 +19,8 @@ from typing import Any, Optional, TypeVar
 import aiohttp
 from slack_sdk.errors import SlackApiError
 
+from kiro_crew import platform_compat
+
 logger = logging.getLogger(__name__)
 
 _T = TypeVar("_T")
@@ -39,6 +41,19 @@ _RETRYABLE_EXCEPTIONS = (
 #: another 429. The callers are background deliveries (a cron's DM), so a wait of
 #: this size is cheap, and the ceiling keeps one header from parking a delivery.
 _MAX_RETRY_AFTER_SECS = 30.0
+
+#: How long a turn's finished answer keeps waiting out 429s before it counts as
+#: failed. Several threads of one channel that finish together share one
+#: ``chat.postMessage`` limit, so one more try is often refused as well. No new wait
+#: starts past it, so an answer waits at most this plus ``_MAX_RETRY_AFTER_SECS``.
+ANSWER_PATIENCE_SECS = 60.0
+
+#: What a wait inside a cron run leaves before the run's deadline: the next send, and
+#: the notice that it was refused.
+_RUN_END_MARGIN_SECS = 10.0
+
+#: How often an approval card that waits out a 429 looks whether it is still wanted.
+_CARD_LOOK_SECS = 1.0
 
 
 def _retry_after_secs(exc: BaseException) -> float | None:
@@ -135,11 +150,34 @@ async def open_dm_with_retry(
     return None  # unreachable but satisfies type checker
 
 
+def retry_wait_secs(limited: BaseException) -> float:
+    """The wait 429 *limited* asks for: 1 s when absent, at most ``_MAX_RETRY_AFTER_SECS``."""
+    asked = _retry_after_secs(limited)
+    return min(1.0 if asked is None else asked, _MAX_RETRY_AFTER_SECS)
+
+
+def _outlasts_cron_run(secs: float) -> bool:
+    """Whether a wait of *secs* would reach the deadline of the cron run this is part of.
+
+    That deadline cancels the run, so waiting into it turns finished work into a
+    timeout: the caller reports the refused post instead. False outside a cron run, and
+    in what outlives one.
+    """
+    from kiro_crew.cron_service.claims import RUN_CLAIM
+
+    own = RUN_CLAIM.get()
+    armed = getattr(own[1], "deadline_awake", None) if own is not None else None
+    if not isinstance(armed, (int, float)):
+        return False
+    return 0 < armed - platform_compat.awake_now() <= secs + _RUN_END_MARGIN_SECS
+
+
 async def post_after_rate_limit(post: Callable[[], Awaitable[_T]]) -> _T:
     """Send with *post*, and once more after ``Retry-After`` when Slack answers a 429.
 
     A 429 is Slack's word that it took nothing, so the second send cannot double the
-    message. Any other failure may have been posted, so it is raised at once.
+    message. Any other failure may have been posted, so it is raised at once, as is a
+    429 whose wait would end the cron run (:func:`_outlasts_cron_run`).
     """
     from kiro_crew.dashboard.handlers.messaging import _slack_rate_limited
     from kiro_crew.slack.no_stream_reply import _wait_retry_after
@@ -147,8 +185,67 @@ async def post_after_rate_limit(post: Callable[[], Awaitable[_T]]) -> _T:
     try:
         return await post()
     except Exception as exc:
-        if not _slack_rate_limited(exc):
+        if not _slack_rate_limited(exc) or _outlasts_cron_run(retry_wait_secs(exc)):
             raise
         limited = exc
     await _wait_retry_after(limited)
     return await post()
+
+
+async def post_answer(
+    post: Callable[[], Awaitable[_T]],
+    *,
+    carries_answer: bool = True,
+    stopped: Callable[[], bool] | None = None,
+    look_secs: float = math.inf,
+) -> _T:
+    """Send what carries a turn's answer with *post*, waiting out Slack's 429s.
+
+    For the message whose refusal leaves the reader without the reply, or without its
+    choices. As :func:`post_after_rate_limit`, but sent again until
+    ``ANSWER_PATIENCE_SECS`` have passed, at least a second apart. With *carries_answer*
+    False (a footer with no choices, an overwrite of a reply already shown) it is sent once.
+    *stopped* is asked after each wait, and every *look_secs* in it: once true, the 429 is
+    raised and nothing is sent.
+    """
+    from kiro_crew.dashboard.handlers.messaging import _slack_rate_limited
+
+    give_up = platform_compat.awake_now() + ANSWER_PATIENCE_SECS
+    while True:
+        try:
+            return await post()
+        except Exception as exc:
+            secs = max(1.0, retry_wait_secs(exc))
+            if (
+                not carries_answer
+                or not _slack_rate_limited(exc)
+                or platform_compat.awake_now() >= give_up
+                or _outlasts_cron_run(secs)
+            ):
+                raise
+            limited = exc
+        while secs > 0:
+            step = min(secs, look_secs)
+            await asyncio.sleep(step)
+            secs -= step
+            if stopped is not None and stopped():
+                raise limited
+
+
+async def post_card(
+    post: Callable[[], Awaitable[_T]], *, unwanted: Callable[[], bool] | None = None
+) -> _T | None:
+    """Send an approval card with *post*, waiting out Slack's 429s as :func:`post_answer` does.
+
+    Sent again only after a 429, so Slack never shows the card twice. ``None``, with no
+    card sent, once *unwanted* says during a wait that nobody is to answer it any more: it
+    was answered elsewhere, or a Stop ended its turn. That is no answer; the caller has it.
+    """
+    from kiro_crew.dashboard.handlers.messaging import _slack_rate_limited
+
+    try:
+        return await post_answer(post, stopped=unwanted, look_secs=_CARD_LOOK_SECS)
+    except Exception as exc:
+        if unwanted is not None and _slack_rate_limited(exc) and unwanted():
+            return None
+        raise

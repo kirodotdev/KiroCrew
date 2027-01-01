@@ -305,7 +305,10 @@ async def test_past_the_deadline_the_pick_is_expired_and_the_next_begin_sweeps_i
     again = await service.begin_profile_choice()
     assert list(service._pending) == [again["login_id"]]
     service._pending[again["login_id"]].choice_deadline = pending.choice_deadline
-    assert await service.poll_device(again["login_id"], _FRA) == {"status": "expired"}
+    assert await service.poll_device(again["login_id"], _FRA) == {
+        "status": "expired",
+        "code": "profile_choice_expired",
+    }
     assert _stored(tmp_path).profile_arn == _US
 
 

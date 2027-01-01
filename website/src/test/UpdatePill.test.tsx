@@ -61,7 +61,7 @@ describe('UpdatePill', () => {
   it('a newer version that is ready replaces the failed one', async () => {
     const { queryClient } = await mount({ desktop: true, state: { state: 'downloaded', version: '3.0.0' } })
     await act(async () => { queryClient.setQueryData(['update-info'], { version: '1.0.0', installRetryFailed: '2.0.0' }) })
-    expect(pill()).toHaveTextContent(i18nT('components.updatePill.update_ready'))
+    await waitFor(() => expect(pill()).toHaveTextContent(i18nT('components.updatePill.update_ready')))
   })
 
   it.each(['checking', 'not-available'] as const)('a check that offers nothing keeps the failure (%s)', async state => {

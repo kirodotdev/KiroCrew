@@ -11,7 +11,10 @@ So Kiro Crew starts one hidden turn there instead, that names the jobs:
   that folder and the gateway signs the record, so only a gateway can name a chat to wake
   or a word of its turn. The next start reads it (:func:`take_wake`) and takes it off the
   disk once the event loop holds the turns, before it wakes anyone, so no chat is woken
-  twice and a stop in between keeps them.
+  twice and a stop in between keeps them;
+* after a reload of a Bot's chat or worker that a changed setting asked for
+  (:func:`wake_after_reload`), at once: that reload waits for no job and stops the ones
+  that run.
 
 Once a stop has begun (:func:`_stop_began`), the gateway starts no such turn and takes no
 wake record: the stop's record, or the one the start had not read, gives them to the next
@@ -49,7 +52,7 @@ from kiro_crew import kept_grants
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.dashboard import approval_news
 from kiro_crew.dashboard import background_tasks as dash_bt
-from kiro_crew.dashboard import owed_tabs, restart_resume
+from kiro_crew.dashboard import crash_marks, owed_tabs, restart_resume
 
 logger = logging.getLogger(__name__)
 
@@ -170,11 +173,14 @@ def may_start(slot: Any, *, idle: bool = True) -> bool:
         from kiro_crew.dashboard.chat_resume_all import restart_can_resume
         from kiro_crew.dashboard.chat_utils_slots import effective_session_key
         from kiro_crew.dashboard.slot_projection import turn_in_flight
-        from kiro_crew.dashboard.slot_queue_repository import holds_sendable_entry
+        from kiro_crew.dashboard.slot_queue_repository import (
+            holds_sendable_entry,
+            without_notices,
+        )
 
         return (
             not (idle and turn_in_flight(slot))
-            and not holds_sendable_entry(getattr(slot, "_queue", None))
+            and not holds_sendable_entry(without_notices(getattr(slot, "_queue", None)))
             and getattr(slot, "is_closing", False) is not True
             and restart_can_resume(slot)
             and not remote_turn.is_turn(slot.key)
@@ -357,6 +363,22 @@ def wake_after_crash(
         dash_bt._spawn(state, wake(state, group))
 
 
+# ── after a Bot's reload ──
+
+
+def running_jobs(state: Any, slot_key: str) -> list[Job]:
+    """The KAS jobs that run now for the chat *slot_key*, as a turn names them."""
+    return _kas_jobs(bt.STORE.running(dash_bt.slot_session(state, slot_key)))
+
+
+def wake_after_reload(state: Any, slot: Any, jobs: list[Job]) -> None:
+    """A reload stopped *jobs*, read right before it (:func:`running_jobs`): wake *slot*,
+    whose agent ended its turn to wait for them. A message sent meanwhile goes first."""
+    if jobs and may_start(slot):
+        _owed(state)[slot.key] = _owe(jobs, slot._turns_started)
+        dash_bt._spawn(state, wake(state, [slot.key]))
+
+
 # ── across a restart ──
 
 
@@ -535,6 +557,9 @@ def _read_wakes() -> tuple[dict[str, Owed], str, bool]:
     """
     with _disk:
         body = kept_grants.read_record(kept_grants.INTERRUPTED_WAKES_RECORD, _RECORD_KIND)
+        path = kept_grants.kept_dir() / kept_grants.INTERRUPTED_WAKES_RECORD
+        if body is None and crash_marks.may_exist(path):  # not read (a lock, say)
+            raise OSError("the wake record could not be read")
     if body is None:
         return {}, "", False
     record_id, at, chats = body.get("id"), body.get("at"), body.get("chats")
@@ -609,6 +634,9 @@ def pending_wake_names() -> frozenset[str]:
         return frozenset()
 
 
+_UNREAD = "\0unread"
+
+
 def take_wake() -> tuple[dict[str, Owed], str]:
     """The chats the last stop left to wake, and the record's id. BLOCKING.
 
@@ -626,7 +654,7 @@ def take_wake() -> tuple[dict[str, Owed], str]:
         return owed, record_id
     except Exception:  # noqa: BLE001 -- the chats' next messages tell
         logger.warning("interrupted jobs: the last stop's chats are not woken", exc_info=True)
-        return {}, ""
+        return {}, _UNREAD
 
 
 def wake_after_start(state: Any, owed: dict[str, Owed], record_id: str) -> None:
@@ -640,6 +668,9 @@ def wake_after_start(state: Any, owed: dict[str, Owed], record_id: str) -> None:
         _owed(state).update(owed)
         if not _stop_began(state):
             dash_bt._spawn(state, _wake_when_ready(state, list(owed), record_id))
+            return
+    if record_id != _UNREAD:  # a record not read may still hold its turns
+        crash_marks.restore_step_ended("wakes")
 
 
 async def _until_back(state: Any, slot_keys: list[str]) -> None:
@@ -670,7 +701,9 @@ async def _wake_when_ready(state: Any, slot_keys: list[str], record_id: str) -> 
         # Neither wait below covers the restore of the open tabs.
         await _until_back(state, slot_keys)
         # After the restore, which reads the record for its budget (:func:`pending_wake_names`).
-        if not await asyncio.to_thread(_drop, record_id):
+        if await asyncio.to_thread(_drop, record_id):
+            crash_marks.restore_step_ended("wakes")  # the record wakes no one again
+        else:
             # Left on the disk, the record would wake them again at the next start.
             for slot_key in slot_keys:
                 _owed(state).pop(slot_key, None)

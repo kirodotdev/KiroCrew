@@ -651,6 +651,56 @@ def test_a_setting_with_no_provable_write_path_is_refused():
         catalog.validate_params("setting.change", {"setting_id": "a", "path": "a.b", "value": 1})
 
 
+_NAMES_PATH = "setting.change takes `path` (the dotted setting key); got `setting_id`"
+#: The real reader, before the ``world`` fixture swaps in its fake.
+_REAL_READ_STATE = cards.read_state
+
+
+@pytest.mark.parametrize("key", ["agent.kas_persist_mcp_sign_in", "dashboard.verbosity"])
+def test_a_dotted_key_sent_as_setting_id_is_refused_naming_path(key):
+    with pytest.raises(catalog.CardCatalogError) as exc:
+        cards.resolve_setting({"setting_id": key})
+    assert exc.value.code == "unknown_setting" and _NAMES_PATH in exc.value.message
+    assert cards.resolve_setting({"path": key})
+
+
+def test_a_find_setting_id_sent_as_path_is_refused_naming_setting_id():
+    sid = "connections.remember-mcp-sign-ins-across-sessions"
+    with pytest.raises(catalog.CardCatalogError) as exc:
+        cards.resolve_setting({"path": sid})
+    assert exc.value.code == "setting_not_editable"
+    assert "setting.change takes `setting_id` (the find_setting id); got `path`" in (
+        exc.value.message
+    )
+    assert cards.resolve_setting({"setting_id": sid})["key"] == "agent.kas_persist_mcp_sign_in"
+    with pytest.raises(catalog.CardCatalogError) as exc:
+        cards.resolve_setting({"path": "chat.no_such_key"})
+    assert exc.value.message == "'chat.no_such_key' is not a dashboard setting"
+
+
+def test_the_agent_is_told_which_parameter_a_dotted_key_goes_in(world, tmp_path, monkeypatch):
+    """The model wrote ``setting_id`` for a config key: no card, and the refusal
+    it reads names ``path``, with the code it always had."""
+    monkeypatch.setattr(cards, "read_state", _REAL_READ_STATE)
+    store = CardStore(tmp_path / "c.json")
+
+    async def go(c):
+        r = await c.post(
+            "/api/cards/agent/propose",
+            json={
+                "kind": "setting.change",
+                "params": {"setting_id": "agent.kas_persist_mcp_sign_in", "value": True},
+            },
+            headers=AGENT,
+        )
+        return r.status, await r.json()
+
+    status, body = _run(world, store, go)
+    assert status == 400 and body["code"] == "unknown_setting"
+    assert _NAMES_PATH in body["error"]
+    assert store.pending(None) == []
+
+
 def test_value_is_validated_against_the_controls_options():
     target = cards.resolve_setting({"setting_id": "chat.response-verbosity"})
     cards.check_target_value(target, "answer_only")
@@ -1158,7 +1208,7 @@ def test_a_manual_save_the_hook_cannot_capture_reaches_the_route_unrecorded(
         (
             "trust.app",
             {"name": "clock", "repository": "example/clock"},
-            {"trusted": False},
+            {"trusted": False, "known": True, "repository": "example/clock"},
             {},
             "POST",
             "/api/security/trusted-apps/clock",
@@ -1298,3 +1348,14 @@ def test_an_unknown_length_manual_save_is_forwarded_whole(world, monkeypatch):
     # Unknown length: the hook reads nothing and the route gets every byte.
     assert response.status == 200
     assert reached == [17 * 2**16 + len(b'{"name":"files"}')]
+
+
+@pytest.mark.parametrize("path", ["channel_servers.servers", "channel_servers.servers.chat"])
+def test_a_card_cannot_change_the_channel_servers(path):
+    """With ``slack.transport: relay`` a channel server save waits for a gateway restart,
+    which a card has no row for. The key is not card-editable, so no card can say it
+    applies at once; the Bots page and ``kirocrew config set`` name the restart."""
+    params = catalog.validate_params("setting.change", {"path": path, "value": {}})
+    with pytest.raises(catalog.CardCatalogError) as exc:
+        cards.resolve_setting(params)
+    assert exc.value.code == "setting_not_editable"

@@ -268,7 +268,10 @@ async def _deliver_failure_alert(
             if not channel and dm_user:
                 channel = await self._open_dm_with_retry(dm_user, job.name)
             if channel:
-                await self.slack.post_message(channel, mrkdwn)
+                from kiro_crew.slack.retry import post_after_rate_limit
+
+                slack = self.slack
+                await post_after_rate_limit(lambda: slack.post_message(channel, mrkdwn))
                 slack_delivered = True
             else:
                 logger.warning("Cron '%s': no channel resolved for failure alert", job.name)
@@ -299,8 +302,11 @@ def _advance_failure_dedup(
     the anchor back, so the next identical failure tries again.
 
     Only the dedup fields move here. ``record_failure()`` has its own owner
-    per run and is deliberately not touched.
+    per run and is deliberately not touched. A run before a one-time job's time
+    (``run_before_due``) leaves no anchor, so a failure at that time is told.
     """
+    if job.run_before_due:
+        return
     if channel_delivered or not slack_failed:
         job.last_failure_hash = failure_hash
         job.last_failure_at = time.time()

@@ -35,6 +35,14 @@ describe('useOwnerOnlyAction', () => {
     await waitFor(() => expect(open.result.current).toBe(false))
   })
 
+  it('asks nothing and holds nothing while there is nothing to hold', async () => {
+    const { result } = renderHook(() => useOwnerOnlyAction('bot.delete', undefined, false), { wrapper: wrap() })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(result.current).toBe(false)
+    expect(ownerOk).not.toHaveBeenCalled()
+    expect(actions).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['a gateway that lists nothing', () => actions.mockResolvedValue(null)],
     ['a failed read', () => actions.mockRejectedValue(new Error('down'))],

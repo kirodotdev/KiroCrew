@@ -103,12 +103,13 @@ def _start_behind_saved_chats(self: GatewayOrchestrator) -> None:
     from kiro_crew import boot_image
 
     boot_image.start_is_serving()
-    # Opt-in (KIROCREW_GC_WARM_FREEZE, off by default): a higher gen-2 threshold
-    # now, and one more freeze once the restored tabs are in (kiro_crew.gc_tuning).
+    # A higher gen-2 threshold now, and, opt-in (KIROCREW_GC_WARM_FREEZE, off by
+    # default), one more freeze once the restored tabs are in (kiro_crew.gc_tuning).
     from kiro_crew import gc_tuning
 
+    gc_tuning.apply_threshold()
     state = None if self._no_dashboard else self.dashboard_state
-    if gc_tuning.apply_threshold() and state is not None:
+    if gc_tuning.enabled() and state is not None:
         _freeze_task = asyncio.create_task(gc_tuning.freeze_when_warm(state.startup_tabs_rebuilt))
         self._background_tasks.add(_freeze_task)
         _freeze_task.add_done_callback(self._background_tasks.discard)

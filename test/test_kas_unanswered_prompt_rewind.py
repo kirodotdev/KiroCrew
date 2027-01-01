@@ -269,6 +269,19 @@ async def test_a_refused_revert_raises() -> None:
 
 
 @pytest.mark.asyncio
+async def test_no_rewind_while_a_background_jobs_turn_waits_to_be_read() -> None:
+    """Rewound to before the prompt, the history would lose the job's turn too, which the
+    engine refuses while it runs. The caller is told that the prompt stays."""
+    handle, runtime = _make([([_row_assigned("row-1")], None, _THROTTLE)])
+    await _throttled_prompt(handle)
+    handle._agent_turn_start = _info("turn_start", turnStart=True)
+
+    with pytest.raises(AcpError):
+        await handle.discard_unanswered_prompt()
+    assert [method for method, _ in runtime.requests] == [METHOD_PROMPT]
+
+
+@pytest.mark.asyncio
 async def test_no_rewind_once_a_later_turn_started() -> None:
     """The row belongs to the earlier turn; rewinding to it would drop the later one."""
     handle, runtime = _make(

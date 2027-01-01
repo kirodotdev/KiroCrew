@@ -93,6 +93,7 @@ def _schedule_push_allow_audit(command: str) -> None:
     reading = _READING.get()
     if _AUDIT_MUTED.get() or (reading is not None and reading[0] != command):
         return
+    _submodule("deny_audit_rows").note_row("push_allowed")
     try:
         loop = asyncio.get_running_loop()
         loop.run_in_executor(maintenance_executor(), _emit_push_allow_event, command)
@@ -499,6 +500,13 @@ def _inline_interpreter_bindings(text: str) -> str:
 SESSION_OVERRIDE_MECHANISM = "session_override"
 
 
+#: Set while an extra ``hash_readings`` text is judged: the :func:`_hard_keys` result.
+#: Every rule outside it that an owner could waive steps aside (``_DenyWaiver``).
+_LIFT_ALL_BUT: "ContextVar[tuple[set[str], tuple[str, ...]] | None]" = ContextVar(
+    "deny_gate_lift_all_but", default=None
+)
+
+
 class _DenyWaiver:
     """The refusal keys a person waived for one judgement of :func:`is_denied`.
 
@@ -524,6 +532,11 @@ class _DenyWaiver:
         self._used: dict[str, bool] = {} if reading is None else reading[1]
 
     def __call__(self, key: str) -> bool:
+        hard = _LIFT_ALL_BUT.get()
+        if hard is not None:  # a question about an extra reading: nothing is granted
+            from .deny_waiver import deny_key_is_self_guard, waivable_keys
+
+            return bool(waivable_keys((key,), *hard)) and not deny_key_is_self_guard(key)
         if key not in self._keys:
             return False
         verdict = self._used.get(key)
@@ -817,29 +830,34 @@ def _reading_script_blocks(judge):  # type: ignore[no-untyped-def]
     return run
 
 
-#: The most waivable rules one extra text is judged past; then it adds nothing.
-_HASH_READING_KEYS = 8
+def _hard_keys() -> "tuple[set[str], tuple[str, ...]] | None":
+    """What :func:`~.deny_waiver.waivable_keys` filters a waiver by, or ``None`` when unreadable.
+
+    The ceiling's pins and the authority's own patterns, both held in memory, so
+    this is safe on the event loop. A rule pinned only by a profile is not in it.
+    """
+    from kiro_crew.platform.context import current_context
+
+    try:
+        pinned = _submodule("denied_rules").pinned_builtin_command_ids()
+        return pinned, current_context().security.effective_patterns()
+    except Exception:
+        return None
 
 
-def _refused_for_good(judge, text: str, args: tuple, kwargs: dict) -> bool:  # type: ignore[type-arg,no-untyped-def]
+def _refused_for_good(judge, text: str, args: tuple, kwargs: dict, hard) -> bool:  # type: ignore[type-arg,no-untyped-def]
     """Whether *judge* refuses *text* by a rule no override lifts.
 
-    A rule an owner could waive is stepped past and the text judged again, so it
-    never counts. A key that comes back (its waiver did not take) ends the search.
+    One judgement with every rule an owner could waive stepped aside, so what is
+    left is a rule no waiver reaches: a self-guard rule or one of *hard*
+    (:func:`_hard_keys`). If that cannot be read, nothing is waivable, as at the
+    hook gate, and only a rule the caller already waived is stepped past.
     """
-    waivers = _submodule("deny_waiver")
-    lifted: set[str] = set()
-    while len(lifted) <= _HASH_READING_KEYS:
-        reason = judge(text, *args, **{**kwargs, "waived": frozenset(lifted)})
-        if reason is None:
-            return False
-        key = waivers.deny_reason_key(reason)
-        if key is None or waivers.deny_key_is_self_guard(key):
-            return True
-        if key in lifted:
-            return False
-        lifted.add(key)
-    return False
+    token = _LIFT_ALL_BUT.set(hard)
+    try:
+        return judge(text, *args, **kwargs) is not None
+    finally:
+        _LIFT_ALL_BUT.reset(token)
 
 
 def _reading_hashes_as_text(judge):  # type: ignore[no-untyped-def]
@@ -857,14 +875,17 @@ def _reading_hashes_as_text(judge):  # type: ignore[no-untyped-def]
             return judge(tool_name, *args, **kwargs)
         hashes = _submodule("hash_readings")
         texts = hashes.extra_readings(tool_name)
+        if not texts:
+            return judge(tool_name, *args, **kwargs)
         # The depth cap holds for every text, before a floor walks the command.
         if any(map(_nested_past_cap, texts)):
             _emit_deny_event(tool_name, _DEPTH_REFUSAL, tool_name.lower())
             rules = _submodule("denied_rules")
             return rules._deny_reason(_DEPTH_REFUSAL, None, note_override=_DEPTH_NOTE)
+        hard = _hard_keys()
         muted = _AUDIT_MUTED.set(True)
         try:
-            added = any(_refused_for_good(judge, text, args, kwargs) for text in texts) and (
+            added = any(_refused_for_good(judge, text, args, kwargs, hard) for text in texts) and (
                 judge(tool_name, *args, **kwargs) is None
             )
         finally:
@@ -1154,6 +1175,14 @@ def is_denied(
         for publish_source in publish_sources:
             floor_tags |= _argv._git_publish_floor_tags(
                 publish_source, posix_shell, posix_shell_only
+            )
+        if _rules._GIT_PUBLISH_UNGATED in floor_tags and '"' in lower and "$(" in lower:
+            # A double-quoted ``$( )`` body ends at its own ``)``; read such a line again
+            # (imported here, so the module stays off the servers' start-up path).
+            from .push_floor_quoted_body import _reread_floor_tags
+
+            floor_tags = _reread_floor_tags(
+                lower, floor_tags, posix_shell, posix_shell_only, _argv, _rules._GIT_PUBLISH_UNGATED
             )
         # The ungated tag denies regardless of opt-out: it marks a command whose
         # target could not be verified at all, which is what keeps the gated
@@ -1803,6 +1832,7 @@ def _emit_deny_event(
     """
     if _AUDIT_MUTED.get():
         return
+    _submodule("deny_audit_rows").note_row("deny_event")
     try:
         # ``redact_and_truncate``, never a bare slice: it redacts over the FULL text
         # BEFORE cutting, which is the rule that function exists to enforce -- a
@@ -1882,6 +1912,7 @@ def _emit_deny_exception_event(
             if getattr(log, "_no_write", False):  # a process that may not sign: same refusal
                 raise OSError("no SEL signing key in this process; the exception is refused")
             return True
+        _submodule("deny_audit_rows").note_row("deny_exception")
         log.log(
             SecurityEvent(
                 event_id=uuid.uuid4().hex[:16],

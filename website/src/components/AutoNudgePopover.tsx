@@ -1,8 +1,9 @@
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, Goal, Pause, Play, Radar, X, Zap } from 'lucide-react'
+import { Check, Goal, Pause, Play, X, Zap } from 'lucide-react'
 import { uiLocation } from '../uiLocations/uiLocation'
-import { Popover, PopoverTrigger, PopoverContent } from './ui/popover'
+import { Popover, PopoverTrigger } from './ui/popover'
+import WakeupsSurface, { SheetHeader, WakeupsSheetProvider } from './wakeups/WakeupsSurface'
 import { Btn } from './ui'
 import ErrorNotice from './ErrorNotice'
 import { cronJobsQuery } from '../api/cronJobsQuery'
@@ -31,8 +32,14 @@ interface Props {
    *  is the live loop serialized after the route's audit await and can already
    *  carry the delivery. The parent arms the deadline on the record IT holds. */
   onFired: (fired: AutoNudgeLoop) => void
-  /** Present when this editor is the popover's default view and a bounded monitor can still be armed. */
+  /** Present when this editor is the popover's default view and a bounded monitor can still
+   *  be armed: the editor then shows the goal loop's cost note. The way to the monitor is the
+   *  "Add a wake-up" line the caller passes as `footer`. */
   onSetUpBoundedMonitor?: () => void
+  /** Above the title: the wake-up list's "All wake-ups" link, when this editor was opened from it. */
+  header?: ReactNode
+  /** Under the controls: the "Add a wake-up" line, when the chat can still add one. */
+  footer?: ReactNode
   /** Disable legacy-loop writes while leaving Clear available for stale state. Also renders the reason. */
   writeDisabled?: boolean
   /**
@@ -136,7 +143,7 @@ interface SlotWatch {
   next_run_ts: number | null
 }
 
-export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, onChange, onFired, onSetUpBoundedMonitor, writeDisabled = false, interrupted = false, trigger, content, absenceUnknown = null, onRetryRead, startBlocked = false }: Props) {
+export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, onChange, onFired, onSetUpBoundedMonitor, writeDisabled = false, interrupted = false, trigger, content, header, footer, absenceUnknown = null, onRetryRead, startBlocked = false }: Props) {
   // `||` (not `??`) is deliberate on the loop tier: it preserves the fallback
   // so a loop with idle_secs/max_cycles of 0 or an empty message still shows
   // the 60 / 0 / default template rather than a bare 0 / "".
@@ -207,6 +214,7 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
   // mirror a live loop's config into the user-draft store). `hasEdited` gates
   // the persist so it fires on real onChange edits only.
   const hasEdited = useRef(false)
+  const triggerRef = useRef<HTMLButtonElement>(null)
   // Latest field values, kept current every render so the close-flush below
   // (which runs from a stable handler) can read them.
   const latest = useRef({ slotKey, message, idleInput, maxCyclesInput, loop })
@@ -781,8 +789,8 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
     <Popover open={open} onOpenChange={onOpenChange}>
       {/* A supplied trigger takes the active title and the refresh too (the
           slot merges them in); with no active loop it keeps its own tip. */}
-      {trigger ? <PopoverTrigger asChild title={activeTitle || undefined} onMouseEnter={refreshNow} onFocus={refreshNow}>{trigger}</PopoverTrigger> : (
-      <PopoverTrigger asChild>
+      {trigger ? <PopoverTrigger ref={triggerRef} asChild title={activeTitle || undefined} onMouseEnter={refreshNow} onFocus={refreshNow}>{trigger}</PopoverTrigger> : (
+      <PopoverTrigger ref={triggerRef} asChild>
         <button
           className={`h-8 px-2 rounded-lg text-[12px] font-mono flex items-center gap-1 cursor-pointer transition-all bg-transparent border-none shrink-0 whitespace-nowrap ${
             loop?.active
@@ -803,7 +811,10 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
         </button>
       </PopoverTrigger>
       )}
-      {content ?? <PopoverContent
+      {/* On a phone every view draws in one bottom sheet (wakeups/WakeupsSurface). */}
+      <WakeupsSheetProvider value={{ open, onOpenChange, triggerRef }}>
+      {content ?? <WakeupsSurface
+        sheetLabel={titleText}
         side="top"
         align="start"
         /* Viewport-capped rather than a pinned 420px: at the 320px floor a fixed
@@ -812,7 +823,8 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
            in sync: 420px is simply the ceiling, and a phone gets the width it has. */
         className="w-[min(calc(100vw-1rem),26.25rem)] max-h-[min(80vh,42rem)] overflow-y-auto p-4 text-[12px]"
       >
-        <div className="flex items-center justify-between mb-2">
+        {header}
+        <SheetHeader className="flex items-center justify-between mb-2">
           <div className="flex items-center gap-2 font-medium text-text" data-testid="auto-nudge-title">
             <Goal size={14} className={loop?.active ? 'text-accent' : 'text-muted'} />
             {titleText}
@@ -820,7 +832,7 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
           <button aria-label={i18nT('components.autoNudgePopover.close')} title={i18nT('components.autoNudgePopover.close')} onClick={() => onOpenChange(false)} className="text-muted hover:text-text bg-transparent border-none cursor-pointer">
             <X size={14} />
           </button>
-        </div>
+        </SheetHeader>
         {failedCycle && (
           /* No hand-off: the popover holds the unsaved goal message, idle and max-cycle inputs. */
           <ErrorNotice className="mb-2" testId="auto-nudge-status" message={statusText} />
@@ -849,25 +861,6 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
         )}
         {onSetUpBoundedMonitor ? (
           <>
-            {/* An OFFER, not a way back: this editor is the view the popover
-                opens on, so a reader arriving here has no bounded monitor
-                behind them to return to. Hence a Radar glyph rather than a left
-                arrow, and a label naming the SUBJECT that surface takes -- it
-                accepts a pull request URL and nothing else, so a label reading
-                only "bounded monitor" walks a reader with any other goal into
-                a form whose one field they cannot fill.
-                Underlined without hovering, because this is now the ONLY route
-                to the monitor: a usability reader could not tell 11px muted
-                text was clickable at all, and a hover-only affordance is
-                invisible on a touch viewport. */}
-            <button
-              type="button"
-              onClick={onSetUpBoundedMonitor}
-              className="mb-2 inline-flex items-center gap-1 border-none bg-transparent p-0 text-[11px] text-muted underline cursor-pointer hover:text-text"
-            >
-              <Radar size={13} className="lucide-inline" aria-hidden />
-              {i18nT('components.sessionAutomationPopover.set_up_bounded_monitor')}
-            </button>
             {/* Warn-coloured, unchanged from when this form was opt-in. Muting
                 it read better to the author and worse to review: on the view
                 every reader now lands on, this sentence is the only cost cue
@@ -1184,7 +1177,9 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
           </div>
         )}
         </>)}
-      </PopoverContent>}
+        {footer}
+      </WakeupsSurface>}
+      </WakeupsSheetProvider>
     </Popover>
   )
 }

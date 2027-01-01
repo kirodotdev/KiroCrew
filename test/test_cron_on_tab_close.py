@@ -27,6 +27,7 @@ from kiro_crew.dashboard.handlers import api_sessions
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
 from kiro_crew.execution_context import read_session_execution
 from kiro_crew.history import _safe_key
+from kiro_crew.history_late_results import carrying
 from kiro_crew.testing.wait import async_wait_until
 
 JOB_ID = "report1"
@@ -267,6 +268,34 @@ class TestHiddenRowsInHistory:
         (row,) = await _history_rows(state)
         copied = state.conversation_log.read_messages(row["key"])
         assert [(m["role"], m["content"]) for m in copied] == [r for r in rows if r[0] != "system"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("carrier", ["user", "assistant"])
+    async def test_the_copy_leaves_out_a_tool_result_saved_on_a_copied_row(
+        self, state: Any, tmp_path: Any, carrier: str
+    ) -> None:
+        """The tool row is not copied, so neither is its result, wherever it was saved."""
+        rows = [
+            {"role": "user", "content": "go", "meta": {"mid": "m-1"}},
+            {"role": "tool", "content": "Tool: Terminal", "meta": {"mid": "m-2"}},
+            carrying(
+                {"role": carrier, "content": "x", "meta": {"mid": "m-3"}},
+                {"m-2": {"done": True, "output": "outneedle"}},
+            ),
+        ]
+        _write_transcript(tmp_path, 0, closed=True, closed_id="c1", person_close_id="c1")
+        with (tmp_path / f"{_safe_key(KEY)}.jsonl").open("a", encoding="utf-8") as f:
+            f.writelines(json.dumps({**row, "ts": _ts(i)}) + "\n" for i, row in enumerate(rows))
+
+        await cron_inject.ensure_cron_slot(state, _job("fresh"))
+
+        (row,) = await _history_rows(state)
+        copied = state.conversation_log.read_messages(row["key"])
+        assert [(m["content"], m["meta"]) for m in copied] == [
+            ("go", {"mid": "m-1"}),
+            ("x", {"mid": "m-3"}),
+        ]
+        assert "outneedle" not in state.conversation_log._path(row["key"]).read_text()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("pictures", [1, 5])

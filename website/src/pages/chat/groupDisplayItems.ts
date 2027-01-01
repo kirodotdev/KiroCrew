@@ -1,5 +1,5 @@
 import type { ChatMessage } from '../../types'
-import type { DisplayItem, TurnItem } from './types'
+import type { DisplayItem, SentMidTurn, TurnItem } from './types'
 import { isSubagentCompletionMessage } from '../../lib/subagentCompletion'
 import { isNoteRow } from '../../lib/noteContract'
 import { isStopEvent, stopCardStoppedTurn } from '../../lib/stopEvent'
@@ -105,6 +105,27 @@ export const opensDisplayTurn = (msg: ChatMessage): boolean =>
  */
 export const opensRunTurn = (msg: ChatMessage): boolean =>
   opensDisplayTurn(msg) && !msg.meta?.steer && !msg.meta?.queuedBubble && !msg.meta?.queuedEntryId
+
+/**
+ * How a `user` row reached a turn that was already running, when it did:
+ * `steer`, taken by it as a steer (`consumed`, or a row older than `steerState`
+ * that is not the client's own optimistic bubble), or `queued`, written at send time
+ * while it went on (`queuedEntryId`), to run after it. A `written`, `requeued` or
+ * `superseded` steer was not taken, and is neither. A taken steer right after the
+ * agent's own text (`before`) is `steerCutReply`: it cut a reply mid-stream, and the
+ * rest of that reply lands below it, since the turn reads a steer only at its next
+ * tool call (`_steer_segment_cut` in the gateway).
+ */
+export const sentMidTurn = (msg: ChatMessage, before?: TurnItem): SentMidTurn | undefined => {
+  const meta = msg.meta as { steer?: unknown; steerState?: unknown; optimistic?: unknown; queuedEntryId?: unknown } | undefined
+  if (msg.role !== 'user' || !meta) return undefined
+  if (meta.steer === true) {
+    if (!(meta.steerState === 'consumed' || (meta.steerState === undefined && meta.optimistic !== true))) return undefined
+    const cutReply = before?.kind === 'single' && before.msg.role === 'assistant' && !isSystemNoticeRow(before.msg)
+    return cutReply ? 'steerCutReply' : 'steer'
+  }
+  return meta.queuedEntryId ? 'queued' : undefined
+}
 
 /**
  * A steer the turn never took, whose own queued turn has since written a fresh
@@ -343,6 +364,12 @@ export const isRecoveryInjection = (msg: ChatMessage): boolean =>
   msg.role === 'inject' &&
   (msg.meta as Record<string, unknown> | undefined)?.injectKind === 'recovery'
 
+/** A row that starts a new part of a cut turn: a `recovery`, or the same request sent
+ *  again (`user_replay`). The gateway ended the browser's record at the cut, so the
+ *  `browser` calls below such a row have a record of their own. */
+export const startsNewTurnPart = (msg: ChatMessage): boolean =>
+  isRecoveryInjection(msg) || (msg.role === 'inject' && msg.meta?.injectKind === 'user_replay')
+
 /** A row that reports on the turn above it rather than starting anything: an
  *  error card, or a system notice (`isSystemNoticeRow`: a compaction or
  *  session-reload status row, written under the assistant role). */
@@ -416,7 +443,7 @@ function answerEndIndex(items: readonly TurnItem[]): number {
  * `recovery` is deliberately NOT here: a tool-stall recovery inside a fan-out is
  * a continuation of the very work being folded.
  */
-const FOREIGN_INJECT_KINDS = new Set(['cron', 'user_replay', 'mcp_app', 'workflow', 'heartbeat', 'resource', 'subagent_health', 'terminal_run', 'approval_answered', 'webhook'])
+const FOREIGN_INJECT_KINDS = new Set(['cron', 'user_replay', 'mcp_app', 'workflow', 'heartbeat', 'resource', 'subagent_health', 'terminal_run', 'card_result', 'approval_answered', 'webhook'])
 const isForeignInjection = (msg: ChatMessage): boolean => {
   if (msg.role !== 'inject') return false
   if (isNoteRow(msg)) return true
@@ -558,6 +585,9 @@ export function groupDisplayItems(messages: ChatMessage[], opts: GroupOptions = 
   const wakeStarts = opts.backgroundTasks ? agentTurnStarts(messages, opts.liveWake ?? null) : []
   let nextWake = 0
   let lastEnd = -1
+  // How the person's message that opened the batch reached the running turn, if it
+  // did; the next flush marks that turn with it.
+  let batchSentMidTurn: SentMidTurn | undefined
   let wakeBatch: { first: TurnItem; origin: WakeOrigin | null } | null = null
   const firstIdx = (it: TurnItem) => (it.kind === 'single' ? it.idx : it.startIdx)
   const lastIdx = (it: TurnItem) => (it.kind === 'single' ? it.idx : it.startIdx + it.msgs.length - 1)
@@ -591,6 +621,8 @@ export function groupDisplayItems(messages: ChatMessage[], opts: GroupOptions = 
   // "1 tool call" fold a two-tool turn gets. Assistant-only batches keep the
   // length rule: a lone answer has no step to fold and must stay loose.
   const flushTurn = (items: TurnItem[], complete: boolean) => {
+    const midTurn = batchSentMidTurn
+    batchSentMidTurn = undefined
     // A turn the agent started for a background task is always its own turn
     // object, however short, so its divider has one place to be drawn.
     if (wakeBatch && items[0] === wakeBatch.first) {
@@ -602,7 +634,7 @@ export function groupDisplayItems(messages: ChatMessage[], opts: GroupOptions = 
       }
     }
     if (hasToolStep(items) || (hasWorkingSteps(items) && items.length > 2) || contentThinkingCount(items) >= 2) {
-      turns.push({ kind: 'turn', items, complete })
+      turns.push(midTurn ? { kind: 'turn', items, complete, sentMidTurn: midTurn } : { kind: 'turn', items, complete })
     } else {
       turns.push(...items)
     }
@@ -707,8 +739,10 @@ export function groupDisplayItems(messages: ChatMessage[], opts: GroupOptions = 
       // is flushed into the region a later synthesis folds, and that synthesis
       // then reads the next wave's own reply as the answer boundary.
       settlePendingSynthesisAnswer()
+      const before = turnItems.at(-1)
       if (turnItems.length > 0) { flushTurn(turnItems, true); turnItems = [] }
       turns.push(item)
+      batchSentMidTurn = sentMidTurn(item.msg, before)
       // A user/nudge prompt begins a fresh interim region; a sub-agent
       // completion belongs to the one already open.
       if (item.msg.role !== 'subagent' && item.msg.role !== 'inject') {
@@ -772,6 +806,9 @@ const sameDisplayItem = (a: DisplayItem, b: DisplayItem): boolean => {
     if (!!a.interim !== !!b.interim) return false
     // Derived from the message list too: a later reply segment's origin.
     if (a.wake?.reason !== b.wake?.reason || a.wake?.taskId !== b.wake?.taskId || a.wake?.credits !== b.wake?.credits) return false
+    // Read off the opener row, which is not one of `items`: a steer patched from
+    // written to consumed changes it while every item stays the same.
+    if (a.sentMidTurn !== b.sentMidTurn) return false
     for (let i = 0; i < a.items.length; i++) if (!sameTurnItem(a.items[i], b.items[i])) return false
     return true
   }

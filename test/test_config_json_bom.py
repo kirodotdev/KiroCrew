@@ -150,7 +150,7 @@ def test_a_bom_saved_non_object_knowledge_section_does_not_crash_the_embedder_se
 
     config_path().write_bytes(_BOM + b'{"knowledge": ["x"]}')
 
-    created = knowledge._create_embedder(None)
+    created = knowledge._create_embedder(KiroCrewConfig.load().knowledge)
 
     assert (created.timeout_secs, created.content_budget) == (
         embedder.TIMEOUT,
@@ -164,7 +164,7 @@ def test_a_bom_saved_non_object_config_does_not_crash_the_embedder_setup(home: P
 
     config_path().write_bytes(_BOM + b"[]")
 
-    created = knowledge._create_embedder(None)
+    created = knowledge._create_embedder(KiroCrewConfig.load().knowledge)
 
     assert (created.timeout_secs, created.content_budget) == (
         embedder.TIMEOUT,

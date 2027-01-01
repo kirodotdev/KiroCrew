@@ -14,6 +14,7 @@ and patch; this module never imports it.
 from __future__ import annotations
 
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 from typing import Dict, Mapping, Optional, Protocol, Tuple, runtime_checkable
@@ -25,9 +26,12 @@ from kiro_crew.platform.governance_parts.matching import (
     _MATCHERS,
     _ORDINAL_SCALES,
     _WINDOWS_PATHS,
+    _deny_pattern,
+    _deny_readings,
     _expand,
     _Marker,
     _path_allowed,
+    _path_entry_shape,
     _url_host,
 )
 
@@ -256,6 +260,49 @@ class ScopedRuleset:
                     index,
                     effect,
                 )
+        # The item is normalized and the pattern is not, so an entry with a trailing
+        # or repeated separator or a dot segment meets nothing as written. A deny is
+        # also matched as its canonical reading (``_deny_readings``); an allow is not,
+        # since that would admit more, so it refuses what it names.
+        if matcher == "path":
+            for index, pattern in enumerate(live):
+                read = _deny_pattern(pattern) if mode == MODE_DENY else pattern
+                # A POSIX ``~user`` (or ``~`` with no ``HOME``) is a password-database
+                # lookup, which could stall the event loop this runs on: no warning.
+                read = os.path.expandvars(read)
+                if not _WINDOWS_PATHS and read.startswith("~"):
+                    if read[1:2] not in ("", "/") or "HOME" not in os.environ:
+                        continue
+                expanded = os.path.expanduser(read)
+                why = _path_entry_shape(expanded)
+                if not why:
+                    continue
+                # A ``..`` after a glob segment keeps its shape in the reading too.
+                dead = mode == MODE_ALLOW or all(
+                    _path_entry_shape(r) for r in _deny_readings(expanded)
+                )
+                if dead:
+                    logger.warning(
+                        "scope %r uses matcher=path and %s[%d] has %s, which no "
+                        "normalized path has, so it meets no path as written beyond what "
+                        "a glob in it reaches, and the scope %s the path it names; write it "
+                        "without that shape",
+                        scope,
+                        listed,
+                        index,
+                        why,
+                        effect,
+                    )
+                else:
+                    logger.warning(
+                        "scope %r uses matcher=path and %s[%d] has %s, so it is matched "
+                        "as its canonical form (a trailing separator also covers the "
+                        "folder's contents); write it in that form",
+                        scope,
+                        listed,
+                        index,
+                        why,
+                    )
         # ``[`` opens an fnmatch class, so an entry naming a real folder with
         # brackets in its name meets nothing under it. Warn, naming the escape.
         if matcher == "path":

@@ -1,32 +1,30 @@
 """What is on the Mac's screen, as far as a drawing must know, and the rule it must keep.
 
-:func:`read` makes one pass over the on-screen window list, the displays and the screen
-lock, and asks macOS whether secure keyboard entry is on. It reads window numbers, owners,
-layers and bounds, never a title or a pixel.
-:func:`why_not` is the one rule, asked before a mark is drawn and again every 250 ms
-while it is shown (:mod:`.desktop_agent.drawing`). It answers why the mark may not be there:
+:func:`read` makes one pass over the on-screen window list and the displays, and asks macOS
+whether secure keyboard entry is on. It reads window numbers, owners, layers and bounds, never
+a title or a pixel. Both rules are asked before a mark is drawn and again every 250 ms while one
+is kept (:mod:`.desktop_agent.drawing`), and what they say no to is hidden for as long as that
+is so. :func:`hides_all` says why nothing at all is shown now, strokes included, so no drawing
+stands beside a question of macOS's:
 
-* the screen is locked, or macOS did not say that it is not;
 * secure keyboard entry is on: a password field has the focus, in whatever app, or a program
   such as a terminal keeps it on;
-* a macOS security or permission window is on the screen. Nothing is drawn then, strokes
-  included, so no drawing points at a button of one. There is no list of those: a window
+* a macOS security or permission window is on the screen. There is no list of those: a window
   of a program under ``/System`` is one unless the program is a known ordinary one
-  (:data:`SHELL`, :data:`HELPERS`, an app, an input method);
-* the mark has text and lies over a System Settings window, wherever that window is in the
-  stack. A stroke may lie there: it can show where to look, and it hides nothing;
-* the mark belongs to a window that is gone, has moved or changed its size, or has another
-  window over a part of the mark or of an element it names, on whatever layer. One whose place
-  cannot be read counts as over everything below it;
-* the mark belongs to its display, and a window over the drawing's own layer hides the ghost that
-  says whose it is.
+  (:data:`SHELL`, :data:`HELPERS`, an app, an input method). The lock screen is one.
 
-The person's last scroll, click or key press is read too (:data:`TOUCHES`): after one, what a mark
-on a window points at may be another thing.
+:func:`why_not` says why one mark is not:
+
+* it has text and lies over a System Settings window, wherever that window is in the stack. A
+  stroke may lie there: it can show where to look, and it hides nothing;
+* it belongs to a window that has another window over a part of the mark or of an element it
+  names, on whatever layer. One whose place cannot be read counts as over everything below it;
+* it belongs to its display, and a window over the drawing's own layer hides the ghost that says
+  whose it is.
 
 A program is named by its file, not by the name in the window list, which macOS translates.
 One whose file cannot be read counts as a system prompt. A read that fails raises
-:class:`ScreenUnreadable`, and its caller draws nothing and takes down what is shown.
+:class:`ScreenUnreadable`, and its caller draws nothing and hides what is shown.
 """
 
 from __future__ import annotations
@@ -34,14 +32,13 @@ from __future__ import annotations
 import os
 import posixpath
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from itertools import takewhile
 from math import ceil, floor
 from typing import Final, Iterable
 
 from kiro_crew.computer_use import macos_ffi, macos_keyboard_layout, point_guard_macos
 from kiro_crew.computer_use.annotation_proc import WINDOW_LEVEL
-from kiro_crew.computer_use.desktop_agent.hold import TAKEOVER_EVENT_TYPES
 from kiro_crew.computer_use.drawing_items import KIND_GHOST, MARGIN, Mark, Rect, covers, overlap
 from kiro_crew.computer_use.settings_window_macos import SETTINGS_BUNDLE_PATHS
 
@@ -101,25 +98,18 @@ UTILITIES: Final = tuple(
 )
 #: A smaller window has no room for a question and its buttons.
 PROMPT_PT: Final = 40.0
-#: What the person does that can change what a mark on a window points at: a key press, a scroll
-#: or a mouse button, in whatever app.
-TOUCHES: Final = TAKEOVER_EVENT_TYPES
 #: Where a window is whose place cannot be read: it covers, and nothing is ever placed by it.
 EVERYWHERE: Final[Rect] = (-1e6, -1e6, 2e6, 2e6)
-#: How far a window's edge may differ between two reads and still be where it was.
-SAME_PT: Final = 0.5
 
-WHY_LOCKED: Final = "the screen is locked"
 WHY_SECURE: Final = (
-    "secure keyboard entry is on, so nothing is drawn: a password field has the focus, or an "
-    "app such as a terminal keeps it on (its Secure Keyboard Entry menu item)"
+    "secure keyboard entry is on: a password field has the focus, or an app such as a terminal "
+    "keeps it on (its Secure Keyboard Entry menu item)"
 )
-WHY_PROMPT: Final = "a macOS security or permission window is open, and nothing is drawn beside one"
+WHY_PROMPT: Final = "a macOS security or permission window is open"
 WHY_SETTINGS: Final = (
     "System Settings is open there, perhaps behind other windows, and no text is written over it "
     "(a ring or an arrow may be drawn); close it, or write in another place"
 )
-WHY_WINDOW: Final = "its window moved, closed or is hidden"
 WHY_COVERED: Final = "another window covers that place"
 
 
@@ -135,6 +125,8 @@ class WindowAt:
     pid: int
     bounds: Rect
     layer: int = 0
+    #: The name of its program's file, for the log.
+    program: str = field(default="", compare=False)
 
 
 @dataclass(frozen=True)
@@ -145,25 +137,22 @@ class Screen:
     windows: tuple[WindowAt, ...]
     settings: tuple[Rect, ...] = ()
     prompt: bool = False
-    locked: bool = False
+    #: The names of the programs that are the prompt, for the log.
+    asking: tuple[str, ...] = field(default=(), compare=False)
     secure: bool = False
-    #: When this read began, and when the person last scrolled or pressed a key or a mouse
-    #: button, by ``time.monotonic``.
-    at: float = 0.0
-    touched_at: float = 0.0
     #: The displays' ids: another display can have the same place and size.
     ids: tuple[int, ...] = ()
+    #: When this reading began, by ``time.monotonic``.
+    at: float = field(default=0.0, compare=False)
 
 
 def read() -> Screen:
     """BLOCKING. The screen now. Raises :class:`ScreenUnreadable`, and nothing else."""
-    # Before the first look: a prompt that opens while the rest is read is as old as this.
     at = time.monotonic()
     try:
         displays = macos_ffi.active_displays()
         # Without this gateway's own overlays: the drawing never covers itself.
         listed = point_guard_macos.on_screen_windows(titles=False)
-        locked = macos_ffi.session_screen_locked() is not False
         secure = macos_keyboard_layout.secure_entry()
         seen = [w for w in listed if w.alpha != 0.0]
         sharing = point_guard_macos.sharing_indicator_ids(seen)
@@ -172,7 +161,6 @@ def read() -> Screen:
         unread = any(
             w.unread and (_is_settings(p) or _is_prompt(p)) for w in seen for p in [programs[w.pid]]
         )
-        touched_at = time.monotonic() - min(macos_ffi.seconds_since_input(kind) for kind in TOUCHES)
     except Exception as exc:
         raise ScreenUnreadable(type(exc).__name__) from exc
     if not displays or not listed or unread:
@@ -183,48 +171,51 @@ def read() -> Screen:
     # Kiro Crew's own panel and overlays float over everything.
     floating = {w.window_id for w, _b in placed if w.pid in own and w.layer != 0}
     windows = tuple(
-        WindowAt(w.window_id, w.pid, bounds, w.layer)
+        WindowAt(w.window_id, w.pid, bounds, w.layer, _name(programs[w.pid]))
         for w, bounds in placed
         if w.window_id not in (*floating, *sharing) and _name(programs[w.pid]) not in SHELL
     )
+    prompts = [
+        _name(programs[w.pid]) or "a program whose file cannot be read"
+        for w in seen
+        if w.bounds is not None and min(w.bounds[2:]) >= PROMPT_PT and _is_prompt(programs[w.pid])
+    ]
     return Screen(
         displays=tuple(displays.values()),
         ids=tuple(displays),
-        windows=windows,
         at=at,
-        touched_at=touched_at,
+        windows=windows,
         settings=tuple(
             w.bounds for w in seen if w.bounds is not None and _is_settings(programs[w.pid])
         ),
-        prompt=any(
-            min(w.bounds[2:]) >= PROMPT_PT and _is_prompt(programs[w.pid])
-            for w in seen
-            if w.bounds is not None
-        ),
-        locked=locked,
+        prompt=bool(prompts),
+        asking=tuple(sorted(set(prompts))),
         secure=secure,
     )
 
 
-def why_not(mark: Mark, window: "WindowAt | None", screen: Screen) -> str:
-    """Why *mark*, which belongs to *window* or to its display, may not be shown, or ``""``."""
-    if screen.locked:
-        return WHY_LOCKED
+def hides_all(screen: Screen) -> str:
+    """Why nothing is shown on *screen* now, or ``""``."""
     if screen.secure:
         return WHY_SECURE
-    if screen.prompt:
-        return WHY_PROMPT
+    return WHY_PROMPT if screen.prompt else ""
+
+
+def why_not(mark: Mark, window: "WindowAt | None", screen: Screen) -> str:
+    """Why *mark*, which belongs to *window* as it is on *screen* or to its display, may not be
+    shown, or ``""``."""
     if mark.lines and any(overlap(mark.rect, bounds) for bounds in screen.settings):
         return WHY_SETTINGS
+    return WHY_COVERED if covering(mark, window, screen) is not None else ""
+
+
+def covering(mark: Mark, window: "WindowAt | None", screen: Screen) -> "WindowAt | None":
+    """The window that covers *mark*, which belongs to *window* or to its display."""
     if window is None:
         if not mark.lines and mark.kind != KIND_GHOST:
-            return ""
+            return None
         mark = replace(mark, lines=())  # the ghost of a text is all its strokes
-    else:
-        now = next((w for w in screen.windows if w.window_id == window.window_id), None)
-        if now is None or now.pid != window.pid or not _same(now.bounds, window.bounds):
-            return WHY_WINDOW
-    return WHY_COVERED if any(covers(b, mark) for b in above(window, screen)) else ""
+    return next((w for w in _over(window, screen) if covers(w.bounds, mark)), None)
 
 
 def free_of_settings(text: Rect, display: Rect, screen: Screen) -> str:
@@ -257,10 +248,13 @@ def free_of_settings(text: Rect, display: Rect, screen: Screen) -> str:
 
 def above(window: "WindowAt | None", screen: Screen) -> tuple[Rect, ...]:
     """Where the windows are that lie over *window*, or for ``None`` over the drawing itself."""
+    return tuple(w.bounds for w in _over(window, screen))
+
+
+def _over(window: "WindowAt | None", screen: Screen) -> Iterable[WindowAt]:
     if window is None:
-        return tuple(w.bounds for w in screen.windows if w.layer > WINDOW_LEVEL)
-    over = takewhile(lambda w: w.window_id != window.window_id, screen.windows)
-    return tuple(w.bounds for w in over)
+        return (w for w in screen.windows if w.layer > WINDOW_LEVEL)
+    return takewhile(lambda w: w.window_id != window.window_id, screen.windows)
 
 
 def display_of(rect: Rect, displays: Iterable[Rect]) -> "Rect | None":
@@ -288,7 +282,3 @@ def _is_prompt(program: str) -> bool:
 
 def _is_settings(program: str) -> bool:
     return any(program.startswith(bundle + "/") for bundle in SETTINGS_BUNDLE_PATHS)
-
-
-def _same(a: Rect, b: Rect) -> bool:
-    return all(abs(x - y) <= SAME_PT for x, y in zip(a, b))

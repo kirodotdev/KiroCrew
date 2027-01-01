@@ -243,6 +243,15 @@ describe("WSL list output parser (parseWslListOutput)", () => {
   });
 });
 
+// The kernel's `\SystemRoot` link does not resolve: the variables are read, as before.
+const NO_KERNEL_LINK = {
+  realpathSync: {
+    native: () => {
+      throw new Error("ENOENT");
+    },
+  },
+};
+
 describe("WSL detection runner (detectWsl2)", () => {
   it("resolves as not available on non-Windows platforms", async () => {
     const result = await detectWsl2({ platform: "darwin" });
@@ -268,6 +277,7 @@ describe("WSL detection runner (detectWsl2)", () => {
     const result = await detectWsl2({
       platform: "win32",
       env: { SystemRoot: "C:\\Windows" },
+      fsModule: NO_KERNEL_LINK,
       execFileFn: mockExecFile,
     });
 
@@ -278,10 +288,34 @@ describe("WSL detection runner (detectWsl2)", () => {
     assert.equal(result.defaultDistro, "Ubuntu");
   });
 
+  it("runs wsl.exe under the Windows directory the kernel names, before a planted SystemRoot", async () => {
+    const files = [];
+    const fsModule = {
+      realpathSync: {
+        native: (p) => {
+          assert.equal(p, "\\\\?\\GLOBALROOT\\SystemRoot");
+          return "\\\\?\\D:\\Windows";
+        },
+      },
+    };
+    await detectWsl2({
+      platform: "win32",
+      env: { SystemRoot: "E:\\Windows", WINDIR: "E:\\Windows" },
+      fsModule,
+      execFileFn: (file, args, options, callback) => {
+        files.push(file);
+        callback(null, Buffer.from(""), Buffer.from(""));
+      },
+    });
+
+    assert.deepEqual(files, ["D:\\Windows\\System32\\wsl.exe"]);
+  });
+
   it("refuses to run when the configured system root is not a Windows directory", async () => {
     const result = await detectWsl2({
       platform: "win32",
       env: { SystemRoot: "D:\\hostile\\Windows" },
+      fsModule: NO_KERNEL_LINK,
       execFileFn: () => {
         throw new Error("execFile must not be called with an unvalidated root");
       },

@@ -197,6 +197,9 @@ function createGatewaySupervisor({
   // Told each time the connected-computers host changes state, so the
   // native menu shows its sharing items only while they can work.
   onConnectedComputersState = () => {},
+  // Keeps the open connection windows across a successor handoff and returns
+  // its undo (relaunch-windows.js keepForSuccessor); see createSuccessorHandoff.
+  keepRelaunchWindows = () => null,
   fsMod = defaultFs,
   osMod = defaultOs,
   pathMod = defaultPath,
@@ -544,6 +547,7 @@ function createGatewaySupervisor({
     sendStatus, splashQuery, currentThemeAccent, showLoadingThenConnect,
     getLivenessMonitor: () => livenessMonitor,
     setLivenessMonitor: (monitor) => { livenessMonitor = monitor; },
+    keepRelaunchWindows,
   });
   const {
     showGatewayErrorDialog,
@@ -587,7 +591,7 @@ function createGatewaySupervisor({
   } = createShutdown({
     fs, path, http, processObj, port: PORT, backendUrl: BACKEND_URL, isWindows: IS_WIN, log: glog,
     setTimeoutFn, waitForPortFree, probeGatewayPortBinding, snapshotGatewayPortPids, psCommand,
-    posixDescendantPids, isTrustedWindowsGatewayCommand, sameHomeGatewayPid, runGatewayStop,
+    posixDescendantPids, sameHomeGatewayPid, runGatewayStop,
     isCurrentBundleGateway: isCurrentBundleGatewayForUpdate, getRunLocalGateway, getGatewayOwnership,
     getGatewayProcess: () => gatewayProcess,
     setGatewayProcess: setOwnedChild,

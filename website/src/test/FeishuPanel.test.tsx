@@ -576,7 +576,7 @@ describe('FeishuPanel missing-SDK card', () => {
       ...base, sdk_installed: false, sdk_install_supported: false, sdk_install_command: '',
     })
     renderPanel()
-    expect(await screen.findByText(/cannot install extra packages/i)).toBeInTheDocument()
+    expect(await screen.findByText(/can't install extra packages/i)).toBeInTheDocument()
     expect(screen.queryByText(CMD)).not.toBeInTheDocument()
   })
 

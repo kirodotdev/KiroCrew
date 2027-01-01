@@ -815,8 +815,7 @@ class HarnessSupervisor:
         except BrowserUnavailable as exc:
             self._set(ERROR, str(exc))
             raise
-        # The person's own browser is checked again at every start, so turning its
-        # remote debugging on takes effect at the next one.
+        # Checked again at every start: the person may have turned remote debugging on.
         self._auto_refused = frozenset()
         choice = await asyncio.to_thread(self._choose, state)
         while (
@@ -837,6 +836,7 @@ class HarnessSupervisor:
         browser_proc: asyncio.subprocess.Process | None = None
         daemon: asyncio.subprocess.Process | None = None
         relay = CdpRelay()
+        relay.headless = choice.headless
         try:
             upstream: str | Upstream
             names: frozenset[str] = frozenset()
@@ -855,15 +855,15 @@ class HarnessSupervisor:
             if await browse_governance.browse_denied_async(browse_governance.HOST_KEY):
                 raise browse_governance.BrowsingDenied()
             # Before the daemon: no agent op can reach the browser until this returns.
-            await local_network.grant_if_on(relay, choice.kind, self._config_reader, "")
-            await self._apply_credentials(relay, choice, "start")
+            async with chromium_stderr.naming_exit(browser_proc, self._chromium_exit_detail):
+                await local_network.grant_if_on(relay, choice.kind, self._config_reader, "")
+                await self._apply_credentials(relay, choice, "start")
             daemon = await self._start_daemon(state.python, relay_url, browser_proc)
             handle = HarnessHandle(choice, relay, daemon, None, browser_proc, loopback_names=names)
             handle.worker = await self._start_worker(handle)
         except asyncio.CancelledError:
-            # The daemon too: started before the worker, it would otherwise outlive
-            # a cancelled ensure() holding the hidden socket until a later start
-            # happens to reap it as a stray.
+            # The daemon too: started before the worker, it would otherwise outlive a
+            # cancelled ensure(), holding the hidden socket until a later start reaps it.
             await self._abandon_start(relay, browser_proc, daemon)
             self._set(DISCONNECTED, "")
             raise
@@ -897,9 +897,10 @@ class HarnessSupervisor:
         key = await self._credential_key(provider)
         if relay is not self._credentials_relay:  # a new browser holds none of them
             self._placed = credentials.PlacedCookies()
-        # One pull for the default context and every open per-chat context: the
-        # whole apply runs under one navigation budget (``NAV_REFRESH_BUDGET_SECS``).
-        contexts = ("", *relay.session_context_ids())
+        # One pull for the default context and every open per-chat context but a read-only
+        # app's (``session_contexts.prepare_bare``), under one ``NAV_REFRESH_BUDGET_SECS``.
+        bare = getattr(relay, "bare_contexts", ())
+        contexts = ("", *(c for c in relay.session_context_ids() if c not in bare))
         self._placed.retain(contexts)
         self._credentials = await credentials.apply(
             relay,
@@ -939,9 +940,7 @@ class HarnessSupervisor:
 
         The same cookies and settings the default context got, so a chat isolated by
         ``browser.isolation`` still starts signed in where the edition signs it in.
-        Bounded by :data:`NAV_REFRESH_BUDGET_SECS`, as a re-pull before a navigation
-        is: past it the context is kept unseeded (it browses, signed out) rather than
-        let a hung provider eat the op's whole budget on every first op of the chat.
+        Bare contexts receive only the configured local-network permission.
         Never raises for a provider failure.
         """
         handle = self._handle
@@ -953,6 +952,8 @@ class HarnessSupervisor:
             return
         choice = handle.choice
         await local_network.grant_if_on(relay, choice.kind, self._config_reader, browser_context_id)
+        if browser_context_id in getattr(relay, "bare_contexts", ()):
+            return
         target = credentials.Target(kind=choice.kind, headless=choice.headless, reason="context")
         provider = self._provider()
         try:

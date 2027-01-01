@@ -56,6 +56,22 @@ describe('SmoothResize', () => {
     })
     FakeResizeObserver.instances[0].cb([], FakeResizeObserver.instances[0] as never)
     expect(outer.style.height).toBe('240px')
+    // Hidden with the page (`display: none`), the content has no height to follow.
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => 0 })
+    FakeResizeObserver.instances[0].cb([], FakeResizeObserver.instances[0] as never)
+    expect(outer.style.height).toBe('240px')
+  })
+
+  it('leaves a block that begins in a hidden pane at its own height until it is seen', () => {
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => 0 })
+    const { container } = render(
+      <SmoothResize enabled><span>zzq-child</span></SmoothResize>,
+    )
+    const outer = container.firstElementChild as HTMLElement
+    expect(outer.style.height).toBe('')
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => 137 })
+    FakeResizeObserver.instances[0].cb([], FakeResizeObserver.instances[0] as never)
+    expect(outer.style.height).toBe('137px')
   })
 
   it('is inert when disabled: auto height, visible overflow, no observer', () => {

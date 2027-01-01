@@ -152,6 +152,7 @@ from kiro_crew.dashboard import (  # noqa: E402,F401
     chat_folders_paths,
     crew_api_slot_chat_id,
     crew_tool_data,
+    decision_card_face,
     display_floor,
     engine_subagent_record,
     file_index,

@@ -10,11 +10,11 @@ const streamState = { recording: false }
 const streamStart = vi.fn(async (_opts?: { endpoint?: 'vad'; wanted?: () => boolean }) => { streamState.recording = true })
 const streamCut = vi.fn()
 /** The options the voice input last handed the stream. */
-const streamOpts: { current: { onEndpoint?: (nextBegan: boolean) => void; onError?: (msg: string, code?: string) => void } } = { current: {} }
+const streamOpts: { current: { onEndpoint?: (nextBegan: boolean, beganAt?: number) => void; onError?: (msg: string, code?: string) => void } } = { current: {} }
 
 vi.mock('../hooks/useStreamingStt', () => ({
   streamingSupported: true,
-  useStreamingStt: (opts: { onEndpoint?: (nextBegan: boolean) => void }) => (streamOpts.current = opts, {
+  useStreamingStt: (opts: { onEndpoint?: (nextBegan: boolean, beganAt?: number) => void }) => (streamOpts.current = opts, {
     recording: streamState.recording,
     draining: false,
     start: streamStart,
@@ -37,7 +37,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-async function mount(onEndpoint?: (nextBegan: boolean) => void) {
+async function mount(onEndpoint?: (nextBegan: boolean, beganAt?: number) => void) {
   const { useVoiceInput } = await import('../hooks/useVoiceInput')
   return renderHook(() => useVoiceInput(vi.fn(), { streaming: true, onEndpoint }))
 }
@@ -76,12 +76,12 @@ describe('a duplex capture on the stream', () => {
     expect(streamCut).toHaveBeenCalledTimes(1)
   })
 
-  it('an utterance\'s end says whether the next utterance had already begun', async () => {
+  it('an utterance\'s end says whether the next one had already begun, and when its own sound began', async () => {
     const onEndpoint = vi.fn()
     await mount(onEndpoint)
     act(() => { streamOpts.current.onEndpoint?.(true) })
-    act(() => { streamOpts.current.onEndpoint?.(false) })
-    expect(onEndpoint.mock.calls).toEqual([[true], [false]])
+    act(() => { streamOpts.current.onEndpoint?.(false, 48_000) })
+    expect(onEndpoint.mock.calls).toEqual([[true, undefined], [false, 48_000]])
   })
 
   it('cuts nothing when no stream records', async () => {

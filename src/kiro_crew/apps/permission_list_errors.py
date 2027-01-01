@@ -58,4 +58,21 @@ def list_grant_errors(permissions: Any) -> list[str]:
             if permissions.bad_browser_recipes
             else recipe_errors(permissions.browserRecipes)
         ),
+        *read_only_errors(permissions),
     ]
+
+
+def read_only_errors(permissions: Any) -> list[str]:
+    """``permissions.browserReadOnly`` must be a boolean, and a read-only app declares no
+    ``browserRecipes``: each recipe is a click."""
+    errors: list[str] = []
+    if getattr(permissions, "bad_browser_read_only", False):
+        errors.append("permissions.browserReadOnly must be a boolean")
+    if getattr(permissions, "browserReadOnly", False) and getattr(
+        permissions, "browserRecipes", None
+    ):
+        errors.append(
+            "permissions.browserRecipes cannot be declared with permissions.browserReadOnly: "
+            "each recipe is a click"
+        )
+    return errors

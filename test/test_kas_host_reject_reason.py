@@ -569,3 +569,80 @@ async def test_a_host_caused_batch_cascade_sends_the_host_reason(tmp_path):
         if "every remaining call in its batch" in c.args[0]
     ]
     assert _GENERIC_CLAIM not in notice
+
+
+def _no_verdict_reasons() -> list[str]:
+    from kiro_crew import hooks, permission_floor, tool_gate_busy, tool_permission
+    from kiro_crew.agent_sdk import turn_pre_tool_block
+    from kiro_crew.kas_workflows import policy
+
+    return [
+        permission_floor.REASON_GATE_UNAVAILABLE,
+        tool_gate_busy.TOOL_GATE_BUSY_REASON,
+        hooks.GOVERNANCE_UNEVALUATED,
+        policy.REASON_NO_CHAT_IDENTITY,
+        tool_permission.SPEC_HOOKS_UNREADABLE,
+        turn_pre_tool_block._NO_AGENT_REFUSAL,
+        tool_permission.project_hook_files_unreadable(),
+        tool_permission.project_hook_files_unreadable(".kiro/hooks/a.json", "not JSON"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_every_check_that_gives_no_verdict_is_known_by_its_words(monkeypatch):
+    """A plain deny carries it, and a redactor drops the cause, so the words must tell."""
+    from kiro_crew import hooks
+
+    def _unreadable():
+        raise OSError("bad file")
+
+    monkeypatch.setattr(hooks, "persisted_hook_store", _unreadable)
+    stored = await hooks.permission_pre_tool_block(None, [], None, "ls")
+    store = SimpleNamespace(fire=MagicMock(side_effect=RuntimeError("no loop")))
+    fired = await hooks.permission_pre_tool_block(store, [], None, "ls")
+    for reason in [*_no_verdict_reasons(), stored, fired, "hook store not initialized"]:
+        said = str(reason)
+        told = (
+            deny_notice.host_reject_reason(said),
+            deny_notice.build_refusal_steer_notice("Bash: ls", said),
+        )
+        for text in told:
+            assert "own checks of it failed to run" in text, (said, text)
+            assert "safety policy" not in text, (said, text)
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "Blocked by security policy: rm -rf",
+        "Blocked: access to sensitive path: /w/the agent spec's hooks could not be read",
+        # A hook's own words, behind its name.
+        "input screen: the agent spec's hooks could not be read",
+    ],
+)
+def test_a_rule_that_judged_the_call_stays_a_policy(reason):
+    assert "safety policy" in deny_notice.host_reject_reason(reason)
+    assert "safety policy" in deny_notice.build_refusal_steer_notice("Bash: ls", reason)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface", ["headless", "slack", "messaging"])
+async def test_a_notice_keeps_the_cause_its_redactor_would_drop(surface):
+    """The tool result and the notice of one refusal name one cause."""
+    why = deny_notice.HostSaid("lint: Timed out after 5s", deny_notice.DENY_CAUSE_CHECK_FAILED)
+    provider, event = _Recorder(), _event(takes=True)
+    if surface == "messaging":
+        driver = TurnDriver(provider, _QuietRenderer(), approval_mode=APPROVAL_AUTO)
+        await driver._steer_host_deny(event, why, cause=DENY_CAUSE_POLICY, audited=True)
+    else:
+        owner = llm_helpers if surface == "headless" else slack_handler
+        extra = {} if surface == "headless" else {"audited": True}
+        await owner._steer_host_deny(provider, event, why, cause=DENY_CAUSE_POLICY, **extra)
+    [notice] = provider.steers
+    assert "own checks of it failed to run" in notice and "safety policy" not in notice
+
+
+def test_a_resumed_turn_keeps_the_cause_too():
+    why = deny_notice.HostSaid("lint: Timed out after 5s", deny_notice.DENY_CAUSE_CHECK_FAILED)
+    resumed = deny_notice.build_refused_turn_resume_prompt("ls", why, cause=DENY_CAUSE_POLICY)
+    assert "own checks of it failed to run" in resumed

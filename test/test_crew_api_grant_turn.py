@@ -169,6 +169,7 @@ async def test_an_app_runs_a_turn_with_a_bot_of_its_grant(client) -> None:
     slot = entered["slot"]
     assert slot.key == "resp-g-" + body["id"].removeprefix("resp_")
     assert (slot._app, slot.agent, slot.memory_mode) == (f"local-grant:{GRANT}", BOT, "incognito")
+    assert (slot.workspace, slot._workspace_from_bot) == ("default", False)
     assert [key for key in client.state._slots if key.startswith("resp-")] == []
     # At its admission, at its lease's first check and before its answer: one same question.
     asked = [call.args for call in client.grants.bots_a_turn_may_run.call_args_list]
@@ -225,6 +226,7 @@ async def test_the_owners_turn_is_as_it_was(client) -> None:
     slot = client.turn.entered[0]["slot"]
     assert slot.key == "resp-" + body["id"].removeprefix("resp_")
     assert (slot._app, slot.memory_mode) == ("", "persistent")
+    assert slot._workspace_from_bot is True
     record = await asyncio.to_thread(client.app[STORE_KEY].load, body["id"])
     assert record["created_by_grant"] is None
     client.grants.bots_a_turn_may_run.assert_not_called()

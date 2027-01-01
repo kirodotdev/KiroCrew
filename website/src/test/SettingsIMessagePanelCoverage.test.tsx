@@ -158,7 +158,7 @@ describe('IMessagePanel locked hosts', () => {
   it('explains an unsupported host and hides the save button', async () => {
     seed({ supported: false })
     await hydrated()
-    expect(screen.getByText(/This host cannot reach iMessage/)).toBeInTheDocument()
+    expect(screen.getByText(/These settings are read-only on this host/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Save iMessage settings' })).not.toBeInTheDocument()
   })
 
@@ -227,13 +227,13 @@ describe('IMessagePanel allowlist warning', () => {
   it('warns when the channel is enabled with nothing allowed', async () => {
     seed({ enabled: true, allowed_handles: [] })
     await hydrated()
-    expect(screen.getByText(/it will reject every message/)).toBeInTheDocument()
+    expect(screen.getByText(/rejects every message until a handle is allowed/)).toBeInTheDocument()
   })
 
   it('stays quiet while the channel is off', async () => {
     seed({ enabled: false, allowed_handles: [] })
     await hydrated()
-    expect(screen.queryByText(/it will reject every message/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/rejects every message until a handle is allowed/)).not.toBeInTheDocument()
   })
 })
 

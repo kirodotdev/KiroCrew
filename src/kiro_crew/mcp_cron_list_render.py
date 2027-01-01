@@ -198,8 +198,9 @@ def _fold_runs(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
     least ``status`` and ``summary``. Any other row whose status is present and not
     ``success`` counts as a failure and contributes to no other tally: a run that
     crashed says nothing about whether the job had work to do. A ``held`` row, a run
-    that waits for the usage limit, is neither a failure nor a run and counts nowhere. A
-    ``skipped`` or ``stopped`` row is a run and no failure.
+    that waits for the usage limit, is neither a failure nor a run and counts nowhere. Nor
+    does a ``skipped`` or ``stopped`` row: its summary says why nothing was done, which is
+    no result that two runs could share.
 
     ``same_every_run`` needs more than one run to mean anything, so a single
     recorded run reports False rather than trivially True.
@@ -210,9 +211,9 @@ def _fold_runs(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
     seen: set[str] = set()
     for rec in records:
         status = str(rec.get("status") or "")
-        if status == "held":
+        if status in ("held", "skipped", "stopped"):
             continue
-        if status and status not in ("success", "skipped", "stopped"):
+        if status and status != "success":
             failures += 1
             continue
         runs += 1
@@ -389,7 +390,9 @@ def _json_folder(folder_id: str, names: dict[str, str]) -> dict[str, Any] | None
 
 
 def _job_kind(job: Any) -> str:
-    """Return 'script' / 'command' / 'agent' for a cron job."""
+    """Return 'hook' / 'script' / 'command' / 'agent' for a cron job."""
+    if getattr(job, "hook", ""):
+        return "hook"
     if getattr(job, "script", ""):
         return "script"
     if getattr(job, "command", ""):
@@ -423,6 +426,8 @@ def _render_cron_list_full(jobs: list[Any]) -> str:
         entry = f"• {san_name} ({status}) [{kind}]\n  ID: {j.id} | {san_sched}{next_line}\n  → {san_msg}"
         if withheld_note(j):
             entry += f"\n  Warning: {withheld_note(j)}"
+        if j.routine_ended is True:
+            entry += "\n  Paused: a change ended this routine. Resumed, it is an ordinary job"
         if j.wait_for_host_sign_in is False:
             entry += "\n  wait_for_host_sign_in: false"
         held, held_until = usage_limit_wait(j, now)
@@ -535,6 +540,8 @@ def _render_cron_list_compact(jobs: list[Any]) -> str:
         # script/command jobs whose result isn't the trivial "ok".
         if withheld_note(j):
             extras.append("auto=paused (approval record unreadable)")
+        if getattr(j, "routine_ended", False) is True:
+            extras.append("paused=a change ended this routine; resumed, it is an ordinary job")
         if (
             not held
             and last_status == "error"

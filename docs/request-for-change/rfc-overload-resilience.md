@@ -1,5 +1,6 @@
 ---
 title: Overload resilience — durable task queue, admission before allocation, adaptive concurrency, layered recovery
+summary: "The durable queue/admission/recovery core is on main as `src/kiro_crew/taskq/`, integrated with subagents, TaskRunner, workflows, and dashboard task routes. Verified at `80bd0a81f`; this G13 audit did not re-classify every remaining overload phase, so consult the RFC and canonical `docs/system-specs/modules/taskq.md` before treating the whole design as implemented."
 status: partial
 revision: v7
 author: bolichen

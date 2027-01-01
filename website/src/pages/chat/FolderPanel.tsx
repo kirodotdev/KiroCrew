@@ -15,7 +15,7 @@ import TruncatedText from '../../components/TruncatedText'
 import { pushNav, type NavState } from '../../components/WebPreviewPanel'
 import { useGatewayPlatform } from '../../hooks/useGatewayPlatform'
 import { api } from '../../api/client'
-import { fileIcon, colorForExt } from '../../utils/fileIcons'
+import { fileTypeIcon } from '../../lib/fileTypeIcon'
 import { useFileMenuItems } from '../../apps/fileMenuContributions'
 import FileRowMenu, { fileRowMenuHasRows, type FileRowMenuAnchor, type FileRowMenuNode } from '../../components/FileRowMenu'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
@@ -692,11 +692,11 @@ export default function FolderPanel({ path, projectDir, onClose, onFileOpen, onA
               <div role="status" className="px-2 py-2 text-[12px] text-muted">{t('pages.chat.folderPanel.no_files_match')}</div>
             )}
             {matches.map(m => {
-              const Icon = fileIcon(m.path)
+              const { Icon, tone } = fileTypeIcon(m.path)
               return (
                 <Row
                   key={m.path}
-                  icon={<Icon size={14} className={`shrink-0 ${colorForExt(m.path)}`} />}
+                  icon={<Icon size={14} className={`shrink-0 ${tone}`} />}
                   label={m.name}
                   sub={m.sub}
                   title={m.path}
@@ -810,11 +810,11 @@ export default function FolderPanel({ path, projectDir, onClose, onFileOpen, onA
               />
             ))}
             {files.map(f => {
-              const Icon = fileIcon(f.path)
+              const { Icon, tone } = fileTypeIcon(f.path)
               return (
                 <Row
                   key={f.path}
-                  icon={<Icon size={14} className={`shrink-0 ${colorForExt(f.path)}`} />}
+                  icon={<Icon size={14} className={`shrink-0 ${tone}`} />}
                   label={f.name}
                   title={f.path}
                   onActivate={() => onFileOpen?.(f.path)}

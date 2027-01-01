@@ -471,6 +471,22 @@ describe('NotificationInbox: the card follows its item', () => {
     expect(within(card()).queryByRole('button', { name: /Red/ })).toBeNull()
   })
 
+  it("a step's title is the start of its call, which stands whole in the box below", () => {
+    const call = `js ${'step()\n'.repeat(60)}last()`
+    const step = (choicesOnly: boolean): AttentionItem => ({ id: `question:s1:${choicesOnly}`, slot: 's1', kind: 'question',
+      question: { slot: 's1', ask_id: 'q1', questions: [{ question: call, options: [{ label: 'Allow' }, { label: 'Deny' }], choicesOnly }] } })
+    for (const [choicesOnly, cut] of [[true, 'line-clamp-2'], [false, 'overflow-y-auto']] as const) {
+      const items = buildInboxItems({ attention: [step(choicesOnly)], notes: [], marks: { retiredApprovals: {}, dismissFailed: {} }, slots: [] })
+      const inbox: NotificationInboxData = { items, loading: false, stale: false, onQuestionDraftChange: () => {}, onQuestionSend: () => {}, questionDraft: () => undefined,
+        extras: new Map(), crewGaps: [], restoredQuestionNotices: [], dismissRestoredQuestionNotice: () => {}, extrasFailed: false, settleNote: () => {}, settleFailed: {} }
+      const { unmount } = render(<QueryClientProvider client={new QueryClient()}><Provider store={createTestStore({ dashboard: { slots: [slot('s1')] } } as never)}><MemoryRouter>
+        <InboxWithCard inbox={inbox} onOpenChat={() => {}} /></MemoryRouter></Provider></QueryClientProvider>)
+      expect(within(card()).getByRole('heading', { level: 3 })).toHaveClass(cut)
+      if (choicesOnly) expect(within(card()).getByTestId('step-script-text').textContent).toBe(call)
+      unmount()
+    }
+  })
+
   it("keeps a coordinator approval's buttons out of the card's sticky foot", () => {
     mount()
     expect(card().querySelector('[data-answer-actions]')).toBeNull()

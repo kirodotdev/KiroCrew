@@ -18,8 +18,10 @@ SERVED = {
 
 
 def _the_list_and_nothing_else(body: Any) -> None:
+    assert body["version"], body
     assert set(body["settings"]) == SERVED, body
     assert body["settings"]["agent.acp_backend"]["value"], body
+    assert body["settings"]["agent.acp_backend"]["choices"], body
 
 
 CASES = [

@@ -81,6 +81,7 @@ import argparse
 import ast
 import importlib.util
 import io
+import re
 import tokenize
 from pathlib import Path
 
@@ -105,6 +106,12 @@ WRAPPER_FUNCS = frozenset({"run_limited", "popen_limited"})
 SPLAT_NAME = "UTF8_TEXT"
 MARKER = "subprocess-encoding: locale"
 TEXT_KEYS = ("text", "universal_newlines")
+
+# What a violation has to spell: a spawning callee's name, and a text-mode key as a
+# keyword (``text=``) or a dict key (``"text":``). A file with neither is not parsed:
+# parsing every file costs ten times as much as reading them.
+_SPAWN_NAME = re.compile(r"\b(?:" + "|".join(sorted(SPAWN_FUNCS | WRAPPER_FUNCS)) + r")\b")
+_TEXT_KEY = re.compile(r"\b(?:" + "|".join(TEXT_KEYS) + r")\b[\"']?(?:[\s\\]|#[^\n]*\n)*[=:]")
 
 HEADER = """\
 # Text-mode subprocess calls without an explicit encoding, as `<count> <path>`.
@@ -183,6 +190,8 @@ def _marker_lines(source: str) -> set[int]:
     literal cannot exempt a call.
     """
     lines: set[int] = set()
+    if MARKER not in source:
+        return lines
     try:
         for tok in tokenize.generate_tokens(io.StringIO(source).readline):
             if tok.type == tokenize.COMMENT and MARKER in tok.string:
@@ -195,9 +204,12 @@ def _marker_lines(source: str) -> set[int]:
 def _violations_in_source(source: str) -> list[int]:
     """Line numbers of unpinned text-mode subprocess calls in one file.
 
-    Raises SyntaxError for an unparseable file: the caller turns that into a
-    hard error because "could not parse" must never read as "clean".
+    Raises SyntaxError for an unparseable file that could hold one: the caller turns
+    that into a hard error because "could not parse" must never read as "clean". A
+    file that spells no spawning call or no text-mode key has none, parsed or not.
     """
+    if not (_TEXT_KEY.search(source) and _SPAWN_NAME.search(source)):
+        return []
     tree = ast.parse(source)
     markers = _marker_lines(source)
     found: list[int] = []

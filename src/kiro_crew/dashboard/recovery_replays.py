@@ -34,10 +34,11 @@ from __future__ import annotations
 
 import enum
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal, NamedTuple
 
 from kiro_crew.dashboard import gateway_notice as gn
+from kiro_crew.messaging.link import canonical_key
 
 
 class ReplayFamily(enum.Enum):
@@ -86,6 +87,8 @@ class LiveSlot:
     stopping: bool
     user_input: bool
     session_stop_generation: Callable[[str], int]
+    #: The Stop in flight is a first one, not the hard kill a second press makes of it.
+    soft: bool = False
     _read: dict[str, int] = field(default_factory=dict, init=False, compare=False, repr=False)
 
     def stop_count_for(self, key: str) -> int:
@@ -114,6 +117,11 @@ class ReplayRevocation(NamedTuple):
     def revoked(self) -> bool:
         return self.rebound or self.stopped or self.superseded
 
+    @property
+    def only_rebound(self) -> bool:
+        """The chat moved to another session, with no Stop and no newer input."""
+        return self.rebound and not (self.superseded or self.stopped)
+
     def __repr__(self) -> str:
         return (
             f"ReplayRevocation(rebound={self.rebound}, stopped={self.stopped}, "
@@ -128,6 +136,8 @@ class _Record:
     stop_gen: int
     session_stop_gen: int
     charged: str = ""
+    #: The slot's Stop count of the Run now this entry waited through, 0 with none.
+    run_now_gen: int = 0
 
 
 #: What a retry spent when it spent the poisoned-conversation discard one-shot, whose
@@ -327,7 +337,7 @@ def consumed_in(phase: ConsumePhase) -> tuple[ReplayFamily, ...]:
 def _cancel_reason(revocation: ReplayRevocation) -> str:
     # A rebind reads as a move only when the replay was neither superseded nor
     # stopped; a newer message outranks a Stop.
-    if revocation.rebound and not (revocation.superseded or revocation.stopped):
+    if revocation.only_rebound:
         return "this chat moved to another session."
     if revocation.superseded:
         return "your newer message runs instead."
@@ -358,7 +368,7 @@ def cancel_notice(family: ReplayFamily, revocation: ReplayRevocation) -> str:
 
 def _cancel_reason_name(revocation: ReplayRevocation) -> str:
     # Same precedence as ``_cancel_reason``.
-    if revocation.rebound and not (revocation.superseded or revocation.stopped):
+    if revocation.only_rebound:
         return "rebound"
     if revocation.superseded:
         return "superseded"
@@ -498,6 +508,43 @@ class RecoveryReplays:
         record = self._records.get(ReplayFamily.ENGINE_RETRY, {}).pop(entry_id, None)
         return record.charged if record is not None else ""
 
+    def let_run_now_pass(self, claim: int) -> None:
+        """Keep the waiting engine retries through the Run now that claimed Stop count *claim*.
+
+        A Run now ends the running turn with the machinery of a Stop, but it asks for a
+        queued message, so it is no Stop of a retry that waits in the queue. Only a retry
+        that no Stop had cancelled is kept, and a later Stop still cancels it: a new one
+        moves the count again, and a second press makes this claim a hard kill, not ``soft``.
+        """
+        waiting = self._records.get(ReplayFamily.ENGINE_RETRY, {})
+        for entry, record in waiting.items():
+            if record.stop_gen == claim - 1:
+                waiting[entry] = replace(record, stop_gen=claim, run_now_gen=claim)
+
+    def expect_run_now_stop(self, session_key: str, count: int) -> Callable[[int], None]:
+        """Keep those retries through the one Stop the Run now counts on *session_key*, now
+        at *count*.
+
+        Called before that Stop is sent, since the turn it ends can drain the queue while
+        the send is still awaited. The caller hands the returned function the count it
+        reads afterwards: with none counted, the retries are put back as they were.
+        """
+        waiting = self._records.get(ReplayFamily.ENGINE_RETRY, {})
+        key = canonical_key(session_key)
+        moved: dict[str, tuple[_Record, _Record]] = {}
+        for entry, record in waiting.items():
+            of_session = canonical_key(record.session_key or session_key) == key
+            if record.run_now_gen and of_session and record.session_stop_gen == count:
+                moved[entry] = (record, replace(record, session_stop_gen=count + 1))
+                waiting[entry] = moved[entry][1]
+
+        def settle(after: int) -> None:
+            for entry, (before, expected) in moved.items():
+                if after == count and waiting.get(entry) is expected:
+                    waiting[entry] = before
+
+        return settle
+
     def claim(self, consumed: Sequence[dict]) -> frozenset[ReplayFamily]:
         """The families whose replay this dispatch IS.
 
@@ -560,7 +607,8 @@ class RecoveryReplays:
             stop_moved=(
                 live.stop_generation != record.stop_gen or session_count != record.session_stop_gen
             ),
-            stopping=live.stopping,
+            stopping=live.stopping
+            and not (live.soft and record.run_now_gen == live.stop_generation),
             superseded=not only_stop and live.user_input,
         )
 

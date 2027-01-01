@@ -266,9 +266,22 @@ def read_member_soul(slug: str, member: str) -> tuple[str, bool]:
     Total, unlike the rules read: a Soul is not a safety boundary, so a file that
     cannot be read or parsed is logged and reads as none, and the Bot keeps the
     project ``SOUL.md`` and the global reply style it had before. Blocking file IO.
+
+    Inside a :func:`kiro_crew.build_reuse.one_build` block that keeps
+    :data:`kiro_crew.build_reuse.MEMBER_SOUL` (a Bot turn's essentials build), the
+    record's bytes are read once while the file is the one read before.
     """
+    # Local import: a module-level name would be served by this module's facade.
+    from kiro_crew.build_reuse import MEMBER_SOUL, reuse_file
+
     try:
-        raw = read_bytes_with_retry(member_soul_path(slug), max_bytes=64 * 1024)
+        path = member_soul_path(slug)
+        raw = reuse_file(
+            MEMBER_SOUL,
+            path,
+            lambda: read_bytes_with_retry(path, max_bytes=64 * 1024),
+            weight=len,
+        )
     except FileNotFoundError:
         return "", False
     except (OSError, MemberSlugError):

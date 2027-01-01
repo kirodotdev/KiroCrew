@@ -303,7 +303,7 @@ class ConfigWriteRefused(ValueError):
     ``agent.deepseek_env``, where only a ``secret://<vault name>`` reference is
     admissible (``sections.deepseek_env_plaintext_keys``), an ``aws.project_profiles``
     entry the load would ignore, an ``agent.env`` entry no agent process would receive
-    (``sections.agent_env_write_refusals``), and the loss of every Bot (``bot_loss``).
+    (``sections.agent_env_write_refusals``), and the loss of every Bot or of an app adoption record (``bot_loss``).
     The message names env-var KEYS only, never the value, so it is safe to print
     on a terminal and to log. A ``ValueError`` so the CLI's existing refusal shape
     applies, and so a caller cannot mistake it for the unreadable-file case
@@ -725,7 +725,7 @@ def write_config_atomically(
     fsync: bool = False,
     resolving_pending: bool = False,
     allow_bot_loss: bool = False,
-    prior: tuple[dict[str, str], set[str]] | None = None,  # ``bot_loss.Holdings``
+    prior: tuple[dict[str, str], set[str], set[str]] | None = None,  # ``bot_loss.Holdings``
 ) -> None:
     """Write a config dict to *path* atomically, PRESERVING its permissions.
 
@@ -791,12 +791,16 @@ def write_config_atomically(
             prior = prior or bot_loss.holdings(read_config_for_update(path))
             if refusal := bot_loss.bot_loss_refusal(prior, data):
                 loosening_provenance.refuse_save_if_pending(loosening_provenance.LEAF_CONFIG)
-                owner_marks.refused(every_bot=bot_loss.drops_every_bot(prior, data))
+                if bot_loss.bot_loss(prior, data):  # the note is about Bots and stores only
+                    owner_marks.refused(every_bot=bot_loss.drops_every_bot(prior, data))
                 raise ConfigWriteRefused(refusal)
         own_save = bots_missing.own_save(prior, data)
     # The name the caller asked for, before a symlinked config is resolved below: the
     # sandbox seals the NAME, so that is what the publication record is keyed by.
     name_as_given = path
+    # Synced off the loop thread, so a power cut leaves the old or the new file, never
+    # an empty one; *fsync* also syncs a write on the loop.
+    fsync = fsync or not on_event_loop()
     # Resolve BEFORE stat/write so a symlinked config keeps pointing at its
     # target (and the mode preserved is the target's, not the link's).
     try:

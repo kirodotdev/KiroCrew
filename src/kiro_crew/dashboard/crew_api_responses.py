@@ -894,6 +894,14 @@ def _file_reader(request: web.Request) -> FileReader | None:
 
     def read(file_id: str) -> tuple[str, str]:
         try:
+            # The record first: text too large for any input is refused unread.
+            known = files.load(file_id, grant)
+            if (
+                known is not None
+                and str(known["mime_type"]).startswith(("text/", "application/json"))
+                and known["bytes"] > _MAX_PROMPT_BYTES
+            ):
+                raise Refusal(413, "payload_too_large", "the input is too large")
             found = files.content(file_id, grant)
         except OSError:
             raise Refusal(503, "instance_unavailable", "the files are unavailable") from None
@@ -1232,7 +1240,9 @@ async def _run(
         session_mounts.bind(bound_key, workspace)
     try:
         if grant is None:
-            slot = state.get_or_create_slot(ClearedName(slot_key))
+            # The machine owner's new chat runs in its Bot's workspace.
+            place = None if remote is None else "default"
+            slot = state.get_or_create_slot(ClearedName(slot_key), workspace=place)
         else:
             slot = state.get_or_create_slot(
                 ClearedName(slot_key),

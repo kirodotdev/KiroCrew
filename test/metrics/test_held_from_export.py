@@ -23,6 +23,7 @@ import json
 import math
 
 import pytest
+from metric_shard_helpers import shard_lines, shard_paths
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import MetricExportResult, PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import Resource
@@ -142,8 +143,8 @@ def _export(tmp_path, destinations) -> "set[str]":
     finally:
         provider.shutdown()
     written: "set[str]" = set()
-    for shard in local_dir.glob("metrics-*.jsonl"):
-        for line in shard.read_text(encoding="utf-8").splitlines():
+    for shard in shard_paths(local_dir):
+        for line in shard_lines(shard):
             for rm in json.loads(line).get("resource_metrics") or []:
                 for sm in rm.get("scope_metrics") or []:
                     written.update(m["name"] for m in sm.get("metrics") or [])

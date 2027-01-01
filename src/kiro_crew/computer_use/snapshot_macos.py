@@ -73,6 +73,7 @@ from kiro_crew.computer_use.types import (
     AX_SELECTED_TEXT,
     AX_SELECTED_TEXT_RANGE,
     AX_SUBROLE,
+    AX_TEXT_ROLES,
     AX_TITLE,
     AX_VALUE,
     AX_VISIBLE_CHILDREN,
@@ -92,6 +93,7 @@ from kiro_crew.computer_use.types import (
     ListRows,
     Snapshot,
     SnapshotRequest,
+    is_sign,
 )
 
 logger = logging.getLogger(__name__)
@@ -232,10 +234,7 @@ MAX_WALK_SECS = 10.0
 # own or gives one to a descendant (an elided container always has a child), so a tree
 # that fits ``max_nodes`` reads exactly as it would with no hold.
 SIBLING_ROWS_HELD = 16
-
-# The attributes a node's value text comes from, first non-empty wins. ``AXTitle`` is
-# not one: the walk reads it once per node, into the record's title.
-_VALUE_ATTRIBUTES: tuple[str, ...] = (AX_VALUE, AX_DESCRIPTION)
+_NO_TEXT = ("", False, False)
 # The attribute naming a control's label element: the static text a form lays out
 # beside a field that has no title of its own (``Name:`` before a text field).
 AX_TITLE_UI_ELEMENT = "AXTitleUIElement"
@@ -342,7 +341,8 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
     # A fresh read decides anew which rows of a list it reads.
     req = replace(req, rows=None)
     shown = other_space_macos.is_shown(app.window_id, app.pid)
-    with macos_ffi.ax_read_scope(), macos_ffi.ax_application(app.pid) as app_elem:
+    ends = None if req.max_secs is None else time.monotonic() + req.max_secs
+    with macos_ffi.ax_read_scope(ends), macos_ffi.ax_application(app.pid) as app_elem:
         if not app_elem:
             raise _no_connection(app)
 
@@ -351,7 +351,7 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
         )
         elements: tuple[ElementRec, ...] = ()
         stats = WalkStats()
-        selected_text = selected_from = ""
+        selected_text, selected_from, caret = "", "", None
         # Read ONCE per snapshot, then passed DOWN into the walk. Both answer a
         # question that has one answer for the whole tree, so reading either
         # per-node would add an AX round-trip to every one of up to ~1,400 nodes.
@@ -364,7 +364,13 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
                         window, req, window_bounds=bounds, focused=focused, app=app.bundle_id
                     )
 
-                if _needs_manual_accessibility(app, window, err, stats):
+                more = _needs_manual_accessibility(app, window, err, stats)
+                if req.max_secs is not None:
+                    if more or _needs_chromium_web_content(app, window, stats):
+                        # A page that is loading is not there yet. To make an app show more
+                        # takes seconds, which this read has not.
+                        return _unfinished(app)
+                elif more:
                     # Zero for the error trigger, so any window its wait finds is growth
                     # and only a stub trigger's wait is recorded.
                     stub_size = stats.visited
@@ -405,9 +411,8 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
 
                 # Of the whole app, so it can be the selection of a window that is off limits.
                 if focused is not None and other_space_macos.owner_may_be_read(focused, app):
-                    selected_text = _selected_text(focused)
-                    # The focused element may lie past the walk's budget, so its text is
-                    # read here.
+                    selected_text, caret = _selected_text(focused), _caret(focused, app.window_id)
+                    # The element may lie past the walk's budget, so its text is read here.
                     around = _text_around(focused, selected_text)
                     selected_text, selected_from = (
                         ("", "") if around is None else (selected_text, around)
@@ -437,12 +442,28 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
                     selected_text=selected_text,
                     web_page=_holds_page(app, stats),
                     selected_from=selected_from,
+                    caret=caret,
                     rows=stats.rows,
                     rows_unread=stats.rows_unread,
                 )
-                return other_space_macos.placed(snap, shown)
+                snap = other_space_macos.placed(snap, shown)
+                return _unfinished(app) if _out_of_time(req) else snap
+            except ComputerUseError:
+                if _out_of_time(req):
+                    return _unfinished(app)
+                raise
             finally:
                 macos_ffi.release_all([window] if window is not None else [])
+
+
+def _out_of_time(req: SnapshotRequest) -> bool:
+    """Whether the time *req* gives the read is up, so that its last answers may be none."""
+    return req.max_secs is not None and macos_ffi.ax_read_timed_out()
+
+
+def _unfinished(app: AppRef) -> Snapshot:
+    """A read that ran out of its time. Its caller has a whole one and drops this."""
+    return Snapshot(app=app, truncated=True, walk_stop=walk_stop.TIME)
 
 
 def _holds_page(app: AppRef, stats: WalkStats) -> bool:
@@ -765,18 +786,13 @@ def _focused_element(app_elem: object) -> Iterator[object]:
 def _selected_text(focused: object) -> str:
     """The operator's current text selection inside *focused*, or ``""``.
 
-    Worth one AX read per snapshot because it is the difference between "there is a
-    text area" and "the user has highlighted THIS passage" — the thing a request
-    like "rewrite what I selected" refers to, and something no amount of tree
-    walking recovers.
+    Worth one AX read per snapshot: a request like "rewrite what I selected" refers to
+    it, and no amount of tree walking recovers it.
 
-    **Never read for a secure element.** A selected password is still a password,
-    and the established rule is that a secure node discloses only its existence.
-    The check is on the FOCUSED element specifically (not the tree's
-    ``has_secure``), because that is the element whose selection this reads: a
-    window may legitimately contain a password field while the caret sits in an
-    ordinary search box, and refusing the whole window's selection for that would
-    withhold a value that is not sensitive.
+    **Never read for a secure element.** A selected password is still a password, and a
+    secure node discloses only its existence. The check is on the FOCUSED element, not
+    the tree's ``has_secure``: a window can hold a password field while the caret sits
+    in an ordinary search box.
 
     Whole, as the app gave it: the renderer takes every credential out of it, clips it at
     ``text_limit`` and puts it on one line, as it does every other text. An element whose
@@ -789,6 +805,14 @@ def _selected_text(focused: object) -> str:
     if not role or _is_secure(role, subrole):
         return ""
     return macos_ffi.ax_str(focused, AX_SELECTED_TEXT)
+
+
+def _caret(focused: object, window_id: int) -> "tuple[int, int] | None":
+    """:attr:`Snapshot.caret` of *focused*, unless it is secure or in another window."""
+    role, subrole = (macos_ffi.ax_str(focused, name) for name in (AX_ROLE, AX_SUBROLE))
+    if not role or _is_secure(role, subrole) or macos_ffi._hit_window_id(focused) != window_id:
+        return None
+    return macos_ffi.ax_range(focused, AX_SELECTED_TEXT_RANGE)
 
 
 def _text_around(focused: object, selected: str) -> "str | None":
@@ -1472,7 +1496,7 @@ def _walk(
                 # read-then-redacted: the bytes never enter the process, so no
                 # later bug — a debug log, an exception message, a serialization —
                 # can leak what was never fetched.
-                value, described = ("", False) if secure else _first_text(element)
+                value, described, beside = _NO_TEXT if secure else _first_text(element, role, title)
                 actions = (
                     () if secure else macos_ffi.ax_actions(element, limit=MAX_ACTIONS_PER_NODE)
                 )
@@ -1500,6 +1524,7 @@ def _walk(
                         title=title,
                         value=value,
                         described=described,
+                        beside_sign=beside,
                         actions=actions,
                         depth=depth,
                         secure=secure,
@@ -1518,8 +1543,8 @@ def _walk(
                     )
                 )
                 if records[-1].toggles and not secure:
-                    on = macos_ffi.ax_switch_opt(element, AX_VALUE)
-                    records[-1] = replace(records[-1], on=on)
+                    on, mixed = macos_ffi.ax_switch_opt(element, AX_VALUE)
+                    records[-1] = replace(records[-1], on=on, mixed=mixed)
                 if macos_ffi.ax_read_timed_out():
                     # A read of this record's own fields timed out: drop the row. A
                     # node whose reads timed out has no children to show, so it is
@@ -1853,10 +1878,13 @@ def _traits(element: object, *, secure: bool) -> tuple[str, ...]:
 
 
 def _title(element: object, role: str, *, secure: bool) -> str:
-    """*element*'s title, or the text of the label beside it."""
+    """*element*'s title, or the text of the label beside it, or a field's description."""
     title = macos_ffi.ax_str(element, AX_TITLE)
     if not title and not secure and role in LABELLED_ROLES:
         title = macos_ffi.ax_label_text(element, AX_TITLE_UI_ELEMENT)
+        title = title or (
+            macos_ffi.ax_str(element, AX_DESCRIPTION) if role in AX_TEXT_ROLES else ""
+        )
     return title
 
 
@@ -1864,19 +1892,23 @@ def read_again(element: object, rec: ElementRec) -> ElementRec:
     """*rec* with what names *element* read once more, as :func:`_walk` reads it."""
     role, subrole = macos_ffi.ax_str(element, AX_ROLE), macos_ffi.ax_str(element, AX_SUBROLE)
     secure = _is_secure(role, subrole)
-    value, described = ("", False) if secure else _first_text(element)
+    title = _title(element, role, secure=secure)
+    value, described, beside = _NO_TEXT if secure else _first_text(element, role, title)
     now = replace(
         rec,
         role=role,
         subrole=subrole,
         secure=secure,
-        title=_title(element, role, secure=secure),
+        title=title,
         value=value,
         described=described,
+        beside_sign=beside,
         on=None,
+        mixed=False,
     )
     if now.toggles and not secure:
-        now = replace(now, on=macos_ffi.ax_switch_opt(element, AX_VALUE))
+        on, mixed = macos_ffi.ax_switch_opt(element, AX_VALUE)
+        now = replace(now, on=on, mixed=mixed)
     return now
 
 
@@ -1904,21 +1936,16 @@ def holds_focus(app: AppRef, element: object) -> bool:
                 macos_ffi.release_all([parent] if parent else [])
 
 
-def _first_text(element: object) -> tuple[str, bool]:
-    """First non-empty text attribute of *element* (value, then description), and whether it
-    is the description.
-
-    ``AXTitle`` is never read here: the walk already read it for the title, so a
-    node neither reports the same string twice nor pays a second round trip for a
-    title it found empty. ``AXDescription`` is the last resort: icon-only buttons
-    carry their meaning ONLY there, and without it the model sees an unlabelled
-    button it cannot reason about.
-    """
-    for name in _VALUE_ATTRIBUTES:
-        text = macos_ffi.ax_str(element, name)
-        if text:
-            return text, name == AX_DESCRIPTION
-    return "", False
+def _first_text(element: object, role: str, title: str) -> tuple[str, bool, bool]:
+    """Its value, else its description, whether it is that, and whether a sign stands beside it.
+    A field's *title* (:func:`_title`) is not told twice."""
+    value, sign = macos_ffi.ax_str(element, AX_VALUE), is_sign(role, title)
+    if not value or (sign and is_sign(role, value)):
+        text = macos_ffi.ax_str(element, AX_DESCRIPTION)
+        twice = text == title and role in AX_TEXT_ROLES
+        if text and not twice and not (value and is_sign(role, text.strip())):
+            return text, True, sign and bool(title + value)
+    return value, False, sign and bool(title)
 
 
 def _is_elidable(

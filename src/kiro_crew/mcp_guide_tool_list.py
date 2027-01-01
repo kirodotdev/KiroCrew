@@ -166,7 +166,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
             "description": (
                 "List the change-card kinds you can propose (settings, schedules, "
                 "Bots, capabilities, templates, MCP servers, connections, "
-                "secrets, app trust, denied commands, saved workflows), each with "
+                "secrets, apps, app trust, denied commands, saved workflows), each with "
                 "its params schema and which fields the user may edit on the card."
             ),
             "inputSchema": {"type": "object", "properties": {}},
@@ -183,7 +183,8 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "setting.change card can change it), current_value and "
                 "allowed_values; a list setting adds value_type 'string_list' "
                 "and ops; restart_required marks the few settings that apply "
-                "only after a restart. label and path are spelled as the user's "
+                "only after a restart, and restarts_part with interrupts the ones "
+                "that restart one part alone. label and path are spelled as the user's "
                 "dashboard shows them (label_locale): quote them unchanged. To turn "
                 "something on or off, offer only the change current_value does not "
                 "already have. Pass the setting_id to propose_change."
@@ -258,6 +259,14 @@ def _tool_definitions() -> list[dict[str, Any]]:
                     "kind": {"type": "string", "description": "A kind id from list_change_kinds."},
                     "params": {"type": "object", "description": "Per the kind's params_schema."},
                     "reason": {"type": "string", "maxLength": 500},
+                    "after_restart_note": {
+                        "type": "string",
+                        "maxLength": 1000,
+                        "description": (
+                            "For a setting find_setting marks restart_required: what you "
+                            "will check and do after the restart. That turn starts with it."
+                        ),
+                    },
                 },
                 "required": ["kind", "params"],
             },

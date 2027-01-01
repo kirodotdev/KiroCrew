@@ -1,5 +1,6 @@
 ---
 title: A Windows agent channel so masked harnesses reach Kiro Crew's gateway tools
+summary: "Nothing built. It changes no code. Answers causes 2 and 3 of [#54245](https://github.com/kirodotdev/KiroCrew/issues/54245) and open question 2 of [rfc-windows-harness-mask.md](rfc-windows-harness-mask.md). Acceptance requested from a maintainer. Verified at `32a3fba805`: `start_agent_site` returns `None` on Windows, so `with_ipc_pickups` issues no pickup to a masked harness's Kiro Crew servers, and `_owner_only_sddl` gives gatewayd's pipe no mandatory label, so a Low-integrity stub cannot open it."
 status: draft
 author: neilieva
 created: 2026-12-20

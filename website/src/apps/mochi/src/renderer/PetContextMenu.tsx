@@ -7,6 +7,7 @@ import { Bell, BellOff, Eye, EyeOff, LayoutDashboard, Palette, Settings } from '
 import { ContextMenu, type ContextMenuEntry } from './ContextMenu'
 import { api } from '../mochiApi'
 import { formatShortcut } from '../shared/shortcut'
+import { fmtDateFields } from '../../../../i18n/format'
 import { i18nT } from '../../../../i18n/t'
 
 interface Props {
@@ -14,13 +15,6 @@ interface Props {
   y: number
   isHidden: boolean
   onClose: () => void
-}
-
-/** "HH:MM" in the user's locale, for the quiet-until label. */
-function formatUntil(ms: number): string {
-  return new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' }).format(
-    new Date(ms),
-  )
 }
 
 export function PetContextMenu({ x, y, isHidden, onClose }: Props) {
@@ -69,7 +63,7 @@ export function PetContextMenu({ x, y, isHidden, onClose }: Props) {
       ? {
           // The time in the label doubles as the quiet-mode indicator — the
           // user who forgot they silenced the pet sees when it wakes.
-          label: i18nT('apps.mochi.menu.quiet_resume', { time: formatUntil(quietUntil) }),
+          label: i18nT('apps.mochi.menu.quiet_resume', { time: fmtDateFields(quietUntil, { hour: '2-digit', minute: '2-digit' }) }),
           action: 'quiet-off',
           icon: Bell,
         }

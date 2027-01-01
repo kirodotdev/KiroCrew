@@ -51,10 +51,17 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_OPENCODE,
 )
 from kiro_crew.agent_sdk.capabilities import MODEL_NAMESPACE_CLAUDE_CODE
+from kiro_crew.agent_sdk.start_tries import StartEnd, ahead_of_a_message, note_engines_spent
 from kiro_crew.aws_project_profiles import (
     AWS_PROFILE_ENV,
     bound_profile_env,
     configured_project_profiles,
+)
+from kiro_crew.chat_sandbox_floor import (
+    ChatBelowSandboxFloor,
+    floor_for,
+    refuse_below_floor,
+    restore_saved_floor,
 )
 from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
 from kiro_crew.kiro_prerequisite import pre_spawn_identity, spawn_pid, stamp_spawn_identity
@@ -92,7 +99,7 @@ from kiro_crew.session_allocation_parts.errors import (
     SpeculativeResumeRefused,
 )
 from kiro_crew.session_allocation_parts.eviction import _drain_despite_cancellation
-from kiro_crew.session_allocation_parts.joined_start import _start_is_ending
+from kiro_crew.session_allocation_parts.joined_start import _start_failed, _start_is_ending
 from kiro_crew.session_allocation_parts.pool_claim import (
     _model_is_a_launch_argument,
     _pool_template_pick,
@@ -100,6 +107,7 @@ from kiro_crew.session_allocation_parts.pool_claim import (
 )
 from kiro_crew.session_allocation_parts.scratch_cwd import (  # noqa: F401 (re-exported)
     HIDDEN_SCRATCH_CWD_NOTICE,
+    _note_moved_scratch,
     _note_skipped_hidden_cwd,
     _stored_cwd_is_hidden_scratch,
 )
@@ -319,6 +327,7 @@ def _remove_reservation_now(self: SessionAllocationService, key: str, token: obj
     if token in self.state.spawning_reservations and key in self.state.ending_keys:
         self.state.refused_spawns[key] = self.state.refused_spawns.get(key, 0) + 1
     self.state.spawning_reservations.discard(token)
+    self.state.starting_providers.pop(token, None)
     fence = self.state.ending_keys.get(key)
     if fence is not None:
         fence.discard(token)
@@ -418,15 +427,14 @@ async def get_or_create(
             # reservation (the ending caller's post-pass read must not count
             # it), waits outside the lock, and comes back to this door.
             held = reserved_key in self.state.ending_keys
-            started: asyncio.Event | None = None
+            started: StartEnd | None = None
             if not held:
                 self._allocation_reservations.setdefault(reserved_key, set()).add(token)
                 self.advance_ownership_generation(reserved_key)
-                # An eager start announces itself in the same lock hold that
-                # finds no session, so a real claim arriving while it runs can
-                # join it (``_get_or_create_impl``) instead of spawning a
-                # second process for the key. The reservation token says
-                # whether it is past its spawn door yet.
+                # An eager start announces itself in the same lock hold that finds no
+                # session, so a real claim arriving while it runs can join it
+                # (``_get_or_create_impl``) instead of spawning a second process for the
+                # key. The reservation token says whether it is past its spawn door yet.
                 #
                 # A newer eager start takes over the announcement of one whose
                 # task was cancelled, as an agent switch or a project pick
@@ -448,7 +456,7 @@ async def get_or_create(
                     and reserved_key not in starts
                     and reserved_key not in self._sessions
                 ):
-                    started = asyncio.Event()
+                    started = ahead_of_a_message()
                     starts[reserved_key] = (
                         started,
                         start_priority,
@@ -479,13 +487,10 @@ async def get_or_create(
                     **extra_factory_kwargs,
                 )
             finally:
-                # Every exit -- registered, refused, failed, cancelled -- drops
-                # the agent this start recorded for its own servers' listing.
+                # Every exit drops the agent this start recorded for its own servers'
+                # listing and ends the announcement, so a joined claim never waits on
+                # a start that is over; it cold-starts when that one left no session.
                 self.forget_starting_agent(reserved_key, token)
-                # Every exit -- registered, refused, failed, cancelled -- ends
-                # the announcement, so a joined claim never waits on a start
-                # that is over. A failed start leaves no session, and the
-                # joined claim then cold-starts as it would have.
                 if started is not None:
                     entry = self.state.speculative_starts.get(reserved_key)
                     if entry is not None and entry[0] is started:
@@ -511,18 +516,12 @@ async def get_or_create(
         # session on this key (a replay), the release it will make is for THIS
         # permit and must not be swallowed as the old one's.
         self._owner.adopt_turn(reserved_key)
+        try:
+            refuse_below_floor(result[0], reserved_key)
+        except ChatBelowSandboxFloor:
+            self.release(reserved_key)
+            raise
         return result
-
-
-def _start_failed(exc: BaseException, speculative: bool) -> bool:
-    """Whether *exc* says that the agent could not start.
-
-    A start ahead of a message that found nothing to load, or that the next click or
-    message cancelled, did not fail: the chat starts with its message.
-    """
-    if isinstance(exc, SpeculativeResumeRefused):
-        return False
-    return not (speculative and isinstance(exc, asyncio.CancelledError))
 
 
 def _remember_capability_failure(
@@ -594,6 +593,7 @@ async def _get_or_create_impl(
     scratch_parent = str(extra_factory_kwargs.pop("scratch_parent", "") or "")
     from kiro_crew.execution_context import read_session_execution
 
+    await restore_saved_floor(key)
     execution = await asyncio.to_thread(read_session_execution, key)
     member_context = execution is not None and execution.member_id is not None
     memory_mode = execution.memory_mode if execution is not None else "persistent"
@@ -715,10 +715,8 @@ async def _get_or_create_impl(
                 )
 
     if joined_start is not None:
-        # Join the eager start, then claim through the front door: it finds
-        # the session that start registered, or -- when the start failed or
-        # was refused -- no session and no announcement, and cold-starts as
-        # this claim would have without the join.
+        # Join the eager start, then claim through the front door: it finds the session
+        # that start registered, or none, and then cold-starts as without the join.
         await self._wait_for_joined_start(key, joined_start, start_priority)
         return await owner.get_or_create(
             key,
@@ -950,8 +948,8 @@ async def _get_or_create_impl(
                 bound_profile,
             )
         extra_env = bound_env
-    # KAS approve-for-me: only a session a person opted in starts its engine with
-    # the switch on, and it keys onto a process of its own (``acp.kas_approve_for_me``).
+    # KAS approve-for-me: only a session a person opted in, or a sub-agent that follows it,
+    # starts its engine with the switch on, on a process of its own (``acp.kas_approve_for_me``).
     extra_env = kas_approve_for_me.session_env(key, extra_env)
 
     # Reconciliation can publish a new template model. Resolve only after
@@ -1021,6 +1019,8 @@ async def _get_or_create_impl(
     elif app_launch_agent:
         # A pooled child was spawned as the pool's agent, never as this copy.
         pool_decision = "bypass_app_launch"
+    elif floor_for(key):
+        pool_decision = "bypass_sandbox_floor"
     elif memory_mode != "persistent" or extra_factory_kwargs.get("include_memory") is False:
         # A pooled child's session/new went out without what such a session
         # sends: on claude, the switch that keeps Claude Code's auto-memory out.
@@ -1135,6 +1135,7 @@ async def _get_or_create_impl(
         # ending caller's read, and is never a process the record forgets.
         if _reservation is not None:
             self.state.spawning_reservations.add(_reservation)
+            self.state.starting_providers[_reservation] = provider
         cast(Any, provider).memory_mode = memory_mode
         if self._deps.is_acp_provider(provider):
             cast(Any, provider).member_context = member_context
@@ -1423,11 +1424,15 @@ async def _get_or_create_impl(
         # Whether this start asks its process to restore a saved session.
         restores_history = bool(resume_sid)
         recorded_scratch: Path | None = None
+        # The directory this chat had before, read before the start binds a new one,
+        # so a resume that cannot rejoin it tells the chat its new path.
+        previous_scratch: Path | None = None
         if (
             memory_mode == "persistent"
             and resume_sid
             and extra_factory_kwargs.get("shared_scratch") is None
         ):
+            previous_scratch = await asyncio.to_thread(agent_scratch_trees.previous_tree, key)
             recorded_scratch = await _recorded_tree_of_own_session_tree(key, self._deps.logger)
             if recorded_scratch is not None:
                 extra_factory_kwargs["shared_scratch"] = recorded_scratch
@@ -1556,6 +1561,7 @@ async def _get_or_create_impl(
                     # checks above.
                     if _reservation is not None:
                         self.state.spawning_reservations.add(_reservation)
+                        self.state.starting_providers[_reservation] = provider
                     pre_spawn = await pre_spawn_identity(
                         getattr(owner, "spawn_identity_reader", None)
                     )
@@ -1603,6 +1609,7 @@ async def _get_or_create_impl(
                         provider.focus_resume = focus_resume
                     else:
                         break
+                _note_moved_scratch(key, previous_scratch, provider)
             except (asyncio.CancelledError, Exception) as exc:
                 if preparation.revision and _start_failed(exc, speculative):
                     self._remember_capability_failure(key, preparation)
@@ -1672,6 +1679,7 @@ async def _get_or_create_impl(
         if speculative and speculative_resume and not resumed:
             if refused_sid := getattr(provider, "_resume_refused_sid", ""):
                 self.state.refused_resume_sids[key] = refused_sid
+            note_engines_spent()  # a claim that waited for it starts another
             raise SpeculativeResumeRefused(key)
 
         async with self._lock:

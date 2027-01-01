@@ -32,14 +32,17 @@ function fmtDuration(ms?: number | null) {
 export default function LogEntry({ entry, jobId, jobName }: { entry: LogEntryData; jobId: string; jobName?: string }) {
   const [open, setOpen] = useState(false)
 
-  const { data: trace, isLoading, error: traceError } = useQuery({
+  // isPending, not isLoading: a read paused while offline has no answer yet, so it is no "(no output)".
+  const { data: run, isPending, error: traceError } = useQuery({
     queryKey: ['cron-trace', jobId, entry.run_id],
-    queryFn: async () => {
-      const res = await api.cronRunDetail(jobId, entry.run_id)
-      return res.trace || res.output || '(no output)'
-    },
+    queryFn: () => api.cronRunDetail(jobId, entry.run_id),
     enabled: open,
   })
+  const output = run?.trace || run?.output
+  const trace = output || run?.error || '(no output)'
+  const report = isFailedRunStatus(entry.status)
+    ? buildCronRunReport({ jobId, jobName, runId: entry.run_id, status: entry.status, startedAt: entry.started_at, trigger: entry.trigger, summary: entry.summary, trace })
+    : undefined
 
   const statusBadge = entry.status === 'success' ? <Badge variant="ok">{i18nT('components.logEntry.ok')}</Badge>
     : isRunPartlyBlocked(entry) ? <Badge variant="warn" title={`${i18nT('pages.schedulePage.partial_hint')}\n${entry.error}`}>{i18nT('pages.schedulePage.partial')}</Badge>
@@ -74,7 +77,7 @@ export default function LogEntry({ entry, jobId, jobName }: { entry: LogEntryDat
       </button>
       {open && (
         <div className="px-3 pb-3 pl-9">
-          {isLoading ? (
+          {isPending ? (
             <div className="text-[12px] text-muted animate-pulse">{i18nT('components.logEntry.loading_trace')}</div>
           ) : traceError ? (
             // A failed cronRunDetail used to render an EMPTY <pre> — indistinguishable
@@ -86,6 +89,9 @@ export default function LogEntry({ entry, jobId, jobName }: { entry: LogEntryDat
               askAgent
               testId="log-entry-trace-error"
             />
+          ) : report && !output && run?.error ? (
+            // Only a failed run's text is an error; a held or cancelled run's is status text, shown below.
+            <ErrorNotice message={run.error} report={report} askAgent scrollMessage className="max-h-[300px]" messageClassName="font-mono" />
           ) : (
             <>
               <pre className="p-2.5 bg-bg-elevated border border-border rounded-md text-[12px] font-mono whitespace-pre-wrap break-words max-h-[300px] overflow-y-auto leading-relaxed">{trace}</pre>
@@ -93,22 +99,7 @@ export default function LogEntry({ entry, jobId, jobName }: { entry: LogEntryDat
                   agent, so debugging it is one click instead of copy-paste into
                   a new chat. The run's trace is in hand here (the row is open
                   and loaded), and a history row holds no draft to lose. */}
-              {isFailedRunStatus(entry.status) && (
-                <div className="mt-2">
-                  <AskAgentButton
-                    report={buildCronRunReport({
-                      jobId,
-                      jobName,
-                      runId: entry.run_id,
-                      status: entry.status,
-                      startedAt: entry.started_at,
-                      trigger: entry.trigger,
-                      summary: entry.summary,
-                      trace,
-                    })}
-                  />
-                </div>
-              )}
+              {report && <div className="mt-2"><AskAgentButton report={report} /></div>}
             </>
           )}
         </div>

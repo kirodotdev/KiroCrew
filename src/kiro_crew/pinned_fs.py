@@ -37,6 +37,7 @@ from __future__ import annotations
 import errno
 import importlib as _importlib
 import os
+import re
 import shutil
 import stat
 import stat as _stat
@@ -48,7 +49,11 @@ from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Callable
 
 import kiro_crew._facade_mirror as _facade_mirror
-from kiro_crew.atomic_write import atomic_write, atomic_write_at
+from kiro_crew.atomic_write import (  # noqa: F401
+    atomic_write,
+    atomic_write_at,
+    fsync_open_dir,
+)
 from kiro_crew.pinned_fs_dirs import (
     create_and_open_dir_at,
     create_and_open_dir_pinned,
@@ -145,13 +150,15 @@ def open_in_pinned_parent(
     mode: int,
     what: str,
     refusal: type[Exception] = PinnedPathRefusal,
+    traverse_only: bool = False,
 ) -> int:
     """Open *name* under *resolved_parent* with the parent chain pinned.
 
     *name* is opened as given, so a link at the final name is refused by
-    ``O_NOFOLLOW`` in *flags*. See :func:`pin_parent` for what pinning buys.
+    ``O_NOFOLLOW`` in *flags*. See :func:`pin_parent` for what pinning buys, and for
+    *traverse_only*.
     """
-    dir_fd = pin_parent(resolved_parent, what=what, refusal=refusal)
+    dir_fd = pin_parent(resolved_parent, what=what, refusal=refusal, traverse_only=traverse_only)
     try:
         return os.open(name, flags, mode, dir_fd=dir_fd)
     finally:
@@ -163,6 +170,7 @@ def open_dir_pinned(
     *,
     what: str,
     refusal: type[Exception] = PinnedPathRefusal,
+    traverse_only: bool = False,
 ) -> int:
     """Open a DIRECTORY with its whole ancestor chain pinned, final component included.
 
@@ -175,7 +183,8 @@ def open_dir_pinned(
 
     Here the parent chain is resolved once and pinned component by component, and
     the root's own name is then opened relative to the pinned parent. Nothing in the
-    subtree is ever addressed by a path again.
+    subtree is ever addressed by a path again. *traverse_only* is :func:`pin_parent`'s,
+    for the ancestors only: the directory itself is still opened for reading.
     """
     as_given = Path(path)
     resolved_parent = os.path.realpath(as_given.parent or Path("."))
@@ -187,6 +196,7 @@ def open_dir_pinned(
             mode=0o700,
             what=what,
             refusal=refusal,
+            traverse_only=traverse_only,
         )
     except OSError as exc:
         # Same translation as `create_and_open_dir_pinned`. Without it the raw errno
@@ -564,6 +574,9 @@ REMOVAL_UNVERIFIABLE = "removal_unverifiable"
 REMOVAL_FAILED = "removal_failed"
 REMOVAL_STAGE_FAILED = "removal_stage_failed"
 
+#: The name :func:`remove_dir_verified` stages a directory under; group 1 is its original name.
+_STAGED_NAME = re.compile(r"\.(.+)\.removing-[0-9a-f]{8}", re.DOTALL)
+
 
 def close_all(fds: Iterable[int]) -> None:
     """Close every descriptor in *fds*, tolerating one that is already closed.
@@ -848,6 +861,10 @@ def remove_dir_verified(
     The suffix is random because ``os.rename`` replaces an existing destination silently on
     POSIX: a predictable name is one that can be squatted.
 
+    A *name* that is itself a leftover staging name is staged under its ORIGINAL name with a
+    new suffix. Where step 2 always fails (a WSL ``/mnt/c`` mount cannot stat a renamed
+    directory that is still open), each retry would otherwise nest the name one level deeper.
+
     The rename BACK is the part that is easy to get wrong, so both halves are stated.
 
     On a MISMATCH it never happens: the object under the staging name is not the one that
@@ -876,7 +893,10 @@ def remove_dir_verified(
     ``OSError`` for a caller that re-raises.
     """
     try:
-        staging = f".{name}.removing-{os.urandom(4).hex()}"
+        base = name
+        while (staged := _STAGED_NAME.fullmatch(base)) is not None:
+            base = staged[1]
+        staging = f".{base}.removing-{os.urandom(4).hex()}"
         os.rename(name, staging, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
     except OSError as exc:
         return StagedRemoval(removed=False, reason=REMOVAL_STAGE_FAILED, error=exc)

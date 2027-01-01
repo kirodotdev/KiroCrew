@@ -1,5 +1,6 @@
 # MCP server sharing has no launch approval; every stdio server is shared by default
 
+Summary: Sharing an MCP server across chats has no approval step: every local server nobody decided about, crewmate files included, is shared and every launch and launch change is admitted and recorded; a person can only turn one server, or all sharing, off, or limit a server to some sessions. A shared backend runs in the global `standard` sandbox on Linux and macOS with no browser exemption; a session confined beyond `standard` keeps its servers per chat; per-tool permission prompts still ask. Supersedes the 2026-11-23 trust-changes entry, and in part the 2026-11-20 gateway-path, the 2026-11-20 agents-ask (crewmate folder only) and the 2026-11-26 edition-folder entries.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-27
 Supersedes: 2026-11-20-the-gateways-own-path-is-not-a-launch-change.md (in part), 2026-11-20-agents-ask-before-changing-gateway-trusted-files.md (in part: the crewmate folder only), 2026-11-23-the-owner-can-trust-a-shared-mcp-servers-changes.md, 2026-11-26-an-edition-folded-version-folder-keeps-a-launch-approval.md (in part)

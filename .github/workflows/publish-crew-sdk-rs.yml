@@ -107,6 +107,12 @@ jobs:
           cat "$RUNNER_TEMP/dirty.txt"
           echo '?? packages/crew-sdk/rust/LICENSE' | diff - "$RUNNER_TEMP/dirty.txt"
 
+      # The crate says which spec it was generated from. The stamp is written
+      # here and not committed: a committed one conflicts between any two pull
+      # requests that change the spec.
+      - name: Write the spec stamp into the crate
+        run: sha256sum ../spec/crew-api.openapi.json | cut -d' ' -f1 > src/generated/spec.sha256
+
       - name: List the files the crate will hold
         run: |
           set -euo pipefail
@@ -189,6 +195,7 @@ jobs:
         run: |
           set -euo pipefail
           cp ../../../LICENSE .
+          sha256sum ../spec/crew-api.openapi.json | cut -d' ' -f1 > src/generated/spec.sha256
           cargo package --locked --allow-dirty --no-verify
           GOT=$(sha256sum "$CARGO_TARGET_DIR/package/$CRATE" | cut -d' ' -f1)
           if [ "$GOT" != "$WANT" ]; then

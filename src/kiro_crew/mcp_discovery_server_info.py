@@ -527,10 +527,9 @@ class McpServerInfo:
                     d["authCrewHeld"] = True
                     if self.auth_grant_refused:
                         d["authGrantRefused"] = True
-            elif self.status in ("ok", "error") and self.auth_crew_held and self.auth_grant_refused:
-                # A server that answered the anonymous handshake but whose
-                # Crew-held grant the provider refused on a tool call, or whose
-                # anonymous tools/list answered 401.
+            elif self.auth_crew_held and self.auth_grant_refused:
+                # The provider refused the Crew-held grant on a tool call, and the
+                # anonymous probe met no challenge, whatever else it answered.
                 d["authCrewHeld"] = True
                 d["authGrantRefused"] = True
         # Omitted when empty, like ``authChallenge``: absent means no refusal.

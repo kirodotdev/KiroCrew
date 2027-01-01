@@ -50,6 +50,7 @@ from kiro_crew import skills_selection as _selection
 # callers may import any of them from here.
 from kiro_crew.atomic_write import (  # noqa: F401
     atomic_write,
+    on_event_loop,
     open_access_control_source,
     pinned_parent_replace_supported,
     replace_with_retry,

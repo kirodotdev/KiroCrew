@@ -393,6 +393,7 @@ owner's approval on your app's page.
 | `message` | string | Prompt sent to the agent on each run |
 | `agent` | string | Agent template to run. Required for a job that runs a model turn (one with no `command`, `script` or multi-step `agent_sequence`, whose steps must each name an agent instead): name an agent other than `kirocrew` (the template a job with no agent runs on); the app's own agents, declared under `agents`, are the ones to name. A job that names none would run on the owner's default agent with all of the owner's tools, so it is not registered, and the gateway log names it. Name a template, never a Bot: an app cron is never bound to a Bot, so naming one runs that Bot's agent and workspace on the default memory store, not the Bot's own. Only the owner can give a Bot a schedule: `kirocrew cron add NAME MESSAGE --every SECONDS --agent <bot-key>`, or **New schedule** on the Bot's **Schedules** tab |
 | `agent_sequence` | string[] | Ordered agents to run |
+| `hook` | string | `"on_schedule"`: each run calls the app's own `backend.hooks.on_schedule(ctx, event)` in the Gateway instead of a model turn, command or script (level 129, see [Hook jobs](#hook-jobs) below). Any other value is rejected at manifest validation |
 | `command` | string | Shell command executed without a model call; mutually exclusive with `script`. A present non-string value is rejected rather than treated as absent |
 | `script` | string | Synchronous Python callable (`file.py:function`) executed without a model call; mutually exclusive with `command`. A present non-string value is rejected rather than treated as absent. The path resolves against the app's own bundle, must stay inside it, must name a `.py` file (manifest validation refuses any other shape), and is stored as an absolute path; re-enable the app after its bundle moves |
 | `env` | object | String environment variables passed to the job: its agent session, or a script or command child (for script and command jobs, process-behavior names such as `HOME`, `PATH`, `BASH_ENV`, `LD_*`, `PYTHON*` and `KIROCREW*`, and every name `agent.env` refuses as a code channel (`SHELLOPTS`, `PS4`, `GIT_*`, `*_COMMAND`, `*EDITOR`, `*PAGER`, `*OPTIONS`), are dropped, and a script with a secret grant gets none). The governance names `KIROCREW_APPROVAL_MODE`, `KIROCREW_SECURITY_POLICY`, `KIROCREW_ADMISSION_POLICY`, `KIROCREW_HOME` and `KIROCREW_PROFILE` (any case) never reach a job, so a manifest that sets one is rejected at manifest validation, naming the job |
@@ -415,6 +416,27 @@ and self-registration refuse a manifest without it, with an error that names the
 fix. An app installed before it declared the grant keeps loading and firing its
 crons; it meets the rule on its next update.
 
+#### Hook jobs
+
+```json
+{
+  "permissions": {"cron": true},
+  "backend": {"hooks": {"on_schedule": "backend.watch:on_schedule"}},
+  "crons": [
+    {"name": "watch-check", "every": 43200, "hook": "on_schedule", "enabled": false, "timeout_secs": 300}
+  ]
+}
+```
+
+A `crons` entry with `"hook": "on_schedule"` calls the app's own `backend.hooks.on_schedule(ctx, event)` on its schedule. Manifest validation holds it to these rules, and names the job in each error:
+
+- The manifest must declare `backend.hooks.on_schedule`.
+- `hook` excludes `agent`, `agent_sequence`, `command`, `script` and `message`, and an entry that names `env`, `persistent_session`, `approval_mode` or `timeout` is refused: none of them applies to a hook.
+- `timeout_secs` is 1 to 600 seconds, 60 when omitted. Past it the hook is cancelled and the run fails. Keep `on_schedule` well under `timeout_secs`: a hook that overruns it locks the app's disable, update and uninstall until Kiro Crew restarts.
+- Allowed beside it: `every` or `cron_expr`, `timezone`, `skip_dates`, `strict_schedule`, `enabled`, `timeout_secs`, `auto_pause_after_failures`, `alert_after_failures` and `folder`.
+
+The job runs only in the Gateway and delivers nothing on success. `hook` is accepted at creation only: a change that turns an entry into a hook entry, or a hook entry into another kind, replaces the job on the next registration (an update, a Sync or a gateway start). The new job has a new id and run history, and a job the owner paused (or the scheduler auto-paused) stays paused. The replacement is built from the manifest alone, so settings the owner set on the old job that the manifest does not own (a delivery channel, a model, chat visibility, a secret grant) are not carried over. An imported settings file restores a hook job paused, like a command or script job. The event, the failure rules and the runtime API (`ctx.cron.add_job(..., hook="on_schedule")`) are in [api-reference.md](api-reference.md#calling-your-own-backend-on-a-schedule-hook-level-129).
+
 **A cron entry that registration refuses is reported.** Some checks run only when a cron is
 registered: the `script` file must exist in the app and pass the script checks, a
 `command` must pass the command checks, and the scheduler must accept the job.
@@ -436,8 +458,8 @@ removes such a job, and `on_startup` makes it again. The precedence is
 **manifest over hand edit** for a field the author changed, **hand edit over
 manifest** for a field the author did not, and **the user's pause state over the
 manifest** always: a paused job gets the new values and stays paused. Settings the manifest does not own -- a delivery channel, a model, chat
-visibility, a secret grant -- are never touched. A change to `command`, `script`,
-`agent_sequence` or `env` is the exception: the scheduler accepts those fields at
+visibility, a secret grant -- are never touched, except when an entry changes kind (see [Hook jobs](#hook-jobs)). A change to `command`, `script`,
+`agent_sequence`, `env` or `hook` is the exception: the scheduler accepts those fields at
 creation only, so the change is logged (and audited as
 `app_cron_resync_pending_reenable`) on every registration until the job is
 recreated, which is when it reaches the job: the app is disabled and enabled
@@ -2087,6 +2109,7 @@ root (validated against `HooksConfig._HOOK_PATH_RE`).
 | `backend.hooks.on_startup` | string | `module.path:callable` invoked when the app's hooks are wired up |
 | `backend.hooks.on_shutdown` | string | `module.path:callable` invoked when the app is disabled/torn down |
 | `backend.hooks.on_browser_media_ended` | string | `module.path:callable` called with `(ctx, event)` when media ends in the browser tab of one of the app's own slots; needs approved `permissions.browserSites`. Event shape: [API reference, Browser Media](api-reference.md#browser-media) |
+| `backend.hooks.on_schedule` | string | `module.path:callable` called with `(ctx, event)` by each run of the app's `"hook": "on_schedule"` cron jobs (level 129). See [Hook jobs](#hook-jobs) |
 | `backend.hooks.on_session_title_ready` | string | `module.path:callable` called with `(ctx, event)` once with the first automatic title of a session one of the app's `contributes.sessionCreateItems` rows created; needs the approved `session_title_ready` entry of `permissions.events`. Event shape: [API reference, Session Title Ready](api-reference.md#session-title-ready) |
 
 **The `routes` callable** receives the app context and returns a list of routes.
@@ -2267,8 +2290,8 @@ your preserved data (a root entry named `data` never survives an install
 verbatim in either shape — nor `Data` where the filesystem folds case, as the
 desktop's usually do — and a root `data` that is a link, whatever it points at,
 or a regular file is refused outright before anything is installed: the Gateway
-keeps that directory as the app's data across updates and moves it aside and back
-around a reinstall, and a link kept or relocated there would lose the directory it named), at `.app_secret`, which the
+keeps that directory in place as the app's data across updates and reinstalls, and a
+link kept there would lose the directory it named), at `.app_secret`, which the
 Gateway removes — a shipped file or link alike, the link never followed — before
 writing its own credential there, or under a name the copy drops
 at any depth (`node_modules`, `.venv`, `.git`, `__pycache__`), a regular file so
@@ -2398,6 +2421,7 @@ packages at all.
 | `permissions.reachableByUserSessions` | string[] | What the owner's own chats may do, through the session tools, to the sessions this app owns: `"read"` (`session_read_message`, `session_summary`) and `"send"` (`session_send`). Empty by default, which keeps every app session refused as `app_scoped_target`. Other entries are ignored. Shown at the trust prompt; an update that adds a verb waits for the owner's approval on the app's page. Only a persistent chat the owner opened is admitted, never an incognito, scheduled, agent-created, channel-linked or Bot session, and stop, close and revive stay refused ([session control](../system-specs/modules/session-control.md#app-sessions-the-owners-chats-may-reach)) |
 | `permissions.desktopCapabilities` | string[] | What the app's [desktop windows](#desktop--windows-and-global-shortcuts-in-the-desktop-app) may ask the desktop app for: `"screenCapture"` (be granted a screen through `getDisplayMedia`), `"localFiles"` (reveal a local file in the system file manager, open a local image in the system viewer) and `"gatewayChoice"` (list the operator's gateways, remote ones over SSH or SSM included, and load the app's windows from the one picked). Empty by default, which refuses all three. Other entries are ignored. Shown at the trust prompt and on the app's page; an update that adds one waits for the owner's approval there. The desktop app serves a capability only to a window of an app that declares it and whose owner approved it, and to a window loaded from another gateway only what the app also holds there. An app switched off on this computer keeps them in the windows a gateway chosen with `gatewayChoice` still serves it, so `screenCapture` and `localFiles` still act on this computer there |
 | `permissions.browserSites` | string[] | Pages your app's own agent may drive Crew's browser on without asking the owner at each step, at most 16. Each is an exact `https://` origin plus a path pattern: `https://www.youtube.com/watch`, `https://www.bilibili.com/video/*`. `*` matches any run of characters, `/` included; the query and fragment are not compared. The origin follows the `ui.frameSources` rules (no port, user info, wildcard, IP, `localhost` or public suffix); the path starts with `/` and has no `%`, `?`, `#`, empty, `.` or `..` segment. Install never approves them: the owner approves them on the app's page, and an update that adds one waits there. While the app is enabled, trusted and approved, only sessions your app owns get the `browser` tool without a card, and those sessions are held to these pages: opening another is refused, and a page that lands elsewhere is moved to `about:blank`. A click, hover, scroll, drag, selection, upload or key that would land in an embedded frame off these pages is refused (`site_not_allowed`, or `focus_in_frame` for text and keys), so declare the frame's page too when your app needs it. The agent types and clicks in a browser that holds the owner's logins on these pages. Your page's media buttons use [`useBrowserMedia`](api-reference.md), which needs `/api/browser/media` in `permissions.api`. The owner may add sites you did not declare, remove or turn off any; your page asks through [`useBrowserSites`](api-reference.md#browser-sites) (seam level 13) |
+| `permissions.browserReadOnly` | boolean | `true`: your app's own agent may only open and read pages on its `browserSites`: `navigate`, `tabs` `new` and `list`, `scroll`, `snapshot`, `read`, `screenshot`, `console`, the waits, `set_appearance` and `resize`. Every other op (`click`, `type`, `fill`, `select_option`, `press_key`, `drag`, `hover`, `upload`, `dialog`, `back`, `tabs` `switch` and `close`, `js`, `cdp`, `http_get`, `ask`, `reflex`, `iframe_target`) answers `read_only_app` for every session of your app (its chat slots, its subagents, and a `ctx.turns` or cron session spelled `<app>-...`) and every caller, your `ctx.browser` included, whoever approved it: no card is shown and none can lift it. Its chats browse in a browser context of their own replaced at the start of each new card turn, with no edition sign-ins, downloads refused and page dialogs dismissed, and nobody can take over their tab, input into it, or open its window from the card (`read_only_app`). Subagents get no browser, and with no approved sites the chat may open no page. The app row's `browserSitesGrant` carries `readOnly: true`. The flag is a restriction: any value but `false` keeps it on, and a value that is not a boolean fails validation, as does `browserRecipes` beside it. The owner's approvals are stored as read-only ones: dropping the flag requires fresh approval for those sites. An owner-added site outside its mode grants nothing; an undeclared site appears as disabled, so the owner can turn it on in the current mode or remove it without granting access. What it does not stop: a page's own script still runs after the agent opens it, so a page that submits a form or redirects on load does so (in a tab with no sign-ins). It refuses the agent's every act op, which is what keeps an app from pressing Buy or typing a card number; choose `browserSites` that do not act on a plain open. Seam level 131 |
 | `permissions.browserRecipes` | object[] | Fixed clicks Crew runs on your own agent's browser tab with no model asked, at most 16: `{"name": "play", "site": "https://www.youtube.com/watch", "steps": [{"waitFor": "button.ytp-play-button", "timeout": 5}, {"click": "button.ytp-play-button"}]}`. `name` is a lower-case letter then up to 31 of `a-z`, `0-9`, `_`; `site` is a `browserSites` pattern; each of 1 to 8 steps is exactly `{"click": <CSS selector>}` or `{"waitFor": <CSS selector>, "timeout": <seconds, at most 10>}`, waits at most 15 seconds together, selectors at most 200 characters. No script, typed text or address. `"watch": true` (first step a click) lets it run by itself while your media plays, each time that element shows, for example `"Skip ad"`, once the owner also gives that recipe a second, separate yes on the app's page. A recipe runs only on a page that matches its `site` and your approved `browserSites`, and only while the `app_browser_sdk` Feature Preview is on (off by default; while off, the route answers 403 `preview_off`). Install never approves them: the trust prompt lists every recipe and the owner approves them on the app's page; any change to a recipe waits there again. Your page runs one with `useBrowserMedia(sessionKey).runRecipe(name)` (`POST /api/browser/media` with `action: "recipe"`); a failure names the step, so fall back to your agent. Crew clicks inside the owner's signed-in browser. Seam level 15 |
 | `permissions.kiroOperations` | string[] | The Kiro BFF operations the gateway may call for your app as the signed-in person, by exact name, at most 64: `["GetWidget", "ListWidgets"]`. A name is an upper-case letter then letters or digits, at most 64 characters; no wildcard or service name. Installing approves none: the trust prompt lists them and the owner approves them on the app's page; an update that adds one waits there too, and dropping one needs nothing. Your backend calls `POST /api/apps/<name>/kiro/<operation>` with its app token (no `permissions.api` entry needed), and an in-gateway hook calls `await ctx.kiro_call(operation, input)`. The gateway sends the call with the person's Kiro sign-in to the BFF of their profile's region and returns only the output; your app never sees the token. See [Kiro calls](api-reference.md#kiro-calls). Seam level 12. |
 | `permissions.connectionCalls` | object | The Connection tools the gateway may call for your app with the sign-in Kiro Crew holds for that Connection: an object of Connection slug to exact MCP tool names, `{"atlassian": ["getJiraIssue"]}`. At most 8 Connections and 32 tools each; a tool name is 1 to 128 of `A-Z a-z 0-9 _ - .`, case-sensitive, no wildcard. Installing approves none: the trust prompt lists them, and the owner approves them on the app's page once the Connection is connected; an approved tool then runs without a prompt while that same sign-in is held, until the app is uninstalled. Turning the app off stops its calls, and turning it on again under the same sign-in brings them back. A new sign-in or a Disconnect asks the owner again. Your backend calls `POST /api/apps/<name>/connections/<slug>/call` with its app token, and a hook calls `await ctx.connection_call(slug, tool, arguments)`. Your app never sees the token. See [Connection calls](api-reference.md#connection-calls). Seam level 127. |
@@ -2619,17 +2643,16 @@ own backend still writes it, and so does any in-gateway code your app runs.
 - A symlink at a listed directory, or at a directory between the data home and it,
   refuses every sandboxed spawn until it is replaced with a real directory.
 - On Linux an absent listed directory is created (empty) before a sandboxed process
-  starts, once your app's `data/` folder exists, so it can be sealed. While Kiro Crew
-  holds your data aside for an uninstall or a reinstall there is no `data/` folder, so a
-  process started in that window finds the directory absent and only the file-tool fence
-  applies.
+  starts, once your app's `data/` folder exists, so it can be sealed. With no
+  `data/` folder a process that starts finds the directory absent, and only the file-tool
+  fence applies.
 - On macOS and Linux a sandboxed process cannot rename or remove the folders above a
   listed directory; it can still create and edit other files in them.
-- The fence stays on your data across an update, which leaves it in place, and follows it
-  after an uninstall that keeps your data (`apps/.<name>-agent-readonly-dirs.json` keeps
-  the list). A Linux sandboxed process already running when an uninstall or a reinstall
-  moves the data keeps the seals it started with, so it can write the moved directories
-  until it restarts; every process started after the move sees them read-only.
+- The fence stays on your data across an update, an uninstall that keeps your data and a
+  reinstall, which all leave it in place (`apps/.<name>-agent-readonly-dirs.json` keeps
+  the list). A process that is already running keeps its fence too. The exception is data
+  an interrupted uninstall or install of an older Kiro Crew left aside: once it is put
+  back, restart agents that were already running on Linux.
 - The installed app folder is writable from inside the sandbox, so this protects the
   directory from an agent that writes files, not from one that rewrites your `app.json`.
 - Hosts at App Kit seam level 7 or later honour the field; read `ctx.sdk_level` and

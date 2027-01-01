@@ -19,6 +19,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew import bot_channels
 from kiro_crew.channel_host import bot_grant
+from kiro_crew.channel_host.host import server_dir
 from kiro_crew.channel_host.settings import BotSpec, ServerSpec, entry_fingerprint, parse_server
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig, config_path
 
@@ -206,6 +207,7 @@ class TestCatalog:
                 "channel_type": "slack",
                 "managed": True,
                 "valid": True,
+                "real": True,
                 "allow_senders": [OWNER],
                 "allow_conversations": [],
                 "owner_id": "",
@@ -256,6 +258,47 @@ class TestCatalog:
             {"slack-momo": entry}, MOMO, MOMO, tmp_path, applied, listening=down
         )[0]
         assert row["restart_needed"] is True and asked == ["slack-momo"]
+
+    def test_issue_59370_a_running_slack_row_says_its_server_cannot_reach_slack(self, tmp_path):
+        # The server listens and the Bot's key file exists, but the server has not
+        # reached Slack for a minute: the row says so instead of "Connected".
+        entry = _entry()
+        _key_file(tmp_path)
+        applied = {"slack-momo": entry_fingerprint(entry)}
+        status = server_dir(tmp_path, "slack-momo") / "status.json"
+        status.parent.mkdir(parents=True)
+        status.write_text(json.dumps({"state": "unreachable", "at": 1.0}), encoding="utf-8")
+        row = bot_channels.connections_for({"slack-momo": entry}, MOMO, MOMO, tmp_path, applied)[0]
+        assert row["unreachable"] is True and row["restart_needed"] is False
+        # The next good connection writes no state: the row reads "Connected" again.
+        status.write_text(json.dumps({"state": "", "at": 2.0}), encoding="utf-8")
+        row = bot_channels.connections_for({"slack-momo": entry}, MOMO, MOMO, tmp_path, applied)[0]
+        assert row["unreachable"] is False and row["restart_needed"] is False
+
+    @pytest.mark.parametrize("written", [None, {"state": "connecting"}, {"state": ["x"]}])
+    def test_a_running_slack_row_reads_connected_without_a_slack_state(self, tmp_path, written):
+        # The Rust build writes no status.json: no file is no word on Slack, never
+        # WeCom's "connecting"; nor is a state no Slack server writes.
+        entry = _entry()
+        _key_file(tmp_path)
+        if written is not None:
+            status = server_dir(tmp_path, "slack-momo") / "status.json"
+            status.parent.mkdir(parents=True)
+            status.write_text(json.dumps(written), encoding="utf-8")
+        applied = {"slack-momo": entry_fingerprint(entry)}
+        row = bot_channels.connections_for({"slack-momo": entry}, MOMO, MOMO, tmp_path, applied)[0]
+        # Every state flag a row carries: WeCom's server writes them all.
+        states = bot_channels.CHANNEL_TYPES["wecom"].statuses
+        assert not any(row[s] for s in states) and row["restart_needed"] is False
+
+    def test_a_slack_status_an_earlier_run_left_is_not_read_while_none_runs(self, tmp_path):
+        entry = _entry()
+        applied = {"slack-momo": entry_fingerprint(entry)}
+        status = server_dir(tmp_path, "slack-momo") / "status.json"
+        status.parent.mkdir(parents=True)
+        status.write_text(json.dumps({"state": "unreachable", "at": 1.0}), encoding="utf-8")
+        row = bot_channels.connections_for({"slack-momo": entry}, MOMO, MOMO, tmp_path, applied)[0]
+        assert row["unreachable"] is False and row["restart_needed"] is True
 
     def test_an_entry_the_policy_denied_never_asks_for_a_restart(self, tmp_path):
         # No restart starts it while the channels policy denies it, so the row
@@ -769,7 +812,32 @@ class _Patched:
             p.stop()
 
 
+@pytest.mark.parametrize(
+    ("env", "real"), [({"CHANNEL_REAL": "1"}, True), ({"CHANNEL_REAL": "0"}, False), ({}, False)]
+)
+def test_a_row_says_whether_its_entry_talks_to_the_chat_app_itself(tmp_path, env, real):
+    """``boot`` gives no Trust to an entry without ``CHANNEL_REAL=1``, so the page must know."""
+    entry = {**_entry(), "channel_type": "wecom", "env": env}
+    (row,) = bot_channels.connections_for({"wecom-hand": entry}, MOMO, MOMO, tmp_path, {})
+    assert (row["valid"], row["real"]) == (True, real)
+
+
 class TestRoute:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("system", "proves_live"),
+        [("linux", True), ("darwin", True), ("win32", True), ("freebsd14", False)],
+    )
+    async def test_read_reports_whether_the_host_proves_messages_live(self, system, proves_live):
+        """The answer both Trust notes on screen wait for: yes on each system whose
+        servers get a channel to prove a message on, with no list of its own."""
+        named = SimpleNamespace(platform=system)
+        with _Patched(), patch("kiro_crew.channel_host.proof_channel.sys", named):
+            async with TestClient(TestServer(_app())) as client:
+                response = await client.get(f"/api/members/{MOMO}/channels?member={MOMO}")
+                assert response.status == 200
+                assert (await response.json())["proves_live"] is proves_live
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize("server", ["slack-momo", "slack-shared-old"])
     @pytest.mark.parametrize(

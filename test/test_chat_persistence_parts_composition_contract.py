@@ -605,7 +605,7 @@ class TestPatchReach:
             "_save_slot_to_history",
             lambda state, slot, **_kwargs: saved.append(slot),
         )
-        slot = SimpleNamespace(key="k")
+        slot = SimpleNamespace(key="k", _answers_kept={})
         state = SimpleNamespace(
             _slots={"k": slot},
             _persist_open_slots=lambda: None,

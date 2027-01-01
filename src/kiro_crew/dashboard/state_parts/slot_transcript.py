@@ -123,6 +123,17 @@ def _on_event_loop() -> bool:
 _QUESTION_RETIRING_ROLES = frozenset({"user"})
 
 
+def answers_decision_card(meta: dict | None) -> bool:
+    """Whether a row with *meta* is a decision card's answer, which retires no question.
+
+    Mirrors the frontend's ``answersDecisionCard`` (``utils/decisionCardAnswer.ts``).
+    """
+    # circular import: chat_utils_injected_rows imports through state.
+    from kiro_crew.dashboard.chat_utils_injected_rows import DECISION_CARD_ID_META_KEY
+
+    return bool((meta or {}).get(DECISION_CARD_ID_META_KEY))
+
+
 #: Roles that carry an inbound PROMPT -- the rows that ask this session to do
 #: something, as opposed to the rows produced while it works. ``user`` is a human
 #: send from any surface; ``inject`` is automation delivering a cron notification
@@ -314,6 +325,10 @@ def init_transcript_fields(self: _ChatSlot) -> None:
     # the next save can append its new rows instead of rewriting the file.
     # None: the next save rewrites.
     self._append_basis = None
+    from kiro_crew.dashboard.late_results import SlotResults  # circular: reads through state
+
+    # The saved tool rows whose calls had not ended, and what the file still lacks of them.
+    self._late_results = SlotResults()
     # Hashes of kept foreign lines already logged, so a re-scan stays quiet.
     self._foreign_reported = frozenset()
     # Set by rewind/regenerate after they TRUNCATE the window. While set,
@@ -435,13 +450,17 @@ def append(
     # working while its tool call is still stuck on the answer. Those are
     # owned by the round-trip in request_question, which retires its own entry
     # on every exit.
-    # A row another session's agent sent (``retires_questions=False``) is not that
-    # answer: the chat's own question stays open for its own person or agent.
+    #
+    # A decision card's answer is not that next message either: it answers its own
+    # card, so the question stays open for the person (``answers_decision_card``).
+    # Nor is a row another session's agent sent (``retires_questions=False``): the
+    # chat's own question stays open for its own person or agent.
     if (
         role in _QUESTION_RETIRING_ROLES
         and broadcast
         and retires_questions
         and self._question_pending
+        and not answers_decision_card(meta)
     ):
         retired = [cid for cid, rec in self._question_pending.items() if not rec.get("blocking")]
         self._question_pending = {
@@ -506,6 +525,11 @@ def append(
         # A webhook message opened this turn: no memory pass may read what it writes. A
         # message only waiting behind the turn (``queued``) belongs to its own turn.
         meta = with_out_of_memory(meta)
+    if getattr(self, "_app_rows_end", False) and mint_mid and role != "queued":
+        # The app's running turn is no app's from here (``_app_rows_end``).
+        from kiro_crew.dashboard.crew_api_app_chats import AFTER_STEER_META_KEY
+
+        meta = {**(meta or {}), AFTER_STEER_META_KEY: True}
     if meta:
         msg["meta"] = meta
     # Stamp a per-row delivery identity. A client sees the SAME row through
@@ -631,8 +655,10 @@ def append(
 
 def _fold_head(self: _ChatSlot, excess: int) -> None:
     """Drop the oldest *excess* window rows, crediting the saved ones to the frozen prefix."""
-    from kiro_crew.dashboard import deferred_approvals  # circular: reads through state
+    # circular: both read through state
+    from kiro_crew.dashboard import deferred_approvals, late_results
 
+    late_results.note_folded(self, self.messages[:excess])
     if deferred_approvals.first_open_row(self, excess) < excess:
         # What the card asks and which mode may answer it are read off its row, so the card
         # goes with the row.

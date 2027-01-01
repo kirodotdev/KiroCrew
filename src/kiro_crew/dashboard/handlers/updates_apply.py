@@ -33,7 +33,9 @@ from kiro_crew.cron import stop_cron_before_restart
 from kiro_crew.dashboard import (
     background_stop_notices,
     interrupted_job_turns,
+    kept_session_yeses,
     kept_wake_marks,
+    pending_restart,
     restart_resume,
     tab_restore,
 )
@@ -225,6 +227,7 @@ async def _restart_gateway(
     resolver: Callable[[], str] | None = None,
     force: bool = False,
     admission_held: bool = False,
+    overnight: bool = False,
 ) -> bool:
     """Save state, close sessions, and exec the selected gateway entry point once.
 
@@ -237,6 +240,8 @@ async def _restart_gateway(
     ``admission_held`` says the caller already took that admission (a committed
     ``restart --when-idle`` answer): it is not asked for again, and it is
     reopened like a taken one when the restart stops before it commits.
+    ``overnight`` is the overnight update's restart, which keeps the session yeses
+    (``kept_session_yeses.keeps_yeses``), as a restart card's press does.
 
     Restart is a process-wide transition.  Two callers must never both drain
     sessions and race separate successors for the same listener/lock, so the
@@ -322,6 +327,9 @@ async def _restart_gateway(
             # Logged as each step starts, so a restart that stalls names its step.
             logger.info("Gateway restart: %s (+%.1fs)", name, loop.time() - started)
 
+        from kiro_crew.dashboard import crash_dump_store, crash_marks
+
+        await crash_marks.mark_planned_exit()  # before any record (``_shutdown``)
         # A chat built after the records and the save below would miss them.
         await tab_restore.stop(state)
         # The exec skips the gateway's _shutdown, which records these: done here, before
@@ -369,6 +377,9 @@ async def _restart_gateway(
         # Bounded, and the bound holds against a task that outlives its cancel:
         # close_all shuts turn admission first, and only the exec below ends
         # this image.
+        # Copied while the sessions are still open; written as one of the last steps.
+        # Kept only by the overnight update and a restart card's press.
+        yeses = kept_session_yeses.capture(state, overnight=overnight)
         step("closing sessions")
         await close_sessions_for_restart(state.sessions.close_all())
         # close_all() cut every turn that was mid-reply, and each one saves the text
@@ -457,10 +468,9 @@ async def _restart_gateway(
             await cli_logging.flush_log_queue_before_exec()
         # The exec skips the orderly exit that marks the crash dump clean, so it
         # is marked here, with only one bounded write left before the exec.
-        from kiro_crew.dashboard import crash_dump_store
-
         await crash_dump_store.mark_clean_exit()
-        await kept_wake_marks.save_at_exit(state)
+        # The loop's last turn: a crash anywhere earlier writes neither, and drops the yeses.
+        await kept_session_yeses.save_with_wake_marks(state, yeses)
         # A stop that came during this restart wins: the shutdown it started runs on this
         # loop and ends the process. A new image would know nothing of the stop, and the
         # desktop app that asked for it has quit.
@@ -473,8 +483,10 @@ async def _restart_gateway(
             else:
                 reexec_python_module("kiro_crew", sys.argv[1:], executable=exe)
         except OSError:
-            # The loop runs again until this process exits, so the marks may change.
+            # The loop runs again until this process exits, so the marks may change,
+            # and no next boot is this restart's to hand the yeses and notes to.
             await kept_wake_marks.withdraw()
+            await kept_session_yeses.withdraw()
             await crash_dump_store.unmark_clean_exit()
             await exit_after_failed_restart_exec(launcher or exe)
         return True
@@ -491,6 +503,7 @@ async def _restart_gateway(
             restart_called_off()
         state._gateway_restart_in_progress = False
         restart_pending.release(claim)
+        pending_restart.restart_ended(state)
         if held_app_updates is not None:
             held_app_updates.release_restart_hold()
 

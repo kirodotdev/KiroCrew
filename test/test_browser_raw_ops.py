@@ -9,6 +9,8 @@ cap, the acting class, and the worker's half of ``cdp``.
 from __future__ import annotations
 
 import asyncio
+import json
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,7 +27,7 @@ from kiro_crew.browser_harness.supervisor import HelperError
 from kiro_crew.browser_harness.url_gate import url_allowed
 from kiro_crew.mcp_tools import browser as browser_tool
 from kiro_crew.security import redaction_switch
-from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.testing.synthetic_credentials import github_classic, synth
 
 
 class RawBrowser(FakeBrowser):
@@ -518,6 +520,327 @@ def test_the_result_is_redacted_and_capped(
     assert secret not in out["result"]
     assert len(out["result"]) == raw_ops.RESULT_CAP
     assert out["truncated"] is True and out["total"] > raw_ops.RESULT_CAP
+
+
+def _cookie_value(length: int, seed: int) -> str:
+    return synth(length, seed=seed)
+
+
+def test_cdp_masks_every_cookie_value_it_returns(fake: RawBrowser) -> None:
+    long_value, short_value = _cookie_value(1600, 1), _cookie_value(40, 2)
+    fake.helpers["cdp"] = {
+        "cookies": [
+            {
+                "name": "sid",
+                "value": long_value,
+                "domain": "example.com",
+                "path": "/",
+                "httpOnly": True,
+            },
+            {"name": "pref", "value": short_value, "domain": "example.com", "path": "/"},
+        ]
+    }
+    for method in ("Network.getCookies", "Network.getAllCookies", "Storage.getCookies"):
+        out = run(ops.run_op("cdp", {"method": method}, fake.ctx()))
+        assert long_value not in out["result"] and short_value not in out["result"]
+        assert out["result"].count(raw_ops.COOKIE_MASK) == 2
+        assert '"name": "sid"' in out["result"]
+        assert '"domain": "example.com"' in out["result"]
+
+
+def test_js_and_cdp_mask_a_document_cookie_string(fake: RawBrowser) -> None:
+    first, second = _cookie_value(300, 3), _cookie_value(24, 4)
+    jar = f"sid={first}; theme={second}"
+    fake.helpers["raw_js"] = jar
+    out = run(ops.run_op("js", {"expression": "document.cookie"}, fake.ctx()))
+    assert out["result"] == f"sid={raw_ops.COOKIE_MASK}; theme={raw_ops.COOKIE_MASK}"
+    fake.helpers["cdp"] = {"result": {"type": "string", "value": jar}}
+    params = {"expression": "document.cookie", "returnByValue": True}
+    out = run(ops.run_op("cdp", {"method": "Runtime.evaluate", "params": params}, fake.ctx()))
+    assert first not in out["result"] and second not in out["result"]
+
+
+@pytest.mark.parametrize("odd", ["cart[1]=x", "pref=a b", "nameless"])
+def test_every_document_cookie_entry_is_masked_whatever_its_shape(
+    fake: RawBrowser, odd: str
+) -> None:
+    first, second, bare = _cookie_value(48, 12), _cookie_value(48, 13), _cookie_value(48, 14)
+    fake.helpers["raw_js"] = f"sid={first}; {odd}; {bare}; theme={second}"
+    out = run(ops.run_op("js", {"expression": "document.cookie"}, fake.ctx()))
+    for value in (first, second, bare, odd.partition("=")[2] or odd):
+        assert value not in out["result"]
+    assert out["result"].startswith(f"sid={raw_ops.COOKIE_MASK}; ")
+
+
+def test_a_nameless_cookie_in_a_cookie_header_is_masked(fake: RawBrowser) -> None:
+    bare, named, first = _cookie_value(48, 15), _cookie_value(48, 16), _cookie_value(48, 17)
+    fake.helpers["raw_js"] = {
+        "headers": {"Cookie": f"{bare}; sid={named}", "Set-Cookie": f"{first}; Secure"}
+    }
+    out = run(ops.run_op("js", {"expression": "1"}, fake.ctx()))
+    for value in (bare, named, first):
+        assert value not in out["result"]
+    assert "Secure" in out["result"]
+
+
+def test_each_line_of_a_newline_joined_set_cookie_is_masked(fake: RawBrowser) -> None:
+    named, bare = _cookie_value(48, 20), _cookie_value(48, 21)
+    fake.helpers["raw_js"] = {"headers": {"set-cookie": f"sid={named}; HttpOnly\n{bare}; Secure"}}
+    out = run(ops.run_op("js", {"expression": "1"}, fake.ctx()))
+    for value in (named, bare):
+        assert value not in out["result"]
+    assert "HttpOnly" in out["result"] and "Secure" in out["result"]
+
+
+@pytest.mark.parametrize("padding", ["=", "=="])
+def test_a_bare_padded_cookie_value_is_masked_whole(fake: RawBrowser, padding: str) -> None:
+    bare, named = _cookie_value(48, 22) + padding, _cookie_value(48, 23)
+    fake.helpers["raw_js"] = [bare, f"sid={named}; {bare}"]
+    out = run(ops.run_op("js", {"expression": "cookieStore.get('x')"}, fake.ctx()))
+    assert bare.rstrip("=") not in out["result"] and named not in out["result"]
+    assert f"sid={raw_ops.COOKIE_MASK}" in out["result"]
+
+
+def test_a_cookie_header_entry_in_a_header_array_is_masked(fake: RawBrowser) -> None:
+    sent, set_ = _cookie_value(48, 24), _cookie_value(48, 25)
+    fake.helpers["raw_js"] = {
+        "headers": [
+            {"name": "Cookie", "value": f"sid={sent}"},
+            {"name": "set-cookie", "value": f"sid={set_}; Path=/"},
+            {"name": "Accept", "value": "text/html"},
+        ]
+    }
+    out = run(ops.run_op("js", {"expression": "1"}, fake.ctx()))
+    assert sent not in out["result"] and set_ not in out["result"]
+    assert '"name": "Cookie"' in out["result"] and "text/html" in out["result"]
+
+
+def test_a_cookie_read_keeps_cookie_metadata_and_protocol_handles(fake: RawBrowser) -> None:
+    secret = _cookie_value(48, 40)
+    cookie = {
+        "name": "sid",
+        "value": secret,
+        "domain": ".example.com",
+        "path": "/a",
+        "sameSite": "Lax",
+    }
+    remote = {
+        "type": "string",
+        "objectId": '{"injectedScriptId":1,"id":2}',
+        "value": secret,
+    }
+    exception = {
+        "type": "object",
+        "className": "Error",
+        "objectId": "exception-handle",
+        "description": secret,
+    }
+    fake.helpers["cdp"] = {
+        "searchId": "opaque-search-handle",
+        "result": remote,
+        "exceptionDetails": {"exception": exception},
+        "cookies": [cookie],
+        "requestId": "opaque-request-handle",
+        "description": secret,
+        "pageData": {"type": "string", "objectId": secret},
+    }
+    params = {"query": "#cookie-banner"}
+    out = run(ops.run_op("cdp", {"method": "DOM.performSearch", "params": params}, fake.ctx()))
+    result = json.loads(out["result"])
+    assert result["searchId"] == "opaque-search-handle"
+    assert result["result"] == {**remote, "value": raw_ops.COOKIE_MASK}
+    assert result["exceptionDetails"]["exception"] == {
+        **exception,
+        "description": raw_ops.COOKIE_MASK,
+    }
+    assert result["cookies"] == [{**cookie, "value": raw_ops.COOKIE_MASK}]
+    assert result["pageData"]["objectId"] == raw_ops.COOKIE_MASK
+    assert secret not in out["result"]
+
+
+def test_cdp_resolve_node_keeps_its_remote_object_handle(fake: RawBrowser) -> None:
+    object_id = _cookie_value(48, 60)
+    description = _cookie_value(48, 61)
+    remote = {
+        "type": "object",
+        "subtype": "node",
+        "className": "HTMLDivElement",
+        "objectId": object_id,
+        "description": description,
+    }
+    fake.helpers["cdp"] = {"object": remote}
+    params = {"nodeId": 5, "objectGroup": "cookie-banner"}
+    out = run(ops.run_op("cdp", {"method": "DOM.resolveNode", "params": params}, fake.ctx()))
+    result = json.loads(out["result"])
+    assert result["object"] == {**remote, "description": raw_ops.COOKIE_MASK}
+    assert description not in out["result"]
+
+
+def test_js_cookie_read_does_not_keep_a_page_built_top_level_object(fake: RawBrowser) -> None:
+    object_id = _cookie_value(48, 62)
+    fake.helpers["raw_js"] = {"object": {"objectId": object_id}}
+    out = run(ops.run_op("js", {"expression": "document.cookie"}, fake.ctx()))
+    assert object_id not in out["result"]
+
+
+def test_a_js_cookie_read_masks_page_built_protocol_shapes(fake: RawBrowser) -> None:
+    object_id = _cookie_value(48, 41)
+    cookie_name = _cookie_value(48, 42)
+    cookie_value = _cookie_value(48, 43)
+    fake.helpers["raw_js"] = {
+        "remote": {"type": "string", "objectId": object_id},
+        "cookie": {
+            "name": cookie_name,
+            "value": cookie_value,
+            "domain": "a.b",
+            "path": "/",
+        },
+    }
+    out = run(ops.run_op("js", {"expression": "document.cookie"}, fake.ctx()))
+    for secret in (object_id, cookie_name, cookie_value):
+        assert secret not in out["result"]
+
+
+def test_cdp_navigation_keeps_top_level_frame_and_loader_ids(fake: RawBrowser) -> None:
+    fake.helpers["cdp"] = {"frameId": "ABC123", "loaderId": "DEF456"}
+    params = {"url": "https://example.com/cookie-policy"}
+    out = run(ops.run_op("cdp", {"method": "Page.navigate", "params": params}, fake.ctx()))
+    assert json.loads(out["result"]) == {"frameId": "ABC123", "loaderId": "DEF456"}
+
+
+def test_a_cookie_read_masks_a_jar_under_a_kept_key(fake: RawBrowser) -> None:
+    named, nameless = _cookie_value(48, 31), _cookie_value(48, 32)
+    fake.helpers["raw_js"] = {"name": nameless, "type": f"a=1; b={named}"}
+    out = run(ops.run_op("js", {"expression": "({name: document.cookie})"}, fake.ctx()))
+    assert named not in out["result"] and nameless not in out["result"]
+
+
+def test_a_form_field_with_a_size_is_not_a_cookie(fake: RawBrowser) -> None:
+    field = {"name": "email", "value": "someone@example.com", "size": 20, "type": "text"}
+    fake.helpers["raw_js"] = [field]
+    out = run(ops.run_op("js", {"expression": "1"}, fake.ctx()))
+    assert json.loads(out["result"]) == [field]
+
+
+def test_a_har_cookie_without_scope_has_its_value_masked(fake: RawBrowser) -> None:
+    secret = _cookie_value(48, 33)
+    fake.helpers["raw_js"] = {
+        "response": {"cookies": [{"name": "sid", "value": secret, "httpOnly": True}]}
+    }
+    out = run(ops.run_op("js", {"expression": "1"}, fake.ctx()))
+    result = json.loads(out["result"])
+    assert result["response"]["cookies"][0]["name"] == "sid"
+    assert secret not in out["result"]
+
+
+def test_set_cookie_keeps_an_empty_first_value(fake: RawBrowser) -> None:
+    secret = _cookie_value(48, 34)
+    fake.helpers["raw_js"] = {"set-cookie": ["sid=; Max-Age=0", f"sid={secret}; Path=/"]}
+    out = run(ops.run_op("js", {"expression": "1"}, fake.ctx()))
+    headers = json.loads(out["result"])["set-cookie"]
+    assert headers[0] == "sid=; Max-Age=0"
+    assert secret not in headers[1]
+
+
+def test_set_cookie_keeps_scope_and_expiry_but_masks_a_joined_cookie(fake: RawBrowser) -> None:
+    first, joined = _cookie_value(48, 27), _cookie_value(48, 28)
+    attributes = "Domain=example.com; Path=/; Max-Age=3600; SameSite=Lax; HttpOnly"
+    fake.helpers["raw_js"] = {"set-cookie": f"sid={first}; {attributes}; Path=/, b={joined}"}
+    out = run(ops.run_op("js", {"expression": "1"}, fake.ctx()))
+    header = json.loads(out["result"])["set-cookie"]
+    # The credential pass may rewrite the masked first piece; the attributes are what is kept.
+    assert first not in header and joined not in header
+    assert header.split("; ", 1)[1] == f"{attributes}; Path={raw_ops.COOKIE_MASK}"
+
+
+def test_the_result_is_withheld_when_masking_raises(
+    fake: RawBrowser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secret = _cookie_value(48, 18)
+
+    def broken(value: Any, cookie_read: bool) -> Any:
+        raise RuntimeError("walk failed")
+
+    monkeypatch.setattr(raw_ops, "_mask_cookies", broken)
+    fake.helpers["raw_js"] = {"name": "sid", "value": secret, "domain": "example.com"}
+    out = run(ops.run_op("js", {"expression": "1"}, fake.ctx()))
+    assert out == {"ok": True, "result": raw_ops.MASK_FAILED}
+
+
+def test_a_value_nested_past_the_recursion_limit_is_withheld(fake: RawBrowser) -> None:
+    secret = _cookie_value(48, 19)
+    nested: Any = {"name": "sid", "value": secret, "domain": "example.com"}
+    for _ in range(sys.getrecursionlimit() + 100):
+        nested = [nested]
+    fake.helpers["raw_js"] = nested
+    out = run(ops.run_op("js", {"expression": "1"}, fake.ctx()))
+    assert out["result"] == raw_ops.MASK_FAILED
+
+
+def test_js_masks_cookie_objects_and_cookie_headers_anywhere_in_its_value(
+    fake: RawBrowser,
+) -> None:
+    item, header, sent = _cookie_value(64, 5), _cookie_value(64, 6), _cookie_value(64, 7)
+    fake.helpers["raw_js"] = {
+        "store": [
+            {"name": "sid", "value": item, "domain": "example.com", "path": "/", "secure": True}
+        ],
+        "response": {"headers": {"Set-Cookie": f"sid={header}; Path=/; HttpOnly"}},
+        "request": {"headers": {"cookie": f"sid={sent}"}},
+    }
+    out = run(ops.run_op("js", {"expression": "1"}, fake.ctx()))
+    for value in (item, header, sent):
+        assert value not in out["result"]
+    assert "HttpOnly" in out["result"]
+
+
+def test_cookie_headers_are_masked_in_a_list_and_with_spaces_in_the_value(
+    fake: RawBrowser,
+) -> None:
+    first, second, spaced = _cookie_value(64, 9), _cookie_value(64, 10), _cookie_value(32, 11)
+    fake.helpers["raw_js"] = {
+        "Set-Cookie": [f"sid={first}; Path=/", f"pref={second}; Secure"],
+        "Cookie": f"sid=a {spaced}",
+    }
+    out = run(ops.run_op("js", {"expression": "1"}, fake.ctx()))
+    for value in (first, second, spaced):
+        assert value not in out["result"]
+    assert "Secure" in out["result"]
+
+
+def test_a_long_run_without_a_separator_is_read_in_linear_time(fake: RawBrowser) -> None:
+    # A search for pairs inside one long token is quadratic; each piece is matched whole.
+    for text in ("a" * 512 * 1024 + "=", "a=" + "b" * 512 * 1024, "a" * 512 * 1024):
+        fake.helpers["raw_js"] = {"text": text, "headers": {"set-cookie": text}}
+        out = run(ops.run_op("js", {"expression": "document.cookie"}, fake.ctx()))
+        assert out["ok"] is True
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "Example Domain",
+        "aGVsbG8gd29ybGQ=",
+        "https://example.com/?a=b",
+        "sid=abcdefgh; theme=dark",
+        {"name": "x", "value": "kept"},
+        ["width=device-width, initial-scale=1"],
+    ],
+)
+def test_a_value_that_is_not_a_cookie_is_kept(fake: RawBrowser, value: Any) -> None:
+    # The script names no cookie, so a name=value string is the page's own text.
+    fake.helpers["raw_js"] = value
+    out = run(ops.run_op("js", {"expression": "1"}, fake.ctx()))
+    assert raw_ops.COOKIE_MASK not in out["result"]
+
+
+@pytest.mark.parametrize("body", ["page=2&sort=desc", "q=foo", "theme=dark; lang=en"])
+def test_http_get_keeps_a_form_body_query_or_config_text(fake: RawBrowser, body: str) -> None:
+    fake.helpers["http_get"] = body
+    ctx = fake.ctx()
+    ctx.url_allowed = lambda url: url_allowed(url, frozenset(), 6776)
+    out = run(ops.run_op("http_get", {"url": "https://example.com/form"}, ctx))
+    assert out == {"ok": True, "result": body}
 
 
 def test_http_get_is_gated_and_no_site_grant_covers_it() -> None:

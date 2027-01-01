@@ -5,63 +5,54 @@
  * drawn by its own component on both faces. Each acts once on a whole click,
  * through the live control of its name, and never on a drag away, a cancelled
  * press or a control the new face does not have. A card's answers have no name
- * and take no press through a copy.
+ * and take no press through a copy. The icon is beside the surface, so no copy covers it.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act as run, fireEvent, render, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { Btn } from '../../components/ui'
 import { actAs, actOf, type Act } from './desktopAgentActs'
-import { OrbButton } from './DesktopAgentGhost'
 import { FieldRow } from './DesktopAgentFieldRow'
-import { IslandHead, Mark, RestOrb } from './DesktopAgentOrb'
-import { PauseControl, StopButton, VoiceStop } from './DesktopAgentSlot'
+import { RunHead, RunLabel } from './DesktopAgentRun'
+import { StopButton, VoiceStop } from './DesktopAgentSlot'
 import DesktopAgentSurface from './DesktopAgentSurface'
-import { KeptRow } from './DesktopAgentVoiceRow'
 import type { DesktopAgentPanel } from './useDesktopAgentPanel'
-import type { IslandView, IslandViewState } from './useIslandView'
+import type { IslandView } from './useIslandView'
 import type { IslandFit } from './useIslandWindow'
 
 const fn = vi.hoisted(() => ({
-  stop: vi.fn(), stopListening: vi.fn(), stopReply: vi.fn(), pause: vi.fn(), resume: vi.fn(), startNew: vi.fn(), submit: vi.fn(), takeHeard: vi.fn(),
-  toggleMode: vi.fn(), startInput: vi.fn(), openVoiceSettings: vi.fn(), expand: vi.fn(), collapse: vi.fn(), ask: vi.fn(), closePanel: vi.fn(),
+  stop: vi.fn(), stopListening: vi.fn(), stopReply: vi.fn(), pause: vi.fn(), resume: vi.fn(), startNew: vi.fn(), submit: vi.fn(),
+  toggleMode: vi.fn(), startInput: vi.fn(), openVoiceSettings: vi.fn(), open: vi.fn(), write: vi.fn(), closePanel: vi.fn(),
 }))
 
-const UNTIL = 1_000
 type Over = Record<string, unknown>
 const panelOf = ({ handsFree, ...over }: Over = {}): DesktopAgentPanel => ({
-  ...fn, live: false, run: 'idle', stopping: false, sending: false, sendingWords: '', speaking: false, listening: false, text: '', mode: 'typing',
-  voiceError: null, voiceNeedsSettings: false, feed: { steps: [{}], reply: '' }, fieldRef: () => {}, fieldInView: () => true, setText: () => {},
-  voice: { noteComposerValue: () => {}, noteUserInput: () => {} },
-  handsFree: { open: false, holding: false, heard: null, heardUntil: UNTIL, level: 0, pulse: 0, takeHeard: fn.takeHeard, ...(handsFree as Over | undefined) }, ...over,
+  ...fn, open: undefined, write: undefined, live: false, stoppable: false, run: 'idle', stopping: false, sending: false, speaking: false, listening: false, text: '', mode: 'typing',
+  voiceError: null, voiceNeedsSettings: false, feed: { steps: [{}], reply: '' }, fieldRef: () => {}, enter: () => {}, edited: () => {},
+  voice: { noteUserInput: () => {} },
+  handsFree: { open: false, level: 0, pulse: 0, ...(handsFree as Over | undefined) }, ...over,
 }) as unknown as DesktopAgentPanel
-const view = { view: 'mark', ending: null, unread: null, fading: false, inView: true, caption: '', expand: fn.expand, collapse: fn.collapse, see: () => {}, hold: () => {} } as unknown as IslandViewState
 
-const RUNNING = { live: true, run: 'running' }
-const PAUSED = { live: true, run: 'paused' }
-const mark = (over: Over) => <Mark panel={panelOf(over)} view={view} slot="none" status="Working" step="" stopping={false} still press={{ onPointerDown: () => {} }} />
-const head = (over: Over) => { const panel = panelOf(over); return <IslandHead panel={panel} view={view} slot="none" status="Working" step="" stopping={false} control={<PauseControl panel={panel} />} /> }
+const RUNNING = { live: true, stoppable: true, run: 'running' }
+const PAUSED = { live: true, stoppable: true, run: 'paused' }
+const label = <RunLabel words="Working in Notes" onOpen={fn.open} />
+const head = (over: Over) => <RunHead panel={panelOf(over)} answer={false} glyph="none" words="Working" said stopping={false} />
 const field = (over: Over, failed = false) => <FieldRow panel={panelOf(over)} failed={failed} />
-const kept = (heard: string, heardUntil: number) => <KeptRow panel={panelOf({ handsFree: { open: true, holding: true, heard, heardUntil } })} />
 
 interface Row { face: IslandView; copy: ReactNode; live: ReactNode; does: ReturnType<typeof vi.fn>; stale?: ReactNode; of?: string | number }
-const ROWS: Record<Act, Row> = {
-  stop: { face: 'mark', copy: mark(RUNNING), live: <StopButton panel={panelOf(RUNNING)} />, does: fn.stop },
-  'stop-listening': { face: 'mark', copy: mark({ ...RUNNING, listening: true, handsFree: { open: true } }), live: <VoiceStop panel={panelOf({ listening: true })} />, does: fn.stopListening, stale: <VoiceStop panel={panelOf({ speaking: true })} /> },
-  'stop-reading': { face: 'mark', copy: mark({ ...RUNNING, speaking: true }), live: <VoiceStop panel={panelOf({ speaking: true })} />, does: fn.stopReply, stale: <VoiceStop panel={panelOf({ listening: true })} /> },
+const ROWS: Record<Exclude<Act, 'ask' | 'write' | 'leave-out'>, Row> = {
+  stop: { face: 'island', copy: head(RUNNING), live: <StopButton panel={panelOf(RUNNING)} busy={false} />, does: fn.stop },
+  'stop-listening': { face: 'island', copy: <VoiceStop panel={panelOf({ listening: true })} />, live: <VoiceStop panel={panelOf({ listening: true })} />, does: fn.stopListening, stale: <VoiceStop panel={panelOf({ speaking: true })} /> },
+  'stop-reading': { face: 'island', copy: <VoiceStop panel={panelOf({ speaking: true })} />, live: <VoiceStop panel={panelOf({ speaking: true })} />, does: fn.stopReply, stale: <VoiceStop panel={panelOf({ listening: true })} /> },
   pause: { face: 'island', copy: head(RUNNING), live: head(RUNNING), does: fn.pause, stale: head(PAUSED) },
-  resume: { face: 'mark', copy: mark(PAUSED), live: head(PAUSED), does: fn.resume, stale: head(RUNNING) },
-  new: { face: 'island', copy: head({}), live: head({}), does: fn.startNew },
+  resume: { face: 'island', copy: head(PAUSED), live: head(PAUSED), does: fn.resume, stale: head(RUNNING) },
+  new: { face: 'pill', copy: field({}), live: field({}), does: fn.startNew },
   send: { face: 'pill', copy: field({ text: 'open Notes' }), live: field({ text: 'open Notes' }), does: fn.submit, stale: field({ text: 'open Mail' }), of: 'open Notes' },
-  'send-heard': { face: 'mark', copy: kept('the other one', UNTIL), live: kept('the other one', UNTIL), does: fn.takeHeard, stale: kept('the other one', UNTIL + 1), of: UNTIL },
   'use-voice': { face: 'pill', copy: field({}), live: field({}), does: fn.toggleMode, stale: field({ mode: 'voice' }) },
   type: { face: 'pill', copy: field({ mode: 'voice' }), live: field({ mode: 'voice' }), does: fn.toggleMode, stale: field({}) },
   retry: { face: 'pill', copy: field({ mode: 'voice', voiceError: 'No.' }, true), live: field({ mode: 'voice', voiceError: 'No.' }, true), does: fn.startInput },
   'voice-settings': { face: 'pill', copy: field({ mode: 'voice', voiceError: 'No.', voiceNeedsSettings: true }, true), live: field({ mode: 'voice', voiceError: 'No.', voiceNeedsSettings: true }, true), does: fn.openVoiceSettings },
-  ask: { face: 'orb', copy: <RestOrb panel={panelOf()} revealed onOpen={fn.ask} />, live: <RestOrb panel={panelOf()} revealed onOpen={fn.ask} />, does: fn.ask },
-  hide: { face: 'orb', copy: <RestOrb panel={panelOf()} revealed onOpen={fn.ask} />, live: field({}), does: fn.closePanel, stale: mark(RUNNING) },
-  open: { face: 'pill', copy: <OrbButton label="Steps" onPress={fn.expand} act="open" testId="orb" />, live: <OrbButton label="Steps" onPress={fn.expand} act="open" testId="orb" />, does: fn.expand },
-  close: { face: 'island', copy: head(RUNNING), live: head(RUNNING), does: fn.collapse, stale: mark(RUNNING) },
+  hide: { face: 'pill', copy: field({}), live: field({}), does: fn.closePanel, stale: head(RUNNING) },
 }
 const named = (act: string) => (el: HTMLElement) => actOf(el) === act
 
@@ -72,7 +63,7 @@ beforeEach(() => {
   for (const spy of Object.values(fn)) spy.mockReset()
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
     if (target(this)) return new DOMRect(0, 0, 20, 20)
-    return this instanceof HTMLButtonElement ? new DOMRect(300, 0, 20, 20) : new DOMRect(0, 0, 480, 200)
+    return this instanceof HTMLButtonElement || actOf(this) ? new DOMRect(300, 0, 20, 20) : new DOMRect(0, 0, 480, 200)
   })
 })
 afterEach(() => { vi.restoreAllMocks() })
@@ -82,10 +73,10 @@ const fit = (held: boolean): IslandFit => ({ box, held, clamp: null, contentRef:
 /** *copy* on *face*, then *live* on a face that waits for the window under it. */
 function covered(face: IslandView, copy: ReactNode, live: ReactNode) {
   const at = (now: IslandView, held: boolean, content: ReactNode) => (
-    <DesktopAgentSurface face={now} fit={fit(held)} still={false} ghost={null} coverPress={{ mark: fn.expand }}>{content}</DesktopAgentSurface>
+    <DesktopAgentSurface face={now} fit={fit(held)} still={false} onOpen={fn.open} onWrite={fn.write}>{content}</DesktopAgentSurface>
   )
   const shown = render(at(face, false, copy))
-  shown.rerender(at(face === 'island' ? 'mark' : 'island', true, live))
+  shown.rerender(at(face === 'island' ? 'pill' : 'island', true, live))
   const layer = screen.getByTestId('desktop-agent-leaving')
   expect(layer.style.pointerEvents).toBe('auto')
   return layer
@@ -100,28 +91,55 @@ describe('the click that activates the window', () => {
     window.desktopAgentAPI = { onFirstClick: (cb: typeof firstClick) => { firstClick = cb; return () => {} } } as unknown as DesktopAgentAPI
   })
   afterEach(() => { delete window.desktopAgentAPI; delete (document as { elementFromPoint?: unknown }).elementFromPoint })
-  const click = (down: boolean, x: number) => run(() => firstClick({ down, x, y: 150 }))
+  beforeEach(() => { document.elementFromPoint = () => null })
+  const click = (down: boolean, x: number) => run(() => firstClick({ down, x, y: 10 }))
 
-  it('opens the run by its row\'s copy, unless it came up outside the row', () => {
-    covered('mark', mark(RUNNING), head(RUNNING))
-    click(true, 60)
+  it('opens the run by the copy of its one line, unless it came up outside it', () => {
+    target = named('open')
+    covered('mark', label, head(RUNNING))
+    click(true, 10)
     click(false, 600)
-    expect(fn.expand).not.toHaveBeenCalled()
-    click(true, 60)
-    click(false, 60)
-    expect(fn.expand).toHaveBeenCalledTimes(1)
+    expect(fn.open).not.toHaveBeenCalled()
+    click(true, 10)
+    click(false, 10)
+    expect(fn.open).toHaveBeenCalledTimes(1)
+  })
+
+  it('is the icon\'s where the icon is, though a copy covers the pill beside it', () => {
+    target = named('stop')
+    covered('island', head(RUNNING), head(RUNNING))
+    const icon = document.body.appendChild(document.createElement('div'))
+    icon.setAttribute('data-desktop-agent-icon', '')
+    icon.appendChild(document.createElement('button'))
+    for (const [name, value] of Object.entries(actAs('open'))) icon.firstElementChild!.setAttribute(name, value)
+    document.elementFromPoint = () => icon.firstElementChild
+    click(true, 10)
+    click(false, 10)
+    expect(fn.open).toHaveBeenCalledTimes(1)
+    icon.remove()
+  })
+
+  it('gives the field the keys, by its copy too', () => {
+    target = named('write')
+    const layer = covered('pill', field({}), field({}))
+    click(true, 10)
+    click(false, 10)
+    expect(fn.write).toHaveBeenCalledTimes(1)
+    down(layer)
+    up(layer)
+    expect(fn.write).toHaveBeenCalledTimes(2)
   })
 
   it('opens the run also when what it opens changed between down and up', () => {
-    const at = (open: () => void) => <DesktopAgentSurface face="mark" fit={fit(false)} still={false} ghost={null} coverPress={{ mark: open }}>{mark(RUNNING)}</DesktopAgentSurface>
+    const at = (open: () => void) => <DesktopAgentSurface face="mark" fit={fit(false)} still={false} onOpen={open}>{label}</DesktopAgentSurface>
     const before = vi.fn()
     const shown = render(at(before))
-    document.elementFromPoint = () => shown.container.querySelector('[data-face="mark"]')
+    document.elementFromPoint = () => shown.container.querySelector('[data-testid="desktop-agent-run-label"] span')
     click(true, 60)
-    shown.rerender(at(fn.expand))
+    shown.rerender(at(fn.open))
     click(false, 60)
     expect(before).not.toHaveBeenCalled()
-    expect(fn.expand).toHaveBeenCalledTimes(1)
+    expect(fn.open).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -153,8 +171,8 @@ describe('a press on the copy of the last face', () => {
 
   it('the copy that went as the press was held still ends it on the control it began on', () => {
     target = named('stop')
-    const at = (now: IslandView, held: boolean, content: ReactNode) => <DesktopAgentSurface face={now} fit={fit(held)} still ghost={null}>{content}</DesktopAgentSurface>
-    const shown = render(at('mark', false, ROWS.stop.copy))
+    const at = (now: IslandView, held: boolean, content: ReactNode) => <DesktopAgentSurface face={now} fit={fit(held)} still>{content}</DesktopAgentSurface>
+    const shown = render(at('pill', false, ROWS.stop.copy))
     shown.rerender(at('island', true, ROWS.stop.live))
     down(screen.getByTestId('desktop-agent-leaving'))
     shown.rerender(at('island', false, ROWS.stop.live))
@@ -162,15 +180,13 @@ describe('a press on the copy of the last face', () => {
     expect(fn.stop).toHaveBeenCalledTimes(1)
   })
 
-  it.each(['ask', 'open'] as const)('the icon (%s) opens its face by its own press, with no control of that name on the face that comes', act => {
-    target = named(act)
-    const at = (now: IslandView, held: boolean, content: ReactNode) => <DesktopAgentSurface face={now} fit={fit(held)} still={false} ghost={null} coverPress={{ orb: fn.expand }}>{content}</DesktopAgentSurface>
-    const shown = render(at('orb', false, <RestOrb panel={panelOf()} revealed={false} label="Ask" act={act} onOpen={fn.ask} />))
-    shown.rerender(at('pill', true, field({ text: 'open Notes' })))
-    const layer = screen.getByTestId('desktop-agent-leaving')
+  it('the one line opens the run by its own press, with no control of that name on the face that comes', () => {
+    target = named('open')
+    const layer = covered('mark', label, head(RUNNING))
     down(layer)
+    nothingRan()
     up(layer)
-    expect(fn.expand).toHaveBeenCalledTimes(1)
+    expect(fn.open).toHaveBeenCalledTimes(1)
   })
 
   // A key's click carries a `detail` of 0, as a screen reader's does.
@@ -190,12 +206,12 @@ describe('a press on the copy of the last face', () => {
   it.each(['Allow', 'Deny', 'Allow once', 'Submit', 'Next', 'Dismiss', 'Groceries', 'Restart Kiro Crew'])('%s, a card\'s own: no key reaches it while its face waits, and one does once it shows', label => {
     const answers = vi.fn()
     const at = (now: IslandView, held: boolean) => (
-      <DesktopAgentSurface face={now} fit={fit(held)} still ghost={null}>
+      <DesktopAgentSurface face={now} fit={fit(held)} still>
         <input aria-label="Ask" data-testid="field" />
         {now === 'island' && <Btn type="button" onClick={answers}>{label}</Btn>}
       </DesktopAgentSurface>
     )
-    const shown = render(at('mark', false))
+    const shown = render(at('pill', false))
     shown.rerender(at('island', true))
     const field = screen.getByTestId('field')
     run(() => { field.focus() })
@@ -223,7 +239,7 @@ describe('a press on the copy of the last face', () => {
     const answers = vi.fn()
     const card = <><Btn type="button" onClick={answers}>{label}</Btn><Btn type="button" {...actAs('stop')} onClick={fn.stop}>Stop</Btn></>
     target = el => el instanceof HTMLButtonElement && el.textContent === label
-    const layer = covered('mark', card, card)
+    const layer = covered('pill', card, card)
     down(layer)
     up(layer)
     expect(answers).not.toHaveBeenCalled()

@@ -70,6 +70,7 @@ import { useGuideOpenedSurface } from '../../guide/useGuideOpenedSurface'
 import { useGuideRevealScope } from '../../guide/GuideRevealScope'
 import { useGuidePredicate, useGuideSelection } from '../../guide/guidePredicates'
 import { useGuardedLeave, useMayLeaveForNavigation, usePublishNavigationStake, useRegisterNavigationLeaveGuard } from '../../components/NavigationLeaveGuard'
+import { setUnloadGuard } from '../../lib/unloadGuard'
 import { hasNoCrewmates } from './rosterFilter'
 import { AnimatePresence, animate, motion } from 'framer-motion'
 import OverlayDrawer from '../../components/OverlayDrawer'
@@ -707,8 +708,8 @@ export default function MembersPage() {
   useEffect(() => {
     if (!anyDraftAtStake) return
     const onUnload = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = '' }
-    window.addEventListener('beforeunload', onUnload)
-    return () => window.removeEventListener('beforeunload', onUnload)
+    setUnloadGuard(onUnload, true)
+    return () => setUnloadGuard(onUnload, false)
   }, [anyDraftAtStake])
   const threadView = useMembersPageThreadView({
     layout, rosterView, thread, t, createOpen, active,

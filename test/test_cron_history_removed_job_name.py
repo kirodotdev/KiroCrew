@@ -24,6 +24,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from kiro_crew.cli_cron_history import cron_history
 from kiro_crew.cron import _JOB_TIMEOUT_SECS, CronJob, CronService
 from kiro_crew.cron_history import CronRunRecord, history_job_name
+from kiro_crew.dashboard.goal_reminder import MANAGED_PREFIXES
 from kiro_crew.dashboard.handlers.cron import (
     api_cron_history,
     api_cron_history_all,
@@ -101,6 +102,20 @@ async def test_a_one_shot_that_removed_itself_is_named_in_history(tmp_path) -> N
     assert [(r["job_id"], r["job_name"]) for r in runs] == [(job.id, "remind-once")]
     assert [r["job_name"] for r in own] == ["remind-once"]
     assert detail["job_name"] == "remind-once"
+
+
+@pytest.mark.asyncio
+async def test_history_says_which_jobs_still_exist(tmp_path) -> None:
+    service = await _service(tmp_path, _Payload())
+    try:
+        beat = await service.add_job_async("Heartbeat: Helper", "msg", every_secs=1800)
+        beat.managed_by = MANAGED_PREFIXES["heartbeat"] + "helper"
+        for job_id in (beat.id, "gone1"):
+            await service.get_history().append(CronRunRecord(job_id=job_id))
+        runs = (await _get(service, "/api/crons/history"))["runs"]
+    finally:
+        await service.stop()
+    assert {r["job_id"]: r["job_exists"] for r in runs} == {beat.id: True, "gone1": False}
 
 
 @pytest.mark.asyncio

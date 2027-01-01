@@ -94,7 +94,6 @@ export interface EngravedLabels {
 const exitAngle = (from: number, to: P2) => Math.atan2(to[1] - BY, to[0] - from) / deg
 const A_KA_RUN = exitAngle(DIV, CUPS.cupKaRun)
 const A_KA_DENY = exitAngle(DIV, CUPS.cupKaRefused)
-const A_CLS_UNSAFE = exitAngle(CLS, CUPS.cupKaRefused)
 const A_REJ = exitAngle(REJ, CUPS.cupCrewRefused)
 const A_FIN_RUN = exitAngle(FIN, CUPS.cupCrewRun)
 
@@ -109,10 +108,9 @@ function spurGeometry(cx: number, cup: P2) {
   const spur: Spur = { start: [cx, BY, BZ], end: [...p(s1 - 1, 0), BZ], cup }
   return { p, s0, s1, spur }
 }
-const SPUR_FROM: Record<'divRun' | 'divDeny' | 'clsUnsafe' | 'rej' | 'finRun', [number, CupPart]> = {
+const SPUR_FROM: Record<'divRun' | 'divDeny' | 'rej' | 'finRun', [number, CupPart]> = {
   divRun: [DIV, 'cupKaRun'],
   divDeny: [DIV, 'cupKaRefused'],
-  clsUnsafe: [CLS, 'cupKaRefused'],
   rej: [REJ, 'cupCrewRefused'],
   finRun: [FIN, 'cupCrewRun'],
 }
@@ -172,7 +170,7 @@ export const ANCHOR = {
   gateRise: 9,
   flagRise: 7,
 }
-export const TURNTABLES = { diverter: DIV, classifier: CLS, reject: REJ, final: FIN } as const
+export const TURNTABLES = { diverter: DIV, reject: REJ, final: FIN } as const
 
 /** The needle / key / pointer: a short line on a top face, turned by `angle` degrees. */
 export function needlePath(angle: number): string {
@@ -293,7 +291,7 @@ export function buildFigure(labels: EngravedLabels): string {
     put('back', [cx, BY, 19], part, `<g data-tt="${part}">${railSkeleton(cx, 0)}</g>` + D([at([cx, BY, RAIL_Z])], { size: 0.8, tone: 'hi' }))
   }
   turntable(DIV, 'diverter', [0, A_KA_RUN, A_KA_DENY])
-  turntable(CLS, 'classifier', [0, A_CLS_UNSAFE])
+  turntable(CLS, 'classifier', [0])
   turntable(REJ, 'reject', [0, A_REJ])
   turntable(FIN, 'final', [0, A_FIN_RUN])
 
@@ -647,7 +645,6 @@ export interface Pose {
   pins: number[]
   beam: number
   div: number
-  cls: number
   needle: number
   key: number
   rod: number
@@ -679,12 +676,11 @@ export function poseFor(c: Case): CaseRun {
   const result = run(c)
   const pins = SCOPES.map(s => LEVEL[result.rules[s]])
   const pose0: Pose = {
-    pins: SCOPES.map(() => 0), beam: 0, div: 0, cls: 0, needle: 0, key: c.edition === 'lts' ? 30 : -30, rod: 0, gate: 0,
+    pins: SCOPES.map(() => 0), beam: 0, div: 0, needle: 0, key: c.edition === 'lts' ? 30 : -30, rod: 0, gate: 0,
     feel: 0, flag: 0, ram: 0, sel: SEL_ANG[result.mode], rej: 0, fin: 0, card: 0, auto: false, consent: false, lamp: null, path: null,
   }
   const poses: Pose[] = []
   let pose = { ...pose0 }
-  const viaClassifier = result.steps.some(s => s.part === 'classifier')
   for (const step of result.steps) {
     let path: P3[] | null = null
     pose = { ...pose, feel: 0, ram: 0 }
@@ -702,7 +698,6 @@ export function poseFor(c: Case): CaseRun {
       case 'classifier':
         path = [onTrack(CLS)]
         pose.needle = step.verdict === 'safe' ? -60 : step.verdict === 'unsafe' ? 60 : 0
-        pose.cls = step.verdict === 'unsafe' ? A_CLS_UNSAFE : 0
         break
       case 'chute':
         path = [onTrack(0)]
@@ -736,7 +731,7 @@ export function poseFor(c: Case): CaseRun {
         break
       case 'cupKaRefused':
         pose.lamp = step.part
-        path = intoCup(viaClassifier ? SPURS.clsUnsafe : SPURS.divDeny)
+        path = intoCup(SPURS.divDeny)
         break
       case 'cupCrewRefused':
         pose.lamp = step.part

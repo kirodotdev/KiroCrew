@@ -43,6 +43,16 @@
  * - `ArmFade` draws a control whose time runs at 45 % opacity and fades it in over the
  *   arm's time; under reduced motion it holds at 45 % and then shows in full.
  *
+ * - A click that brings the keys to the panel's window counts for nothing on the page, but on a
+ *   card that asks where the pointer is (*pointerAt*: an approval, a question) once
+ *   `firstClickCounts`: the card was in sight as it is for longer than `IN_SIGHT_MS`, and the
+ *   pointer came onto it since. The same looks that start the arm's time over start this one, and
+ *   so does a change of any word on the card and a move of anything on it that takes a press, a
+ *   choice too. The page is not told of a pointer that was there
+ *   as the card came, so the app says where it is. Every change of the card takes with it all that
+ *   was known of the pointer: it has to be seen off the card as that stands now, so one that went to
+ *   a card before it stood in its place only brings the keys. The panel's own size is no such change.
+ *
  * - `turn`: a card of several pages passes its page. A page that turned starts
  *   the time over, and `carried()` says of the card's other presses (a choice
  *   under the pointer that turned the page) whether their run of clicks began
@@ -59,6 +69,10 @@ import { useReducedMotion } from '../hooks/useReducedMotion'
  *  for this session, Submit, Next, a grant's Allow) take no press after one
  *  appears, moves, comes into view or changes what it does. */
 export const ARM_MS = 500
+
+/** How long, in ms, a card has to be in sight as it is before the click that brings the panel its
+ *  keys counts on it (`firstClickCounts`). */
+export const IN_SIGHT_MS = 1_000
 
 /** The attribute an element around a card carries while the card is held out
  *  of view: the desktop agent surface sets it on a face that waits out of
@@ -102,9 +116,30 @@ export interface PressArm {
 /** The opacity of a control whose time still runs. */
 export const ARMING_OPACITY = 0.45
 
+/** A place on the page, in CSS pixels. */
+export type PointerAt = () => Promise<{ x: number; y: number } | null>
+
+/** What each card that counts first clicks says of one now, by its root. */
+const firstClicks = new WeakMap<Element, (when: number) => boolean>()
+
+/** Whether the click at this place that brings the panel its keys does what any click does: the
+ *  card there was in sight as it is for longer than `IN_SIGHT_MS` as it was pressed (*when*, by
+ *  `Date.now()`), and the pointer came onto it since. No on anything that is no such card, a still
+ *  copy of one included. */
+export function firstClickCounts(x: number, y: number, when: number): boolean {
+  for (let el = document.elementFromPoint(x, y); el; el = el.parentElement) {
+    const counts = firstClicks.get(el)
+    if (counts) return counts(when)
+  }
+  return false
+}
+
 const boxOf = (el: Element) => {
   const r = el.getBoundingClientRect()
   return [r.left, r.top, r.right, r.bottom] as const
+}
+const isOn = ([left, top, right, bottom]: readonly number[], { x, y }: { x: number; y: number }) => {
+  return x >= left && x < right && y >= top && y < bottom
 }
 
 /** *el*'s box as laid out: its parent's on the screen, then its own place and
@@ -121,8 +156,11 @@ function laidOut(el: HTMLElement) {
 }
 
 /** The part of *el* that shows inside *card*'s boxes and its face, and whether
- *  that is all of it (to a pixel). An *el* larger than its room, the smallest
+ *  that is all of it, to a pixel and half of what a held button shrinks by
+ *  (`SHRINK`): a press scrolls it into view at the size it is drawn then, so once
+ *  let go a tall one stands that much out of view. An *el* larger than its room, the smallest
  *  of those boxes, never shows in full: it counts once it fills that room. */
+const SHRINK = 0.03
 function inView(el: HTMLElement, face: Element | null) {
   const own = laidOut(el)
   let [left, top, right, bottom] = own
@@ -140,7 +178,7 @@ function inView(el: HTMLElement, face: Element | null) {
   }
   return {
     part: right > left && bottom > top ? [left, top, right, bottom].join() : 'out',
-    whole: right - left >= width - 1 && bottom - top >= height - 1,
+    whole: right - left >= width - 1 && bottom - top >= height - 1 - (own[3] - own[1]) * SHRINK / 2,
   }
 }
 
@@ -156,7 +194,18 @@ function placesOf(card: HTMLElement): string {
   ].join('\n')
 }
 
-export function usePressArm(turn = 0): PressArm {
+/** What the person sees of *card*, whatever the rest of the panel does: whether it is held out of
+ *  view, its words, its place on the screen, and the part in view of all on it that takes a press,
+ *  a choice that scrolls included. */
+function looksOf(card: HTMLElement): string {
+  const face = faceOf(card)
+  return [
+    card.closest(`[${AWAY_ATTR}]`) !== null, card.textContent, window.screenX, window.screenY, boxOf(card),
+    ...[...card.querySelectorAll<HTMLElement>('button, input, textarea, summary, a')].map(el => inView(el, face).part),
+  ].join('\n')
+}
+
+export function usePressArm(turn = 0, pointerAt?: PointerAt): PressArm {
   const node = useRef<HTMLElement | null>(null)
   const [el, setEl] = useState<HTMLElement | null>(null)
   const readyNow = useRef(false)
@@ -178,6 +227,27 @@ export function usePressArm(turn = 0): PressArm {
   const wentDown = useRef<number | null>(null)
   /** The click that comes now is the release of a Space the time started over under. */
   const lateSpace = useRef(false)
+  /** What the card looks like, and when that, a place or the surface's move changed last. */
+  const looks = useRef('')
+  const since = useRef(0)
+  /** The card since its looks changed: its box, whether the pointer was seen off it, so that
+   *  it came onto it if it is there, and whether the app is asked now. Each change makes a new one, so
+   *  an answer to a question from before it is lost. */
+  const sight = useRef<{ box: readonly number[]; off: boolean; asked: boolean }>({ box: [], off: false, asked: false })
+  const where = useRef(pointerAt)
+  where.current = pointerAt
+
+  /** An event can name a place the pointer has left, so only the app's word counts. The card is its
+   *  whole box, a clear corner too: at worst the person clicks twice. */
+  const askPointer = useCallback(() => {
+    const now = sight.current
+    if (!where.current || now.asked || now.off) return
+    now.asked = true
+    void where.current().catch(() => null).then(at => {
+      now.asked = false
+      if (at && !isOn(now.box, at)) now.off = true
+    })
+  }, [])
 
   /** Looks at the places, and starts the time over when one changed. *quiet*:
    *  the look is a press's, so the drawing stays as it was. */
@@ -189,7 +259,16 @@ export function usePressArm(turn = 0): PressArm {
     }
     const nowAway = Boolean(at.closest(`[${AWAY_ATTR}], [${MOVING_ATTR}="true"]`))
     const now = placesOf(at)
-    if (now === places.current && nowAway === away.current) return
+    const nowLooks = looksOf(at)
+    const same = now === places.current && nowAway === away.current
+    const still = places.current !== null && nowLooks === looks.current
+    if (!same || !still) since.current = performance.now()
+    if (!still) {
+      looks.current = nowLooks
+      sight.current = { box: boxOf(at), off: false, asked: false }
+      askPointer()
+    }
+    if (same) return
     places.current = now
     away.current = nowAway
     clearTimeout(timer.current)
@@ -210,7 +289,7 @@ export function usePressArm(turn = 0): PressArm {
       readyNow.current = true
       setArmed(true)
     }, ARM_MS)
-  }, [])
+  }, [askPointer])
 
   // A render can move a control, bring one or change its words.
   useLayoutEffect(() => {
@@ -244,8 +323,15 @@ export function usePressArm(turn = 0): PressArm {
     }
     // The pointer's own event: a touch sends its mousedown only as it comes up.
     const down = () => { wentDown.current = readyNow.current ? starts.current : -1 }
+    // The pointer went off the card, or out of the window.
+    const moved = (e: PointerEvent) => {
+      const to = e.type === 'pointerout' ? e.relatedTarget : e.target
+      if (!(to instanceof Node) || !el.contains(to)) askPointer()
+    }
     window.addEventListener('resize', look)
     document.addEventListener('scroll', look, true)
+    document.addEventListener('pointermove', moved, true)
+    document.addEventListener('pointerout', moved, true)
     window.addEventListener('mousedown', began, true)
     window.addEventListener('pointerdown', down, true)
     // A key held down is one press: its repeats press no button of the card,
@@ -278,12 +364,14 @@ export function usePressArm(turn = 0): PressArm {
       held?.disconnect()
       window.removeEventListener('resize', look)
       document.removeEventListener('scroll', look, true)
+      document.removeEventListener('pointermove', moved, true)
+      document.removeEventListener('pointerout', moved, true)
       window.removeEventListener('mousedown', began, true)
       window.removeEventListener('pointerdown', down, true)
       el.removeEventListener('keydown', keyed)
       el.removeEventListener('keyup', released)
     }
-  }, [el, check])
+  }, [el, check, askPointer])
 
   // Strict Mode runs this and then every effect again on the same card, so the
   // places are forgotten with the time: the check that follows starts it over.
@@ -292,12 +380,18 @@ export function usePressArm(turn = 0): PressArm {
     places.current = null
   }, [])
 
+  const counts = useCallback((when: number) => {
+    check(true)
+    const ago = Math.max(0, Date.now() - when)
+    return readyNow.current && sight.current.off && performance.now() - ago - since.current > IN_SIGHT_MS
+  }, [check])
   const ref = useCallback((at: HTMLElement | null) => {
     node.current = at
     // A card that comes back counts as one that appears.
-    if (!at) places.current = null
+    if (at) firstClicks.set(at, counts)
+    else places.current = null
     setEl(at)
-  }, [])
+  }, [counts])
   const ready = useCallback((control?: HTMLElement) => {
     check(true)
     if (!readyNow.current) return false

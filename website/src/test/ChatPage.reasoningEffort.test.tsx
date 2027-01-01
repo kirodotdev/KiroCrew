@@ -19,6 +19,7 @@ vi.mock('../hooks/useVoiceInput', () => ({ useVoiceInput: () => ({ recording: fa
 
 import ChatInput, { REASONING_EFFORT_PROVIDERS, EFFORT_LABEL_KEY, modelSupportsEffort } from '../components/ChatInput'
 import ReasoningEffortDropdown from '../components/ReasoningEffortDropdown'
+import { supportsEffort } from '../providers/modelRegistry'
 import { pendingSlotSwitchTarget, performSlotSwitch, SWITCH_CONFIRM_TIMEOUT_MS } from '../lib/slotSwitch'
 
 beforeEach(() => { vi.clearAllMocks() })
@@ -171,8 +172,9 @@ describe('ChatInput reasoning effort on the model chip', () => {
     expect(modelSupportsEffort('glm-5')).toBe(false)
   })
 
-  it('modelSupportsEffort offers Ergo, which no registry row lists', () => {
-    expect(modelSupportsEffort('amazon-ergo')).toBe(true)
+  it('modelSupportsEffort offers no level for Ergo, which reasons at one fixed effort', () => {
+    expect(modelSupportsEffort('amazon-ergo')).toBe(false)
+    expect(supportsEffort('amazon-ergo')).toBe(false)
   })
 
   it('modelSupportsEffort offers Haiku 5.5 and later, never older Haiku (#26173)', () => {

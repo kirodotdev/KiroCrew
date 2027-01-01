@@ -113,6 +113,7 @@ def publish_pending_approval(
     approval_detail: str = "",
     mcp_identity: tuple[str, str] = ("", ""),
     approval_risk: str = "",
+    notice: str = "",
 ) -> dict[str, Any] | None:
     """Hand one pending-approval note to the notification bridge. Never raises.
 
@@ -123,6 +124,8 @@ def publish_pending_approval(
     detail only when it names a server (:data:`APPROVAL_MCP_SERVER_KEY`).
     *approval_risk* is the host's high-risk line for the call, carried beside the
     detail only when there is one (:data:`APPROVAL_RISK_KEY`).
+    *notice* is a sentence of the host's own on the call. It is a line of the body, which
+    every sink shows, so a sink that hides the input keeps it.
 
     Returns the note handed over, or None when the preview is off, the gateway has
     no bridge, or the note could not be built.
@@ -153,7 +156,8 @@ def publish_pending_approval(
         payload = payload_from_legacy(
             "approval",
             "Approval needed",
-            f"{tool_title or 'A tool'} is waiting for approval{where}.",
+            f"{tool_title or 'A tool'} is waiting for approval{where}."
+            + (f"\n{notice}" if notice else ""),
             meta,
         )
         # The bridge is the only sink: the dashboard bell never sees this note.

@@ -1,5 +1,6 @@
 # `kirocrew logs` reads a unit that runs without its unit file like an installed one
 
+Summary: When our `kirocrew.service` keeps running after its unit file was removed and the manager reloaded, `kirocrew logs` reads its journal as it does while the file is in place: the system unit's unprivileged read first, then the existing `sudo journalctl` fallback that asks only from a terminal; the per-user unit's `journalctl --user`, with no privilege.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-17
 

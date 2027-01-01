@@ -5,7 +5,6 @@ No token value is ever printed, in whole or in part.
 
 from __future__ import annotations
 
-import json
 from typing import TYPE_CHECKING
 
 from kiro_crew import cli_doctor
@@ -65,26 +64,24 @@ def _print_sdk_fix(command: str) -> None:
 def _discord_live_state(port: int | None) -> dict[str, object] | None:
     """Read the gateway's live Discord state, or ``None`` when unreachable.
 
-    Loopback only, and only the two liveness fields are ever consumed: the same
-    endpoint also returns a masked token preview, which has no business in a
+    ``GET /api/discord/config`` takes a dashboard token and is owner-gated, so
+    the read goes through ``cli_server._owner_get`` like doctor's relay-keys
+    row: a one-minute owner token minted with the local secret, over the
+    peer-proven loopback transport. Only the two liveness fields are kept: the
+    same payload carries a masked token preview, which has no business in a
     report an operator pastes into an issue. Unreachable covers every reason
-    (gateway down, token auth on this interface, a stale port) because none of
-    them is a Discord fault, so all of them read the same to the reader.
+    (gateway down, a refused read, a stale port) because none of them is a
+    Discord fault, so all of them read the same to the reader.
     """
     if not port:
         return None
     # In-function: a family binds no project module at module scope (the facade rule).
-    # ``loopback_urlopen`` ignores any configured proxy, which would otherwise get it.
-    from kiro_crew.loopback_http import loopback_url_host, loopback_urlopen
+    from kiro_crew.cli_server import _owner_get
 
-    try:
-        with loopback_urlopen(
-            f"http://{loopback_url_host(port)}:{port}/api/discord/config", timeout=2
-        ) as resp:
-            data = json.loads(resp.read())
-    except Exception:
+    data = _owner_get(port, "discord/config", operation="doctor_discord_read")
+    if not isinstance(data, dict):
         return None
-    return data if isinstance(data, dict) else None
+    return {key: data[key] for key in ("connected", "connect_error") if key in data}
 
 
 def _discord_msg_content_line(
@@ -237,7 +234,7 @@ def _doctor_discord(
     live = _discord_live_state(port)
     if live is None:
         print("  connection:  ⏹ live state unavailable (gateway not running, or it")
-        print(f"{render._INDENT}requires a dashboard token on this interface)")
+        print(f"{render._INDENT}refused doctor's owner read)")
     elif live.get("connected"):
         print("  connection:  ✅ connected to Discord's Gateway")
     elif str(live.get("connect_error", "")):

@@ -39,14 +39,18 @@ from kiro_crew import _facade_mirror, model_registry
 # literal.
 from kiro_crew.acp_backends import DEFAULT_ACP_BACKEND, resolve_selected_backend
 from kiro_crew.appearance_packs import safe_pack_id as _safe_pack_id
-from kiro_crew.computer_use.types import DEFAULT_ATTACH_SCREENSHOT as _CU_DEFAULT_ATTACH_SCREENSHOT
-from kiro_crew.computer_use.types import DEFAULT_MAX_TREE_DEPTH as _CU_DEFAULT_MAX_TREE_DEPTH
-from kiro_crew.computer_use.types import DEFAULT_MAX_TREE_NODES as _CU_DEFAULT_MAX_TREE_NODES
-from kiro_crew.computer_use.types import (
+from kiro_crew.computer_use.types_screenshot import (
+    DEFAULT_ATTACH_SCREENSHOT as _CU_DEFAULT_ATTACH_SCREENSHOT,
+)
+from kiro_crew.computer_use.types_screenshot import (
     DEFAULT_SCREENSHOT_JPEG_QUALITY as _CU_DEFAULT_SCREENSHOT_JPEG_QUALITY,
 )
-from kiro_crew.computer_use.types import DEFAULT_SCREENSHOT_MAX_PX as _CU_DEFAULT_SCREENSHOT_MAX_PX
-from kiro_crew.computer_use.types import DEFAULT_TEXT_LIMIT as _CU_DEFAULT_TEXT_LIMIT
+from kiro_crew.computer_use.types_screenshot import (
+    DEFAULT_SCREENSHOT_MAX_PX as _CU_DEFAULT_SCREENSHOT_MAX_PX,
+)
+from kiro_crew.computer_use.types_tools import DEFAULT_MAX_TREE_DEPTH as _CU_DEFAULT_MAX_TREE_DEPTH
+from kiro_crew.computer_use.types_tools import DEFAULT_MAX_TREE_NODES as _CU_DEFAULT_MAX_TREE_NODES
+from kiro_crew.computer_use.types_tools import DEFAULT_TEXT_LIMIT as _CU_DEFAULT_TEXT_LIMIT
 from kiro_crew.config.fields import (  # noqa: F401
     _COLOR_HEX_RE,
     _coerce_int,
@@ -172,6 +176,7 @@ from kiro_crew.config.sections_agent_fields import (  # noqa: F401
     _WARNED_AGENT_FIELDS,
     _YOLO_DURATION_SECS,
     AGENT_STARTED_TURNS_HELP,
+    ASK_PANEL_ROLE,
     BACKGROUND_CC_MODEL,
     BACKGROUND_WORKER_AGENTS,
     BOT_BACKGROUND_ROLE,
@@ -199,6 +204,8 @@ from kiro_crew.config.sections_agent_fields import (  # noqa: F401
     OPTIMIZER_INSTRUCTIONS_HELP,
     OPTIMIZER_INSTRUCTIONS_MAX_CHARS,
     PROVIDER_LIST_META,
+    REQUEST_LIMIT_GATE_HELP,
+    REQUEST_LIMIT_WAIT_HELP,
     ROLE_MODEL_KEYS,
     SELF_APPLY_REQUESTS,
     TASK_KINDS,
@@ -279,6 +286,7 @@ from kiro_crew.config.sections_browser import (  # noqa: F401
     BrowserRecordingConfig,
     BrowserRunConfig,
     BrowserWindowsConfig,
+    _idle_minutes,
     _spelled_int,
     _validated_choice,
     _validated_isolation,
@@ -320,10 +328,13 @@ from kiro_crew.config.sections_channels import (  # noqa: F401
 from kiro_crew.config.sections_computer_use import (  # noqa: F401
     COMPUTER_USE_LIVE_MAX_FPS_CHOICES,
     COMPUTER_USE_LIVE_MAX_FPS_DEFAULT,
+    DESKTOP_AGENT_START_MODE_DEFAULT,
+    DESKTOP_AGENT_START_MODES,
     ComputerUseConfig,
     ComputerUseDesktopAgentConfig,
     ComputerUseLiveConfig,
     computer_use_live_max_fps_resolution,
+    desktop_agent_start_mode,
 )
 from kiro_crew.config.sections_dashboard import (  # noqa: F401
     _MANAGED_SERVICE_ENV,
@@ -652,9 +663,11 @@ from kiro_crew.config.sections_stt import (  # noqa: F401
     warn_deferred_stt_providers,
 )
 from kiro_crew.config.sections_tailnet import (  # noqa: F401
+    ALLOWLIST_NOT_READ_WHOLE_ATTR,
     TAILNET_OPENING_PATHS,
     TailscaleConfig,
     _tailscale_config_from,
+    allowlist_read_whole,
     effective_pin_scope,
 )
 from kiro_crew.config.sections_telegram import (  # noqa: F401

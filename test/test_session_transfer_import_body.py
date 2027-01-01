@@ -31,6 +31,7 @@ from session_transfer_helpers import (  # noqa: F401 -- the autouse fixture regi
     _run_import,
     _stub_state,
     _valid,
+    read_faked_memory,
 )
 
 from kiro_crew.testing.wait import async_wait_until, await_until
@@ -161,6 +162,19 @@ async def test_import_has_no_size_ceiling(monkeypatch):
 
     assert resp.status == 200, resp.body
     assert json.loads(resp.body)["ok"] is True
+
+
+@pytest.mark.asyncio
+async def test_the_runners_own_memory_never_holds_up_an_import_test(monkeypatch):
+    """The fixture of this family, not the runner's load, decides whether an import may
+    start: a runner with nothing free would make a large body wait past its time limit."""
+    from kiro_crew.dashboard import session_transfer as st
+
+    monkeypatch.setattr(st.platform_compat, "host_available_mib", lambda: 1)
+    monkeypatch.setattr(st, "SESSION_IMPORT_MEMORY_WAIT_SECS", 0.0)
+    resp = await _run_import(st, monkeypatch, _valid())
+
+    assert resp.status == 200, resp.body
 
 
 def test_import_never_reads_the_whole_body_into_memory():
@@ -555,9 +569,13 @@ def _fake_memory(st, monkeypatch, *, total_mib, available, cgroup=(None, None)):
     """Point the host readings at fixed values; *available* is an iterator of MiB.
     *cgroup* is the (limit, headroom) in bytes the gateway's own cgroup reads;
     pinned so the runner's real cgroup never decides a test."""
-    monkeypatch.setattr(st, "_cgroup_memory_bounds", lambda: cgroup)
-    monkeypatch.setattr(st.platform_compat, "host_total_mib", lambda: total_mib)
-    monkeypatch.setattr(st.platform_compat, "host_available_mib", lambda: next(available))
+    read_faked_memory(
+        st,
+        monkeypatch,
+        total_mib=lambda: total_mib,
+        available_mib=lambda: next(available),
+        cgroup=cgroup,
+    )
     monkeypatch.setattr(st, "_MEMORY_POLL_SECS", 0.001)
     monkeypatch.setattr(st, "_MEMORY_HEADROOM_BYTES", 0)
     monkeypatch.setattr(st, "_memory_reserved", 0)
@@ -741,7 +759,7 @@ async def test_an_unreadable_volume_is_not_gated(tmp_path, monkeypatch):
 async def test_a_session_too_big_for_the_host_names_the_budget(monkeypatch):
     from kiro_crew.dashboard import session_transfer as st
 
-    monkeypatch.setattr(st.platform_compat, "host_total_mib", lambda: 2048)
+    read_faked_memory(st, monkeypatch, total_mib=lambda: 2048, available_mib=lambda: 2048)
     monkeypatch.setattr(st, "_MEMORY_HEADROOM_BYTES", 1024 * _MIB)
     monkeypatch.setattr(st, "_PARSE_MEMORY_FACTOR", 1_000_000_000)
     resp = await _run_import(st, monkeypatch, _valid())

@@ -1,5 +1,6 @@
 ---
 title: Start now — the owner starts one queued chat turn ahead of fair admission
+summary: "Accepted 2026-12-22 by maintainer bolichen97 in [the ruling on #55507](https://github.com/kirodotdev/KiroCrew/pull/55507#issuecomment-7965724821). Phase 1 (scheduler, service, route, audit, metric) shipped in [#57218](https://github.com/kirodotdev/KiroCrew/pull/57218), with a `{work_id}` body and an `OWNER_RULES` row. Phase 3 (App SDK) shipped in [#60040](https://github.com/kirodotdev/KiroCrew/pull/60040). Phase 2 (dashboard) shipped in [#60042](https://github.com/kirodotdev/KiroCrew/pull/60042), with follow-ups in [#61013](https://github.com/kirodotdev/KiroCrew/pull/61013); re-read at `e7fa7fcfab`. Answers [#55496](https://github.com/kirodotdev/KiroCrew/issues/55496). Verified at `3b6a41bc3d2`: a chat turn queues only in fair admission (`FairScheduler._submit_root`), and the adaptive execution cap (`SubagentManager.set_effective_cap`) bounds subagents and the runner lane, never a chat turn. Proposes an owner-only `POST /api/chat/slots/{slot}/start-now` that admits one queued turn over its limit through a new `FairScheduler.force_admit`, at most 2 such turns at once (apps at most 1), charged back to the scope it went over, with the memory floor, session start gate and MCP spawn gate kept."
 status: implemented
 author: rnoack1
 created: 2026-12-18

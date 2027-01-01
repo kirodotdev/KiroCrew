@@ -22,8 +22,7 @@ Three properties are load-bearing.
 live request boundary.**  They must stay separate: a daemon name is not trusted
 merely because it resolves.  The background recovery path first validates and
 adds it to the running Origin/Host set; only then does this endpoint report the
-name as trusted.  Until that happens the existing fail-closed restart step is
-preserved, including for config changes that still require a restart.
+name as trusted.  Until that happens the fail-closed restart step is shown.
 
 **The QR carries a live credential, so it is minted on demand and never cached.**
 The payload is a URL with a session token in its query string. It is not logged,
@@ -60,7 +59,7 @@ from kiro_crew.config.loader import (
     read_merged_config_files,
     update_config_locked,
 )
-from kiro_crew.dashboard import tailnet, tailnet_serve
+from kiro_crew.dashboard import tailnet, tailnet_live, tailnet_serve
 from kiro_crew.dashboard.boot_id import current_boot_id
 from kiro_crew.dashboard.handlers._shared import _caller_bounds, _is_restricted_session
 from kiro_crew.dashboard.handlers.agents import _get_config_lock
@@ -162,10 +161,12 @@ def _derive_step(
        it as an origin, so publishing would produce a reachable dashboard that
        answers 403. Config first.
     5. ``restart_gateway`` — configured and resolvable NOW, but the running
-       server does not trust this exact name (it may have booted before tailscaled
-       or the node name may have changed), or its origin carries a different
-       ``https_port`` than the one configured now. The fixed request boundary is rebuilt
-       only by the formal gateway restart path.
+       server does not trust this exact name (the daemon was not ready when access
+       was turned on and background recovery has not caught up, or the node name
+       changed after the origin was trusted), or its origin carries a different
+       ``https_port`` than the one configured now. A saved ``enabled`` or
+       ``https_port`` moves the origin live (:mod:`kiro_crew.dashboard.tailnet_live`);
+       a renamed node is followed only by the formal gateway restart path.
     6. ``occupied`` — serve holds this port/mount for something that is not this
        dashboard, or its state could not be determined. Publishing would REPLACE
        it, so this refuses and the card renders the manual ``tailscale serve``
@@ -582,10 +583,10 @@ def _guard(request: web.Request) -> web.Response | None:
     return None
 
 
-def _apply_mobile_setup_config(data: dict, login: str) -> tuple[bool, bool, bool]:
+def _apply_mobile_setup_config(data: dict, login: str) -> tuple[bool, bool]:
     """Apply the durable half of one-click mobile setup in place.
 
-    Returns ``(changed, restart_required, persistent)``. The login comes from
+    Returns ``(changed, persistent)``. The login comes from
     this machine's daemon status, not from the browser, and is ADDED to an
     existing allowlist rather than replacing it. That makes the explicit
     "Set up / Show QR" action sufficient to establish the identity bound a
@@ -595,8 +596,8 @@ def _apply_mobile_setup_config(data: dict, login: str) -> tuple[bool, bool, bool
     ``qr_session_until_restart=false`` is the one advanced opt-out preserved:
     it deliberately asks for a clock-bounded, non-refreshing session. Every
     default/ordinary shape is promoted to persistent once identity trust is
-    ready. Trust/origin changes require a gateway restart because middleware
-    snapshots them at boot; changing only the QR session shape does not.
+    ready. Every field written here applies to the running gateway when the
+    config watcher next loads, which the configure handler does before it answers.
     """
     dashboard = data.setdefault("dashboard", {})
     if not isinstance(dashboard, dict):
@@ -606,17 +607,15 @@ def _apply_mobile_setup_config(data: dict, login: str) -> tuple[bool, bool, bool
         raise ValueError("config section 'dashboard.tailscale' is not an object")
 
     changed = False
-    restart_required = False
 
-    def _set(section: dict, key: str, value: object, *, restart: bool = False) -> None:
-        nonlocal changed, restart_required
+    def _set(section: dict, key: str, value: object) -> None:
+        nonlocal changed
         if section.get(key) == value:
             return
         section[key] = value
         changed = True
-        restart_required = restart_required or restart
 
-    _set(tailscale, "enabled", True, restart=True)
+    _set(tailscale, "enabled", True)
 
     raw_logins = tailscale.get("allowed_logins", [])
     if not isinstance(raw_logins, list):
@@ -627,9 +626,9 @@ def _apply_mobile_setup_config(data: dict, login: str) -> tuple[bool, bool, bool
         for entry in allowed_logins
     ):
         allowed_logins.append(login)
-        _set(tailscale, "allowed_logins", allowed_logins, restart=True)
+        _set(tailscale, "allowed_logins", allowed_logins)
     if login:
-        _set(tailscale, "trust_identity", True, restart=True)
+        _set(tailscale, "trust_identity", True)
 
     identity_ready = bool(
         tailscale.get("trust_identity") is True
@@ -641,7 +640,7 @@ def _apply_mobile_setup_config(data: dict, login: str) -> tuple[bool, bool, bool
         _set(dashboard, "qr_session_persist_across_restart", True)
         persistent = True
 
-    return changed, restart_required, persistent
+    return changed, persistent
 
 
 def _effective_mobile_setup(cfg: KiroCrewConfig, login: str) -> tuple[bool, list[str]]:
@@ -755,6 +754,9 @@ async def _write_locked(
 def _running_tailnet_trust_ready(request: web.Request, login: str) -> bool:
     """Whether this process can enforce a persistent phone session right now.
 
+    Reads the trust in force now, not the one this request was admitted under: the
+    handler has just saved and applied new settings, and the question is about them.
+
     Asks ``enforces_identity`` rather than spelling the conjunction out again:
     the property exists so every site answering "is tailnet identity in force"
     answers the same way, and a fifth hand-written spelling is the drift it was
@@ -762,7 +764,7 @@ def _running_tailnet_trust_ready(request: web.Request, login: str) -> bool:
     policy carries an empty allowlist, so ``login_allowed`` already refused --
     but a future change to what enforcement means now reaches this site too.
     """
-    trust = request.app.get("tailnet_trust")
+    trust = tailnet_live.current_trust(request.app)
     if not isinstance(trust, tailnet.TailnetTrust):
         return False
     return trust.enforces_identity and tailnet.login_allowed(login, trust.allowed_logins)
@@ -818,17 +820,18 @@ async def api_tailnet_mobile_configure(request: web.Request) -> web.Response:
     result: dict[str, bool] = {}
 
     def _mutate(data: dict) -> dict | None:
-        changed, restart_required, persistent = _apply_mobile_setup_config(data, probe.login)
-        result.update(
-            changed=changed,
-            restart_required=restart_required,
-            persistent=persistent,
-        )
+        changed, persistent = _apply_mobile_setup_config(data, probe.login)
+        result.update(changed=changed, persistent=persistent)
         return data if changed else None
 
     refusal = await _write_locked(request, "tailnet.mobile.configure", config_path(), _mutate)
     if refusal is not None:
         return refusal
+    if result.get("changed"):
+        # The six tailnet settings apply live: answer once they are in force.
+        from kiro_crew.dashboard.handlers.core import _hot_apply_after_write
+
+        await _hot_apply_after_write()
 
     effective = await asyncio.to_thread(KiroCrewConfig.load)
     persistent, conflicts = _effective_mobile_setup(effective, probe.login)
@@ -855,13 +858,7 @@ async def api_tailnet_mobile_configure(request: web.Request) -> web.Response:
             status=409,
         )
 
-    if persistent and not _running_tailnet_trust_ready(request, probe.login):
-        # A prior attempt may have written the base file but returned the
-        # overlay conflict above. Once the user removes that overlay, a retry
-        # sees no raw-file change; nevertheless this process still holds the
-        # old startup trust snapshot and must restart before a require_peer
-        # link can work. Comparing the LIVE snapshot keeps that retry honest.
-        result["restart_required"] = True
+    restart_required = persistent and not _running_tailnet_trust_ready(request, probe.login)
 
     await _audit_async(
         request,
@@ -869,10 +866,11 @@ async def api_tailnet_mobile_configure(request: web.Request) -> web.Response:
         "success",
         "persistent" if result.get("persistent") else "boot-bound",
     )
-    # The browser needs only the action it must take next. ``changed`` and
-    # ``persistent`` remain server-side inputs to restart/audit decisions; a
-    # successful 2xx response already carries the success bit.
-    return web.json_response({"restart_required": bool(result.get("restart_required"))})
+    # The browser needs only the action it must take next: a restart only when
+    # the trust in force still cannot hold a persistent phone session (no config
+    # watcher here, or the saved settings did not reach it). ``changed`` and
+    # ``persistent`` stay server-side inputs to that and to the audit.
+    return web.json_response({"restart_required": bool(restart_required)})
 
 
 async def api_tailnet_mobile_clear_overrides(request: web.Request) -> web.Response:

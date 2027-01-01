@@ -72,6 +72,7 @@ _NOT_OWNERS = frozenset(
         "mcp_custom",
         "mcp_discover",
         "mcp_project_file",
+        "mcp_remote_share_switch",
         "mcp_sources",
     }
 )

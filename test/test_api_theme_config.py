@@ -91,6 +91,7 @@ async def test_theme_boot_returns_defaults() -> None:
         "onboarded": False,
         "import_onboarded": False,
         "crewmates_onboarded": False,
+        "first_run_cards": False,
     }
 
 
@@ -119,6 +120,7 @@ async def test_theme_boot_returns_configured_values() -> None:
         "onboarded": True,
         "import_onboarded": True,
         "crewmates_onboarded": False,
+        "first_run_cards": False,
     }
 
 
@@ -147,6 +149,7 @@ async def test_theme_config_get() -> None:
         "onboarded": True,
         "import_onboarded": True,
         "crewmates_onboarded": False,
+        "first_run_cards": False,
     }
 
 
@@ -215,12 +218,26 @@ async def test_theme_config_put_updates_and_persists(cfg_file: Path) -> None:
         "onboarded": True,
         "import_onboarded": True,
         "crewmates_onboarded": False,
+        "first_run_cards": False,
     }
     dashboard = _read(cfg_file)["dashboard"]
     assert dashboard["theme_mode"] == "dark"
     assert dashboard["theme_color"] == "monokai"
     assert dashboard["onboarded"] is True
     assert dashboard["import_onboarded"] is True
+
+
+@pytest.mark.asyncio
+async def test_the_boot_answer_and_the_write_say_that_the_first_run_cards_preview_is_on(
+    cfg_file: Path,
+) -> None:
+    """The page ends first run without its screens on this word, and takes the write's
+    answer as the boot answer, so both carry it."""
+    _write(cfg_file, {"dashboard": {"feature_previews": {"first_run_cards": True}}})
+    boot = json.loads((await core_mod.api_theme_boot(MagicMock(spec=web.Request))).body)
+    saved = json.loads((await _put({"onboarded": True, "import_onboarded": True})).body)
+    assert boot["first_run_cards"] is True
+    assert saved == {**boot, "onboarded": True, "import_onboarded": True}
 
 
 @pytest.mark.asyncio

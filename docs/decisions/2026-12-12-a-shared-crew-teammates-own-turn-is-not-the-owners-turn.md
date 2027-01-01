@@ -1,5 +1,6 @@
 # A Shared Crew teammate's own turn is not the owner's turn, also while roles are off
 
+Summary: A turn a Shared Crew teammate sends, queues, steers, edits, regenerates or rewinds in the owner's chat is not the machine owner's turn, also while roles are off: no deny-rule override card, no YOLO or Trust answer given only on the owner's turn, no "Always allow" on a confirm card, no Approve-for-me, no crew-scoped session read and no `crew=` dispatch; the teammate keeps every route the owner gate gives them.
 Decided by: Bolin Chen (@bolichen97), maintainer
 Date: 2026-12-12
 Supersedes: 2026-11-01-shared-crews-give-each-person-one-role.md (in part: the equal rights every admitted person keeps while roles are off do not include the owner's own rights on a turn)

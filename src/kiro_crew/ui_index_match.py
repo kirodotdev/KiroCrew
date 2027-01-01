@@ -176,6 +176,8 @@ _CJK_STOP_PHRASES = tuple(
         key=lambda s: (-len(s), s),
     )
 )
+#: Whether any stop phrase occurs at all (:func:`_strip_cjk` then removes them in order).
+_CJK_STOP_RE = re.compile("|".join(map(re.escape, _CJK_STOP_PHRASES)))
 #: A candidate must explain at least this share of the question's content (and
 #: the question this share of the label's): one shared word in a longer
 #: question, or a generic word inside a longer label, is not an answer.
@@ -276,24 +278,50 @@ _PARENT_BONUS = 40
 _PATH_BASIS = "tokens_with_path"
 
 
+#: The code point ranges read as CJK, written once: :func:`_is_cjk` tests one character
+#: against them and :data:`_CJK_CHAR_RE` a whole string.
+_CJK_RANGES = (
+    (0x3040, 0x30FF),  # Hiragana, Katakana
+    (0x3400, 0x4DBF),
+    (0x4E00, 0x9FFF),
+    (0xF900, 0xFAFF),
+    (0xAC00, 0xD7AF),  # Hangul syllables
+    (0x1100, 0x11FF),
+    (0x3130, 0x318F),
+)
+_CJK_CHAR_RE = re.compile("[" + "".join(f"{chr(lo)}-{chr(hi)}" for lo, hi in _CJK_RANGES) + "]")
+
+
 def _is_cjk(ch: str) -> bool:
     o = ord(ch)
-    return (
-        0x3040 <= o <= 0x30FF  # Hiragana, Katakana
-        or 0x3400 <= o <= 0x4DBF
-        or 0x4E00 <= o <= 0x9FFF
-        or 0xF900 <= o <= 0xFAFF
-        or 0xAC00 <= o <= 0xD7AF  # Hangul syllables
-        or 0x1100 <= o <= 0x11FF
-        or 0x3130 <= o <= 0x318F
-    )
+    return any(lo <= o <= hi for lo, hi in _CJK_RANGES)
+
+
+#: How many characters :data:`_KEEP_LMN` remembers. The index needs about 1,600; past
+#: the cap a character is still answered, just not stored, so questions cannot grow it.
+_KEEP_LMN_MAX = 8192
+
+
+class _KeepLMN(dict[int, int]):
+    """``str.translate`` table: a letter, mark or number stays, any other character is a
+    space. Filled on first sight of each character, so the index's ~13,000 forms ask
+    ``unicodedata`` once per distinct character, not once per character. A kept
+    character maps to its own code (the key object), so an entry adds no string."""
+
+    def __missing__(self, code: int) -> int:
+        kept = code if unicodedata.category(chr(code))[0] in "LMN" else 32
+        if len(self) < _KEEP_LMN_MAX:
+            self[code] = kept
+        return kept
+
+
+_KEEP_LMN = _KeepLMN()
 
 
 def normalize(text: str) -> str:
     """NFKC + casefold, every non letter/mark/number run collapsed to one space."""
     folded = unicodedata.normalize("NFKC", text).casefold().replace("i\u0307", "i")
-    kept = "".join(c if unicodedata.category(c)[0] in "LMN" else " " for c in folded)
-    return _SPACE_RE.sub(" ", kept).strip()
+    return _SPACE_RE.sub(" ", folded.translate(_KEEP_LMN)).strip()
 
 
 #: "everything", "everywhere", "anything", "anywhere": one meaning for a search
@@ -303,7 +331,7 @@ _ALL_WORDS = re.compile(r"\A(?:every|any)(?:thing|where)\Z")
 
 
 def _stem(token: str) -> str:
-    if _ALL_WORDS.match(token):
+    if token.startswith(("every", "any")) and _ALL_WORDS.match(token):
         return "every"
     if token.isascii() and len(token) > 3 and token.endswith("s") and not token.endswith("ss"):
         return token[:-1]
@@ -324,6 +352,8 @@ def _stopwords(locale: str) -> frozenset[str]:
 
 
 def _strip_cjk(compact: str) -> str:
+    if _CJK_STOP_RE.search(compact) is None:
+        return compact  # most labels hold no stop phrase: one scan, not one per phrase
     for phrase in _CJK_STOP_PHRASES:
         compact = compact.replace(phrase, "")
     return compact
@@ -437,7 +467,7 @@ class _Text:
         passes one while it parses and drops it after. A question passes none."""
         norm = normalize(raw)
         compact = norm.replace(" ", "")
-        cjk = any(_is_cjk(c) for c in compact)
+        cjk = _CJK_CHAR_RE.search(compact) is not None
         tokens = tuple(_stem(t) for t in norm.split(" ") if t)
         if shared is not None:
             tokens = tuple(shared.setdefault(t, t) for t in tokens)
@@ -451,7 +481,8 @@ class _Text:
             # reads it through frozenset(), which returns a frozenset as it is.
             kept = tuple(sorted(words))
             content = shared.setdefault(kept, kept)
-        core = _strip_cjk(compact)
+        # Every stop phrase is CJK only, so a form with no CJK character keeps all of it.
+        core = _strip_cjk(compact) if cjk else compact
         return cls(norm, compact, cjk, tokens, content, core, term, key)
 
 

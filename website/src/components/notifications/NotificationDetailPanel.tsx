@@ -334,7 +334,7 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
           </>
         )}
 
-        {/* Sooner / Later / Not needed, keyed by the note for the same reuse
+        {/* Alert me / Show quietly / Hide, keyed by the note for the same reuse
             reason as the tag above. */}
         {learnBot && <NoteFeedbackRow key={n.ts} n={n} className="mt-4" />}
 

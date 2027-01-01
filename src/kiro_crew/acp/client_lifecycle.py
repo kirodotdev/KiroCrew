@@ -732,19 +732,18 @@ def _reset_state(self: AcpClient) -> None:
         except Exception:
             logger.debug("skill projection release failed", exc_info=True)
     # The pi MCP handoff file of a spawn that never reached an established
-    # session: one unlink, the same shape as the sandbox file above.
+    # session: one unlink, held for a retry at the next Pi start when it fails.
     handoff_path, _payload = getattr(self, "_pi_mcp_handoff", ("", b""))
     self._pi_mcp_handoff = ("", b"")
     self._pi_mcp_server_names = ()
     self._pi_mcp_refused = ()
     self._pi_switched_off_tools = frozenset()
     if handoff_path:
-        try:
-            os.remove(handoff_path)
-        except OSError:
-            pass
+        from kiro_crew.acp.harness.pi import reset_pi_mcp_handoff
+
+        reset_pi_mcp_handoff(handoff_path)
     # The Copilot CLI launch MCP config of a spawn that never reached initialize
-    # (a spawn error after resolve_spawn wrote it): same shape, one unlink.
+    # (a spawn error after resolve_spawn wrote it): one unlink.
     copilot_config = getattr(self, "_copilot_mcp_config_path", "")
     self._copilot_mcp_config_path = ""
     if copilot_config:

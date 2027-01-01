@@ -16,6 +16,7 @@ import { refreshDashboardReads } from '../../api/dashboardRefresh'
 import { isNotFoundError } from '../../api/apiError'
 import ErrorNotice from '../ErrorNotice'
 import MarkdownRenderer from '../MarkdownRenderer'
+import { extractSteeringAcks } from '../../app-sdk/protocol/steering'
 import ThinkingBlock from '../../pages/chat/ThinkingBlock'
 import { sliceCodePoints } from '../../utils/codePoints'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
@@ -93,7 +94,7 @@ export default function WorkflowStepTranscript({
           </div>
         ) : (
           <div key={i} className="break-words text-muted/90 leading-relaxed">
-            <MarkdownRenderer content={sanitizeLlmOutput(entry.text)} softBreaks readOnlyCode />
+            <MarkdownRenderer content={sanitizeLlmOutput(extractSteeringAcks(entry.text, { hidePartial: running && i === entries.length - 1 }).cleaned)} softBreaks readOnlyCode />
           </div>
         ),
       )}

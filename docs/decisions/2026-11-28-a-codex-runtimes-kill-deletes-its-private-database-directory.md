@@ -1,5 +1,6 @@
 # A Codex runtime's kill deletes its private database directory once it confirms the runtime's processes are gone
 
+Summary: When a Codex runtime's kill confirms its processes are gone, it deletes the runtime's private SQLite home at once with every check of the hourly scratch sweep but its idle wait; the runtime's own scratch directory and any death the kill does not confirm stay with the hourly sweep.
 Decided by: Bolin Chen (@bolichen97), maintainer
 Date: 2026-11-28
 

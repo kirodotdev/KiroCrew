@@ -483,6 +483,10 @@ class TaskStore:
     def window(self) -> int:
         return self._window
 
+    def set_window(self, window: int) -> None:
+        """Bound the caller's dispatch window to *window* (at least 1) from its next refill."""
+        self._window = max(1, int(window))
+
     @property
     def incarnation(self) -> str:
         return self._incarnation
@@ -748,11 +752,7 @@ class TaskStore:
     def close(self) -> None:
         with self._lock:
             self._wal_files = None
-            if self._conn is not None:
-                try:
-                    self._conn.close()
-                finally:
-                    self._conn = None
+            self._drop_connection()
         with self._executor_lock:
             executor, self._executor = self._executor, None
         if executor is not None:

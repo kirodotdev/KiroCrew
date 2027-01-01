@@ -1,0 +1,2 @@
++169
+The bundled audit hook's deny judgement of its shipped command is kept as an allow per input: bundled_audit_vet.py holds the key, a bounded LRU under a lock and the shipped forms it serves. Each deny-gate emitter notes the SEL row it writes (deny_audit_rows.py, read through the package's lazy resolver by three note_row calls in deny_gate.py), so an allow whose judgement wrote a row is never kept. No rule, floor, pattern or verdict changes.

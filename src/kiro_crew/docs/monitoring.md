@@ -49,11 +49,12 @@ advisory findings, another forge, a deployment, a ticket, or a custom objective.
 
 1. Open the conversation that should own the watch.
 2. Ask Kiro Crew to monitor the full pull-request URL until it is review-ready.
-3. End the turn after the tool reports that application is pending.
+3. Let the turn end: the watch is set up by then. The agent can do other work the
+   request still needs before that.
 4. Confirm the active monitor in the dashboard.
 
 The tool reply is an application request, not proof that the monitor started.
-The owning session applies it only after the turn ends. At the start of a later
+The owning session applies it by the end of the turn. At the start of a later
 user turn or monitor wake, the agent can call `monitor_inspect` to read the
 authoritative retained state.
 
@@ -65,7 +66,12 @@ Unless you choose different limits, the monitor uses:
 | Runtime | 4 hours |
 | Completed agent turns | 0 (no limit) |
 | Reported aggregate input and output tokens | 250,000 |
-| Consecutive provider errors | 3 |
+| Failed reads before an extra pull request is dropped | 3 |
+
+A network outage or a provider rate limit does not end the monitor. Kiro Crew
+retries, at most five minutes apart, until a read succeeds or the runtime is
+spent. A watch on MCP events waits longer when its event server asks it to. A failure that a retry cannot fix (sign-in, permission, not found, setup)
+stops the monitor at once.
 
 The token cap applies only to usage reported by the model provider.
 `token_usage_known` tells you whether every completed turn included usage. The

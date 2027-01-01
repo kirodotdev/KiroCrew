@@ -16,7 +16,7 @@ import asyncio
 import contextlib
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from kiro_crew.cli_doctor import (
@@ -40,6 +40,40 @@ if TYPE_CHECKING:
         withheld_by_confirm_tools,
         without_mcp_refs,
     )
+
+
+def _shown(text: str) -> str:
+    """``text`` with each non-printable character but a tab escaped (surrogates, controls)."""
+    return "".join(ch if ch == "\t" or ch.isprintable() else repr(ch)[1:-1] for ch in text)
+
+
+def _probe_env(raw: Any) -> Any:
+    """The probe's ``env``: an object copied, a list of ``"K=V"`` or ``[k, v]`` pairs read as
+    such, empty as none; anything else as written, for ``probe_server``'s own error row.
+    A ``"K=V"`` key must be a variable name (``[A-Za-z_][A-Za-z0-9_]*``): an item such as a
+    URI or a padded token is not an assignment. A pair is two strings, its key non-empty,
+    with no ``=`` or NUL. Any other list is passed on as written.
+    """
+    if not raw:
+        return {}
+    if isinstance(raw, dict):
+        return dict(raw)
+    if not isinstance(raw, list):
+        return raw
+    pairs: dict[str, Any] = {}
+    for item in raw:
+        if isinstance(item, str):
+            key, sep, value = item.partition("=")
+            if not sep or not (key.isascii() and key.isidentifier()):
+                return raw
+        elif isinstance(item, list) and len(item) == 2 and all(isinstance(x, str) for x in item):
+            key, value = item
+            if not key or "=" in key or "\0" in key:
+                return raw
+        else:
+            return raw
+        pairs[key] = value
+    return pairs
 
 
 def _spec_gate_closed(name: str) -> bool:
@@ -128,6 +162,13 @@ def _doctor_mcp_tools(
     or valid JSON that is not an object — degrades to an empty config: every
     managed server then reports as missing and the file is never rewritten.
     """
+    from kiro_crew.mcp_cleanup import (
+        describe_disabled_flag,
+        invalid_disabled_flag,
+        mcp_entry_is_muted,
+    )
+    from kiro_crew.mcp_provenance import is_withheld_mute
+
     try:
         agent_data = user_json.loads_user_json(agent_path.read_text(encoding="utf-8"))
     except Exception:
@@ -148,6 +189,7 @@ def _doctor_mcp_tools(
     declined = _agent._decline_shared_agent_home(audit=False) is not None
 
     probe_targets = []  # type: ignore[var-annotated]  # checked before the facade it reads
+    list_env: set[str] = set()  # the gateway rewriter reads only an object env
     if gated_off is None:
         gated_off = _doctor_gated_off_mcps()
     for name in _MANAGED_MCPS:
@@ -304,12 +346,25 @@ def _doctor_mcp_tools(
             # or has no driver here — and report its result either way.
             continue
         spec = mcps[name]
+        env = _probe_env(spec.get("env"))
+        if isinstance(spec.get("env"), list):
+            list_env.add(name)
+        if env and isinstance(env, dict) and name in list_env:
+            # A count only: a name read out of a hand-written list item can be a credential.
+            noun = "entry" if len(env) == 1 else "entries"
+            print(
+                f"  {ref}: ⚠️  env is a list, read here as {len(env)} {noun}; "
+                "rewriting this spec drops it, so write it as an object, "
+                'like {"API_KEY": "..."}'
+            )
         probe_targets.append(
             McpServerInfo(
                 name=name,
                 command=spec.get("command", ""),
                 args=list(spec.get("args", []) or []),
-                env=dict(spec.get("env", {}) or {}),
+                env=env,
+                # probe_server refuses a muted entry before it starts anything.
+                disabled=mcp_entry_is_muted(spec),
             )
         )
 
@@ -420,6 +475,45 @@ def _doctor_mcp_tools(
 
     for server in probed:
         ref = f"@{server.name}"
+        if server.status == "disabled":
+            if is_withheld_mute(mcps.get(server.name)):
+                # The rebuild's mute, not the user's switch: routing is the fix. No key named.
+                print(
+                    f"  {ref}: ❌ not started: its env holds a secret:// reference, which is "
+                    "resolved only when the MCP gateway starts the server; route it through "
+                    "the MCP gateway"
+                )
+                issues.append(f"{ref} probe")
+                continue
+            invalid, flag = invalid_disabled_flag(mcps.get(server.name))
+            if invalid:
+                # A non-boolean reads as a mute; its fix is the value, so it is an issue.
+                print(
+                    f"  {ref}: ❌ disabled is {describe_disabled_flag(flag)}, not true or "
+                    "false, so it is not started; write true or false"
+                )
+                issues.append(f"{ref} disabled")
+                continue
+            print(f"  {ref}: ℹ️  disabled in its mcpServers entry, so it is not started")
+            continue
+        # A secret:// refusal names env keys; a list's keys are never printed, and the
+        # gateway drops a list env whether or not it is running.
+        refused = server.status == "outdated" and bool(server.error)
+        if server.name in list_env and (server.status == "routed" or refused):
+            print(
+                f"  {ref}: ❌ env is a list, so the gateway drops it and its secret:// "
+                "value never reaches the server; write it as an object"
+            )
+            issues.append(f"{ref} env")
+            continue
+        if server.status == "routed":
+            # No probe ran: the running gateway serves it, where its secret:// env
+            # resolves. That is not a failure, and claims nothing about its health.
+            print(
+                f"  {ref}: ℹ️  served by the running gateway, which resolves its "
+                "secret:// env, so it is not probed here"
+            )
+            continue
         if server.status == "ok":
             count = len(server.tools)
             noun = "tool" if count == 1 else "tools"
@@ -433,11 +527,12 @@ def _doctor_mcp_tools(
             else:
                 print(f"  {ref}: ✅ {count} {noun}")
             continue
-        head, _, detail = (server.error or "unknown error").partition("\n")
-        print(f"  {ref}: ❌ {head or 'unknown error'}")
-        if detail:
-            for line in detail.splitlines():
-                print(f"      {line}")
+        # A secret:// refusal is one line naming spec keys; other errors print per line.
+        error = server.error or "unknown error"
+        head, *detail = [error] if server.status == "outdated" else error.splitlines() or [""]
+        print(f"  {ref}: ❌ {_shown(head) or 'unknown error'}")
+        for line in detail:
+            print(f"      {_shown(line)}")
         issues.append(f"{ref} probe")
 
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
+import threading
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 
@@ -88,7 +89,7 @@ class _FakeSession:
         self.get_calls.append(url)
         return self._gets.pop(0)
 
-    def post(self, url, *, json=None, data=None, headers=None, proxy=None):  # noqa: A002
+    def post(self, url, *, json=None, data=None, headers=None, proxy=None, **_o):  # noqa: A002
         self.post_calls.append((url, json if json is not None else (data or {}), headers or {}))
         return self._posts.pop(0)
 
@@ -214,12 +215,22 @@ def _handoff() -> PortalIdpHandoff:
 
 
 @pytest.mark.asyncio
-async def test_discover_reads_the_issuers_own_endpoints():
+async def test_discover_reads_the_issuers_own_endpoints(monkeypatch):
+    loop_thread = threading.get_ident()
+    lookups = []
+
+    def resolve(url):
+        assert threading.get_ident() != loop_thread
+        lookups.append(url)
+        return None
+
+    monkeypatch.setattr(external_idp, "resolve_proxy", resolve)
     session = _FakeSession(gets=[_FakeResp(200, dict(_DISCOVERY))])
     meta = await external_idp.discover(_handoff(), session=session)
     assert session.get_calls == [_ISSUER + "/.well-known/openid-configuration"]
     assert meta.authorization_endpoint == _DISCOVERY["authorization_endpoint"]
     assert meta.token_endpoint == _DISCOVERY["token_endpoint"]
+    assert lookups == session.get_calls
 
 
 @pytest.mark.asyncio
@@ -760,8 +771,8 @@ async def test_external_idp_portal_state_is_refused_on_the_idp_leg(tmp_path, loo
     status, _ = await _get(port, "/signin/callback", _portal_leg(state))
     assert status == 302
     await _get(port, "/oauth/callback", {"code": "c", "state": state})
-    result = await _poll_until_terminal(service, begin["login_id"])
-    assert result["status"] == "error"
+    assert await service.poll_device(begin["login_id"]) == {"status": "pending"}
+    await service.cancel(begin["login_id"])
     assert TokenStore(tmp_path).load("external_idp") is None
 
 
@@ -971,6 +982,7 @@ async def test_handler_threads_the_organization_hints(owner):
                 "external_idp_start_url": "https://kiro.dev/start/K-1",
                 "region": "us-east-1",
             },
+            headers={"Origin": "http://localhost:5476"},
         )
         assert resp.status == 200
     finally:
@@ -980,9 +992,11 @@ async def test_handler_threads_the_organization_hints(owner):
             "external_idp",
             {
                 "replaces": "",
+                "start_url": "",
                 "external_idp_domain": "example.com",
                 "external_idp_start_url": "https://kiro.dev/start/K-1",
                 "region": "us-east-1",
+                "page_origin": "http://localhost:5476",
             },
         )
     ]

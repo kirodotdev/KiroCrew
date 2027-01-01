@@ -11,6 +11,7 @@ per-item signature, and the sig-gated rebuild is the only thing that re-stamps i
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -340,28 +341,28 @@ class TestEveryProductionCallSitePinsTheSpace:
         assert seen["embedder"] == emb.embed
         assert seen["embed_sig"] == embedder_signature(emb)
 
-    def test_the_mcp_tool_pins_the_space(self, store, monkeypatch, tmp_path):
-        """The ``local_knowledge_search`` MCP tool."""
+    def test_the_agent_search_pins_the_space(self, store, monkeypatch):
+        """``local_knowledge_search``'s gateway leg (``knowledge/agent_search.py``)."""
         from unittest.mock import MagicMock
 
-        from kiro_crew import mcp_core
+        from kiro_crew.knowledge import agent_search
+        from kiro_crew.knowledge.audience import EVERYTHING
         from kiro_crew.knowledge.embedder import embedder_signature
 
+        emb = _SpaceDeclaringEmbedder()
+        _add_embedded(store, "Quorum design", embedder_signature(emb))
         seen: dict[str, object] = {}
 
         def _retriever(_store, embedder=None, *, embed_sig=None):
-            seen["embedder"] = embedder
+            seen["vector"] = embedder("quorum") if embedder else None
             seen["embed_sig"] = embed_sig
             return MagicMock(search=MagicMock(return_value=[]))
 
-        emb = _SpaceDeclaringEmbedder()
-        db_dir = tmp_path / "workspace" / "knowledge"
-        db_dir.mkdir(parents=True)
-        (db_dir / "knowledge.db").touch()
-        monkeypatch.setattr(mcp_core, "config_dir", lambda: tmp_path)
-        monkeypatch.setattr(mcp_core, "HybridRetriever", _retriever)
-        monkeypatch.setattr(mcp_core, "_get_knowledge_search", lambda _db, _cfg: (store, emb))
-
-        mcp_core._call_tool_inner("local_knowledge_search", {"query": "quorum"})
-        assert seen["embedder"] == emb.embed
+        monkeypatch.setattr(agent_search, "HybridRetriever", _retriever)
+        asyncio.run(
+            agent_search.answer(
+                store, emb, "quorum", 3, source_id=None, namespace=None, scope=EVERYTHING
+            )
+        )
+        assert seen["vector"] == list(_VEC)
         assert seen["embed_sig"] == embedder_signature(emb)

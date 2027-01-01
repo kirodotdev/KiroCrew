@@ -27,7 +27,7 @@ if TYPE_CHECKING:
         FILE_READ_SCHEMA,
         ValidationError,
         _CheckedFile,
-        _is_live_memory_store_file,
+        _is_live_store_file,
         _open_checked_file,
         _open_refusal,
         _OpenDenied,
@@ -83,9 +83,9 @@ async def api_file_watch(request: web.Request) -> web.StreamResponse:
         )
         return web.json_response({"error": "not found"}, status=404)
     # Refused as in the open prefix the other readers share: every poll below opens
-    # and closes the file, which would drop the memory store's locks on it.
+    # and closes the file, which would drop the store's locks on it.
     try:
-        live_store_file = await _run_path_probe(_is_live_memory_store_file, path)
+        live_store_file = await _run_path_probe(_is_live_store_file, path)
     except _PathProbeBusy:
         return _probe_busy_response(resource=path, tool_name="file_watch")
     if live_store_file:
@@ -113,6 +113,9 @@ async def api_file_watch(request: web.Request) -> web.StreamResponse:
     last_content = ""
 
     def _read_file(p: str, cap: int) -> str:
+        # Asked at each read: a live store can take the watched name after the stream opened.
+        if _is_live_store_file(p):
+            raise PermissionError(f"{p} is a live store file")
         # Not the builtin open: on Windows that is the CRT open, which grants no
         # delete sharing, so it fails while Word or Excel holds the file.
         fd = platform_compat.open_file_for_shared_read(p)

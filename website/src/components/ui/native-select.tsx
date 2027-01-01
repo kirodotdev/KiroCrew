@@ -31,8 +31,9 @@ interface NativeSelectProps extends React.ComponentPropsWithoutRef<'select'> {
    *  dimming stays in the primitive rather than a restyle at the call site. */
   busy?: boolean
   /** `title`: a borderless control that reads as a page title, as ui/select.tsx's trigger.
-   *  `compact`: one line of a dense list, at full size under a finger (see `text-base` below). */
-  variant?: 'title' | 'compact'
+   *  `compact`: one line of a dense list, at full size under a finger (see `text-base` below).
+   *  `dense`: for a height set by the caller; the usual padding would cut the text there. */
+  variant?: 'title' | 'compact' | 'dense'
 }
 
 /**
@@ -72,6 +73,7 @@ const NativeSelect = React.forwardRef<HTMLSelectElement, NativeSelectProps>(
             busy && 'opacity-40 pointer-events-none',
             variant === 'title' && 'gap-1 rounded-lg border-none bg-transparent py-0 pl-0 pr-1.5 text-[15px] font-semibold leading-5 shadow-none sm:pr-2',
             variant === 'compact' && 'h-7 py-0 text-[12px] pointer-coarse:h-9 pointer-coarse:text-base',
+            variant === 'dense' && 'py-0',
             className
           )}
           // The gutter the chevron below sits in. It is a constant of THIS

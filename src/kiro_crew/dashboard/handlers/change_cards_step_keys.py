@@ -15,6 +15,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import change_card_catalog as catalog
+from kiro_crew import change_card_undo_plans
 from kiro_crew.dashboard.handlers import change_cards_goal_guard
 
 #: A fingerprint value no live cron job can ever produce (``cron_job_revision``
@@ -40,7 +41,13 @@ def _arm_card_undo_cron_guard(
       the create returned;
     * a crewmate PUT in a ``crewmate.update`` Undo, against
       ``after["member_id"]``;
-    * the rules clear in a ``crewmate.import`` Undo, against ``after["rules"]``.
+    * the rules clear in a ``crewmate.import`` Undo, against ``after["rules"]``;
+    * a cron PATCH in a ``schedule.update`` Undo, against ``after["revision"]``;
+    * the DELETE in a ``denied_command`` add, ``trust.app``, ``workflow.save`` or
+      ``hook.create`` Undo, against ``after["fingerprint"]``
+      (:mod:`~kiro_crew.dashboard.handlers.undo_identity_guard`).
+
+    With no recorded fingerprint each fails closed on a value nothing matches.
 
     A ``folder.steering`` Apply or Undo carries the list it replaces: the
     folder's list before the card for Apply, the list the card wrote for Undo.
@@ -93,6 +100,8 @@ def _arm_card_undo_cron_guard(
 
         # Only an admitted import card step may set the new Bot's dashboard.
         request[REQ_CARD_IMPORT_DASHBOARD] = True
+    if _arm_app_or_skill_step(request, rec, op, plan_step):
+        return
     if kind == catalog.KIND_FOLDER_STEERING:
         replaced = (rec.get("params") if op == catalog.OP_UNDO else rec.get("before")) or {}
         request[REQ_CARD_FOLDER_STEERING_EXPECT] = catalog.string_items(
@@ -149,6 +158,30 @@ def _arm_card_undo_cron_guard(
             digest if isinstance(digest, str) and digest else _CRON_FINGERPRINT_MISSING
         )
         return
+    if (
+        method == "PATCH"
+        and path.startswith("/api/crons/")
+        and kind == catalog.KIND_SCHEDULE_UPDATE
+    ):
+        # The fields go back only while the job reads as this card's apply left it.
+        revision = after.get("revision")
+        request[REQ_CARD_UNDO_CRON_EXPECT] = (
+            revision if isinstance(revision, str) and revision else _CRON_FINGERPRINT_MISSING
+        )
+        return
+    if method == "DELETE" and change_card_undo_plans.offers_guarded_undo(
+        kind, rec.get("params") or {}
+    ):
+        from kiro_crew.dashboard.handlers import undo_identity_guard as undo_guard
+
+        # The rule, grant, workflow or hook goes only as this card's apply left it.
+        fingerprint = after.get("fingerprint")
+        request[undo_guard.REQ_CARD_UNDO_FINGERPRINT] = (
+            fingerprint
+            if isinstance(fingerprint, str) and fingerprint
+            else undo_guard.FINGERPRINT_MISSING
+        )
+        return
     if method != "DELETE":
         return
     if path.startswith("/api/crons/") and kind in (
@@ -175,3 +208,48 @@ def _arm_card_undo_cron_guard(
         evidence = rec.get("evidence") or []
         member_id = evidence[0].get("member_id") if evidence else None
         request[REQ_CARD_UNDO_CREWMATE_EXPECT] = member_id if isinstance(member_id, str) else ""
+
+
+def _guarded_steps() -> dict[tuple[str, str], tuple[str, str, str]]:
+    """``(kind, op) -> (method, path suffix, record field)`` of each app or skill card step
+    whose route compares its target under its lock with the fingerprint the card read:
+    every step that removes or switches an app or deletes a skill folder that was there."""
+    from kiro_crew import change_card_app_kinds as app_kinds
+
+    return {
+        (app_kinds.KIND_APP_INSTALL, catalog.OP_UNDO): ("POST", "/uninstall", "after"),
+        (app_kinds.KIND_APP_UNINSTALL, catalog.OP_APPLY): ("POST", "/uninstall", "before"),
+        (app_kinds.KIND_APP_ENABLE, catalog.OP_APPLY): ("POST", "/enable", "before"),
+        (app_kinds.KIND_APP_ENABLE, catalog.OP_UNDO): ("POST", "/disable", "after"),
+        (app_kinds.KIND_APP_DISABLE, catalog.OP_APPLY): ("POST", "/disable", "before"),
+        (app_kinds.KIND_APP_DISABLE, catalog.OP_UNDO): ("POST", "/enable", "after"),
+        (catalog.KIND_PLUGIN_IMPORT, catalog.OP_UNDO): ("POST", "/uninstall", "after"),
+        (catalog.KIND_SKILL_INSTALL, catalog.OP_UNDO): ("DELETE", "", "after"),
+        (catalog.KIND_SKILL_REMOVE, catalog.OP_APPLY): ("DELETE", "", "before"),
+    }
+
+
+def _arm_app_or_skill_step(
+    request: web.Request, rec: dict[str, Any], op: str, plan_step: dict[str, Any]
+) -> bool:
+    """Arm an app or skill card's step with the fingerprint its route compares; ``True``
+    when the step is one. With none recorded it fails closed on a value nothing matches.
+    """
+    guarded = _guarded_steps().get((rec["kind"], op))
+    if guarded is None:
+        return False
+    method, suffix, field = guarded
+    path = str(plan_step.get("path", ""))
+    if str(plan_step.get("method", "")).upper() != method or not path.endswith(suffix):
+        return False
+    from kiro_crew.dashboard.handlers import undo_identity_guard as undo_guard
+
+    read = rec.get(field) or {}
+    value = read.get("fingerprint") if isinstance(read, dict) else None
+    key = (
+        undo_guard.REQ_CARD_PREVIEW_FINGERPRINT
+        if op == catalog.OP_APPLY
+        else undo_guard.REQ_CARD_UNDO_FINGERPRINT
+    )
+    request[key] = value if isinstance(value, str) and value else undo_guard.FINGERPRINT_MISSING
+    return True

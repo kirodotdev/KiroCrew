@@ -146,7 +146,7 @@ export type DerivedToolTitle = {
  *  claude-agent-acp. Transport identifiers matched exactly, not copy. */
 const NATIVE_TOOL_NAME_RE = /^(?:fs_read|fs_write|read|write|edit|glob|grep|web_fetch|web_search|Read|Write|Edit|Glob|Grep|WebFetch|WebSearch)$/
 const MAX_MCP_ARG_CHARS = 60
-const MAX_RAW_TITLE_CHARS = 80
+export const MAX_RAW_TITLE_CHARS = 80
 /** `gh` nouns that read as English only in their initialism form. */
 const GH_NOUN_DISPLAY: Record<string, string> = { pr: 'PR' }
 /**
@@ -435,7 +435,7 @@ function classifyMcp(inp: ToolCallTitleInput): ClassifiedToolCall | null {
 const SHELL_STUB_TITLE_RE = /^(?:shell|execute_bash|Run Command|Terminal|bash|Bash)$/
 const SHELL_TOOL_NAME_RE = /^(?:execute_bash|shell|bash|Bash|execute|terminal)$/
 
-function shellCommandOf(inp: ToolCallTitleInput): string | undefined {
+export function shellCommandOf(inp: ToolCallTitleInput): string | undefined {
   const args = parseToolArgs(inp.rawInput)
   return str(args?.command)
 }

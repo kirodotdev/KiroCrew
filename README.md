@@ -117,6 +117,11 @@ docker run -d --name kirocrew \
   ghcr.io/kirodotdev/kirocrew:stable
 ```
 
+This starts the dashboard. Docker's default rules usually block the sandbox that
+the agent runs in, so chats stop at **Sandbox unavailable**. To chat, start the
+container with the options in
+[Let the agent run](docs/guides/docker.md#let-the-agent-run).
+
 See the [Docker guide](docs/guides/docker.md) for first-run login, channel tags,
 [upgrades](docs/guides/docker.md#state-and-upgrades), and the container security
 model.
@@ -285,43 +290,50 @@ your data stays in place until you follow
 Kiro Crew sends **one anonymous heartbeat per day** so maintainers can see how
 many copies are actively running and which releases, Python minors, and install
 paths still need support. After a successful install or update from the official
-app catalog, it also sends one anonymous per-app receipt. Both signals are
-enabled by default and use the same controls below.
+app catalog, it also sends one anonymous per-app receipt. A third sender, the
+in-chat feedback survey described below, sends the same instance id as the
+heartbeat. In the public build all three are enabled by default and use the
+same controls below; an enterprise (LTS) build sends none of them.
 
 To turn it off, flip **Settings > Privacy > Send anonymous usage heartbeat** in
 the dashboard. Or from a terminal:
 
 ```bash
 kirocrew telemetry disable        # local metrics and the heartbeat; persists to config.json
-export KIROCREW_TELEMETRY_DISABLED=1   # heartbeat only, per-shell / per-container
-export DO_NOT_TRACK=1             # local metrics, the heartbeat and receipts; not OTLP trace export
+export KIROCREW_TELEMETRY_DISABLED=1   # the heartbeat, receipts and the feedback survey; also local metrics and their Kiro telemetry export, unless metrics are turned on explicitly (see below)
+export DO_NOT_TRACK=1             # local metrics, the heartbeat, receipts and the feedback survey; not OTLP trace export
 kirocrew telemetry status         # print both switches and exactly what would be sent
 ```
 
 The Settings switches and `kirocrew telemetry disable` write the same settings,
 so either one sticks across restarts and upgrades. `KIROCREW_TELEMETRY_DISABLED` and
-`DO_NOT_TRACK` override them: when one is set, the dashboard toggle is disabled
-and says so. An existing install that turned the heartbeat off, wrote
+`DO_NOT_TRACK` override the heartbeat switch: when one is set, that dashboard toggle is
+disabled and says so. `DO_NOT_TRACK` overrides the local metrics switch too.
+`KIROCREW_TELEMETRY_DISABLED` only keeps the metrics default off: `KIROCREW_TELEMETRY=1`,
+or a written `telemetry.enabled: true` in the config file, wins
+over it, and metrics are then recorded and can be exported. `DO_NOT_TRACK` wins over all of them.
+An existing install that turned the heartbeat off, wrote
 `telemetry.enabled: false`, or sets `DO_NOT_TRACK` keeps local recording off
 after an upgrade and is not asked again. That includes the written
 `telemetry.enabled: false` that builds before recording was on by default put
 into every new config: it stays off until you turn recording on in Settings >
 Privacy or with `kirocrew telemetry enable`.
 
-The two environment switches do not stop the same senders:
+The three environment switches do not stop the same senders:
 
-| Sender | `DO_NOT_TRACK=1` | `KIROCREW_TELEMETRY=0` |
-|--------|------------------|------------------------|
-| Daily heartbeat | stopped | still sent |
-| Official-app install receipt | stopped | still sent |
-| Local performance metrics and their Kiro telemetry export | stopped | stopped |
-| OTLP trace export (`telemetry.traces_enabled`, off by default) | still sent | still sent |
+| Sender | `DO_NOT_TRACK=1` | `KIROCREW_TELEMETRY_DISABLED=1` | `KIROCREW_TELEMETRY=0` |
+|--------|------------------|---------------------------------|------------------------|
+| Daily heartbeat | stopped | stopped | still sent |
+| Official-app install receipt | stopped | stopped | still sent |
+| In-chat feedback survey (its eligibility check and your answers) | stopped | stopped | still sent |
+| Local performance metrics and their Kiro telemetry export | stopped | stopped, unless `KIROCREW_TELEMETRY=1` is set or `telemetry.enabled: true` is written | stopped |
+| OTLP trace export (`telemetry.traces_enabled`, off by default) | still sent | still sent | still sent |
 
-**Exactly these five fields are sent, at most once per day, and nothing else:**
+**The heartbeat sends exactly these five fields, at most once per day, and nothing else:**
 
 | Field | Example | Why |
 |-------|---------|-----|
-| Random instance id | `9c75560d…` (UUID4) | Lets us count how many copies ran on a given day. Generated once on first run and derived from nothing — not your hostname, username, MAC, IP, or any account. It identifies an installed copy, never a person. |
+| Random instance id | `9c75560d…` (UUID4) | Lets us count how many copies ran on a given day. Generated once on first run and derived from nothing — not your hostname, username, MAC, IP, or any account. It identifies an installed copy, never a person. The in-chat feedback survey sends this same id, in the same request as an email address if you type one (see below). |
 | App version | `0.1.2` | Which releases are still in use. **Release number only** — build stamps like `-nightly.20260731t065756` are stripped before sending, because a per-build timestamp is near-unique and would help identify a specific machine. |
 | Python minor version | `3.12` | When the minimum can move up |
 | Install path | `dmg` | Which distribution format people actually use |
@@ -341,6 +353,22 @@ Receipts are emitted only for bundled or edition-provided official catalog
 entries. Apps from user-configured registries, local-directory installs, and
 self-registered apps emit nothing, so private app names never leave the machine.
 If the receipt-only secret cannot be persisted, the receipt is skipped.
+
+**The in-chat feedback survey is a third sender, and it reuses the instance
+id.** The dashboard can show a short survey card under an ordinary chat. Kiro
+Crew first asks an AWS feedback service (Aperture) whether this copy is due,
+and that request carries the instance id. The dashboard triggers that request
+only after 10 chats have been started in this copy's dashboard, the open chat
+shows 10 more completed turns than when you opened it (new turns, or older ones
+loaded from its history), and this browser holds no record, for this dashboard
+address, of showing the card in the last 30 days. If you submit the card, Kiro
+Crew sends that service your rating, any feedback text and any email address
+you typed, together with the instance id, that chat's session id and the Kiro
+Crew version. An email address you type travels in the same request as the
+instance id. Both requests pass the same consent check as the heartbeat and the
+receipts: the Settings > Privacy switch, `kirocrew telemetry disable`,
+`KIROCREW_TELEMETRY_DISABLED`, `DO_NOT_TRACK`, the enterprise pin below, CI and
+a non-default `KIROCREW_HOME` each stop them.
 
 Release channel, OS, CPU architecture and governance posture are **not sent**.
 Each is coarse on its own, but the instance id is stable, so those attributes
@@ -362,9 +390,9 @@ log delivery does not include that field, so no IP is stored at all.
 than `~/.kiro/crew` (dev instances and pods are never counted).
 
 **Enterprise administrators can pin it off entirely.** A `capabilities.telemetry`
-entry in the security policy blocks both outbound signals regardless of the local
-setting, and the dashboard toggle then says so instead of offering a change that
-would not take effect:
+entry in the security policy blocks the heartbeat, the receipts and the feedback
+survey regardless of the local setting, and the dashboard toggle then says so
+instead of offering a change that would not take effect:
 
 ```json
 {"version": 1, "boot": {"fail_closed": true},
@@ -376,7 +404,8 @@ See [docs/system-specs/modules/governance.md](docs/system-specs/modules/governan
 This is separate from `telemetry.enabled`, which controls performance metrics.
 They are on by default, are recorded on your machine, are capped at 30 days and
 100 MB, and turn off with the Settings > Privacy switch, `kirocrew telemetry disable`,
-`KIROCREW_TELEMETRY=0` or `DO_NOT_TRACK=1`. The first `kirocrew gateway`,
+`KIROCREW_TELEMETRY=0` or `DO_NOT_TRACK=1`. `KIROCREW_TELEMETRY_DISABLED=1` turns them
+off too, unless `KIROCREW_TELEMETRY=1` is set or `telemetry.enabled: true` is written. The first `kirocrew gateway`,
 `kirocrew run` or `kirocrew chat` start prints a one-line notice about them to
 stderr, once per install and notice version; it waits for no answer.
 

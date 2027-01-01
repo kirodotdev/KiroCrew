@@ -205,7 +205,7 @@ async def test_a_refused_account_gets_a_support_link(
     # The tab says the same, and names the code as well.
     assert "Kiro couldn&#x27;t sign in with this account" in page
     assert "https://support.aws.amazon.com/#/contacts/kiro" in page
-    assert "try the code in the Kiro Crew dashboard" in page
+    assert "try the code in Kiro Crew." in page
     assert "ref-1" not in page
     assert store.resolve() is None
 

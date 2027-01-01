@@ -43,7 +43,7 @@ a fresh private copy); a running gateway follows it on its next request.
 ```bash
 npx tsc -p tsconfig.app.json   # the real type check
 npm run lint         # eslint
-npm run test         # website vitest suite + the Electron suite (a jscpd pretest runs first)
+npx vitest run <files>   # the specs you name; CI runs the full suite (npm run test)
 ```
 
 `npm run typecheck` runs `tsc -p tsconfig.app.json`, the same check as `npm run build`

@@ -383,15 +383,41 @@ def read_ledger(run_id: str) -> list[dict[str, Any]]:
     return _read_lines(run_id, ".ledger.jsonl")
 
 
+def _each_once(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each ``(provider, unit, q, cat)`` row once, in order; the last counts."""
+    out: dict[tuple[str, ...], dict[str, Any]] = {}
+    for row in rows:
+        key = tuple(str(row.get(f, "")) for f in ("provider", "unit", "q", "cat"))
+        out.pop(key, None)
+        out[key] = row
+    return list(out.values())
+
+
 def read_results(run_id: str) -> list[dict[str, Any]]:
     """Each result row once. A unit a restart ran again (its rows landed, its checkpoint
     did not) appends the same ``(provider, unit, q, cat)`` rows twice; the last counts."""
-    rows: dict[tuple[str, ...], dict[str, Any]] = {}
-    for row in _read_lines(run_id, ".results.jsonl"):
-        key = tuple(str(row.get(f, "")) for f in ("provider", "unit", "q", "cat"))
-        rows.pop(key, None)
-        rows[key] = row
-    return list(rows.values())
+    return _each_once(_read_lines(run_id, ".results.jsonl"))
+
+
+def reclassify(
+    rows: list[dict[str, Any]], corpus: ItemCorpus, suite: SuiteInfo
+) -> list[dict[str, Any]]:
+    """Each scored query row under the current category rules, each row once.
+
+    A run resumed after an upgrade holds rows its earlier units saved under the rules
+    of that time; each takes its query's category and dimensions from *corpus* as
+    loaded now, so one report never mixes two mappings. Rows no query names (ingest,
+    usage, timings) and the extraction and forget rows keep what they saved.
+    """
+    queries = {(u.unit_id, q.query_id): q for u in corpus.units for q in u.queries}
+
+    def current(row: dict[str, Any]) -> dict[str, Any]:
+        query = queries.get((str(row.get("unit", "")), str(row.get("q", ""))))
+        if query is None or row.get("cat") in ("extraction", "forget"):
+            return row
+        return {**row, "cat": query.category, "dims": _dims_for(suite, query)}
+
+    return _each_once(current(row) for row in rows)
 
 
 def load(run_id: str) -> BenchRun | None:
@@ -521,15 +547,16 @@ def plan(
         target = targets[pid]
         mode, why = ingest_mode(options, target, suite)
         na: dict[str, str] = {}
+        dims = suite.dims_of(corpus.variant)
         if not target.info.keeps_origin:
-            for dim in suite.dims:
+            for dim in dims:
                 if dim in ("M1", "M2", "M3", "M4", "M7"):
                     na[dim] = (
                         "provider does not keep origin ids; answer mode only (a proxy is shown)"
                     )
         if not target.info.as_of:
             for dim in ("M3", "M4"):
-                if dim in suite.dims:
+                if dim in dims:
                     na.setdefault(dim, "measured without as_of")
         writes = sum(len(u.items) for u in corpus.units) if mode == "items" else 0
         turns = (
@@ -549,7 +576,7 @@ def plan(
             }
         )
     return {
-        "suite": suite.to_dict(),
+        "suite": suite.to_dict(corpus.variant),
         "variant": corpus.variant,
         "units": len(corpus.units),
         "queries": queries,
@@ -578,6 +605,8 @@ def _dims_for(suite: SuiteInfo, query: ItemQuery) -> list[str]:
     dim = CATEGORY_DIMS.get(query.category)
     if dim is None and suite.id == "mab":
         dim = "M2" if query.category == "multi_hop" else "M4"
+    if dim is None and suite.scorer == "extraction":
+        return []  # a question type with no report dimension: its verdict is kept, unscored
     if dim is None:
         dim = suite.dims[0] if suite.dims else "M1"
     return [dim]

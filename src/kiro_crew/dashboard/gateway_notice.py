@@ -113,6 +113,7 @@ GATEWAY_NOTICE_DEFERRED_FOLLOWUP = "deferred_followup"
 # Queue, agent-switch and admission rows.
 GATEWAY_NOTICE_MEMORY_PREPARING = "memory_preparing"
 GATEWAY_NOTICE_WEBHOOK_MESSAGE_WAITING = "webhook_message_waiting"
+GATEWAY_NOTICE_WORKER_STOP_UNSAVED = "worker_stop_unsaved"
 GATEWAY_NOTICE_QUEUE_REMOVAL_UNSAVED = "queue_removal_unsaved"
 GATEWAY_NOTICE_AGENT_SWITCH_BLOCKED_PINNED = "agent_switch_blocked_pinned"
 GATEWAY_NOTICE_AGENT_SWITCH_BLOCKED_CREW_MODE = "agent_switch_blocked_crew_mode"
@@ -200,6 +201,17 @@ GATEWAY_NOTICE_KAS_SIGNED_OUT = "kas_signed_out"
 # Fixed text; no args.
 GATEWAY_NOTICE_SIGN_IN_RENEWED_RETRYING = "sign_in_renewed_retrying"
 GATEWAY_NOTICE_SIGNED_IN_REFUSED = "signed_in_refused"
+# The same end when the chosen Kiro profile was deleted: the dashboard opens the profile
+# chooser of Settings > Kiro account over the row. Fixed text; no args.
+GATEWAY_NOTICE_KIRO_PROFILE_GONE = "kiro_profile_gone"
+
+# A session start that got no answer from Kiro (``KasStartHung``), beside
+# ``kind = session_start_failed``. ``notice_args["seconds"]``: how long it waited.
+GATEWAY_NOTICE_KIRO_NO_ANSWER = "kiro_no_answer"
+
+# A session start Kiro turned the tools off for, because it could not read the
+# organization's MCP settings (``KasGovernanceOffError``). Fixed text; no args.
+GATEWAY_NOTICE_MCP_SETTINGS_UNREAD = "mcp_settings_unread"
 
 # A Kiro sign-in that could not be renewed now and was not refused. Its English is
 # ``host_auth.KAS_SIGN_IN_NOT_RENEWED``. Fixed text; no args.
@@ -216,6 +228,10 @@ GATEWAY_NOTICE_WINDOWS_SPAWN_BLOCKED = "windows_spawn_blocked"
 # when a restart from this process can run (the card then offers its restart
 # button), 0 when only quitting and opening Kiro Crew again is left.
 GATEWAY_NOTICE_INSTALL_REMOVED = "install_removed"
+
+# The organization's own network or key rule blocks Kiro (``AcpError.organization_blocked``).
+# Its English is ``auth.organization_block.ORGANIZATION_BLOCKED_TEXT``. Fixed text; no args.
+GATEWAY_NOTICE_ORGANIZATION_BLOCKED = "organization_blocked"
 
 # A session start whose managed MCP servers missed the KAS readiness deadline
 # (``mcp_readiness_timeout``). Fixed text; no args. The row's English stays the
@@ -249,6 +265,15 @@ GATEWAY_NOTICE_HARNESS_TASK_STOPPED = "harness_task_stopped"
 # ``status``, the HTTP status (int), absent for a request that got no response.
 GATEWAY_NOTICE_HARNESS_API_RETRY = "harness_api_retry"
 
+# Kiro's engine waiting to send a limited request again, once per turn and token
+# (``harness_notice_rows``). The per-user limit's ``notice_args`` holds ``seconds`` (int),
+# the wait the engine announced. A busy model's holds ``model``, its name as the engine
+# words it; the row that names none is its own token. The gateway's has no args.
+GATEWAY_NOTICE_ENGINE_WAIT_USER_LIMIT = "engine_wait_user_limit"
+GATEWAY_NOTICE_ENGINE_WAIT_MODEL_LOAD = "engine_wait_model_load"
+GATEWAY_NOTICE_ENGINE_WAIT_MODEL_LOAD_UNNAMED = "engine_wait_model_load_unnamed"
+GATEWAY_NOTICE_ENGINE_WAIT_GATEWAY = "engine_wait_gateway"
+
 # A harness behind the Windows harness mask asks to run something that can write, once
 # per chat (``harness_notice_rows.note_write_limit``). ``notice_args["harness"]`` is
 # the harness's name.
@@ -277,6 +302,10 @@ GATEWAY_NOTICE_TERMINAL_OUTPUT_WAITING = "terminal_output_waiting"
 # A wake from the owner's own program (``dashboard/crew_api_owner_bot_wake``) whose retry or
 # continuation was dropped because its turn failed. Args: ``ref``, the program's own refs, shortened.
 GATEWAY_NOTICE_PROGRAM_WAKE_FAILED = "program_wake_failed"
+
+# A decision card that is not back yet, because its old answer is still in the chat's
+# saved file (``dashboard/decision_cards_busy``). Args: ``title``, the card's question.
+GATEWAY_NOTICE_DECISION_CARD_SAVE_FAILED = "decision_card_save_failed"
 
 # The background job the memory guard stopped at critical memory on a host where it
 # reads no tool tree (``dashboard/background_job_relief``). Args: ``description``, the
@@ -318,6 +347,7 @@ GATEWAY_TERMINAL_OUTPUT_WAITING_TEXT = (
     "The agent gets this command's output with your next message."
 )
 GATEWAY_WEBHOOK_MESSAGE_WAITING_TEXT = "A webhook message is waiting because the webhook settings can't be read. It runs when they can be read again."
+GATEWAY_WORKER_STOP_UNSAVED_TEXT = "A worker was stopped, but this is not saved yet. If its work starts again after a restart, stop it."
 GATEWAY_QUEUE_REMOVAL_UNSAVED_TEXT = (
     "A queued message was removed, but this is not saved yet. If it runs after a restart, stop it."
 )
@@ -328,6 +358,7 @@ GATEWAY_BOT_CHAT_NOT_SAVED_TEXT = (
     "New messages in this chat are not saved. Copy what you want to keep."
 )
 GATEWAY_PROGRAM_WAKE_FAILED_TEXT = "This bot failed your program's request (ref: {ref}) and won't retry. Check what it already did, then have your program send it again."
+GATEWAY_DECISION_CARD_SAVE_FAILED_TEXT = "Your answer to “{title}” did not reach this bot, and this chat could not be saved. Check free disk space in Settings > Developer > System, then answer again when the card is back."
 
 
 def gateway_notice_meta(token: str, **args: str | int | float) -> dict[str, object]:

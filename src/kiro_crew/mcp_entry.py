@@ -28,6 +28,7 @@ import gc
 import importlib
 import logging
 import os
+import sys
 from collections.abc import Sequence
 from typing import Any, Callable
 
@@ -142,7 +143,11 @@ def _setup_logging(log_dir: os.PathLike[str] | str) -> None:
     """The ``cli._setup_cli_logging`` shape for a short-lived, foreground ``mcp-*``."""
     from pathlib import Path
 
-    from kiro_crew.cli_log_files import _AppendOnlyLogFileHandler
+    from kiro_crew.cli_log_files import (
+        GATEWAY_LOG_FORMAT,
+        GatewayLogFormatter,
+        _AppendOnlyLogFileHandler,
+    )
     from kiro_crew.config import KiroCrewConfig
 
     logging.basicConfig(
@@ -172,12 +177,7 @@ def _setup_logging(log_dir: os.PathLike[str] | str) -> None:
             exc,
         )
         return
-    fh.setFormatter(
-        logging.Formatter(
-            "%(asctime)s %(levelname)s %(name)s [PID %(process)d]: %(message)s",
-            datefmt="%H:%M:%S",
-        )
-    )
+    fh.setFormatter(GatewayLogFormatter(GATEWAY_LOG_FORMAT, datefmt="%H:%M:%S"))
     kc_logger.addHandler(fh)
 
 
@@ -315,6 +315,12 @@ def _boot(argv: list[str], relayed: Any) -> Callable[[], None] | None:
 
 def _boot_steps(argv: list[str], relayed: Any) -> Callable[[], None] | None:
     """Configuration, platform, early answers, handlers."""
+    # Before the imports below: under the opt-2 launch their dataclass methods and
+    # patterns come compiled from its cache, about a fifth of this boot.
+    if sys.pycache_prefix:
+        from kiro_crew import helper_codegen
+
+        helper_codegen.install()
     # The configuration loader, which the relay above must not wait for.
     from kiro_crew.config import config_dir, ensure_data_home
 

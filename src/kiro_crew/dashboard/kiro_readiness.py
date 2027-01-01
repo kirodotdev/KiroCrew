@@ -33,7 +33,7 @@ import logging
 import os
 import time
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
@@ -343,6 +343,21 @@ def live_turn_backend(state: object, session_key: str | None) -> str | None:
         return None
 
 
+def _live_session_retiring(sessions: Any, session_key: str | None) -> bool:
+    """Whether *session_key*'s live session is marked to restart at its next turn
+    (``SessionManager.is_retiring``), so a new process, not this one, runs that turn on
+    whichever harness. The key is folded as ``get_provider`` folds it. Reads only in-memory
+    state. Never raises."""
+    try:
+        return (
+            session_key is not None
+            and sessions.is_retiring(sessions._fold_key(session_key)) is True
+        )
+    except Exception as exc:  # noqa: BLE001 - unknown is not marked
+        logger.debug("Kiro readiness: restart mark unreadable (%s)", type(exc).__name__)
+        return False
+
+
 async def _live_provider_dead(state: object, session_key: str | None) -> bool:
     """Whether *session_key*'s provider process has exited, as ``get_or_create`` asks
     (``SessionManager.is_provider_alive``). Unknown (no session, unreadable) is
@@ -492,7 +507,8 @@ async def kas_crew_signin_ready(
     the host for a token each turn. When that host refuses, the reason is appended to
     *pod_refusal*: the turn is on the bundle and needs the host's sign-in, so no
     kiro-cli sign-in can serve it either. When the sign-in could not be renewed but
-    was not refused, *not_renewed* gets a ``True``. Never raises.
+    was not refused, *not_renewed* gets whether the organization's own rule was why.
+    Never raises.
     """
     from kiro_crew import workload_identity
 
@@ -520,6 +536,7 @@ async def kas_crew_signin_ready(
             NotAuthenticated,
             renewal_may_work_later,
         )
+        from kiro_crew.auth.refresh import RefreshBlockedByOrganization
 
         if live_route or live_keyed is False:
             # A live process signs in as its launch planned, whatever the setting is now.
@@ -548,7 +565,7 @@ async def kas_crew_signin_ready(
             return False
         except Exception as exc:
             if not_renewed is not None and renewal_may_work_later(exc):
-                not_renewed.append(True)
+                not_renewed.append(isinstance(exc, RefreshBlockedByOrganization))
             raise
     except Exception as exc:  # noqa: BLE001 - an unusable sign-in is not ready
         # Type only: a refresh error's message can carry response bytes.
@@ -780,6 +797,7 @@ async def kas_turn_verdict(
             rewrites_history=fresh,
             signed_in=replacement_signed_in,
             not_renewed=bool(not_renewed),
+            organization_blocked=any(not_renewed),
         )
     )
     if refusal:
@@ -886,6 +904,7 @@ def _kas_turn_refusal_sync(
     rewrites_history: bool,
     signed_in: bool = False,
     not_renewed: bool = False,
+    organization_blocked: bool = False,
 ) -> str:
     """The refusal for a turn on KAS that Crew's own engine and sign-in cannot serve.
 
@@ -909,10 +928,10 @@ def _kas_turn_refusal_sync(
         return ""
     try:
         from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-        from kiro_crew.agent_sdk.host_auth import KAS_SIGN_IN_NOT_RENEWED, signed_out_message
+        from kiro_crew.agent_sdk.host_auth import renewal_failure, signed_out_message
 
         if not_renewed:
-            return KAS_SIGN_IN_NOT_RENEWED
+            return renewal_failure(organization_blocked)[0]
         return signed_out_message(ACP_BACKEND_KAS)
     except Exception as exc:  # noqa: BLE001 - an unreadable answer keeps the old gate
         logger.debug("Kiro readiness: KAS sign-in text failed (%s)", type(exc).__name__)
@@ -1209,7 +1228,7 @@ async def reject_if_kiro_unverified(
     judged together with the sign-in the live process was launched with
     (:func:`live_key_sign_in`). A live bundle process the turn will not keep (exited,
     or retired by the identity sweep on a key or sign-in change) is judged as its
-    cold start.
+    cold start, as is a session on any harness that is marked to restart.
 
     *rewrites_history* is False only for a turn that cuts no persisted history
     (``/v1/chat/completions``, ``/v1/responses``, and regenerate, which keeps the
@@ -1225,7 +1244,9 @@ async def reject_if_kiro_unverified(
     live_backend = None
     live_machine = None
     live_keyed = None
-    if turn_reuses_session or may_keep_live_process:
+    if (turn_reuses_session or may_keep_live_process) and not _live_session_retiring(
+        getattr(state, "sessions", None), session_key
+    ):
         live_route = live_turn_route(state, session_key)
         live_backend = live_turn_backend(state, session_key)
         live_machine = live_machine_auth(state, session_key)
@@ -1321,9 +1342,12 @@ async def rerun_signs_in_via_kiro_cli(
         if reuses_live:
             key = effective_session_key(slot)
             provider = sessions.get_provider(key)
-            # A dead provider is replaced from the config, so only a live one
-            # names the harness of this turn.
-            if provider is not None and await sessions.is_provider_alive(key) is not True:
+            # A dead provider, or one marked to restart, is replaced from the config,
+            # so only a live one that stays names the harness of this turn.
+            if provider is not None and (
+                _live_session_retiring(sessions, key)
+                or await sessions.is_provider_alive(key) is not True
+            ):
                 provider = None
     except Exception:  # noqa: BLE001 - an unreadable selection keeps the gate
         logger.debug("Rerun backend unreadable; keeping the kiro-cli gate", exc_info=True)
