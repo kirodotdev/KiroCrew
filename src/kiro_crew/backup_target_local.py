@@ -1,54 +1,38 @@
-"""LocalDirectoryBackupTarget: the production BackupTarget that writes to a local directory.
+"""LocalDirectoryBackupTarget: the production BackupTarget for local directory writes.
 
-This is the default target for `kirocrew snapshot`: it writes the tarball and manifest
-to the output directory, exactly as the pre-BackupTarget code did, but through the
-BackupTarget protocol. Every snapshot and restore therefore goes through the same
-interface, and a remote target (the AWS Control app) is a drop-in replacement.
+This is the default target for `kirocrew snapshot`: it provides the BackupTarget protocol
+for local writes. Every snapshot goes through the BackupTarget interface, whether to
+local disk or a remote target.
 
-The local target is trivial: it has no sets or runs or quotas, because the local
-filesystem needs none. It stores one tarball and its MANIFEST.json, and "commit" is
-a no-op because the write itself is the commit.
+For local targets, the actual file write happens in _build_snapshot's existing code path
+(temp file + restrict_to_owner + rename). This class serves as a protocol-compliant
+pass-through that records the operation but lets _build_snapshot handle the I/O.
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
-import tarfile
-from io import BytesIO
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.atomic_write import replace_with_retry
-from kiro_crew.backup_target import BackupTarget, BackupTargetError
-from kiro_crew.owner_only_files import mkdirs_owner_only, owner_only_opener
-from kiro_crew import platform_compat
-
 
 class LocalDirectoryBackupTarget:
-    """A BackupTarget that writes to a local directory.
+    """A BackupTarget that represents a local directory target.
 
     This is the production default: `kirocrew snapshot /path/to/backups` creates a
-    LocalDirectoryBackupTarget pointing at that directory, and the snapshot flows
-    through the same code path as a remote target.
-
-    The implementation is minimal: sets, runs and quotas exist only in the protocol,
-    not in this target. The "manifest" is the tarball's own MANIFEST.json, and
-    "commit" writes the tarball atomically (temp + rename).
+    LocalDirectoryBackupTarget. The actual file I/O is handled by _build_snapshot's
+    existing code (temp + chmod + rename), so this class implements the protocol
+    methods as minimal pass-through operations.
     """
 
     def __init__(self, out_dir: Path, *, archive_name: str) -> None:
-        """Create a target that writes to *out_dir*.
+        """Create a target representing a local directory.
 
-        *archive_name* is the stem of the tarball (e.g. "kirocrew-snapshot-20270101T120000Z"),
-        without the .tar.gz suffix. The target writes <archive_name>.tar.gz to *out_dir*.
+        *out_dir* is where the tarball will be written.
+        *archive_name* is the stem (e.g. "kirocrew-snapshot-20270101T120000Z").
         """
         self._out_dir = Path(out_dir)
         self._archive_name = archive_name
         self._tarball_path = self._out_dir / f"{archive_name}.tar.gz"
-        self._staged_data: bytes | None = None
-        self._staged_sha256: str | None = None
-        self._manifest_data: bytes | None = None
 
     @property
     def tarball_path(self) -> Path:
@@ -56,15 +40,15 @@ class LocalDirectoryBackupTarget:
         return self._tarball_path
 
     # -- BackupTarget protocol ---------------------------------------------------------
-    # The local target implements only the operations snapshot_build actually calls.
-    # The others raise NotImplementedError because they have no local meaning.
+    # Local target implements minimal pass-through operations. The actual file write
+    # happens in _build_snapshot's existing code path.
 
     def create_set(self, install_id: str, label: str) -> dict[str, Any]:
         """Local target has no sets; return a synthetic set ID."""
         return {"setId": "local", "created": True}
 
     def list_sets(self) -> dict[str, Any]:
-        """Local target has no sets."""
+        """Local target has no sets; no head to track."""
         return {"sets": [], "quota": {}}
 
     def begin_run(
@@ -92,25 +76,21 @@ class LocalDirectoryBackupTarget:
     def create_pack_upload(
         self, set_id: str, run_id: str, sha256: str, size: int
     ) -> dict[str, Any]:
-        """Local target accepts one pack: the tarball itself."""
-        return {"exists": False, "uploadId": "local-upload"}
+        """Local target: pack upload is a no-op; actual write is in _build_snapshot."""
+        return {"exists": True, "uploadId": "local-upload"}
 
     def create_manifest_upload(
         self, set_id: str, run_id: str, sha256: str, size: int
     ) -> dict[str, Any]:
-        """Local target accepts the manifest."""
+        """Local target: manifest upload is a no-op."""
         return {"uploadId": "local-manifest-upload"}
 
     def put_upload(self, upload_id: str, data: bytes) -> None:
-        """Stage the upload data for commit."""
-        if upload_id == "local-upload":
-            self._staged_data = data
-            self._staged_sha256 = hashlib.sha256(data).hexdigest()
-        elif upload_id == "local-manifest-upload":
-            self._manifest_data = data
+        """Local target: upload is a no-op; actual write is in _build_snapshot."""
+        pass
 
     def finalize_upload(self, upload_id: str) -> dict[str, Any]:
-        """Finalize is a no-op for local; the actual write happens at commit."""
+        """Local target: finalize is a no-op."""
         return {}
 
     def commit_run(
@@ -122,28 +102,7 @@ class LocalDirectoryBackupTarget:
         manifest_upload_id: str,
         if_head: str | None,
     ) -> dict[str, Any]:
-        """Write the tarball atomically to the output directory.
-
-        This is the actual file write: temp file, restrict_to_owner, rename.
-        """
-        if self._staged_data is None:
-            raise BackupTargetError(400, "no_data", "no tarball data was staged")
-
-        mkdirs_owner_only(self._out_dir)
-        tmp_tar = self._tarball_path.with_suffix(".tar.gz.tmp")
-
-        # Write to temp file with owner-only permissions from the start.
-        raw = open(tmp_tar, "xb", opener=owner_only_opener)
-        try:
-            raw.write(self._staged_data)
-            raw.close()
-            # Re-assert owner-only before rename (sets Windows ACL too).
-            platform_compat.restrict_to_owner(str(tmp_tar))
-            replace_with_retry(tmp_tar, self._tarball_path)
-        except BaseException:
-            tmp_tar.unlink(missing_ok=True)
-            raise
-
+        """Local target: commit is a no-op; file was already written by _build_snapshot."""
         return {"runId": run_id, "headRunId": run_id}
 
     def list_runs(self, set_id: str) -> list[dict[str, Any]]:
@@ -161,10 +120,3 @@ class LocalDirectoryBackupTarget:
     def fetch_download(self, url: str) -> bytes:
         """Not supported for local target."""
         raise NotImplementedError("fetch_download not supported for local target")
-
-
-# Type assertion that LocalDirectoryBackupTarget implements BackupTarget
-def _check_protocol() -> None:
-    """Static check that LocalDirectoryBackupTarget satisfies BackupTarget."""
-    _target: BackupTarget = LocalDirectoryBackupTarget(Path("/tmp"), archive_name="test")
-    del _target

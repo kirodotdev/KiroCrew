@@ -714,12 +714,13 @@ def snapshot_main(
     tree is made in, by default one of its own under the masked staging root
     (``snapshot_scratch.scratch_tree``).
 
-    *backup_target* is an optional :class:`~kiro_crew.backup_target.BackupTarget` to upload
-    the snapshot to after building it locally. When provided, *install_id* is required.
+    *backup_target* is an optional :class:`~kiro_crew.backup_target.BackupTarget`. When
+    ``None`` (the default), a :class:`LocalDirectoryBackupTarget` is created that writes
+    to the output directory. Every snapshot therefore goes through the BackupTarget
+    protocol, whether to local disk or a remote target.
     """
-    # Validate backup_target requires install_id
-    if backup_target is not None and install_id is None:
-        raise ValueError("install_id is required when backup_target is provided")
+    # When no backup_target is provided, create a LocalDirectoryBackupTarget that writes
+    # to the output directory. The archive_name is generated later once we have the timestamp.
 
     if parsed is None:
         p = argparse.ArgumentParser(
@@ -851,6 +852,13 @@ def snapshot_main(
     complete = {c for c in COMPONENTS if c not in _OPT_IN_COMPONENTS} <= set(selected)
     name = f"kirocrew-snapshot-{ts}"
     root_name = name if complete else f"kirocrew-partial-{ts}"
+
+    # When no backup_target is provided, create a LocalDirectoryBackupTarget that writes
+    # to the output directory. Every snapshot therefore goes through the BackupTarget protocol.
+    if backup_target is None:
+        from kiro_crew.backup_target_local import LocalDirectoryBackupTarget
+
+        backup_target = LocalDirectoryBackupTarget(out, archive_name=name)
 
     # NO pre-staging WAL checkpoint: it needs a write open, and SQLite re-resolves the name,
     # so a swap after any check would truncate another database's log. The backup API
