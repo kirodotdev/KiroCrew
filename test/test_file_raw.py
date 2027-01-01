@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import os
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -40,11 +41,31 @@ def only_the_test_home(tmp_path, monkeypatch):
     # 503. Point HOME at an empty folder and narrow the masked roots to the
     # test's own data home, as in
     # test_dashboard_file_read_hardlinked_credential.py.
+    host_home = Path.home()
     monkeypatch.setattr(sandbox, "_masked_crew_home_roots", lambda: [str(config_dir())])
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
+    # Anchored leaves also follow roots that can sit off the home: roaming
+    # APPDATA (GnuPG, the desktop cookie jars), LOCALAPPDATA and
+    # XDG_DATA_HOME (identity stores), and XDG_CONFIG_HOME. A redirected
+    # roaming profile on a slow share would otherwise still be walked by
+    # the alias scan even with HOME moved, so point each at an empty folder
+    # under the test home too.
+    for var, sub in (
+        ("APPDATA", "AppData/Roaming"),
+        ("LOCALAPPDATA", "AppData/Local"),
+        ("XDG_CONFIG_HOME", ".config"),
+        ("XDG_DATA_HOME", ".local/share"),
+    ):
+        root = home.joinpath(*sub.split("/"))
+        root.mkdir(parents=True)
+        monkeypatch.setenv(var, str(root))
+    # The isolation must actually take: Path.home() reads HOME on POSIX and
+    # USERPROFILE on Windows, so it now names the test home, not the host's.
+    assert Path.home() == home
+    assert Path.home() != host_home
     # The host's own WSL mounts stay out; a WSL case supplies its own listing.
     from kiro_crew.security import paths as gate_paths
 
