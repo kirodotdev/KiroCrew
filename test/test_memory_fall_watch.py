@@ -338,6 +338,10 @@ def test_the_confirm_gives_up_when_free_memory_rose_or_is_under_critical() -> No
     watch, feed, _fell = _watch_over([60.0, 60.0, 72.0, 64.0, 56.0, 55.0])
     feed.values, feed.t = [70.0], 6.0
     assert watch.fall_goes_on() is None
+    # A paused runaway's jitter, 30 MB over the base, is no rise: it keeps its retries.
+    watch, feed, _fell = _watch_over([60.0, 60.0, 72.0, 64.0, 56.0, 55.0])
+    feed.values, feed.t = [55.03], 6.0
+    assert watch.fall_goes_on() is False
     # Flat at the critical line: the guard's critical trigger acts, not this pass.
     watch, feed, _fell = _watch_over([30.0, 28.0, 26.0, 20.0, 14.0, 8.0, 6.0])
     feed.values, feed.t = [6.0], 7.0

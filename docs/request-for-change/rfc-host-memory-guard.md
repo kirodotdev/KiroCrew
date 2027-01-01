@@ -463,8 +463,9 @@ nothing and re-arm the watch. So a runaway that pauses for up to 3 s costs about
 second of fall, not a whole new signal and pass; 2 reads missed a 3 s pause in the
 replays. Such a stop comes up to 3 s and one scan later than the 10 s the horizon
 is sized for. The pass gives up at once, stopping nothing, when the guard is off,
-when free memory rose above the reading it measures from (a retry could only
-measure a new fall from a reading it already left behind), or when free memory is
+when free memory rose more than 0.5 GB above the reading it measures from (a
+retry could only measure a new fall from a reading it already left behind; less is
+the jitter of a paused runaway, which keeps its retries), or when free memory is
 at or under the critical line, where the `critical` trigger stops the largest tree
 as before; that stop is unchanged. With no reading that old, a failed read or no
 watch the answer is yes, so a stale watch never lets a runaway go.

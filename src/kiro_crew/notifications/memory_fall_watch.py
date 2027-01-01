@@ -75,9 +75,13 @@ CONFIRM_SECS = 1.0
 #: (a cancelled pass; the loop may lag 3 s under pressure), or none came within
 #: CONFIRM_WAKE_SECS of the signal (a pass that ended before its confirm). A slow
 #: pass keeps its readings for that long; a base left from such a pass costs at
-#: most one pass, since a fresh read above it gives up at once.
+#: most one pass, since a fresh read well above it gives up at once.
 CONFIRM_WAKE_SECS = 30.0
 CONFIRM_HOLD_SECS = 5.0
+#: A fresh read more than this far above the confirm's base is a rise that gives
+#: up. Less than one second of the least fall rate the watch acts on cannot be told
+#: from the jitter of a paused runaway, which keeps its retries.
+CONFIRM_RISE_GB = FALL_MIN_GB_PER_SEC * CONFIRM_SECS
 
 SIGNAL_SAMPLE = "sample"
 SIGNAL_FALL = "fall"
@@ -218,9 +222,10 @@ class MemoryFallWatch:
         is no such reading or the read fails, as the guard would act without the
         check. False: it slowed, and a retry may still find it falling. None: give
         up now and stop nothing, since the guard is off (``critical_gb <= 0``),
-        free memory rose above the base (a retry could only measure a new fall from
-        a reading it already left behind), or it is at or under the critical line,
-        where the guard's ``critical`` trigger acts without waiting on this pass.
+        free memory rose more than :data:`CONFIRM_RISE_GB` above the base (a retry
+        could only measure a new fall from a reading it already left behind), or it
+        is at or under the critical line, where the guard's ``critical`` trigger
+        acts without waiting on this pass.
         Reads procfs, so the guard calls it off the loop.
         """
         # shortcut: a runaway that starts right after a fast fall and a rise, within
@@ -244,7 +249,7 @@ class MemoryFallWatch:
         if base is None or fall_goes_on(base, (now, gb), critical_gb):
             self._confirmed_at = self._woke_at = float("-inf")
             return True
-        if gb > base[1] or gb <= critical_gb:
+        if gb > base[1] + CONFIRM_RISE_GB or gb <= critical_gb:
             return None
         return False
 

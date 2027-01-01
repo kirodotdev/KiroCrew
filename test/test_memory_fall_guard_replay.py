@@ -207,15 +207,22 @@ def test_a_runaway_after_a_batch_exit_is_stopped_before_critical(
     assert replay.lowest > CRITICAL_GB
 
 
+@pytest.mark.parametrize("jitter_gb", [0.0, 0.05])
 @pytest.mark.parametrize("pause_secs", [1.0, 2.0, 3.0])
 @pytest.mark.parametrize("scan_secs", [FAST_SCAN, SLOW_SCAN])
 def test_a_runaway_that_pauses_at_the_confirm_is_stopped_in_the_same_pass(
-    scan_secs: float, pause_secs: float, monkeypatch: pytest.MonkeyPatch
+    scan_secs: float, pause_secs: float, jitter_gb: float, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # 5 GB/s from 110 GB; the watch signals at 65 GB and the tree pauses right
     # then, for up to 3 s. The pass's retries read on, once a second, and stop it
     # as soon as it falls again, instead of waiting a whole new signal and pass.
-    shape = _shape(110.0, [(3.0, 0.0), (9.0, 5.0), (pause_secs, 0.0), (30.0, 5.0)])
+    # Free memory jitters by up to 50 MB a reading, as MemAvailable does in a pause;
+    # with a fast scan and a 3 s pause a confirm reads above the base and must retry.
+    fall = _shape(110.0, [(3.0, 0.0), (9.0, 5.0), (pause_secs, 0.0), (30.0, 5.0)])
+
+    def shape(t: float) -> float:
+        return fall(t) + (jitter_gb if int(t * 4) % 3 == 1 else -jitter_gb)
+
     replay = _Replay(shape, scan_secs, monkeypatch)
     replay.run(45)
     assert replay.passes == 1
