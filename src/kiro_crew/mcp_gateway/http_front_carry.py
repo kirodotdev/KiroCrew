@@ -115,7 +115,7 @@ class _File:
             ]
             # After the sessions' rows, since the last row of a session counts.
             rows += [f"{grant} {session} over" for grant, session, over in due if over]
-            if self.path is not None and rows:
+            if self.path is not None:
                 try:
                     self.size = await asyncio.to_thread(_append, self.path, rows)
                 except OSError:
