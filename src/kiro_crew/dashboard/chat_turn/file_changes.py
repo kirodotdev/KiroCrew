@@ -689,17 +689,26 @@ def _whole_sides(change: dict[str, Any]) -> tuple[str, str, str] | None:
     return "text", change["before"], change["after"]
 
 
+def _is_empty_side(kind: str, side: str) -> bool:
+    """Whether *side*, of a :func:`_whole_sides` pair of this *kind*, is nothing at all."""
+    from kiro_crew.dashboard.file_diff.blob_store import captured_text_id
+
+    if kind == "text":
+        return side == ""
+    # An id made by this process can be compared.
+    return side in {captured_text_id("", raw=r) for r in (False, True)}
+
+
 def _ended_empty(change: dict[str, Any]) -> bool:
     """Whether *change* proves its run left the file there and empty."""
-    from kiro_crew.dashboard.file_diff.blob_store import captured_text_id
     from kiro_crew.dashboard.session_files import change_blobs
 
     # A before beside the empty after: two empty texts also stand for "no change".
     if change.get("after_read") is True and change.get("after") == "" and change.get("before"):
         return True
-    # A budget notice keeps no text. An id made by this process can be compared.
+    # A budget notice keeps no text, but names its stored sides.
     blobs = change_blobs(change)
-    return blobs is not None and blobs[1] in {captured_text_id("", raw=r) for r in (False, True)}
+    return blobs is not None and _is_empty_side("stored", blobs[1])
 
 
 def _joined_change(first: dict[str, Any], last: dict[str, Any]) -> dict[str, Any]:
@@ -711,14 +720,20 @@ def _joined_change(first: dict[str, Any], last: dict[str, Any]) -> dict[str, Any
     stands alone: what someone else wrote between the runs is not the agent's change,
     and a side that is not known whole proves nothing. A file not read at the end of
     a run is recorded with an empty after, which is no proof that nothing changed;
-    nor are two empty texts when the file was gone before the rerun and is there after
-    it. What the entry says about the file itself is not decided here
+    nor are two empty sides when the file was gone before the rerun and is there after
+    it. Two equal sides that hold something are: somebody put the file back, and the
+    rerun left it alone. What the entry says about the file itself is not decided here
     (:func:`_about_the_file`).
     """
     failed = "unverified_write"
     one, two = _whole_sides(first), _whole_sides(last)
     unread = last.get("after_read") is False
-    back = first.get("after_read") is False and last.get("after_read") is True
+    back = (
+        first.get("after_read") is False
+        and last.get("after_read") is True
+        and two is not None
+        and _is_empty_side(two[0], two[2])
+    )
     idle = two is not None and two[1] == two[2] and not unread and not back
     if first.get("omitted_reason") != failed:
         if idle or last.get("omitted_reason") == failed:

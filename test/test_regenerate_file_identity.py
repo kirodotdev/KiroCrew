@@ -338,6 +338,37 @@ def test_a_deleted_file_made_again_empty_is_there_again() -> None:
     assert _sides(entry) == ("X", "", True)
 
 
+def test_stored_copies_of_a_deleted_file_made_again_empty_are_no_proof_of_no_change() -> None:
+    empty = blob_store.captured_text_id("", raw=False)
+    last = {**_text_change("", ""), "before_blob": empty, "after_blob": empty}
+
+    [entry] = _carried(_text_change("X", "", read=False), last)
+
+    assert entry == last
+
+
+@pytest.mark.parametrize("make", [_text_change, _stored_change], ids=["texts", "stored"])
+def test_a_deletion_outlives_a_rerun_that_left_the_restored_file_alone(make) -> None:
+    # Somebody put the file back between the runs, and the rerun changed nothing in it.
+    first = _text_change("X", "", read=False)
+
+    [entry] = _carried(first, make("R", "R"))
+
+    assert entry == first
+
+
+def test_a_deletion_outlives_an_idle_rerun_through_the_real_capture(short_tmp_dir: Path) -> None:
+    path = short_tmp_dir / "a.txt"
+    path.write_text("X", encoding="utf-8")
+    (snapshot,) = cr._snapshot_tool_writes(_create_event(path, "X"))
+    path.unlink()
+    first = _flush(_turn(snapshot))
+
+    [entry] = _carried(first, _captured_run(path, "R", "R"))
+
+    assert _sides(entry) == ("X", "", False)
+
+
 @pytest.mark.parametrize("what", _RERUNS)
 def test_after_a_failed_first_run_the_reruns_entry_stands(what: str) -> None:
     end = "Y"
