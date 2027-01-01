@@ -7752,7 +7752,10 @@ refused like any other request, and the gateway ends too.
   list before that costs one read of that chat's first line, bounded by
   `_LINE_WAIT_SECONDS`: when the pass's own rule (`recent_candidates.recent_session_wanted`) takes
   the chat, it is owed from then on and the open-tab pass builds it next. Any other key, a
-  closed chat, an older session or a name nothing is saved under, does not wait.
+  closed chat, an older session or a name nothing is saved under, does not wait. With the
+  Runtime Fabric on the setting `restore_sessions` brings back no incognito or temporary chat;
+  one that is pinned or in a folder still comes back, also when
+  `dashboard.default_session_folder` put it there.
 - **Asked for during the start's passes.** The restore builds the chats on screen, then
   waits for the start's own passes (history.md "What the restore builds, and in which
   order"). A tab asked for in that time is built at once (`next_ask`, `take_asked`), unless

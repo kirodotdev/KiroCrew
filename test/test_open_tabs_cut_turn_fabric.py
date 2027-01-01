@@ -587,3 +587,39 @@ def _folder_answers(monkeypatch, folder: Path, first) -> None:
         return real(path)
 
     monkeypatch.setattr(os, "scandir", _scandir)
+
+
+# ── The setting that reopens recent chats ──
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["incognito", "temporary"])
+async def test_the_restore_sessions_setting_reopens_no_chat_off_the_record(
+    home, fabric_off_and_on, mode
+):
+    died = _gateway(home)
+    await _ended_chat(died, OPEN)
+    await _ended_chat(died, NEW, mode=mode)
+
+    state = await _next_start(home, restore_sessions=True)
+
+    assert set(state._slots) == ({OPEN} if fabric_off_and_on else {OPEN, NEW})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kept_by", [{"pinned": True}, {"folder_id": "f1"}], ids=["pin", "folder"])
+async def test_a_pin_or_a_folder_still_brings_a_chat_back(home, runtime_fabric_on, kept_by):
+    """A pinned chat and one in a folder come back whatever the setting says."""
+    died = _gateway(home)
+    slot = await _ended_chat(died, NEW, mode="incognito")
+    log = died.conversation_log
+    await asyncio.to_thread(log.update_metadata, slot_history_key(slot), kept_by)
+
+    assert set((await _next_start(home))._slots) == {NEW}
+
+
+async def _ended_chat(state, name: str, *, mode: str = "persistent"):
+    slot = await _send(state, name, mode=mode)
+    slot.append("assistant", "done", "msg msg-a")
+    await _clear_local_turn_marker(state, slot, slot._turn_in_flight_generation)
+    return slot
