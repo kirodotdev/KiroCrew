@@ -208,6 +208,38 @@ class TestFall:
         assert [c.root_pid for c in stops] == [210]
         assert host.scans == 2  # confirmed at once: no third scan
 
+    def test_a_confirm_that_gives_up_ends_the_pass_at_once(
+        self, host: _Host, stops: list[Candidate]
+    ) -> None:
+        # The guard turned off, free memory rose or sits under critical: no retry,
+        # so the single-flight pass frees the guard as soon as it would have before.
+        _runtime(host, 200)
+        _shell_tree(host, 200, 210, 1000.0)
+        host.grow[211] = 2048.0
+        manager = FakeManager({"chat-b": 200})
+        calls: list[bool] = []
+
+        def gives_up(last: bool) -> bool | None:
+            calls.append(last)
+            return None
+
+        manager._memory_guard.fall_continues = gives_up
+        asyncio.run(session_memory_guard.pressure_reclaim(manager, _ample(), 5.0, "fall"))
+        assert stops == [] and calls == [False]
+        assert manager._memory_guard.last_found is None
+
+    def test_a_guard_turned_off_during_the_retries_stops_nothing(
+        self, host: _Host, stops: list[Candidate]
+    ) -> None:
+        _runtime(host, 200)
+        _shell_tree(host, 200, 210, 1000.0)
+        host.grow[211] = 2048.0
+        manager = FakeManager({"chat-b": 200})
+        answers: list[bool | None] = [False, None]  # slowed, then the guard is off
+        manager._memory_guard.fall_continues = lambda _last: answers.pop(0)
+        asyncio.run(session_memory_guard.pressure_reclaim(manager, _ample(), 5.0, "fall"))
+        assert stops == [] and answers == []
+
     def test_a_fall_that_resumes_on_a_retry_is_stopped_on_its_growth_since_the_first_scan(
         self, host: _Host, stops: list[Candidate]
     ) -> None:

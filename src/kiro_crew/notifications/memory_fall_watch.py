@@ -71,11 +71,13 @@ CONFIRM_SECS = 1.0
 #: The readings the confirm measures from start at the ``fall`` signal that woke
 #: the guard, and a signal while that pass runs never moves them. A later signal
 #: starts them afresh once the pass has ended: it let the tree go on or gave up
-#: (:meth:`MemoryFallWatch.rearm`), or, were it cancelled, no confirm has read for
-#: CONFIRM_HOLD_SECS, or none came within the 10 s the horizon's comment gives a
-#: pass from a signal to a freed host.
-CONFIRM_WAKE_SECS = 10.0
-CONFIRM_HOLD_SECS = 2.0 * CONFIRM_SECS
+#: (:meth:`MemoryFallWatch.rearm`), or no confirm has read for CONFIRM_HOLD_SECS
+#: (a cancelled pass; the loop may lag 3 s under pressure), or none came within
+#: CONFIRM_WAKE_SECS of the signal (a pass that ended before its confirm). A slow
+#: pass keeps its readings for that long; a base left from such a pass costs at
+#: most one pass, since a fresh read above it gives up at once.
+CONFIRM_WAKE_SECS = 30.0
+CONFIRM_HOLD_SECS = 5.0
 
 SIGNAL_SAMPLE = "sample"
 SIGNAL_FALL = "fall"
@@ -203,7 +205,7 @@ class MemoryFallWatch:
         self._confirmed_at = self._woke_at = float("-inf")
         self._last_fall = float("-inf")
 
-    def fall_goes_on(self) -> bool:
+    def fall_goes_on(self) -> bool | None:
         """The guard's confirm: read free memory now and judge the fall since the signal.
 
         :func:`fall_goes_on` to a fresh read from the LOWEST watch reading since the
@@ -211,13 +213,24 @@ class MemoryFallWatch:
         of equal ones), or from the newest such reading when none is. Measured from
         the lowest, memory a compiler batch takes back after the last one gave it up
         is no fall; a runaway, which only falls, is measured over its newest second.
-        Reads procfs, so the guard calls it off the loop. True when there is no such
-        reading or the read fails: the guard then acts as it would without the check.
+
+        True: the fall goes on, so the guard stops the growing tree; also when there
+        is no such reading or the read fails, as the guard would act without the
+        check. False: it slowed, and a retry may still find it falling. None: give
+        up now and stop nothing, since the guard is off (``critical_gb <= 0``),
+        free memory rose above the base (a retry could only measure a new fall from
+        a reading it already left behind), or it is at or under the critical line,
+        where the guard's ``critical`` trigger acts without waiting on this pass.
+        Reads procfs, so the guard calls it off the loop.
         """
-        # shortcut: a runaway that starts after free memory rose well above the
-        # lowest reading since the signal, inside one pass, is confirmed only once it
-        # falls below that reading or at the next pass; measure from the last rise
-        # if such a shape is ever seen on a real host.
+        # shortcut: a runaway that starts right after a fast fall and a rise, within
+        # one pass, is measured from the low before the rise, so this pass gives up
+        # and the next signal's pass stops it; replayed, 24 of 11,040 shapes of that
+        # kind end at 0 GB where main stops the first fall (worst: 25 GB against
+        # 73). Measure from the last rise if such a shape is seen on a real host.
+        critical_gb = self.thresholds[1]
+        if critical_gb <= 0:
+            return None
         gb = self._read()
         if gb is None:
             return True
@@ -228,9 +241,11 @@ class MemoryFallWatch:
             base: tuple[float, float] | None = min(old, key=lambda r: (r[1], -r[0]))
         else:
             base = next((r for r in reversed(self._snapshot) if now - r[0] >= CONFIRM_SECS), None)
-        if base is None or fall_goes_on(base, (now, gb), self.thresholds[1]):
+        if base is None or fall_goes_on(base, (now, gb), critical_gb):
             self._confirmed_at = self._woke_at = float("-inf")
             return True
+        if gb > base[1] or gb <= critical_gb:
+            return None
         return False
 
     def _pass_ended(self, now: float) -> bool:

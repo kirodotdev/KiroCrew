@@ -7,8 +7,9 @@ tight threshold signals ``sample``; ``resource_critical_gb = 0`` turns it off; o
 ``fall`` signal per cool-down. On a large host a parallel build that takes tens of GB
 and levels off signals nothing, while a runaway signals with the guard's time left;
 ``fall_goes_on`` reads free memory fresh after the guard's re-measure and goes on only
-when the newest second still reaches critical within the horizon, and ``rearm`` lets
-a fall that goes on signal at the next reading.
+when the fall since the lowest reading after the signal still reaches critical within
+the horizon, gives up when the guard is off, memory rose or sits at critical, and
+``rearm`` lets a fall that goes on signal at the next reading.
 Every reading is injected: nothing reads the host.
 """
 
@@ -313,12 +314,42 @@ def test_a_cancelled_pass_never_holds_the_readings_for_good() -> None:
     watch, feed, _fell = _watch_over([60.0, 60.0, 72.0, 64.0, 56.0, 55.0])
     feed.values, feed.t = [55.0], 5.2
     assert not watch.fall_goes_on()
-    # No further confirm and no rearm: the pass was cancelled. 2 s later a signal
-    # starts the readings afresh.
-    for t, gb in [(6.0, 50.0), (7.0, 45.0), (8.0, 40.0), (9.0, 35.0), (10.0, 30.0)]:
+    # No further confirm and no rearm: the pass was cancelled. The first signal at
+    # least 5 s after that confirm starts the readings afresh.
+    falls = [(float(t), 55.0 - 5.0 * (t - 5)) for t in range(6, 15)]
+    for t, gb in falls:
         feed.values, feed.t = [gb], t
         watch.step()
-    assert watch._since_fall_snapshot[0][0] > 4.0
+    assert watch._since_fall_snapshot[0][0] > 10.0
+
+
+def test_a_slow_pass_keeps_what_it_measures_from() -> None:
+    # The first confirm comes 15 s after the signal (a thrashing host): the signals
+    # in between do not move the readings it measures from.
+    values = [60.0, 60.0, 72.0, 64.0, 56.0] + [56.0 - 2.5 * i for i in range(1, 16)]
+    watch, feed, fell = _watch_over(values)
+    assert fell == [4.0, 12.0, 17.0]  # 17 s: past the 10 s a fast pass needs
+    assert watch._since_fall_snapshot[0] == (4.0, 56.0)
+
+
+def test_the_confirm_gives_up_when_free_memory_rose_or_is_under_critical() -> None:
+    # Rose above the lowest reading since the signal: a retry could only measure a
+    # new fall from a reading it already left behind, so the pass gives up now.
+    watch, feed, _fell = _watch_over([60.0, 60.0, 72.0, 64.0, 56.0, 55.0])
+    feed.values, feed.t = [70.0], 6.0
+    assert watch.fall_goes_on() is None
+    # Flat at the critical line: the guard's critical trigger acts, not this pass.
+    watch, feed, _fell = _watch_over([30.0, 28.0, 26.0, 20.0, 14.0, 8.0, 6.0])
+    feed.values, feed.t = [6.0], 7.0
+    assert watch.fall_goes_on() is None
+
+
+def test_the_confirm_stops_nothing_once_the_guard_is_off() -> None:
+    watch, feed, _fell = _watch_over([90.0, 90.0, 103.0, 95.0, 87.0])
+    watch.thresholds = (0.0, 0.0)  # resource_critical_gb = 0 arrived mid-pass
+    feed.values, feed.t = [79.0], 5.0
+    assert watch.fall_goes_on() is None
+    assert feed.values == [79.0]  # nothing read
 
 
 def test_the_confirm_goes_on_when_it_shows_nothing() -> None:

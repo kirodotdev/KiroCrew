@@ -207,9 +207,10 @@ class MemoryGuardState:
     last_found: bool | None = None
     #: Whether free memory still falls, read fresh after a ``fall`` pass's re-measure
     #: (``ResourcePressureNotifier.fall_continues``), passed whether this is the
-    #: pass's last read. It reads procfs, so the pass calls it on the guard
-    #: executor. None when not wired: act anyway.
-    fall_continues: Callable[[bool], bool] | None = None
+    #: pass's last read: True goes on, False slowed (retry), None gives up. It
+    #: reads procfs, so the pass calls it on the guard executor. None when not
+    #: wired: act anyway.
+    fall_continues: Callable[[bool], bool | None] | None = None
 
 
 def _safe_label(raw: bytes) -> str:
@@ -1141,13 +1142,15 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
         if confirm is not None:
             held = 0
             goes = await loop.run_in_executor(executor, confirm, not FALL_CONFIRM_RETRIES)
-            while not goes and held < FALL_CONFIRM_RETRIES:
+            while goes is False and held < FALL_CONFIRM_RETRIES:
                 await asyncio.sleep(FALL_CONFIRM_SECS)
                 held += 1
                 goes = await loop.run_in_executor(executor, confirm, held == FALL_CONFIRM_RETRIES)
             if not goes:
                 # Fresh reads show the fall slowed during the re-measure and stayed
-                # slow: the tree that grew in that second is not what made free
+                # slow, or the confirm gave up (the guard is off, free memory rose,
+                # or it is under the critical line, which the ``critical`` trigger
+                # handles): the tree that grew in that second is not what made free
                 # memory fall, so nothing is stopped. The pass's trigger is gone, so
                 # its verdict stays unknown (None): the idle pressure recycle acts
                 # only on a pass that still held and found nothing.

@@ -461,10 +461,22 @@ fall slowed, the pass reads again once a second, up to 3 more times
 re-measuring growth since its first scan; only after the last read does it stop
 nothing and re-arm the watch. So a runaway that pauses for up to 3 s costs about a
 second of fall, not a whole new signal and pass; 2 reads missed a 3 s pause in the
-replays. With no reading that old, a failed read or no watch the answer is yes, so
-a stale watch never lets a runaway go. The one cost left: a runaway that starts
-inside a pass after free memory rose well above the lowest reading since its
-signal is confirmed only once it falls below that reading, or at the next pass.
+replays. Such a stop comes up to 3 s and one scan later than the 10 s the horizon
+is sized for. The pass gives up at once, stopping nothing, when the guard is off,
+when free memory rose above the reading it measures from (a retry could only
+measure a new fall from a reading it already left behind), or when free memory is
+at or under the critical line, where the `critical` trigger stops the largest tree
+as before; that stop is unchanged. With no reading that old, a failed read or no
+watch the answer is yes, so a stale watch never lets a runaway go.
+
+Known limit. A build whose memory falls fast enough to signal, then rises, then
+runs away within a few seconds: the pass measures from the low before the rise, so
+it gives up and the next signal's pass stops the tree, one pass later than main.
+Replayed over 11,040 such shapes (6,526 where main did not win by stopping the
+first fall), 24 end with no free memory where main keeps some; the worst keeps
+25 GB where main keeps 73 (123 GB host, 8 GB/s for 3 s from 110 GB, 5 GB back,
+2 s flat, then 8 GB/s, SIGKILL). Main wins these only because it stops the first
+fall, which for a real build is a compiler batch turning over.
 That pass records no verdict (`last_found` stays None), so the idle pressure
 recycle does not read it as a pass that found nothing to stop.
 

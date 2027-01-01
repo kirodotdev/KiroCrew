@@ -99,6 +99,11 @@ def test_fall_continues_reads_the_watch_and_is_true_without_one() -> None:
     assert rearmed == []
     assert notifier.fall_continues() is False
     assert rearmed == [True]
+    # Given up (the guard off, free memory rose, or under critical): re-armed on
+    # any read, the last or not.
+    goes_on[0] = None  # type: ignore[call-overload]
+    assert notifier.fall_continues(False) is None
+    assert rearmed == [True, True]
 
 
 def test_critical_wins_over_a_fall() -> None:
