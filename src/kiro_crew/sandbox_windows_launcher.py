@@ -398,14 +398,16 @@ def is_under(path, root):
     return target == base or target.startswith(base.rstrip("\\/") + os.sep)
 
 
-def is_inside_entry(path, root):
+def is_inside_entry(path, root, strict=False):
     """:func:`is_under`, where the folder on *path*'s way whose name folds to *root*'s
     must also be *root* itself: a case-sensitive folder can hold ``Hooks`` and
     ``hooks`` side by side, and only one of them is *root*. A hide rule keeps
     :func:`is_under`, so a name that folds to a hidden one is hidden too.
 
     shortcut: while either name does not exist yet, its folded name alone decides, as
-    in :func:`is_under`; enough until a caller judges a folder that is made later.
+    in :func:`is_under`; enough where a wrong yes only makes the mask stricter. A caller
+    that leaves something off the mask on a yes passes *strict*: two names spelled
+    differently, of which one exists, are then two entries.
     """
     if not is_under(path, root):
         return False
@@ -418,7 +420,16 @@ def is_inside_entry(path, root):
     try:
         return os.path.samefile(head, base)
     except OSError:
+        if strict and head != base:
+            return not (os.path.lexists(head) or os.path.lexists(base))
         return True
+
+
+def is_entry(path, named):
+    """Whether *path* is the entry *named* itself, and not its case sibling."""
+    return os.path.normcase(path) == os.path.normcase(named) and is_inside_entry(
+        path, named, strict=True
+    )
 
 
 def program_folders(plan):
@@ -552,7 +563,7 @@ def read_only_keeping(label):
 
 
 def exposed_by_plans(folder):
-    """Every file a plan in *folder* exposes, normalised for comparison.
+    """Every file a plan in *folder* exposes, as spelled (:func:`is_entry` compares them).
 
     A session's exposed files (its MCP hand-off file, ``known_hosts``) sit inside
     folders every other masked session hides. Each launcher therefore keeps readable
@@ -577,7 +588,7 @@ def exposed_by_plans(folder):
             continue
         files = plan.get("expose") if isinstance(plan, dict) else None
         if isinstance(files, list) and _abs_list(files):
-            exposed.update(os.path.normcase(os.path.normpath(_plain(path))) for path in files)
+            exposed.update(os.path.normpath(_plain(path)) for path in files)
     return exposed
 
 
@@ -916,8 +927,10 @@ class Mask:
         self._plan_stamp_due = clock() + PLAN_REFRESH_S
         #: Where the gateway keeps the plans of every live masked spawn.
         self._plan_folder = os.path.dirname(plan_path) if plan_path else None
-        self._own_expose = {os.path.normcase(os.path.normpath(p)) for p in plan.get("expose", [])}
+        #: The exposed files, as spelled, and their folded names, which a walk asks first.
+        self._own_expose = {os.path.normpath(p) for p in plan.get("expose", [])}
         self._expose = set(self._own_expose)
+        self._expose_names = {os.path.normcase(p) for p in self._expose}
         #: The plan files the exposed set was last read from, as (name, mtime) pairs;
         #: ``False`` until the first read, ``None`` for a folder that cannot be listed.
         self._plans_seen: object = False
@@ -934,7 +947,6 @@ class Mask:
         ]
         #: The policy files the governance variables name, as spelled (:meth:`_ceiling_held`).
         self._ceiling_paths = [os.path.normpath(p) for p in plan.get("ceiling", [])]
-        self._ceiling = {os.path.normcase(path) for path in self._ceiling_paths}
         self._state = state_folders(plan.get("state", []), environ, self._home)
         own_state = {_fold_loopback_admin_share(folder) for folder in self._state}
         self._other_state = [
@@ -1069,6 +1081,7 @@ class Mask:
             return  # The same plans as on the last tick: nothing to read again.
         self._plans_seen = seen
         self._expose = self._own_expose | exposed_by_plans(self._plan_folder)
+        self._expose_names = {os.path.normcase(p) for p in self._expose}
         # A file a plan stopped or started exposing can sit deep in a hidden folder.
         self._trees_due = 0.0
 
@@ -1164,10 +1177,11 @@ class Mask:
         return True
 
     def _hide_label(self, path, is_dir):
-        """A hidden folder is hidden; a file in it is, unless a live plan exposes it."""
-        if not is_dir and os.path.normcase(path) in self._expose:
-            return EXPOSE
-        return HIDE
+        """A hidden folder is hidden; a file in it is, unless a live plan exposes that
+        very file (:func:`is_entry`)."""
+        if is_dir or os.path.normcase(path) not in self._expose_names:
+            return HIDE
+        return EXPOSE if any(is_entry(path, exposed) for exposed in self._expose) else HIDE
 
     def _hide_path(self, path, failed=None, deep=True):
         """Hide *path* and what is below it. Raises ``OSError``; a path that is not
@@ -1223,7 +1237,9 @@ class Mask:
                 # written. Labelling through it would mark whatever it points at.
                 raise OSError(0, "the hidden path is a link")
         except OSError as exc:
-            spared = exc.errno == _ERROR_ACCESS_DENIED and os.path.normcase(path) in self._ceiling
+            spared = exc.errno == _ERROR_ACCESS_DENIED and any(
+                is_entry(path, policy) for policy in self._ceiling_paths
+            )
             if not spared or not self._ceiling_held(path, leaf=True):
                 raise
 
@@ -1248,7 +1264,11 @@ class Mask:
             target = os.path.realpath(link)
         except OSError:
             return False
-        return any(is_under(target, hidden) for hidden in self._hide)
+        return self._is_hidden(target)
+
+    def _is_hidden(self, path):
+        """Whether *path* is a hidden path, or inside one, and not at its case sibling."""
+        return any(is_inside_entry(path, hidden, strict=True) for hidden in self._hide)
 
     def _write_label(self, path, _is_dir):
         """Everything in a write folder is writable, but a hidden path inside it, also
@@ -1263,9 +1283,11 @@ class Mask:
         answer, and a project start is never refused for it.
         """
         hidden = os.path.normcase(_fold_loopback_admin_share(path)) in self._hidden
-        if hidden:
-            return None
         read_only = any(is_inside_entry(path, folder) for folder in self._kiro_read_only)
+        # A hidden path's case sibling is not made writable either, but in a Kiro folder
+        # it keeps Low out like the rest of it.
+        if hidden and (not read_only or self._is_hidden(path)):
+            return None
         return EXPOSE if read_only else WRITABLE
 
     def _make_kiro_folders(self):
@@ -1282,7 +1304,7 @@ class Mask:
             held = any(is_inside_entry(folder, root) for root in write)
             if folder not in self._kiro_hooks and not held:
                 continue
-            if any(is_under(folder, hidden) for hidden in self._hide):
+            if self._is_hidden(folder):
                 continue
             if not held:
                 try:
@@ -1347,7 +1369,7 @@ class Mask:
         for hooks in self._kiro_hooks:
             if any(is_inside_entry(hooks, folder) for folder in writes):
                 continue  # Its write folder's walk has labelled it.
-            if any(is_under(hooks, hidden) for hidden in self._hide):
+            if self._is_hidden(hooks):
                 continue
             try:
                 held = open_entry(self._kernel32, hooks)
