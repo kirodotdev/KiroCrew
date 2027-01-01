@@ -13323,7 +13323,8 @@
         "ask_kiro_crew_mac_app_on": "已在 Mac 桌面应用中开启",
         "ask_kiro_crew_setup": "打开 Computer Use",
         "decision_cards": "决定卡片",
-        "wecom_v2": "给每个 Bot 独立的企业微信 Bot ID 和完整的企业微信工具"
+        "wecom_v2": "给每个 Bot 独立的企业微信 Bot ID 和完整的企业微信工具",
+        "bot_channels_tab": "Bot 卡片上的渠道标签页"
       },
       "kasBundleCard": {
         "installed": "内置引擎 {{version}}",
@@ -21135,7 +21136,25 @@
       "bot_channels_wecom_add": "添加",
       "bot_channels_status_connecting": "正在连接企业微信。",
       "bot_channels_status_inbox_unreadable": "未连接：这个连接保存的消息无法读取，正在重试。",
-      "bot_channels_status_bot_id_changed": "未连接：这个 Bot ID 是在本页之外修改的。在这里重新输入 Bot ID，或给手写的条目换一个新名称。"
+      "bot_channels_status_bot_id_changed": "未连接：这个 Bot ID 是在本页之外修改的。在这里重新输入 Bot ID，或给手写的条目换一个新名称。",
+      "bot_channels_tab": "渠道",
+      "bot_channels_hears_nobody": "已连接，还没有人能找它",
+      "bot_channels_add_person": "添加人",
+      "bot_channels_everyone": "这些频道里的所有人",
+      "bot_channels_remove_item": "移除 {{name}}",
+      "bot_channels_chosen": "选定的频道",
+      "bot_channels_all": "所有频道",
+      "bot_channels_add_channel": "添加频道",
+      "bot_channels_add_channel_hint": "先邀请应用：在频道里输入 /invite @ 加应用名称。复制频道 ID：点击频道名称，滚动到 About 底部。",
+      "bot_channels_all_title": "在应用所在的所有频道都能找它？",
+      "bot_channels_err_last_channel": "至少留一个频道，或选择“所有频道”。",
+      "bot_channels_settings": "连接设置",
+      "bot_channels_saved": "已保存",
+      "bot_channels_not_set": "未设置",
+      "bot_channels_people_none": "还没有人能找它。",
+      "bot_channels_people_none_pending": "名单上没有人。连接用上这些设置后才生效。",
+      "bot_channels_all_body": "这会清空选定的频道。",
+      "bot_channels_reach_title": "谁能找它"
     },
     "tasksCapacityCard": {
       "title": "任务与容量",

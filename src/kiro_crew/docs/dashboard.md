@@ -647,6 +647,8 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
   one connection all Bots share. With this on, you can enter a separate Bot ID for each Bot.
 - **Bot messaging**: Channels and DMs where your bots and people talk. Restart Kiro Crew after
   turning it on or off.
+- **Channels tab on a Bot's card**: A Bot's chat app connections move from its Profile tab to a
+  Channels tab, with a page for each one. Nobody can reach a new connection until you add a person.
 - **Explore**: Adds Explore to the top bar: features to try and your progress. A new chat can also
   show a Try today card. Both also need the Explore switch under Settings → General.
 - **Ask Kiro Crew**: Lets the Mac desktop app open a small panel over the app you are using, where

@@ -13667,7 +13667,8 @@
         "ask_kiro_crew_mac_app_on": "Mac ডেস্কটপ অ্যাপে চালু",
         "ask_kiro_crew_setup": "Computer Use খোলো",
         "decision_cards": "সিদ্ধান্ত কার্ড",
-        "wecom_v2": "প্রতিটি Bot-কে নিজের WeCom Bot ID আর সব WeCom টুল দাও"
+        "wecom_v2": "প্রতিটি Bot-কে নিজের WeCom Bot ID আর সব WeCom টুল দাও",
+        "bot_channels_tab": "Bot-এর কার্ডে চ্যানেল ট্যাব"
       },
       "kasBundleCard": {
         "installed": "বিল্ট-ইন ইঞ্জিন {{version}}",
@@ -21643,7 +21644,25 @@
       "bot_channels_wecom_add": "যোগ করো",
       "bot_channels_status_connecting": "WeCom-এর সঙ্গে যুক্ত হচ্ছে।",
       "bot_channels_status_inbox_unreadable": "যুক্ত নয়: এই সংযোগের সেভ করা মেসেজ পড়া যাচ্ছে না। আবার চেষ্টা হচ্ছে।",
-      "bot_channels_status_bot_id_changed": "যুক্ত নয়: এই Bot ID এই পেজের বাইরে বদলানো হয়েছে। এখানে আবার Bot ID দাও, অথবা হাতে লেখা এন্ট্রিকে নতুন নাম দাও।"
+      "bot_channels_status_bot_id_changed": "যুক্ত নয়: এই Bot ID এই পেজের বাইরে বদলানো হয়েছে। এখানে আবার Bot ID দাও, অথবা হাতে লেখা এন্ট্রিকে নতুন নাম দাও।",
+      "bot_channels_tab": "চ্যানেল",
+      "bot_channels_hears_nobody": "সংযুক্ত, এখনও কেউ একে পায় না",
+      "bot_channels_add_person": "মানুষ যোগ করো",
+      "bot_channels_everyone": "এই চ্যানেলগুলোর সবাই",
+      "bot_channels_remove_item": "{{name}} সরাও",
+      "bot_channels_chosen": "বেছে নেওয়া চ্যানেল",
+      "bot_channels_all": "সব চ্যানেল",
+      "bot_channels_add_channel": "চ্যানেল যোগ করো",
+      "bot_channels_add_channel_hint": "আগে অ্যাপকে আমন্ত্রণ জানাও: চ্যানেলে /invite @ আর অ্যাপের নাম লেখো। চ্যানেল ID কপি করতে নামে ক্লিক করে About-এ নিচে যাও।",
+      "bot_channels_all_title": "অ্যাপ যে চ্যানেলে আছে সবগুলো ব্যবহার করবে?",
+      "bot_channels_err_last_channel": "একটি চ্যানেল রাখো, নয়তো সব চ্যানেল বেছে নাও।",
+      "bot_channels_settings": "সংযোগের সেটিংস",
+      "bot_channels_saved": "সংরক্ষিত",
+      "bot_channels_not_set": "সেট করা নেই",
+      "bot_channels_people_none": "এখনও কেউ একে পায় না।",
+      "bot_channels_people_none_pending": "তালিকায় কেউ নেই। সংযোগ এই সেটিংসে চললে এটি কার্যকর হবে।",
+      "bot_channels_all_body": "এতে বেছে নেওয়া চ্যানেলগুলো খালি হবে।",
+      "bot_channels_reach_title": "কারা একে পেতে পারে"
     },
     "tasksCapacityCard": {
       "title": "কাজ ও সামর্থ্য",

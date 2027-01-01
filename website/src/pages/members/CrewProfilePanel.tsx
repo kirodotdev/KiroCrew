@@ -1,6 +1,6 @@
 import { createContext, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode, type Ref } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
-import { AlarmClock, Brain, ChevronLeft, ChevronRight, Coins, Copy, Download, FolderOpen, Goal, IdCard, NotebookPen, Pencil, RotateCcw, Route, X } from 'lucide-react'
+import { AlarmClock, Brain, ChevronLeft, ChevronRight, Coins, Copy, Download, FolderOpen, Goal, IdCard, Link2, NotebookPen, Pencil, RotateCcw, Route, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { MemberRosterRow } from '../../api/client'
 import { crewDisplayName } from '../../components/AgentSelector'
@@ -21,10 +21,14 @@ import { uiLocation } from '../../uiLocations/uiLocation'
 import { useGuideRevealScope } from '../../guide/GuideRevealScope'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { escapeFromAnotherDialog } from '../../components/chat-input/escapeOwners'
+import { usePreviewFlag } from '../../hooks/usePreviewFlag'
+import { PREVIEW_BOT_CHANNELS_TAB } from '../../utils/previewFlags'
 
 /** The card's four tabs, in strip order (crewmate-panel IA sketch). */
 export const PROFILE_TABS = ['sessions', 'schedule', 'goals', 'profile'] as const
 export type ProfileTab = (typeof PROFILE_TABS)[number]
+/** The tabs the card can show: the four, and Channels while `channelsTabBody` is set. */
+type CardTab = ProfileTab | 'channels'
 /** The head face's side. Exported so the page's face flight can render its
  *  copy at this size (the larger of the two faces, so the pill-sized end is a
  *  scale-down and never a blurry scale-up). */
@@ -145,6 +149,11 @@ export interface CrewProfilePanelProps {
   /** The Bot's Channels group (BotChannelsSection), under the doors: the owner's
    *  only, and empty unless the Channel servers preview is on. */
   channelsBody?: ReactNode
+  /** The Bot's Channels tab (BotChannelsTab), between Goals and Profile. The card
+   *  shows it, and not `channelsBody`, while the Channels tab preview is on, so the
+   *  connections are never editable in two places. Its pages push over the card
+   *  through `ProfilePagePushContext`. */
+  channelsTabBody?: ReactNode
   onClose: () => void
   /** Runs a pushed-page back action through the host's draft guard. */
   onRequestBack: (proceed: () => void) => void
@@ -219,7 +228,8 @@ function Tile({ icon, tone, label, value, title, onClick, testId }: {
 export default function CrewProfilePanel(p: CrewProfilePanelProps) {
   const { t } = useTranslation()
   const reduce = useReducedMotion()
-  const [tab, setTab] = useState<ProfileTab>(p.initialTab ?? PROFILE_TABS[0])
+  const [tab, setTab] = useState<CardTab>(p.initialTab ?? PROFILE_TABS[0])
+  const channelsTab = usePreviewFlag(PREVIEW_BOT_CHANNELS_TAB) && !!p.channelsTabBody
   // The guide's reveal scope for the Profile tab: a `ui.show` step that
   // selects it completes the moment the tab is current.
   useGuideRevealScope('members.profile-tab', tab === 'profile')
@@ -321,12 +331,14 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
 
   // Strip order = PROFILE_TABS: the work first (what the crewmate is doing,
   // when it wakes, what it is after), the identity card last.
-  const tabs: Array<TablistTab<ProfileTab>> = [
+  const tabs: Array<TablistTab<CardTab>> = [
     { key: 'sessions', label: t('pages.membersPage.profile_sessions_tab'), icon: <Route size={15} aria-hidden="true" /> },
     { key: 'schedule', label: t('pages.membersPage.schedules_tab'), icon: <AlarmClock size={15} aria-hidden="true" /> },
     { key: 'goals', label: t('pages.membersPage.profile_goals_tab'), icon: <Goal size={15} aria-hidden="true" /> },
+    ...(channelsTab ? [{ key: 'channels' as const, label: t('pages.membersPage.bot_channels_tab'), icon: <Link2 size={15} aria-hidden="true" /> }] : []),
     { key: 'profile', label: t('pages.membersPage.profile_tab'), icon: <IdCard size={15} aria-hidden="true" /> },
   ]
+
   const openTabPage = useCallback((title: string, onPop: () => void, at = 0) => {
     const stack = tabPagesRef.current
     // A depth past the top lands on the top: a stack has no holes.
@@ -348,7 +360,14 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
     openerRef.current = stack[level].opener
     setTabStack(stack.slice(0, level))
   }, [setTabStack])
-  const selectTab = (next: ProfileTab) => {
+  // The Channels tab went away (the preview turned off) while it was open: its
+  // pages go with it, so none is left blank over Profile.
+  useEffect(() => {
+    if (tab !== 'channels' || channelsTab) return
+    setTab('profile')
+    if (tabPagesRef.current.length) setTabStack([])
+  }, [tab, channelsTab, setTabStack])
+  const selectTab = (next: CardTab) => {
     if (tab === 'goals' && next !== tab) p.onRequestBack(() => { popPage(); setTab(next) })
     // A Heartbeat, check-in or patrol write still in flight would be unmounted
     // by the switch and its failure lost: refuse the exit until it settles, as
@@ -526,7 +545,7 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
 
           {/* The shared pill rail: icons, and the selected tab's word. */}
           <div className="flex justify-center mb-4" data-testid="crew-profile-tabs">
-            <Tablist<ProfileTab>
+            <Tablist<CardTab>
               tabs={tabs}
               value={tab}
               onChange={selectTab}
@@ -611,7 +630,7 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
                   {p.canCopy && <Row icon={<Copy size={16} />} tone="info" label={t('pages.membersPage.copy_row')} sub={t('pages.membersPage.copy_row_sub')} onClick={() => push('copy')} testId="crew-profile-copy" />}
                   <ProfilePagePushContext.Provider value={pagePush}>{p.settingsBody}</ProfilePagePushContext.Provider>
                 </div>
-                {p.channelsBody}
+                {!channelsTab && p.channelsBody}
               </div>
             )}
             {tab === 'schedule' && (
@@ -638,6 +657,9 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
               </div>
             )}
             {tab === 'sessions' && p.sessionsBody}
+            {tab === 'channels' && channelsTab && (
+              <ProfilePagePushContext.Provider value={pagePush}>{p.channelsTabBody}</ProfilePagePushContext.Provider>
+            )}
             {tab === 'goals' && (
               <ProfileTabSwitchContext.Provider value={selectTab}>
                 <ProfilePagePushContext.Provider value={pagePush}>{p.goalsBody}</ProfilePagePushContext.Provider>
