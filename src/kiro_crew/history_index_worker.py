@@ -81,6 +81,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from kiro_crew.cli_log_files import GatewayLogFormatter
 from kiro_crew.config.resolution import NOT_UTF8_NOTICE
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -154,9 +155,10 @@ def _configure_child_logging(log_level: int) -> None:
     """
     root = logging.getLogger()
     if not root.handlers:
+        # Marked as the gateway marks its own: a detached gateway's stderr is gateway.log.
         handler = logging.StreamHandler(stream=sys.stderr)
         handler.setFormatter(
-            logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s", "%H:%M:%S")
+            GatewayLogFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s", "%H:%M:%S")
         )
         handler.addFilter(lambda r: not hasattr(r, NOT_UTF8_NOTICE))  # the gateway logs it itself
         root.addHandler(handler)
