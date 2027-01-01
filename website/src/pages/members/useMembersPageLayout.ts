@@ -8,6 +8,8 @@
  * a component's effects in registration order, so moving one is a behaviour
  * change even when every test of the moved code still passes.
  */
+import { useChatSlide } from './useChatSlide'
+import { useRosterFloat } from './useRosterFloat'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type SetStateAction } from 'react'
 import { isAssistantMember } from '../../lib/assistantMember'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
@@ -116,21 +118,18 @@ export function useMembersPageLayout({ rosterRead, teamsRead, activeName }: Memb
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [])
-  // The roster column is folded into the header's crewmate switcher while a
-  // thread is open (crewmate-panel IA), so it reserves no width then — unless
-  // the user pinned it back beside the thread from the switcher's "Show the
-  // full roster" action. The switcher lists crewmates only; team headers, New
-  // team, the star, the filters and the sort live on the roster column, and on
-  // desktop (where the thread's back control is hidden and a bare /members
-  // reopens a crewmate) this pin is the one way to reach them. It is kept per
-  // browser (ROSTER_PINNED_KEY), so the roster opens as it was last left, after
-  // a reload and in a new tab. A phone mount ignores it: its roster is a drawer
-  // with no pinned column, and a pin there would draw the roster as the whole
-  // page on the landing's first frame. Picking a row keeps the pin; the roster
-  // header's close control lifts it, and clicking the switcher chip sets it. A
-  // TEAM view is not folded: it draws no switcher and its Back is `md:hidden`,
-  // so on desktop the roster column is the only way out of
-  // `/members?team=<id>` and stays beside the pane there, pinned or not.
+  // The page has ONE Bot list, the roster card, in two modes. Pinned, it is a
+  // full-height column beside the thread. Otherwise, while a thread is open, it
+  // is put away in the header chip and reserves no width, and hovering the chip
+  // floats it over the chat (`useRosterFloat`). The mode is kept per browser
+  // (ROSTER_PINNED_KEY), so the list opens as it was last left, after a reload
+  // and in a new tab. A phone mount ignores it: its roster is a drawer with no
+  // pinned column, and a pin there would draw the roster as the whole page on
+  // the landing's first frame. Picking a row keeps the pin; the sidebar button
+  // in the card's header sets and lifts it, and a press on the chip sets it. A
+  // TEAM view is not put away: it draws no chip and its Back is `md:hidden`, so
+  // on desktop the column is the only way out of `/members?team=<id>` and stays
+  // beside the pane there, pinned or not.
   const [rosterPinned, setRosterPinned] = useState(() => !isMobile && readRosterPinned())
   // A desktop landing that has not opened its crewmate YET. The URL sync
   // effect (useMembersPageNavigation.ts) opens one on every desktop visit that names no team (the
@@ -166,25 +165,34 @@ export function useMembersPageLayout({ rosterRead, teamsRead, activeName }: Memb
   }, [reportRosterBar, isMobile, rosterBar])
   useLayoutEffect(() => (reportRosterBar ? () => reportRosterBar('roster') : undefined), [reportRosterBar])
   const rosterShown = !rosterFolded
-  // The switcher chip fades out while the pin holds (the column IS its list),
-  // so each of the two controls that flip the pin goes away under the press:
-  // the chip's footer action, and the column's own X. Each asks for focus to
-  // move to what replaced it -- the column's search, then the chip again --
-  // so a keyboard user is not dropped on the page body.
+  // True in the commit that pins or hides the list: that move is larger than a
+  // hover's, so the card runs it on a slower clock.
+  const pinnedBefore = useRef(rosterPinned)
+  const pinMoves = pinnedBefore.current !== rosterPinned
+  useEffect(() => { pinnedBefore.current = rosterPinned }, [rosterPinned])
+  // Pinning hides the chip and hiding hides the card, so each of the two takes
+  // the focused control with it. Focus moves to what replaced it -- the card's
+  // search, then the chip again -- so a keyboard user is not dropped on the
+  // page body.
   const rosterAsideRef = useRef<HTMLElement>(null)
-  const switcherSlotRef = useRef<HTMLDivElement>(null)
   const pinFocusRef = useRef<'roster' | 'chip' | null>(null)
+  const markChatFrom = useChatSlide(rosterAsideRef, rosterPinned)
   const setRosterPin = useCallback((pinned: boolean) => {
+    markChatFrom()
     pinFocusRef.current = pinned ? 'roster' : 'chip'
     safeSetItem(ROSTER_PINNED_KEY, pinned ? '1' : '0')
     setRosterPinned(pinned)
-  }, [])
+  }, [markChatFrom])
+  const rosterFloat = useRosterFloat({
+    enabled: rosterFolded && !!activeName && !isMobile, cardRef: rosterAsideRef,
+  })
+  const { chipRef } = rosterFloat
   useEffect(() => {
     const target = pinFocusRef.current
     pinFocusRef.current = null
     if (target === 'roster' && rosterPinned) rosterAsideRef.current?.querySelector('input')?.focus()
-    if (target === 'chip' && !rosterPinned) switcherSlotRef.current?.querySelector('button')?.focus()
-  }, [rosterPinned])
+    if (target === 'chip' && !rosterPinned) chipRef.current?.focus()
+  }, [rosterPinned, chipRef])
   const insetX = useSafeAreaSideX()
   const beside = panelSitsBeside({ winW: winW - insetX, rosterW: rosterShown ? roster.width : 0, isMobile })
   // On a phone the overlay must FILL its scrim. SidePanel's own mobile
@@ -267,7 +275,7 @@ export function useMembersPageLayout({ rosterRead, teamsRead, activeName }: Memb
 
   return {
     roster, isMobile, winW, rosterPinned, landingPending, rosterFolded, rosterBar, rosterShown, rosterAsideRef,
-    switcherSlotRef, setRosterPin, beside, panelFillWidth, overlayOpen,
+    setRosterPin, rosterFloat, pinMoves, beside, panelFillWidth, overlayOpen,
     setOverlayOpen, dockedOpen, setDockedOpen, panelVisible, showOpener,
   }
 }

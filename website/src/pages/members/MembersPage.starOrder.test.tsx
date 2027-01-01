@@ -185,6 +185,8 @@ describe('Bots panel starred order', () => {
   })
 
   it('Alt+ArrowDown moves a starred row through the dock\'s writes, and the dock shows the same order', async () => {
+    // Pinned: put away in the chip the roster takes no focus.
+    localStorage.setItem('mc-members-roster-pinned', '1')
     await renderPage(ROSTER, { dock: true })
     rowButton('dune').focus()
     altArrow('dune', 'ArrowDown')

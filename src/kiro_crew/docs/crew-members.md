@@ -94,12 +94,12 @@ is the first switch under [Proactive](#proactive) on the Bot's
 is doing (working, needs you, last turn failed, on watch), with the state named
 when you point at it. The choice is saved on this browser only.
 
-On a wide screen, opening a chat on the Bots page folds the roster into the
-switcher at the top of the thread. Point at the switcher (or Tab onto it) to
-see the Bot list; press ArrowDown to search it. Click the switcher, or choose
-**Show the full roster** in its list, to bring the column back beside the chat.
-This browser remembers it: the roster stays open after a reload and in new tabs
-until you close it with its own close button.
+On a wide screen, opening a chat on the Bots page puts the roster away into a
+chip at the top of the thread. Point at the chip (or Tab onto it) and the roster
+comes out over the chat; move away and it goes back. Press ArrowDown to search
+it. The sidebar button at the top of the roster keeps it open beside the chat,
+and the same button hides it again; a click on the chip also keeps it open.
+This browser remembers which one you chose, after a reload and in new tabs.
 
 ## The standing thread
 

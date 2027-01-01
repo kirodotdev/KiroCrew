@@ -1982,7 +1982,7 @@ claimed, so it never loops, and the composer stays usable.
 every other outcome show nothing -- introduces Bot itself before the greeting
 (`pages/members/MateEntrance.tsx`, driven from `useMembersPageThread` through
 `useFirstGreeting`'s `onStarted`). The header pill's face slot, Bot's roster
-row and its face in the folded roster's switcher chip hold their face unpainted
+row and its face in the roster's header chip hold their face unpainted
 (box kept, so nothing shifts); Bot's face appears
 large (150px) at the centre of the thread column with a one-line speech bubble --
 "Hi! I'm your first Mate." while Bot is the only Bot on the roster, "Hi! I'm
@@ -2119,7 +2119,7 @@ a resumed Bot still holds a worker), and each schedule the pause skips
 (`CrewScheduleList`'s `botPaused`: a listed job whose agent sequence does not run
 several agents; a script or command job ignores its sequence) reads **Paused**
 with no next run and is never Up next; a running one keeps **Running**.
-The Bots page row (`CrewmateRowBody`, roster and switcher) shows a **Paused** chip
+The Bots page row (`CrewmateRowBody`) shows a **Paused** chip
 where the Stopped chip sits, from the row's `paused: true` (`GET /api/members`, in
 memory, omitted otherwise). The notice row Pause writes on the thread carries
 `meta.bot`, and its fallback text (for a linked channel's mirror and SSE readers)
@@ -2299,7 +2299,7 @@ point the user at the Goals tab. A spec that cannot be read keeps the
 with-tools wording.
 
 The primary New Bot action (the header **+** menu's one row, the empty
-roster's hero and the switcher's New Bot) opens the
+roster's hero and its "+" menu's New Bot) opens the
 `NewCrewmateDialog` as a modal: one card headed **New Bot** with the avatar tile, a
 **Name** field under its own visible label, an **Advanced settings** row, and
 **Create**; no line under the name explains what happens after
@@ -2599,12 +2599,14 @@ deliberately, reviews that as a behaviour change, and edits the order pin. New w
 | `useMembersPageRoster.ts` | the roster read and its projection merge; per-row live readings (unread, patrol, on watch = monitor OR heartbeat, needs-you, goal); applying the filters to the held order (`sortedMembers`) and the filter menu's tallies, which need those readings |
 | `MembersPageRoster.tsx` | the roster column (header and add menu, search, filter menu, chip, team groups, resize grip) and the roster view state: presence, the open Bot's projected record and DM identity (`activeRoster`, `activeView`, `crewmateIdentity`), the persisted filters and sort with the question they ask (`rosterFilterQuery`) and the population it lists, starring, the display order (starred rows first, then the held order) |
 | `MembersPageRosterRows.tsx` | `MemberRow` (one roster row, reading its own `roster` projection, drawn through `CrewmateRowBody` plus the star; a plain click on the open Bot's row shows or hides the side panel through the open chat's session-row gesture, `lib/reclickPanelToggle.ts`, on desktop and not over the New crewmate card or a failed open, and while that click would toggle the row carries the session row's tooltip, `reclickPanelTitle`) and `CrewmateEmptyHero` (the empty roster's call to action) |
-| `CrewmateRowBody.tsx` | the one Bot row the full roster and the switcher's options share: the face with its presence dot and on-watch ring, the name with the goal mark at the row's top-right corner, the status line (`Stopped` chip, preview; an sr-only "On watch"), and the right-edge needs-you and unread marks, all read off one `MemberSignals` |
+| `CrewmateRowBody.tsx` | the body of a roster row: the face with its presence dot and on-watch ring, the name with the goal mark at the row's top-right corner, the status line (`Stopped` chip, preview; an sr-only "On watch"), and the right-edge needs-you and unread marks, all read off one `MemberSignals` |
 | `useMembersPageCrewEditor.ts` | the in-place `CrewEditorDialog`: its registry reads, the admitted-roster latch, the unsaved and in-flight stakes |
 | `useMembersPageTeams.ts` | the team read, collapsed groups, the team dialog, and the team view (open, close, grouping) |
 | `useMembersPageLayout.ts` | column placement: roster width, pin and fold; the phone top bar; the side panel docked or overlaid |
 | `useMembersPageDrawers.ts` | the phone roster drawer, the side panel slide, the swipe bindings |
 | `MembersPageThread.tsx` | the open thread (open POST, first greeting, Fresh start, reconnect, confirmed slot), its on-screen readings (pill activity, header insets, greeting card, read marking) and the thread column |
+| `useRosterFloat.ts` | the roster's floating mode: when it comes out of the header chip, what holds it, and the two lengths its CSS moves between |
+| `useChatSlide.ts` | the chat's slide when the roster is pinned or hidden, on the roster card's clock |
 | `MembersPageThreadHeader.tsx` | the floating DM header: switcher chip, back control, identity pill, panel opener |
 | `MembersPageProfile.tsx` | the Profile card: open, close and placement (`requestCloseProfile`; `togglePanel` and the `toggle-activity-panel` listener that folds the card when the panel is revealed, plus the drop of a roster re-click's toggle still waiting when the open Bot changes or the page goes), the Schedules draft and its guard, the About line's first-goal read (`profileGoalsQuery`), the face flight with the page's reduced-motion reading, the card's clock, the card render with its Goals tab |
 | `MembersPageSidePanel.tsx` | the SidePanel binding to the confirmed slot and its render; the Sessions list and Schedules retention state declared in its stretch of the hook order |
@@ -2647,80 +2649,92 @@ pieces sit in different owners:
 
 ### Bot conversation layout: switcher, Profile, Dashboard, Files
 
-When a Bot conversation is open, the standing roster is hidden at every
-desktop width and the thread receives that space. `CrewmateSwitcher` replaces it
-in the thread header: the closed Glass chip stacks up to three faces and ends in
-a chevron. The page's name (`pages.membersPage.title`, "Bots") is the
-chip's accessible name and slides into view on hover, keyboard focus or while
-the list is open (a `grid-cols-[0fr]` to `[1fr]` column, cut under reduced
-motion); it is not drawn at rest, and neither is the roster count:
-what the page is and how big the crew is are not what a reader comes to this
-corner for. The action ("Switch bot", `pages.membersPage.switch_crewmate`) is the tooltip.
-Its popover lists the roster's own population, not every Bot: the rows
-`listedByDefault` keeps (chatted-with, starred, Bot, created by the person,
-and `default` once the person messaged it) plus the
-open Bot (`rosterPopulation`), the same rule the roster column reads, so
-the chip can never disagree with the column. A typed search decides alone and
-falls back to the full roster, so a hidden row -- a background or app-driven
-crew, a sync-generated template nobody has chatted with -- is reached by typing
-exactly as from the column's search (`rosterShows`). It marks the current one,
-switches
-the thread through the existing verified `openMember` path, and opens the same
-`NewCrewmateDialog` as the roster's create entry. The stacked faces are the OTHER
-Bots' in roster order — the open Bot's face is already the identity
-pill beside the chip, and a second copy there read as a duplicate rather than as
-the rest of the crew; it joins the stack only when it is the whole roster, so the
-chip never draws empty. Below `md`, the roster remains the first level and the
-thread's Back control returns to it.
+The page has ONE Bot list, the roster card (`MembersPageRosterColumn`), and while
+a Bot conversation is open it has two modes at desktop width, named by the card's
+`data-mode`:
 
-The switcher lists Bots only. Team headers (and the team view they open),
-the per-crew star, the filters and the sort live on the roster
-column, and on desktop nothing else reaches them once a DM is open (the Back
-control is `md:hidden` and a bare `/members` reopens a Bot). So the
-popover's footer carries a second action beside **New Bot**: **Show the
-full roster** (`roster_show`) pins the roster column back beside the thread.
-A click (or Enter) on the chip itself does the same (#56353), so the chip's
-own press opens the column; hovering it, or Tabbing onto it, shows the list
-as a popover without moving focus (`useHoverIntent`), and ArrowDown opens the
-list with focus in its search, also when hover or Tab already shows it.
-Focus moving into a hover-opened list holds it open until it is dismissed.
-While a guide step waits for this list to open (`menu:members.switcher`, the
-New Bot and Import from file guides), a click on the chip opens the list
-instead and holds it up, and hover stands down, so only the press finishes the
-step. On a phone (where a channel header can host the switcher) the page passes
-no `onShowRoster`, so a tap opens the list; a press on a list hover or Tab
-shows holds it and focuses its search. Every close, the chip's roster press
-included, clears the search. The pin (`rosterPinned`) is kept per browser,
-under `mc-members-roster-pinned` in localStorage, so the roster opens as it
-was last left after a reload and in a new tab; the roster header's close
-control (`member-roster-hide`) lifts it the same way. The old Settings →
-Display → Sidebar switch "Keep the roster open on the Bots page" and the
-popover's "Always keep it open" link are gone: `useMembersPageLayout` reads
-their key (`mc-members-roster-keep-open`) once, pins the roster when it was
-on and no pin is saved yet, and drops it; a tab still holding the old
-sessionStorage pin carries it over the same way. A phone mount ignores the pin:
-below `md` the roster is a drawer with no pinned column, and a pin at mount
-would draw the roster as the whole page on the landing's first frame. While pinned the aside is `hidden
-md:flex` (still folded below `md`, where Back is the way), it reserves its width
-again for `panelSitsBeside`, and its resize handle returns. The switcher chip
-fades out in place (`opacity-0 invisible`, 200ms, a cut under reduced motion)
-while the pin holds: the open column is the list it folds, so a second copy
-beside the identity pill only repeated it, and its kept box holds the identity
-pill where it was. The chip's footer therefore only ever offers **Show the full
-roster**. Picking a row from the pinned roster switches the thread and keeps the
-pin, and the roster header carries its own close control (`member-roster-hide`,
-`md+` only, shown only while pinned beside a thread) that lifts it and fades the
-chip back. Each of those two controls disappears under its own press, so focus
-moves to what replaced it: the column's search on pin, the chip on close. A TEAM view is not folded: `TeamView` draws no
-switcher and its Back is `md:hidden`, so on desktop the roster column is the only
-way out of `/members?team=<id>`, and the aside is `hidden md:flex` there whether
-or not the pin is set (the pre-switcher behaviour); the pin's close is withheld in
-a team view because lifting the pin would change nothing on screen. A failed
+| Mode | Where the card is | How it gets there |
+|---|---|---|
+| `hidden` | put away in the header chip; `inert`, no width reserved | the card's sidebar button, or leaving the floating card |
+| `floating` | over the chat, out of the chip's own place; as tall as its rows need, at most 85% of the column, then it scrolls | hover, Tab onto the chip, ArrowDown, the "+N" unread pill |
+| `pinned` | a full-height column; the chat makes room | the same sidebar button, or a press on the chip |
+
+It is the same element throughout, so everything the roster has is in both modes:
+search, filters and sort, team headers, stars and their drag, channels, the
+Bots on the user's other crews, the pause menu and the "+" menu (New Bot, Import
+from file). Until this, hover showed a second, smaller list with its own rows,
+search and footer (#56353, built in #56391).
+
+`CrewmateSwitcher` is the chip: a closed Glass chip that stacks up to three
+faces and ends in a chevron. It holds no list and has no hover step of its own (no
+word slides in, no tint): hover has one step, the roster. Its accessible name is
+the page's name (`pages.membersPage.title`, "Bots"); the action ("Switch bot",
+`pages.membersPage.switch_crewmate`) is the tooltip; `aria-expanded` says whether the
+roster floats. The stacked faces are the OTHER Bots' in roster order, from the
+roster's own population (`rosterPopulation`), so the chip never shows a Bot the
+roster keeps hidden: the open Bot's face is already the identity pill beside the
+chip. It joins the stack only when it is the whole roster, so the chip never draws
+empty.
+
+`useRosterFloat` owns the floating mode:
+
+- **Opening and leaving.** Hover opens it after `FLOAT_OPEN_MS` (160 ms: a pointer
+  crossing the chip at 600px/s opens nothing) and leaving closes it after
+  `FLOAT_CLOSE_MS` (120 ms), through `useHoverIntent`. Hover and Tab move no focus;
+  ArrowDown floats it with the focus in its search. While the chip has the keyboard
+  focus under the card, the card wears the focus ring.
+- **Held.** While its search has the focus, a menu or dialog it opened is up, or a
+  starred row is being dragged, the pointer leaving does not take it away. A press
+  outside does, and Escape does (the menu's or dialog's own Escape first), with the
+  focus back on the chip.
+- **Ending.** Picking a Bot, a channel or a team puts it away. A search ends when the
+  card is put away; the filters and the sort stay.
+- **The press.** The card comes out over the chip, so a press that lands just after
+  hits the card's title; floating, the title pins too. The chip and the card never
+  both take a press: the one that is leaving is `inert` from the first frame.
+- **A guide step** that waits for the roster (`members.roster`, revealed by
+  `members.switcher`) asks for a press, and hover stands down for it.
+
+The sidebar button (`member-roster-hide`) sits at the right end of the card's header in
+both modes and wears the app's panel glyphs: `roster_show` "Keep the roster open"
+while floating, `roster_hide` "Hide the roster" while pinned. Each of the chip and the
+button goes away under its own press, so focus moves to what replaced it: the
+roster's search on pin, the chip on hide. The mode (`rosterPinned`) is kept per
+browser, under `mc-members-roster-pinned` in localStorage, so the roster opens as it
+was last left after a reload and in a new tab. The old Settings switch "Keep the roster
+open on the Bots page" is gone: `useMembersPageLayout` reads its key
+(`mc-members-roster-keep-open`) once, pins the roster when it was on and no pin is
+saved yet, and drops it; a tab still holding the old sessionStorage pin carries it over
+the same way.
+
+**Motion.** Chip, card and chat share one clock (`rosterClock`: 300 ms for a pin or a
+hide, 200 ms for a hover, one ease-in-out curve). The card grows out of the chip's own
+rect (`clip-path`, measured into `--chip-*`) and its height runs between what
+the rows need (`--roster-need-h`) and the full column. The chat does not change width
+frame by frame: the column takes its final width at once and what is centred in it
+(`CHAT_SLIDE`: the header pill, the notices, the thread) slides there by transform
+(`useChatSlide`), which reads its duration and curve off the card. Its heavy
+width-dependent work is held until it lands (`beginPanelSlide`, as for a dragged side
+panel). Two opposite moves that keep an element in place (a margin and a translate) are
+never both animated: the browser runs them on different threads, and the card jumped
+sideways at full speed. Reduced motion cuts all of it. An open channel has no slide: it
+takes its new place at once.
+
+**Phone.** Below `md` the roster is the drawer over the chat and there is no chip, except
+in an open channel's header, which hosts it (`BotMessagingSwitcherSlot`); a press there
+slides the drawer in. A phone mount ignores the pin: a pin at mount would draw the
+roster as the whole page on the landing's first frame.
+
+A TEAM view does not put the roster away: `TeamView` draws no
+chip and its Back is `md:hidden`, so on desktop the roster column is the only
+way out of `/members?team=<id>`, and it stands there whether or not the pin is set;
+the sidebar button is withheld in a team view because lifting the pin would change
+nothing on screen. A failed
 post-create roster re-read with no Bot open also keeps the aside `hidden
 md:flex`: `rosterShown` reserves its desktop width, so hiding the aside there
 would leave a blank reserved column beside the retry notice. The roster column
 carries roster-read, patrol-registry, default-crewmate, team-read, and roster
-action failure notices. While a DM folds that column away, the visible main
+action failure notices. While a DM puts that column away, the visible main
 column repeats those notices above the thread; those copies withhold the agent
 hand-off because Profile may hold an unsaved schedule draft. Pinning the roster
 back hides the duplicate main-column copies at `md+`. The team pane separately
@@ -2742,17 +2756,12 @@ permission refusal (`isPermissionRefusal`: a guest session refused an
 owner-only read, `403 owner_only`) is never re-read, since it answers the same
 every time and each ask adds a denial row to the security event log.
 
-Because a bare `/members` reopens a Bot, the folded roster is the desktop
-norm, so the switcher also carries the live per-crewmate signals the roster column
-would. The page hands it the same `signalsOf` resolver its roster status filters
-read (`MemberSignals`: running / needsYou / unread / patrolling / goal) and the
-same `automationOf`, so a cue here can never disagree with the filter that counts
-it. Each popover row IS the roster row: both render `CrewmateRowBody`
-(`website/src/pages/members/CrewmateRowBody.tsx`), so what a state looks like is
-decided once. Before that the two rows were hand-written twice and had drifted
-(the switcher's unread dot was accent while the roster's was `ok`, its second line
-was "Working" / the agent template while the roster's was the preview, and only
-the roster drew the on-watch mark). The shared row: the `CrewMonitoredAvatar`
+Each roster row reads the same `signalsOf` resolver the roster's status filters read
+(`MemberSignals`: running / needsYou / unread / patrolling / goal) and the same
+`automationOf`, so a cue can never disagree with the filter that counts it, and the
+chip reads it too. The row is `CrewmateRowBody`
+(`website/src/pages/members/CrewmateRowBody.tsx`), where what a state looks like is
+decided once. The row: the `CrewMonitoredAvatar`
 face with the `ok` presence dot on its corner while working (no "Working" word:
 presence rides the dot) and the on-watch ring; the name with the **goal mark** at
 the row's top-right corner, a named `Goal` glyph (`row_goal` "Has a goal") drawn
@@ -2764,12 +2773,9 @@ the right-edge marks, a `warn` needs-you dot plus its `aria-hidden` word
 `ok` unread dot (`unread_message`). The dots are named images, so the state is in
 the option's accessible name. **On watch** is the ring alone, visibly: the
 `loop_on` word is an sr-only span in the status line so the state is still spoken.
-The switcher's option draws no check mark: the open Bot is already the row
-with `aria-selected` and the accent-subtle fill, and it is **pinned first** in the
-list (the rest keep the roster's order), so its place says which one is open. The
-host owns the chrome around the shared row: the roster's star and team indent, the
-switcher's `role=option`. Test ids are the shared row's with the host's prefix
-(`member-*`, `crewmate-switcher-row-*`).
+The open Bot is the row with `aria-current` and the accent-subtle fill, and a long
+roster comes out scrolled to it. `MemberRow` owns the chrome around the row body: the
+star and the team indent. Test ids are prefixed `member-`.
 
 On watch has two sources and one reading (`isLoopOn`, in useMembersPageRoster.ts):
 an active monitor on the Bot's own slot (`isAutomationActive` over the live
@@ -2795,12 +2801,8 @@ The closed chip shows a small `warn` needs-you dot over the face stack, and adds
 that label to its accessible name, only while a Bot OTHER than the open one
 needs you: the open Bot's parked turn is already on screen in its thread.
 The dot is absolutely placed, so the chip's width is the same with and without it.
-Working and unread elsewhere never light the chip. With no resolver passed, a row
-shows only its own `running`, `heartbeat_on` and `has_goal` flags and the chip
-stays quiet. The full roster's rows (`MemberRow`, shown while pinned or with no
-thread open) are the same `CrewmateRowBody` read through the same `signalsOf`
-resolver, so the full roster, the folded switcher and the status filter never
-disagree about who is parked on a question, on watch, or holding a goal.
+Working and unread elsewhere never light the chip. With no resolver passed, the chip
+reads only each row's own `running`, `heartbeat_on` and `has_goal` flags and stays quiet.
 
 A Bot whose agent file is gone is marked, never dropped. An uninstalled package
 or a deleted file leaves the Bot's row in the config, bound to an agent nothing
@@ -2835,11 +2837,11 @@ unread message who is not the open one (`crewmate-switcher-unread-pill`, roster
 order): the face with the accent unread dot on its corner, then the display
 name; the button's name is the Bot and the state (`fmtList`, "oncall,
 Unread message") and the tooltip is `unread_message`. A pill opens that thread
-through the same `onPick` as a list row, the page clears the unread, and the
+through the same `openMember` as a roster row, the page clears the unread, and the
 pill goes. Past `UNREAD_PILLS` (4) the rest fold into one "+N" pill
-(`switcher_more_unread`, `crewmate-switcher-unread-more`) that opens the list,
-whose rows carry the same dot, so nothing is lost to the cap (the "+N" pill
-bumps the page's `openRequest` counter, which the chip reads to open its list).
+(`switcher_more_unread`, `crewmate-switcher-unread-more`) that floats the roster with
+the focus in its search (`openHeld`), whose rows carry the same dot, so nothing is lost
+to the cap.
 No unread, no column. The column (`CrewmateUnreadColumn`, exported beside the
 chip) hangs from the switcher chip's bottom edge, absolutely (`absolute left-3
 top-[calc(0.5rem+42px)]`, the header's own `py-2` plus the 42px chip, so the

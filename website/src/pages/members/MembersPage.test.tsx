@@ -409,8 +409,7 @@ describe('MembersPage roster', () => {
     await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
 
     const aside = screen.getByTestId('member-roster')
-    expect(aside.className).toMatch(/\bhidden\b/)
-    expect(aside.className).not.toMatch(/\bmd:flex\b/)
+    expect(aside).toHaveAttribute('data-mode', 'hidden')
     const notices = within(await screen.findByTestId('member-main-roster-errors', undefined, PANE_READY))
     expect(notices.getByTestId('member-main-patrol-error')).toBeInTheDocument()
     // This one retries once before it says so (`retryThroughRestart`).

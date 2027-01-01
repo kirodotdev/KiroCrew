@@ -1,5 +1,5 @@
 /**
- * The channel rows in the Bot list and in the folded switcher: only channels (the
+ * The channel rows in the Bot list: only channels (the
  * Bots are the DMs), a row opens its channel and tells its caller, the New
  * channel action opens the dialog, and nothing renders while bot messaging is off.
  */
@@ -11,7 +11,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { api } from '../../../api/client'
 import { PREVIEW_BOT_MESSAGING } from '../../../utils/previewFlags'
 import { botMessagingApi, type Conversation } from './botMessagingApi'
-import { RosterChannelRows, SwitcherChannelRows } from './BotMessagingRosterChannels'
+import { RosterChannelRows } from './BotMessagingRosterChannels'
 import { botMessagingView, useBotMessagingView } from './useBotMessaging'
 
 const TEAM: Conversation = { id: 'team', kind: 'channel', name: 'team', members: ['owner', 'momo'], unread: 2, listen: {} }
@@ -74,24 +74,6 @@ describe('Bot messaging channel rows', () => {
     expect(view.newOpen).toBe(true)
   })
 
-  it('in the switcher, a row or New channel first closes the switcher', async () => {
-    const onPicked = vi.fn()
-    await renderIn(<SwitcherChannelRows onPicked={onPicked} />)
-    const [row] = await screen.findAllByTestId('bot-messaging-channel-row')
-    await act(async () => { fireEvent.click(row) })
-    expect(onPicked).toHaveBeenCalledTimes(1)
-    expect(view.open).toBe('team')
-    await act(async () => { fireEvent.click(screen.getByTestId('bot-messaging-new-channel')) })
-    expect(onPicked).toHaveBeenCalledTimes(2)
-    expect(view.newOpen).toBe(true)
-  })
-
-  it('a failed channel list says so in the switcher', async () => {
-    vi.spyOn(botMessagingApi, 'listConversations').mockRejectedValue(new Error('offline'))
-    await renderIn(<SwitcherChannelRows onPicked={() => {}} />)
-    expect(await screen.findByTestId('bot-messaging-switcher-error')).toBeInTheDocument()
-  })
-
   it('a failed channel list gives the gateway reason under the generic line', async () => {
     vi.spyOn(botMessagingApi, 'listConversations').mockRejectedValue(new Error('bot messaging stopped (OSError); the gateway log says why'))
     await renderIn(<ul><RosterChannelRows /></ul>)
@@ -119,8 +101,7 @@ describe('Bot messaging channel rows', () => {
     const fail = () => new Promise<never>((_, reject) => { setTimeout(() => reject(new Error('bot messaging is starting')), rtt) })
     vi.spyOn(botMessagingApi, 'listConversations').mockImplementation(fail)
     vi.spyOn(botMessagingApi, 'listUsers').mockImplementation(fail)
-    // Two pollers on one client, as the roster and the switcher run.
-    await renderIn(<><ul><RosterChannelRows /></ul><SwitcherChannelRows onPicked={() => {}} /></>)
+    await renderIn(<ul><RosterChannelRows /></ul>)
     // The mount read starts a tick late; its answer lands on the second step.
     for (let i = 0; i < 2; i++) await act(async () => { await vi.advanceTimersByTimeAsync(rtt + 100) })
     expect(await screen.findByTestId('bot-messaging-roster-error')).toHaveTextContent('bot messaging is starting')
@@ -146,29 +127,9 @@ describe('Bot messaging channel rows', () => {
     expect(screen.queryByTestId('bot-messaging-roster-error')).toBeNull()
   })
 
-  it('a switcher opened after a failed list shows it at once and re-asks nothing', async () => {
-    const list = vi.spyOn(botMessagingApi, 'listConversations').mockRejectedValue(new Error('offline'))
-    vi.spyOn(botMessagingApi, 'listUsers').mockRejectedValue(new Error('offline'))
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    const tree = (switcher: boolean) => (
-      <QueryClientProvider client={client}>
-        <MemoryRouter><ul><RosterChannelRows /></ul>{switcher && <SwitcherChannelRows onPicked={() => {}} />}</MemoryRouter>
-      </QueryClientProvider>
-    )
-    let rerender: (n: React.ReactNode) => void = () => {}
-    await act(async () => { rerender = render(tree(false)).rerender })
-    await screen.findByTestId('bot-messaging-roster-error')
-    const asked = list.mock.calls.length
-    await act(async () => { rerender(tree(true)) })
-    expect(screen.getByTestId('bot-messaging-switcher-error')).toHaveTextContent('offline')
-    expect(list.mock.calls.length).toBe(asked)
-  })
-
   it('renders nothing while bot messaging is off', async () => {
     localStorage.removeItem(PREVIEW_BOT_MESSAGING)
     await renderIn(<ul><RosterChannelRows /></ul>)
-    await renderIn(<SwitcherChannelRows onPicked={() => {}} />)
     expect(screen.queryByTestId('bot-messaging-roster-channels')).toBeNull()
-    expect(screen.queryByTestId('bot-messaging-switcher-channels')).toBeNull()
   })
 })

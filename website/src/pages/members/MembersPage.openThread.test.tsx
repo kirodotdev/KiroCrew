@@ -810,8 +810,10 @@ describe('MembersPage identity pill and Profile entry', () => {
     for (const cell of Array.from(header.children).filter(c => c !== pill && c !== fade)) {
       expect(cell.className).toMatch(/\[&>\*\]:pointer-events-auto/)
     }
-    // The side controls are glass like the pill, not bare text over the rows.
-    expect(screen.getByTestId('crewmate-switcher').className.split(/\s+/)).toContain('glass-hover')
+    // The side controls are glass like the pill, not bare text over the rows. The
+    // chip has no hover step of its own: a hover brings the roster out of it.
+    expect(screen.getByTestId('crewmate-switcher').className.split(/\s+/)).toContain('liquid-glass')
+    expect(screen.getByTestId('crewmate-switcher').className.split(/\s+/)).not.toContain('glass-hover')
     const opener = screen.queryByTestId('member-panel-toggle')
     if (opener) expect(opener.className.split(/\s+/)).toContain('glass-hover')
     // The pane is told what the band costs (`topInset`, the header's measured

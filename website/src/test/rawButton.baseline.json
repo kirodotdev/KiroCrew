@@ -404,7 +404,6 @@
   "src/pages/members/CrewProfileSettings.tsx": 2,
   "src/pages/members/CrewScheduleList.tsx": 4,
   "src/pages/members/CrewmateStarButton.tsx": 1,
-  "src/pages/members/CrewmateSwitcher.tsx": 5,
   "src/pages/members/DeployMyCrew.tsx": 1,
   "src/pages/members/FargateCrewView.tsx": 2,
   "src/pages/members/HeaderControl.tsx": 1,

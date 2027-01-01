@@ -94,15 +94,16 @@ describe('MembersPage thread header unread column', () => {
     expect(api.memberThread).toHaveBeenLastCalledWith('research')
   })
 
-  it('"+N" opens the switcher list rather than a mate', async () => {
+  it('"+N" floats the roster, focus in its search, rather than opening a mate', async () => {
     const others = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot']
     const { store } = await openOncall(others)
     act(() => { for (const n of others) store.dispatch(markSlotUnread(`member-${n}`)) })
     const column = screen.getByTestId('crewmate-unread-column-slot')
     const more = await within(column).findByTestId('crewmate-switcher-unread-more')
-    expect(screen.queryByTestId('crewmate-switcher-list')).toBeNull()
+    expect(screen.getByTestId('member-roster')).toHaveAttribute('data-mode', 'hidden')
     fireEvent.click(more)
-    expect(await screen.findByTestId('crewmate-switcher-list')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByTestId('member-roster')).toHaveAttribute('data-mode', 'floating'))
+    await waitFor(() => expect(screen.getByTestId('member-search')).toHaveFocus())
     expect(screen.getByTestId('chat-pane-stub')).toHaveTextContent('member-oncall')
   })
 })

@@ -18,9 +18,9 @@
  * a component's effects in registration order, so moving one is a behaviour
  * change even when every test of the moved code still passes.
  */
-import { Fragment, useCallback, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { SortableContext } from '@dnd-kit/sortable'
-import { Check, Circle, FileUp, MessageCircleQuestionMark, Plus, Radar, Star, X, Zap } from 'lucide-react'
+import { Check, Circle, FileUp, MessageCircleQuestionMark, Plus, Radar, Star, Zap } from 'lucide-react'
 import { Btn } from '../../components/ui'
 import { CrewMemberMark } from '../../components/CrewMemberMark'
 import { useTranslation } from 'react-i18next'
@@ -43,6 +43,7 @@ import { StarredReorder, StarredRowsLabel, starredFirst, useRosterStarOrder } fr
 import { useStableCallbackProps } from '../chat/useStableCallbackProps'
 import ResizeHandle from '../../components/ResizeHandle'
 import { LIST_SHELL_CLS, LIST_HEADER_CLS, LIST_TITLE_CLS, LIST_BODY_CLS, ROW_STATUS_CLS } from '../../components/listShell'
+import { PanelLeftLight, PanelLeftSolid } from '../../components/icons/panels'
 import { ListDock } from '../../components/ListDock'
 import { busySlotKeys, liveMateThreads, mateNeedsYouByKey } from '../../lib/crewMode'
 import TeamGroupHeader from './TeamGroupHeader'
@@ -482,6 +483,19 @@ interface MembersPageRosterColumnProps {
   faceOnStageFor: string
 }
 
+/** One clock and curve for chip, card and chat: slow start, soft end. Pinning
+ *  moves the whole chat, so it takes longer than a hover. */
+export const rosterClock = (pinMoves: boolean) => `ease-in-out ${pinMoves ? 'duration-300' : 'duration-200'}`
+
+/** One card, three places: out of the chip (floating), pinned, back in the chip.
+ *  Everything that moves shares one clock (`rosterClock`; the chat reads it off
+ *  this card, `useChatSlide`), so chip, card and chat never stagger. The
+ *  negative margin takes the card out of the row's width while the equal
+ *  translate keeps it where the chip is; the pair flips at once, unseen. */
+const ROSTER_MOTION = 'motion-reduce:transition-none transition-[height,clip-path,opacity,box-shadow]'
+/** Only the way back delays `visibility`: coming out, the search takes focus on the first frame. */
+const ROSTER_MOTION_BACK = 'motion-reduce:transition-none transition-[height,clip-path,opacity,box-shadow,visibility]'
+
 /** The roster card. On a phone the facade portals it into the roster drawer (`placeRoster`). */
 export function MembersPageRosterColumn({
   rosterRead, teamsRead, layout, drawers, rosterView, rosterSignals, profileFlight, navigation, teamView,
@@ -493,7 +507,7 @@ export function MembersPageRosterColumn({
   const importLayer = useMenuOpensDialog()
   const { rosterQuery, loaded, loadError, collidingSlugs, members } = rosterRead
   const { teamsNoticeShown, dismissTeamsNotice, activeTeam, collapsedTeams, toggleTeamCollapsed } = teamsRead
-  const { roster, rosterPinned, rosterFolded, rosterShown, rosterAsideRef, setRosterPin, isMobile } = layout
+  const { roster, rosterPinned, rosterFolded, rosterShown, rosterAsideRef, setRosterPin, rosterFloat, pinMoves, isMobile } = layout
   // The starred rows' moves: a drag needs a pointer and room, so a phone
   // keeps the order without the drag, as the dock's phone tiles do.
   const starOrder = useRosterStarOrder(members)
@@ -512,7 +526,16 @@ export function MembersPageRosterColumn({
   // an open channel; while one is open, the channel row is the lit one.
   const openChannel = useOpenChannel()
   const botMessagingOn = useBotMessagingOn()
-  const pickRow = rosterDrawerAvailable ? pickFromRosterDrawer : openMember
+  const { floating } = rosterFloat
+  const floatable = rosterFolded && !activeTeam
+  const togglePin = () => { closeFloat(); setRosterPin(!rosterPinned) }
+  // A search ends when the list is put away; the filters and the sort stay.
+  const putAway = floatable && !floating
+  useEffect(() => { if (putAway) setFilter('') }, [putAway, setFilter])
+  // One identity across renders: every memoized `MemberRow` holds it.
+  const { close: closeFloat } = rosterFloat
+  const pickAndClose = useCallback((m: MemberRosterRow) => { closeFloat(); return openMember(m) }, [closeFloat, openMember])
+  const pickRow = rosterDrawerAvailable ? pickFromRosterDrawer : pickAndClose
   const pickBot = botMessagingOn ? (m: MemberRosterRow) => { closeOpenChannel(); pickRow(m) } : pickRow
   const { openTeam, rosterGroups, grouped } = teamView
   const countUnknown = !!loadError || postCreateError?.kind === 'roster' || !rowsReady
@@ -589,17 +612,21 @@ export function MembersPageRosterColumn({
             className={`${
               rosterDrawerAvailable
                 ? 'flex h-full'
-                : rosterFolded && !activeTeam
-                  ? 'hidden'
+                : floatable
+                  ? `hidden md:flex ${floating ? ROSTER_MOTION : ROSTER_MOTION_BACK} md:z-40 md:-ml-[calc(var(--roster-w)+0.5rem)] md:translate-x-[calc(var(--roster-w)+0.5rem)] md:h-[min(var(--roster-need-h,24rem),85%)] ${floating ? 'md:opacity-100 md:[clip-path:inset(-3rem_round_12px)] md:shadow-lg' + (rosterFloat.chipTabbed ? ' md:outline-2 md:-outline-offset-2 md:outline-accent' : '') : 'md:invisible md:opacity-0 md:[clip-path:inset(var(--chip-top,0px)_var(--chip-right,100%)_calc(100%-var(--chip-foot,0px))_var(--chip-left,0px)_round_21px)]'}`
                   : activeName || activeTeam || openChannel || createOpen || postCreateError
-                    ? 'hidden md:flex'
+                    ? `hidden md:flex ${ROSTER_MOTION} md:z-40 md:h-full md:[clip-path:inset(-3rem_round_12px)]`
                     : 'flex'
-            } ${LIST_SHELL_CLS} relative w-full md:w-[var(--roster-w)] shrink-0 flex-col min-h-0`}
+            } ${LIST_SHELL_CLS} ${rosterClock(pinMoves)} relative w-full md:w-[var(--roster-w)] shrink-0 flex-col min-h-0`}
             // CSS owns the breakpoint: the var is set unconditionally and only the
             // md: class consumes it, so resizing the window across 768px reacts
             // without any JS media-query snapshot going stale.
             style={{ '--roster-w': `${roster.width}px` } as React.CSSProperties}
             ref={rosterAsideRef}
+            data-mode={floatable ? (floating ? 'floating' : 'hidden') : 'pinned'}
+            {...(floatable && !isMobile ? rosterFloat.cardProps : {})}
+            // Going back into the chip it takes no click or focus: only the chip does.
+            {...(floatable && !isMobile && !floating ? { inert: '' } : {})}
             data-testid="member-roster"
           >
             <div className={LIST_HEADER_CLS}>
@@ -609,7 +636,14 @@ export function MembersPageRosterColumn({
                   The icon is the same two-ghost brand mark the nav rail draws
                   for this page (`components/CrewMemberMark.tsx`), so the rail
                   row and the page it opens name the thing with one glyph. */}
-              <div className="flex items-center gap-1.5 min-w-0 flex-1 pl-1.5">
+              {/* Floating, this spot is where the chip was, so a press that
+                  lands after the card came out still pins the list. Pointer
+                  only: the sidebar button beside it is the keyboard's way. */}
+              {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- see above */}
+              <div
+                className={`flex items-center gap-1.5 min-w-0 flex-1 self-stretch pl-1.5 ${floating ? 'cursor-pointer' : ''}`}
+                onClick={floating ? togglePin : undefined}
+              >
                 <CrewMemberMark size={15} className="inline-block text-muted shrink-0" />
                 <h1 className={LIST_TITLE_CLS}>{t('pages.membersPage.title')}</h1>
               </div>
@@ -663,7 +697,9 @@ export function MembersPageRosterColumn({
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" onCloseAutoFocus={importLayer.onCloseAutoFocus} data-testid="member-add-menu">
                   <DropdownMenuItem
-                    onSelect={openQuick}
+                    // After the menu has closed, as Import below: an open menu pulls
+                    // the focus back out of the dialog.
+                    onSelect={() => importLayer.openLayer(openQuick)}
                     disabled={createHeld !== null}
                     // A disabled Radix item takes no pointer events, so a `title`
                     // would never show; the hold reason is written under the label
@@ -701,16 +737,16 @@ export function MembersPageRosterColumn({
                   Not in a team view: the column stands there on its own, so
                   lifting the pin would change nothing on screen. md+ only, like
                   the pin itself. */}
-              {rosterPinned && activeName && (
+              {(rosterPinned || floatable) && activeName && (
                 <button
                   type="button"
-                  onClick={() => setRosterPin(false)}
-                  className="hidden md:flex items-center justify-center w-7 h-7 rounded-md transition-colors bg-transparent border-none shrink-0 text-muted hover:text-text hover:bg-bg-hover cursor-pointer"
-                  aria-label={t('pages.membersPage.roster_hide')}
-                  title={t('pages.membersPage.roster_hide')}
+                  onClick={togglePin}
+                  className="pi-morph hidden md:flex items-center justify-center w-7 h-7 rounded-md transition-colors bg-transparent border-none shrink-0 text-muted hover:text-text hover:bg-bg-hover cursor-pointer"
+                  aria-label={rosterPinned ? t('pages.membersPage.roster_hide') : t('pages.membersPage.roster_show')}
+                  title={rosterPinned ? t('pages.membersPage.roster_hide') : t('pages.membersPage.roster_show')}
                   data-testid="member-roster-hide"
                 >
-                  <X size={15} aria-hidden="true" />
+                  {rosterPinned ? <PanelLeftLight size={16} /> : <PanelLeftSolid size={16} />}
                 </button>
               )}
             </div>
@@ -1035,7 +1071,7 @@ export function MembersPageRosterColumn({
                   group hides its rows; the fold persists per team. A group's
                   starred rows lead it under a Starred label (none under the
                   Starred filter) and move among themselves only. */}
-              {rowsReady && <RosterChannelRows onOpened={rosterDrawerAvailable ? closeRosterDrawer : undefined} />}
+              {rowsReady && <RosterChannelRows onOpened={rosterDrawerAvailable ? closeRosterDrawer : closeFloat} />}
               {rowsReady && rosterGroups.map((group) => {
                 const collapsed = grouped && collapsedTeams.has(group.id)
                 const starredNames = starredByGroup.get(group.id) ?? []
@@ -1050,7 +1086,7 @@ export function MembersPageRosterColumn({
                           if (!group.team) return
                           const id = group.team.id
                           if (rosterDrawerAvailable) closeRosterDrawer(() => openTeam(id))
-                          else openTeam(id)
+                          else { closeFloat(); openTeam(id) }
                         }}
                         onToggle={() => toggleTeamCollapsed(group.id)}
                       />

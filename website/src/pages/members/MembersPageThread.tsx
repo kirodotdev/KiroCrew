@@ -69,6 +69,7 @@ import { type MembersPageCrewEditing } from './useMembersPageCrewEditor'
 import { type useMembersPageAppPanel } from './useMembersPageAppPanel'
 import { type MembersPageDrawers } from './useMembersPageDrawers'
 import { type MembersPageLayout } from './useMembersPageLayout'
+import { CHAT_SLIDE } from './useChatSlide'
 import { type MembersPageNavigation } from './useMembersPageNavigation'
 import { type MembersPageRosterRead, type MembersPageRosterSignals } from './useMembersPageRoster'
 import { type MembersPageTeamsRead, type MembersPageTeamView } from './useMembersPageTeams'
@@ -470,9 +471,6 @@ export function useMembersPageThreadView({
   // pane's rows pad below the header) or something else is (a card between:
   // the card pads, the pane starts below the card).
   const [threadHeaderRef, threadHeaderH] = useMeasuredHeight<HTMLElement>()
-  // Bumped by the unread column's "+N" pill; the switcher opens its list on
-  // each change (a counter, so two presses in a row both open).
-  const [switcherOpenRequest, setSwitcherOpenRequest] = useState(0)
   /** Phone: the shell's single top bar slot this page's thread header moves
    *  into while a crewmate is open, as the chat page's header does. `null` on
    *  a wide window, a bare roster, or any host that renders no such slot. */
@@ -639,7 +637,7 @@ export function useMembersPageThreadView({
   }, [activeSlot, mountedThreadShown])
 
   return {
-    threadHeaderRef, setSwitcherOpenRequest, switcherOpenRequest, topbarSlot, headerInBar, headerInset,
+    threadHeaderRef, topbarSlot, headerInBar, headerInset,
     betweenHeaderH, betweenHeaderRef, pillActivity,
     // The same "a person can see the thread" the read marking above uses; the
     // pane's unread landing marks a message read under the same condition.
@@ -948,8 +946,7 @@ export function MembersPageThreadColumn({
                   layout={layout} profileCard={profileCard} drawers={drawers} rosterView={rosterView}
                   thread={thread} threadView={threadView} rosterSignals={rosterSignals}
                   profileFlight={profileFlight} navigation={navigation} navigate={navigate} location={location}
-                  setSearchParams={setSearchParams} profile={profile} openQuick={openQuick}
-                  createHeld={createHeld} importHeld={importHeld} active={active}
+                  setSearchParams={setSearchParams} profile={profile} active={active}
                   onOpenSearch={sidePanel.openHistorySearch}
                 />
                 {/* Everything that can sit between the header and the pane —
@@ -965,7 +962,7 @@ export function MembersPageThreadColumn({
                     where `:empty` would have called it content), the outer box
                     pads nothing, and the pane takes the inset. */}
                 <div style={{ paddingTop: betweenHeaderH > 0 ? headerInset : 0 }}>
-                <div ref={betweenHeaderRef} className="flex flex-col">
+                <div ref={betweenHeaderRef} className="flex flex-col" {...CHAT_SLIDE}>
                 {/* The roster is folded into the switcher while a DM is open, so
                     every roster-only failure also needs a visible copy above the
                     thread. When the roster is pinned back on desktop its own copy
@@ -1260,6 +1257,7 @@ export function MembersPageThreadColumn({
                     className={entranceOnStage ? 'flex-1 min-h-0' : 'flex-1 min-h-0 transition-opacity duration-300 motion-reduce:transition-none'}
                     style={entranceOnStage ? { opacity: 0 } : undefined}
                     data-testid="member-thread-pane"
+                    {...CHAT_SLIDE}
                     data-entrance-veiled={entranceOnStage ? '' : undefined}
                   >
                     <ErrorBoundary>

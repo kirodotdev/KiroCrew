@@ -2,8 +2,9 @@
  * Crew Members — one durable, pinned DM thread per crew member.
  *
  * While no thread is open the page shows the full roster. Once a thread opens,
- * the roster folds into `CrewmateSwitcher` in the header and the conversation
- * receives that width. The centred identity pill opens `CrewProfilePanel`: an
+ * the roster goes into the `CrewmateSwitcher` chip in the header and the
+ * conversation receives that width; hovering the chip floats the same roster
+ * over the chat, and its sidebar button pins it beside the chat. The centred identity pill opens `CrewProfilePanel`: an
  * in-flow 34% column while SidePanel is closed, or a rounded hover card centred
  * over the remaining thread width while SidePanel is open or on a phone. The
  * shared avatar moves between pill and card.
@@ -109,7 +110,7 @@ export {
 const CrewEditorModal = lazy(() => import('../../components/crew/CrewEditorModal'))
 
 /** Creating a crewmate happens in a modal over this page: the header
- *  "+" New crewmate, the empty-state hero and the switcher's New crewmate open
+ *  "+" New crewmate and the empty-state hero's New crewmate open
  *  `NewCrewmateDialog` as a modal with its Advanced settings folded; the
  *  hero's Advanced link opens the same card with Advanced settings already
  *  unfolded. A drafted proposal (a crewmate's proposal link carrying a name and
@@ -268,8 +269,8 @@ export default function MembersPage() {
   // Set when the user chose another chat or team while a create was in
   // flight: that create's success must not replace the chat they picked.
   const leftCreateRef = useRef(false)
-  /** Every door to the New crewmate card: the "+" menu, the hero and the
-   *  switcher (no draft), and a create link or guide (a proposed name and
+  /** Every door to the New crewmate card: the "+" menu and the hero
+   *  (no draft), and a create link or guide (a proposed name and
    *  goal). A card already open is left only if its guard agrees, which asks
    *  only when the user changed it (a guide that brought us here already
    *  asked: `leaveGranted`); refused, it stays as it is. The chat behind the card
@@ -528,7 +529,7 @@ export default function MembersPage() {
   useEffect(() => { openMemberRef.current = !!active }, [active, openMemberRef])
   // Guide facts: the roster picker's selection (whether a crewmate is open and
   // whether any exists, never which), and whether the roster is shown, per
-  // layout: folded into the switcher on a wide screen (`members.roster`),
+  // layout: put away in the chip on a wide screen (`members.roster`),
   // behind the open chat on a phone, in the roster drawer (`members.roster-phone`).
   useGuideSelection('crewmate_selected', { selected: !!active, available: loaded && !hasNoCrewmates(members), name: active?.name })
   // The header "Add…" menu is drawn once the roster has a crewmate.

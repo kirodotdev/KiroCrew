@@ -1,9 +1,7 @@
 /**
  * The one crewmate row: the face with its presence dot and on-watch ring, the
- * name, the status line and the right-edge markers. Drawn by the full roster's
- * `MemberRow` (MembersPageRosterRows.tsx) and by the switcher's option
- * (CrewmateSwitcher.tsx), so the two lists cannot disagree on what a state
- * looks like: one dot colour, one status line, one on-watch cue, drawn once.
+ * name, the status line and the right-edge markers. Drawn by the roster's
+ * `MemberRow` (MembersPageRosterRows.tsx), the page's one Bot list.
  *
  * Everything here reads ONE `MemberSignals` record (`signalsOf`, in
  * useMembersPageRoster.ts), the same reading the status filters count, so a
@@ -50,12 +48,12 @@ export interface CrewmateRowBodyProps {
   automation: AutomationRecord | null
   /** The member's DM slot, for the face's working reaction. */
   slotKey: string
-  /** Face diameter: 36 on the roster, 32 in the switcher's denser list. */
+  /** Face diameter: 36 on the roster. */
   size: number
   /** The surface the row sits on, for the presence dot's cut-out border:
    *  the page (`bg`) or a popover (`bg-elevated`). */
   surface: 'page' | 'elevated'
-  /** Prefix of every marker's `data-testid` (`member`, `crewmate-switcher-row`). */
+  /** Prefix of every marker's `data-testid` (`member`). */
   testIdPrefix: string
   /** The face is centre stage in the first Mate's entrance (#23207): the row
    *  keeps its box and holds the face unpainted until it lands. */

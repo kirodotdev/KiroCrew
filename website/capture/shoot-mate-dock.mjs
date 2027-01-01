@@ -100,8 +100,7 @@ async function dragRow(p, fromSlug, toSlug) {
 
 
 const openRoster = async p => {
-  await p.getByTestId('crewmate-switcher').click(); await p.waitForTimeout(300)
-  await p.getByText('Show the full roster').click(); await p.waitForTimeout(600)
+  await p.getByTestId('crewmate-switcher').click(); await p.waitForTimeout(600)
 }
 // 1. Full roster: hover a mate, the star shows.
 await scene('1-star-in-roster.png', { url: '/members?member=unflaky', act: async p => {

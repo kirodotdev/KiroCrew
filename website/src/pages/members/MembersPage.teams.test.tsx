@@ -837,12 +837,11 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
       .mockRejectedValue(new Error('boom'))
     vi.mocked(api.teams.update).mockResolvedValue({ team: { ...triage, name: 'Release' } })
     await renderPage([row({ bound: true, slot_key: 'member-oncall' })])
-    // Pinning lives on the thread header's switcher: open a thread, pin, then
+    // Pinning is a press on the thread header's chip: open a thread, pin, then
     // open the team from the roster the pin brought back.
     fireEvent.click(await rosterRow('oncall'))
-    fireEvent.keyDown(await screen.findByTestId('crewmate-switcher'), { key: 'ArrowDown' })
-    fireEvent.click(await screen.findByTestId('crewmate-switcher-roster'))
-    await waitFor(() => expect(screen.getByTestId('member-roster').className.split(/\s+/)).toContain('md:flex'))
+    fireEvent.click(await screen.findByTestId('crewmate-switcher'))
+    await waitFor(() => expect(screen.getByTestId('member-roster')).toHaveAttribute('data-mode', 'pinned'))
     fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])
     const view = await screen.findByTestId('team-view')
     fireEvent.click(within(view).getByTestId('team-edit'))
