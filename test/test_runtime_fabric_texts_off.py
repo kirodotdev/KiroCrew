@@ -338,7 +338,7 @@ MAINS_STATIC_FILE_SHAS = {
     "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "f715c6948a5a7a3511a04174feb025cc130b0519b5826fdd439fabffe6442a99",
     "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
     "docs/agent-spec-fields.md": "3aebd8d02797c7bca52d1f62286c2e1461ac10c31a8b8afb95c6a2cc05634ae2",
-    "docs/configuration.md": "f29ccbb8811cda782bf5f8e42c405e72e451d2fe098e83198ac32566fa44faf6",
+    "docs/configuration.md": "65da9e62745edc7111e3deb40b3ac61224042d3048d38e7aee651157fddcbe29",
     "docs/dynamic-subagent-sizing.md": "d2ae18957d5ac54ea8c79fe897f95d2d398d1146da80f888fa86207564235984",
     "docs/memory-and-learning.md": "37bd603dc5042e9e3661f46ec33cacd4e8e98b2847cd5affa35ec81cd28b8637",
     "docs/session-control.md": "0815566a191292224217fd34ee7f3a6843fcae60f6970acbee203fe82a22ecde",
