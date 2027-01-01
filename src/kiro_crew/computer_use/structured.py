@@ -50,7 +50,7 @@ FIELD_CHARS = 200
 #: What of a longer field is read to make that excerpt.
 _FIELD_READ_CHARS = 4096
 #: The roles that take typed text.
-FIELD_ROLES: frozenset[str] = frozenset({"textfield", "textarea", "combobox"})
+FIELD_ROLES: frozenset[str] = frozenset({"textfield", "textarea", "combobox", "edit"})
 #: Why this module refused a call. Nothing was sent for any of them.
 OTHER_WINDOW = "window"
 OTHER_CONTROL = "control"
@@ -90,6 +90,8 @@ class Row:
     #: A press turns it on or off, and whether it is on; ``None`` when it did not say.
     toggles: bool = False
     on: "bool | None" = None
+    #: The app's own focus is on it. No part of what tells two reads of a window apart.
+    focused: bool = field(default=False, compare=False)
 
     @property
     def what(self) -> "tuple[str, str, str]":
@@ -472,6 +474,7 @@ def _row(rec: ElementRec, shown: ElementRec) -> Row:
         enabled=rec.enabled,
         toggles=rec.toggles,
         on=rec.on,
+        focused=rec.focused,
     )
 
 

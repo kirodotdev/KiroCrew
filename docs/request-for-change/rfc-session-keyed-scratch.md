@@ -1,5 +1,6 @@
 ---
 title: Session-keyed scratch, a $KIROCREW_SCRATCH that lasts as long as the chat
+summary: "Phase 1 (a resumed conversation rejoins its scratch tree) is on main from [#30062](https://github.com/kirodotdev/KiroCrew/pull/30062), shipped while this document stays `draft` by maintainer buluoray's first-principles override on that pull request. Phase 2 (reclaim by session state) is not built. Re-audited 2026-11-20 against `0c5d8bd5f3`."
 status: draft
 author: Pearcekieser
 created: 2026-10-28

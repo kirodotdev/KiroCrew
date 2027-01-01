@@ -201,7 +201,23 @@ describe('streaming capture: one stream, many utterances', () => {
     const ws = lastSocket()
     await act(async () => { ws.frame({ type: 'endpoint', complete: true, next_began: true }) })
     await act(async () => { ws.frame({ type: 'endpoint', complete: true }) })
-    expect(onEndpoint.mock.calls).toEqual([[true], [false]])
+    expect(onEndpoint.mock.calls).toEqual([[true, undefined], [false, undefined]])
+  })
+
+  it('an end of utterance says when its sound was heard, however late the frame or the sound came to the page', async () => {
+    const { onEndpoint } = await startReady({ endpoint: 'vad' })
+    const now = vi.spyOn(Date, 'now')
+    // One second of sound each: the second comes late to a busy page, and the capture then stops for 10 s.
+    for (const at of [101_000, 102_700, 103_000, 114_600, 115_000]) {
+      now.mockReturnValue(at)
+      lastNode().speak(32_000)
+    }
+    now.mockReturnValue(160_000)
+    for (const began_at_ms of [0, 1_500, 3_200, 9_000, 'soon']) {
+      await act(async () => { lastSocket().frame({ type: 'endpoint', complete: true, began_at_ms }) })
+    }
+    now.mockRestore()
+    expect(onEndpoint.mock.calls.map(call => call[1])).toEqual([100_000, 101_500, 113_200, undefined, undefined])
   })
 
   it('a cut with no capture running does nothing', async () => {

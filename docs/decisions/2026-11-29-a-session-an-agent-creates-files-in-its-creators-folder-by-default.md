@@ -1,5 +1,6 @@
 # A session an agent creates is filed in its creator's folder by default
 
+Summary: A session `session_create` or `work_dispatch` opens without `folder` is filed in its creator's folder; on those two tools `./<name>` is below that folder and `/` is the top level; conductor mode, Bot, code channel and app callers keep their own filing; an inherited folder sets no project, a named one still does.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-29
 

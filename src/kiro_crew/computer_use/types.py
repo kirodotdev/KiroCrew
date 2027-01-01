@@ -369,6 +369,8 @@ AX_SUBROLE = "AXSubrole"
 AX_TITLE = "AXTitle"
 AX_VALUE = "AXValue"
 AX_DESCRIPTION = "AXDescription"
+#: What a person writes a text in on a Mac. One with no value is empty.
+AX_TEXT_ROLES = ("AXTextField", "AXTextArea", "AXComboBox")
 AX_CHILDREN = "AXChildren"
 AX_WINDOWS = "AXWindows"
 AX_FOCUSED_WINDOW = "AXFocusedWindow"
@@ -416,12 +418,15 @@ AX_SELECTED_TEXT_RANGE = "AXSelectedTextRange"
 #: A window's document, as a URL string: the file, a Finder folder, or a page's address.
 AX_DOCUMENT = "AXDocument"
 AX_PRESS_ACTION = "AXPress"
+#: Asked of a window, it brings the window and its app to the front.
+AX_RAISE_ACTION = "AXRaise"
 # The press LADDER, tried in order when an element advertises no usable ``AXPress``.
 # ``-25206`` (action unsupported) is the single most common click failure, and it is
 # recoverable: a disclosure triangle answers ``AXConfirm``, a Finder row and a link
 # answer ``AXOpen``, and a right-click target answers ``AXShowMenu`` and nothing
 # else. Trying the siblings costs one AX round-trip each (~1ms) and converts a
 # refusal — which the model can only answer by guessing coordinates — into a click.
+# A text field is never sent ``AXConfirm`` by a click: there it submits the text.
 AX_CONFIRM_ACTION = "AXConfirm"
 AX_OPEN_ACTION = "AXOpen"
 AX_SHOW_MENU_ACTION = "AXShowMenu"
@@ -1462,6 +1467,9 @@ class DriverResult:
     moved_pointer: bool = False
     effect: "EffectFact | None" = None
     unsupported: bool = False
+    #: A launch's result: the app read as in front before it was launched (a running
+    #: app with no window), so its being in front afterwards is not a focus take.
+    was_front: bool = False
 
 
 @dataclass(frozen=True)
@@ -1572,6 +1580,8 @@ class ClickRequest:
     #: A control is at the point of this coordinate ``auto`` click, but not as the session's last
     #: state has it, so it is sent as an event and the result says to read the window again.
     another_there: bool = False
+    #: Only this control was judged, and nobody was asked, so no other one is pressed in its place.
+    for_it_alone: bool = False
 
     @property
     def moves_pointer(self) -> bool:

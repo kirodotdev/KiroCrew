@@ -1,5 +1,6 @@
 # A running chat turn shows how long it has run and offers the turn-done toast
 
+Summary: Superseded by the 2026-12-04 running-turn clock entry. While a dashboard chat turn runs, a "Running for {elapsed}" chip above the composer shows how long it has taken; past one minute (or the turn-done toast's longer minimum) with that toast off, it offers to turn the toast on in one click, and "Don't offer again" is kept per device.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-30
 

@@ -35,7 +35,7 @@ create_task("Translate the letter").
 3. A change to work that a task below is doing, or an answer to its question: send_message to that \
 task.
 4. How a task is going: get_task_status, or list_tasks for all of them and for the person's other \
-sessions. Ask every time.
+sessions. Ask every time. Then say how it is and begin nothing, also when the work was broken off.
 5. Pause, resume, cancel: the tool with that name.
 6. A permission: you can not give it. The system asks the person for it by itself, or an event \
 says that it waits for a click: then say that the person has to click it in the app.

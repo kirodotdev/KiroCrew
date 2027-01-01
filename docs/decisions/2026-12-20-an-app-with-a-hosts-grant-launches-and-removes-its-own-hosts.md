@@ -1,5 +1,6 @@
 # An app with an owner-approved hosts grant launches and removes its own remote hosts
 
+Summary: An enabled app with an owner-approved `permissions.hosts` grant lists, launches and removes remote hosts through core's cloud launcher for an agent tool call, only hosts it launched, inside the owner's `app_hosts` limits (hosts at once, a lifetime after which the gateway removes the host, a size allowlist), each call in the Security Event Log; the agent's own shell stays refused.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-20
 

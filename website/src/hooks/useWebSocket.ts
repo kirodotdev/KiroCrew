@@ -89,6 +89,13 @@ import {
   refreshMayChangeCatalog,
 } from './websocket/serverState'
 import { DASHBOARD_FIELDS_FRAME, handleDashboardFields } from './websocket/dashboardFields'
+import {
+  KAS_STEP_TRANSCRIPT_FRAME,
+  KAS_WORKFLOW_REVISION_FRAME,
+  refreshKasStepTranscript,
+  refreshKasWorkflowReads,
+  refreshKasWorkflowState,
+} from './websocket/kasWorkflows'
 import { useChatStream } from './websocket/chatStream'
 import { useTurnCompletion } from './websocket/turnCompletion'
 import { attachFocusRelay, focusedSlotForCurrentSurface, recordShown } from './websocket/attention'
@@ -280,6 +287,9 @@ export function useWebSocket() {
       void queryClient.invalidateQueries({ queryKey: MCP_GATEWAY_STATUS_QUERY_KEY }, { cancelRefetch: false })
       // Background-task updates missed while the socket was down are not replayed.
       refetchAllBackgroundTasks(queryClient)
+      // The Kiro Workflows frames are one-shot too: a run or a step transcript
+      // that moved while the socket was down is only seen by re-reading them.
+      refreshKasWorkflowReads(queryClient)
       // The Context tab's usage revisions belong to the previous process too.
       resetContextTraceRefresh()
       // Cache auto-speak preference
@@ -385,6 +395,12 @@ export function useWebSocket() {
             // pending or was resolved. The Settings nav dot and the Security cards
             // read this one query (pages/settings/configPendingQuery.ts).
             void queryClient.invalidateQueries({ queryKey: CONFIG_PENDING_QUERY_KEY })
+            break
+          case KAS_WORKFLOW_REVISION_FRAME:
+            refreshKasWorkflowState(queryClient)
+            break
+          case KAS_STEP_TRANSCRIPT_FRAME:
+            refreshKasStepTranscript(queryClient, data)
             break
           case 'bots_missing_changed':
             // Owner-only frame: Bots went missing from the settings, or the owner answered.

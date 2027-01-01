@@ -20,7 +20,8 @@ import stat
 import sys
 from collections.abc import Iterator
 from pathlib import Path
-from unittest.mock import patch
+from typing import Any
+from unittest.mock import MagicMock, patch
 
 import pytest
 from cron_script_helpers import (  # noqa: F401 -- the autouse fixtures register by import
@@ -29,7 +30,7 @@ from cron_script_helpers import (  # noqa: F401 -- the autouse fixtures register
 )
 from test_sandbox_launcher_program import launch, payload, refusal
 
-from kiro_crew import sandbox, sandbox_launcher_program
+from kiro_crew import agent_state, sandbox, sandbox_launcher_program
 from kiro_crew.config import write_provenance as wp
 from kiro_crew.cron_script import _probe_one_form, run_command_sandboxed, run_script_sandboxed
 from kiro_crew.sandbox_aliases import _referent_identity
@@ -234,6 +235,57 @@ def test_a_script_run_refused_by_a_config_save_runs_once_more(
     assert launcher.calls == launches
     assert result["status"] == status, result
     assert "_config_save_refused" not in result
+
+
+def test_a_script_run_refused_by_an_agent_model_save_runs_once_more(
+    _floor_monkeypatch: pytest.MonkeyPatch, tmp_path: Path, _home: Path, _script: Path
+) -> None:
+    """The pin refuses Kiro Crew's own save of ``agent_model_state.json``; the job still runs."""
+    sealed = _home / "agent_model_state.json"
+    _floor_monkeypatch.setattr(agent_state, "_state_path", lambda: sealed)
+
+    def _save(model: str) -> None:
+        agent_state.set_cc_model("kirocrew-heartbeat", model)
+
+    _save("auto")
+    line = _pin_refusal(tmp_path, sealed, lambda _sealed: _save("first"))
+    launches: list[int] = []
+
+    def _save_under_the_first(_argv: list[str], **kwargs: Any) -> MagicMock:
+        """The launched child, with no process: refused under a save, then a finished job."""
+        launches.append(1)
+        child = MagicMock(returncode=0)
+        child.communicate.return_value = (b'__t__:{"status": "ok"}', b"")
+        if len(launches) == 1:
+            _save("second")
+            os.write(kwargs["pass_fds"][0], b"x")
+            child.returncode = 1
+            child.communicate.return_value = (b"", line.encode())
+        return child
+
+    launcher = str(tmp_path / "launcher.py")
+    _floor_monkeypatch.setattr("kiro_crew.cron_script._new_envelope_tag", lambda: "__t__:")
+    _floor_monkeypatch.setattr(
+        "kiro_crew.cron_script.wrap_argv", lambda argv, **_: (argv, launcher)
+    )
+    _floor_monkeypatch.setattr("kiro_crew.cron_script.popen_limited", _save_under_the_first)
+
+    with open(sealed, "rb"):
+        result = _run_script(_script, tmp_path)
+
+    assert len(launches) == 2
+    assert result["status"] == "ok", result
+
+
+def test_the_agent_model_state_is_never_recorded_nor_resolved_for_another_save(_home: Path) -> None:
+    """A link loop at the name fails no other file's save, and its own saves get no record."""
+    sealed = _home / "agent_model_state.json"
+    sealed.write_text("{}", encoding="utf-8")
+    assert wp.staging_hook(sealed) is None
+
+    sealed.unlink()
+    sealed.symlink_to(sealed)
+    assert wp.staging_hook(_home / "onboarding_import.json") is None
 
 
 def test_a_refusal_with_no_config_save_does_not_run_again(

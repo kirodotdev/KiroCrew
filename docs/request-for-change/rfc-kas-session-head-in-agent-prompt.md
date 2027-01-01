@@ -1,5 +1,6 @@
 ---
 title: The session-stable head of a new chat rides in the KAS agent prompt, so the prompt cache hits across chats
+summary: "Asked for 2026-11-13 by the repository owner; merged in #36964 and built in [#37108](https://github.com/kirodotdev/KiroCrew/pull/37108): `session_head.py`, read by `acp/harness/kas.py` and `context_assembly/turn_message.py`. Re-audited 2026-11-20 against `0c5d8bd5f3`."
 status: implemented
 author: kirocrew agent session, directed by the repository owner
 created: 2026-11-13

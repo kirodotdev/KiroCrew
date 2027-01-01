@@ -1,5 +1,6 @@
 # Conductors stay simple: new MCP servers and skills go to workers, never to conductors
 
+Summary: A conductor (Ultra Mode or a mate's) mounts only Crew's own MCP servers and loads only its own named skills; new MCP servers and skills go to workers; adding capability to a conductor, or binding Ultra Mode or mates back to custom agents, needs an explicit owner decision.
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-11-04
 

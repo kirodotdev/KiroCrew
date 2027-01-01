@@ -70,7 +70,7 @@ export function SessionControlSection() {
         <OwnerOnly action="config.security" askAgent><SettingsCard>
           <SettingsToggle
             label={i18nT('pages.settings.sessionControlSection.session_control_tools')}
-            hint={i18nT('pages.settings.sessionControlSection.session_control_tools_hint')}
+            description={i18nT('pages.settings.sessionControlSection.session_control_tools_hint')}
             checked={cfgQ.data.agent?.session_control !== false}
             onChange={(v) => mut.mutate(v)}
             disabled={!cfgQ.isSuccess || mut.isPending}

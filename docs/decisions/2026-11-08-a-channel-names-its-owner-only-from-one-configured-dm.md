@@ -1,5 +1,6 @@
 # A channel names its owner only when it has exactly one configured DM target, and only while that target is available
 
+Summary: A channel names its owner only when it advertises exactly one configured `user:` target, available or not, and only while that one is available; who has written to the bot never picks the owner.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-08
 

@@ -475,7 +475,7 @@ a parent-slot turn.
 `SideState` dataclass: `open`, `messages`, `last_run_id`, `created_at`,
 `is_complete`, `queue`, `steers`, `gen` (the generation in the session key),
 `binding` (the `(derived agent, cwd, spec digest)` the live session was created
-under), `task` (the running side turn's asyncio task handle, so `/side/stop` can
+under, plus the model and effort it was given), `task` (the running side turn's asyncio task handle, so `/side/stop` can
 cancel it; `None` when idle) and `is_stopping` (the stop-in-progress busy flag).
 Helpers: `append_user` (with a `steer` marker), `append_assistant` (with an
 `is_error` marker, set on the stop row so a restored panel draws it as a notice,
@@ -564,6 +564,35 @@ Six prompt constants, two lifted from the upstream protocol:
   at most a quarter of the block with their newlines.
 - `_format_side_history(slot)` — renders prior side turns for session
   cold-start recovery.
+
+### `dashboard/side_model_pick.py`
+
+`chat_model_pick(state, slot, config)` — the model and reasoning effort picked for the
+chat, which a side turn and a reply-thread turn start on. Read again on every turn:
+
+- The chat's own pick, else its Bot's setting. The Bot resolves as turn admission
+  resolves it (`resolve_session_agent_bindings`), so a template chat takes nothing
+  from a Bot that shares its name.
+- A chat with neither passes neither, and the session starts on the configured
+  defaults. An app's own model (`apps.<name>.model`) and a template's
+  (`templates.<name>.model`) are not picks and are not passed.
+- A chat set to Auto on KAS has its side or thread session moved to `auto` before the
+  first prompt (`apps/agent_turn_sdk.py:start_on_auto`): a KAS start drops the pick and
+  inherits kiro-cli's `chat.defaultModel`.
+- Nothing is passed when the chat runs on another harness than `agent.acp_backend`,
+  the one these turns run on: a model name or level picked for one harness means
+  nothing on another. The chat's harness is its live session's, else the one a new
+  session of the chat would start on (its own pick, its Bot's pin, the harness
+  Settings gives Bots, then the default).
+- On a harness that takes its effort at launch (`ACP_BACKENDS_EFFORT_AT_LAUNCH`) the
+  Bot's effort is left out, as it is for the chat itself. A level picked in the chat
+  is passed.
+
+The Bot's values travel as `model` and `reasoning_effort_override`, never as
+`crew_agent`. That argument has the allocation load the Bot's own agent spec
+(`session_capabilities.prepare_runtime`) when the Bot's capabilities are managed, in
+place of the `<agent>--readonly` spec the turn asked for, so the tools the Bot may run
+without asking would run here too.
 
 ### `dashboard/side_turn_usage.py`
 
@@ -939,14 +968,18 @@ when its off-loop derivation returns drops out before touching any session.
 `sessions.get_or_create` reuses a live session for a key whatever agent or cwd
 the call names, and kiro-cli read the spec at spawn, so `SideState.binding`
 records the `(derived agent, cwd, spec digest)` the live session was created
-under; when a turn's binding differs — the slot's agent or project changed, or
-the base spec changed so the derived content did — or a live session exists
+under, plus the model and effort it was given (`dashboard/side_model_pick.py`);
+when a turn's binding differs — the slot's agent or project changed, the base
+spec changed so the derived content did, or the chat's model or effort changed,
+a return to Default included — or a live session exists
 that no binding vouches for, `_run_side_turn` destroys the session and the
 acquisition cold-starts under the current derived spec, sending that turn the
 full envelope rather than a bare follow-up; a close that lands while the
 destroy is in flight ends the turn before it acquires anything, and one that
 lands while `get_or_create` is in flight has the turn destroy the session it
-was handed, since no sidecar owns it. The turn reads the slot's project and
+was handed, since no sidecar owns it. The recorded binding is dropped before the
+acquisition and set again once the session is ready, so a stop in between leaves a
+session the next question destroys. The turn reads the slot's project and
 agent ONCE, before its first await: the shadow scan, the spawn cwd (where
 kiro-cli resolves `--agent` first) and the recorded binding all name that one
 project, so a project change landing mid-turn cannot have the check run in the
@@ -1281,6 +1314,7 @@ Backend invariants are covered by `test/test_side.py`:
 | A claude read tool is proven by its adapter stamp | `test_read_only_policy_approves_a_claude_read_tool`, `test_read_only_policy_rejects_a_claude_search_kind`, `test_read_only_policy_rejects_a_claude_builtin_name_with_a_server`, `test_read_only_policy_denies_a_claude_web_tool_an_operator_denied` (`test/test_llm_helpers_tool_gate.py`); `test_a_claude_permission_event_names_the_read_builtin_its_frame_stamped`, `test_a_claude_frame_without_its_stamp_is_not_named_by_its_title`, `test_a_main_chat_claude_permission_event_names_no_builtin` (`test/test_harness_tool_names.py`); `test_only_a_side_read_only_session_names_a_claude_read_builtin` (`test/test_acp_session_mcp_client_seam.py`) |
 | goose side turns run on their own goose home and prove only the builtin pair | `test_side_readonly_goose.py`; `test_side_turn_on_goose_runs_read_only_on_its_own_goose_home`, `test_side_tools_answers_what_a_side_turn_runs` (`test/test_side_turn_confinement.py`); `test_a_goose_turn_runs_read_only_on_its_own_goose_home` (`test/test_chat_threads.py`) |
 | A spec PreToolUse guard is asked before the read-only gate on a side or reply-thread turn | `test/test_side_thread_turn_spec_gate.py`: `test_a_read_only_turn_asks_its_sessions_guard`, `test_a_kas_turn_runs_the_users_hook_file_guard_not_the_base_specs`, `test_a_guard_a_dashboard_profile_does_not_let_run_refuses_the_call` |
+| A side or reply-thread turn starts on its chat's model and effort, on its Bot's when the chat picks none, on neither for a chat on Default or on another harness, and a change restarts the side session | `test/test_side_model_pick.py` |
 | A completed side or reply-thread turn writes one usage row keyed by its own session, with only its own credits, a Side Chat stop during the write included | `test/test_side_thread_turn_usage_row.py`: `test_a_reply_thread_turn_writes_its_usage_row`, `test_each_side_chat_turn_writes_its_own_usage_row`, `test_a_stop_during_the_usage_write_still_writes_the_row` |
 
 Busy-send invariants live in `test/test_side_steer_queue.py`:

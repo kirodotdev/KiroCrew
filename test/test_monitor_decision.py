@@ -22,7 +22,6 @@ from kiro_crew.monitoring.models import (
     MIN_MONITOR_CADENCE_SECS,
     MONITOR_REVISION_KEY_SPACE,
     MONITOR_STOP_APPROVAL_STALL,
-    MONITOR_STOP_PROVIDER_ERROR_BUDGET,
     MONITOR_STOP_RUNTIME_BUDGET,
     MONITOR_STOP_VERDICT_STALL,
     MonitorBudgets,
@@ -143,14 +142,14 @@ def test_success_after_a_changed_head_can_reach_terminal_success() -> None:
     )
 
 
-def test_cumulative_provider_error_budget_is_a_hard_bound() -> None:
+def test_no_count_of_provider_errors_is_a_budget() -> None:
     state = _state(
-        provider_error_count=3,
-        consecutive_provider_errors=0,
+        provider_error_count=300,
+        consecutive_provider_errors=300,
         budgets=MonitorBudgets(max_provider_errors=3),
     )
 
-    assert monitor_budget_reason(state, now=1_100.0) == "provider_error_budget"
+    assert monitor_budget_reason(state, now=1_100.0) == ""
 
 
 @pytest.mark.parametrize(
@@ -158,7 +157,7 @@ def test_cumulative_provider_error_budget_is_a_hard_bound() -> None:
     [
         (ProviderErrorKind.TRANSIENT, 0, MonitorDecision.RETRY_PROVIDER),
         (ProviderErrorKind.RATE_LIMITED, 1, MonitorDecision.RETRY_PROVIDER),
-        (ProviderErrorKind.TRANSIENT, 2, MonitorDecision.STOP_BLOCKED),
+        (ProviderErrorKind.TRANSIENT, 200, MonitorDecision.RETRY_PROVIDER),
         (ProviderErrorKind.AUTHENTICATION, 0, MonitorDecision.STOP_BLOCKED),
         (ProviderErrorKind.AUTHORIZATION, 0, MonitorDecision.STOP_BLOCKED),
         (ProviderErrorKind.NOT_FOUND, 0, MonitorDecision.STOP_BLOCKED),
@@ -170,7 +169,7 @@ def test_provider_failures_never_buy_a_model_turn(
     consecutive_errors: int,
     expected: MonitorDecision,
 ) -> None:
-    """Transient failures back off; deterministic or repeated failures stop."""
+    """Transient failures back off; deterministic ones stop."""
     observation = MonitorObservation(
         "",
         MonitorObservationStatus.PROVIDER_ERROR,
@@ -238,10 +237,10 @@ def test_supplemental_error_kind_gates_retry(
 
 
 @pytest.mark.parametrize("error", [ProviderErrorKind.TRANSIENT, ProviderErrorKind.RATE_LIMITED])
-def test_supplemental_retryable_error_still_stops_at_budget(
+def test_supplemental_retryable_error_is_retried_however_often_it_failed(
     error: ProviderErrorKind,
 ) -> None:
-    """The retryable gate does not lift the budget: the last retry still stops."""
+    """No count of failures ends the watch."""
     observation = MonitorObservation(
         "pending-a",
         MonitorObservationStatus.PENDING,
@@ -249,10 +248,12 @@ def test_supplemental_retryable_error_still_stops_at_budget(
     )
     state = _state(
         last_fingerprint="pending-a",
-        consecutive_provider_errors=2,
+        consecutive_provider_errors=200,
         budgets=MonitorBudgets(max_provider_errors=3),
     )
-    assert decide_monitor(state, observation, now=1_100.0).decision is MonitorDecision.STOP_BLOCKED
+    assert (
+        decide_monitor(state, observation, now=1_100.0).decision is MonitorDecision.RETRY_PROVIDER
+    )
 
 
 @pytest.mark.parametrize(
@@ -487,17 +488,8 @@ class TestVerdictRejectsMalformedPayloads:
         assert verdict.entries == (first, second)
 
 
-class TestAnUnattemptedProbeNeverPredictsRetirement:
-    """The third outcome, at the layer that SPENDS the budget rather than charges it.
-
-    ``shadow.apply_monitor_probe`` and the production counting site in
-    ``autonudge`` both already refuse to charge a shared-cooldown skip, and both
-    are pinned. Neither of them sees this: ``_provider_error_decision`` reads the
-    SAME budget one tick into the future (``consecutive_provider_errors + 1``),
-    so a skip arriving on a watch one real error short of its ceiling retires it
-    on a failure nothing will ever count -- and the watch made no API call of its
-    own to earn that.
-    """
+class TestAnUnattemptedProbeIsRetried:
+    """A shared-cooldown skip reads as a rate limit and is retried like one."""
 
     @staticmethod
     def _skip() -> MonitorObservation:
@@ -508,53 +500,12 @@ class TestAnUnattemptedProbeNeverPredictsRetirement:
             reason_code=REASON_SHARED_COOLDOWN,
         )
 
-    @staticmethod
-    def _real() -> MonitorObservation:
-        """The same shape MINUS the one field that says nothing was attempted."""
-        return MonitorObservation(
-            "fp-cooldown",
-            MonitorObservationStatus.PROVIDER_ERROR,
-            provider_error=ProviderErrorKind.RATE_LIMITED,
-            reason_code="provider_rate_limited",
-        )
-
-    def test_a_skip_one_error_short_of_the_ceiling_retries_instead(self) -> None:
-        state = _state(
-            consecutive_provider_errors=2,
-            budgets=MonitorBudgets(max_provider_errors=3),
-        )
+    def test_a_skip_is_retried(self) -> None:
+        state = _state(consecutive_provider_errors=200)
 
         assert (
             decide_monitor(state, self._skip(), now=1_100.0).decision
             is MonitorDecision.RETRY_PROVIDER
-        )
-
-    def test_the_same_observation_with_a_real_reason_still_retires(self) -> None:
-        """The differential is the pin: without it the first test passes on a
-        decision that stopped distinguishing the two."""
-        state = _state(
-            consecutive_provider_errors=2,
-            budgets=MonitorBudgets(max_provider_errors=3),
-        )
-
-        assert (
-            decide_monitor(state, self._real(), now=1_100.0).decision
-            is MonitorDecision.STOP_BLOCKED
-        )
-
-    def test_a_budget_the_watch_really_spent_still_stops_a_skip(self) -> None:
-        """Only the PREDICTION is corrected. An exhausted budget is not a
-        prediction, so ``monitor_budget_reason`` keeps the stop -- otherwise this
-        fix would make a shared cooldown a way to outlive the ceiling forever.
-        """
-        state = _state(
-            provider_error_count=3,
-            budgets=MonitorBudgets(max_provider_errors=3),
-        )
-
-        assert monitor_budget_reason(state, now=1_100.0) == MONITOR_STOP_PROVIDER_ERROR_BUDGET
-        assert (
-            decide_monitor(state, self._skip(), now=1_100.0).decision is MonitorDecision.STOP_BUDGET
         )
 
     def test_a_skip_on_a_non_retryable_kind_is_still_blocked(self) -> None:

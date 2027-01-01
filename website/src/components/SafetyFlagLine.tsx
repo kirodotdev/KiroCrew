@@ -21,9 +21,10 @@ export function SafetyFlagLine({ flagged, className }: { flagged: unknown; class
   return flagged ? <p className={cn(LINE, className)} data-testid="safety-flag">{i18nT('components.safetyFlag.flagged')}</p> : null
 }
 
-/** The reason on a small card: two lines, so the answers stay in view, and a button that
- *  opens it in place when more is hidden. Measured on every resize. */
-export function SafetyFlagReason({ reason, flagged, className }: { reason: unknown; flagged: unknown; className?: string }) {
+/** The reason on a small card: two lines, or what *clamp* says where it stands first, so the
+ *  answers stay in view, and a button that opens it in place when more is hidden. Measured on every
+ *  resize. */
+export function SafetyFlagReason({ reason, flagged, className, clamp = 'line-clamp-2' }: { reason: unknown; flagged: unknown; className?: string; clamp?: string }) {
   const [open, setOpen] = useState(false)
   const [cut, setCut] = useState(false)
   const [box, setBox] = useState<HTMLParagraphElement | null>(null)
@@ -41,7 +42,7 @@ export function SafetyFlagReason({ reason, flagged, className }: { reason: unkno
   if (!text) return null
   return (
     <div className={className}>
-      <p ref={setBox} id={id} className={cn(LINE, !open && 'line-clamp-2')} data-testid="safety-flag">{text}</p>
+      <p ref={setBox} id={id} className={cn(LINE, !open && clamp)} data-testid="safety-flag">{text}</p>
       {(cut || open) && (
         <Btn type="button" data-testid="safety-flag-toggle" data-offline-local="" aria-expanded={open} aria-controls={id} onClick={() => setOpen(on => !on)} className="p-0 bg-transparent border-0 text-[12px] leading-4 text-accent cursor-pointer hover:underline">
           {i18nT(open ? 'components.chatInput.approval_title_less' : 'components.chatInput.approval_title_more')}

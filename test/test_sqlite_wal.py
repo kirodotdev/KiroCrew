@@ -252,6 +252,20 @@ class TestNetworkFilesystem:
 
 
 class TestMemoryStoreOpen:
+    @pytest.mark.parametrize("network", [True, False])
+    def test_only_a_network_store_keeps_a_larger_page_cache(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, network: bool
+    ) -> None:
+        monkeypatch.setattr(sqlite_wal, "_network_verdict", lambda path: network)
+        store = VectorMemoryStore(db_path=tmp_path / "memory.db")
+        store.init()
+        try:
+            with store._db_lock:
+                pages = store.db.execute("PRAGMA cache_size").fetchone()[0]
+        finally:
+            store.close()
+        assert (pages == -256 * 1024) is network
+
     def test_concurrent_first_opens_of_a_fresh_file_all_succeed(self, tmp_path: Path) -> None:
         openers, rounds = 4, 20
         for n in range(rounds):

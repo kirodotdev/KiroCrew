@@ -246,12 +246,21 @@ wakes are untouched: they are `WAKE` verdicts and never reach the floor branch.
 Event service, #59689) works out the same wakes and records them beside the old
 patrol's, waking nobody. It is off unless the gateway runs with
 `KIROCREW_PATROL_SHADOW=1`; off, `dashboard/patrol_shadow.start` returns before it makes
-a file, a task, a thread or an observer. On, it ticks every `PATROL_INTERVAL_SECS` on one
+a file, a task, a thread or an observer. On, it looks every `PUSH_POLL_SECS` (10 s) on one
 thread of its own over every board that has a work-ledger loop, keeps a board it holds
-when that loop stops or goes, and starts a board over when a new loop replaces it. Every
-`PUSH_POLL_SECS` (10 s) it also ticks at once a board whose store change mark moved and
-which shows a new `done` / `blocked` / `question` report or deliverable, as the old
-patrol's push does, so it reads the item before the conductor can close it. Each tick
+when that loop stops or goes, and starts a board over when a new loop replaces it. Each
+board keeps its own clock, the one the Event patrol will run (`CLOCK_TURN_END`): after a
+wake its next tick is `PATROL_INTERVAL_SECS` after the conductor's turn ends (the first
+`updated` frame with a deadline after the old loop's `fired`, which is that turn's
+`notify_turn_complete` re-arm), or one interval after the wake when no turn end follows
+it; a quiet tick arms the next one an interval out; and a tick that comes due while the
+conductor's chat has a turn running or admitted (the service's `_slot_running_resolver`, what
+the old fire path declines a busy slot on) waits and runs at
+the first look after the turn ends. So ten quiet ticks reach the floor 3000 s after the
+turn end, where the old patrol's floor lands. Each look also ticks at once a board whose
+store change mark moved and which shows a new `done` / `blocked` / `question` report or
+deliverable, as the old patrol's push does, busy or not, so it reads the item before the
+conductor can close it; such a tick never delays one already due sooner. Each tick
 runs the person-wait hold (`person_wait_fingerprint`), then `irq.poll` over
 `WorkLedgerProbe` with a budget of its own (`budget=`, a `WakeBudget`: the `ledger_wake`
 file format, and a kernel identity, under a `patrol-shadow:` key, so it never spends or
@@ -266,14 +275,27 @@ leaves one row. The old side is read, never written: a `ledger_wake.observe_char
 callback takes each charge its probe lands, and an AutoNudge observer each `fired` loop,
 named by the charges it carried and by the counters that moved (`wakes`, `floor_ticks`,
 `gate_fallbacks`); the loop table gives its state, and a change (`stopped:<reason>`,
-`held:approval`, `held:memory`, `none`) is a `state:` row. Rows hold the time, the board,
-the side, the item, a reason word (`report:<status>`, `stale`, `deliverable`,
+`held:approval`, `held:memory`, `none`) is a `state:` row. Each old tick that gave no turn
+is a `tick:` row: `tick:quiet` when an `updated` frame shows the loop's quiet streak moved
+with no fire between, `tick:refused` when the service's per-loop count of undelivered
+fires (`_rearm_fail_count`: a slot found mid-turn, or a failed callback) rose since the
+last look. After an old `stale` or `recheck` wake the shadow did not give, its next look
+writes a `fixed:<reason>` row when the item was already answered: gone or closed, its
+worker running, or a report event other than its newest at the old wake (an item missing
+from a board that did not read whole proves nothing). Rows hold the time, the
+board, the side, the item, a reason word (`report:<status>`, `stale`, `deliverable`,
 `undelivered`, `recheck`, `posture`, `growth`, `all-closed`, `floor`, `backstop`,
-`fallback`, `other`) and the charge token, never message text: at most 20,000 rows and 30
-days, except each board's newest old-state row. `python -m kiro_crew.events.ledger_report`
-pairs the two sides read-only (same board, item and reason, the floor and the backstop as
-one, in time order, at most one tick apart) and lists what only one side has, counting a
-shadow wake while the old patrol was not active as `old side stopped`.
+`fallback`, `other`), the charge token and the clock they were made under, never message
+text: at most 20,000 rows and 30 days, except each board's newest old-state row. Records
+of the first clock (`CLOCK_GRID`: one fixed grid for every board, the quiet count started
+at the wake) and of the turn-end clock are not comparable: a file of the first clock gains
+the `clock` columns on its first open, its rows read as `grid`, and each of its boards
+starts over on the new clock. `python -m kiro_crew.events.ledger_report` pairs the two
+sides read-only (same clock, board, item and reason, the floor and the backstop as one, in
+time order, at most one tick apart), prints each clock's part apart, and lists what only
+one side has, counting a shadow wake while the old patrol was not active as `old side
+stopped` and an old stale or recheck wake with a `fixed:` row after it (before that item's
+next old wake) as `fixed before the shadow looked`; it counts the old quiet ticks and lists the refused ones.
 
 Every full patrol turn of a `work-ledger` watch on a dashboard thread, wake or floor, carries the
 `[needs you]` list, under the cycle header (`ledger_attention.block_for`,
@@ -873,9 +895,9 @@ probe.
 #### Two API budgets, not one
 
 GitHub meters GraphQL in points and REST in requests, and the two budgets are
-SEPARATE. A probe bound to one bucket therefore retires on
-`max_provider_errors` whenever that bucket is spent, while the other bucket is
-untouched and answering — a healthy subject reported as a provider outage. The
+SEPARATE. A probe bound to one bucket therefore learns nothing whenever that
+bucket is spent, while the other bucket is untouched and answering — a healthy
+subject reported as a provider outage. The
 GitHub pull-request adapter answers a **rate limit, and only a rate limit**, by
 re-reading the subject on the other bucket:
 
@@ -910,7 +932,7 @@ Without a sign-in GitHub answers 60 REST requests an hour and no GraphQL one, an
 refusal is a rate limit that says "Authenticated requests get a higher rate limit". Both
 GitHub monitors keep it as a retryable rate limit, so a public pull request is still read
 on REST, and give it the reason `provider_authentication`
-(`github_provider_errors.cli_failure`), which names what to repair when the watch stops.
+(`github_provider_errors.cli_failure`), which names what to repair while the watch retries.
 
 Rules:
 
@@ -1073,8 +1095,8 @@ close to `BLOCKED`/`pull_request_closed` and `STOP_BLOCKED`, and the owner is
 told only by the terminal notice (`_notify_nudge_expired`): a passive feed note
 with no bell for a merge, a note at the `system.monitor` channel's priority for a
 close (see [app-notifications](app-notifications.md)). A watch that ends as
-`provider_setup` or `provider_authentication` (the provider's tool or sign-in can't be
-used) also leaves the notice's words, without the address, as one line in its chat, when
+`provider_setup`, `provider_authentication`, `provider_authorization` or `provider_not_found`
+(a read no retry can fix) also leaves the notice's words, without the address, as one line in its chat, when
 that chat is open on the dashboard with its rows loaded. It waits, unsaved, until no reply runs
 there. If the gateway or the watch is restarted meanwhile, only the notice has it. Only a GitHub
 or GitLab watch leaves it, and none set from Slack or Discord, or on MCP events. The session that
@@ -1198,7 +1220,7 @@ a gated one retries at its next tick and counts a start failure. A wake that wai
 chat is asked again when the chat takes it (`dashboard.mcp_wake_held`, from
 `channel_host.wake_batch`): one that is not its row's wake in flight now (the row ended,
 its budget stopped it, or a newer wake replaced it) is dropped with no turn, as a loop's
-queued fire is once its loop ended. While the source is starting, away or has not read its rows,
+queued fire is once its loop ended. The row counts the loop's ticks (`metrics/monitor_loops.record_tick`, `quiet` / `delivered` / `refused` / `failed`) once each step is stored, and labels its judge's delivery as the loop does at the turn's end (`judge.label_latest_delivery`, then the calibration rows through `gated_tick.append_judge_labels`): the chat turn's tail hands `mcp_watch_turns.turn_facts` the facts it hands `notify_turn_complete`, and a landed wake turn labels only the verdict its own start stamped (`pr_watch_gated.LABEL_DUE`), so a label a restart lost is missing, never put on a later delivery. A row ended by its settlement, cap or budget still takes its last turn's label, as a loop still active at that turn's end does; any other end drops it. A turn that took two watches' wakes gives both the same reading. While the source is starting, away or has not read its rows,
 or the question fails, the wake waits; with MCP event subscriptions off it runs as before. A turn
 running in this gateway process holds the row however long it runs; a turn started in a
 process that is gone (a restart mid-turn), or one this process no longer knows
@@ -1383,9 +1405,9 @@ What an extra does on a tick:
 
 Extras never end the watch and never change the target's completion rule. One set
 of budgets bounds everything: the runtime budget measured from arming
-(`DEFAULT_MONITOR_RUNTIME_SECS`), the agent-turn and token budgets, and
-`max_provider_errors` as a lifetime limit of the watch (`MAX_MONITOR_PROVIDER_ERRORS`
-at most); there is no separate probe budget. The runtime budget is awake time
+(`DEFAULT_MONITOR_RUNTIME_SECS`) and the agent-turn and token budgets; there is
+no separate probe budget and no provider-error budget. `max_provider_errors`
+(`MAX_MONITOR_PROVIDER_ERRORS` at most) only retires an unreadable extra. The runtime budget is awake time
 while the gateway runs, on a prompt loop's clock (`runtime_elapsed`).
 `keep_monitor_budget_awake` takes the watch's anchor when it is armed, and each
 `MonitorController.tick` of a running watch (through
@@ -1645,15 +1667,16 @@ fingerprint against `last_wake_fingerprint`), is the budget spent
 (`monitor_budget_reason`), is this error retryable (`_provider_error_decision`
 against `_RETRYABLE_PROVIDER_ERRORS`). It takes the clock as a value through its
 `now` parameter and performs no IO at all. A failed supplemental read on an
-otherwise readable subject goes through the same kind gate in
-`_supplemental_provider_error_decision`: only `TRANSIENT` and `RATE_LIMITED` are
-retried, under the same `max_provider_errors` budget, and every other kind stops
-the watch at once rather than spending the budget on a failure that cannot heal.
+otherwise readable subject goes through the same kind gate: only `TRANSIENT` and
+`RATE_LIMITED` are retried, and every other kind stops the watch at once. No
+count of failures stops a watch. A retry is scheduled with a doubling backoff
+(15 seconds up to the cadence, five minutes at most) until a read answers or the
+runtime budget is spent, so a network outage does not end a watch.
 Such a stop is filed as `provider_<kind>` (`monitor_supplemental_stop_reason`), the
 code a failed primary read of that kind is filed as, not under the subject's own
 classification such as `checks_incomplete`.
 
-**A skip is a third outcome, and it reaches three places.** A shared GitHub
+**A skip is a third outcome, and it reaches two places.** A shared GitHub
 cooldown makes a probe return WITHOUT calling the API, and it borrows the shape of a
 refusal to say so (`REASON_SHARED_COOLDOWN`, `is_unattempted_probe`). The cooldown is
 the later of the `github:api` (primary limit) and `github:secondary` (secondary limit)
@@ -1663,15 +1686,8 @@ neither a success nor a provider error: it is no evidence about the subject at a
 so it moves NEITHER counter — at the one counting site both drivers call,
 `monitoring.transitions.record_probe` (from `run_shadow_probe` and from
 `AutoNudgeService.apply_monitor_probe` in `autonudge_service/monitor_records.py`).
-`_provider_error_decision` is the second place, and it
-is the one a counter fix does not reach: it reads the same budget one tick into the
-FUTURE (`consecutive_provider_errors + 1 >= max_provider_errors`), so a watch two
-real errors into a budget of three would be retired by an unrelated scope's
-cooldown, having made no call of its own. The prediction therefore refuses to spend
-an unattempted probe, while `monitor_budget_reason` above it keeps stopping a watch
-whose budget is genuinely gone — a cooldown must not become a way to outlive the
-ceiling. The kind gate stays FIRST of the three, so an unattempted probe reporting a
-non-retryable kind is still blocked.
+The second place is the kind gate: an unattempted probe reports a rate limit, so
+it is retried like one, and one reporting a non-retryable kind is still blocked.
 
 The **delivery** policy is the other half, and it is impure. It lives in
 `MonitorController.tick`, which decides whether a wake is already in flight

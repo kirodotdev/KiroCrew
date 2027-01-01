@@ -1,5 +1,6 @@
 # A Linux system-service install turns linger on for its account
 
+Summary: `kirocrew service install` on Linux turns linger on for the account the service runs as, unless it is already on or the host has no per-user manager, on every install, and only warns when that fails; uninstall leaves linger as it is.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-11
 

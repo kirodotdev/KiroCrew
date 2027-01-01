@@ -1,5 +1,6 @@
 # A Kiro CLI harness choice runs on Kiro Crew's KAS path whenever the installed kiro-cli offers its v3 engine
 
+Summary: A stored Kiro CLI harness choice runs on Kiro Crew's KAS path once the gateway confirms kiro-cli offers its v3 engine, told once with a one-click save of `kas`; without that confirmation it keeps the v2 launch, and no session is refused.
 Decided by: Ray (project owner, @buluoray)
 Date: 2026-10-28
 

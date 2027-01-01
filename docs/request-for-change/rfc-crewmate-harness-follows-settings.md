@@ -1,5 +1,6 @@
 ---
 title: A crewmate's harness follows Settings → Agent Harness when the person has not picked one
+summary: "Accepted 2026-11-09 by the owner. Verified at `0cc173d74a`: Phases 4, 5 and 6 are on main (#29509, #29490, #32849, #33540; also #29498, #29495). Phase 2 (refusal texts) landed after that check. Open: Phase 1's `kirocrew doctor` row, Phase 3's `CrewEditorNextDialog` field and `inherited_reason`, and Phase 7's start-time model drop and editor note. Single-tool switches on a harness that cannot honour them stay warning-only (owner, 2026-11-09)."
 status: partial
 author: iamwhatever, with kirocrew-worker
 created: 2026-11-04
@@ -128,7 +129,7 @@ A stored non-empty value keeps winning over `agent.acp_backend` (tier 2), with t
 | "Set by agent.member_acp_backend in config.json" | tier 2; with the one-line fix "remove it to follow this setting" |
 | "KAS, the LTS harness" | LTS build, when D6 decides it |
 
-Settings → Agent Harness lists each Bot with its own harness, and a pick there writes the same pin as the Bot's own page, so the "Same as above" line is gone: a Bot with no pin reads "Use default (<harness>)". A stored `agent.member_acp_backend` is said in that list. The value comes from one new read-only field, `crewmate_harness: {backend, source}`, on the config response the Agent Harness panel already loads. The resolver of 5.1 returns `source` beside the value, so the panel never re-derives it.
+Settings → Agent Harness lists each Bot with its own harness, and a pick there writes the same pin as the Bot's own page, so the "Same as above" line is gone: a Bot with no pin reads "Default (<harness>)". A stored `agent.member_acp_backend` is said in that list. The value comes from one new read-only field, `crewmate_harness: {backend, source}`, on the config response the Agent Harness panel already loads. The resolver of 5.1 returns `source` beside the value, so the panel never re-derives it.
 
 It is deprecated: the field's schema description says so and names the pin and Settings → Agent Harness as the replacements, and `kirocrew doctor` adds the same tier-2 line as an advisory row. `member_acp_backend_declared()` (`config/loader_document.py`) already answers "stored", so no new disk read is needed.
 

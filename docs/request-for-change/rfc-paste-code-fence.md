@@ -1,5 +1,6 @@
 ---
 title: Fence pasted code with its language in the chat composer
+summary: "Answers [#45150](https://github.com/kirodotdev/KiroCrew/issues/45150); acceptance requested from a maintainer. Built on the branch `feat/fence-pasted-code`, whose pull request is not open yet; nothing of it is on main. Verified at `d5c026312f`: a paste of 3 lines or more becomes a chip whose `PasteBlock.content` is the raw text (`usePasteTokens` in `chat-core/composer/pasteEditor.ts`, `PASTE_COMMAND` in `components/LexicalComposerInput.tsx`), the agent receives it unfenced through `expandAll`, and an opened sent chip renders it as markdown prose (`components/PastedChip.tsx`). Proposes fencing a code paste at paste time with its language tag, from the editor's `vscode-editor-data` mode or from exact rules for JSON, diffs, stack traces, Python, JavaScript/TypeScript and prompted shell; everything else stays plain, and Cmd/Ctrl+Shift+V pastes plain."
 status: in-progress
 author: amadsalmon, with Kiro Crew
 created: 2026-11-30

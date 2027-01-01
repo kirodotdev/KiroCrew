@@ -1,5 +1,6 @@
 ---
 title: Knowledge Library extraction gets its own harness choice, read by the extraction pool only
+summary: "Accepted 2026-11-28 by maintainer bolichen97 in [#39494](https://github.com/kirodotdev/KiroCrew/issues/39494#issuecomment-7237623577). Answers the first ask of [#39494](https://github.com/kirodotdev/KiroCrew/issues/39494). Phase 1 is on main from [#46562](https://github.com/kirodotdev/KiroCrew/pull/46562): `knowledge.extraction_backend` (`knowledge/extraction_backend.py`), read by the extraction pool alone (`backend_key` in `_get_acp_backend`, `knowledge/llm_pool.py`). Phase 2 (D7) is the pool's own tool-less KAS process for a `kas` pick while chats run another harness (`knowledge/llm_pool_runtime.py`, chosen by `extraction_backend.own_runtime_runs`)."
 status: implemented
 author: bolichen97
 created: 2026-11-24

@@ -1,5 +1,6 @@
 # The live voice does itself what it can do, and hands complex work to an agent
 
+Summary: In the live voice of Ask Kiro Crew, the model that talks with the person does itself what it can do, may call the decision model, and hands complex work to Kiro Crew's agents; its own steps in an app show no approval card, and deleting, sending, paying and pushing code still need a click.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-30
 

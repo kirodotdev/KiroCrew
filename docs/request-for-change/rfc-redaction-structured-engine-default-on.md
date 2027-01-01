@@ -1,5 +1,6 @@
 ---
 title: The structured credential detectors are on by default
+summary: "Superseded before acceptance on 2026-11-15 by the decision [2026-11-15-credential-redaction-off-by-default.md](../decisions/2026-11-15-credential-redaction-off-by-default.md): one owner switch, off by default. As drafted: Nothing built on main. Verified at `76855bbfb7`: `src/kiro_crew/security/redaction_structured/` does not exist and nothing defines `use_rule_table`. Proposes that the structured credential detectors from [#29369](https://github.com/kirodotdev/KiroCrew/pull/29369) run by default ([#29423](https://github.com/kirodotdev/KiroCrew/pull/29423)), gated on two security fixes, with an owner engine selector shipped no later than the flip. Re-audited 2026-11-14 against `1d08e941b3`: `src/kiro_crew/security/redaction_structured/` is on main since [#29369](https://github.com/kirodotdev/KiroCrew/pull/29369); the default flip [#29423](https://github.com/kirodotdev/KiroCrew/pull/29423) is still open."
 status: superseded
 author: Crew Tasks Bot, directed by mbriones98
 created: 2026-11-09

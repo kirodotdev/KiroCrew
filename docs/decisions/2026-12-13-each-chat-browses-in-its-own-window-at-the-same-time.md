@@ -1,5 +1,6 @@
 # Each chat browses in its own browser window, and chats browse at the same time
 
+Summary: Each chat's browser work runs in a window of its own, one op at a time per window and many windows at once, sharing one sign-in profile by default (`browser.isolation: shared`); a sub-agent gets its own window its parent can list but not drive, a takeover holds only that chat's window, and `browser.windows.max_open` and `browser.windows.idle_minutes` bound the open windows.
 Decided by: bolichen97 (maintainer)
 Date: 2026-12-13
 

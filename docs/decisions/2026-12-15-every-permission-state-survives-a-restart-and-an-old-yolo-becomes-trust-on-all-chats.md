@@ -1,5 +1,6 @@
 # Every permission state survives an exit the user did not choose, and an old YOLO becomes Trust on all chats
 
+Summary: A restart, update, crash, `kill -9` or reboot keeps every permission state (Approve for me, the owner's Trust marker, own picks, All chats, YOLO scope and per-chat timers); only a user stop clears; an old picker YOLO becomes Trust on all chats with an honest one-time notice (supersedes the 2026-11-18 entry).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-15
 Supersedes: 2026-11-18-yolo-and-chat-trust-survive-every-exit-the-user-did-not-choose.md

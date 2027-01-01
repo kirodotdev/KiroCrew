@@ -1,5 +1,6 @@
 ---
 title: Sub-agent backend selection — an orchestrator picks the harness a child runs on
+summary: "Phase 1 is on main from [#18150](https://github.com/kirodotdev/KiroCrew/pull/18150): `spawn_run` takes `backend`, and `/api/spawn` refuses an unknown, unselectable, missing or restart-pending backend (`_requested_backend` in `dashboard/messaging_api/spawn.py`). Phase 2 is not: `api_spawn_continue` and retry still run an inherited backend that can no longer start on Kiro without a refusal. Maintainer bolichen97 accepted the feature and answered both open questions on #18150. Re-audited 2026-11-20 against `0c5d8bd5f3`."
 status: partial
 author: billygerhard
 created: 2026-10-09

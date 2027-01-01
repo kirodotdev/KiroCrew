@@ -1,5 +1,6 @@
 ---
 title: Issue Radar Crews — autonomous issue workers with a public claim ledger
+summary: "The crew ledger and its agent surface are on main. Verified at `80bd0a81f`: `apps/builtins/issue_radar/backend/crew_routes.py` serves the crew API behind a per-slot identity gate and a crew-conflict guard, and `apps/builtins/issue_radar/backend/agent_tools.py` registers `issue_radar_crew_read` / `issue_radar_crew_record` as the only credentialed read and write paths. `crew_brief.md` and `crew_ledger_spec.md` beside the backend are the companion specs for that surface. This audit did not re-classify every later phase of the RFC, so check the document before treating the whole design as shipped Re-audited 2026-11-14 against `1d08e941b3`: `issue_radar_crew_read` / `issue_radar_crew_record` are declared in the app's `app.json` `agentTools` block and served by `apps/builtins/issue_radar/backend/agent_tools.py` ([#33156](https://github.com/kirodotdev/KiroCrew/pull/33156)); [#33542](https://github.com/kirodotdev/KiroCrew/pull/33542) deleted `mcp_tools/apps.py`."
 status: partial
 revision: v1
 author: kirocrew agent session, directed by diwm

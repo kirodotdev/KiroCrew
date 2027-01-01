@@ -380,7 +380,10 @@ a built-in rule on by hand: add its id to the `enabled_ids` list in
 `denied_commands.json` in your data home. An id in that file's `disabled_ids`
 list, or `"disable_all": true`, keeps a rule off even when `enabled_ids` names it.
 Settings has no switch that sets `disable_all`; when an older setup left it on,
-the section says so and offers a button that turns it off.
+the section says so and offers a button that turns it off. Turning off a rule that overlaps
+an always-on control (sensitive files, the cloud metadata address, git publishing) does not
+turn that control off: it still refuses what it covers. Your own patterns are
+Python-compatible regular expressions, checked with the built-in rules before a command runs.
 
 A rule with an override card has a **scope stop** instead of a switch: Off,
 Normal, Approve for me or Trust. It applies, and its card shows, in every

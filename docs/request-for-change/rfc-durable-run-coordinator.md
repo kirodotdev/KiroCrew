@@ -1,5 +1,6 @@
 ---
 title: Durable Run Coordinator — typed lifecycle, idempotent commands, and recoverable delivery
+summary: "Replaced by [rfc-overload-resilience.md](rfc-overload-resilience.md) (its §13 decision Q1). The replacement is now on main as `$KIROCREW_HOME/tasks/tasks.db` and `src/kiro_crew/taskq/`, including legacy import in `taskq.migrate.import_legacy`; the `RunCoordinator` plan remains an obsolete historical execution plan. Verified at `80bd0a81f`."
 status: superseded
 revision: v1
 author: Kyle Seaman, with Codex
