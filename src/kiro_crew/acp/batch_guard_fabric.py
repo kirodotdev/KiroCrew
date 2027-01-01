@@ -1,10 +1,13 @@
 """Runtime Fabric on, the batch write guard reads a call once, not once per frame.
 
-The engine says one call several times over: its ``tool_call``, its permission request and
-each ``tool_call_update`` carry the whole command and arguments. The batch member of a call
-keeps what it was last read from (``_Member.reading``), and a later frame that says the same
-is not read: reading it again would change nothing. The reading is the member's own, so it
-goes when the member does, with its batch.
+KAS and kiro-cli say one call several times over: most of their ``tool_call`` and
+``tool_call_update`` frames carry the whole command and arguments, and the event of a
+permission request holds them too, because Crew fills in from the ``tool_call`` what the
+request leaves out. The batch member of a call keeps what it was last read from
+(``_Member.reading``), and a request or an update that says the same is not read: reading it
+again would change nothing. One that says something else is read, and so is every
+``tool_call``. The reading is the member's own, so it goes when the member does, with its
+batch.
 
 The tables, the window and every rule stay in ``batch_guard`` and ``batch_guard_tokens``,
 which ask here only while the switch is on.
@@ -22,9 +25,11 @@ from kiro_crew.acp._dispatch_parts.tool_call_provenance import liveness_key
 def _said(window: guard.BatchWindow, event: Any, edit: bool) -> tuple[tuple[Any, ...], str, str]:
     """All that the reading of *event* depends on, then its command and argument text.
 
-    The two texts are in it by their bounded keys, so a member holds no long text; *edit*
-    (the text is a file write's) and whether tokens are collected now decide how the
-    arguments are read. A call that is no shell command is classified here, by look-ups."""
+    The two texts are in it by their bounded keys, a long one by a digest of all of it: a
+    reading holds no long text, and a text that differs anywhere is read, which the verdict
+    needs because it takes the class of the reading it finds. *edit* (the text is a file
+    write's) and whether tokens are collected now decide how the arguments are read. A call
+    that is no shell command is classified here, by look-ups."""
     shell = guard._is_shell_call(event)
     command = guard._command_of(event) if shell else ""
     text = guard._input_text(event)
@@ -71,13 +76,16 @@ def refresh(window: guard.BatchWindow, call_id: str, event: Any) -> str:
     return klass
 
 
-#: What every token holds: seven hex characters in a row (a sha, an item or artifact id, a
-#: long number), or a digit right behind a joiner (``#45``, ``pull/45``, ``chat-1-2``).
+#: What every token of a piece holds: seven hex characters in a row (a sha, an item or artifact
+#: id, a long number), or a digit right behind a joiner (``#45``, ``pull/45``, ``chat-1-2``).
+#: The number after ``gh pr <verb>`` or ``"pr":`` and the clock times are read from the whole
+#: text, which this does not cut.
 _TOKEN_MARK = re.compile(r"[0-9a-fA-F]{7}|[-/#][0-9]").search
 
 
 def token_text(text: str) -> str:
-    """*text* without the words that can hold no token, for ``batch_guard_tokens._pieces``
-    to split: most of an output is plain words, and only what is left is read character by
-    character. No token is letters alone, so such a word is not searched either."""
+    """*text* without the words that can hold no token of a piece, for
+    ``batch_guard_tokens._pieces`` to split: most of an output is plain words, and only what
+    is left is read character by character. No such token is letters alone, so a word of
+    letters is not searched either."""
     return " ".join([w for w in text.split() if not w.isalpha() and _TOKEN_MARK(w)])

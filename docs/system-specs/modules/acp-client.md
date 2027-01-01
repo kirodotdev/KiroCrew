@@ -2164,18 +2164,22 @@ control that judges such a call regardless). It has been tested only at the
 transport level; do one live run on the target harness before turning it on.
 Pinned by `test_batch_write_guard.py` and `test_batch_guard_tokens.py`.
 
-With the runtime fabric on, the guard reads a call once (`acp/batch_guard_fabric.py`).
-An engine says one call several times over: its `tool_call`, its permission request and
-each `tool_call_update` carry the whole command and arguments. A member therefore keeps
-what it was last read from (`_Member.reading`: the class of a call that is no shell
-command, the bounded keys of its command and its argument text, whether it is a file
-write, and whether tokens are collected) with the class that reading gave. A frame that
-says the same is not read again, one that differs in any of these is, and the reading
-goes when its member does. An approval is judged by the class of the request just read;
-with operator prefixes configured, the command is classified again with them. Each text
-is first cut down to the words that can hold a token, by one fixed pattern: every token
-has seven hex characters in a row, or a digit right after a `-`, `/` or `#`. What the
-guard keeps, answers, steers and logs is the same on and off. Pinned by
+With the runtime fabric on, the guard reads a call once (`acp/batch_guard_fabric.py`),
+although KAS and kiro-cli say one several times over: most of their `tool_call` and
+`tool_call_update` frames carry the whole command and arguments, and Crew completes the
+event of a permission request from the `tool_call`. A member keeps the class its last
+reading gave and all that the reading depended on (`_Member.reading`): for a call that is
+no shell command its class and whether it mints ids, the bounded keys of its command and
+its argument text (a long one by a digest of all of it), whether it is a file write, and
+whether tokens are collected. A request or an update that says the same is not read again;
+one that differs in any of these is, and so is every `tool_call`; the reading goes when
+its member does. An approval is judged by the class of its own request; with operator
+prefixes configured, the command is classified again with them. Before a text is split
+into pieces it is cut down to the words that can hold a token of a piece: each has seven
+hex characters in a row, or a digit right after a `-`, `/` or `#`. The number after
+`gh pr <verb>` or `"pr":` and the clock times are read from the whole text.
+Apart from the reading, what the guard keeps, answers, steers and logs is the same on and
+off, pinned by
 `test_batch_guard_reads_fabric.py`.
 
 **A projection verdict is logged at INFO once per gateway process.** Every KAS start
