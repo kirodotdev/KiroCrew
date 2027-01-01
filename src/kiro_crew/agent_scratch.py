@@ -1125,26 +1125,6 @@ def _tree_newest_mtime(root: Path, fallback: float) -> float:
     return newest
 
 
-def _restore_owner_after_partial_delete(child: Path, pids: tuple[int, ...]) -> None:
-    """Put the owner marker back over a tree the sweep could not fully remove.
-
-    ``rmtree`` reaches the marker long before a file it cannot delete (a name
-    that sorts first, beside a file still held open), so a partial delete leaves
-    a tree with no marker -- and an ownerless tree waits
-    :data:`_UNOWNED_IDLE_SECONDS` for the quarantine, so the leftover would stay
-    on disk that long. Writing back the same dead pids restores exactly the
-    evidence the sweep already judged. The rewrite and the deletions refresh the
-    tree's mtime, so the retry comes once the grace window has passed again.
-    Best effort: a failure here is logged, never raised.
-    """
-    logger.warning("agent-scratch: could not fully remove %r; will retry", child.name)
-    try:
-        if os.path.lexists(child):
-            _write_owner_marker(child, pids)
-    except (OSError, ScratchBoundaryError):
-        logger.warning("agent-scratch: could not restore the owner of %r", child.name)
-
-
 def quarantine_dir() -> Path:
     """Where the sweep moves a dead, idle tree whose work it could not save on its own."""
     return scratch_root() / QUARANTINE_DIRNAME
@@ -1581,11 +1561,13 @@ def _expire_quarantine(now: float, cap: int | None = None) -> int:
     been idle that long. Only a write defers the delete: reading or copying
     files out of a tree leaves its mtimes alone, so the way to keep a tree
     past its date is to move it out of the quarantine. Anything else in the
-    quarantine is left for a human. A partial delete is retried on a later
-    sweep.
+    quarantine is left for a human. A partial delete is retried a day later, or
+    sooner once the tree changes (:mod:`kiro_crew.agent_scratch_sweep_memo`).
 
     Returns the number of trees deleted.
     """
+    from kiro_crew import agent_scratch_sweep_memo as sweep_memo  # imports this module
+
     if cap is None:
         cap = _rescue_cap()  # `agent.scratch_rescue_cap_gb`, read live
     holding = quarantine_dir()
@@ -1612,15 +1594,11 @@ def _expire_quarantine(now: float, cap: int | None = None) -> int:
             young.add(str(path))
             _strip_unless_unchanged(path, now)
             continue
-        if now - _tree_newest_mtime(path, fallback=now) < _UNOWNED_GRACE_SECONDS:
+        if now - sweep_memo.expired_newest(path, now) < _UNOWNED_GRACE_SECONDS:
             continue
         failed: list[str] = []
         if not platform_compat.rmtree_force(path, failures=failed):
-            logger.warning(
-                "agent-scratch: could not remove %d entries under %s; will retry",
-                len(failed),
-                path,
-            )
+            sweep_memo.refused_expired(path, now, len(failed))
             continue
         logger.warning("agent-scratch: deleted %s, whose quarantine expired", path)
         expired += 1
@@ -1774,10 +1752,10 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
     removed = 0
     users: dict[str, int] | None = None
     grace = 0.0 if only else _UNOWNED_GRACE_SECONDS  # an owned dir's idle wait
-    # Trees a chat's binding still names (read once, when an owned tree first needs it):
-    # a resume rejoins one, so its dead owner keeps it for the unowned idle wait.
-    bound: frozenset[str] | None = frozenset()
-    bound_read = False
+    from kiro_crew import agent_scratch_sweep_memo as sweep_memo  # imports this module
+
+    # This sweep's holds, and what earlier ones read; a memo hit only ever keeps a tree.
+    wake = sweep_memo.Wake(root, entries, reference, grace, only)
     for entry in entries:
         if entry.name == QUARANTINE_DIRNAME:
             continue  # the sweep's own holding area: expired below, never swept
@@ -1795,7 +1773,7 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
         except (OSError, ValueError, ScratchBoundaryError):
             pass  # no owner to ask here: the tree is judged after the walk
         try:
-            idle = reference - _tree_newest_mtime(child, fallback=reference)
+            idle = reference - wake.newest(child)
         except OSError:
             continue
         if idle < grace:
@@ -1823,15 +1801,7 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
             # Garbled, oversized or linked: never delete on evidence the
             # subject controls.
             continue
-        quiet_for = _UNOWNED_IDLE_SECONDS if not pids else grace
-        if pids and only is None:  # a Codex kill's private state is no chat's tree
-            if not bound_read:
-                from kiro_crew import agent_scratch_trees  # imports this module
-
-                bound, bound_read = agent_scratch_trees.bound_tree_names(), True
-            if bound is None or entry.name in bound:
-                # An unreadable index may name any tree: each waits the longer time.
-                quiet_for = _UNOWNED_IDLE_SECONDS
+        quiet_for = wake.hold(entry.name, pids)
         if idle < quiet_for:
             continue
         if any(_pgroup_alive(pid) for pid in pids):
@@ -1879,13 +1849,19 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
             why = "it has no owner record" if not pids else "it holds a git repository"
             if plan is not None:
                 outcome = _rescue().finish(
-                    child, plan, entry.name, reference, rescue_dir(), repair=False
+                    child,
+                    plan,
+                    entry.name,
+                    reference,
+                    rescue_dir(),
+                    repair=False,
+                    failures=wake.quiet(child),
                 )
                 if outcome == "deleted":
                     removed += 1
                 elif outcome == "partial":
                     if pids:
-                        _restore_owner_after_partial_delete(child, pids)
+                        wake.refused(child, pids)
                 else:
                     moved = _quarantine(child, reference, why)
                     if moved is not None:
@@ -1896,8 +1872,8 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
                 if moved is not None and holds_git:
                     _UNSAVEABLE.add(moved.name)
                 continue
-            if not platform_compat.rmtree_force(child):
-                _restore_owner_after_partial_delete(child, pids)
+            if not platform_compat.rmtree_force(child, failures=wake.quiet(child)):
+                wake.refused(child, pids)
                 continue
         removed += 1
     if only is not None:
