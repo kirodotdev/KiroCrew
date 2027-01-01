@@ -121,6 +121,7 @@ REST_OF_A_TURN = (
     "kiro_crew.computer_use.card_control",
     "kiro_crew.computer_use.desktop_agent",
     "kiro_crew.dashboard.approval_card_wait",
+    "kiro_crew.dashboard.command_pictures",
     "kiro_crew.dashboard.completion_steer",
     "kiro_crew.dashboard.computer_card",
     "kiro_crew.dashboard.crewmate_worker_reload",

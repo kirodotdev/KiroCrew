@@ -317,8 +317,23 @@ async def _on_permission_prompt(
         sanitized, _ = redact_exfiltration_urls(event.tool_input)
         sanitized, _ = redact_credentials(sanitized)
         perm_meta["tool_input"] = sanitized
+        # Imported here: this body runs on the chat runner module's globals.
+        from kiro_crew.dashboard.decision_cards_gate import enabled
+
+        # The tray calls an input exact only when nothing in it was hidden or left out. One that
+        # its harness cut, or did not state with the call, is not trusted to be whole.
+        _unchanged = sanitized == event.tool_input and not event.tool_input_redacted
+        if _unchanged and event.raw_params_trusted and enabled():
+            perm_meta["input_whole"] = "1"
     # Flag read-only bash commands for context-aware buttons
     cmd = _extract_bash_command(event.tool_input) if event.is_shell and event.tool_input else ""
+    if cmd and getattr(slot, "_command_pictures", None) and call_is_agents_own(event):
+        # Imported here: this body runs on the chat runner module's globals.
+        from kiro_crew.dashboard.command_pictures import match
+
+        # What its Bot drew for this very command, by an id: the picture is read by the card.
+        if ref := match(slot, cmd):
+            perm_meta["picture"] = ref
     _reads_only = bool(cmd) and is_read_only_bash(cmd)
     # Imported here: this body runs on the chat runner module's globals.
     from kiro_crew.name_grant import environment_refuses, grants_never_hold

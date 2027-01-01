@@ -248,6 +248,7 @@ def init_transcript_fields(self: _ChatSlot) -> None:
     self._row_redacted_memo = None
     self._row_links_memo = None
     self._slot_links_memo = None
+    self._command_pictures = {}
     # Transcript mtime the in-memory window was last brought up to date
     # against. Only meaningful for a slot bound to a channel session, whose
     # transcript the channel also writes to (see channel_slots).

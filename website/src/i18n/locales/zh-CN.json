@@ -23540,6 +23540,21 @@
     }
   },
   "decisionCards": {
+    "command_allow_title": "允许运行这条命令吗？",
+    "command_allowed": "已允许",
+    "command_hidden": "命令，密钥已遮住",
+    "command_lines": "{{n}} 行",
+    "command_locked": "命令原文",
+    "command_more": "还有 {{n}} 条在等",
+    "command_more_below": "下面还有",
+    "command_open_chat": "看聊天",
+    "command_reading": "正在读这条请求",
+    "command_rejected": "已拒绝",
+    "command_said": "{{name}} 说：<words/>",
+    "command_trusted": "已信任",
+    "tool_allow_title": "允许用这个工具吗？",
+    "tool_locked": "请求原文",
+    "tool_request": "请求",
     "all_answered": "都答完了",
     "change_after": "改成",
     "change_before": "现在",
@@ -23587,6 +23602,9 @@
     "type_reply": "输入回复",
     "typed_placeholder": "写下你的回复…",
     "viewing": "正在看",
-    "your_reply": "你的回复"
+    "your_reply": "你的回复",
+    "command_asks": "{{name}} 想运行",
+    "tool_asks": "{{name}} 想这样做",
+    "tool_hidden": "请求，密钥已遮住"
   }
 }

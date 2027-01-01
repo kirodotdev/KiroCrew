@@ -329,6 +329,7 @@ POST /api/agent-ask/{ask_id}/withdraw
 POST /api/agent-decision/open
 POST /api/agent-decision/{card_id}/withdraw
 POST /api/agent-decision/list
+POST /api/agent-decision/command-picture
 POST /api/agent-panel/dashboard/apply
 POST /api/agent-panel/dashboard/preview
 POST /api/agent-panel/dashboard/record

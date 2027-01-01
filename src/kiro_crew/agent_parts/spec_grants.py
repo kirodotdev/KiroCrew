@@ -79,6 +79,8 @@ _MATE_AUTO_GRANTS = (
     f"@{_MATE_SERVER}/decision_card",
     f"@{_MATE_SERVER}/decision_card_withdraw",
     f"@{_MATE_SERVER}/decision_card_list",
+    # A picture beside a command: it runs nothing, answers nothing and spends nothing.
+    f"@{_MATE_SERVER}/command_picture",
 )
 
 

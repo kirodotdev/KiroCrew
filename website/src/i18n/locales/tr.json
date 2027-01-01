@@ -8823,7 +8823,25 @@
     "type_reply": "Yanıt yaz",
     "typed_placeholder": "Yanıtınız…",
     "viewing": "Görüntülenen",
-    "your_reply": "Yanıtınız"
+    "your_reply": "Yanıtınız",
+    "command_allow_title": "Bu komuta izin verilsin mi?",
+    "command_allowed": "İzin verildi",
+    "command_hidden": "Komut, gizli bilgiler gizlendi",
+    "command_lines": "{{n}} satır",
+    "command_locked": "Komutun tam metni",
+    "command_more": "{{n}} tane daha bekliyor",
+    "command_more_below": "Aşağıda devamı var",
+    "command_open_chat": "Sohbeti aç",
+    "command_reading": "Bu istek okunuyor",
+    "command_rejected": "Reddedildi",
+    "command_said": "{{name}} diyor ki: <words/>",
+    "command_trusted": "Güvenildi",
+    "tool_allow_title": "Bu araç çağrısına izin verilsin mi?",
+    "tool_locked": "İsteğin tam metni",
+    "tool_request": "İstek",
+    "command_asks": "{{name}} çalıştırmak istiyor",
+    "tool_asks": "{{name}} yapmak istiyor",
+    "tool_hidden": "İstek, gizli bilgiler gizlendi"
   },
   "hooks": {
     "frameLinkBridge": {

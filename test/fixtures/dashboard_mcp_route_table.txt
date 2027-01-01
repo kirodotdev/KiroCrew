@@ -349,6 +349,9 @@ GET /api/decision-cards/{card_id}/picture/{name} api_decision_card_picture
 POST /api/agent-decision/open api_agent_decision_open
 POST /api/agent-decision/{card_id}/withdraw api_agent_decision_withdraw
 POST /api/agent-decision/list api_agent_decision_list
+POST /api/agent-decision/command-picture api_agent_command_picture
+HEAD /api/command-cards/{slot}/face api_command_card_face
+GET /api/command-cards/{slot}/face api_command_card_face
 HEAD /api/artifacts api_artifacts_list
 GET /api/artifacts api_artifacts_list
 POST /api/workflows/author api_workflow_author
