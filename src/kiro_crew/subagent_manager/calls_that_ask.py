@@ -29,6 +29,7 @@ from kiro_crew.program_name import windows_program_name
 from kiro_crew.security import argv_rules as _argv_rules
 from kiro_crew.security import shell_commands as _shell_commands
 from kiro_crew.security import shell_normalizer as _shell
+from kiro_crew.security.shell_outer_words import SPAN, outer_readings
 
 logger = logging.getLogger(__name__)
 
@@ -535,6 +536,14 @@ class _Filled(str):
     """A word the shell fills in (``"$X"``): what it holds then is not written there."""
 
 
+class _Span(str):
+    """A word with a part that is read on its own (``$(pwd)/a``), which stands in it as ``_``."""
+
+
+def _as_word(word: str) -> str:
+    return _Span(word.replace(SPAN, "_")) if SPAN in word else word
+
+
 class _Given(_Filled):
     """A word that holds what ``xargs`` reads (``xargs -I{} sh {}``)."""
 
@@ -621,20 +630,37 @@ def command_asks(command: str, folder: str = "") -> bool:
         return True
     if would_deny(command) or matching_rows(command):
         return True
-    return not is_read_only_bash(command) and _line_asks(_as_switches(command, folder), 0)
+    return not is_read_only_bash(command) and _line_asks(command, 0, folder)
 
 
-def _line_asks(line: str, depth: int) -> bool:
+def _line_asks(line: str, depth: int, folder: str = "") -> bool:
+    """Whether the shell line *line* does, read as it is and with each word that the shell fills
+    in kept in its command (``git -C $(pwd) status``)."""
     if depth > _MAX_NESTING:
         return True
-    text = _shell._fold_line_continuations(line) if "\\\n" in line else line
+    here = _PWD.sub(".", _folded(line))
+    if outer_readings(_folded(line)) is None:
+        return True
+    readings = dict.fromkeys((line, here, *(outer_readings(here) or ())))
+    return any(_reading_asks(_folded(_as_switches(r, folder)), depth) for r in readings)
+
+
+#: The folder a line runs in, as the shell writes it.
+_PWD = re.compile(r"\$\(pwd\)|`pwd`")
+
+
+def _folded(line: str) -> str:
+    return _shell._fold_line_continuations(line) if "\\\n" in line else line
+
+
+def _reading_asks(text: str, depth: int) -> bool:
     piped = False
     for cmd in _shell_commands.read_commands(text, heredocs=True):
         words: list[str] = []
         for word in cmd.argv:
             filled = _shell_fills(word)
             read = _shell._shell_tokens(text[word.start : word.end])
-            words += map(_Filled, read) if filled else read
+            words += map(_Filled if filled else _as_word, read)
         stdin = [
             doc.body if doc.quoted else _ESCAPED_BODY.sub(r"\1", doc.body) for doc in cmd.heredocs
         ]
@@ -1108,7 +1134,7 @@ def _git_does(subcommand: str, rest: list[str]) -> bool:
             rest = rest[1:]
     form, named = subcommand, rest
     if subcommand in _GIT_OWN and rest:
-        if isinstance(rest[0], _Filled):
+        if isinstance(rest[0], (_Filled, _Span)):
             return True  # ``git stash "$X"``
         if re.fullmatch(r"[a-z][a-z-]*", rest[0]):
             form = f"{subcommand} {rest[0]}"

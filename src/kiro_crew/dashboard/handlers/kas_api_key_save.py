@@ -88,7 +88,7 @@ def _save_held(key: str) -> SaveResult:
     except Exception as exc:  # noqa: BLE001 - the config is put back below
         logger.warning("could not write the .env file (%s)", type(exc).__name__)
         try:
-            rules._restore_agent_settings(before)
+            rules._restore_agent_settings(before, values)
             key_save_txn.end()
         except Exception as undo:  # noqa: BLE001 - the original failure is what is reported
             logger.warning("could not put the settings back (%s)", type(undo).__name__)

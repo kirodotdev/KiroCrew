@@ -489,7 +489,11 @@ def _live_sessions(
         kas_spawn_route=spawn_route,
     )
     provider = SimpleNamespace(_runtime=runtime)
-    return SimpleNamespace(get_provider=lambda key: provider if key == _MEMBER_KEY else None)
+    return SimpleNamespace(
+        get_provider=lambda key: provider if key == _MEMBER_KEY else None,
+        is_retiring=lambda key: False,
+        _fold_key=lambda key: key,
+    )
 
 
 class TestLiveTurnRoute:
@@ -736,6 +740,38 @@ class TestLiveKeySignIn:
             assert resp is not None and resp.status == 503
             assert json.loads(resp.body)["code"] == "kas_turn_refused"
             current.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("marked", [True, False])
+    @pytest.mark.parametrize(("backend", "bundle"), [("kas", True), ("", False)])
+    async def test_a_chat_marked_to_restart_is_judged_as_its_cold_start(
+        self, backend, bundle, marked
+    ):
+        """The owner put the key before a lapsed stored sign-in: the chat's next turn
+        replaces the marked process, whatever its harness, so the lapsed sign-in must
+        not refuse it."""
+        request = _request(_signed_out_service())
+        sessions = _live_sessions(backend, engine_bundle=bundle, host_auth=True)
+        sessions.is_provider_alive = AsyncMock(return_value=True)
+        # The exact-key read misses a session registered under the key's other spelling.
+        sessions._fold_key = {_MEMBER_KEY: "slack:live"}.get
+        sessions.is_retiring = lambda key: marked and key == "slack:live"
+        request.app["state"].sessions = sessions
+        current = AsyncMock(side_effect=NotAuthenticated("lapsed"))
+        with (
+            patch.object(kiro_readiness, "_stored_sign_in_registered", return_value=False),
+            patch.object(kiro_readiness, "_machine_configured", return_value=False),
+            patch.object(kiro_readiness, "_kas_bundle_turn_sync", return_value=True),
+            patch.object(kiro_readiness, "live_kiro_identity", AsyncMock(return_value="fp")),
+            patch.object(kiro_readiness, "spawned_under", return_value=True),
+            patch(_APPLIES, return_value=True),
+            patch(_STORE),
+            patch(_PROVIDER, _provider(current)),
+        ):
+            resp = await kiro_readiness.reject_if_kiro_unverified(
+                request, harness_turn=True, session_key=_MEMBER_KEY
+            )
+        assert (resp is None) is marked
 
 
 class TestDiscardingRerun:

@@ -201,13 +201,19 @@ def _write_agent_settings(values: dict[str, bool | str]) -> dict[str, Any]:
     return before
 
 
-def _restore_agent_settings(before: dict[str, Any]) -> None:
-    """Undo :func:`_write_agent_settings`. Blocking."""
+def _restore_agent_settings(before: dict[str, Any], written: dict[str, bool | str]) -> None:
+    """Undo :func:`_write_agent_settings`: each key that still holds what *written* put
+    there goes back to *before*. A key another writer changed since is theirs. Blocking."""
     from kiro_crew.config.loader import update_config_locked
+    from kiro_crew.user_json import strict_json_equal
 
     def _mutate(doc: dict) -> dict:
-        agent = doc.setdefault("agent", {})
+        agent = doc.get("agent")
+        if not isinstance(agent, dict):
+            return doc  # replaced wholesale since: nothing of ours is left
         for name, value in before.items():
+            if name not in agent or not strict_json_equal(agent[name], written.get(name)):
+                continue
             if value is _ABSENT:
                 agent.pop(name, None)
             else:
@@ -251,7 +257,7 @@ async def _commit(values: dict[str, bool | str], env: dict[str, str | None]) -> 
         )
 
     async def _rollback() -> None:
-        await asyncio.to_thread(_restore_agent_settings, before)
+        await asyncio.to_thread(_restore_agent_settings, before, values)
         await asyncio.to_thread(key_save_txn.end)
 
     if env:
@@ -267,6 +273,21 @@ async def _commit(values: dict[str, bool | str], env: dict[str, str | None]) -> 
             )
         await asyncio.to_thread(key_save_txn.end)
     return None
+
+
+async def _retire_after_sign_in_change(request: web.Request, *, defer_sessions: bool) -> None:
+    """Move running chats to the sign-in now in effect, with no credential gone.
+
+    A priority switch leaves both credentials valid and the fingerprint unchanged, so
+    *defer_sessions* marks holders for their next turn. A failed save or removal needs this
+    too when another writer's change, which the undo keeps, moved the sign-in."""
+    from kiro_crew.dashboard.handlers import kas_login
+
+    service = getattr(request.app.get("state"), "kiro_prerequisite_service", None)
+    fingerprint = await service.current_identity_fingerprint(allow_cached=False) if service else ""
+    await kas_login._retire_runtimes_after_sign_out(
+        request, fingerprint=fingerprint, spare_children=True, defer_sessions=defer_sessions
+    )
 
 
 async def api_kas_api_key_save(request: web.Request) -> web.Response:
@@ -321,24 +342,10 @@ async def api_kas_api_key_save(request: web.Request) -> web.Response:
         before = await asyncio.to_thread(engine_sign_in, warn=False)
         failed = await _commit(values, env)
         after = await asyncio.to_thread(engine_sign_in, warn=False)
-    if failed is not None:
-        await kas_login._audit(request, operation, "failed")
-        return failed
-    await kas_login._audit(request, operation, "success")
+    await kas_login._audit(request, operation, "success" if failed is None else "failed")
     if (before.kind, before.identity) != (after.kind, after.identity):
-        service = getattr(request.app.get("state"), "kiro_prerequisite_service", None)
-        # A priority switch leaves both credentials valid and the fingerprint unchanged.
-        # Mark holders for their next turn instead of treating either credential as gone.
-        fingerprint = (
-            await service.current_identity_fingerprint(allow_cached=False) if service else ""
-        )
-        await kas_login._retire_runtimes_after_sign_out(
-            request,
-            fingerprint=fingerprint,
-            spare_children=True,
-            defer_sessions=before.kind != after.kind,
-        )
-    return web.json_response({"ok": True})
+        await _retire_after_sign_in_change(request, defer_sessions=before.kind != after.kind)
+    return web.json_response({"ok": True}) if failed is None else failed
 
 
 async def api_kas_api_key_remove(request: web.Request) -> web.Response:
@@ -370,10 +377,13 @@ async def api_kas_api_key_remove(request: web.Request) -> web.Response:
         before = await asyncio.to_thread(engine_sign_in, warn=False)
         failed = await _commit({_SIGN_IN: False, _FIRST: False}, env)
         after = await asyncio.to_thread(engine_sign_in, warn=False)
+    moved = (before.kind, before.identity) != (after.kind, after.identity)
     if failed is not None:
         await kas_login._audit(request, operation, "failed")
+        if moved:
+            await _retire_after_sign_in_change(request, defer_sessions=before.kind != after.kind)
         return failed
     await kas_login._audit(request, operation, "success")
-    if env or (before.kind, before.identity) != (after.kind, after.identity):
+    if env or moved:
         await kas_login._retire_runtimes_after_sign_out(request)
     return web.json_response({"ok": True})

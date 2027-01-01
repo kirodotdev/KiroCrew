@@ -305,6 +305,31 @@ async def test_a_failed_env_write_puts_the_settings_back(home, monkeypatch, harn
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("via", ["settings", "terminal"])
+async def test_a_failed_save_leaves_a_setting_changed_meanwhile_alone(home, monkeypatch, via):
+    """The undo puts back only what the save itself wrote."""
+    from kiro_crew.dashboard.handlers import kas_api_key_save, messaging
+
+    (home / "config.json").write_text(json.dumps({"agent": {"acp_backend": "kiro"}}))
+
+    def _changed_then_full(*_args, **_kwargs):
+        doc = json.loads((home / "config.json").read_text(encoding="utf-8"))
+        assert doc["agent"]["kas_api_key_sign_in"] is True
+        doc["agent"]["acp_backend"] = "codex"  # another writer's, between the two files
+        (home / "config.json").write_text(json.dumps(doc), encoding="utf-8")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(messaging, "_write_env_updates", _changed_then_full)
+    if via == "settings":
+        resp = await kas_api_key.api_kas_api_key_save(_Request({"key": _KEY}))
+        assert resp.status == 500
+    else:
+        result = await asyncio.to_thread(kas_api_key_save.save_key, _KEY)
+        assert result.code == "env_write_failed"
+    assert _agent(home) == {"acp_backend": "codex"}
+
+
+@pytest.mark.asyncio
 async def test_a_refused_env_write_answers_the_writers_409_and_puts_the_settings_back(
     home, monkeypatch
 ):
@@ -614,6 +639,37 @@ async def test_sign_in_changes_and_key_deletion_retire_agents(
     assert len(observed) == 2
     assert req.app["state"].sessions.calls == int(retire)
     assert req.app["state"].sessions.options == ([("", operation == "save")] if retire else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["save", "remove"])
+@pytest.mark.parametrize("kind,identity", [("login", "old"), ("login", "new"), ("api_key", "old")])
+async def test_failed_key_change_retires_only_if_sign_in_moved(
+    home, monkeypatch, operation, kind, identity
+):
+    before = engine_sign_in.EngineSignIn("login", "old")
+    after = engine_sign_in.EngineSignIn(kind, identity)
+    monkeypatch.setattr(engine_sign_in, "engine_sign_in", Mock(side_effect=[before, after]))
+    failure = web.json_response({"code": "env_write_failed"}, status=500)
+    monkeypatch.setattr(kas_api_key, "_commit", AsyncMock(return_value=failure))
+    audit = AsyncMock()
+    monkeypatch.setattr(kas_login, "_audit", audit)
+    req = _Request({"key": _KEY})
+    state = req.app["state"]
+    fingerprint = AsyncMock(return_value="live")
+    state.kiro_prerequisite_service = SimpleNamespace(current_identity_fingerprint=fingerprint)
+    retire = AsyncMock(wraps=state.sessions.retire_kiro_identity_sessions)
+    state.sessions.retire_kiro_identity_sessions = retire
+
+    assert await getattr(kas_api_key, f"api_kas_api_key_{operation}")(req) is failure
+    audit.assert_awaited_once_with(req, f"kas_api_key_{operation}", "failed")
+    if before == after:
+        fingerprint.assert_not_awaited()
+        retire.assert_not_awaited()
+    else:
+        fingerprint.assert_awaited_once_with(allow_cached=False)
+        options = {"defer_sessions": True} if before.kind != after.kind else {}
+        retire.assert_awaited_once_with(fingerprint="live", spare_children=True, **options)
 
 
 @pytest.mark.asyncio

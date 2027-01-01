@@ -196,6 +196,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _REMOTE_ID_KEYS,
         _SERIALIZE_REDACTED_KEYS,
         _id_embeds_hard_credential,
+        _mask_content,
         _redact_audit_metadata,
         _redact_remote_response,
         _redact_text,
@@ -268,6 +269,7 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew import hooks  # noqa: F401
     from kiro_crew import publish_sync  # noqa: F401
     from kiro_crew import sel as _sel_mod  # noqa: F401
+    from kiro_crew.artifact_body_masking import masked_body  # noqa: F401
     from kiro_crew.artifact_source import LINK  # noqa: F401
     from kiro_crew.artifact_source import classify_source  # noqa: F401
     from kiro_crew.artifact_store.comments import thread_root  # noqa: F401
