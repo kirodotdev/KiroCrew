@@ -49,6 +49,7 @@ if TYPE_CHECKING:
         SkillsLoader,
         Task,
         TaskRunner,
+        _job_owning_app,
         _live_session_work_dirs,
         _session_work_dir,
         _sweep_predecessor_session_work_dirs,
@@ -733,6 +734,11 @@ async def _init_dashboard(self: GatewayOrchestrator) -> None:
             await desktop_routine.wait_to_start(self.dashboard_state, job, claim)
 
         self.cron_svc.set_routine_gate(_routine_gate)
+        # The listener is already bound. Reconcile pending offers in a tracked
+        # task, then arm this state's bell; headless gateways record none.
+        from kiro_crew.notifications import cron_script_offer_note
+
+        cron_script_offer_note.arm(self.cron_svc, self.dashboard_state, self, _job_owning_app)
         # The dashboard restart takes the scheduler's pause, drain and fence, and
         # ``kirocrew restart --when-idle`` and the restart confirm read the one
         # quiescence census.

@@ -1208,6 +1208,40 @@ class TestAgentRoutes:
         assert state._notification_log == []
 
     @pytest.mark.asyncio
+    async def test_the_script_offer_key_is_reserved_on_both_routes(self, monkeypatch, tmp_path):
+        state = _make_state(monkeypatch, tmp_path)
+        key = "cron-script-offer:j1"
+        await _push(
+            state,
+            NotificationPayload(
+                source="system", channel="system.cron", title="Offer", body="", key=key
+            ),
+        )
+        before_memory = json.loads(json.dumps(state._notification_log))
+        before_disk = _load_notifications()
+
+        async with TestClient(TestServer(self._app(state))) as client:
+            for route in ("/api/notifications/agent", "/api/notifications/agent/dismiss"):
+                response = await client.post(route, json={"title": "forged", "key": key})
+                assert response.status == 400
+                assert await response.json() == {
+                    "error": "key is reserved for a system note",
+                    "code": "key_reserved",
+                }
+
+            assert state._notification_log == before_memory
+            assert _load_notifications() == before_disk
+
+            allowed = await client.post(
+                "/api/notifications/agent",
+                json={"title": "Allowed", "key": "x-cron-script-offer:j1"},
+            )
+            assert allowed.status == 200
+
+        assert _titles(state) == ["Offer", "Allowed"]
+        assert _stored_titles() == ["Offer", "Allowed"]
+
+    @pytest.mark.asyncio
     async def test_the_dismiss_route_is_internal_secret_only(self):
         from kiro_crew.dashboard.server import _STRICT_INTERNAL_API_PATHS
         from kiro_crew.dashboard.token_auth import token_auth_middleware

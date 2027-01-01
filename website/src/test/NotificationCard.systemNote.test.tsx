@@ -34,6 +34,23 @@ describe('a gateway-written note', () => {
     expect(screen.getByText(body.slice(0, 140))).toBeInTheDocument()
   })
 
+  it.each([
+    ['cron_script_offer_same', { name: 'Inbox check', runs: 5, repeated: 5 }],
+    ['cron_script_offer_same_bot', { name: 'Inbox check', runs: 5, repeated: 5, bot: 'Scout' }],
+    ['cron_script_offer_noop', { name: 'Inbox check', runs: 5, repeated: 4 }],
+    ['cron_script_offer_noop_bot', { name: 'Inbox check', runs: 5, repeated: 4, bot: 'Scout' }],
+  ] as const)('renders the %s offer copy in the dashboard language', async (id, params) => {
+    await i18next.changeLanguage('zh-CN')
+    renderWithProviders(<NotificationCard n={note({ title: 'English title', body: 'English body', i18n: { id, params } })} />)
+    const copy = zh.components.notifications.systemNote
+    const fill = (text: string) => Object.entries(params).reduce(
+      (value, [name, replacement]) => value.replaceAll(`{{${name}}}`, String(replacement)),
+      text,
+    )
+    expect(screen.getByText(fill(copy.cron_script_offer_title))).toBeInTheDocument()
+    expect(screen.getByText(fill(copy[`${id}_body`]).slice(0, 140))).toBeInTheDocument()
+  })
+
   // A chat that stopped: one shared title, a body per way the turn died.
   it.each([
     'chat_stopped_signed_out', 'chat_stopped_error', 'chat_stopped_connection_dropped', 'chat_stopped_agent_restarting',
