@@ -33,7 +33,7 @@ import logging
 import os
 import time
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
@@ -341,6 +341,21 @@ def live_turn_backend(state: object, session_key: str | None) -> str | None:
     except Exception as exc:  # noqa: BLE001 - unreadable reads as no live session
         logger.debug("Kiro readiness: live session backend unreadable (%s)", type(exc).__name__)
         return None
+
+
+def _live_session_retiring(sessions: Any, session_key: str | None) -> bool:
+    """Whether *session_key*'s live session is marked to restart at its next turn
+    (``SessionManager.is_retiring``), so a new process, not this one, runs that turn on
+    whichever harness. The key is folded as ``get_provider`` folds it. Reads only in-memory
+    state. Never raises."""
+    try:
+        return (
+            session_key is not None
+            and sessions.is_retiring(sessions._fold_key(session_key)) is True
+        )
+    except Exception as exc:  # noqa: BLE001 - unknown is not marked
+        logger.debug("Kiro readiness: restart mark unreadable (%s)", type(exc).__name__)
+        return False
 
 
 async def _live_provider_dead(state: object, session_key: str | None) -> bool:
@@ -1213,7 +1228,7 @@ async def reject_if_kiro_unverified(
     judged together with the sign-in the live process was launched with
     (:func:`live_key_sign_in`). A live bundle process the turn will not keep (exited,
     or retired by the identity sweep on a key or sign-in change) is judged as its
-    cold start.
+    cold start, as is a session on any harness that is marked to restart.
 
     *rewrites_history* is False only for a turn that cuts no persisted history
     (``/v1/chat/completions``, ``/v1/responses``, and regenerate, which keeps the
@@ -1229,7 +1244,9 @@ async def reject_if_kiro_unverified(
     live_backend = None
     live_machine = None
     live_keyed = None
-    if turn_reuses_session or may_keep_live_process:
+    if (turn_reuses_session or may_keep_live_process) and not _live_session_retiring(
+        getattr(state, "sessions", None), session_key
+    ):
         live_route = live_turn_route(state, session_key)
         live_backend = live_turn_backend(state, session_key)
         live_machine = live_machine_auth(state, session_key)
@@ -1325,9 +1342,12 @@ async def rerun_signs_in_via_kiro_cli(
         if reuses_live:
             key = effective_session_key(slot)
             provider = sessions.get_provider(key)
-            # A dead provider is replaced from the config, so only a live one
-            # names the harness of this turn.
-            if provider is not None and await sessions.is_provider_alive(key) is not True:
+            # A dead provider, or one marked to restart, is replaced from the config,
+            # so only a live one that stays names the harness of this turn.
+            if provider is not None and (
+                _live_session_retiring(sessions, key)
+                or await sessions.is_provider_alive(key) is not True
+            ):
                 provider = None
     except Exception:  # noqa: BLE001 - an unreadable selection keeps the gate
         logger.debug("Rerun backend unreadable; keeping the kiro-cli gate", exc_info=True)
