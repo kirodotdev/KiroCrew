@@ -31,7 +31,8 @@ def _crlf_checkout(tmp_path: Path, monkeypatch, autocrlf: str) -> Path:
     (home / ".gitconfig").write_text(f"[core]\n\tautocrlf = {autocrlf}\n", encoding="utf-8")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
-    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    for name in ("XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"):
+        monkeypatch.delenv(name, raising=False)
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q")
