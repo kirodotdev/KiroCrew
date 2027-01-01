@@ -1,5 +1,6 @@
 # On upgrade a crewmate moves onto its conductor and its own file even when its worker would lose a grant or its agent is unreadable
 
+Summary: On upgrade a crewmate moves onto its conductor even when its worker would lose a grant (told once) or its agent is unreadable (default template); a gain is withheld for the capability card, and a loosened limit still keeps it where it is.
 Decided by: Ray (project owner, @buluoray)
 Date: 2026-10-27
 

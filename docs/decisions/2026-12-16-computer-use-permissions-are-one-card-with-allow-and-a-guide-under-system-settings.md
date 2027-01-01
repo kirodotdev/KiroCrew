@@ -1,5 +1,6 @@
 # Computer Use permissions are one card with Allow on each row and a guide under System Settings
 
+Summary: One card lists Accessibility and Screen Recording with an Allow on each row, a prompt appears only after that click, and a small guide sits under System Settings' list with a tile of the app to drag, closing itself once the grant is given or when System Settings closes.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-16
 

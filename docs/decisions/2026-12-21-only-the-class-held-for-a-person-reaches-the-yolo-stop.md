@@ -1,5 +1,6 @@
 # Only the deny rules held for a person ask in YOLO; every other rule's stop ends at Trust
 
+Summary: A deny rule held for a person sits at the YOLO stop whenever it is on; any other rule's highest stop is Trust, and only an organization's policy (`deny_rule_min_stop`) can hold one at YOLO; supersedes the scope-stop entry of 2026-12-15 in part.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-21
 Supersedes: 2026-12-15-each-deny-rule-has-a-scope-stop-and-trust-shows-its-card-by-default.md (in part: a held rule's default stop, and the YOLO stop for any other rule)

@@ -1,5 +1,6 @@
 # A workflow step's row on the Runs list opens its transcript read-only
 
+Summary: On the Workflows Runs list a script step's row opens its transcript read-only beneath it (reasoning when streamed, each tool call with its status, the reply), kept only in memory for the newest 100 steps, 50,000 characters each, opened only from the dashboard; step sessions stay out of the sidebar's session list.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-29
 

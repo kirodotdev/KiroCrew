@@ -1,5 +1,6 @@
 # A Mac update is prepared beside the running app and exchanged with it at the quit
 
+Summary: The Mac app unpacks and checks a downloaded update beside itself while it runs and exchanges the two versions at the quit; Squirrel stays as the fallback. After a quit that put an update in the app opens again, behind the other windows when it was a plain quit. The signature is checked a second time at the quit, within a limit.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-28
 

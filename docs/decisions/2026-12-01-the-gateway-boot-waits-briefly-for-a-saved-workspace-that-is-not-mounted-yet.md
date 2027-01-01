@@ -1,5 +1,6 @@
 # The gateway boot waits up to 15 seconds for a saved workspace folder that is not there yet
 
+Summary: Once per gateway process, before the task runner is built, the gateway waits up to 15 s for a saved workspace root that is not there yet (a dangling link or an ancestor it cannot write), then resolves the workspace exactly as before; no other lookup, launcher or CLI command waits.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-01
 

@@ -1,5 +1,6 @@
 # The quick path of Ask Kiro Crew judges the control it would press, not the words of the request
 
+Summary: A request to the Ask Kiro Crew agent may take the quick path whatever words it holds: the closed list of words is held against the control that would be pressed, not against the request, and a control that sends or deletes still stops the quick path.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-30
 

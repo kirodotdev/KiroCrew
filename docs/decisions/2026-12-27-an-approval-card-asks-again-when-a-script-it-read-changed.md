@@ -1,5 +1,6 @@
 # An approval card asks again when a script it read changed
 
+Summary: On the readable approval card, when a script file the card read has changed, been removed or cannot be read at the Allow press, the command does not run and a new card shows the current content and why it asks again.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-27
 

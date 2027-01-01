@@ -1,5 +1,6 @@
 # A paused Bot's waiting worker reports are kept over a restart and given after Resume
 
+Summary: The worker reports that wait while a Bot is paused are kept over a restart, and the Bot gets them after Resume. Supersedes the 2026-12-01 pause entry in part.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-27
 Supersedes: 2026-12-01-a-bot-is-paused-and-resumed-from-its-profile-card-with-the-crews-pause.md (in part: "a restart drops the worker reports that were waiting" no longer holds; everything else in that entry is unchanged)
