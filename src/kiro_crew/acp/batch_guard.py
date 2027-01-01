@@ -1525,6 +1525,17 @@ def _backend_of(transport: Any) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _settings_of(config: Any) -> tuple[bool, tuple[str, ...]]:
+    """:func:`guard_settings` of a loaded *config*."""
+    from kiro_crew import hooks as hooks_mod
+
+    if getattr(config, "_base_unreadable", False) or getattr(config, "_overlay_unreadable", False):
+        logger.debug("batch guard: config.json unreadable; guard off")
+        return False, ()
+    hooks = hooks_mod.HooksConfig.from_dict(config.hooks)
+    return hooks.batch_write_guard, tuple(hooks.batch_write_guard_commands)
+
+
 def guard_settings() -> tuple[bool, tuple[str, ...]]:
     """``(enabled, extra write-command prefixes)`` from the ``hooks`` section.
 
@@ -1533,20 +1544,13 @@ def guard_settings() -> tuple[bool, tuple[str, ...]]:
     adds the operator's own write-command prefixes to the shell table. Off, with no
     extras, when config cannot be read: a load error, or a ``config.json`` (or its
     overlay) the load could not read, whose ``hooks`` came back empty and so could
-    not carry an operator's ``false``.
+    not carry an operator's ``false``. Every batched approval asks, so the config is
+    built again only after one of its files changed.
     """
     try:
-        from kiro_crew import hooks as hooks_mod
-        from kiro_crew.config import KiroCrewConfig
+        from kiro_crew.config import KiroCrewConfig, load_memo
 
-        loaded = KiroCrewConfig.load()
-        if getattr(loaded, "_base_unreadable", False) or getattr(
-            loaded, "_overlay_unreadable", False
-        ):
-            logger.debug("batch guard: config.json unreadable; guard off")
-            return False, ()
-        config = hooks_mod.HooksConfig.from_dict(loaded.hooks)
-        return config.batch_write_guard, tuple(config.batch_write_guard_commands)
+        return load_memo.memoized("batch_guard.settings", KiroCrewConfig.load, _settings_of)
     except Exception:
         logger.debug("batch guard: config unreadable; guard off", exc_info=True)
         return False, ()
