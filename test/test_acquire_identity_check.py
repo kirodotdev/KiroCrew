@@ -831,6 +831,8 @@ async def test_an_acquire_joining_a_check_runs_its_own_while_a_process_of_unknow
     monkeypatch,
 ) -> None:
     clock = ManualClock()
+    # The key the live reading names is set, so a launch now would hand it on too.
+    monkeypatch.setenv("KIRO_API_KEY", "new-key")
     live = kp._combine_identity_fingerprints("store", "vault", "new-key")
     # A store source empty on one side proves no other credential, so the sweep skips it busy.
     stamp = kp._combine_identity_fingerprints("", "vault", "new-key")

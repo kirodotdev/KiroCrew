@@ -102,6 +102,14 @@ def _host_runtime(sessions: Any, parent_session_key: str) -> Any:
     return runtime if getattr(runtime, "acp_backend", None) == ACP_BACKEND_KAS else None
 
 
+def _still_hosts(sessions: Any, parent: str, runtime: Any) -> bool:
+    is_retiring = getattr(sessions, "is_retiring", None)
+    if is_retiring is not None and is_retiring(parent):
+        return False
+    client = getattr(sessions.get_provider(parent), "_client", None)
+    return getattr(client, "_runtime", None) is runtime
+
+
 def _dedicated_start_is_kas(cfg: Any, key: str) -> bool:
     """Whether ``create_provider_factory`` would select KAS for a step *key* now.
 
@@ -407,7 +415,11 @@ async def _acquire_step_session(
                 exc_info=True,
             )
         else:
-            if getattr(provider, "_runtime", None) is runtime:
+            # Asked again: the open ran the account check, which can have flagged
+            # or replaced the chat after this process was chosen.
+            if getattr(provider, "_runtime", None) is runtime and _still_hosts(
+                sessions, parent_session_key, runtime
+            ):
                 try:
                     if is_new:
                         # The model ladder runs on the step's own agent (None when
