@@ -198,6 +198,37 @@ class TestYoloCommand:
         assert "not active" in _texts(slack)
 
     @pytest.mark.asyncio
+    async def test_renew_names_settings_while_yolo_is_off_there(
+        self, slack, sessions, owner, monkeypatch
+    ):
+        monkeypatch.setattr(chat_yolo, "settings_served", lambda: True)
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_OFF)
+        await _slash("!yolo renew", slack, sessions)
+        assert chat_yolo.YOLO_OFF_REPLY in _texts(slack)
+        assert "!yolo on" not in _texts(slack)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("expired", [False, True])
+    async def test_a_failed_renew_reports_the_current_lifetime(
+        self, slack, sessions, owner, monkeypatch, expired
+    ):
+        from kiro_crew.safety_override import safety_override
+        from kiro_crew.safety_override_records import RenewResult
+
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
+        await _slash("!yolo on", slack, sessions)
+        slack.actions.clear()
+        refused = RenewResult(renewed=False, ttl=0, source="slack", reason="audit_failed")
+        monkeypatch.setattr(safety_override(), "renew", lambda _source: refused)
+        if expired:
+            monkeypatch.setattr("kiro_crew.slack.handler.describe_grant_lifetime", lambda: "off")
+        await _slash("!yolo renew", slack, sessions)
+        if expired:
+            assert "not active" in _texts(slack) and "still" not in _texts(slack)
+        else:
+            assert "still on" in _texts(slack) and "not active" not in _texts(slack)
+
+    @pytest.mark.asyncio
     async def test_renew_when_active(self, slack, sessions, owner, monkeypatch):
         # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
         monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)

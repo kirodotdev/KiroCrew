@@ -454,8 +454,18 @@ async def _handle_yolo(
             if orch.dashboard_state:
                 orch.dashboard_state.push_slots_update()
             await respond(f"🟢 YOLO mode *renewed* (auto-expires in {renew_result.ttl // 60}min).")
+        elif (
+            renew_result is not None
+            and so.is_active() is True
+            and (lifetime := describe_grant_lifetime()) != "off"
+        ):
+            await respond(f"⚠ YOLO mode was *not renewed*. It is still *ON* ({lifetime}).")
         else:
-            await respond("🔴 YOLO mode is not active. Use `on` to activate first.")
+            from kiro_crew.dashboard import chat_yolo
+
+            await respond(
+                chat_yolo.off_reply() or "🔴 YOLO mode is not active. Use `on` to activate first."
+            )
     else:
         if slack_yolo:
             await respond(
