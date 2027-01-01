@@ -638,12 +638,7 @@ class SpawnWindow:
     on only).
     """
 
-    def __init__(
-        self,
-        limit: int,
-        parented: "Container[str]",
-        is_held: "Callable[[str | None], bool]" = lambda _child: False,
-    ) -> None:
+    def __init__(self, limit: int, parented: "Container[str]", *, tail: bool = False) -> None:
         # Here, not at the top: ``session_tree`` imports this module.
         from kiro_crew.crew_log import session_tree
 
@@ -652,11 +647,11 @@ class SpawnWindow:
         self.bearing_limit = session_tree.TREE_UNIT_CAP
         self._spare: "deque[Entry]" = deque()
         self._bearing: "deque[Entry]" = deque()
-        #: Whether the caller holds a spawn of this child from before the read (never, for
-        #: a whole read).
-        self._is_held = is_held
-        #: The held children a withdrawal named: the caller takes the spawn of each out.
-        #: Only held ones, so the set is never larger than what the caller holds.
+        #: Whether the read starts behind an earlier one, whose spawns the caller holds.
+        self._tail = tail
+        #: The children a withdrawal named in a tail: the caller takes the spawn of each out
+        #: of what was read before it. Empty for a whole read, which has nothing before it,
+        #: so a log of failed creates costs none; the reader of a tail stops at *limit*.
         self.withdrawn: "set[str | None]" = set()
         self.cut = False
         self.hit_cap = False
@@ -667,7 +662,7 @@ class SpawnWindow:
         if entry.data.get("withdrawn") is not True:
             return False
         child = _spawned_child_slot(entry)
-        if self._is_held(child):
+        if self._tail:
             self.withdrawn.add(child)
         for held in (self._spare, self._bearing):
             for gone in [e for e in held if _spawned_child_slot(e) == child]:

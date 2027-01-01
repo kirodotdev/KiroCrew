@@ -1408,22 +1408,36 @@ def test_a_withdrawal_frees_its_place_in_a_capped_read(runtime_fabric_on):
     assert (window.cut, window.hit_cap) == (False, False)
 
 
-def test_a_read_keeps_only_the_withdrawals_its_caller_can_use(runtime_fabric_on):
-    """A creator's log holds one for every create that ever failed: a read that names each
-    would hold as many as the log, and only a spawn held from before the read needs one."""
-    from kiro_crew.crew_log.store_retention import SpawnWindow
+@pytest.mark.parametrize("failed", [2, 9])
+def test_a_read_holds_no_more_withdrawals_than_spawns(runtime_fabric_on, monkeypatch, failed):
+    """A creator's log holds one for every create that failed. A whole read keeps none, and
+    a tail with more than the spawn cap is read whole instead of held."""
+    from kiro_crew.crew_log import store_retention
 
-    def gone(seq: int, child: str):
-        return SimpleNamespace(seq=seq, data={"child": {"slot": child}, "withdrawn": True})
+    monkeypatch.setattr(stp_session_tree, "SPAWNED_PER_UNIT_CAP", 4)
+    _open_creator("s-creator", "chat-mom")
+    for child in ("chat-kept", "chat-gone"):
+        emit.on_session_spawned("s-creator", creator_slot="chat-mom", child_slot=child)
+    emit.flush()
+    for _ in range(2):
+        assert _restart().flush_checkpoint() is True
+    _withdraw("s-creator", "chat-gone")
+    for n in range(failed - 1):
+        _withdraw("s-creator", f"never-{n}")
+    emit.flush()
 
-    whole = SpawnWindow(2, set())
-    tail = SpawnWindow(2, set(), {"held"}.__contains__)
-    for window in (whole, tail):
-        for seq in range(50):
-            window.add(gone(seq, f"kid-{seq}"))
-        window.add(gone(50, "held"))
-    assert whole.withdrawn == set()
-    assert tail.withdrawn == {"held"}
+    held: list[int] = []
+    real = store_retention.SpawnWindow.takes_back
+
+    def counted(self, entry):
+        answer = real(self, entry)
+        held.append(len(self.withdrawn))
+        return answer
+
+    monkeypatch.setattr(store_retention.SpawnWindow, "takes_back", counted)
+    assert set(_restart().created()) == {"chat-kept"}
+    assert max(held) == (2 if failed == 2 else 5)
+    assert held[-1] == (2 if failed == 2 else 0)
 
 
 def _withdrawn_during(monkeypatch, tree, owner, name: str, child: str) -> None:

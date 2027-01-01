@@ -594,17 +594,7 @@ def _replay_tail(
         key = (record.slot, record.sid)
         mark = marks.pop(record.sid, None)
         try:
-            if _fabric_on():
-                read = _read_unit(
-                    record.sid,
-                    directory,
-                    mark,
-                    SPAWNED_PER_UNIT_CAP,
-                    self_parented,
-                    held_spawns=spawned,
-                )
-            else:
-                read = _read_unit(record.sid, directory, mark, SPAWNED_PER_UNIT_CAP, self_parented)
+            read = _read_unit(record.sid, directory, mark, SPAWNED_PER_UNIT_CAP, self_parented)
         except (OSError, ValueError, CrewLogError):
             incomplete = True
             if faults is not None:
@@ -666,13 +656,7 @@ def _replay_tail(
 
 
 def _read_unit(
-    sid: str,
-    directory: "Path",
-    mark: "ScanIdentity | None",
-    limit: int,
-    parented: "set[str]",
-    *,
-    held_spawns: "dict[tuple[str, str], EdgeRecord] | None" = None,
+    sid: str, directory: "Path", mark: "ScanIdentity | None", limit: int, parented: "set[str]"
 ) -> "Any":
     """*sid*'s decisions and spawns after *mark*, through :meth:`CrewLog.iter_from`.
 
@@ -746,9 +730,7 @@ def _read_unit(
     if _fabric_on():  # a spawn that is a child's only edge is not cut by *limit*
         from kiro_crew.crew_log.store_retention import SpawnWindow
 
-        # A resumed read names the spawns the caller holds that a withdrawal takes back.
-        earlier = held_spawns if resume is not None and held_spawns is not None else {}
-        window = SpawnWindow(limit, parented, lambda child: (child, sid) in earlier)
+        window = SpawnWindow(limit, parented, tail=resume is not None)
     # A full walk starts one before the oldest segment's declared first seq, so a
     # skipped leading record shows as a gap too.
     walked = segments[0][0] - 1 if resume is None else resume.seq
@@ -764,6 +746,9 @@ def _read_unit(
             edge = entry
         elif entry.type == _SPAWNED_TYPE:
             if window is not None and window.takes_back(entry):
+                if len(window.withdrawn) > limit:
+                    # Too many to hold beside the spawns: a whole read needs none of them.
+                    return _read_unit(sid, directory, None, limit, parented)
                 continue  # no spawn: it takes back one, here or in the held set
             spawned += 1
             if resume is not None and spawned > limit:

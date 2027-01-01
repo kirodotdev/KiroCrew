@@ -16,6 +16,7 @@ No test waits on a clock. The elapsed-time clock the confirming listing waits on
 from __future__ import annotations
 
 import contextlib
+import copy
 import os
 import subprocess
 import sys
@@ -930,7 +931,11 @@ _SLOTS = ("chat-k0", "chat-k1", "chat-k2", "")
 
 
 def _state() -> "tuple[Any, Any, Any]":
-    return store_units._slot_index, store_units._PROVED_ROWS[0], store_units._SLOT_INDEX_TRUST[0]
+    """The index as it is now. Its rows are copied: the next listing adds to them in place."""
+    held = store_units._PROVED_ROWS[0]
+    if held is not None:
+        held = (held[0], copy.deepcopy(held[1]), held[2])
+    return store_units._slot_index, held, store_units._SLOT_INDEX_TRUST[0]
 
 
 def _set_state(state: "tuple[Any, Any, Any]") -> None:
