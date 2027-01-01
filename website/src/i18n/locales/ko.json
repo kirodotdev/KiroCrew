@@ -12550,6 +12550,7 @@
       "redirect_address_copied": "복사됨",
       "mint_failure_callback_invalid_scope": "{{provider}}에서 이 로그인이 요청한 권한을 거부했습니다.",
       "mint_failure_callback_unauthorized_client": "{{provider}}에서 이 앱의 로그인을 허용하지 않습니다.",
+      "mint_failure_config_unreadable": "{{file}} 파일을 읽을 수 없습니다. 요청할 권한이 이 파일에 적혀 있을 수 있습니다. 파일을 고친 다음 다시 연결하세요.",
       "mint_failure_callback_refused": "{{provider}}에서 로그인을 완료하지 않았습니다. 다시 연결해 보세요.",
       "mint_failure_callback_port_busy": "로그인에 필요한 로컬 포트 {{port}}을(를) 열 수 없습니다. 다른 프로그램이 사용 중이거나 Windows에서 예약한 포트입니다. 해당 프로그램을 종료하거나, Windows에서는 netsh interface ipv4 show excludedportrange protocol=tcp 명령과 그 ipv6 버전으로 예약된 범위를 확인하세요. 그런 다음 다시 연결하세요.",
       "sign_in_redirect_exact": "이 로그인의 리디렉션 주소",

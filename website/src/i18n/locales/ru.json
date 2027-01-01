@@ -13549,6 +13549,7 @@
       "redirect_address_copied": "Скопировано",
       "mint_failure_callback_invalid_scope": "{{provider}} отклонил разрешения, которые запросил этот вход.",
       "mint_failure_callback_unauthorized_client": "{{provider}} не разрешает этому приложению выполнять вход.",
+      "mint_failure_config_unreadable": "Не удаётся прочитать {{file}}, а в нём может быть указано, какие разрешения запрашивать. Исправь файл и подключись снова.",
       "mint_failure_callback_refused": "{{provider}} не завершил вход. Попробуй подключиться снова.",
       "mint_failure_callback_port_busy": "Вход не смог открыть локальный порт {{port}}. Его использует другая программа, или Windows зарезервировала его. Закрой эту программу или в Windows проверь зарезервированные диапазоны командой netsh interface ipv4 show excludedportrange protocol=tcp (и ipv6). Затем подключись снова.",
       "sign_in_redirect_exact": "Адрес перенаправления для этого входа",

@@ -13733,6 +13733,7 @@
       "mint_failure_callback_port_busy": "Oturum açma, {{port}} numaralı yerel bağlantı noktasını açamadı. Bu bağlantı noktasını başka bir program kullanıyor ya da Windows ayırmış. O programı kapatın veya Windows'ta ayrılmış aralıkları netsh interface ipv4 show excludedportrange protocol=tcp (ve ipv6) komutuyla denetleyin. Ardından yeniden bağlanın.",
       "mint_failure_callback_refused": "{{provider}} oturum açmayı tamamlamadı. Yeniden bağlanmayı deneyin.",
       "mint_failure_callback_unauthorized_client": "{{provider}}, bu uygulamanın oturum açmasına izin vermiyor.",
+      "mint_failure_config_unreadable": "{{file}} okunamıyor ve hangi izinlerin isteneceğini belirtiyor olabilir. Dosyayı düzeltin, ardından yeniden bağlanın.",
       "mint_failure_grant_unproven": "Kayıtlı oturum açma bilgisi doğrulanamadı. Yeniden bağlanmayı deneyin.",
       "mint_failure_kiro_cli_missing": "Bağlanmak için kiro-cli bu makinede kurulu olmalı ve oturum açılmış olmalıdır. kiro-cli aracını kurun, kiro-cli login komutunu çalıştırın, ardından yeniden bağlanmayı deneyin.",
       "mint_failure_sign_in_unsupported": "{{productName}} bu makinede henüz {{provider}} hizmetinde oturum açamıyor.",
