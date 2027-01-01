@@ -17421,6 +17421,8 @@
         "loops_on_schedule": "再起動後もチャットのループを動かし続ける",
         "loops_on_schedule_effect": "オフでは、再起動で新しいループが止まり、ループを再開を押すまで待つことがあります。",
         "loops_on_schedule_owner_only": "下のループのスイッチを変更できるのは、この Crew のオーナーだけです。",
+        "slack_listen_rules": "Bot 専用の Slack 接続の受信ルール",
+        "slack_listen_rules_effect": "Bot 専用の Slack は、受信ルールに従って DM とチャンネルを受け取ります。再起動後に反映されます。",
         "wake_policy_at_claim": "待っている予約メッセージを再確認",
         "wake_policy_at_claim_effect": "オンにすると、許可されなくなったものは実行されません。",
         "missed_minute_at_start": "{{productName}} の停止中に逃した繰り返しメッセージを送る",

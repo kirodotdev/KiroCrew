@@ -17880,6 +17880,8 @@
         "loops_on_schedule": "Schleifen eines Chats über einen Neustart hinweg weiterlaufen lassen",
         "loops_on_schedule_effect": "Aus kann ein Neustart eine neue Schleife anhalten, bis du Schleife fortsetzen drückst.",
         "loops_on_schedule_owner_only": "Nur der Besitzer dieser Crew kann den Schleifen-Schalter unten ändern.",
+        "slack_listen_rules": "Slack-Empfangsregeln für die eigene Verbindung eines Bots",
+        "slack_listen_rules_effect": "Das eigene Slack eines Bots empfängt Direktnachrichten und Kanäle nach seinen Empfangsregeln. Gilt nach einem Neustart.",
         "wake_policy_at_claim": "Wartende geplante Nachrichten erneut prüfen",
         "wake_policy_at_claim_effect": "Ein: Was nicht mehr erlaubt ist, läuft nie.",
         "missed_minute_at_start": "Eine wiederkehrende Nachricht senden, die verpasst wurde, während {{productName}} gestoppt war",

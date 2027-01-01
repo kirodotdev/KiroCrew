@@ -21421,6 +21421,8 @@
         "loops_on_schedule": "Bir sohbetin döngülerini yeniden başlatmadan sonra da çalışır tut",
         "loops_on_schedule_effect": "Kapalıyken yeniden başlatma yeni bir döngüyü, Döngüyü sürdür'e basana kadar duraklatabilir.",
         "loops_on_schedule_owner_only": "Aşağıdaki döngü anahtarını yalnızca bu Crew'un sahibi değiştirebilir.",
+        "slack_listen_rules": "Bir Bot'un kendi bağlantısı için Slack dinleme kuralları",
+        "slack_listen_rules_effect": "Bir Bot'un kendi Slack'i DM'leri ve kanalları dinleme kurallarına göre alır. Yeniden başlatmadan sonra geçerli olur.",
         "wake_policy_at_claim": "Bekleyen zamanlanmış mesajları yeniden denetle",
         "wake_policy_at_claim_effect": "Açıkken, artık izin verilmeyen bir ileti asla çalışmaz.",
         "missed_minute_at_start": "{{productName}} durdurulmuşken kaçırılan tekrarlanan mesajı gönder",

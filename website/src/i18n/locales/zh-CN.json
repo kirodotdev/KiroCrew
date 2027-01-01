@@ -17421,6 +17421,8 @@
         "loops_on_schedule": "重启后仍让对话的循环继续运行",
         "loops_on_schedule_effect": "关闭时，重启可能让新循环暂停，直到你按下恢复循环。",
         "loops_on_schedule_owner_only": "只有此 Crew 的所有者可以更改下面的循环开关。",
+        "slack_listen_rules": "Bot 自有 Slack 连接的收听规则",
+        "slack_listen_rules_effect": "Bot 自己的 Slack 按收听规则接收私聊和频道消息。重启后生效。",
         "wake_policy_at_claim": "重新检查等待中的定时消息",
         "wake_policy_at_claim_effect": "开启后，不再允许的那条永远不会运行。",
         "missed_minute_at_start": "发送 {{productName}} 停止期间错过的重复消息",

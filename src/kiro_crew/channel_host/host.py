@@ -461,6 +461,11 @@ class ServerProcess:
                     for b in self.spec.bots
                 }
             )
+        # Only a bot the gateway reads by listening rules (switch on, a Slack entry of
+        # its own app): the relay path clears them first (``listen_rights.off_relay``).
+        listen = {b.name: b.listen.as_json() for b in self.spec.bots if b.listen is not None}
+        if listen:
+            env["CHANNEL_LISTEN"] = json.dumps(listen)
         env.update(self.host_env)
         return env
 

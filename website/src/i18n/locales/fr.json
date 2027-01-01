@@ -18339,6 +18339,8 @@
         "loops_on_schedule": "Garder les boucles d’une conversation actives après un redémarrage",
         "loops_on_schedule_effect": "Désactivé, un redémarrage peut suspendre une nouvelle boucle jusqu’à ce que tu appuies sur Reprendre la boucle.",
         "loops_on_schedule_owner_only": "Seul le propriétaire de cette Crew peut modifier l’interrupteur des boucles ci-dessous.",
+        "slack_listen_rules": "Règles d’écoute Slack pour la connexion propre d’un Bot",
+        "slack_listen_rules_effect": "Le Slack propre d’un Bot reçoit les messages privés et les canaux selon ses règles d’écoute. Prend effet après un redémarrage.",
         "wake_policy_at_claim": "Revérifier les messages programmés en attente",
         "wake_policy_at_claim_effect": "Activé, celui qui n’est plus autorisé ne s’exécute jamais.",
         "missed_minute_at_start": "Envoyer un message répété manqué pendant que {{productName}} était arrêté",

@@ -18339,6 +18339,8 @@
         "loops_on_schedule": "Manter os loops de um chat ativos após um reinício",
         "loops_on_schedule_effect": "Desativado, um reinício pode pausar um loop novo até você tocar em Retomar o loop.",
         "loops_on_schedule_owner_only": "Só o dono desta Crew pode alterar o interruptor de loops abaixo.",
+        "slack_listen_rules": "Regras de escuta do Slack para a conexão própria de um Bot",
+        "slack_listen_rules_effect": "O Slack próprio de um Bot recebe DMs e canais conforme suas regras de escuta. Vale após um reinício.",
         "wake_policy_at_claim": "Verificar de novo mensagens agendadas em espera",
         "wake_policy_at_claim_effect": "Ativado, a que não é mais permitida nunca é executada.",
         "missed_minute_at_start": "Enviar uma mensagem repetida perdida enquanto o {{productName}} estava parado",

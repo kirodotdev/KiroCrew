@@ -18339,6 +18339,8 @@
         "loops_on_schedule": "Mantener los bucles de un chat activos tras un reinicio",
         "loops_on_schedule_effect": "Desactivado, un reinicio puede pausar un bucle nuevo hasta que pulses Reanudar el bucle.",
         "loops_on_schedule_owner_only": "Solo el propietario de esta Crew puede cambiar el interruptor de bucles de abajo.",
+        "slack_listen_rules": "Reglas de escucha de Slack para la conexión propia de un Bot",
+        "slack_listen_rules_effect": "El Slack propio de un Bot recibe mensajes directos y canales según sus reglas de escucha. Se aplica tras un reinicio.",
         "wake_policy_at_claim": "Volver a comprobar mensajes programados que esperan",
         "wake_policy_at_claim_effect": "Activado, el que ya no está permitido nunca se ejecuta.",
         "missed_minute_at_start": "Enviar un mensaje repetido perdido mientras {{productName}} estaba detenido",

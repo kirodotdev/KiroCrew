@@ -17421,6 +17421,8 @@
         "loops_on_schedule": "재시작 후에도 채팅의 루프를 계속 실행",
         "loops_on_schedule_effect": "끄면 재시작 때 새 루프가 멈추고, 루프 재개를 누를 때까지 기다릴 수 있습니다.",
         "loops_on_schedule_owner_only": "아래 루프 스위치는 이 Crew의 소유자만 변경할 수 있습니다.",
+        "slack_listen_rules": "Bot 전용 Slack 연결의 수신 규칙",
+        "slack_listen_rules_effect": "Bot 전용 Slack은 수신 규칙에 따라 DM과 채널 메시지를 받습니다. 재시작 후 적용됩니다.",
         "wake_policy_at_claim": "대기 중인 예약 메시지 다시 확인",
         "wake_policy_at_claim_effect": "켜면 더 이상 허용되지 않는 것은 실행되지 않습니다.",
         "missed_minute_at_start": "{{productName}} 중지 중에 놓친 반복 메시지 보내기",

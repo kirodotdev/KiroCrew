@@ -513,8 +513,21 @@ def build_entry(
         raise ChannelRequestError(
             "invalid_allow_senders", f"* is not added from the Bots page on {ct.name}"
         )
+    # Listening rules (``channel_host.listening``) ride along only on a save that
+    # changes no sender or conversation: such an edit is the owner choosing the lists.
+    carry = (
+        "listen" in stored
+        and request.get("allow_senders") is None
+        and not request.get("add_senders")
+        and not request.get("remove_senders")
+        and conversations is None
+        and not request.get("add_conversations")
+        and not request.get("remove_conversations")
+    )
+    if carry:
+        grant["listen"] = stored["listen"]
     # Two edits that each remove one sender may leave none between them.
-    if not grant["allow_senders"] and not (ct.senders_optional or senders_optional):
+    if not grant["allow_senders"] and not (ct.senders_optional or senders_optional or carry):
         raise ChannelRequestError("missing_allow_senders", "allow_senders needs at least one id")
     added = request.get("add_conversations") or ()
     removed = request.get("remove_conversations") or ()
@@ -558,6 +571,10 @@ def build_entry(
     spec = parse_server(server, entry)
     if spec is None or not spec.bots:
         raise ChannelRequestError("invalid_entry", "the channel entry did not validate")
+    if carry and spec.bots[0].listen_refused not in ("", "listen_off"):
+        # Rules beside a sender list, or rules this build cannot read: an older build
+        # would hear those senders, so the save is refused, never written back.
+        raise ChannelRequestError("invalid_listen", "the Bot's listening rules did not validate")
     # ``*`` is everyone in the Bot's listed conversations, a one-to-one direct
     # message never among them: with none listed it would name nobody, so it is
     # refused, checked on the list as kept or sent.
@@ -607,7 +624,13 @@ def refuse_shared_claims(
             or any(raw.get(k) != started.get(k) for k in ("env", "command", "channel_type"))
         ):
             return
+        # Read as the host runs them: by listening rules while the switch it started
+        # with is on, so two Bots' rules that take one conversation are refused too.
+        from kiro_crew.channel_host import listen_rights
+
         spec = parse_server(name, raw)
+        if spec is not None:
+            spec = listen_rights.switched(spec, listen_rights.started_on)
         bots[name] = resolve_grants([spec], cfg)[0].bots if spec is not None else ()
     # Only a clash of this entry's own: two other Bots' clash is theirs to fix, and
     # must not hold this save.
@@ -625,7 +648,11 @@ def refuse_shared_claims(
                         "another Bot on this chat app already listens in one of these "
                         "conversations"
                         if conflict.conversation
-                        else "another Bot on this chat app also listens in every conversation"
+                        else (
+                            "another Bot on this chat app already takes direct messages"
+                            if conflict.code == "shared_direct_messages"
+                            else "another Bot on this chat app also listens in every conversation"
+                        )
                     ),
                     detail,
                 )

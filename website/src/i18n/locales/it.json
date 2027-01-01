@@ -18339,6 +18339,8 @@
         "loops_on_schedule": "Mantieni attivi i cicli di una chat dopo un riavvio",
         "loops_on_schedule_effect": "Disattivo, un riavvio può sospendere un nuovo ciclo finché non premi Riprendi il ciclo.",
         "loops_on_schedule_owner_only": "Solo il proprietario di questa Crew può modificare l’interruttore dei cicli qui sotto.",
+        "slack_listen_rules": "Regole di ascolto Slack per la connessione propria di un Bot",
+        "slack_listen_rules_effect": "Lo Slack proprio di un Bot riceve messaggi diretti e canali secondo le sue regole di ascolto. Si applica dopo un riavvio.",
         "wake_policy_at_claim": "Ricontrolla i messaggi programmati in attesa",
         "wake_policy_at_claim_effect": "Attivo, quello non più consentito non viene mai eseguito.",
         "missed_minute_at_start": "Invia un messaggio ricorrente perso mentre {{productName}} era fermo",

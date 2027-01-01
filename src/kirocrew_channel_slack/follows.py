@@ -1,0 +1,122 @@
+"""The threads each Bot follows under its Slack listening rules, kept on disk.
+
+A thread is followed once the Bot was mentioned in it (a delivered mention) or
+posted in it, and stays followed for :data:`listening.FOLLOW_SECS` after the last
+such mention or post. Under ``"mentions"`` a later reply in a followed thread is
+delivered (:func:`kiro_crew.channel_host.listening.decide`). Each record also keeps
+who wrote there in a message delivered to the Bot, so a participant can still press
+Stop after the channel left the Bot's list.
+
+One file beside the inbox (``follows.json``), keyed by the entry's bot name, written
+with a synced atomic replace before the inbox saves the event that made the mark
+(the inbox calls ``on_event`` before its own save). A lost or unreadable file
+follows nothing: narrower, never wider.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from kiro_crew.channel_host.listening import FOLLOW_SECS
+
+#: Threads kept per bot; past it the least recently marked go first.
+MAX_THREADS = 5_000
+#: Writers kept per thread; past it the earliest go first.
+MAX_PEOPLE = 200
+
+
+def _key(conversation: str, thread: str) -> str:
+    return f"{conversation}\t{thread}"
+
+
+class Follows:
+    def __init__(
+        self,
+        path: Path | None,
+        clock: Callable[[], float] = time.time,
+        log: Callable[..., None] = lambda event, /, **kw: None,
+    ) -> None:
+        self.path, self.clock, self.log = path, clock, log
+        #: bot -> thread key -> {"first": t, "last": t, "people": [...]}
+        self.bots: dict[str, dict[str, dict[str, Any]]] = {}
+        if path is not None and path.exists():
+            try:
+                from kirocrew_channel_kit.owner import read_state
+
+                raw = json.loads(read_state(path).decode("utf-8"))
+                self.bots = {
+                    str(bot): {
+                        str(k): {
+                            "first": float(r["first"]),
+                            "last": float(r["last"]),
+                            "people": [str(p) for p in r.get("people", [])][-MAX_PEOPLE:],
+                        }
+                        for k, r in threads.items()
+                    }
+                    for bot, threads in raw.get("bots", {}).items()
+                }
+            except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+                # Followed threads are a convenience: a file that cannot be read
+                # follows nothing, and the next mark writes a good one.
+                self.log("follows_unreadable", error=type(exc).__name__)
+                self.bots = {}
+
+    def mark(self, bot: str, conversation: str, thread: str, at: float, person: str = "") -> None:
+        """A mention of *bot* in *thread*, or its own post there, at time *at*;
+        *person* wrote there in a message delivered to *bot* ("" for none)."""
+        if not conversation or not thread:
+            return
+        # Whole seconds, as an event's own time is (``raw_ts``): a reply a moment
+        # after the Bot's post must not read as before it.
+        at = float(int(at))
+        threads = self.bots.setdefault(bot, {})
+        record = threads.get(_key(conversation, thread))
+        if record is None:
+            record = threads[_key(conversation, thread)] = {"first": at, "last": at, "people": []}
+        record["last"] = max(record["last"], at)
+        self._person(record, person)
+        self._save()
+
+    def wrote(self, bot: str, conversation: str, thread: str, person: str) -> None:
+        """*person* wrote in a thread *bot* already follows: a participant from now."""
+        record = self.bots.get(bot, {}).get(_key(conversation, thread))
+        if record is not None and person and person not in record["people"]:
+            self._person(record, person)
+            self._save()
+
+    @staticmethod
+    def _person(record: dict[str, Any], person: str) -> None:
+        if person and person not in record["people"]:
+            record["people"] = (record["people"] + [person])[-MAX_PEOPLE:]
+
+    def followed(self, bot: str, conversation: str, thread: str, at: float) -> bool:
+        """Whether *bot* followed *thread* at time *at* (the event's own time, so a
+        message read back after a restart is judged as it was when it came)."""
+        record = self.bots.get(bot, {}).get(_key(conversation, thread))
+        return record is not None and record["first"] <= at <= record["last"] + FOLLOW_SECS
+
+    def participant(self, bot: str, conversation: str, thread: str, person: str) -> bool:
+        record = self.bots.get(bot, {}).get(_key(conversation, thread))
+        return record is not None and bool(person) and person in record["people"]
+
+    def _save(self) -> None:
+        cutoff = self.clock() - FOLLOW_SECS
+        for bot, threads in self.bots.items():
+            live = {k: r for k, r in threads.items() if r["last"] >= cutoff}
+            if len(live) > MAX_THREADS:
+                keep = sorted(live, key=lambda k: live[k]["last"])[-MAX_THREADS:]
+                live = {k: live[k] for k in keep}
+            self.bots[bot] = live
+        if self.path is None:
+            return
+        from kiro_crew.atomic_write import atomic_write
+
+        try:
+            atomic_write(self.path, json.dumps({"v": 1, "bots": self.bots}), fsync=True)
+        except OSError as exc:
+            # Kept in memory: a restart then follows less, never more.
+            self.log("follows_save_failed", error=type(exc).__name__)

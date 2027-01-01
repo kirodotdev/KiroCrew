@@ -12,8 +12,9 @@ credential but not the rest stay apart, with a warning. The values are compared
 as keyed digests held in this process's memory; no log line, state file or
 server name is made from one.
 
-A group whose bots would take one conversation twice (two list the same one, or
-two list none) is not started, and the Bots page says why.
+A group whose bots would take one conversation twice (two list the same one, two
+list none, two take what nobody names or two take direct messages, each bot read in
+its own shape: ``settings.claim_conflict``) is not started, and the Bots page says why.
 
 A group's server has a name of its own, made from its entries' names, so its
 inbox and cursors are never an entry's. An entry that joins or leaves a group
@@ -198,7 +199,12 @@ def group_servers(
             ", ".join(entries),
             labels[id(conflict.first)],
             labels[id(conflict.second)],
-            conflict.conversation or "every conversation no bot lists",
+            conflict.conversation
+            or (
+                "direct messages"
+                if conflict.code == "shared_direct_messages"
+                else "every conversation no bot lists"
+            ),
         )
         for member in serving:
             mine = {id(b) for b in member.bots}

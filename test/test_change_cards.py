@@ -95,6 +95,9 @@ def test_a_secret_card_has_no_value_field_at_all():
                 # On, a patrol wake waits on disk and is sent again after a restart.
                 ("channel_servers.patrol_wake_outbox", False, True, "widen"),
                 ("channel_servers.patrol_wake_outbox", True, False, "tighten"),
+                # On, a Bot's own Slack hears what its listening rules name; off, nobody.
+                ("channel_servers.slack_listen_rules", False, True, "widen"),
+                ("channel_servers.slack_listen_rules", True, False, "tighten"),
                 ("browser.choice", "auto", "headless", "tighten"),
                 # On keeps loops waking through restarts; off gives new ones the old
                 # engine's rights: each way asks for the acknowledgement.

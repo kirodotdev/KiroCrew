@@ -10157,6 +10157,8 @@
         "loops_on_schedule": "Keep a chat's loops running through a restart",
         "loops_on_schedule_effect": "Off, a restart can pause a new loop until you press Resume loop.",
         "loops_on_schedule_owner_only": "Only this Crew's owner can change the loops switch below.",
+        "slack_listen_rules": "Slack listening rules for a Bot's own connection",
+        "slack_listen_rules_effect": "A Bot's own Slack hears DMs and channels as its listening rules say. Takes effect after a restart.",
         "wake_policy_at_claim": "Recheck scheduled messages that wait",
         "wake_policy_at_claim_effect": "On, one that is no longer allowed never runs.",
         "missed_minute_at_start": "Send a recurring message missed while {{productName}} was stopped",

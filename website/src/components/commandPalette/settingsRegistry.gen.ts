@@ -3277,6 +3277,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.slack-listening-rules-for-a-bot-s-own-connection",
+    "label": "Slack listening rules for a Bot's own connection",
+    "labelKey": "pages.settings.devSwitchesSection.slack_listen_rules",
+    "description": "A Bot's own Slack hears DMs and channels as its listening rules say. Takes effect after a restart.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "channel_servers.slack_listen_rules"
+  },
+  {
     "id": "developer.tell-a-chat-when-a-file-or-page-it-follows-changes",
     "label": "Tell a chat when a file or page it follows changes",
     "labelKey": "pages.settings.devSwitchesSection.resource_subscriptions",
