@@ -72,6 +72,72 @@ _MAX_LOOP_LOCK_SITES = 64
 _LOCK_HELPER_FRAMES = frozenset({"_fetch_all_locked", "_fetch_one_locked"})
 
 
+#: PROBE (throwaway A/B, never merged): per-thread step timers and lock wait/hold.
+_PROBE = threading.local()
+
+
+def probe_reset() -> None:
+    from time import perf_counter
+
+    _PROBE.steps = {}
+    _PROBE.wait = 0.0
+    _PROBE.hold = 0.0
+    _PROBE.start = perf_counter()
+
+
+class probe_step:
+    """PROBE: add this block's time, lock wait and lock hold to the step *name*."""
+
+    __slots__ = ("_name", "_t", "_w", "_h")
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+
+    def __enter__(self) -> None:
+        from time import perf_counter
+
+        self._t = perf_counter()
+        self._w = getattr(_PROBE, "wait", 0.0)
+        self._h = getattr(_PROBE, "hold", 0.0)
+
+    def __exit__(self, *exc: object) -> None:
+        from time import perf_counter
+
+        steps = getattr(_PROBE, "steps", None)
+        if steps is None:
+            return
+        row = steps.setdefault(self._name, [0.0, 0.0, 0.0, 0])
+        row[0] += perf_counter() - self._t
+        row[1] += getattr(_PROBE, "wait", 0.0) - self._w
+        row[2] += getattr(_PROBE, "hold", 0.0) - self._h
+        row[3] += 1
+
+
+def probe_report(label: str) -> None:
+    import os
+    from time import perf_counter
+
+    steps = getattr(_PROBE, "steps", None)
+    if steps is None:
+        return
+    total = perf_counter() - getattr(_PROBE, "start", perf_counter())
+    parts = " ".join(
+        f"{name}={row[0] * 1000:.0f}/{row[1] * 1000:.0f}/{row[2] * 1000:.0f}x{row[3]}"
+        for name, row in steps.items()
+    )
+    logger.warning(
+        "PROBE recall %s pid=%d thread=%s total=%.0f lockwait=%.0f lockhold=%.0f steps %s",
+        label,
+        os.getpid(),
+        threading.current_thread().name,
+        total * 1000,
+        getattr(_PROBE, "wait", 0.0) * 1000,
+        getattr(_PROBE, "hold", 0.0) * 1000,
+        parts,
+    )
+    _PROBE.steps = None
+
+
 class LoopThreadLockError(RuntimeError):
     """The store's writer lock was taken on a thread running an event loop."""
 
@@ -117,18 +183,31 @@ class StoreDbLock:
     def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
         if blocking:
             _note_loop_thread_acquire()
+        from time import perf_counter
+
         acquired = self._lock.acquire(False)
         if not acquired and blocking:
             # Only a real wait is recorded, so a timed-out recall can name the lock.
             from kiro_crew.embeddings import work_phase
 
+            waited = perf_counter()
             with work_phase("store_lock"):
                 acquired = self._lock.acquire(True, timeout)
+            _PROBE.wait = getattr(_PROBE, "wait", 0.0) + perf_counter() - waited
         if acquired:
-            self._local.depth = getattr(self._local, "depth", 0) + 1
+            depth = getattr(self._local, "depth", 0)
+            if depth == 0:
+                self._local.held_at = perf_counter()
+            self._local.depth = depth + 1
         return acquired
 
     def release(self) -> None:
+        from time import perf_counter
+
+        if self._local.depth == 1:
+            _PROBE.hold = (
+                getattr(_PROBE, "hold", 0.0) + perf_counter() - getattr(self._local, "held_at", 0.0)
+            )
         self._lock.release()
         self._local.depth -= 1
 

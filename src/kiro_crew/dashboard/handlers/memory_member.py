@@ -519,10 +519,16 @@ async def api_memory_recall(request: web.Request) -> web.Response:
             ),
         )
     enter_work_phase("store_open")
+    import time as _probe_time
+
+    probe_t0 = _probe_time.monotonic()
     try:
         vector_unavailable = False
         try:
             tier = await vector_memory_for_store(state, name)
+            logger.warning(
+                "PROBE route store_open_ms=%.0f", (_probe_time.monotonic() - probe_t0) * 1000
+            )
         except (OSError, sqlite3.Error):
             # Readiness/binding checks already ran. Only legacy notebooks may
             # answer without a vector tier; private initialization still refuses.
@@ -598,6 +604,9 @@ async def api_memory_recall(request: web.Request) -> web.Response:
                     ),
                     on_accept=functools.partial(decision_pending.extend, attempt_pending),
                     **recall_kwargs,
+                )
+                logger.warning(
+                    "PROBE route answered_ms=%.0f", (_probe_time.monotonic() - probe_t0) * 1000
                 )
         recalled_lessons = list(
             (sink.get(injection_receipts.RECALLED_LESSONS) or {}).get("ids") or ()

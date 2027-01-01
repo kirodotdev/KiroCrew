@@ -100,6 +100,13 @@ def get_context_preview(store: VectorMemoryStore, query_text: str = "") -> dict:
 
 def check_recall_query(store: VectorMemoryStore, query: _RecallQuery | None) -> None:
     """Called under the store lock before a read and before publication."""
+    from kiro_crew.vector_memory_lifecycle import probe_step
+
+    with probe_step("space_check"):
+        _check_recall_query(store, query)
+
+
+def _check_recall_query(store: VectorMemoryStore, query: _RecallQuery | None) -> None:
     if query is not None and query.generation is not None:
         from kiro_crew import embeddings
 
@@ -138,16 +145,42 @@ def recall(
     non-list, or names rows this search did not produce leaves the recall result
     exactly as it is.
     """
+    from kiro_crew.vector_memory_lifecycle import probe_report, probe_reset, probe_step
+
+    probe_reset()
+    try:
+        return _probed_recall(
+            store,
+            query_text,
+            cap=cap,
+            project_dir=project_dir,
+            keep=keep,
+            conversation_id=conversation_id,
+            session_affinity=session_affinity,
+            recency_boost=recency_boost,
+            filters=filters,
+            probe_step=probe_step,
+        )
+    finally:
+        probe_report("done")
+
+
+def _probed_recall(
+    store, query_text, *, cap, project_dir, keep, conversation_id, session_affinity,
+    recency_boost, filters, probe_step,
+) -> dict:
+    """PROBE: the body of ``recall`` with step timers."""
     enter_work_phase("search")
-    with store._db_lock:
+    with probe_step("meta"), store._db_lock:
         generation = store._space_generation
         signature = store.recorded_embedding_space()
     enter_work_phase("embed")
-    vector = (
-        store._try_embed(query_text, PRIORITY_INTERACTIVE, query=True)
-        if query_text.strip() and cap > 0 and store.embed_fn
-        else None
-    )
+    with probe_step("embed"):
+        vector = (
+            store._try_embed(query_text, PRIORITY_INTERACTIVE, query=True)
+            if query_text.strip() and cap > 0 and store.embed_fn
+            else None
+        )
     enter_work_phase("search")
 
     def attempt(query: _RecallQuery) -> dict:
@@ -261,11 +294,14 @@ def recall_once(
     spelled_text = " ".join(
         [*sorted(split_terms), *sorted(word for words in spellings.values() for word in words)]
     )
+    from kiro_crew.vector_memory_lifecycle import probe_step
+
     with recall_filters.as_of_scope(filters):
         if filters is not None and not filters.wants("fact"):
             facts = []
         elif store.algorithm_version == "v2":
-            facts = store._semantic_candidates_v2(query_text, recall_query=query)
+            with probe_step("facts"):
+                facts = store._semantic_candidates_v2(query_text, recall_query=query)
             if not query_text:
                 # A question with no recall term is still a request, but an empty
                 # term string is the fact read's no-request path, which keeps every
@@ -275,6 +311,8 @@ def recall_once(
             facts = store._semantic_candidates_v1(spelled_text, recall_query=query)
         # A date filter narrows a ranked list, so look further down it first.
         episodic_limit = store._episodic_limit * (4 if filters is not None and filters.timed else 1)
+        probe_episodes = probe_step("episodes")
+        probe_episodes.__enter__()
         episodes = (
             []
             if filters is not None and not filters.wants("episode")
@@ -289,6 +327,7 @@ def recall_once(
                 recency_boost=recency_boost,
             )
         )
+        probe_episodes.__exit__(None, None, None)
     if filters is not None and filters.timed:
         facts = recall_filters.narrow(store, facts, "fact", filters)
         episodes = recall_filters.narrow(store, episodes, "episode", filters)[
@@ -359,7 +398,7 @@ def recall_once(
     lessons_share = cap // 3
     # The lesson block notes its rows when it renders; they count only if the
     # bounded payload below still carries the block.
-    with memory_usage.collect() as lesson_uses:
+    with memory_usage.collect() as lesson_uses, probe_step("lessons"):
         lessons = (
             ""
             if filters is not None and not filters.wants("lesson")
@@ -396,18 +435,21 @@ def recall_once(
         episodes = _kept_episodes(episodes, keep)
         enter_work_phase("search")
     # Contexts, char counts and previews are rendered from the evidence here.
-    result = bound_recall_payload(
-        {
-            "algorithm_version": store.algorithm_version,
-            "policy_revision": store.policy_revision,
-            "lessons_context": lessons,
-            "retrieval": retrieval(facts, episodes),
-            # The total the lesson block's counts line uses, not every stored row.
-            "lessons_count": _lessons.count_session_lessons(store, project_dir),
-        },
-        context_cap=cap,
-    )
-    with store._db_lock:
+    with probe_step("lesson_count"):
+        lessons_count = _lessons.count_session_lessons(store, project_dir)
+    with probe_step("render"):
+        result = bound_recall_payload(
+            {
+                "algorithm_version": store.algorithm_version,
+                "policy_revision": store.policy_revision,
+                "lessons_context": lessons,
+                "retrieval": retrieval(facts, episodes),
+                # The total the lesson block's counts line uses, not every stored row.
+                "lessons_count": lessons_count,
+            },
+            context_cap=cap,
+        )
+    with probe_step("final"), store._db_lock:
         store._check_recall_query(query)
     if store.algorithm_version == "v2":
         # Noted only now: a space change above discards this answer for a retry,

@@ -441,6 +441,8 @@ def main() -> int:
     parser.add_argument("--history-sessions", type=int, default=1000)
     parser.add_argument("--history-messages", type=int, default=40)
     parser.add_argument("--list", action="store_true", help="print each server's tools and stop")
+    parser.add_argument("--warm-bursts", default="", help="PROBE: warm-round burst sizes")
+    parser.add_argument("--warm-only", action="store_true", help="PROBE: stop after the warm round")
     parser.add_argument("--member", required=True, help="the member id the store copy belongs to")
     parser.add_argument("--store", required=True, help="the store name the copy was taken from")
     args = parser.parse_args()
@@ -531,15 +533,52 @@ def _run(args, work: Path, spawn_feature_gateway) -> int:
                 line = {"tool": tool, "harness_error": f"{type(exc).__name__}: {exc}"[:300]}
                 report["rows"].append(line)
                 print(json.dumps(line), flush=True)
+        # PROBE: keep only timing lines of the gateway log (no question text).
+        kept = [
+            line
+            for line in (gateway.home / "gateway.log")
+            .read_text(encoding="utf-8", errors="replace")
+            .splitlines()
+            if "PROBE" in line
+            or "Embed timing" in line
+            or "timed out" in line
+            or "memory index" in line
+            or "Recall child" in line
+            or "recall child" in line
+        ]
+        args.out.with_suffix(".gateway-timing.log").write_text(
+            "\n".join(kept) + "\n", encoding="utf-8"
+        )
     args.out.write_text(json.dumps(report, indent=1), encoding="utf-8")
     return 0
 
 
 def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
     """Warm *tool* once, then time it at each shape and level; one row each."""
-    # Warm every session's server and the store once, unmeasured.
-    _round(client, slots, tool, "per-session", max(levels), work, f"{tool}-warm")
-    asked = max(levels)  # questions this tool's calls have asked so far
+    # PROBE: the warm round as a sequence of bursts, each one timed.
+    bursts = [int(n) for n in args.warm_bursts.split(",") if n] or [max(levels)]
+    asked = 0
+    for number, size in enumerate(bursts):
+        started_at = time.time()
+        rows = _round(client, slots, tool, "per-session", size, work, f"{tool}-warm{number}", asked)
+        asked += size
+        ms = [row["ms"] for row in rows]
+        line = {
+            "tool": tool,
+            "warm_burst": number,
+            "size": size,
+            "at": [round(started_at, 3), round(time.time(), 3)],
+            "p50_ms": round(statistics.median(ms)) if ms else None,
+            "max_ms": round(max(ms)) if ms else None,
+            "ms": [round(value) for value in ms],
+            "failures": sum(not row["ok"] for row in rows),
+            "reasons": sorted({row["reason"] for row in rows if row["reason"]})[:3],
+        }
+        report.setdefault("warm_bursts", []).append(line)
+        print(json.dumps(line), flush=True)
+    if args.warm_only:
+        return
+    asked = max(asked, max(levels))  # questions this tool's calls have asked so far
     if tool == "memory_recall" and args.index_mode == "on":
         # Time no recall while the gateway still builds its index: the single calls
         # would be the gateway's own answers, not the recall children's.

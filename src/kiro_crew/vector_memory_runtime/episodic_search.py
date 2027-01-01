@@ -440,20 +440,27 @@ def search_episodic_v2(
 
     if limit <= 0 or (not query_text.strip() and query_embedding is None):
         return []
+    from kiro_crew.vector_memory_lifecycle import _PROBE, probe_step
+
     instructed = _embedding.query_is_instructed(query_embedding)
-    found = _index_rows.episode_candidates(
-        store,
-        query_text,
-        query_embedding,
-        relevance_filter=relevance_filter,
-        skip=False,
-        instructed=instructed,
-    )
+    with probe_step("ep_index"):
+        found = _index_rows.episode_candidates(
+            store,
+            query_text,
+            query_embedding,
+            relevance_filter=relevance_filter,
+            skip=False,
+            instructed=instructed,
+        )
     stop_if_abandoned(0)
     # The rows and their eligibility are read under the store lock, so one write
     # (a bulk forget) lands wholly before or after them; the scoring is not.
-    with store._db_lock:
+    with probe_step("ep_rows"), store._db_lock:
         eligible = store._eligible_rows(_index_rows.episode_rows(store, found), "episode")
+    if getattr(_PROBE, "steps", None) is not None:
+        # PROBE: rows scored, and 1 when the index answered (0 = full scan).
+        _PROBE.steps.setdefault("ep_nrows", [0.0, 0.0, 0.0, 0])[3] += len(eligible)
+        _PROBE.steps.setdefault("ep_indexed", [0.0, 0.0, 0.0, 0])[3] += int(bool(found.answers))
     query_terms = memory_v2.terms(query_text)
     similarity = store._stored_similarity_scorer(query_embedding)
     now = vm.datetime.now(tz=timezone.utc)
