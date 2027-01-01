@@ -104,8 +104,8 @@ function TreeGuides({ depth, prefix, isLast }: { depth: number; prefix: readonly
         </span>
       ))}
       <span className="w-3.5 self-stretch relative flex justify-center">
-        <span className={`w-px bg-border ${isLast ? 'h-1/2 self-start' : 'self-stretch'}`} />
-        <span className="absolute left-1/2 right-0 top-1/2 h-px bg-border" />
+        <span className={`w-px bg-border ${isLast ? 'h-[13px] self-start' : 'self-stretch'}`} />
+        <span className="absolute left-1/2 right-0 top-[13px] h-px bg-border" />
       </span>
     </span>
   )
@@ -400,7 +400,9 @@ function TreeNode({
               : shown.reason
                 ? { text: shown.reason, warn: false, testid: 'kas-step-reason' }
                 : null
-  const content = (
+  // A failure with Kiro Agent's reason takes a line of its own under the name.
+  const reason = secondary?.failure && secondary.title ? secondary : null
+  const line = (
     <>
       <KasStepGlyph status={shown.status} />
       <span className="sr-only">{needsYou ? i18nT('apps.workflows.kas.state_needs_you') : status}</span>
@@ -410,28 +412,37 @@ function TreeNode({
           {i18nT('apps.workflows.kas.will_be_replaced')}
         </span>
       ) : null}
-      {secondary?.failure ? (
-        // The reason takes the room the name and the agent leave, and its title stays whole.
-        <span className="flex-1 min-w-[5.5rem] overflow-hidden" data-testid={secondary.testid}>
-          {/* No hand-off: every surface that draws this tree holds a draft
-              beside it (see KasTreeStepControls). */}
-          <ErrorNotice
-            title={secondary.title}
-            message={secondary.text}
-            variant="inline"
-            impact="minor"
-            className="max-w-full [&>strong]:shrink-0"
-            messageClassName="truncate"
-            messageTooltip={secondary.text}
-          />
+      {secondary?.failure && !reason ? (
+        <span className="shrink-0" data-testid={secondary.testid}>
+          <ErrorNotice message={secondary.text} variant="inline" impact="minor" />
         </span>
-      ) : secondary ? (
+      ) : secondary && !secondary.failure ? (
         <span className={`text-[11px] truncate min-w-0 ${secondary.warn ? 'text-warn' : 'text-muted'}`} data-testid={secondary.testid}>
           {secondary.text}
         </span>
       ) : null}
       <StepMeta node={shown} isWatch={isWatch} />
     </>
+  )
+  const content = reason ? (
+    <span className="flex flex-1 flex-col gap-0.5 min-w-0">
+      <span className="flex items-center gap-1.5 min-w-0">{line}</span>
+      <span className="min-w-0 pl-5" data-testid={reason.testid}>
+        {/* No hand-off: every surface that draws this tree holds a draft
+            beside it (see KasTreeStepControls). */}
+        <ErrorNotice
+          title={reason.title}
+          message={reason.text}
+          variant="inline"
+          impact="minor"
+          className="max-w-full [&>*]:self-start [&>strong]:shrink-0"
+          messageClassName="line-clamp-6"
+          messageTooltip={reason.text}
+        />
+      </span>
+    </span>
+  ) : (
+    line
   )
   // The selected row carries an accent LEFT bar; the whole row stays the same
   // width, so the bar replaces the old full border.
