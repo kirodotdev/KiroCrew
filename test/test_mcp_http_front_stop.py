@@ -25,13 +25,21 @@ from mcp_http_front_helpers import (  # noqa: F401
     start_front,
 )
 
-from kiro_crew.mcp_gateway import http_front, http_front_events, http_per_chat
+from kiro_crew.mcp_gateway import (
+    http_front,
+    http_front_events,
+    http_front_stream,
+    http_per_chat,
+)
 from kiro_crew.testing.wait import async_wait_until, finished
 
 TOKEN = "c" * 64
 #: A keepalive no test may wait out: a stream that ends inside a test's bound
-#: ended because its session closed, never because a keepalive tick came.
-_NEVER = 3600.0
+#: ended because its session closed, never because a keepalive tick came. Past any host's
+#: uptime, since a stream waits for the next multiple of it on the monotonic clock.
+_NEVER = 1e9
+#: A keepalive that is due at once, each time.
+_ALWAYS = 1e-9
 
 pytestmark = [
     pytest.mark.xdist_group("mcp_gateway"),
@@ -65,7 +73,9 @@ async def _fake_daemon(reader, writer, identity) -> None:
 @pytest_asyncio.fixture
 async def front(monkeypatch):
     registers_name_only(monkeypatch)
-    monkeypatch.setattr(http_front, "_SSE_KEEPALIVE_SECS", _NEVER)  # flake-ok: never waited out
+    monkeypatch.setattr(
+        http_front_stream, "_IDLE_KEEPALIVE_SECS", _NEVER
+    )  # flake-ok: never waited out
     port = await start_front(_fake_daemon)
     try:
         yield port
@@ -143,7 +153,9 @@ async def test_an_event_queued_in_the_same_tick_as_the_close_is_delivered_then_t
 
 @pytest.mark.asyncio
 async def test_a_per_chat_session_close_wakes_its_stream_wait(monkeypatch):
-    monkeypatch.setattr(http_front, "_SSE_KEEPALIVE_SECS", _NEVER)  # flake-ok: never waited out
+    monkeypatch.setattr(
+        http_front_stream, "_IDLE_KEEPALIVE_SECS", _NEVER
+    )  # flake-ok: never waited out
     # A closing session tells its copy, which refuses and cancels what it owned.
     copy = type("Copy", (), {"server": "puppeteer", "sessions": {}})()
     copy.session_closed = lambda session: None
@@ -199,7 +211,9 @@ async def test_once_the_stop_begins_the_stub_socket_refuses_a_new_connection(
 async def test_a_keepalive_tick_never_takes_an_event_from_the_queue(monkeypatch):
     # Every wait ends at its keepalive tick at once; a tick that left its queue wait
     # pending would have that wait take a later event and drop it.
-    monkeypatch.setattr(http_front, "_SSE_KEEPALIVE_SECS", 0)
+    monkeypatch.setattr(
+        http_front_stream, "_IDLE_KEEPALIVE_SECS", _ALWAYS
+    )  # flake-ok: due at once, so nothing waits it out
     session = type("S", (), {})()
     session.events = http_front_events.EventQueue()
     session.ended = asyncio.Event()
@@ -223,7 +237,9 @@ async def test_a_keepalive_tick_never_takes_an_event_from_the_queue(monkeypatch)
 async def test_an_idle_stream_is_sent_a_keepalive(front, monkeypatch):
     async with aiohttp.ClientSession() as http:
         # Ticks at once from here on, so the first bytes an idle stream gets are one.
-        monkeypatch.setattr(http_front, "_SSE_KEEPALIVE_SECS", 0)
+        monkeypatch.setattr(
+            http_front_stream, "_IDLE_KEEPALIVE_SECS", _ALWAYS
+        )  # flake-ok: due at once, so nothing waits it out
         sid, events = await _open_stream(http, front)
         line = await finished(events.content.readline(), "the first keepalive")
         assert line == b": keepalive\n"

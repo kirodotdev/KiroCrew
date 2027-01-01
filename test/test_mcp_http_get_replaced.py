@@ -21,11 +21,11 @@ import pytest
 import pytest_asyncio
 from mcp_http_front_helpers import grant_frame, registers_name_only, release, start_front
 
-from kiro_crew.mcp_gateway import http_front, http_front_events
+from kiro_crew.mcp_gateway import http_front, http_front_events, http_front_stream
 from kiro_crew.testing.wait import async_wait_until, finished
 
 TOKEN = "e" * 64
-_NEVER = 3600.0
+_NEVER = 1e9  # past any uptime: a keepalive comes at its multiples
 _ELICIT = {"jsonrpc": "2.0", "id": "srv-1", "method": "elicitation/create", "params": {}}
 _NOTE = {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
 
@@ -67,7 +67,9 @@ class _Daemon:
 @pytest_asyncio.fixture
 async def daemon(monkeypatch):
     registers_name_only(monkeypatch)
-    monkeypatch.setattr(http_front, "_SSE_KEEPALIVE_SECS", _NEVER)  # flake-ok: never waited out
+    monkeypatch.setattr(
+        http_front_stream, "_IDLE_KEEPALIVE_SECS", _NEVER
+    )  # flake-ok: never waited out
     d = _Daemon()
     port = await start_front(d.serve)
     frame = grant_frame(

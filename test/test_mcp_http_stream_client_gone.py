@@ -64,7 +64,9 @@ async def test_a_keepalive_to_a_client_that_left_ends_the_stream(
 ) -> None:
     headers = await _open(daemon)
     await _no_connection_left()
-    monkeypatch.setattr(http_front, "_SSE_KEEPALIVE_SECS", 0.01)  # flake-ok: writes until it ends
+    monkeypatch.setattr(
+        http_front_stream, "_IDLE_KEEPALIVE_SECS", 0.01
+    )  # flake-ok: writes until it ends
     with caplog.at_level(logging.ERROR):
         async with aiohttp.ClientSession() as http:
             resp = await http.get(daemon.url, headers=headers)

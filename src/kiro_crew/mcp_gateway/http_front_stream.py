@@ -9,8 +9,9 @@ id the client asks for nothing and the call hangs to the engine's own idle limit
 
 Split out of :mod:`kiro_crew.mcp_gateway.http_front`, which stays the import path
 (``http_front._handle_get``, ``http_front._next_event``) and owns everything these
-read: the grants, the refusals, the rejoin and the keepalive interval, each looked
-up on that module at call time so a test's patch there reaches this code.
+read: the grants, the refusals and the rejoin, each looked up on that module at call
+time so a test's patch there reaches this code. The interval of a GET stream's
+keepalives is this module's, a held call's is ``http_front._SSE_KEEPALIVE_SECS``.
 """
 
 from __future__ import annotations
@@ -31,6 +32,10 @@ OUTCOME_UNKNOWN = (
 _CALL_EVENT = "call:"
 #: The longest event id sent: it comes back in a header, bounded by ``_MAX_FIELD_SIZE``.
 _MAX_EVENT_ID = 1024
+#: How often a GET stream with nothing to carry is sent a comment line. The engine's fetch
+#: ends a body that is silent for 300 s, and each line wakes the engine, which holds one
+#: such stream per session and server.
+_IDLE_KEEPALIVE_SECS = 240.0
 
 
 def naming_limit(msg: dict[str, Any], own: bool) -> dict[str, Any]:
@@ -101,8 +106,17 @@ async def _answer_cut_call(request: Any, answer: dict[str, Any]) -> Any:
     return response
 
 
+def _until_keepalive() -> float:
+    """Seconds to the next multiple of the keepalive interval on the loop's clock.
+
+    Every stream waits for the same instants, whenever it was opened, so one wake of
+    gatewayd writes them all.
+    """
+    return _IDLE_KEEPALIVE_SECS - asyncio.get_running_loop().time() % _IDLE_KEEPALIVE_SECS
+
+
 async def _next_event(session: Any) -> Optional[dict[str, Any]]:
-    """*session*'s next event, or ``None`` after a keepalive interval or at its close.
+    """*session*'s next event, or ``None`` when a keepalive is due or at its close.
 
     The wait ends the moment the session closes (its ``ended`` event), so a closed
     session's GET stream returns at once and the runner's cleanup at a stop does
@@ -110,13 +124,11 @@ async def _next_event(session: Any) -> Optional[dict[str, Any]]:
     returned even when the close came in the same tick, as the plain queue wait did.
     A newer GET cancels the pending get (``session.getter``): a queued event stays queued.
     """
-    from kiro_crew.mcp_gateway import http_front as front
-
     get = session.getter = asyncio.ensure_future(session.events.take())
     ended = asyncio.ensure_future(session.ended.wait())
     try:
         await asyncio.wait(
-            {get, ended}, timeout=front._SSE_KEEPALIVE_SECS, return_when=asyncio.FIRST_COMPLETED
+            {get, ended}, timeout=_until_keepalive(), return_when=asyncio.FIRST_COMPLETED
         )
     except asyncio.CancelledError:
         if get.done() and not get.cancelled():  # taken off the queue, for no reader

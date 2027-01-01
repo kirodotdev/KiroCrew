@@ -198,7 +198,7 @@ _REGRANT_WINDOW_MAX_SECS = 120.0
 _MAX_HEADERS = 24
 _MAX_FIELD_SIZE = 2048
 _MAX_LINE_SIZE = 2048
-_SSE_KEEPALIVE_SECS = 15.0
+_SSE_KEEPALIVE_SECS = 15.0  # a held call's stream; an idle GET's: http_front_stream
 #: How long a POST waits to answer with plain JSON; past it the answer is streamed.
 _ANSWER_AS_JSON_SECS = 10.0
 #: The same for a ``tools/call``, sooner: a daemon killed under one not streamed yet

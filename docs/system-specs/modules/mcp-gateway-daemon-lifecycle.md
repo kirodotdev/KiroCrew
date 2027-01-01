@@ -609,10 +609,18 @@ aiohttp does not cancel) takes no further event and a queued event stays queued 
 the newer stream. An event the older stream had taken and not yet written goes back to
 the front of the queue, for the newer one. A client
 that keeps two GET streams open on one session gets events on the newest only
-(`test_mcp_http_get_replaced.py`). A client that went away is found at the next write, a
+(`test_mcp_http_get_replaced.py`). A GET stream with nothing to carry is sent a
+`: keepalive` comment every `http_front_stream._IDLE_KEEPALIVE_SECS` (240 s), because the
+engine's fetch ends a body that is silent for 300 s and then opens the stream again. The
+engine holds one such stream per session and server, and each line wakes it, so all of
+them wait for the same instants, the multiples of the interval on the loop's clock: one
+wake of gatewayd writes them all (`test_mcp_http_idle_keepalive_fabric.py`). A client that
+went away is found at the next write, a
 keepalive included: the handler returns, an event it had not written goes back to the
 queue, and nothing is logged, since that is how each stream of a closed chat ends
-(`http_front_stream._sent`, `test_mcp_http_stream_client_gone.py`). A listener that
+(`http_front_stream._sent`, `test_mcp_http_stream_client_gone.py`). With nothing to write
+that is up to 240 s, and what waits that long is only the handler: the socket is closed
+already, a newer GET ends it at once, and so does its session's close. A listener that
 cannot start is logged and the daemon serves stubs as before: the gateway's grant
 is then refused and its sessions keep their stub elements. The listener, its
 grants and every virtual connection end with the daemon, so a restart or a stand-down

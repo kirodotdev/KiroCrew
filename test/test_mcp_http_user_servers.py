@@ -668,9 +668,6 @@ async def test_a_server_to_client_request_reaches_the_chat_and_its_reply_reaches
             await writer.drain()
 
     registers_name_only(monkeypatch)
-    monkeypatch.setattr(
-        http_front, "_SSE_KEEPALIVE_SECS", 0.2
-    )  # flake-ok: time-scaled stand-in so the event stream ends at teardown
     port = await start_front(asking_daemon, backend_up=lambda register: True)
     try:
         http_front.apply_grant(_frame(TOKEN_A, "dashboard:a", {"memory": []}, "stub-a"), ME, ME)
