@@ -220,6 +220,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # It redacts nothing: it reads how often the installed context fell back to the
         # baseline redactor, so a list of names made with that one is not kept.
         "dashboard/crew_api_chat_list_fabric.py",
+        # The bundled audit hook's own run: it redacts its error text, as the hook runner
+        # does for every hook, and hands the result to that runner, which logs and shows it.
+        "hook_audit_fabric.py",
         # Input, not output: `_clean` redacts a webhook message before the chat keeps it
         # and the agent reads it. What the chat then shows leaves through its own sinks.
         "dashboard/webhook_delivery.py",

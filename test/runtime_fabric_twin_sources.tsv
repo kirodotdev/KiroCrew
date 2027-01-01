@@ -59,26 +59,29 @@ kiro_crew.enqueue_only_pool:EnqueueOnlyThreadPoolExecutor.shutdown	9d64376f424f2
 kiro_crew.enqueue_only_pool:EnqueueOnlyThreadPoolExecutor.submit	a16fa4aa366cb954	c0e3a653c34b		kiro_crew.enqueue_only_pool_fabric:GatedEnqueueOnlyThreadPoolExecutor.submit
 kiro_crew.executors:_AdmissionSlot.release	d4cee2eb327e41de	c0e3a653c34b		kiro_crew.executors_fabric:AdmissionSlot.release
 kiro_crew.executors:_run_admitted	ab52b8f7a07ca68c	c0e3a653c34b		kiro_crew.executors_fabric:run_admitted_on
+kiro_crew.hook_fire_timing:HookFireTiming.hop	16b126901c791b74	f4966fe6f1e8		kiro_crew.hook_audit_fabric:AuditTrip.hop
+kiro_crew.hook_runtime.script_hooks:ScriptHookStore.fire	b2840e2f2c4248b4	f4966fe6f1e8	[["if not hook.enabled or hook.event != event:", 1], ["if hook.matcher:", 1]]	kiro_crew.hook_audit_fabric:run_unreached
+kiro_crew.hook_runtime.script_hooks:run_script_hook	3be48d1765c87383	f4966fe6f1e8	[["if hook.bundled_audit:", 1]]	kiro_crew.hook_audit_fabric:AuditTrip._check,kiro_crew.hook_audit_fabric:AuditTrip._write,kiro_crew.hook_audit_fabric:AuditTrip.result
 kiro_crew.kas_env_shim:windows_child_resolution	b6d2e76278b6828e	c0e3a653c34b		kiro_crew.kas_mcp_lazy:windows_child_resolution
 kiro_crew.llm_helpers_parts.background_turns:background_turn	90f07c7ac52e6636	b9d4a081ac13		kiro_crew.fabric_person_background_turns:person_background_turn,kiro_crew.fabric_person_background_turns:person_background_for_turn
 kiro_crew.mcp_gateway.backend:spawn_backend	081fd109104e60ef	4318705ac5b1	[["launch_command = command", 2], ["start_id = platform_compat.get_process_start_id", 11]]	kiro_crew.mcp_gateway.per_chat_copy:spawn_copy
 kiro_crew.mcp_gateway.backend_wire:_declares_vault_reference	d0da63e6fdbb5809	2b30826f8045		kiro_crew.mcp_gateway.http_front_probes:_vault_declared
-kiro_crew.mcp_gateway.claim:_send_claim_frame	e1f5f8e1c51a5f5b	c0e3a653c34b		kiro_crew.mcp_gateway.http_session:_ask
+kiro_crew.mcp_gateway.claim:_send_claim_frame	e1f5f8e1c51a5f5b	f4966fe6f1e8		kiro_crew.mcp_gateway.http_session:_ask
 kiro_crew.mcp_sent_file:copy_for_call	8d97358e763bcf1a	73da60da3ffe		kiro_crew.mcp_gateway.http_sent_file:naming_sent_file
 kiro_crew.mcp_shared_calls:_StepPool.__init__	00720b04882707f2	c0e3a653c34b		kiro_crew.mcp_shared_calls_fabric:RankedStepPool.__init__
 kiro_crew.mcp_shared_policy:_resolve_tool_policy	9ba83f4421a9d746	3662db329f4c	[["if not ignore_negative_cache and (", 1]]	kiro_crew.mcp_shared_policy_fabric:known
 kiro_crew.messaging.driver:TurnDriver._drive	98979fa9278e222e	3662db329f4c	[["gated = {} if self.prompt_gate is None", 3]]	kiro_crew.messaging.driver_fabric:resend_events
 kiro_crew.program_resolution:home_collapsed	5aa15bbfb2629270	907f8116c7a1		kiro_crew.kas_mcp_lazy:_home_collapsed
-kiro_crew.providers.chat_share:ChatSharePlacement.__init__	dc842ff9c6ba4ee1	61a91b5eb74a		kiro_crew.providers.chat_share_fabric:ChatSharePlacement.__init__
-kiro_crew.providers.chat_share:ChatSharePlacement._build_key	fdb13e24ae96e3ec	61a91b5eb74a		kiro_crew.providers.chat_share_fabric:ChatSharePlacement._build_key
-kiro_crew.providers.chat_share:ChatSharePlacement._place	325a35a25b7125c9	61a91b5eb74a		kiro_crew.providers.chat_share_fabric:ChatSharePlacement._place
+kiro_crew.providers.chat_share:ChatSharePlacement.__init__	dc842ff9c6ba4ee1	f4966fe6f1e8		kiro_crew.providers.chat_share_fabric:ChatSharePlacement.__init__
+kiro_crew.providers.chat_share:ChatSharePlacement._build_key	fdb13e24ae96e3ec	f4966fe6f1e8		kiro_crew.providers.chat_share_fabric:ChatSharePlacement._build_key
+kiro_crew.providers.chat_share:ChatSharePlacement._place	325a35a25b7125c9	f4966fe6f1e8		kiro_crew.providers.chat_share_fabric:ChatSharePlacement._place
 kiro_crew.providers.chat_share:ChatSharePlacement._place_alone	f48a4f516a1e439f	c0e3a653c34b		kiro_crew.providers.chat_share_fabric:ChatSharePlacement._place_alone
-kiro_crew.providers.chat_share:ChatSharePlacement._spec_needs_own_process_now	c8464b6d4fb644c2	9e8c0e59cefa		kiro_crew.providers.chat_share_fabric:ChatSharePlacement._spec_needs_own_process_now
+kiro_crew.providers.chat_share:ChatSharePlacement._spec_needs_own_process_now	c8464b6d4fb644c2	f4966fe6f1e8		kiro_crew.providers.chat_share_fabric:ChatSharePlacement._spec_needs_own_process_now
 kiro_crew.providers.chat_share:ChatSharePlacement.abandon	fd8651e88f8e6df5	c0e3a653c34b		kiro_crew.providers.chat_share_fabric:ChatSharePlacement.abandon
 kiro_crew.providers.chat_share:ChatSharePlacement.place	5ab91d504ee077df	c0e3a653c34b		kiro_crew.providers.chat_share_fabric:ChatSharePlacement.place
 kiro_crew.providers.chat_share:_log_why_not_joined	1c7523532f48b1b8	c0e3a653c34b		kiro_crew.providers.chat_share_fabric:_log_why_not_joined
-kiro_crew.providers.chat_share:resolve_chat_share	6c72d1317da900fb	61a91b5eb74a		kiro_crew.providers.chat_share_fabric:resolve_chat_share
-kiro_crew.providers.chat_share:resolve_chat_share._read_placement_inputs	23f29efa6ac81236	61a91b5eb74a		kiro_crew.providers.chat_share_fabric:resolve_chat_share._read_placement_inputs
+kiro_crew.providers.chat_share:resolve_chat_share	6c72d1317da900fb	f4966fe6f1e8		kiro_crew.providers.chat_share_fabric:resolve_chat_share
+kiro_crew.providers.chat_share:resolve_chat_share._read_placement_inputs	23f29efa6ac81236	f4966fe6f1e8		kiro_crew.providers.chat_share_fabric:resolve_chat_share._read_placement_inputs
 kiro_crew.security.redaction:_exempt_token_values	8970d4e13d5417b8	f4966fe6f1e8	[["if token_param_prefixes is None:", 1]]	kiro_crew.security.clean_text_fabric:answer
 kiro_crew.session_allocation_parts.companions:runtime_pids	118e07979ba757a1	3662db329f4c		kiro_crew.session_peer_lookup_fabric:session_keys_on_chain
 kiro_crew.session_parts.claims:get_or_create	393dd589bf63293b	f0d69c29f127		kiro_crew.claims_fabric:_get_or_create_held

@@ -969,7 +969,10 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.subagent_manager.turn_session", "no_model_clears"),
         ("kiro_crew.dashboard.handlers.browser_harness_status", "_warm_wanted"),
         ("kiro_crew.dashboard.handlers.browser_windows", "window_call._call"),
-        ("kiro_crew.dashboard.server_runtime.browser_lifecycle", "_register_browser_harness_lifecycle"),
+        (
+            "kiro_crew.dashboard.server_runtime.browser_lifecycle",
+            "_register_browser_harness_lifecycle",
+        ),
         ("kiro_crew.dashboard.crew_api_chat_list_events", "_context"),
         ("kiro_crew.dashboard.crew_api_chat_list_events", "turn_lines"),
         ("kiro_crew.dashboard.crew_api_chats", "_Context.__init__"),
@@ -998,6 +1001,13 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.session_ledger_layout", "resolved_within_once"),
         ("kiro_crew.work_ledger_store", "binding_path"),
         ("kiro_crew.work_ledger_store", "undelivered_path"),
+        ("kiro_crew.agent_sdk.background_tasks", "BackgroundTaskStore._drop"),
+        ("kiro_crew.agent_sdk.background_tasks", "BackgroundTaskStore.bind"),
+        ("kiro_crew.agent_sdk.background_tasks", "BackgroundTaskStore.running_for_key"),
+        ("kiro_crew.dashboard.short_list", "_keep"),
+        ("kiro_crew.ledger_attention", "rows"),
+        ("kiro_crew.probes.work_ledger", "WorkLedgerProbe._item_observations"),
+        ("kiro_crew.probes.work_ledger", "WorkLedgerProbe.observe"),
     }
 )
 
