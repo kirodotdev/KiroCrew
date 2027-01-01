@@ -106,6 +106,11 @@ kirocrew kas login
 ```
 
 On the first dashboard launch, the Set up Kiro page walks through the sign-in.
+**Windows: a terminal that cannot find `kirocrew` usually lacks the shim folder on `PATH`.**
+The installer puts the CLI shim in `%USERPROFILE%\.kiro\crew\kirocrew-bin`, and a fresh
+terminal only picks a `PATH` change made after it opened. Call the shim by its full path,
+`& "$env:USERPROFILE\.kiro\crew\kirocrew-bin\kirocrew.exe" <command>`, or add that folder to
+the user `PATH` and open a new terminal.
 
 The gateway downloads Kiro Crew's pinned engine and its Node runtime in the
 background when it starts, and a chat that finds it still missing installs it;
@@ -250,7 +255,7 @@ directory, timezone, dashboard URL, and the `http://kirocrew.localhost:5476`
 custom domain. It configures no messaging channels: connect them after setup
 from the dashboard, or run `kirocrew setup --slack` for the guided Slack setup.
 
-To browse, open **Settings → Browser**. The agent browses through one driver that
+To browse, open **Settings ÔåÆ Browser**. The agent browses through one driver that
 the gateway runs for it, and the page is shown in the chat as a live card you can
 take over with one click. Install the engine (one click, no Node.js), then either
 connect your own Chrome (turn on `chrome://inspect/#remote-debugging` once and
@@ -267,7 +272,7 @@ and tools from an existing config.
 
 ### Messaging channels (optional)
 
-The default wizard configures no messaging channels — the dashboard and CLI need
+The default wizard configures no messaging channels ÔÇö the dashboard and CLI need
 none. Two channels have a guided terminal setup: `kirocrew setup --slack`, and
 `kirocrew setup --whatsapp`, which reports the optional `whatsapp` extra and the
 pairing state before enabling the channel. Both are ignored with `--agent-only`.
@@ -284,7 +289,7 @@ over Slack.
 
 These are stored in `~/.kiro/crew/.env`.
 
-Every other messaging channel is connected from the dashboard — the roster is in
+Every other messaging channel is connected from the dashboard ÔÇö the roster is in
 [the documentation index](index.md#chat-channels), and each channel has its own
 doc there.
 
