@@ -244,11 +244,13 @@ async def test_a_done_that_says_something_else_is_a_new_report(tmp_path, said) -
 
 
 @pytest.mark.asyncio
-async def test_a_done_in_the_words_of_the_progress_before_it_is_a_new_report(tmp_path) -> None:
+@pytest.mark.parametrize("order", [("progress", "done"), ("done", "progress")], ids="-then-".join)
+async def test_the_same_words_with_another_status_are_a_new_report(tmp_path, order) -> None:
+    """The second order is a worker that takes its ``done`` back."""
     item_id = await _board(tmp_path)
-    await _report_ok({**DONE, "status": "progress"})
-    await _report_ok(DONE)
-    assert _stored(item_id)[2:] == ["report", "report"] and _item(item_id).status == "done"
+    for status in order:
+        assert (await _report_ok({**DONE, "status": status}))["status"] == status
+    assert _stored(item_id)[2:] == ["report", "report"] and _item(item_id).status == order[-1]
 
 
 @pytest.mark.asyncio
