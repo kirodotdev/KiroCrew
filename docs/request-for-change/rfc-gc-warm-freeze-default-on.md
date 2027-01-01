@@ -1,5 +1,6 @@
 ---
 title: The gateway's higher full-collection threshold is on by default on Windows; the GC warm freeze stays opt-in
+summary: "Nothing built; it changes no code. Proposes the gateway's higher full-collection GC threshold (`gc_tuning.py`, today opt-in through `KIROCREW_GC_WARM_FREEZE`) on by default on Windows, with that variable as the opt-out, from soak measurements on Linux, macOS and Windows; the warm freeze stays opt-in. Answers [#47513](https://github.com/kirodotdev/KiroCrew/issues/47513); the change is [#47514](https://github.com/kirodotdev/KiroCrew/pull/47514)."
 status: draft
 author: unstablebrainiac
 created: 2026-12-04
