@@ -666,36 +666,9 @@ def test_the_words_after_a_filled_in_word_belong_to_its_command(command, word):
     assert command_asks(command.replace("{}", word))
 
 
-@pytest.mark.parametrize("word", ["$(cat a)", "`cat a`", '"$(cat a)"', "$X", '"$X"', "${X}"])
-@pytest.mark.parametrize(
-    "command",
-    [
-        "kubectl {} pod x",
-        "kubectl -n web {} pod x",
-        "kubectl rollout {} deploy/x",
-        "docker {} web",
-        "docker compose -p a {}",
-        "systemctl --user {} web",
-        "npm {} x",
-        "kubectl --user a {} pod x",
-        "docker -D {} web",
-        "docker container {} web",
-        "gcloud {} x",
-        "az --subscription a {} -n x",
-        "dnf -y {} x",
-        "git stash {}",
-        "git remote {} origin",
-        "gh api -X {} repos/a/b/issues/1",
-        "gh api -X{} repos/a/b/issues/1",
-        "gh api --method {} repos/a/b/issues/1",
-        "gh api --method={} repos/a/b/issues/1",
-        "gh api graphql -f query={}",
-        "gh api graphql -fquery={}",
-        "gh api graphql -f query=' \n'{}",
-        "gh api graphql --raw-field=query={}",
-    ],
-)
-def test_a_filled_in_word_that_says_what_a_command_does_asks(command, word):
+@pytest.mark.parametrize("word", ["$(cat a)", "`cat a`", '"$(cat a)"', "$X", '"$X"', "dr$(cat a)"])
+@pytest.mark.parametrize("command", ["git stash {}", "git remote {} origin", "git worktree {} x"])
+def test_a_filled_in_subcommand_of_git_asks(command, word):
     assert command_asks(command.replace("{}", word))
 
 

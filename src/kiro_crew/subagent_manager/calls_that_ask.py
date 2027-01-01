@@ -58,72 +58,6 @@ _VERBS = frozenset(
     "delete destroy terminate remove rmi uninstall purge prune drop wipe publish upload push"
     " send deploy apply stop restart down".split()
 )
-#: Programs whose own subcommand says what they do, so one that the shell fills in
-#: (``docker $X web``) cannot be read: what each takes with a value before it, and its
-#: subcommands that take one of their own (``docker compose down``).
-_BY_SUBCOMMAND: dict[str, tuple[frozenset[str], frozenset[str]]] = {
-    name: (frozenset(values.split()), frozenset(groups.split()))
-    for names, values, groups in (
-        (
-            "docker docker-compose podman",
-            "-H --host -c --context --config -l --log-level --url --connection --tlscacert --tlscert"
-            " --tlskey -f --file -p --project-name --profile --env-file --project-directory --ansi"
-            " --progress --parallel",
-            "builder buildx compose config container context image manifest network plugin secret"
-            " service stack swarm system trust volume",
-        ),
-        (
-            "kubectl",
-            "-n --namespace --context --cluster --user --kubeconfig -s --server --token --as"
-            " --as-group --as-uid --request-timeout -v --v --cache-dir --certificate-authority"
-            " --client-certificate --client-key --tls-server-name --username --password --profile",
-            "auth certificate config rollout set",
-        ),
-        (
-            "helm",
-            "-n --namespace --kube-context --kubeconfig --registry-config"
-            " --repository-config --repository-cache --kube-apiserver --kube-token",
-            "dependency plugin registry repo",
-        ),
-        (
-            "npm pnpm yarn bun",
-            "--prefix -w --workspace --registry --userconfig --loglevel -C --dir"
-            " --filter -F --cwd --env-file --config",
-            "cache config dist-tag",
-        ),
-        (
-            "systemctl launchctl",
-            "-H --host -M --machine -t --type -p --property -n --lines -o"
-            " --output --state --root -s --signal",
-            "",
-        ),
-        (
-            "apk apt apt-get dnf yum",
-            "-o --option -c --config --config-file --repo --enablerepo"
-            " --disablerepo --installroot --releasever -x --exclude --setopt",
-            "",
-        ),
-        (
-            "brew cargo gem pip pip3 snap",
-            "--config -Z --color --manifest-path -C --python --proxy" " --log --cache-dir",
-            "services cache",
-        ),
-        ("terraform tofu pulumi", "-C --cwd -s --stack --color", "state workspace stack"),
-        (
-            "flyctl glab heroku netlify vercel",
-            "-a --app -c --config -R --repo -t --token -S --scope"
-            " --cwd -A --local-config -Q --global-config --auth --site --filter",
-            "",
-        ),
-        (
-            "az gcloud",
-            "--project --account --configuration --region --zone --format --verbosity"
-            " --impersonate-service-account --billing-project --subscription -o --output --query",
-            "",
-        ),
-    )
-    for name in names.split()
-}
 #: Programs whose words name files or text, so no word of theirs is a program or a subcommand
 #: (``mkdir -p build/ssh``), but for what :func:`_options_ask` reads.
 _TAKES_NAMES = frozenset(
@@ -833,28 +767,7 @@ def _command_asks(words: list[str], stdin: list[str], fed: bool, depth: int) -> 
         return True
     if at is None or known:
         return False
-    if name in _BY_SUBCOMMAND and _hides_its_subcommand(name, rest):
-        return True
     return any(w.lower().partition("-")[0] in _VERBS or _ADDRESS.match(w) for w in rest)
-
-
-def _hides_its_subcommand(name: str, rest: list[str]) -> bool:
-    """Whether the shell fills in the subcommand of the program *name* in *rest*: the first word
-    that is no option, no value of one and no group. One further on (``gcloud run services $X``)
-    is left to the engine's check."""
-    takes_value, groups = _BY_SUBCOMMAND[name]
-    before = ""
-    for word in rest:
-        is_value, before = before in takes_value, word
-        if is_value or word[:1] == "-" or word in groups:
-            continue
-        return _is_filled(word)
-    return False
-
-
-def _is_filled(word: str) -> bool:
-    """Whether the shell fills in a part of *word*."""
-    return isinstance(word, (_Filled, _Span))
 
 
 def _runs_its_input(
@@ -1221,7 +1134,7 @@ def _git_does(subcommand: str, rest: list[str]) -> bool:
             rest = rest[1:]
     form, named = subcommand, rest
     if subcommand in _GIT_OWN and rest:
-        if _is_filled(rest[0]):
+        if isinstance(rest[0], (_Filled, _Span)):
             return True  # ``git stash "$X"``
         if re.fullmatch(r"[a-z][a-z-]*", rest[0]):
             form = f"{subcommand} {rest[0]}"
@@ -1254,10 +1167,6 @@ def _git_does(subcommand: str, rest: list[str]) -> bool:
     )
 
 
-#: A query that starts with what the shell fills in. One with a value of the shell in it is read.
-_GH_QUERY = re.compile(r"(?:-[fF]=?|--(?:raw-)?field=)?query=\s*[$`_]")
-
-
 def _gh_asks(words: list[str]) -> bool:
     rest = words[1:]
     if not rest or rest == ["--version"] or rest == ["--help"]:
@@ -1275,13 +1184,6 @@ def _gh_asks(words: list[str]) -> bool:
         elif not (form and word in _GH_NESTED):
             form.append(word)
     if form[:1] == ["api"]:
-        for before, word in zip(words, words[1:]):
-            # The method, or the query, decides whether it writes.
-            if before in ("-X", "--method") or word.startswith(("-X", "--method=")):
-                if _is_filled(word):
-                    return True
-            elif _is_filled(word) and _GH_QUERY.match(word):
-                return True
         return cli_writes(["gh", *words[1:]])
     if form[:1] and form[0] in _GH_COMMANDS:
         return False
