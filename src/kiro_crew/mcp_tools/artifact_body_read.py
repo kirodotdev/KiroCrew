@@ -1,0 +1,71 @@
+"""Read an artifact's body off the dispatch worker.
+
+The stdio loop runs one tool call's compute at a time on its only worker. A read of
+a body of many megabytes can wait minutes while the gateway masks it, and the agent's
+own masking pass over the answer takes seconds more. Held on the worker, that read
+made every other tool of the same server wait behind it. Here the read runs on a
+small pool of its own, and the call parks as a :class:`DeferredTool` whose steps
+only look whether the read is done, so the worker is free at once.
+
+A cancel drops a read that has not started and stops the call from ever being
+stepped again, so what comes after the read (the revert's write) does not run. A
+read that already started runs to its end and its answer is dropped.
+"""
+
+from __future__ import annotations
+
+import contextvars
+import threading
+from collections.abc import Callable
+from typing import Generic, TypeVar
+
+from kiro_crew import mcp_core
+from kiro_crew.mcp_shared import DeferredTool
+from kiro_crew.mcp_shared_calls import _StepPool
+
+_T = TypeVar("_T")
+
+#: How often a parked read looks whether its answer is in.
+POLL_SECS = 0.2
+
+#: Body reads that run at once; later ones queue. Each thread mostly waits on the
+#: gateway, which masks one large body at a time anyway.
+READ_WORKERS = 4
+_POOL: _StepPool | None = None  # process-cache-ok: a thread pool, it holds no per-test data
+_POOL_LOCK = threading.Lock()
+
+
+def _pool() -> _StepPool:
+    # Started on the first read, not at import: every process that imports the
+    # tools would otherwise hold these threads. Daemon threads, as the step pool's
+    # are, so a server that exits does not wait for a read nobody will answer.
+    global _POOL
+    with _POOL_LOCK:
+        if _POOL is None:
+            _POOL = _StepPool(READ_WORKERS, "artifact-read")
+        return _POOL
+
+
+class BodyRead(DeferredTool, Generic[_T]):
+    """``read`` on the pool, then ``finish`` of its answer in the step that sees it done."""
+
+    phase = "reading_artifact"
+
+    def __init__(self, read: Callable[[], _T], finish: Callable[[_T], str]) -> None:
+        # The context copy carries the caller identity the dispatcher installed
+        # on the worker, so the read is sent as that caller.
+        self._future = _pool().submit(contextvars.copy_context().run, read)
+        self._finish = finish
+        self._next_due = mcp_core.time.monotonic()
+
+    def due_at(self) -> float:
+        return self._next_due
+
+    def step(self) -> str | None:
+        if not self._future.done():
+            self._next_due = mcp_core.time.monotonic() + POLL_SECS
+            return None
+        return self._finish(self._future.result())
+
+    def cancel(self) -> None:
+        self._future.cancel()

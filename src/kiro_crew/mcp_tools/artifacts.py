@@ -26,6 +26,8 @@ from urllib.parse import urlencode
 
 from kiro_crew import mcp_core
 from kiro_crew.artifacts import _infer_kind
+from kiro_crew.mcp_shared import DeferredTool
+from kiro_crew.mcp_tools.artifact_body_read import BodyRead
 from kiro_crew.mcp_tools.catalog.artifacts import (  # noqa: F401
     schemas,
 )
@@ -281,13 +283,19 @@ def artifact_save(name: str, args: dict[str, Any]) -> str:
 ARTIFACT_BODY_READ_TIMEOUT_SECS = 300.0
 
 
-def artifact_get(name: str, args: dict[str, Any]) -> str:
+def artifact_get(name: str, args: dict[str, Any]) -> DeferredTool:
     args = validate_tool_args(args, ARTIFACT_GET_SCHEMA)
     slug = args["slug"]
     version = args.get("version")
     path = f"/api/artifacts/{slug}"
     if version:
         path = f"/api/artifacts/{slug}/versions/{int(version)}"
+    # The agent's own masking pass runs in the read too: on a large body it takes
+    # seconds, and the worker is not held for it.
+    return BodyRead(lambda: _artifact_get_text(path), lambda text: text)
+
+
+def _artifact_get_text(path: str) -> str:
     d = mcp_core._get(path, timeout=ARTIFACT_BODY_READ_TIMEOUT_SECS)
     if d.get("error"):
         return f"Error: {d['error']}"
@@ -445,16 +453,24 @@ def artifact_update(name: str, args: dict[str, Any]) -> str:
     return "\n".join(out)
 
 
-def artifact_revert(name: str, args: dict[str, Any]) -> str:
+def artifact_revert(name: str, args: dict[str, Any]) -> DeferredTool:
     args = validate_tool_args(args, ARTIFACT_REVERT_SCHEMA)
     slug = args["slug"]
     target_version = int(args["target_version"])
     # Step 1: read the target version's content. Using the API endpoint
     # so the actor / session_id inference from the PATCH stays consistent
-    # — we don't bypass the auth-aware handler.
-    target = mcp_core._get(
-        f"/api/artifacts/{slug}/versions/{target_version}", timeout=ARTIFACT_BODY_READ_TIMEOUT_SECS
+    # — we don't bypass the auth-aware handler. The write runs in the step that
+    # sees the read done, so a call cancelled during the read writes nothing.
+    return BodyRead(
+        lambda: mcp_core._get(
+            f"/api/artifacts/{slug}/versions/{target_version}",
+            timeout=ARTIFACT_BODY_READ_TIMEOUT_SECS,
+        ),
+        lambda target: _revert_to(slug, target_version, target),
     )
+
+
+def _revert_to(slug: str, target_version: int, target: dict[str, Any]) -> str:
     if target.get("error"):
         return f"Error: cannot fetch version {target_version}: {target['error']}"
     if target.get("content_redacted"):
@@ -958,7 +974,7 @@ def deploy_artifact(name: str, args: dict[str, Any]) -> str:
     )
 
 
-HANDLERS: dict[str, Callable[[str, dict[str, Any]], str]] = {
+HANDLERS: dict[str, Callable[[str, dict[str, Any]], "str | DeferredTool"]] = {
     "artifact_save": artifact_save,
     "artifact_get": artifact_get,
     "artifact_update": artifact_update,
