@@ -237,6 +237,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     _text_injected = launch_origin == "software"
     from kiro_crew.dashboard import cron_inject, outside_text
     from kiro_crew.dashboard import sandboxed_chat_send as _ss
+    from kiro_crew.dashboard.handlers._shared import script_run_creator
     from kiro_crew.dashboard.headless_marker import apply as _headless
 
     # Every person-only grant below reads `_person_send`; app-scope checks read `request_app`.
@@ -245,6 +246,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     )
     if refused is not None:
         return refused
+    script_creator = script_run_creator(request, cron_creator)
     message = body.get("message", "")
     not_string = string_field_error("message", message)
     if not_string is not None:
@@ -471,7 +473,9 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             status=410,
         )
     if cron_creator:
-        refusal, _, reopen = await cron_creator_admission(request, state, slot_name, cron_creator)
+        refusal, persisted, reopen = await cron_creator_admission(
+            request, state, slot_name, cron_creator
+        )
         if refusal is not None:
             return refusal
 
@@ -543,6 +547,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # Attribute the slot to the cron that opened it, inside the synchronous window after the
         # mint, as session_control.create_session does. Never re-stamped on an existing slot.
         stamp = cron_creator_stamp(state, cron_creator)
+        if not persisted:
+            slot._cron_opener = script_creator
         await cron_inject.stamp_cron_chat(state, slot, stamp, reopen)
     elif created_in_send and (_bound := _ss.adopt(request, state, slot)):
         return _bound
@@ -870,6 +876,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         request.get("is_dashboard_user") is True and not _agent_origin and not cron_creator
     )
 
+    from kiro_crew.dashboard.slot_queue_repository import stamp_live_sender
+
     # Asked again after the replay await: a Pause all may have landed during it.
     _crew_paused = _crew_paused or crew_pause.holds_send(slot, person=_pause_person)
     if (
@@ -1161,6 +1169,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             queued_work=_queued_admission,
             text_injected=_text_injected or card_origin,
         )
+        stamp_live_sender(slot, qid, script_creator)
         if _panel_waits:
             desktop_run.hold_words(state, slot, user_meta, qid)
         decision_cards_busy.drop_saved(request, state)
@@ -1333,6 +1342,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             directive_owner_origin=_host_owner_sent and not _dc_answer,
             directive_teammate_origin=NO_SENDER if _dc_answer else _teammate_sent,
         )
+        stamp_live_sender(slot, qid, script_creator)
         if _panel_waits:
             desktop_run.hold_words(state, slot, user_meta, qid)
         decision_cards_busy.drop_saved(request, state)
@@ -1831,6 +1841,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         if request_app:
             _turn_kwargs["_turn_actor"] = "app"
         elif cron_creator:
+            _turn_kwargs["_live_sender_key"] = script_creator
             # A script cron's `ctx.send_to_session`, attested by the transport:
             # the cron's turn, not a person's, so it is neither filed under
             # `user` nor quoted into a linked thread as if someone typed it.

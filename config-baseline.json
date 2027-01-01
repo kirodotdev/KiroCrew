@@ -8265,7 +8265,7 @@
           "max_minutes": 0
         },
         "windows": {
-          "max_open": 4,
+          "max_open": 12,
           "idle_minutes": null
         }
       }
@@ -8625,7 +8625,7 @@
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
-        "max_open": 4,
+        "max_open": 12,
         "idle_minutes": null
       }
     },
@@ -8638,10 +8638,10 @@
       "sensitive": false,
       "tags": [],
       "label": "Most chat windows at once",
-      "help": "Each chat browses in a browser window of its own, and chats in different windows browse at the same time. This is how many such windows may be open at once. A chat that needs one more takes the place of a window that nobody needs: the longest unused one that nothing was typed or chosen in, or else one whose page shows nothing unsent. A window that is in use, plays something or was taken over by you is never closed for it, nor is one on your own screen that had a step in the last 15 minutes or shows something unsent. With none to close, the chat waits up to about two minutes, then is told the browser is busy. Each window costs memory, about as much as one open tab.",
+      "help": "Each chat browses in a browser window of its own, and chats in different windows browse at the same time. This is how many such windows may be open at once. A chat that needs one more takes the place of a window that nobody needs: the longest unused one that nothing was typed or chosen in, or else one whose page shows nothing unsent. A window that is in use, plays something or was taken over by you is never closed for it, nor is one on your own screen that had a step in the last 15 minutes or shows something unsent. With none to close, the chat waits up to about two minutes, then is told the browser is busy. Each window costs memory, about as much as one open tab. While your computer is short of memory and this is left at its default, a window past the fourth opens only for one that closes.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": 4
+      "defaultValue": 12
     },
     {
       "path": "browser.windows.idle_minutes",

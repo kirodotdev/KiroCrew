@@ -119,6 +119,15 @@ async def cron_slot_creator(request: web.Request) -> str:
     return session
 
 
+def script_run_creator(request: web.Request, cron_creator: str) -> str:
+    """The script-run proof for a cron's own chat, separate from its slot attribution."""
+    if not cron_creator:
+        return ""
+    from kiro_crew.cron_script import live_script_key
+
+    return live_script_key(request.headers.get("X-Session-Token", ""), cron_creator)
+
+
 def cron_creator_stamp(state: Any, cron_creator: str) -> str:
     """The creator a slot the cron *cron_creator* opens records.
 
@@ -209,10 +218,12 @@ async def cron_creator_admission(
 
         history_key = slot_transcript_key(key)
 
+        history: Any = log  # the None check above does not reach into the closure
+
         def _persisted_slot() -> tuple[bool, dict[str, Any]]:
-            if not log.has_log(history_key):
+            if not history.has_log(history_key):
                 return False, {}
-            return True, log.get_metadata(history_key)
+            return True, history.get_metadata(history_key)
 
         try:
             persisted, persisted_meta = await asyncio.to_thread(_persisted_slot)

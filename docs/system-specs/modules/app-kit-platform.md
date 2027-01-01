@@ -3239,11 +3239,11 @@ does (the pre-set "approves what is declared" form), so the card lists those gra
 under "Installing also allows". A family whose value asks for nothing (`false`, `null`,
 an empty `memory`, an empty list or mapping) has no row, since the card would list it
 as allowed; an empty `mcpTools` is listed, as it means every tool
-(`change_card_app_plans.asks_for_something`). A waiting card an earlier build stored with
-such rows is the same card without them, so `rebuild_record` keeps it and gives it the
-current rows (`without_unasked_grants`); so is one stored when an object grant
-(`chatLaunch`) read as Python's text rather than JSON (`python_text_grants`). Its install
-step is unchanged, as `shownGrants` still sends the whole disclosed object. A row can carry part of the manifest only, so the registry
+(`change_card_app_plans.asks_for_something`). The install step still sends the whole
+disclosed object as `shownGrants`, whatever rows the card shows. No released build stored
+an install card, so `rebuild_record` converts no older install-card rows: a waiting
+install card whose rows differ from this build's is dropped on load, as a changed card of
+any kind is. A row can carry part of the manifest only, so the registry
 install passes `shownGrants` to the writer that registers the app (`install_app`,
 `register_external_app`), which compares it with the manifest it reads itself, after
 the build and `onInstall` (`apps/card_install_grants.py`). One whose `permissions` ask
