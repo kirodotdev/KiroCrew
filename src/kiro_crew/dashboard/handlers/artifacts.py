@@ -71,6 +71,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
     from kiro_crew.dashboard.handlers.artifacts_parts.artifact_comments import (  # noqa: F401
         _comment_identity,
         _comments_full,
+        _person_author,
         _redact_anchor_context,
         api_artifact_comments,
         api_artifact_delete_comment,

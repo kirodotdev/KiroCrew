@@ -3781,6 +3781,8 @@
       "member_pinned_hint": "Liée à ce membre. La tâche s’exécute en tant que ce membre.",
       "approval": "Approbation",
       "approval_normal_desc": "Les commandes en lecture seule s'exécutent seules. Les outils qui modifient quelque chose demandent une approbation sur une carte. Une tâche créée par un Bot dont le profil était sur Confiance s'exécute sans demander tant que ce profil reste sur Confiance.",
+      "approval_normal_asks_desc": "Les commandes en lecture seule s'exécutent seules. Les outils qui modifient quelque chose demandent une approbation sur une carte.",
+      "approval_normal_bot_trust_desc": "Les outils s'exécutent sans demander tant que le profil de {{bot}} est sur Confiance. Les règles de sécurité s'appliquent toujours. Choisis Lectures pour que les modifications demandent.",
       "approval_reads_desc": "Exécute les commandes en lecture seule et recherche dans la mémoire, les anciens chats, les skills et les connaissances sans demander. Les modifications demandent.",
       "approval_trust_desc": "Tous les outils s'exécutent sans demander. Les règles de sécurité s'appliquent toujours.",
       "approval_afm_unavailable": "Indisponible pour les exécutions planifiées",
