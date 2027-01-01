@@ -24,7 +24,7 @@ from terminal_handler_helpers import (  # noqa: F401
 from kiro_crew import gateway_rest_fabric as rest
 from kiro_crew import platform_compat
 from kiro_crew.apps import dev_mode
-from kiro_crew.apps.manager import install_app
+from kiro_crew.apps.manager import install_app, uninstall_app
 from kiro_crew.dashboard.handlers import terminal
 from kiro_crew.testing.wait import async_wait_until, default_timeout, until_parked
 
@@ -105,7 +105,7 @@ async def test_what_is_there_already_is_not_waited_for(state) -> None:
 
 @pytest.fixture
 def watched(tmp_path, monkeypatch: pytest.MonkeyPatch, _cleared_dev_cache) -> Any:
-    """One installed app, and the watcher's looks and governance reads counted."""
+    """One installed app, and the watcher's looks counted with what they read."""
     apps._setup_env(tmp_path, monkeypatch)
     install_app(str(apps._make_app_source(tmp_path)))
     monkeypatch.setattr(dev_mode, "POLL_INTERVAL_SECS", 0.0)
@@ -124,6 +124,7 @@ def watched(tmp_path, monkeypatch: pytest.MonkeyPatch, _cleared_dev_cache) -> An
     count("_stat_sentinel", "looks")
     count("_scan_ui_mtimes", "scans")
     count("developer_mode_permitted", "asked")
+    count("_read_dev_sentinel", "asked")
     counted.watcher = lambda: _Running(
         dev_mode._watch_loop(lambda event, payload: counted.sent.append((event, payload["app"])))
     )
@@ -137,10 +138,18 @@ def _cleared_dev_cache():
     dev_mode._set_dev_cache(set())
 
 
-async def _more(counted: Any, field: str) -> None:
-    """Return after two more of *field*: the first may have begun before this call."""
+async def _more(counted: Any, field: str, times: int = 2) -> None:
+    """Return after *times* more of *field*: the first may have begun before this call."""
     seen = getattr(counted, field)
-    await async_wait_until(lambda: getattr(counted, field) >= seen + 2)
+    await async_wait_until(lambda: getattr(counted, field) >= seen + times)
+
+
+async def _each_look_is_one_stat(counted: Any) -> None:
+    """Assert it of the looks that follow the first one to see what was done before this call."""
+    await _more(counted, "looks", 3)  # the third begins when the second has read what it wants
+    asked = counted.asked
+    await _more(counted, "looks")
+    assert counted.asked == asked
 
 
 @pytest.mark.asyncio
@@ -178,8 +187,16 @@ async def test_an_edit_made_while_nobody_looked_reloads_the_first_page(state, wa
     assert watched.sent == [("app_reload", "dev-mode-app")]
 
 
+LEAVING = {
+    "switched off": lambda: dev_mode.set_dev_mode("dev-mode-app", False),
+    "uninstalled": lambda: uninstall_app("dev-mode-app"),
+    "the list deleted": lambda: dev_mode._sentinel_path().unlink(),
+}
+
+
 @pytest.mark.asyncio
-async def test_with_no_app_in_developer_mode_a_look_is_one_stat(state, watched) -> None:
+@pytest.mark.parametrize("leave", LEAVING.values(), ids=LEAVING)
+async def test_with_no_app_in_developer_mode_a_look_is_one_stat(state, watched, leave) -> None:
     """Who permits developer mode is asked only while an app is in it, or has just left it."""
     _connect_page(state)
     async with watched.watcher():
@@ -188,12 +205,27 @@ async def test_with_no_app_in_developer_mode_a_look_is_one_stat(state, watched) 
         dev_mode.set_dev_mode("dev-mode-app", True)
         await _more(watched, "scans")
         assert watched.asked > 0 and dev_mode.is_dev_mode_cached("dev-mode-app")
-        dev_mode._sentinel_path().unlink()  # left in another process: this cache is not told
-        await async_wait_until(lambda: not dev_mode.is_dev_mode_cached("dev-mode-app"))
-        await _more(watched, "looks")
-        seen = watched.asked
-        await _more(watched, "looks")
-        assert watched.asked == seen
+        leave()
+        await _each_look_is_one_stat(watched)
+        assert not dev_mode.is_dev_mode_cached("dev-mode-app")
+    async with watched.watcher():  # the next gateway finds the list as the last app left it
+        await _each_look_is_one_stat(watched)
+
+
+@pytest.mark.asyncio
+async def test_an_app_that_policy_holds_back_is_watched_from_the_permit_on(
+    state, watched, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dev_mode.set_dev_mode("dev-mode-app", True)
+    policy = types.SimpleNamespace(permits=False)
+    monkeypatch.setattr(dev_mode, "developer_mode_permitted", lambda: policy.permits)
+    _connect_page(state)
+    async with watched.watcher():
+        await _more(watched, "looks", 3)
+        assert watched.scans == 0
+        policy.permits = True
+        await _more(watched, "scans")
+        assert dev_mode.is_dev_mode_cached("dev-mode-app")
 
 
 # ── terminal titles ──────────────────────────────────────────────────────────
