@@ -299,7 +299,7 @@ Three changes make it act before a swapless host thrashes:
      hands the guard the trigger `fall` with the rate, whatever the posture
      reads; `critical` wins over it. At most one `fall` per 5 s
      (`SIGNAL_COOLDOWN_SECS`): the guard pass is single-flight, so the signals
-     during a pass are dropped. A pass that stopped nothing because its confirm
+     during a pass are dropped. A pass that stopped nothing because its confirms
      found the fall slowed re-arms the watch (`rearm`), so a fall that resumes
      signals at its next reading; a shorter cool-down would let every reading
      force a sample and, at `critical`, a stop.
@@ -446,19 +446,25 @@ cool-down (`pick_growing`). A tree that grew under 256 MB
 (`GROWTH_TREE_MIN_MB`), or is under the 512 MB floor, is never picked, so a
 fall that no Crew tree causes stops nothing. Before it picks, the pass confirms
 the fall (`fall_continues`, on the guard executor because it reads procfs): the
-watch reads free memory fresh and measures from its newest reading at least 1 s
-old, over the real time between the two (`MemoryFallWatch.fall_goes_on`). The
-fall goes on only when that newest second falls at least 0.5 GB/s and, at that
-rate, reaches critical within the 12 s horizon. The signal is early and cannot
-tell compiler batches turning over (60, 60, 72, 64, 56 GB) from a runaway that
-starts the same way (90, 90, 103, 95, 87 GB); the next second can: 56 to 55 GB
-is 49 s from critical and stops nothing, 87 to 79 GB is 9 s and stops the tree.
-With no reading that old, a failed read or no watch the answer is yes, so a
-stale watch never lets a runaway go. When one chat's build has levelled off by
-then, the tree that grew in that second, often another chat's small build, is
-not why memory fell, so nothing is stopped. The one cost: a runaway that pauses
-for exactly the second the confirm reads is let go until the watch's next
-reading retries it, one pass later.
+watch reads free memory fresh and measures it from the lowest watch reading since
+the signal that woke the pass and is at least 1 s old, over the real time between
+the two (`MemoryFallWatch.fall_goes_on`). The fall goes on only when that falls at
+least 0.5 GB/s and, at that rate, reaches critical within the 12 s horizon. The
+signal is early and cannot tell compiler batches turning over (60, 60, 72, 64, 56
+GB) from a runaway that starts the same way (90, 90, 103, 95, 87 GB); the next
+seconds can: 56 to 55 GB is 49 s from critical and stops nothing, 87 to 79 GB is
+9 s and stops the tree. Measured from the lowest reading, a second batch that
+takes back what the first gave up (55, 67, 59, 51 GB) is no fall either, and a
+signal while the pass runs never moves that reading. When the confirm finds the
+fall slowed, the pass reads again once a second, up to 3 more times
+(`FALL_CONFIRM_RETRIES`), and stops the tree at the first read that confirms it,
+re-measuring growth since its first scan; only after the last read does it stop
+nothing and re-arm the watch. So a runaway that pauses for up to 3 s costs about a
+second of fall, not a whole new signal and pass; 2 reads missed a 3 s pause in the
+replays. With no reading that old, a failed read or no watch the answer is yes, so
+a stale watch never lets a runaway go. The one cost left: a runaway that starts
+inside a pass after free memory rose well above the lowest reading since its
+signal is confirmed only once it falls below that reading, or at the next pass.
 That pass records no verdict (`last_found` stays None), so the idle pressure
 recycle does not read it as a pass that found nothing to stop.
 
@@ -1088,16 +1094,19 @@ The fall watch, kernel kills and the watchdog hold (§2.3):
     GB and levels off signals nothing, a runaway signals with the guard's 10 s
     left, a fall after a flat spell reads its own speed, compiler batches
     turning over and a runaway signal alike and the confirm's fresh read parts
-    them over the real time between reads, the confirm goes on when it shows
-    nothing, and `rearm` lets the next reading signal
+    them over the real time between reads, measured from the lowest reading
+    since the signal, which a signal during the pass does not move and a
+    cancelled pass does not hold, the confirm goes on when it shows nothing, and
+    `rearm` lets the next reading signal
     (`test_memory_fall_watch.py`; on one clock with the guard's pass,
     `test_memory_fall_guard_replay.py`).
 16. A `fall` signal samples inside the 30 s gate and hands the guard `fall` with
     the rate once; `critical` wins; the watch starts only in the gateway; kernel
     kills reach the guard on the loop (`test_resource_pressure_fall.py`).
 17. On `fall` the growing tree is stopped, not the largest; nothing is stopped
-    when no tree grew 256 MB, nor when the confirm, run off the loop, finds the
-    fall slowed by the re-measure;
+    when no tree grew 256 MB, nor when the confirm, run off the loop, and its
+    retries find the fall slowed; a retry that confirms re-scans and stops the
+    tree; only the last read re-arms the watch;
     a root's ACP session id names the one sharer
     (`test_session_memory_guard_fall.py`).
 18. A kill the kernel log names by pid and `comm` is told and reported once; a

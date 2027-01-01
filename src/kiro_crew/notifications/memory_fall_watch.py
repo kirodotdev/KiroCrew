@@ -17,10 +17,12 @@ once a second, off the loop, and hands the notifier one of two signals:
 
 The signal comes early, from the last seconds; it cannot tell a compiler batch that
 takes back the memory the one before it gave up (60, 60, 72, 64, 56) from a runaway
-that started the same way (90, 90, 103, 95, 87). Only the next second can, so the
-guard's confirm reads free memory fresh and goes on only when the newest second
-still falls fast enough to reach the critical threshold within the horizon: 56 to 55
-GB is 49 s away and stops nothing, 87 to 79 GB is 9 s away and stops the tree.
+that started the same way (90, 90, 103, 95, 87). Only the next seconds can, so the
+guard's confirm reads free memory fresh and goes on only when the fall since the
+lowest reading after the signal still reaches the critical threshold within the
+horizon: 56 to 55 GB is 49 s away and stops nothing, 87 to 79 GB is 9 s away and
+stops the tree. When it does not, the guard reads again once a second, a few times,
+in the same pass, so a runaway that only paused is stopped there.
 
 The thread only reads one procfs file and calls back; it decides nothing about which
 process to stop. Linux only: elsewhere no tree is stopped, so an early wake buys
@@ -64,8 +66,16 @@ FALL_HORIZON_SECS = 12.0
 #: (:meth:`rearm`): if the fall goes on, the retry comes at the next reading.
 SIGNAL_COOLDOWN_SECS = 5.0
 
-#: The confirm measures from the newest reading at least this old to a fresh read.
+#: The confirm measures a fresh read from a watch reading at least this old.
 CONFIRM_SECS = 1.0
+#: The readings the confirm measures from start at the ``fall`` signal that woke
+#: the guard, and a signal while that pass runs never moves them. A later signal
+#: starts them afresh once the pass has ended: it let the tree go on or gave up
+#: (:meth:`MemoryFallWatch.rearm`), or, were it cancelled, no confirm has read for
+#: CONFIRM_HOLD_SECS, or none came within the 10 s the horizon's comment gives a
+#: pass from a signal to a freed host.
+CONFIRM_WAKE_SECS = 10.0
+CONFIRM_HOLD_SECS = 2.0 * CONFIRM_SECS
 
 SIGNAL_SAMPLE = "sample"
 SIGNAL_FALL = "fall"
@@ -159,9 +169,16 @@ class MemoryFallWatch:
         self._last_fall = float("-inf")
         # (pressure_gb, critical_gb), written on the loop, read here: a tuple swap.
         self.thresholds: tuple[float, float] = (0.0, 0.0)
-        #: The readings as of the newest one, written here, read by
-        #: :meth:`fall_goes_on` off this thread: a tuple swap.
+        #: The readings as of the newest one, and those since the last ``fall``
+        #: signal, written here, read by :meth:`fall_goes_on` off this thread:
+        #: tuple swaps.
         self._snapshot: tuple[tuple[float, float], ...] = ()
+        self._since_fall: deque[tuple[float, float]] = deque(maxlen=64)
+        self._since_fall_snapshot: tuple[tuple[float, float], ...] = ()
+        #: When the readings since the signal last started, and when
+        #: :meth:`fall_goes_on` last read: float swaps; see CONFIRM_WAKE_SECS.
+        self._woke_at = float("-inf")
+        self._confirmed_at = float("-inf")
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -179,30 +196,48 @@ class MemoryFallWatch:
     def rearm(self) -> None:
         """Let the next ``fall`` reading signal at once, past the cool-down.
 
-        Called when a guard pass stopped nothing because its confirm found the fall
-        slowed, so a fall that resumes is retried at the next reading. A float swap.
+        Called when a guard pass stopped nothing because its confirms found the fall
+        slowed, so a fall that resumes is retried at the next reading, measured from
+        that signal on. Float swaps.
         """
+        self._confirmed_at = self._woke_at = float("-inf")
         self._last_fall = float("-inf")
 
     def fall_goes_on(self) -> bool:
-        """The guard's confirm: read free memory now and judge the newest second.
+        """The guard's confirm: read free memory now and judge the fall since the signal.
 
-        :func:`fall_goes_on` from the newest reading at least :data:`CONFIRM_SECS`
-        old to a fresh read. Reads procfs, so the guard calls it off the loop.
-        True when there is no such reading or the read fails: the guard then acts
-        as it would without the check.
+        :func:`fall_goes_on` to a fresh read from the LOWEST watch reading since the
+        last ``fall`` signal that is at least :data:`CONFIRM_SECS` old (the latest
+        of equal ones), or from the newest such reading when none is. Measured from
+        the lowest, memory a compiler batch takes back after the last one gave it up
+        is no fall; a runaway, which only falls, is measured over its newest second.
+        Reads procfs, so the guard calls it off the loop. True when there is no such
+        reading or the read fails: the guard then acts as it would without the check.
         """
-        # shortcut: a runaway that pauses for exactly the second this reads is let
-        # go until the next reading retries it, one pass later; confirm over two
-        # seconds if such a pause is ever seen on a real host.
+        # shortcut: a runaway that starts after free memory rose well above the
+        # lowest reading since the signal, inside one pass, is confirmed only once it
+        # falls below that reading or at the next pass; measure from the last rise
+        # if such a shape is ever seen on a real host.
         gb = self._read()
         if gb is None:
             return True
         now = self._clock()
-        base = next((r for r in reversed(self._snapshot) if now - r[0] >= CONFIRM_SECS), None)
-        if base is None:
+        self._confirmed_at = now
+        old = [r for r in self._since_fall_snapshot if now - r[0] >= CONFIRM_SECS]
+        if old:
+            base: tuple[float, float] | None = min(old, key=lambda r: (r[1], -r[0]))
+        else:
+            base = next((r for r in reversed(self._snapshot) if now - r[0] >= CONFIRM_SECS), None)
+        if base is None or fall_goes_on(base, (now, gb), self.thresholds[1]):
+            self._confirmed_at = self._woke_at = float("-inf")
             return True
-        return fall_goes_on(base, (now, gb), self.thresholds[1])
+        return False
+
+    def _pass_ended(self, now: float) -> bool:
+        """Whether the pass the last wake started has ended its confirms."""
+        if self._confirmed_at >= self._woke_at:
+            return now - self._confirmed_at >= CONFIRM_HOLD_SECS
+        return now - self._woke_at >= CONFIRM_WAKE_SECS
 
     def _run(self) -> None:
         while not self._stop.wait(self._poll):
@@ -216,23 +251,31 @@ class MemoryFallWatch:
                 self._readings.clear()
                 self._previous = None
                 self._snapshot = ()
+                self._since_fall.clear()
+                self._since_fall_snapshot = ()
                 return
             now = self._clock()
             self._readings.append((now, gb))
             while len(self._readings) > 2 and now - self._readings[1][0] >= FALL_WINDOW_SECS:
                 self._readings.popleft()
             self._snapshot = tuple(self._readings)
+            self._since_fall.append((now, gb))
             pressure_gb, critical_gb = self.thresholds
             found = verdict(self._readings, self._previous, pressure_gb, critical_gb)
             self._previous = gb
+            if found is not None and found[0] == SIGNAL_FALL:
+                if now - self._last_fall < SIGNAL_COOLDOWN_SECS:
+                    found = None
+                else:
+                    self._last_fall = now
+                    if self._pass_ended(now):
+                        self._woke_at = now
+                        self._since_fall.clear()
+                        self._since_fall.append((now, gb))
+            self._since_fall_snapshot = tuple(self._since_fall)
             if found is None:
                 return
-            signal, rate = found
-            if signal == SIGNAL_FALL:
-                if now - self._last_fall < SIGNAL_COOLDOWN_SECS:
-                    return
-                self._last_fall = now
-            self._on_signal(signal, rate)
+            self._on_signal(*found)
         except Exception:
             logger.debug("memory fall watch step failed", exc_info=True)
 

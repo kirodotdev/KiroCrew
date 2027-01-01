@@ -99,6 +99,12 @@ TRIGGER_FALL = "fall"
 GROWTH_REMEASURE_SECS = 1.0
 #: The least a tree must grow between the two measures to be stopped on ``fall``.
 GROWTH_TREE_MIN_MB = 256
+#: When the confirm after the re-measure finds the fall slowed, the pass reads free
+#: memory again this many times, :data:`FALL_CONFIRM_SECS` apart, before it gives
+#: up: a runaway that pauses for up to 3 s is stopped inside this pass instead of
+#: waiting a whole new signal and pass.
+FALL_CONFIRM_RETRIES = 3
+FALL_CONFIRM_SECS = 1.0
 #: How long a pass's view of a tree member names it for a later kernel OOM kill.
 SEEN_TTL_SECS = 300.0
 #: Members kept at most; the oldest view is dropped past it.
@@ -200,9 +206,10 @@ class MemoryGuardState:
     #: after one failed. The idle pressure recycle acts only on False.
     last_found: bool | None = None
     #: Whether free memory still falls, read fresh after a ``fall`` pass's re-measure
-    #: (``ResourcePressureNotifier.fall_continues``). It reads procfs, so the pass
-    #: calls it on the guard executor. None when not wired: act anyway.
-    fall_continues: Callable[[], bool] | None = None
+    #: (``ResourcePressureNotifier.fall_continues``), passed whether this is the
+    #: pass's last read. It reads procfs, so the pass calls it on the guard
+    #: executor. None when not wired: act anyway.
+    fall_continues: Callable[[bool], bool] | None = None
 
 
 def _safe_label(raw: bytes) -> str:
@@ -1117,24 +1124,40 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
         del state.stopped_at[key]
     grew_mb: int | None = None
     if trigger == TRIGGER_FALL:
+
+        async def remeasure() -> list[Candidate]:
+            again = await loop.run_in_executor(executor, scan_host, runtimes, protected, spawned)
+            # A chat that started its first tool between the scans is read now too.
+            fresh = await loop.run_in_executor(
+                executor, bound_items, manager, again or [], tenants, acp_ids
+            )
+            items.update({k: v for k, v in fresh.items() if k not in items})
+            remember(state, again or [], time.monotonic(), tenants, acp_ids, items, inputs.unheld)
+            return again or []
+
         await asyncio.sleep(GROWTH_REMEASURE_SECS)
-        again = await loop.run_in_executor(executor, scan_host, runtimes, protected, spawned)
-        # A chat that started its first tool between the scans is read now too.
-        fresh = await loop.run_in_executor(
-            executor, bound_items, manager, again or [], tenants, acp_ids
-        )
-        items = {**fresh, **items}
-        remember(state, again or [], time.monotonic(), tenants, acp_ids, items, inputs.unheld)
+        again = await remeasure()
         confirm = state.fall_continues
-        if confirm is not None and not await loop.run_in_executor(executor, confirm):
-            # A fresh read shows the fall slowed during the re-measure: the tree that
-            # grew in that second is not what made free memory fall, so nothing is
-            # stopped. The
-            # pass's trigger is gone, so its verdict stays unknown (None): the idle
-            # pressure recycle acts only on a pass that still held and found nothing.
-            state.last_found = None
-            return
-        growing = pick_growing(candidates, again or [])
+        if confirm is not None:
+            held = 0
+            goes = await loop.run_in_executor(executor, confirm, not FALL_CONFIRM_RETRIES)
+            while not goes and held < FALL_CONFIRM_RETRIES:
+                await asyncio.sleep(FALL_CONFIRM_SECS)
+                held += 1
+                goes = await loop.run_in_executor(executor, confirm, held == FALL_CONFIRM_RETRIES)
+            if not goes:
+                # Fresh reads show the fall slowed during the re-measure and stayed
+                # slow: the tree that grew in that second is not what made free
+                # memory fall, so nothing is stopped. The pass's trigger is gone, so
+                # its verdict stays unknown (None): the idle pressure recycle acts
+                # only on a pass that still held and found nothing.
+                state.last_found = None
+                return
+            if held:
+                # The fall resumed after a pause: measure growth over the whole wait,
+                # not over the second it paused in.
+                again = await remeasure()
+        growing = pick_growing(candidates, again)
         if growing is None:
             state.last_found = False
             return  # memory falls, but no Crew tree is the one growing

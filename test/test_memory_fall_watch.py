@@ -255,6 +255,72 @@ def test_the_confirm_reads_from_the_newest_reading_at_least_a_second_old() -> No
     assert not watch.fall_goes_on()
 
 
+def _watch_over(values: list[float]) -> tuple[MemoryFallWatch, _Feed, list[float]]:
+    """A watch that has read *values* one a second, with the fall signals it gave."""
+    feed = _Feed(list(values))
+    fell: list[float] = []
+    watch = MemoryFallWatch(
+        lambda kind, _rate: fell.append(feed.t) if kind == SIGNAL_FALL else None,
+        read_free_gb=feed.read,
+        clock=feed.clock,
+    )
+    watch.thresholds = BIG_HOST
+    for t in range(len(values)):
+        feed.t = float(t)
+        watch.step()
+    return watch, feed, fell
+
+
+def test_the_confirm_measures_from_the_lowest_reading_since_the_signal() -> None:
+    # Two batches turn over back to back: 60, 60, 72, 64, 56 signals at 56 GB, then
+    # 55, 55, 67, 59. The second batch's newest second falls 8 GB, but since the
+    # lowest reading after the signal (55 GB) free memory lost 4 GB in 3 s.
+    watch, feed, fell = _watch_over([60.0, 60.0, 72.0, 64.0, 56.0, 55.0, 55.0, 67.0, 59.0])
+    assert fell[0] == 4.0
+    feed.values, feed.t = [51.0], 9.0
+    assert not watch.fall_goes_on()
+    # A runaway only falls, so the lowest reading is its newest one at least 1 s old.
+    watch, feed, fell = _watch_over([90.0, 90.0, 103.0, 95.0, 87.0])
+    assert fell == [4.0]
+    feed.values, feed.t = [79.0], 5.0
+    assert watch.fall_goes_on()
+
+
+def test_a_signal_while_the_pass_confirms_keeps_what_it_measures_from() -> None:
+    values = [60.0, 60.0, 72.0, 64.0, 56.0, 55.0]
+    watch, feed, fell = _watch_over(values)
+    feed.values, feed.t = [55.0], 5.2
+    assert not watch.fall_goes_on()  # the first confirm: slowed; the pass retries
+    # The second batch falls while the pass retries, and the watch signals again
+    # once the cool-down has passed: the readings still start at the first signal.
+    for t, gb in [(6.0, 67.0), (7.0, 59.0), (8.0, 51.0), (9.0, 43.0)]:
+        feed.values, feed.t = [gb], t
+        watch.step()
+        if t < 9.0:
+            feed.values, feed.t = [gb], t + 0.2
+            watch.fall_goes_on()
+    assert fell == [4.0, 9.0]
+    assert watch._since_fall_snapshot[0] == (4.0, 56.0)
+    # Once the pass gives up (rearm), the next signal measures from itself.
+    watch.rearm()
+    feed.values, feed.t = [35.0], 10.0
+    watch.step()
+    assert fell[-1] == 10.0
+    assert watch._since_fall_snapshot == ((10.0, 35.0),)
+
+
+def test_a_cancelled_pass_never_holds_the_readings_for_good() -> None:
+    watch, feed, _fell = _watch_over([60.0, 60.0, 72.0, 64.0, 56.0, 55.0])
+    feed.values, feed.t = [55.0], 5.2
+    assert not watch.fall_goes_on()
+    # No further confirm and no rearm: the pass was cancelled. 2 s later a signal
+    # starts the readings afresh.
+    for t, gb in [(6.0, 50.0), (7.0, 45.0), (8.0, 40.0), (9.0, 35.0), (10.0, 30.0)]:
+        feed.values, feed.t = [gb], t
+        watch.step()
+    assert watch._since_fall_snapshot[0][0] > 4.0
+
+
 def test_the_confirm_goes_on_when_it_shows_nothing() -> None:
     # No reading old enough, a failed fresh read, an unread gap or the guard's off
     # switch: the guard acts as it would without the check.
