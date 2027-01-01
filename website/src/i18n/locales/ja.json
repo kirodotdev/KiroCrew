@@ -10297,6 +10297,8 @@
         "safety_policy_told_in_turn": "安全ポリシーが呼び出しをブロックしました · このターン内でエージェントに理由を伝えました",
         "invalid_name_told_in_turn": "ツール名の検証に失敗 · このターン内でエージェントに理由を伝えました",
         "hook_fault_told_in_turn": "呼び出し前にフックがエラー · このターン内でエージェントに理由を伝えました",
+        "gateway_refused_continuing": "安全ポリシーではなく、ゲートウェイが呼び出しを拒否しました・継続を自動送信しました",
+        "gateway_refused_told_in_turn": "安全ポリシーではなく、ゲートウェイが呼び出しを拒否しました · このターン内でエージェントに理由を伝えました",
         "session_busy_continuing": "セッションが使用中です・継続を自動送信しました",
         "subagents_finished": "サブエージェントが完了しました",
         "summarized_mid_turn_continuing": "ターン中に要約されました · 継続を自動送信しました",

@@ -20,6 +20,12 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any, Collection, Mapping
 
+from kiro_crew.deny_notice import (
+    DENY_CAUSE_CHECK_FAILED,
+    DENY_CAUSE_UNPROVEN_TOOL,
+    HostSaid,
+    told_cause,
+)
 from kiro_crew.kas_workflows import policy
 from kiro_crew.kas_workflows import router_answers as _r_answers
 from kiro_crew.kas_workflows import router_base, wire
@@ -133,7 +139,7 @@ def _identity_now(
         return self._identity(params, plan=plan)
     except Exception:  # noqa: BLE001 -- an identity that cannot be read refuses
         logger.warning("workflow step identity failed; rejecting", exc_info=True)
-        return None, "the step's identity could not be read"
+        return None, HostSaid("the step's identity could not be read", DENY_CAUSE_CHECK_FAILED)
 
 
 async def _step_refusal(
@@ -156,19 +162,25 @@ async def _step_refusal(
     """
     if event is None:
         if params is None:
-            return "identity: the step's request was not kept", policy.StepGate(), None
+            lost = HostSaid("identity: the step's request was not kept", DENY_CAUSE_CHECK_FAILED)
+            return lost, policy.StepGate(), None
         event, why = identity if identity is not None else _identity_now(self, params, plan=plan)
         if event is None:
-            return f"identity: {why}", policy.StepGate(), None
+            # A check that ran and found no identity it can prove, unless it broke.
+            cause = getattr(why, "cause", DENY_CAUSE_UNPROVEN_TOOL)
+            refused = HostSaid(f"identity: {why}", cause)
+            return refused, policy.StepGate(), None
     answer = _answer(self, owner[0])
     waivers = await _call_waivers(answer, event)
     try:
         reason = await asyncio.to_thread(self._input_screen, event, params, **waivers)
     except Exception:  # noqa: BLE001 -- a screen that cannot run refuses
         logger.warning("workflow step input screen failed; rejecting", exc_info=True)
-        reason = "the tool-input screen could not run"
+        unrun = "input screen: the tool-input screen could not run"
+        return HostSaid(unrun, DENY_CAUSE_CHECK_FAILED), policy.StepGate(), event
     if reason:
-        return f"input screen: {reason}", policy.StepGate(), event
+        cause = told_cause(reason)
+        return HostSaid(f"input screen: {reason}", cause), policy.StepGate(), event
     slot_key = self.slot_of(owner[0]) or ""
     step_session = (params or {}).get("sessionId")
     # Judged under the key the chat's own turn is judged under, not the slot name
@@ -193,9 +205,11 @@ async def _step_refusal(
         )
     except Exception:  # noqa: BLE001 -- a gate that cannot run refuses
         logger.warning("workflow step tool gate failed; rejecting", exc_info=True)
-        return "tool gate: the tool gate could not run", policy.StepGate(), event
+        unrun = "tool gate: the tool gate could not run"
+        return HostSaid(unrun, DENY_CAUSE_CHECK_FAILED), policy.StepGate(), event
     if verdict.refusal:
-        return f"tool gate: {verdict.refusal}", policy.StepGate(), event
+        cause = told_cause(verdict.refusal)
+        return HostSaid(f"tool gate: {verdict.refusal}", cause), policy.StepGate(), event
     return None, verdict, event
 
 
@@ -210,12 +224,13 @@ async def _recheck_refusal(
     cannot be judged, and refuses.
     """
     if approval.gate_event is None:
-        return "identity: the step's identity was not kept", policy.StepGate()
+        why = HostSaid("identity: the step's identity was not kept", DENY_CAUSE_CHECK_FAILED)
+        return why, policy.StepGate()
     command = approval.raw_command
     if command is not None:
         reason = await _command_refusal(self, approval.workflow_id, command, approval.gate_event)
         if reason:
-            return f"deny rule: {reason}", policy.StepGate()
+            return reason, policy.StepGate()
     refusal, gate, _event = await self._step_refusal(
         approval.raw_params,
         (approval.workflow_id, approval.node_id),
@@ -311,10 +326,15 @@ async def _command_refusal(
     """
     try:
         waivers = await _call_waivers(_answer(self, workflow_id), event)
-        return await asyncio.to_thread(self._screen, command, **waivers)
+        reason = await asyncio.to_thread(self._screen, command, **waivers)
+        if not reason:
+            return None
+        cause = told_cause(reason)
+        return HostSaid(f"deny rule: {reason}", cause)
     except Exception:  # noqa: BLE001 -- a screen that cannot run refuses
         logger.warning("workflow step screen failed; rejecting", exc_info=True)
-        return "the deny-rule screen could not run"
+        unrun = "deny rule: the deny-rule screen could not run"
+        return HostSaid(unrun, DENY_CAUSE_CHECK_FAILED)
 
 
 async def _call_waivers(answer: Answer, event: Any) -> dict[str, frozenset[str]]:

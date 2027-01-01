@@ -10709,6 +10709,8 @@
         "safety_policy_told_in_turn": "la politique de sécurité a bloqué l’appel · l’agent a été informé du motif dans ce tour",
         "invalid_name_told_in_turn": "le nom de l'outil a échoué à la validation · l’agent a été informé du motif dans ce tour",
         "hook_fault_told_in_turn": "un hook a échoué avant l'appel · l’agent a été informé du motif dans ce tour",
+        "gateway_refused_continuing": "la passerelle a refusé l’appel, pas une politique de sécurité · reprise envoyée automatiquement",
+        "gateway_refused_told_in_turn": "la passerelle a refusé l’appel, pas une politique de sécurité · l’agent a été informé du motif dans ce tour",
         "session_busy_continuing": "session occupée · reprise envoyée automatiquement",
         "subagents_finished": "Sous-agents terminés",
         "summarized_mid_turn_continuing": "résumé en cours de tour · reprise envoyée automatiquement",

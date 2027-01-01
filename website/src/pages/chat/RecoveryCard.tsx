@@ -143,6 +143,16 @@ const TOOL_BLOCKED_DETAIL: Record<string, string> = {
   invalid_name: 'pages.chat.recoveryCard.invalid_name_told_in_turn',
   hook_error: 'pages.chat.recoveryCard.hook_fault_told_in_turn',
 }
+/** Causes that are no safety policy's: the gateway's own refusals, and a hook's block. Wire values, as above. */
+const GATEWAY_CAUSES = new Set([
+  'surface_policy', 'batch_cascade', 'batch_read_write', 'batch_write_run',
+  'approval_timeout', 'approval_no_budget', 'approval_undeliverable', 'approval_oversize',
+  'approval_deferred', 'audit_unavailable', 'unreadable_identity', 'provenance_unretained',
+  'reused_call_id', 'desktop_run_ended', 'bot_wake_no_asker', 'new_file_there',
+  'no_allow_offered', 'answer_failed', 'check_failed', 'unproven_tool', 'hook_block',
+])
+/** In the opening line of a refusal body when a safety policy blocked a call (`build_refusal_recovery_prompt`). */
+const POLICY_BLOCKED_RE = /blocked by a Kiro Crew safety policy/
 /** A blocked-item bullet in the refusal body (`  - <tool>: <reason>`). */
 const BULLET_RE = /^\s*-\s+\S/
 
@@ -397,7 +407,9 @@ export function parseRecoveryMessage(content: string): ParsedRecovery | null {
       // not exist. The expandable body names the real cause either way; this is
       // the line they see WITHOUT expanding. Unknown/absent cause falls back to
       // the policy wording, matching the backend's own cause default.
-      detail: i18nT(TOOL_BLOCKED_DETAIL[markerCause] ?? TOOL_BLOCKED_DETAIL.policy),
+      detail: GATEWAY_CAUSES.has(markerCause)
+        ? i18nT('pages.chat.recoveryCard.gateway_refused_told_in_turn')
+        : i18nT(TOOL_BLOCKED_DETAIL[markerCause] ?? TOOL_BLOCKED_DETAIL.policy),
       chip,
       body: blockedBody,
     }
@@ -405,7 +417,10 @@ export function parseRecoveryMessage(content: string): ParsedRecovery | null {
   return {
     kind,
     title,
-    detail: i18nT('pages.chat.recoveryCard.safety_policy_continuing'),
+    // The opening line only: a blocked call's own text follows it.
+    detail: POLICY_BLOCKED_RE.test(body.split('\n', 1)[0])
+      ? i18nT('pages.chat.recoveryCard.safety_policy_continuing')
+      : i18nT('pages.chat.recoveryCard.gateway_refused_continuing'),
     chip,
     body,
   }
