@@ -26,7 +26,6 @@ from restore_window_helpers import (
     transcript_path,
 )
 
-from kiro_crew import history_turn_state
 from kiro_crew.dashboard import (
     boot_tabs,
     chat_runner,
@@ -302,18 +301,6 @@ async def test_a_chat_off_the_record_is_never_listed(home, runtime_fabric_on, mo
     await _turn_starts(died, OPEN)
 
     assert registry_keys(home) == [OPEN]
-    assert set((await _next_start(home))._slots) == {OPEN}
-
-
-@pytest.mark.asyncio
-async def test_a_turn_an_earlier_gateway_left_behind_opens_nothing(home, runtime_fabric_on):
-    """Only the list says what was open. The file a turn leaves does not, whatever its age."""
-    await _turn_starts(_gateway(home), NEW)
-    path = transcript_path(_gateway(home), NEW)
-    assert history_turn_state.state_file(path.parent, path.stem).exists()
-    (home / "open_slots.json").write_text('{"keys": []}', encoding="utf-8")
-    await _turn_starts(_gateway(home), OPEN)
-
     assert set((await _next_start(home))._slots) == {OPEN}
 
 

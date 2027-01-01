@@ -7734,9 +7734,11 @@ refused like any other request, and the gateway ends too.
   that the registry does not name and when a person's chat is closed (`open_tabs_fabric.py`).
   So a new chat whose gateway dies in its first seconds is back like any other tab, with the
   card for its cut turn, and a chat closed just before stays away, although its own line says
-  closed only once its turn has ended and the chat is saved. The turn does not wait for the
-  write, so a gateway that dies before the write has ended leaves the registry as it was. Such
-  a write adds no tab that is not a person's chat: a worker's, an app's and a cron job's join
+  closed only once its turn has ended and the chat is saved. One that is pinned or in a folder
+  comes back all the same, and so does any recent one with `restore_sessions` on: that pass
+  reads the chat's own line. The turn does not wait for the write, so a gateway that dies
+  before the write has ended leaves the registry as it was. Such a write adds no tab that is
+  not a person's chat: a worker's, an app's, a cron job's and one the desktop panel made join
   with the flush, because a start runs a listed worker that has open work by itself. Pinned by
   `test/test_open_tabs_at_once_fabric.py` and, with a gateway that is killed,
   `test/integration/test_chat_back_after_kill_fabric.py`.
