@@ -44,6 +44,8 @@ _ROWS = {
 #: Inject kinds that continue the turn above (a Resume, a replay) rather than open one.
 _CONTINUES = frozenset({"recovery", "user_replay"})
 _GIVE_UPS = frozenset({cu.TRANSIENT_NOTICE_THROTTLE_GIVE_UP, cu.TRANSIENT_NOTICE_GIVE_UP})
+#: The keys of a row's meta that the walks here look up in a set.
+_KIND_KEYS = ("kind", "injectKind", cu.TRANSIENT_NOTICE_META_KEY)
 #: Refusals a person's act explains (a running or queued turn, an approval, a Stop):
 #: the give-up row, no bell. Any other refusal or a raise rings it too.
 _PERSON_REFUSALS = frozenset(
@@ -73,8 +75,13 @@ def ended_on_transient(turn: Any, exc: BaseException, row_meta: Any) -> str:
 
 
 def _meta(row: dict) -> dict:
+    """*row*'s meta, without a kind that is a list or a dict. A hand-edited transcript may
+    hold any type there, and a set lookup of one that cannot be hashed raises."""
     meta = row.get("meta")
-    return meta if isinstance(meta, dict) else {}
+    if not isinstance(meta, dict):
+        return {}
+    odd = [key for key in _KIND_KEYS if isinstance(meta.get(key), (list, dict))]
+    return {key: value for key, value in meta.items() if key not in odd} if odd else meta
 
 
 def _try_of(row: dict) -> int:
