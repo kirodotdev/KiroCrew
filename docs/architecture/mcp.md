@@ -9165,7 +9165,7 @@ collect's reply was lost with no pending answer since, when it answers that the
 outcome is unknown, since the lost reply may have started the run. A lost reply to
 the first post answers the same.
 `artifact_get` and `artifact_revert` park while they read a body, which can take
-minutes while the gateway masks a large one (`mcp_tools/artifact_body_read.BodyRead`):
+minutes while the gateway masks a large one (`artifact_body_read.BodyRead`):
 the read, and `artifact_get`'s own masking pass, run on the `artifact-read` pool
 (4 daemon threads started on the first read, with the caller's context copied onto it). The read starts in the
 call's first step, so a call the loop refuses never holds a reader, and each step only looks whether the read

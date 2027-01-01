@@ -15,10 +15,10 @@ from typing import Any
 
 from test_mcp_shared import _LoopHarness, _tools_call
 
+from kiro_crew.artifact_body_read import BodyRead
 from kiro_crew.mcp_shared import drive_deferred
 from kiro_crew.mcp_shared_calls import _StepPool
 from kiro_crew.mcp_tools import artifacts
-from kiro_crew.mcp_tools.artifact_body_read import BodyRead
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 _BOUND_SECS = 30.0
