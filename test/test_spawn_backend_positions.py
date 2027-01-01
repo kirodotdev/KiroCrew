@@ -37,9 +37,13 @@ _POSITIONS: dict[tuple[str, str, str], str] = {
     ),
     ("workflows/shared_nodes.py", "_acquire_step_session", "get_or_create"): CHECKED,
     ("workflows/shared_nodes.py", "_acquire_step_session", "open_task_session"): CHECKED,
-    ("workflows/agent_pool.py", "build_pooled_agent_fn._run_unpooled", "get_or_create"): CHECKED,
+    ("workflows/agent_pool.py", "build_pooled_agent_fn._run_unpooled_tracked", "get_or_create"): (
+        CHECKED
+    ),
     # A warm worker's fresh conversation: judged before its first prompt.
-    ("workflows/agent_pool.py", "_WorkflowSessionWorker.reset", "new_conversation"): CHECKED,
+    ("workflows/agent_pool.py", "_WorkflowSessionWorker._reset_tracked", "new_conversation"): (
+        CHECKED
+    ),
     # Reads of what a start would select, deciding nothing themselves.
     ("subagent_backend_guards.py", "_dedicated_backend", "subagent_start_backend"): READER,
     ("subagent_backend_guards.py", "configured_backends", "subagent_start_backend"): READER,

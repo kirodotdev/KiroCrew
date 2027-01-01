@@ -15,8 +15,8 @@ Instance fields written: ``_activated_model``, ``_drain_mode_reports``, ``_last_
 
 Instance fields read: ``_active_tool_calls``, ``_agent``, ``_agent_version``, ``_buffer``, ``_cancel_grace_secs``, ``_cancel_ts``,
 ``_cancelled``, ``_kill_sent``, ``_mcp_report``, ``_mode_frame_awaited``,
-``_native_skill_projection``, ``_process``, ``_session_id``, ``_session_key``, ``_stderr_lines``,
-``_stderr_task``, ``_turn_done``, ``memory_mode``.
+``_native_skill_projection``, ``_process``, ``_process_instance``, ``_session_id``, ``_session_key``,
+``_spawn_work_dir``, ``_stderr_lines``, ``_stderr_task``, ``_turn_done``, ``memory_mode``.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ import time
 from contextlib import aclosing
 from typing import TYPE_CHECKING, Any, AsyncGenerator, Awaitable, Callable, TypeVar
 
-from kiro_crew import kiro_sandbox_conflict, platform_compat
+from kiro_crew import kiro_sandbox_conflict, platform_compat, repo_checkout_guard
 from kiro_crew.acp import kas_wire, raw_sdk_tasks, transport_framing
 from kiro_crew.acp._dispatch import DRAIN_YIELD_AFTER_S, _loggable_request_id
 from kiro_crew.acp._frame_record import record_frame, record_sent_frame
@@ -315,12 +315,29 @@ async def _send_request(
             params,
             agent_version=getattr(self, "_agent_version", None),
         )
+    is_prompt = repo_checkout_guard.is_tracked(method)
+    if is_prompt:
+        # The branch switch's busy check sees every prompt from before its
+        # write until the backend answers it (repo_checkout_guard). No await
+        # without a checkout in flight, so nothing reorders here.
+        folder = str(getattr(self, "_spawn_work_dir", "") or "")
+        await repo_checkout_guard.before_prompt(folder)
+        if not self._process or not self._process.stdin:
+            raise AcpError("ACP process not running")
     projection = getattr(self, "_native_skill_projection", None)
     if projection is not None:
         params = projection.request(method, params)
     if method in (METHOD_SESSION_NEW, METHOD_SESSION_LOAD, METHOD_SESSION_RESUME):
         await _bind_stub_agents(self, params)
     req_id = self._next_req_id()
+    if is_prompt:
+        repo_checkout_guard.prompt_sent(
+            str(getattr(self, "_process_instance", "") or ""),
+            req_id,
+            folder,
+            method=method,
+            session=str(params.get("sessionId") or ""),
+        )
     if on_id is not None:
         on_id(req_id)
     req = JsonRpcRequest(method=method, params=params, id=req_id)
@@ -391,6 +408,12 @@ async def _write_request_bounded(
     # Every request frame passes here, so a session-open frame checks its bound
     # working directory last, with nothing written yet.
     await refuse_moved_workspace_on_open(method, getattr(self, "_session_key", None))
+
+    def _prompt_not_written() -> None:
+        repo_checkout_guard.prompt_not_written(
+            str(getattr(self, "_process_instance", "") or ""), request_id
+        )
+
     result = await write_request_frame_bounded(
         self._process.stdin,
         self._stdin_write_lock(),
@@ -398,6 +421,7 @@ async def _write_request_bounded(
         bound_secs=transport_framing._RESPONSE_WRITE_BOUND_SECS,
         before_write=before_write,
         on_written=self._record_sent,
+        on_not_written=_prompt_not_written,
     )
     if result is RequestWriteResult.OK:
         return
@@ -991,6 +1015,15 @@ async def _read_message(
         projection = getattr(self, "_native_skill_projection", None)
         if projection is not None:
             data = projection.frame(data)
+        if data.get("method") is None and ("result" in data or "error" in data):
+            # A response, read off the wire once: if it answers a prompt, the
+            # backend has ended that turn, whichever loop reads it (a later turn
+            # reads the answer to one a cancelled caller stopped waiting on).
+            repo_checkout_guard.prompt_answered(
+                str(getattr(self, "_process_instance", "") or ""),
+                data.get("id"),
+                data.get("result"),
+            )
         msg = JsonRpcMessage(
             id=data.get("id"),
             method=data.get("method"),

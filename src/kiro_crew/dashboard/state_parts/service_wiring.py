@@ -181,6 +181,14 @@ def _wire_subagents(state: DashboardState, subagents: SubagentManager) -> None:
     subagents._parent_steering_dirs = lambda key: session_folder_steering_dirs(state, key)
     # A queued run a restart left reads its chat here (``_take_spawn_senders``).
     subagents.spawn_dashboard_state = state
+    # Sub-agent runs wait out a branch switch on their repository the
+    # same way turns do at ``_run_chat``'s entry.
+    from kiro_crew.dashboard import repo_checkout_guard
+
+    async def _checkout_gate(info: Any) -> None:
+        await repo_checkout_guard.wait_for_subagent_checkout(state, info)
+
+    subagents.pre_run_gate = _checkout_gate
 
 
 def _wire_context_builder(state: DashboardState, context_builder: ContextBuilder) -> None:

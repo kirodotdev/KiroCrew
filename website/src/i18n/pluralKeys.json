@@ -49,6 +49,8 @@
   "components.artifactPanel.comments_to_send",
   "components.autoNudgePopover.judge_verdict",
   "components.autoNudgePopover.judge_verdict_untimed",
+  "components.branchSwitcher.ahead_count",
+  "components.branchSwitcher.behind_count",
   "components.chatInput.approval_blank_lines",
   "components.chatInput.spawn_awaiting",
   "components.chatInput.spawn_pending",

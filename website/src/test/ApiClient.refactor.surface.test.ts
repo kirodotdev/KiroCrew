@@ -46,6 +46,7 @@ const NO_SESSION_KEY = [
   'models', 'chatSlotSelectionCapabilities', 'effortLevels', 'slashCommands',
   'chatSlotAutocompact', 'chatSlotTurnTimeout', 'chatSlotsFollowDefaultCount', 'recentProjects', 'favoriteProjects', 'browseDirs', 'browseDrives',
   'browseFiles', 'projectGit', 'projectGitStatus', 'projectGitLog', 'projectGitBranchDiff', 'projectGitRepos',
+  'projectGitBranches',
   'projectTree', 'workspaces', 'crons', 'cron', 'updateCron',
   'cronFolders', 'updateCronFolder', 'lessons', 'hooks',
   'kiroHooks', 'webhooks', 'updateWebhookToken', 'prompts',

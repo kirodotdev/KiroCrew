@@ -34,6 +34,7 @@ from kiro_crew.dashboard.project_mcp_cards import (
     offer_cards_for_refused_start,
     offer_project_mcp_cards,
 )
+from kiro_crew.dashboard.repo_checkout_guard import place_turn, unplace_turn
 from kiro_crew.dashboard.session_channel import session_channel_id
 from kiro_crew.dashboard.slot_queue_repository import UNREADABLE_SOURCE_CHANNEL
 from kiro_crew.dashboard.state import durable_row_count
@@ -501,6 +502,9 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # after the resolve block). Captured inside the try so the raise below
     # lives OUTSIDE it and is not swallowed by the resolve except.
     _app_agent_unresolved = False
+
+    # The branch switch's second ordering point: unplaced from here to the claim.
+    await unplace_turn(slot)
 
     # Serialize this turn's binding capture and session registration
     # against the slot-switch transaction of every alias on this session
@@ -1366,6 +1370,9 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
 
     pin_session_skill_spec(session_key, _pinned_spec)
     _surface_startup_notice(state, slot, client)
+    # The branch switch's busy check reads the folder this session runs in. The wait
+    # sits after ``_acquired`` so a turn stopped during it still releases its session.
+    await place_turn(slot, selected_binding[1], client)
     # The acquired provider is the final authority for harness-specific slash
     # gates. A dead live row can be replaced during the get_or_create call
     # above. The positive capability fails closed for unknown adapters and

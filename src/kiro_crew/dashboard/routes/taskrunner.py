@@ -15,6 +15,7 @@ from aiohttp import web
 
 from kiro_crew.dashboard import chat, handlers
 from kiro_crew.dashboard.file_diff import handlers as file_diff
+from kiro_crew.dashboard.handlers import git_branches
 from kiro_crew.dashboard.handlers._shared import guarded_route
 from kiro_crew.dashboard.handlers.plantuml_render import api_plantuml_svg
 from kiro_crew.dashboard.remote_chat_guard import remote_chat_refusal
@@ -82,6 +83,12 @@ def register(app: web.Application) -> None:
     app.router.add_get("/api/project/git/repos", handlers.api_project_git_repos)
     app.router.add_get("/api/project/session-files", api_project_session_files)
     app.router.add_get("/api/project/session-file-diff", api_project_session_file_diff)
+    app.router.add_get(
+        "/api/project/git/branches", _local_files(git_branches.api_project_git_branches)
+    )
+    app.router.add_post(
+        "/api/project/git/switch", _local_files(git_branches.api_project_git_switch)
+    )
     app.router.add_get("/api/project/tree", handlers.api_project_tree)
     app.router.add_post("/api/upload", handlers.api_upload)
     app.router.add_post("/api/upload/file", handlers.api_upload_file)
