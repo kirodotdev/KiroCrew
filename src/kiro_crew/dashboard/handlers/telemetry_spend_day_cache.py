@@ -37,7 +37,7 @@ import struct
 import tempfile
 import time
 import zlib
-from collections.abc import Iterator
+from collections.abc import Generator
 from pathlib import Path
 from typing import IO, Any
 
@@ -129,7 +129,7 @@ def _header(fh: IO[bytes], shard: Path, build: str) -> dict[str, Any] | None:
     return head
 
 
-def open_frames(shard: Path, build: str) -> Iterator[dict[str, Any]] | None:
+def open_frames(shard: Path, build: str) -> Generator[dict[str, Any], None, None] | None:
     """The frames kept for *shard* in order, or ``None`` when there is no file that holds.
 
     The whole body is checked against its CRC-32 before the first frame is given, so a file
@@ -163,7 +163,7 @@ def open_frames(shard: Path, build: str) -> Iterator[dict[str, Any]] | None:
     return _frames(fh, shard, head["frames"])
 
 
-def _frames(fh: IO[bytes], shard: Path, count: int) -> Iterator[dict[str, Any]]:
+def _frames(fh: IO[bytes], shard: Path, count: int) -> Generator[dict[str, Any], None, None]:
     with fh:
         for _ in range(count):
             try:
@@ -179,6 +179,8 @@ def _frames(fh: IO[bytes], shard: Path, count: int) -> Iterator[dict[str, Any]]:
             if not isinstance(doc, dict):
                 raise CacheFault(shard)
             yield doc
+        if fh.read(1):  # a body longer than its frame count says is a damaged header
+            raise CacheFault(shard)
 
 
 class Writer:
@@ -198,7 +200,10 @@ class Writer:
         if self._dead:
             return
         try:
-            packed = zlib.compress(json.dumps(doc, separators=(",", ":")).encode("utf-8"), 3)
+            raw = json.dumps(doc, separators=(",", ":")).encode("utf-8")
+            if len(raw) > MAX_FRAME_BYTES:  # a frame the reader would refuse is never written
+                raise ValueError("frame too large")
+            packed = zlib.compress(raw, 3)
             piece = _LENGTH.pack(len(packed)) + packed
             self._bytes += len(piece)
             if self._bytes > MAX_BODY_BYTES:
@@ -245,13 +250,25 @@ class Writer:
         self._dead = True
         try:
             self._tmp.close()
+        except OSError:
+            pass  # a flush that fails again must not keep the file from being removed
+        try:
             os.unlink(self._name)
         except OSError:
             pass
 
 
+_SWEPT: set[Path] = set()
+
+
 def _sweep_parts(directory: Path) -> None:
-    """Remove the half-written files a killed process left, once they are a day old."""
+    """Remove the half-written files a killed process left, once they are a day old.
+
+    Done once per directory per process: a cold window begins a file for every stale day.
+    """
+    if directory in _SWEPT:
+        return
+    _SWEPT.add(directory)
     cutoff = time.time() - 86400
     for part in directory.glob("*.part"):
         try:

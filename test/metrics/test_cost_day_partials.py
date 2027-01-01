@@ -356,6 +356,15 @@ def _damage(file: Path, how: str) -> None:
     elif how == "unknown_flag_bits":
         frames[0]["flags"][0] = 7
         _write_day_file(file, head, frames)
+    elif how == "frame_count_zeroed":  # the body is intact; only the header's count is wrong
+        head = {**head, "frames": 0}
+        body = raw[HEADER_BYTES:]
+        file.write_bytes(json.dumps(head).encode("utf-8").ljust(HEADER_BYTES, b" ") + body)
+    elif how == "frame_count_high":
+        head = {**head, "frames": len(frames) + 1}
+        file.write_bytes(
+            json.dumps(head).encode("utf-8").ljust(HEADER_BYTES, b" ") + raw[HEADER_BYTES:]
+        )
     elif how == "bad_frame":  # the frame is not JSON, though its checksum is right
         body = (4).to_bytes(4, "big") + zlib.compress(b"x")[:4]
         head = {**head, "frames": 1, "body_bytes": len(body), "crc": zlib.crc32(body)}
@@ -369,6 +378,7 @@ def _damage(file: Path, how: str) -> None:
     [
         "garbage", "truncated", "bit_flipped", "old_version", "other_build", "shard_moved_on",
         "columns_disagree", "huge_row_count", "float_flag", "unknown_flag_bits", "bad_frame",
+        "frame_count_zeroed", "frame_count_high",
         "appended",
     ],
 )  # fmt: skip
@@ -477,6 +487,51 @@ def test_a_day_is_never_held_whole_while_it_is_added_up(env, monkeypatch):
         _fresh_cache(monkeypatch)
         usage_mod.cost_breakdown(7)
         assert sizes and max(sizes) <= 50, _pass
+
+
+def test_a_frame_the_reader_would_refuse_is_never_written(env, monkeypatch):
+    """The writer holds a frame to the limit the reader holds it to, so no file is published
+    that every open would throw away."""
+    from kiro_crew.dashboard.handlers import telemetry_spend_day_cache as cache
+
+    monkeypatch.setattr(cache, "MAX_FRAME_BYTES", 300)
+    shards = _write_store(env, _rows(3, kind="credits", style="dyadic"))
+    _use(monkeypatch, shards)
+    _fresh_cache(monkeypatch)
+    _same(usage_mod.cost_breakdown(7), reference.reference_cost_breakdown(7))
+    assert not any(derived_dir(shards[0]).glob("*.bin"))
+    assert not any(derived_dir(shards[0]).glob("*.part"))
+
+
+def test_a_table_is_closed_by_the_size_of_its_strings_as_well_as_its_rows(env, monkeypatch):
+    from kiro_crew.dashboard.handlers import telemetry_spend_day_table as table
+
+    monkeypatch.setattr(table, "CHUNK_BYTES", 1500)
+    shards = _write_store(env, _rows(3, kind="credits", style="dyadic"))
+    _use(monkeypatch, shards)
+    _fresh_cache(monkeypatch)
+    _same(usage_mod.cost_breakdown(7), reference.reference_cost_breakdown(7))
+    _head, frames = _read_day_file(derived_dir(shards[0]) / "2026-12-28.bin")
+    assert len(frames) > 3 and all(doc["n"] < 20 for doc in frames)
+
+
+def test_an_aborted_write_removes_its_part_file_even_when_closing_it_fails(env, tmp_path):
+    from kiro_crew.dashboard.handlers import telemetry_spend_day_cache as cache
+
+    shard = tmp_path / "usage" / "tokens" / "2026-12-01.jsonl"
+    shard.parent.mkdir(parents=True)
+    shard.write_text("\n", encoding="utf-8")
+    writer = cache.begin(shard, "b", shard.stat())
+    assert writer is not None
+    (part,) = derived_dir(shard).glob("*.part")
+
+    class Full:
+        def close(self) -> None:
+            raise OSError("disk full")
+
+    writer._tmp = Full()  # type: ignore[assignment]
+    writer.abort()
+    assert not part.exists()
 
 
 def test_an_unusable_frame_is_dropped_and_the_pass_repeated_not_half_used(env, monkeypatch):

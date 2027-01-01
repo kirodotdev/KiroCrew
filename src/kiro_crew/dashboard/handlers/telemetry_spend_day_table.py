@@ -36,6 +36,12 @@ _FLAG_CREDITS, _FLAG_COST = 1, 2
 #: or writing a file, replaying, streaming the open day) holds more than this many rows.
 CHUNK_ROWS = 20_000
 
+#: Most a table's strings may add up to (stamps and names, by length) before it is closed,
+#: whatever its row count: a frame is refused past ``telemetry_spend_day_cache.MAX_FRAME_BYTES``
+#: decoded, and a name is as long as its row allows. A name costs up to six bytes a character
+#: once JSON has escaped it, so this stays well inside that limit.
+CHUNK_BYTES = 8 * 1024 * 1024
+
 #: A window's context bands are absolute token counts; see ``cost_breakdown``.
 _BAND_TOKENS = 200_000
 _TOP_BAND = 5
@@ -45,7 +51,7 @@ class DayTable:
     """The rows of one shard that count in some unit, as columns."""
 
     __slots__ = (
-        "names", "_ids", "ts_raw", "ts", "values", "n", "_columns", "_id_maps", "_name_lists",
+        "names", "_ids", "ts_raw", "ts", "values", "n", "size", "_columns", "_id_maps", "_name_lists",
         *_INT_COLUMNS,
     )  # fmt: skip
 
@@ -58,6 +64,8 @@ class DayTable:
         self.ts: list[float] = []
         self.values: list[list[float | None]] = [[] for _ in MODES]
         self.n = 0
+        #: The length of the strings held, by characters: what :data:`CHUNK_BYTES` bounds.
+        self.size = 0
         # The ids of each kind of name, and the three plain numbers of a row.
         self.slot: list[int] = []
         self.model: list[int] = []
@@ -87,12 +95,14 @@ class DayTable:
         """Append one row. *labels* has a name for each of :data:`KINDS`, in order; *values* is
         its amount per mode (``None`` where the row does not count in that mode)."""
         self.ts_raw.append(ts_raw)
+        self.size += len(ts_raw) + 100
         self.ts.append(ts)
         for column, ids, names, name in zip(self._columns, self._id_maps, self._name_lists, labels):
             idx = ids.get(name)
             if idx is None:
                 idx = ids[name] = len(names)
                 names.append(name)
+                self.size += len(name)
             column.append(idx)
         self.used.append(used)
         self.window.append(window)

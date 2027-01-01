@@ -8,6 +8,7 @@ family that holds the name.
 
 from __future__ import annotations
 
+import contextlib
 import heapq
 import json
 import math
@@ -289,7 +290,16 @@ def _day_tables(shard_path: Path, failed: list[Path]) -> Iterator[DayTable]:
     channels: dict[tuple[str, str], str] = {}
     categories: dict[tuple[str, str], str] = {}
     purposes: dict[tuple[str, str], str] = {}
+    scanned = 0
     for obj, ts_raw, ts_epoch in _shard_rows(shard_path, failed):
+        scanned += 1
+        if scanned % day_table.CHUNK_ROWS == 0:
+            # Whatever the rows held, the memos hold no more than a chunk's worth of keys.
+            is_session.clear()
+            models.clear()
+            channels.clear()
+            categories.clear()
+            purposes.clear()
         slot = str(obj.get("slot") or "")
         # Dropped here, before ANY accumulator sees it, so every figure on the page is
         # computed over one population. A subagent is a fragment of another session's turn
@@ -364,7 +374,7 @@ def _day_tables(shard_path: Path, failed: list[Path]) -> Iterator[DayTable]:
             billed_cost,
             values,
         )
-        if table.n >= day_table.CHUNK_ROWS:
+        if table.n >= day_table.CHUNK_ROWS or table.size >= day_table.CHUNK_BYTES:
             yield table
             table = day_table.DayTable()
     if table.n:
@@ -439,12 +449,13 @@ def _shard_tables(
     if closed:
         frames = day_cache.open_frames(shard_path, build)
         if frames is not None:
-            for doc in frames:
-                try:
-                    table = DayTable.from_json(doc)
-                except (KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
-                    raise day_cache.CacheFault(shard_path) from exc
-                yield table
+            with contextlib.closing(frames):  # the file is shut before a fault is handled
+                for doc in frames:
+                    try:
+                        table = DayTable.from_json(doc)
+                    except (KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
+                        raise day_cache.CacheFault(shard_path) from exc
+                    yield table
             return
     writer = None
     if closed:
