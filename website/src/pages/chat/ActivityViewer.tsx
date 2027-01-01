@@ -349,7 +349,7 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
 
   // A managed card restored by a reload holds no `lastTool`; its newest row names it.
   const lastTool = a.lastTool || (managed && a.toolCalls?.[a.toolCalls.length - 1]?.tool) || ''
-  const lastToolLine = lastTool && <div className="text-muted/40">{i18nT('pages.chat.activityViewer.last_tool')} {sanitizeLlmOutput(lastTool)}</div>
+  const lastToolLine = lastTool && <div className="text-muted">{i18nT('pages.chat.activityViewer.last_tool')} {sanitizeLlmOutput(lastTool)}</div>
 
   // The gate's terminal for a run that never started is written for every
   // reader (the parent agent, Slack, the CLI), none of which has this panel's

@@ -75,10 +75,13 @@ beforeEach(() => {
 describe('the tool a run ended on', () => {
   const lastToolLine = () => screen.findByText(/^Last tool:/)
 
-  it('is named on a stopped card', async () => {
+  it("is named on a stopped card, in the panel's readable muted text", async () => {
     const { container } = renderAgent(mkAgent({ status: 'stopped', lastTool: 'Run tests' }))
     fireEvent.click(cardHeader(container))
-    expect(await lastToolLine()).toHaveTextContent('Last tool: Run tests')
+    const line = await lastToolLine()
+    expect(line).toHaveTextContent('Last tool: Run tests')
+    expect(line).toHaveClass('text-muted')
+    expect(line.className).not.toMatch(/text-muted\//)
   })
 
   it.each([
