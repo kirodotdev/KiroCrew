@@ -970,6 +970,9 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.handlers.browser_harness_status", "_warm_wanted"),
         ("kiro_crew.dashboard.handlers.browser_windows", "window_call._call"),
         ("kiro_crew.dashboard.server_runtime.browser_lifecycle", "_register_browser_harness_lifecycle"),
+        ("kiro_crew.dashboard.crew_api_chat_list_events", "_context"),
+        ("kiro_crew.dashboard.crew_api_chat_list_events", "turn_lines"),
+        ("kiro_crew.dashboard.crew_api_chats", "_Context.__init__"),
     }
 )
 

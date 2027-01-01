@@ -459,3 +459,4 @@ src/kiro_crew/dashboard/handlers/browser_idle_fabric.py	L8b
 src/kiro_crew/dashboard/server_runtime/browser_lifecycle.py	L7b
 src/kiro_crew/dashboard/handlers/browser_harness_status.py	L8b
 src/kiro_crew/dashboard/handlers/browser_windows.py	L8b
+src/kiro_crew/dashboard/crew_api_chat_list_fabric.py	L9
