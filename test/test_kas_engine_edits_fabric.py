@@ -38,6 +38,7 @@ from kiro_crew.acp.node_compile_cache import (
     prewarm_engine_bundle_cache,
 )
 from kiro_crew.agent_sdk import kas_bundle as sdk_kas_bundle
+from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import default_timeout
 
 _MODULE = "kiro_crew.acp.kas_engine_edits_fabric"
@@ -605,15 +606,10 @@ def test_a_node_that_cannot_change_the_text_runs_the_engine_as_shipped(run, tmp_
     assert [line.split("] ")[0] for line in ran.said] == ["[WARN"]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("recording", [True, False])
-async def test_the_gateway_logs_what_the_preload_says_whole(recording, caplog, runtime_fabric_on):
-    """A start with every change in force is no warning, and anything that runs as shipped is.
-    Of an engine whose output is not to be kept nothing is logged."""
-    many = _NAMES * 20  # the drain itself logs 200 characters of a line
-    all_fit, one_is_left_out = _line(many, []), _line(many, _NAMES[:1])
+async def _logged(lines: list[str], caplog, *, recording: bool = True) -> list[tuple[str, str]]:
+    """What the gateway logs, from info level up, of an engine that writes *lines* on stderr."""
     stderr = asyncio.StreamReader()
-    stderr.feed_data("\n".join([all_fit, "a line of the engine's own", one_is_left_out]).encode())
+    stderr.feed_data("\n".join(lines).encode())
     stderr.feed_eof()
     runtime = SimpleNamespace(
         _process=SimpleNamespace(stderr=stderr),
@@ -625,9 +621,32 @@ async def test_the_gateway_logs_what_the_preload_says_whole(recording, caplog, r
     with caplog.at_level(logging.INFO):
         await runtime_liveness._drain_stderr(runtime)
     assert stderr.at_eof()
-    logged = [(record.levelname, record.getMessage()) for record in caplog.records]
+    return [(record.levelname, record.getMessage()) for record in caplog.records]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recording", [True, False])
+async def test_the_gateway_logs_what_the_preload_says_whole(recording, caplog, runtime_fabric_on):
+    """A start with every change in force is no warning, and anything that runs as shipped is.
+    Of an engine whose output is not to be kept nothing is logged."""
+    many = _NAMES * 20  # the drain itself logs 200 characters of a line
+    all_fit, one_is_left_out = _line(many, []), _line(many, _NAMES[:1])
+    lines = [all_fit, "a line of the engine's own", one_is_left_out]
     said = [("INFO", all_fit), ("WARNING", one_is_left_out)]
-    assert logged == [(level, line.split("] ")[1]) for level, line in said if recording]
+    assert await _logged(lines, caplog, recording=recording) == [
+        (level, line.split("] ")[1]) for level, line in said if recording
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_credential_in_what_the_preload_says_is_not_logged(caplog, runtime_fabric_on):
+    """A change that failed says why in the words of the engine's own error."""
+    token = github_classic(seed=7)
+    why = json.dumps({"serversChanged": f"Error: https://x:{token}@example.test refused"})
+    [(level, said)] = await _logged([f"[WARN] kirocrew.engine.edits {why}"], caplog)
+    assert level == "WARNING"
+    assert "serversChanged" in said and "refused" in said
+    assert token not in said
 
 
 async def _plan(monkeypatch, tmp_path) -> tuple[list[str], list[str]]:

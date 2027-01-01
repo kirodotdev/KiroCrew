@@ -8973,12 +8973,13 @@ gateway's prewarm, which is given the same argv, leaves an entry that is there a
   250 ms logs stalls as before (`kas.eventLoop.stallEnded`), and can miss one shorter than
   1.25 seconds.
 
-What the preload says on the engine's stderr is logged whole under `kirocrew.engine.edits`
-(`log_line`, called by `_drain_stderr`). A row that is left out and a change that failed are
-warnings, and at the default level `gateway.log` has only those. The rows in force and each
-collection are info lines (`kirocrew gateway -v`). Of an engine whose output is not recorded, as
-in a temporary chat, nothing is logged. The `edits:` row of `kirocrew doctor` says from the
-installed file which rows fit, and names the `--require` flag that its `spawn:` row leaves out.
+What the preload says on the engine's stderr is logged whole and redacted under
+`kirocrew.engine.edits` (`log_line`, called by `_drain_stderr`). A row that is left out and a
+change that failed are warnings, and at the default level `gateway.log` has only those. The rows
+in force and each collection are info lines (`kirocrew gateway -v`). Of an engine whose output is
+not recorded, as in a temporary chat, nothing is logged. The `edits:` row of `kirocrew doctor`
+says from the installed file which rows fit, and names the `--require` flag that its `spawn:` row
+leaves out.
 
 Whoever moves the engine version runs one command on the new file:
 `python -m kiro_crew.acp.kas_engine_edits_fabric <acp-server.js>` (with no argument, on the

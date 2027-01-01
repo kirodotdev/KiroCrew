@@ -33,6 +33,7 @@ from pathlib import Path
 
 from kiro_crew.acp.kas_engine_connections_fabric import CONNECTIONS
 from kiro_crew.acp.kas_key_preload import preload_dir, with_preload, write_preload
+from kiro_crew.platform.context import redact_log_via_context
 
 __all__ = [
     "EDITS",
@@ -368,11 +369,12 @@ def apply(argv: list[str]) -> list[str]:
 
 
 def log_line(line: str) -> None:
-    """Log *line* of an engine's stderr, whole, when the preload wrote it: as a warning when a
-    change is left out or failed."""
+    """Log *line* of an engine's stderr, whole and redacted, when the preload wrote it: as a
+    warning when a change is left out or failed."""
     level, _, said = line.partition(" ")
     if said.startswith("kirocrew.engine.edits "):
-        logger.log(logging.WARNING if level == "[WARN]" else logging.INFO, "%s", said)
+        severity = logging.WARNING if level == "[WARN]" else logging.INFO
+        logger.log(severity, "%s", redact_log_via_context(said))
 
 
 def _counts(text: bytes, edit: EngineEdit) -> dict[str, int]:
