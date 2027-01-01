@@ -1023,6 +1023,12 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.diag.threads", "ledger_now"),
         ("kiro_crew.diag.threads", "sample"),
         ("kiro_crew.subprocess_pool.executor", "SubprocessPoolExecutor._reap"),
+        ("kiro_crew.acp.runtime_session_registry", "delete_session_record"),
+        ("kiro_crew.acp.runtime_session_registry", "terminate_session"),
+        ("kiro_crew.kas_record_files", "_held"),
+        ("kiro_crew.kas_record_files", "_owns_dependents"),
+        ("kiro_crew.kas_record_files", "delete_unheld"),
+        ("kiro_crew.released_sessions", "sweep"),
     }
 )
 

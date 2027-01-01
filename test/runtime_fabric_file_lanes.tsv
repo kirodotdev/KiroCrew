@@ -502,3 +502,6 @@ src/kiro_crew/gateway_rest_fabric.py	L5b-2
 src/kiro_crew/diag/threads.py	L8a
 src/kiro_crew/apps/dev_mode.py	L5b-2
 src/kiro_crew/dashboard/handlers/terminal.py	L4
+src/kiro_crew/kas_session_end_fabric.py	L5b-1
+src/kiro_crew/kas_record_files.py	L5b-1
+src/kiro_crew/released_sessions.py	L3
