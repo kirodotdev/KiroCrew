@@ -8933,12 +8933,10 @@ engine for KAS whatever the default backend is. Pinned by
 `test_kas_bundle_route_predicate.py`.
 
 **Engine changes in memory (Runtime Fabric only).** The engine is one minified file, and
-some of its code does needless work. With the switch on, `_bundle_spawn_plan`
-gives the engine one more `--require` preload, `engines/node-preload/engine-edits.cjs`
-(`acp/kas_engine_edits_fabric.py`). It hooks Node's module loader (`module.registerHooks`)
-and replaces those spots in the text of `acp-server.js` while Node loads it. The installed
-file stays as it is, so a read-only install, the version's sha256 and the size in its
-install record are not concerned. Each row of `EDITS` is one change:
+some of its code does needless work. With the switch on, `_bundle_spawn_plan` gives it one
+more `--require` preload, `engines/node-preload/engine-edits.cjs`
+(`acp/kas_engine_edits_fabric.py`), which replaces those spots in the text of `acp-server.js`
+while Node loads it. The installed file stays as it is. Each row of `EDITS` is one change:
 
 | Row | As shipped | Changed |
 |---|---|---|
@@ -8949,74 +8947,45 @@ install record are not concerned. Each row of `EDITS` is one change:
 | `garbage-returned-when-quiet` | V8 collects the garbage of a burst of turns once the engine is quiet, but not after every burst, and then the engine keeps it | an engine that has been quiet for a minute and holds 80 MiB more than the least since the last time collects once and gives the memory back |
 | `delay-timer-off` | a timer of 20 ms measures how late the event loop runs, so an idle engine wakes 50 times a second | the timer is never started |
 
-A row holds the exact text it replaces and the other texts that make the change mean the
-same. It is in force only when the file has each of them exactly once. Otherwise that row
-alone is left out and the engine runs the spot as shipped, as it runs the whole file when
-Node has no `registerHooks` or the preload cannot be written. So a new engine version can be
-slower and cannot break on this. Looking for a text takes about 3 ms of every engine start,
-because the whole file is read for it. The changed module's URL is the file's plus
-`?kirocrew=` and a hash of the preload. Node's compile cache holds one entry for a URL, and
-the gateway's prewarm, which is given the same argv, leaves an entry that is there as it is,
-so a release that changes the preload gets an entry of its own. The engine's worker threads
-run as shipped.
+A row is in force only when the file has the text it replaces, and every other text that makes
+the change mean the same, exactly once. Otherwise the engine runs that spot as shipped, as it
+runs the whole file when Node has no `registerHooks` or the preload cannot be written. So a new
+engine version can be slower and cannot break on this. Each text costs every engine start about
+3 ms, because the whole file is read for it. The changed module's URL is the file's plus
+`?kirocrew=` and a hash of the preload: Node's compile cache holds one entry for a URL, and the
+gateway's prewarm, which is given the same argv, leaves an entry that is there as it is.
 
-`server-changes-sent-together` sends the status (`_kiro/mcp/status`) at once, or 50 ms after
-the last one of that chat, and has the lists made within 150 ms. Each is made from the state
-of that moment, so the last ones show the final state. Two changes do not wait. A server that
-starts to connect is told at once: the host tells a new failure from an earlier one by the
-`connecting` before it (`session_handle_mcp._note_mcp_sign_in_status`). The last server to
-settle is told at once, with the lists, so a chat that waits for it (`KasMcpReadiness`) waits
-no longer than on the engine as shipped. What the next model request reads (the tools, events,
-skills and event subscriptions) is up to date at every change, so a request that goes out
-between two sends is the same as on the engine as shipped. A chat that was closed in between
-gets nothing. An error in a late send is logged under `kirocrew.engine.edits`, because an
-uncaught one would end the engine for every chat on it.
+- `server-changes-sent-together` sends the status (`_kiro/mcp/status`) at once, or 50 ms after
+  the last one of that chat, and has the lists made within 150 ms, each from the state of that
+  moment. Two changes do not wait: a server that starts to connect, because the host tells a new
+  failure from an earlier one by the `connecting` before it (`_note_mcp_sign_in_status`), and
+  the last server to settle, because a chat may wait for it (`KasMcpReadiness`). What the next
+  model request reads (tools, events, skills, event subscriptions) is up to date at every change.
+- `model-connection-kept` asks a connection that was idle for more than 5 seconds: the head of
+  the request goes first, with `Expect: 100-continue`, and the message follows on the server's
+  `100`. A dead connection ends the request as reset within 2 seconds, and the engine sends it
+  again over a new one. The message had not left, so the server never gets it twice. The other
+  rules are in `acp/kas_engine_connections_fabric.py`.
+- `garbage-returned-when-quiet` takes the engine for quiet when its own list of work
+  (`activeWork`) has no turn, sub-agent, job or queued message and the process uses less than
+  2 % of a core. With 60 chats the collection stops the engine for 0.1 to 0.2 seconds.
+- `delay-timer-off` costs one kind of log line, `kas.eventLoop.delay`. The engine's timer of
+  250 ms logs stalls as before (`kas.eventLoop.stallEnded`), and can miss one shorter than
+  1.25 seconds.
 
-`model-connection-kept` (`acp/kas_engine_connections_fabric.py`) gives each model server an
-agent that is Node's default one with a longer idle time. Certificates, the 5 seconds a new
-connection may take and a proxy Node itself was told of (`NODE_USE_ENV_PROXY`) stay as they
-are, and a request the engine sends through a proxy keeps the agent it brings. A connection
-that was idle for 5 seconds or less is used as Node uses it. One that was idle for longer is
-closed instead when it is over 240 seconds old by the wall clock (the clock of Node's timers
-stands still while a computer sleeps) or when this computer no longer has the address it was
-opened from. Otherwise the head of the request goes first, with `Expect: 100-continue`, and
-the message follows on the server's `100`. Nothing for 2 seconds, or a break, means the
-connection is dead: it is closed with every other idle one of that server, and the request
-ends as `ECONNRESET`, which the engine answers by sending it again, here over a new
-connection. The message had not left, so the server never gets it twice. Most dead
-connections are gone before that, because TCP probes start after 30 idle seconds. A server
-that has never said `100` is not asked again once it answers something else or says nothing
-for the second time, and its connections are kept for 5 seconds, as Node does.
-
-`garbage-returned-when-quiet` looks at the engine every 10 seconds. The engine is quiet when
-its own list of work (`activeWork`) has no turn, sub-agent, job or queued message, and the
-process used less than 2 % of a core since the last look. With 60 chats a collection stops the
-engine for 0.1 to 0.2 seconds, and the first word of the next message comes about 45 ms later,
-once. Only the `last-resort` kind of collection gives the memory back to the system. The V8
-flag for it is on only while the function is made, because Node's compile cache is good only
-for the V8 flags it was written with. Each collection is an info line in the log, with the
-memory before and after it and the time it took.
-
-`delay-timer-off` costs one kind of log line, `kas.eventLoop.delay`, which the engine writes
-for every 10 seconds with a stall of a second or more. Its timer of 250 ms logs the stalls as
-before (`kas.eventLoop.stallEnded`), though it can miss one shorter than 1.25 seconds.
-
-What the preload says on the engine's stderr is whole in `gateway.log`, under
-`kirocrew.engine.edits` (`log_line`, called by `_drain_stderr`). At the default log level the
-file has what runs as shipped, as a warning: a row whose texts the engine does not have, with
-the rows that are in force, or a change that failed. That every row is in force is an info
-line (`kirocrew gateway -v`). Of an engine whose output is not recorded, as in a temporary
-chat, nothing is logged. The `edits:` row of `kirocrew doctor` says from the installed file
-which rows fit, and names the `--require` flag that its `spawn:` row leaves out.
+What the preload says on the engine's stderr is logged whole under `kirocrew.engine.edits`
+(`log_line`, called by `_drain_stderr`). A row that is left out and a change that failed are
+warnings, and at the default level `gateway.log` has only those. The rows in force and each
+collection are info lines (`kirocrew gateway -v`). Of an engine whose output is not recorded, as
+in a temporary chat, nothing is logged. The `edits:` row of `kirocrew doctor` says from the
+installed file which rows fit, and names the `--require` flag that its `spawn:` row leaves out.
 
 Whoever moves the engine version runs one command on the new file:
 `python -m kiro_crew.acp.kas_engine_edits_fabric <acp-server.js>` (with no argument, on the
-installed engine). It lists every row as in force or left out, with each text that is not
-there exactly once. For a row that is left out, read the new code, then cut its texts anew or
-delete the row when the engine no longer does that work. A text must hold no short name of
-a top-level function or class, because the engine's build gives those anew in every release.
-`model-connection-kept` rests on the engine sending a reset request again; its two other texts
-are where the engine decides that.
+installed engine). It lists every row as in force or left out, with each text that is not there
+exactly once. For a row that is left out, read the new code, then cut its texts anew, or delete
+the row when the engine no longer does that work. A text must hold no short name of a top-level
+function or class, because the engine's build gives those anew in every release.
 `test_kas_real_engine.py` asks the same of the pinned engine, so the pin's own pull request
 shows a row that fell out. Pinned by `test_kas_engine_edits_fabric.py` and
 `test_kas_engine_connections_fabric.py`.

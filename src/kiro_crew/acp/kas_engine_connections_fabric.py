@@ -10,14 +10,16 @@ closes an idle one after 390 seconds.
 default one, except that an idle connection is kept for 240 seconds. Before a message goes over
 a connection that was idle for more than 5 seconds, three things are made sure of:
 
-- It is not older than that by the wall clock. While a computer sleeps the clock behind a timer
-  stands still, and the service has closed the connection long before the timer is due.
+- It was idle for no more than 240 seconds by the wall clock, too. While a computer sleeps the
+  clock behind a timer stands still, and the service has closed the connection long before the
+  timer is due.
 - This computer still has the address the connection was opened from.
 - The server answers. The head of the request goes first, with ``Expect: 100-continue``, and
   the message follows when the server has said ``100``, one round trip later. A connection
   whose packets get lost says nothing, so after 2 seconds it is closed as reset, every other
   idle one with it, and the engine sends the request again over a new one, as it does whenever
-  a connection breaks. The server never had the message, so it cannot get it twice.
+  a connection breaks. The server never had the message, so it cannot get it twice. Few get
+  that far: the system probes a connection after 30 idle seconds, and closes a dead one.
 
 A server that has never said ``100`` may not know the question (an organization's own gateway,
 for one). Once it answers something else, or says nothing for the second time, it is not asked

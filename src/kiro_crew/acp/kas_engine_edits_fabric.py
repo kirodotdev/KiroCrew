@@ -11,10 +11,10 @@ runs it as shipped: slower, never wrong. No text may hold a name the engine's bu
 gives anew in every release (the short names of its top-level functions and classes),
 or the row would fall out with the next release for no reason.
 
-The preload says on the engine's stderr which rows are in force and which texts it did not
-find, and :func:`log_line` logs that: as a warning when a row is left out, otherwise at info
-level. ``kirocrew doctor`` prints the same from the file on disk, and so does, with the texts
-themselves::
+The preload says on the engine's stderr which rows are in force and which are left out, and
+:func:`log_line` logs that: as a warning when one is left out, otherwise at info level.
+``kirocrew doctor`` prints the same from the file on disk, and so does, with the texts that
+do not fit::
 
     python -m kiro_crew.acp.kas_engine_edits_fabric [acp-server.js]
 
@@ -368,8 +368,8 @@ def apply(argv: list[str]) -> list[str]:
 
 
 def log_line(line: str) -> None:
-    """Log *line* of an engine's stderr, whole, when the preload wrote it: as a warning when
-    something runs as shipped."""
+    """Log *line* of an engine's stderr, whole, when the preload wrote it: as a warning when a
+    change is left out or failed."""
     level, _, said = line.partition(" ")
     if said.startswith("kirocrew.engine.edits "):
         logger.log(logging.WARNING if level == "[WARN]" else logging.INFO, "%s", said)
