@@ -483,6 +483,10 @@ def test_a_subclass_loads_its_own_kind(home, monkeypatch):
 def test_a_shared_answer_publishes_what_a_build_publishes(home, monkeypatch):
     """A load that ends after a newer one can leave its older values published. Main
     puts that right at the next load, and so does a load that builds nothing."""
+    # One counter orders both values. A test that starts it again leaves the marks of
+    # earlier loads above it, and a publish below its mark is dropped.
+    monkeypatch.setattr(loader, "_CONFIG_TIMEZONE_TICKET", 0)
+    monkeypatch.setattr(loader, "_CONFIG_AUTOCOMPACT_TICKET", 0)
     _write(home, {"timezone": "Europe/Paris", "session": {"autocompact_pct": 42}})
     _shared()
     stale = KiroCrewConfig(timezone="Asia/Tokyo")
