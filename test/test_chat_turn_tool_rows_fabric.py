@@ -8,6 +8,7 @@ with the switch off and with it on.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import itertools
 import json
@@ -16,6 +17,7 @@ import re
 from collections.abc import Callable, Iterable
 from dataclasses import replace
 from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -37,6 +39,7 @@ from turn_harness import (
     run_turn,
 )
 
+from kiro_crew.acp._dispatch_parts.session_update_parser import parse_session_update
 from kiro_crew.acp.client import AcpProcessDied
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
@@ -47,8 +50,8 @@ from kiro_crew.acp.types import (
     EVENT_TOOL_RESULT,
     AcpEvent,
 )
-from kiro_crew.dashboard import chat_tool_data, run_clock, tool_rows_fabric
-from kiro_crew.dashboard.chat_turn import tool_rows
+from kiro_crew.dashboard import chat_runner, chat_tool_data, run_clock, tool_rows_fabric
+from kiro_crew.dashboard.chat_turn import file_change_shapes, file_change_v3, tool_rows
 from kiro_crew.dashboard.chat_utils_injected_rows import (
     _remove_queued_by_id,
     _reorder_queued_rows,
@@ -451,3 +454,123 @@ async def test_random_turns_end_the_same_with_the_switch_on_and_off(
         told.append(_told(await run_turn(script, slot=SlotSpec(rows=rows)), notes))
     walks, table = told
     assert table == walks
+
+
+# ── the files a call writes ─────────────────────────────────────────────────
+# A call that names no file to write makes no trip to a worker thread to look for one.
+
+_PATCH = "*** Begin Patch\n*** Update File: {}\n*** End Patch"
+#: What a call can send: the arguments of each write the snapshot function reads, those of calls
+#: that write nothing, and an argument that none of them has.
+_SENT: tuple[frozenset[str], ...] = (
+    *(shape for _path, shape in file_change_shapes._HARNESS_WRITE_SHAPES),
+    *(frozenset({key}) for key in file_change_shapes._PATCH_PARAM_KEYS),
+    file_change_v3._COMMANDLESS_WRITE_KEYS,
+    frozenset({"command", "path", "text", "oldStr", "newStr", "insertLine"}),
+    frozenset({"command", "timeout", "__tool_use_purpose"}),
+    frozenset({"path", "pattern", "limit"}),
+)
+_NAMES_A_FILE = {path for path, _shape in file_change_shapes._HARNESS_WRITE_SHAPES}
+_COMMANDS = ("git status", "view", "", 7, ["create"], *sorted(chat_runner._WRITE_COMMANDS))
+
+
+def _some_call(rng: random.Random, file: Path) -> AcpEvent:
+    """A frame of some call with *file*, which holds "old", wherever it names one, whole or with
+    arguments missing."""
+    path = rng.choice((str(file), file.name, f"~/{file.name}", "", 7))
+    drawn: dict[str, Any] = {"command": rng.choice(_COMMANDS), "oldStr": "old"}
+    drawn |= dict.fromkeys(_NAMES_A_FILE, path)
+    drawn |= dict.fromkeys(file_change_shapes._PATCH_PARAM_KEYS, _PATCH.format(path))
+    sent = sorted(rng.choice(_SENT))
+    keys = rng.sample(sent, rng.choice((len(sent), rng.randint(0, len(sent)))))
+    keys += ["of another tool"] if rng.random() < 0.1 else []
+    return AcpEvent(
+        kind=EVENT_TOOL_CALL,
+        raw_tool_params=(
+            {key: drawn.get(key, "text") for key in keys} if rng.random() < 0.8 else None
+        ),
+        tool_input=rng.choice(("", _PATCH.format(path))),
+        tool_kind=rng.choice(("", "edit", "execute")),
+        tool_input_redacted=rng.random() < 0.1,
+        mcp_server_name=rng.choice(("", "", "files")),
+        diff_path=rng.choice(("", "", str(file), file.as_uri())),
+        diff_old_text=rng.choice((None, "old")),
+    )
+
+
+def test_a_call_said_to_write_no_file_gives_no_snapshot(tmp_path) -> None:
+    file = tmp_path / "held.txt"
+    file.write_text("old", encoding="utf-8")
+    rng, passed, snapped = random.Random(1), 0, 0
+    for _ in range(4000):
+        call = _some_call(rng, file)
+        found = chat_runner._snapshot_tool_writes(call, str(tmp_path))
+        if tool_rows_fabric.writes_no_file(call):
+            assert found == [], call
+            passed += 1
+        snapped += bool(found)
+    assert passed > 500 and snapped > 500
+
+
+def _recorded_calls(frames: Path) -> list[AcpEvent]:
+    kept = ("tool_input", "tool_input_redacted", "tool_name", "mcp_server_name", "raw_params")
+    caches: dict[str, Any] = {f"{name}_cache": {} for name in (*kept, "shell")}
+    caches["cache_scope"] = "test"
+    events = []
+    for line in frames.read_text(encoding="utf-8").splitlines():
+        frame = json.loads(line)
+        if frame.get("method") == "session/update":
+            events += parse_session_update(frame["params"]["update"], **caches)
+    return [e for e in events if e.kind in (EVENT_TOOL_CALL, EVENT_TOOL_CALL_UPDATE)]
+
+
+def test_no_recorded_write_of_any_harness_is_passed_over(tmp_path) -> None:
+    passed, snapped = [], 0
+    for frames in sorted((Path(__file__).parent / "fixtures" / "acp_frames").rglob("*.jsonl")):
+        for call in _recorded_calls(frames):
+            found = chat_runner._snapshot_tool_writes(call, str(tmp_path))
+            snapped += bool(found)
+            if tool_rows_fabric.writes_no_file(call):
+                assert found == [], (frames, call)
+                passed.append(call)
+    assert snapped
+    shells = [call for call in passed if call.is_shell and call.raw_tool_params]
+    assert shells, "the recorded shell calls still go to a thread"
+
+
+@pytest.mark.asyncio
+async def test_only_a_call_that_writes_a_file_goes_to_a_thread_for_it(
+    tmp_path, monkeypatch, no_time_passes
+) -> None:
+    made, real, looked = tmp_path / "made.txt", asyncio.to_thread, []
+
+    def _to_thread(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        if func is chat_runner._snapshot_tool_writes:
+            looked[-1].append(args[0].tool_call_id)
+        return real(func, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "to_thread", _to_thread)
+    steps: list[Step] = [Do(lambda _ctx: made.unlink(missing_ok=True))]
+    shell = {"raw_tool_params": {"command": "git status"}, "tool_kind": "execute"}
+    read = {"raw_tool_params": {"path": str(made)}, "tool_kind": "read"}
+    write = {"command": "create", "path": str(made), "file_text": "a line"}
+    for call, sent in (
+        ("shell", shell),
+        ("read", read),
+        ("write", {"raw_tool_params": write, "tool_kind": "edit"}),
+    ):
+        steps += [_call(call, **sent), _call(call, **sent)]
+        steps[-1] = replace(steps[-1], kind=EVENT_TOOL_CALL_UPDATE)
+        if call == "write":
+            steps.append(Do(lambda _ctx: made.write_text("a line", encoding="utf-8") and None))
+        steps.append(_result(call, "done"))
+    told = []
+    for switch in "01":
+        monkeypatch.setenv(SWITCH, switch)
+        looked.append([])
+        record = await run_turn(TurnScript(events=[*steps, _text("All done."), _DONE]))
+        (change,) = record.rows("assistant")[-1]["meta"]["file_changes"]
+        assert (change["path"], change["after"]) == (str(made), "a line")
+        told.append(_told(record, []))
+    assert told[1] == told[0]
+    assert looked == [["shell", "shell", "read", "read", "write", "write"], ["write", "write"]]

@@ -1,5 +1,5 @@
-"""The rows of a running turn's chat that a tool call asks for, found without reading the whole
-chat: Runtime Fabric behaviour.
+"""What the frames of a tool call ask, answered without a walk over the whole chat or a trip to
+a worker thread that finds nothing: Runtime Fabric behaviour.
 
 Each frame of a tool call asks which rows of the chat hold the call's id, which of them the
 turn appended, and which tool rows still need a note of their backend session
@@ -151,3 +151,27 @@ def head_without_chunks(slot: Any, end: int) -> list[dict[str, Any]]:
     while start and row_mid(rows[start - 1]) != mids[-1]:
         start -= 1
     return rows[:start] + [row for row in rows[start:end] if row.get("role") != "chunk"]
+
+
+def writes_no_file(event: Any) -> bool:
+    """Whether the arguments of the call in *event* name no file it writes: the call then has no
+    snapshot, and ``_snapshot_tool_writes`` needs no worker thread to find that out.
+
+    A write is kiro-cli's (a ``command`` that writes or, where there is none, a text to replace
+    or a diff), another harness's (main's two readers know their arguments), or an edit that
+    sends its patch as bare text. Only the arguments are read, never the disk."""
+    from kiro_crew.dashboard import chat_runner
+
+    runner: Any = chat_runner  # it binds the names of its owners as it loads
+    params = event.raw_tool_params
+    if not isinstance(params, dict):
+        return bool(event.tool_kind != "edit")
+    command = params.get("command")
+    if isinstance(command, str) and command in runner._WRITE_COMMANDS:
+        return False
+    return not (
+        event.diff_path
+        or "oldStr" in params
+        or runner._harness_write_path(params)
+        or runner._patch_param_paths(params)
+    )

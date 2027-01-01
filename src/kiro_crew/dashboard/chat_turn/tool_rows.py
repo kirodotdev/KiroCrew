@@ -1025,7 +1025,13 @@ async def _write_tool_call(turn: _ChatTurn, event) -> None:
     # (authoritative) over a disk read which races with the write.
     # Offloaded: strReplace reconstruction reads the file from
     # disk, and a slow/hung filesystem must not stall the loop.
-    _file_snapshots = await asyncio.to_thread(_snapshot_tool_writes, event, _client_cwd(client))
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import tool_rows_fabric  # noqa: PLC0415 -- on only
+    _file_snapshots = (
+        []
+        if runtime_fabric_on() and tool_rows_fabric.writes_no_file(event)
+        else await asyncio.to_thread(_snapshot_tool_writes, event, _client_cwd(client))
+    )
     for _file_snapshot in _file_snapshots:
         _record_turn_snapshot(
             slot,
@@ -1289,8 +1295,12 @@ async def _on_tool_call_update(turn: _ChatTurn, event) -> None:
         # block (authoritative) over a disk read which races with
         # the write. Offloaded: reconstruction reads from disk and
         # a slow/hung filesystem must not stall the loop.
-        _file_snapshots_upd = await asyncio.to_thread(
-            _snapshot_tool_writes, event, _client_cwd(turn.client)
+        if runtime_fabric_on():
+            from kiro_crew.dashboard import tool_rows_fabric  # noqa: PLC0415 -- on only
+        _file_snapshots_upd = (
+            []
+            if runtime_fabric_on() and tool_rows_fabric.writes_no_file(event)
+            else await asyncio.to_thread(_snapshot_tool_writes, event, _client_cwd(turn.client))
         )
         for _file_snapshot_upd in _file_snapshots_upd:
             _record_turn_snapshot(
