@@ -32,13 +32,15 @@ from kiro_crew.security.shell_outer_words import SPAN, outer_readings
         ("cat <<'E'\nit's\nE\nls $(pwd) a", ["cat <<'E'\nit's\nE\nls _ a"]),
         ("ls \"$(cat <<'E'\nit's :)\nE\n)\" $(pwd) a", ["ls \"$(cat <<'E'\nit's :)\nE\n)\" _ a"]),
         ("cat <<E\n$(ls $(pwd) a)\nE", ["ls _ a"]),
-        # Nothing closes it: it runs to the end.
-        ("ls $(pwd a", ["ls _"]),
-        ("ls `pwd a", ["ls _"]),
     ],
 )
 def test_each_span_is_one_word(line, readings):
     assert outer_readings(line) == [r.replace("_", SPAN) for r in readings]
+
+
+@pytest.mark.parametrize("line", ["ls $(pwd", "ls `pwd a", 'ls "$(pwd" a', "ls $(dirname `pwd)"])
+def test_a_span_that_nothing_closes_is_not_read(line):
+    assert outer_readings(line) is None
 
 
 def test_spans_that_nest_too_deep_are_not_read():

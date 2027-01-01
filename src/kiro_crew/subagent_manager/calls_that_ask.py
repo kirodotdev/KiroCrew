@@ -124,12 +124,6 @@ _BY_SUBCOMMAND: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     )
     for name in names.split()
 }
-#: What ``gcloud`` and ``az`` call it, after any number of groups (``gcloud compute instances``).
-_CLOUD_DOES = re.compile(
-    r"(?:access|activate|add|build|builds|call|cat|config|connect|copy|cp|create|describe|disable|enable"
-    r"|export|get|import|invoke|info|init|list|logs?|login|ls|print|query|read|reset|restart|run|scp"
-    r"|search|set|show|ssh|start|submit|tail|test|unset|update|version|wait)(?:-[a-z-]+)?"
-)
 #: Programs whose words name files or text, so no word of theirs is a program or a subcommand
 #: (``mkdir -p build/ssh``), but for what :func:`_options_ask` reads.
 _TAKES_NAMES = frozenset(
@@ -711,10 +705,9 @@ def _line_asks(line: str, depth: int, folder: str = "") -> bool:
     if depth > _MAX_NESTING:
         return True
     here = _PWD.sub(".", _folded(line))
-    filled = outer_readings(here)
-    if filled is None:
+    if outer_readings(_folded(line)) is None:
         return True
-    readings = dict.fromkeys((line, here, *filled))
+    readings = dict.fromkeys((line, here, *(outer_readings(here) or ())))
     return any(_reading_asks(_folded(_as_switches(r, folder)), depth) for r in readings)
 
 
@@ -842,26 +835,21 @@ def _command_asks(words: list[str], stdin: list[str], fed: bool, depth: int) -> 
         return False
     if name in _BY_SUBCOMMAND and _hides_its_subcommand(name, rest):
         return True
-    return any(_does(w) or _ADDRESS.match(w) for w in rest)
+    return any(w.lower().partition("-")[0] in _VERBS or _ADDRESS.match(w) for w in rest)
 
 
 def _hides_its_subcommand(name: str, rest: list[str]) -> bool:
-    """Whether the shell fills in the subcommand of the program *name* in *rest*."""
+    """Whether the shell fills in the subcommand of the program *name* in *rest*: the first word
+    that is no option, no value of one and no group. One further on (``gcloud run services $X``)
+    is left to the engine's check."""
     takes_value, groups = _BY_SUBCOMMAND[name]
     before = ""
     for word in rest:
         is_value, before = before in takes_value, word
         if is_value or word[:1] == "-" or word in groups:
             continue
-        if _is_filled(word):
-            return True
-        if name not in ("az", "gcloud") or _CLOUD_DOES.fullmatch(word) or _does(word):
-            return False
+        return _is_filled(word)
     return False
-
-
-def _does(word: str) -> bool:
-    return word.lower().partition("-")[0] in _VERBS
 
 
 def _is_filled(word: str) -> bool:
@@ -1267,7 +1255,7 @@ def _git_does(subcommand: str, rest: list[str]) -> bool:
 
 
 #: A query that starts with what the shell fills in. One with a value of the shell in it is read.
-_GH_QUERY = re.compile(r"(?:-[fF]=?|--(?:raw-)?field=)?query=[$`_]")
+_GH_QUERY = re.compile(r"(?:-[fF]=?|--(?:raw-)?field=)?query=\s*[$`_]")
 
 
 def _gh_asks(words: list[str]) -> bool:

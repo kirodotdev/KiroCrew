@@ -681,8 +681,7 @@ def test_the_words_after_a_filled_in_word_belong_to_its_command(command, word):
         "docker -D {} web",
         "docker container {} web",
         "gcloud {} x",
-        "gcloud compute instances {} x",
-        "az group {} -n x",
+        "az --subscription a {} -n x",
         "dnf -y {} x",
         "git stash {}",
         "git remote {} origin",
@@ -692,6 +691,7 @@ def test_the_words_after_a_filled_in_word_belong_to_its_command(command, word):
         "gh api --method={} repos/a/b/issues/1",
         "gh api graphql -f query={}",
         "gh api graphql -fquery={}",
+        "gh api graphql -f query=' \n'{}",
         "gh api graphql --raw-field=query={}",
     ],
 )
@@ -858,6 +858,8 @@ def test_a_command_too_long_or_too_deep_to_read_asks():
         line = "bash -c " + __import__("shlex").quote(line)
     assert command_asks(line)
     assert command_asks("ls " + "$(ls " * 9 + ")" * 9)
+    assert command_asks("ls " + "$(dirname " * 8 + "$(pwd)" + ")" * 8)
+    assert command_asks("ls $(pwd")
 
 
 @pytest.mark.parametrize(

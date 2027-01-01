@@ -2874,7 +2874,7 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
   or backtick span (#31979), and its readers depend on that. `outer_readings(command)` gives
   the line, and each line inside a span, with every unquoted span as
   the character `SPAN` (`git -C $(pwd) status` gives `git -C SPAN status`), or `None` when they nest more than
-  eight deep. `calls_that_ask` reads both.
+  eight deep or nothing closes one. `calls_that_ask` reads both.
 - `rm_floor.py` — the recursive-force `rm` floor behind the two `local-destructive-rm-rf-*`
   catalog rows (see *Recursive-force `rm` floor* below). It imports `shell_commands.py` for
   the command split, `shell_normalizer.py` for unquoting and the program basename, and
@@ -6669,7 +6669,8 @@ tell is left to the engine's check alone, as every call of the chat itself is. T
 - data in the address that Kiro Agent's own fetch tool opens (that tool asks nobody, with
   the mode on or off), or in a name that a program looks up (a host, a package, an image),
 - a name in inline code that is put together from pieces,
-- an option that a variable holds (`git branch "$X" a`),
+- an option that a variable holds (`git branch "$X" a`), and a subcommand further on than
+  the first that the shell fills in (`gcloud run services $X`),
 - a folder that the shell kept from an earlier call.
 
 What must never run needs a deny rule.

@@ -25,7 +25,8 @@ _ESCAPED = re.compile(r"\\([$`\\])")
 
 def outer_readings(command: str) -> "list[str] | None":
     """*command*, and each command line inside a span of it, with every unquoted span as
-    :data:`SPAN`: only those that have one. ``None`` when spans nest too deep to be read.
+    :data:`SPAN`: only those that have one. ``None`` when that cannot be read: spans nest too
+    deep, or nothing closes one.
 
     ``git -C $(pwd) status`` gives ``git -C SPAN status``. A double-quoted span is one word
     for the reader already, so it stays, and only the line inside it is read here.
@@ -36,6 +37,8 @@ def outer_readings(command: str) -> "list[str] | None":
         inner: list[str] = []
         for line in lines:
             reading = _one_reading(line, inner)
+            if reading is None:
+                return None
             if reading != line:
                 readings.append(reading)
         if not inner:
@@ -44,8 +47,9 @@ def outer_readings(command: str) -> "list[str] | None":
     return None
 
 
-def _one_reading(line: str, inner: "list[str]") -> str:
-    """*line* with its own unquoted spans as :data:`SPAN`; the text of each span joins *inner*."""
+def _one_reading(line: str, inner: "list[str]") -> "str | None":
+    """*line* with its own unquoted spans as :data:`SPAN`; the text of each span joins *inner*.
+    ``None`` when nothing closes one."""
     if "$(" not in line and "`" not in line and "<(" not in line and ">(" not in line:
         return line
     seen = _without_bodies(line, inner)
@@ -64,13 +68,17 @@ def _one_reading(line: str, inner: "list[str]") -> str:
                 continue  # escaped, or in single quotes
             if step.char == "`":
                 close = _shell._backtick_closer(seen, at + 1)
-                end, stop = (close + 1, close) if close >= 0 else (len(line), len(line))
-                inner.append(_ESCAPED.sub(r"\1", line[at + 1 : stop]))
+                if close < 0:
+                    return None
+                end = close + 1
+                inner.append(_ESCAPED.sub(r"\1", line[at + 1 : close]))
             elif seen.startswith("(", at + 1) and (step.char == "$" or live and step.char in "<>"):
                 # bash reads the inside from an unquoted start, also within double quotes
                 size, proven, _read = _commands._reader_close(seen[at + 2 :])
-                end = at + 2 + size if proven else len(line)
-                inner.append(line[at + 2 : end - proven])
+                if not proven:
+                    return None
+                end = at + 2 + size
+                inner.append(line[at + 2 : end - 1])
             else:
                 continue
             if live:
