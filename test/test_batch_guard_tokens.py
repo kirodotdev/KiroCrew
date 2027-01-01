@@ -81,6 +81,75 @@ def test_a_token_is_an_id_a_write_could_quote(text, expected):
     assert _guard().tokens_of(text) == expected
 
 
+#: One text per kind of id, and the token it holds.
+_IDS = {
+    "sha": (_SHA, _SHA),
+    "item": ("it_9fc6cc99", "it_9fc6cc99"),
+    "session": ("chat-4046-1793158739", "chat-4046-1793158739"),
+    "artifact": ("art_b81c953fa16a", "art_b81c953fa16a"),
+    "hash-number": ("#1630", "1630"),
+    "pull-path": ("pull/1630", "1630"),
+    "run-id": ("40590558983", "40590558983"),
+    "gh-command": ("gh pr merge 1630", "1630"),
+}
+#: Text written against an id with no blank between them, by script.
+_NEIGHBOURS = {
+    "chinese": "\u4fee\u590d",
+    "japanese": "\u30de\u30fc\u30b8",
+    "korean": "\ubcd1\ud569",
+    "accented": "\u00e9",
+    "fullwidth-digit": "\uff17",
+    "emoji": "\U0001f680",
+}
+
+
+@pytest.mark.parametrize("encodings", [0, 1, 2], ids=["raw", "json", "json-in-json"])
+@pytest.mark.parametrize("script", _NEIGHBOURS)
+@pytest.mark.parametrize("kind", _IDS)
+def test_an_id_is_found_against_text_of_any_script(kind, script, encodings):
+    written, token = _IDS[kind]
+    near = _NEIGHBOURS[script]
+    for text in (near + written, written + near, near + written + near):
+        for _ in range(encodings):
+            text = json.dumps([text])
+        assert _guard().tokens_of(text) == {token}, text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (rf"deployed\u2014{_SHA}", {_SHA}),
+        (rf"\u00E9{_SHA}\u00e9", {_SHA}),
+        # Go's encoder escapes ``&``, ``<`` and ``>``.
+        (r"gh pr merge --squash 1630\u0026\u0026date", {"1630"}),
+        (rf"\u003c{_SHA}\u003e", {_SHA}),
+        # Cut short, or not hex: no escape, so it still hides the id.
+        (rf"{_SHA} \u20", {_SHA}),
+        (rf"\u20xy{_SHA}", set()),
+    ],
+    ids=["dash", "hex-case", "shell-and", "angle-brackets", "cut-short", "not-hex"],
+)
+def test_a_unicode_escape_counts_as_the_character_it_names(text, expected):
+    assert _guard().tokens_of(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # "Closed 12 issues on 1 January 2027 at 08:15."
+        "2027\u5e741\u67081\u65e508:15\u5173\u95ed12\u4e2a\u95ee\u9898",
+        # A CSS colour and a word made of hex letters.
+        "\u80cc\u666f#00ff7f\u6539\u4e3adecade",
+        # Behind an option this names a branch, as ``1155-fix-login`` does.
+        "gh pr merge --squash 1155\u4fee\u590d",
+    ],
+    ids=["date", "colour", "branch"],
+)
+def test_numbers_and_words_in_chinese_prose_are_not_tokens(text):
+    assert _guard().tokens_of(text) == set()
+    assert _guard().tokens_of(json.dumps([text])) == set()
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -198,6 +267,27 @@ def test_a_report_naming_a_sha_only_a_same_batch_read_returned_is_refused():
     reason = window.refusal_for("w", guard.WRITE)
     assert reason is not None
     assert _SHA[:12] in reason
+
+
+@pytest.mark.parametrize("ascii_json", [True, False])
+@pytest.mark.parametrize(
+    "lead", ["head ", "\u63d0\u4ea4", "\u2014"], ids=["blank", "chinese", "dash"]
+)
+def test_the_verdict_on_a_sha_does_not_depend_on_the_text_before_it(lead, ascii_json):
+    guard = _guard()
+    window = _window()
+    note = json.dumps({"note": lead + _SHA}, ensure_ascii=ascii_json)
+    # A guess: only a read of the write's own batch returns the sha.
+    window.dispatched("r1", guard.READ, "session_ledger_read")
+    window.dispatched("w1", guard.WRITE, text=note)
+    window.settled("r1", note)
+    assert window.refusal_for("w1", guard.WRITE) is not None
+    window.settled("w1")
+    # The read has shown it by the next batch, so quoting it is no guess.
+    window.next_step()
+    window.dispatched("r2", guard.READ, "git status")
+    window.dispatched("w2", guard.WRITE, text=_report(f"head {_SHA}"))
+    assert window.refusal_for("w2", guard.WRITE) is None
 
 
 def test_a_token_the_write_shares_with_its_peers_arguments_is_not_unseen():
@@ -803,6 +893,40 @@ def test_a_time_glued_to_a_word_cut_by_an_update_boundary_is_learned(framed):
     window.settled("r0")
     assert "12:34:56" in _learned(window)
     assert _learned(window) == _whole_scan(guard, *updates)
+
+
+@pytest.mark.parametrize("ascii_json", [True, False])
+def test_chinese_output_streamed_in_two_updates_learns_what_whole_reads_do(ascii_json):
+    # Wherever the first update stops, the second one resumes inside a run of
+    # ideographs or escapes: the ids behind it are neither skipped nor joined
+    # to what is left of an escape.
+    guard = _guard()
+    sha256 = "9c0d" * 16
+    filler = "\u90e8\u7f72\u5b8c\u6210" * 20
+    text = json.dumps(
+        [f"{filler}{_SHA}{filler}{sha256}\u5728 08:15:30\u5f00\u59cb{filler}it_9fc6cc99"],
+        ensure_ascii=ascii_json,
+    )
+    assert _whole_scan(guard, text) == {_SHA, sha256, "08:15:30", "it_9fc6cc99"}
+    for stop in range(1, len(text)):
+        window = _window()
+        window.dispatched("r0", guard.READ, "cat deploy.log")
+        window.printed("r0", text[:stop])
+        window.printed("r0", text)
+        assert _learned(window) == _whole_scan(guard, text[:stop], text), stop
+
+
+def test_model_text_split_anywhere_around_an_escape_still_shows_a_long_id():
+    # A sha256 fills the 64 characters kept from the last chunk, so an escape in
+    # front of it is what the cut falls into.
+    guard = _guard()
+    sha256 = "9c0d" * 16
+    text = json.dumps(["\u90e8\u7f72" * 10 + sha256 + "\u3002"])
+    for stop in range(1, len(text)):
+        window = _window()
+        guard.note_text(window, text[:stop])
+        guard.note_text(window, text[stop:])
+        assert sha256 in window._next, stop
 
 
 def test_a_sha_split_across_two_streamed_text_chunks_is_seen():

@@ -78,6 +78,7 @@ from kiro_crew.acp._dispatch_parts.tool_call_provenance import (
 )
 from kiro_crew.acp.batch_guard_tokens import (
     MAX_SCANNED_TEXT_CHARS,
+    WORD_CHARS,
     is_hex,
     is_minted,
     json_pr_numbers,
@@ -676,12 +677,18 @@ def _resume_at(text: str, end: int, stop: int) -> tuple[int, int]:
     an escape such as ``\\n``) is kept; times are read from there, as one can be
     glued to a word (``..._at_12:34:56``). Tokens are read from past a word cut
     there at its front, so its tail is not read as a token of its own: when it
-    runs past *end*, it is longer than any token on every read."""
+    runs past *end*, it is longer than any token on every read. Both move back to
+    the front of a ``\\uXXXX`` escape they would cut, as what is left of one
+    (``014`` of ``\\u2014``) would be read as the start of the id after it."""
     back = end - _CHUNK_TAIL_CHARS - 2
     if back <= 0:
         return 0, 0
+    # Five characters follow the backslash of an escape.
+    backslash = text.rfind("\\", max(0, back - 5), back)
+    if backslash >= 0 and text[backslash + 1] == "u":
+        back = backslash
     start = back
-    while start < stop and (text[start].isalnum() or text[start] == "_"):
+    while start < stop and text[start] in WORD_CHARS:
         start += 1
     return back, start
 
@@ -1121,7 +1128,8 @@ class BatchWindow:
         if not self._feeds():
             return
         joined = self._tail + text
-        self._tail = joined[-_CHUNK_TAIL_CHARS:]
+        keep_from, _ = _resume_at(joined, len(joined), len(joined))
+        self._tail = joined[keep_from:]
         # Text written while no call is open composes the next batch.
         bucket = self._pending if self._open else self._next
         new = self._scanned(joined) - bucket

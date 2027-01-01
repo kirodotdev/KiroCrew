@@ -15,10 +15,12 @@ characters that cannot be part of a token, and each piece is tested with
 from __future__ import annotations
 
 import json
+import string
 from typing import Any
 
 __all__ = [
     "MAX_SCANNED_TEXT_CHARS",
+    "WORD_CHARS",
     "is_hex",
     "is_minted",
     "json_pr_numbers",
@@ -42,15 +44,14 @@ _HEX_CHARS = frozenset("0123456789abcdef")
 _HEX_ANY_CASE = frozenset("0123456789abcdefABCDEF")
 _LETTERS = frozenset("abcdefABCDEF")
 _DIGITS = frozenset("0123456789")
+#: What the words of a token are made of. No token holds a non-ASCII letter, so
+#: text in any script ends the word next to it.
+WORD_CHARS = frozenset(string.ascii_letters + string.digits + "_")
 #: Characters that join the parts of one token (``chat-1-2``, ``pull/7``, ``#7``).
 _JOINERS = "-/#"
 #: Every other ASCII character that is not a word character ends a piece.
 _SPLIT = str.maketrans(
-    {
-        chr(c): " "
-        for c in range(128)
-        if not (chr(c).isalnum() or chr(c) == "_" or chr(c) in _JOINERS)
-    }
+    {chr(c): " " for c in range(128) if chr(c) not in WORD_CHARS and chr(c) not in _JOINERS}
 )
 #: ``gh pr <verb> <n>``: the verbs whose operand is a PR number.
 _GH_PR_VERBS = frozenset({"merge", "edit", "comment", "ready", "close", "review", "view", "checks"})
@@ -111,22 +112,40 @@ _GH_PR_WINDOW_CHARS = 256
 _REST_PR_PATH_WORDS = frozenset({"pulls", "issues"})
 
 
-def _is_word_char(char: str) -> bool:
-    return char.isalnum() or char == "_"
-
-
 def _ascii_digits(text: str, low: int, high: int) -> bool:
     """Whether *text* is *low* to *high* ASCII digits."""
     return low <= len(text) <= high and text.isascii() and text.isdigit()
 
 
+def _decode_unicode_escapes(text: str) -> str:
+    """*text* with every complete ``\\uXXXX`` replaced by the character it names.
+    The two halves of a surrogate pair stay two characters, which is enough to
+    end a word. A Windows path such as ``C:\\u1234ab`` is decoded too, since
+    nothing in the text says whether it was JSON-encoded."""
+    parts = []
+    copied = 0
+    at = text.find("\\u")
+    while at >= 0:
+        after = at + 2
+        digits = text[after : after + 4]
+        if len(digits) == 4 and _HEX_ANY_CASE.issuperset(digits):
+            after += 4
+            parts += (text[copied:at], chr(int(digits, 16)))
+            copied = after
+        at = text.find("\\u", after)
+    parts.append(text[copied:])
+    return "".join(parts)
+
+
 def _plain(text: str) -> str:
     """*text*, bounded, with JSON string escapes for line breaks and tabs read as
-    blanks and escaped quotes read as quotes: a JSON-encoded result keeps
-    ``abc1234\\ndef5678`` as one run of word characters, which would hide the
-    second id, and turns ``"pr": 1742`` into ``\\"pr\\": 1742``."""
+    blanks, escaped quotes read as quotes and ``\\uXXXX`` read as its character: a
+    JSON-encoded result keeps ``abc1234\\ndef5678`` as one run of word characters,
+    which would hide the second id, puts the word ``u2014`` in front of an id that
+    follows a dash, and turns ``"pr": 1742`` into ``\\"pr\\": 1742``."""
     text = text[:MAX_SCANNED_TEXT_CHARS]
     if "\\" in text:
+        text = _decode_unicode_escapes(text)
         text = text.replace("\\n", " ").replace("\\r", " ").replace("\\t", " ")
         text = text.replace('\\"', '"')
     return text
@@ -135,16 +154,8 @@ def _plain(text: str) -> str:
 def _pieces(text: str) -> list[str]:
     """*text* split on every character that cannot be part of a token. A piece
     keeps the joiners ``-``, ``/`` and ``#``."""
-    pieces = []
-    for piece in text.translate(_SPLIT).split():
-        if piece.isascii():
-            pieces.append(piece)
-        else:
-            # Non-ASCII punctuation ends a piece too; non-ASCII letters do not.
-            pieces.extend(
-                "".join(c if _is_word_char(c) or c in _JOINERS else " " for c in piece).split()
-            )
-    return pieces
+    # Encoding turns each non-ASCII character into "?", which _SPLIT blanks.
+    return text.encode("ascii", "replace").decode("ascii").translate(_SPLIT).split()
 
 
 def _hex_token(word: str) -> str:
@@ -206,7 +217,7 @@ def _piece_tokens(piece: str, out: set[str], hash_numbers: bool = True) -> None:
 
 def _leading_word(text: str) -> str:
     end = 0
-    while end < len(text) and _is_word_char(text[end]):
+    while end < len(text) and text[end] in WORD_CHARS:
         end += 1
     return text[:end]
 
@@ -263,7 +274,7 @@ def _gh_pr_numbers(text: str, out: set[str]) -> None:
     number are skipped (:func:`_gh_pr_operand`)."""
     at = text.find("gh pr ")
     while at >= 0:
-        if at == 0 or not _is_word_char(text[at - 1]):
+        if at == 0 or text[at - 1] not in WORD_CHARS:
             end = at + 6 + _GH_PR_WINDOW_CHARS
             verb, space, rest = text[at + 6 : end].partition(" ")
             if space and verb in _GH_PR_VERBS:
