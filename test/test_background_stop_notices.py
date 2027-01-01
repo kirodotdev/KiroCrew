@@ -650,11 +650,10 @@ async def test_the_memory_guards_stop_note_is_the_chats_notice_and_who_stopped_i
     await stop_notices.tell_model_guard_stop(provider, SID, notice)
     assert [m for m, _p in provider.calls] == [bt.METHOD_STEER]
     note = provider.notes()[0]
-    # The notice, then the two fixed sentences: nothing the chat was not shown.
+    # The notice, with its own ways on, then who stopped it: nothing the chat was not shown.
     assert note == (
         f"[notification/warning] {notice} No person asked for this stop: Kiro Crew's memory "
-        'guard made it, even where an end notice gives `stopReason="user"`. Run it again '
-        "only with fewer jobs at once."
+        'guard made it, even where an end notice gives `stopReason="user"`.'
     )
     assert provider.calls[0][1]["messageId"].startswith(bt.NOTE_ID_PREFIX)
 

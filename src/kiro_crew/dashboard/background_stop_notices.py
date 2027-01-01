@@ -63,7 +63,7 @@ _STOP_NOTE = (
 )
 _GUARD_STOP_NOTE = (
     "{notice} No person asked for this stop: Kiro Crew's memory guard made it, even where an "
-    'end notice gives `stopReason="user"`. Run it again only with fewer jobs at once.'
+    'end notice gives `stopReason="user"`.'
 )
 _STOP_FAILED_NOTE = "Kiro Crew could not stop {jobs}: {still_runs}. Do not report {it} as stopped."
 _STOP_UNCONFIRMED_NOTE = (
