@@ -21,10 +21,12 @@ dead (:func:`grant_needs_auth`).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import logging
 import threading
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, TypeVar
 
 logger = logging.getLogger(__name__)
@@ -39,13 +41,54 @@ _REASON_DEAD = "A {slug} tool call was refused. The saved sign-in no longer work
 _REASON_ABSENT = "A {slug} tool call was refused. No sign-in is saved for it."
 
 _dead_lock = threading.Lock()
-#: Registry slug -> vault revision of the grant the proxy found dead, kept in
-#: gateway memory only.
-#: shortcut: a gateway restart forgets it, so until the next refused call the card
-#: reads that grant as connected; persist it if reports show that case.
+#: Grant key -> vault revision of the grant the proxy found dead. Also saved in
+#: :func:`_marks_dir`, so a gateway restart keeps the mark; this copy still holds
+#: one the disk refused.
 _dead: dict[str, str] = {}
 #: ``(slot key, slug)`` -> the lock one raise for that chat and provider holds.
 _raise_locks: dict[tuple[str, str], asyncio.Lock] = {}
+
+
+def _marks_dir() -> Path:
+    """Where the marks outlive the gateway process, one empty file each.
+
+    The name holds the grant key and the refused vault revision, never a token. A
+    mark is only ever added or removed whole, so gateways that share the data home
+    never write over, or clean up, a newer mark of each other's.
+    """
+    from kiro_crew.config.loader import data_home
+
+    return data_home() / "connections" / "refused-grants"
+
+
+def _saved_marks(slug: str) -> set[str]:
+    """The revisions the disk marks refused for *slug*, by any gateway. Blocking."""
+    try:
+        return {path.name.removeprefix(f"{slug}.") for path in _marks_dir().glob(f"{slug}.*")}
+    except OSError:
+        return set()
+
+
+def _marks_of(slug: str) -> set[str]:
+    """Every revision marked refused for *slug*; one not stored now says nothing. Blocking."""
+    return _saved_marks(slug) | ({_dead[slug]} if slug in _dead else set())
+
+
+def any_marked() -> bool:
+    """Whether any grant is marked refused, so a listing can skip the per-row reads. Blocking."""
+    try:
+        return bool(_dead) or any(_marks_dir().iterdir())
+    except OSError:
+        return False
+
+
+def _save_mark(slug: str, revision: str) -> None:
+    """Save the mark. Blocking. Never raises: unsaved, it lasts as long as the process."""
+    try:
+        _marks_dir().mkdir(parents=True, exist_ok=True)
+        (_marks_dir() / f"{slug}.{revision}").touch(mode=0o600)
+    except OSError:
+        logger.warning("could not save the refused mark of the %s sign-in", slug, exc_info=True)
 
 
 def grant_revision(slug: str) -> str | None:
@@ -73,9 +116,11 @@ def note_dead_grant(
     with _dead_lock:
         stored = grant_revision(slug)
         marked = stored == revision
-        first = marked and _dead.get(slug) != revision
+        first = marked and revision not in _marks_of(slug)
         if marked:
             _dead[slug] = revision
+            # Again on a repeated refusal: the disk may have taken no write then.
+            _save_mark(slug, revision)
     if changed is not None and (first or stored is None):
         changed()
     return marked
@@ -119,10 +164,13 @@ async def mark_dead_grant(slug: str, revision: str | None) -> bool:
 def _forget_dead_grant(slug: str, changed: Callable[[], object]) -> None:
     """Drop *slug*'s mark if its grant was replaced or removed. Blocking."""
     with _dead_lock:
-        dead = _dead.get(slug)
-        if dead is None or grant_revision(slug) == dead:
+        marks = _marks_of(slug)
+        if not marks or grant_revision(slug) in marks:
             return
-        del _dead[slug]
+        _dead.pop(slug, None)
+        for revision in marks:
+            with contextlib.suppress(OSError):
+                (_marks_dir() / f"{slug}.{revision}").unlink()
     changed()
 
 
@@ -137,8 +185,8 @@ def grant_needs_auth(slug: str) -> bool:
     A fresh sign-in writes a new revision, so it never reads as dead.
     """
     with _dead_lock:
-        dead = _dead.get(slug)
-    return dead is not None and grant_revision(slug) == dead
+        marks = _marks_of(slug)
+    return bool(marks) and grant_revision(slug) in marks
 
 
 def _connectable(slug: str) -> bool:
