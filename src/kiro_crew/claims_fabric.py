@@ -25,6 +25,7 @@ from kiro_crew.chat_sandbox_floor import ChatBelowSandboxFloor, refuse_below_flo
 from kiro_crew.fabric_engine_capacity import ANYONE, ThrottleKey
 from kiro_crew.messaging.link import canonical_key
 from kiro_crew.runtime_ownership import table
+from kiro_crew.session_allocation import SpeculativeResumeRefused
 from kiro_crew.session_parts.policy import BACKGROUND_AGENT, BACKGROUND_KEY
 from kiro_crew.start_priority import StartPriority
 
@@ -81,6 +82,26 @@ def end_turn_claim(task: "asyncio.Task[Any] | None", key: str) -> None:
     budget_key = canonical_key(key)
     if _took(task, budget_key, -1):
         AGENT_BUDGET.release(budget_key)
+
+
+def _is_early_start(task: "asyncio.Task[Any] | None") -> bool:
+    """Whether *task* is a chat's early start, made before the chat's first turn.
+
+    Asked of the start, not read off ``speculative``: a compaction's restart and a Run
+    click claim with that too, and no turn would open the session in their place."""
+    from kiro_crew.dashboard.chat_runner import eager_spawn_is_starting
+
+    return task is not None and eager_spawn_is_starting(task)
+
+
+def _turn_claims(key: str) -> bool:
+    """Whether a running task that is no early start has a claim on *key*: the chat's turn
+    opens the session, or has it open."""
+    budget_key = canonical_key(key)
+    return any(
+        taken.get(budget_key) and not task.done() and not _is_early_start(task)
+        for task, taken in list(_TAKEN.items())
+    )
 
 
 def _live_session(manager: Any, key: str) -> bool:
@@ -162,11 +183,12 @@ async def _budget_claim(
     cold_start: Callable[[], bool] = lambda: True,
     person_placement: bool = False,
     throttle: Callable[[], Awaitable[ThrottleKey]] | None = None,
+    or_raise: Exception | None = None,
 ) -> AsyncIterator[StartPriority]:
     """Hold *key*'s agent-budget claim for a ``get_or_create`` or task-session open.
 
-    Waits in line first. A claim that fails gives its count back; one that
-    succeeds keeps it until :func:`release`. A retry the same task makes inside
+    Waits in line first, or raises *or_raise* there. A claim that fails gives its count
+    back; one that succeeds keeps it until :func:`release`. A retry the same task makes inside
     the claim (``_BUDGET_CLAIM``) is part of it and counts nothing while the task still
     holds a count it took (``_TAKEN``); once a reset ended it (:func:`end_turn_claim`), it
     claims again. Yields the
@@ -234,6 +256,7 @@ async def _budget_claim(
             lean=lean,
             own_engine=own_engine,
             throttle=who,
+            or_raise=or_raise,
         )
     if task is not None and not _TAKEN.get(task):  # a claim inside a turn keeps its level
         person = priority == PRIORITY_PERSON
@@ -301,6 +324,10 @@ async def _get_or_create_held(
                 # idle end), and after a failed boot start on any other: through the
                 # same path the boot uses, so it keeps its start stamping.
                 await manager._ensure_background(start_priority=start_priority)
+        # A turn that claims after this look joins the early start: the allocation has its
+        # announcement (``speculative_starts``) before that turn looks for one.
+        if speculative and _is_early_start(asyncio.current_task()) and _turn_claims(key):
+            raise SpeculativeResumeRefused(key)
         provider, is_new, resumed = await manager._allocation_boundary().get_or_create(
             key,
             agent=agent,
@@ -353,14 +380,25 @@ async def get_or_create(
     """``claims.get_or_create`` with the switch on, after its idle-compaction cancel: the
     key's agent-budget slot first (:func:`_budget_claim`), so a claim waiting in line
     holds no session; ``release`` ends it. A conductor's own start is raised to
-    FOREGROUND by its claim, and ``focus_resume`` takes a person's engine."""
+    FOREGROUND by its claim, and ``focus_resume`` takes a person's engine.
+
+    A chat opens one session and stands in the line once, so its early start leaves the
+    session to the chat's turn (``SpeculativeResumeRefused``) where that turn already
+    claims, and where the start would wait in the line with no person about to wait on it."""
+    start_priority = kwargs.pop("start_priority")
+    waits = (
+        start_priority is StartPriority.FOREGROUND
+        or kwargs["focus_resume"]
+        or not (kwargs["speculative"] and _is_early_start(asyncio.current_task()))
+    )
     async with _budget_claim(
         key,
-        kwargs.pop("start_priority"),
+        start_priority,
         kwargs.get("backend_override"),
         cold_start=lambda: not _live_session(manager, key),
         person_placement=kwargs["focus_resume"],
         throttle=lambda: claim_throttle(manager, key, kwargs.get("backend_override")),
+        or_raise=None if waits else SpeculativeResumeRefused(key),
     ) as start_priority:
         try:
             opened = await _get_or_create_held(

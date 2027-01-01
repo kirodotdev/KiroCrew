@@ -467,13 +467,18 @@ class AgentBudget(ThrottleLine):
         warm = sum(mb for _at, mb in self._warm.values()) + sum(mb for _at, mb in self._warm_founds)
         return max(0, int((free * SESSION_COST_MB - warm) // SESSION_COST_MB))
 
+    @property
+    def waiting(self) -> int:
+        """How many sessions wait in the line, each once however many claims it has there."""
+        return len({waiter.key for waiter in self._waiters})
+
     def state(self) -> dict[str, Any]:
         """A snapshot for status reads: counts only, never a key."""
         return {
             "limit": self._limit,
             "in_use": self.in_use,
             "active_keys": len(self._held),
-            "waiting": len(self._waiters),
+            "waiting": self.waiting,
             "lean_held": self._lean_held,
             "overdrawn": sum(1 for held in list(self._held.values()) if held.overdraft),
             "enabled": self.enabled,
@@ -729,6 +734,7 @@ class AgentBudget(ThrottleLine):
         lean: float = False,
         own_engine: "OwnEngine" = False,
         throttle: ThrottleKey = ANYONE,
+        or_raise: Exception | None = None,
     ) -> None:
         """Hold *key*'s slot (or count another claim on it), waiting in line if full.
 
@@ -741,6 +747,7 @@ class AgentBudget(ThrottleLine):
         a callable is asked each time the claim is weighed, so a claim is priced when it
         is granted (:func:`_engine`). *throttle*: whose rate limit the turn will run
         under, as far as the caller knows (:meth:`bind_throttle` says the rest).
+        *or_raise*: raised instead of waiting in the line, and the claim leaves nothing.
         """
         await self.reserve(
             key,
@@ -750,6 +757,7 @@ class AgentBudget(ThrottleLine):
             lean=lean,
             own_engine=own_engine,
             throttle=throttle,
+            or_raise=or_raise,
         )
 
     async def reserve(
@@ -762,6 +770,7 @@ class AgentBudget(ThrottleLine):
         lean: float = False,
         own_engine: "OwnEngine" = False,
         throttle: ThrottleKey = ANYONE,
+        or_raise: Exception | None = None,
     ) -> None:
         """Hold up to *slots* slots for *key*: what is free when one is, at least one."""
         key = canonical_key(key)
@@ -815,6 +824,9 @@ class AgentBudget(ThrottleLine):
             over = _Held(1, weight=weight, overdraft=True, throttle=throttle)
             self._grant(key, _priced(over, own_engine))
             return
+        if or_raise is not None:
+            self._drop_marks(key)
+            raise or_raise
         loop = asyncio.get_running_loop()
         future: asyncio.Future[None] = loop.create_future()
         waiter = _Waiter(
@@ -832,7 +844,7 @@ class AgentBudget(ThrottleLine):
                 "agent budget: queued (in use %d of %d, %d waiting) weight %.2f, lean %d, held by %s",
                 math.ceil(self.in_use),
                 int(limit),
-                len(self._waiters),
+                self.waiting,
                 self.in_use,
                 self._lean_held,
                 self._holder(),
@@ -852,11 +864,15 @@ class AgentBudget(ThrottleLine):
                     # It may have held others back: one pass for all cancelled together.
                     self._recheck_handle.cancel()
                     self._recheck_handle = loop.call_later(0, self._recheck, loop)
-            if key not in self._held and all(w.key != key for w in self._waiters):
-                self._person_keys.discard(key)
-                self._person_children.discard(key)
-                self._share_of.pop(key, None)
+            self._drop_marks(key)
             raise
+
+    def _drop_marks(self, key: str) -> None:
+        """Forget *key*'s class and share, unless a claim of it holds a slot or waits."""
+        if key not in self._held and all(w.key != key for w in self._waiters):
+            self._person_keys.discard(key)
+            self._person_children.discard(key)
+            self._share_of.pop(key, None)
 
     def take_now(self, key: str, own_engine: "OwnEngine" = False) -> None:
         """Count a claim on *key* without waiting, over a full budget if need be, at the
@@ -1146,7 +1162,7 @@ class AgentBudget(ThrottleLine):
         self._wake()
         if self._waiters and self._clock() >= self._next_wait_log:
             self._next_wait_log = self._clock() + WAIT_LOG_SECS
-            logger.info("agent budget: %d waiting, held by %s", len(self._waiters), self._holder())
+            logger.info("agent budget: %d waiting, held by %s", self.waiting, self._holder())
         self._arm_recheck(loop)
 
     def _reprice(self) -> None:
