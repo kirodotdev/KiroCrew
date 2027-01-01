@@ -48,11 +48,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import random
 import re
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
@@ -296,12 +297,15 @@ class CheckRow:
         bare: The name GitHub's own interface shows.
         bucket: One of :data:`BUCKETS`.
         started_at: The row's start time, or ``""``.
+        mark: What tells this row from another publishing the same name
+            (:func:`_mark_of`), or ``""`` when the name alone does.
     """
 
     name: str
     bare: str
     bucket: str
     started_at: str = ""
+    mark: str = ""
 
 
 @dataclass(frozen=True)
@@ -427,6 +431,19 @@ class PrObservation:
         """The check identities in one bucket, sorted for a stable reading."""
         return tuple(sorted(row.name for row in self.checks if row.bucket == name))
 
+    def _failed_identities(self) -> list[str]:
+        """The failing rows as a watch remembers them: each name, with its mark.
+
+        Empty when no failing row is marked, since the names already say it all.
+        """
+        failing = sorted((row.name, row.mark) for row in self.checks if row.bucket == "failing")
+        if not any(mark for _, mark in failing):
+            return []
+        return [
+            f"{_bounded_check_identity(name)}{mark}"
+            for name, mark in failing[:MAX_MONITOR_CHECK_IDENTITIES_PER_BUCKET]
+        ]
+
     def _bounded_buckets(self) -> dict[str, list[str]]:
         """The buckets as RETAINED, bounded the way the canonical writer bounds them.
 
@@ -541,6 +558,8 @@ class PrObservation:
             ],
             "remarks_total": self.remarks_total,
         }
+        if identities := self._failed_identities():
+            facts["failed_identities"] = identities
         if self.draft is not None:
             facts["draft"] = self.draft
         if self.incomplete:
@@ -852,14 +871,31 @@ _RUN_WORKFLOWS: dict[tuple[str, str, str], tuple[str, str]] = {}
 _RUN_WORKFLOWS_MAX = 2048
 
 
+#: Keys a digest of a value that holds a credential (:func:`_lane_of`, :func:`_mark_of`).
+#: Random per process and written nowhere, so such a digest cannot be checked against a
+#: guessed credential. A restart changes it, so a still-red check whose workflow or name
+#: holds a credential wakes once more after one.
+_MARK_KEY = os.urandom(32)
+
+
+def _secret_digest(value: str) -> str:
+    """A digest of *value* under :data:`_MARK_KEY`: 16 hex characters."""
+    encoded = value.encode("utf-8", "surrogatepass")
+    return hashlib.blake2b(encoded, key=_MARK_KEY, digest_size=8).hexdigest()
+
+
 def _lane_of(value: object) -> tuple[str, str]:
     """A workflow's or an app's label, and a digest of it as the forge spells it.
 
     Rows are matched on the digest, so two that read the same once a label is cut or has
-    a credential replaced stay two lanes. It stays in this process: a guess at the
-    credential could be checked against it."""
+    a credential replaced stay two lanes. A value holding a credential is digested under
+    :data:`_MARK_KEY`, so no digest a mark is made from can be checked against a guess at
+    the credential; any other value is digested plainly, so it is the same after a
+    restart."""
     if not isinstance(value, str) or not value:
         return "", ""
+    if without_credentials(value) != value:
+        return sanitize_label(value), _secret_digest(value)
     digest = hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()[:16]
     return sanitize_label(value), digest
 
@@ -968,6 +1004,44 @@ def _family_of(item: dict) -> str:
     return "check"
 
 
+def _mark_of(key: tuple[str, str, str], name: str) -> str:
+    """The mark of the row at fold *key* published as *name*, or ``""``.
+
+    A mark starts with ``|``, which :func:`sanitize_label` folds out of every name, so
+    a marked identity never reads the same as another row's plain name.
+
+    ``workflow / name`` does not say where the name starts when the name holds
+    `` / `` itself, or when a workflow is named like its job, so those are marked
+    with the boundary.
+
+    A watch remembers a delivered failure by name, and two rows can publish one: a
+    label replaces a credential and folds characters, and a commit status can be named
+    like a check run. The mark is decided by the row alone, never by what else is on
+    the board, so the same row is remembered the same way on every reading and head.
+
+    Any other published name, one folded or clipped, is marked with a digest of *key*.
+    The digest is plain, so it is the same after a restart, unless the name as the
+    forge spells it holds a credential: then it is taken under :data:`_MARK_KEY`, so a
+    guess at the credential cannot be checked against it. The key's lane holds no
+    credential a guess could be checked against either (:func:`_lane_of`).
+    """
+    family, lane, raw = key
+    # Either the name alone or "workflow / name". A job name may hold " / " itself.
+    workflow = name.removesuffix(f" / {raw}")
+    as_spelled = name == raw or (workflow != name and _lane_of(workflow)[1] == lane)
+    if as_spelled and _bounded_check_identity(name) == name:
+        boundary = ""
+        if " / " in raw:
+            boundary = f"|{len(raw)}"
+        elif name == raw and lane:
+            boundary = "|0"
+        return f"|status{boundary}" if family == "status" else boundary
+    joined = "\0".join(key)
+    if without_credentials(raw) != raw:
+        return f"|{_secret_digest(joined)[:8]}"
+    return f"|{hashlib.sha256(joined.encode('utf-8', 'surrogatepass')).hexdigest()[:8]}"
+
+
 def _collapse(
     rows: list, resolved: dict[str, tuple[str, str]] | None = None
 ) -> tuple[tuple[CheckRow, ...], int, tuple[str, ...]]:
@@ -1032,6 +1106,8 @@ def _collapse(
             undated.add(key)
         if _UNDATED_RANK.get(bucket, 0) > _UNDATED_RANK.get(previous.bucket, 0):
             per_key[key] = CheckRow(qualified, bare, bucket, started or previous.started_at)
+    for key, row in per_key.items():
+        per_key[key] = replace(row, mark=_mark_of(key, row.name))
     chosen = tuple(sorted(per_key[key].name for key in undated - unordered))
     return tuple(per_key.values()), seen, chosen
 
