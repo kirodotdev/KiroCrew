@@ -40,6 +40,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_COPILOT,
     ACP_BACKEND_GOOSE,
     ACP_BACKEND_KIRO,
+    ACP_BACKEND_MIMOCODE,
     ACP_BACKEND_OPENCODE,
     ACP_BACKEND_PI,
     ACP_BACKEND_STRANDS,
@@ -100,11 +101,11 @@ def test_a_host_that_cannot_mask_refuses_with_its_reason(monkeypatch, backend) -
 
 
 def test_an_enforced_harness_off_the_list_keeps_the_refusal(monkeypatch) -> None:
-    """Membership is the claim of a live run: pi made none, whatever the host can do."""
+    """Membership is the claim of a live run: MiMo Code made none, whatever the host can do."""
     _host(monkeypatch, windows=True, verdict="")
-    refusal = gate.sandbox_floor_refusal(ACP_BACKEND_PI, "auto")
+    refusal = gate.sandbox_floor_refusal(ACP_BACKEND_MIMOCODE, "auto")
     assert "cannot run on native Windows" in refusal
-    assert gate.windows_mask_state(ACP_BACKEND_PI, "auto") is None
+    assert gate.windows_mask_state(ACP_BACKEND_MIMOCODE, "auto") is None
 
 
 @pytest.mark.parametrize(
@@ -112,7 +113,7 @@ def test_an_enforced_harness_off_the_list_keeps_the_refusal(monkeypatch) -> None
     [
         (ACP_BACKEND_OPENCODE, "", ""),
         (ACP_BACKEND_OPENCODE, "the volume keeps no access lists", "host"),
-        (ACP_BACKEND_PI, "", "platform"),
+        (ACP_BACKEND_MIMOCODE, "", "platform"),
     ],
 )
 def test_the_harness_row_names_native_windows_only_where_no_mask_runs_the_harness(
@@ -243,7 +244,7 @@ def test_every_other_spawn_reaches_the_wrap_unchanged(monkeypatch) -> None:
     ]
 
 
-@pytest.mark.parametrize("backend", [ACP_BACKEND_PI, ACP_BACKEND_KIRO])
+@pytest.mark.parametrize("backend", [ACP_BACKEND_MIMOCODE, ACP_BACKEND_KIRO])
 def test_a_harness_off_the_list_is_never_sent_to_the_launcher(monkeypatch, backend) -> None:
     _host(monkeypatch, windows=True, verdict="")
     monkeypatch.setattr(sandbox_windows, "mask_argv", lambda *a, **k: pytest.fail("launcher used"))
@@ -420,7 +421,7 @@ def test_a_masked_session_runs_its_mcp_servers_per_chat(monkeypatch) -> None:
     _host(monkeypatch, windows=True, verdict="")
     monkeypatch.setattr(sandbox_spawn, "credential_mask_applies", lambda mode: False)
     assert session_confinement.uses_shared_backends(ACP_BACKEND_CODEX, "auto") is False
-    assert session_confinement.uses_shared_backends(ACP_BACKEND_PI, "auto") is True
+    assert session_confinement.uses_shared_backends(ACP_BACKEND_MIMOCODE, "auto") is True
     assert session_confinement.uses_shared_backends(ACP_BACKEND_KIRO, "auto") is True
 
 
