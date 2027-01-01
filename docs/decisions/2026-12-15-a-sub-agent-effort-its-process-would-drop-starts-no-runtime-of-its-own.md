@@ -1,5 +1,6 @@
 # A sub-agent effort its own process would drop starts no runtime of its own
 
+Summary: A sub-agent run whose per-call or Subagent Effort level its own process would not apply, because the model it resolves to or the harness that process would start on takes no effort level, starts where the same run without the level would; a level that is applied, or only known at session start, and a gateway-wide default effort keep the dedicated start.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-15
 

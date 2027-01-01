@@ -1,5 +1,6 @@
 # A sub-agent of a sub-agent asks by the mode of the open chat it started from
 
+Summary: While a person's dashboard chat is open, a tool call of a sub-agent of a sub-agent follows the mode of the chat that its chain started from: under Normal, Trust reads and Approve for me it shows the card that a direct sub-agent of that chat shows, once per call as there, and Trust and YOLO of that chat bring no new card; scheduled jobs, channels and closed chats stay as they are (supersedes 2026-12-28-a-sub-agent-asks-by-its-open-chats-own-mode-after-a-restart.md in part).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-28
 Supersedes: 2026-12-28-a-sub-agent-asks-by-its-open-chats-own-mode-after-a-restart.md (in part: only its words "another sub-agent")

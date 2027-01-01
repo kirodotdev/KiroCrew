@@ -13,7 +13,7 @@ Both its rows and ``idle.json`` have one writer (:meth:`Loops._transact`, :meth:
 a task a cancelled caller cannot end early: every change of a loop is decided under it on
 the rows as they are, written, and only then seen.
 
-Nothing makes a loop job in this build: :meth:`Loops.add` has no caller yet.
+A plain dashboard arm makes one while the schedule runs (``autonudge_service.schedule_bridge``).
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from kiro_crew.cron_service.fields import LOOP_TARGET_PREFIX
 from kiro_crew.scheduling import idle
 
 if TYPE_CHECKING:
@@ -44,8 +45,9 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T")
 Rows = dict[str, dict[str, Any]]
 
-#: What a loop job's target begins with; the chat's names follow, as in its inbox key.
-TARGET_PREFIX = "wakes-loop:"
+#: What a loop job's target begins with; the chat's names follow, as in its inbox key. The
+#: cron store reads it too, for a loop job's interval floor.
+TARGET_PREFIX = LOOP_TARGET_PREFIX
 #: The loop rows, beside ``idle.json``.
 FILE_NAME = "loops.json"
 #: Today's ``monitor_start`` cycle cap for a plain loop (``mcp_tools._limits``).
@@ -142,11 +144,19 @@ class LoopRow:
     #: Counts the loop's text edits: a failure of a turn sent before the last edit is not
     #: charged to the new text.
     generation: int = 0
+    #: The wake a text edit found pending, sent with the text before it: dropped when its
+    #: chat takes it, also after a restart (:meth:`Loops.at_delivery`).
+    stale_event: str = ""
     #: When its last wake started its turn, else 0.
     fired_at: float = 0.0
     origin: str = "monitor_start"
-    #: The old engine's loop id it was carried from, else "".
+    #: The old engine's loop id it was carried from, else "", and what that row held when it
+    #: was carried: a row still holding it at the next start was not run again since.
     legacy_id: str = ""
+    legacy_mark: str = ""
+    #: The old engine's loop of its chat this one replaced, written with the arm: that loop
+    #: wakes nothing while this job is here (``schedule_bridge.replaced_own``).
+    replaces: str = ""
     #: Another loop of its chat replaced it, and its removal has not landed yet
     #: (:meth:`Loops.retire`).
     replaced: bool = False
@@ -264,8 +274,7 @@ class Loops:
         self._edits: dict[str, asyncio.Lock] = {}
         #: The text generation each sent wake was sent with, the wake each job's chat is
         #: taking now, and the generation of each job's last wake that started its turn.
-        #: shortcut: in memory, so a wake sent before a restart and after an edit still runs
-        #: its own text; keep the generation in the event if that must hold across one.
+        #: In memory: across a restart, the row's ``stale_event`` holds what an edit found.
         self._sent_gen: dict[str, int] = {}
         self._taking: dict[str, str] = {}
         self._delivered_gen: dict[str, int] = {}
@@ -474,6 +483,17 @@ class Loops:
         """Whether *event_id* was sent by a Run now: it skips the quiet release."""
         return isinstance(event_id, str) and event_id in self._released
 
+    def _pending_of(self, job_id: str) -> str:
+        """The wake of *job_id* sent and not ended yet: its pending event on disk, else one
+        a fire of this process sent with an older text before it was claimed; else ""."""
+        pending = self._wakes.pending
+        event = pending.row(job_id).pending if pending is not None else ""
+        if event:
+            return str(event)
+        now = self.row(job_id).generation
+        sent = [e for e, gen in self._sent_gen.items() if idle.job_of(e) == job_id and gen <= now]
+        return sent[-1] if sent else ""
+
     def superseded(self, job_id: str, event_id: str) -> bool:
         """Whether *event_id*, which ended, was dropped at delivery for a text edited since it
         was sent. It counts no wake, and a wake with the new text is sent now."""
@@ -497,7 +517,7 @@ class Loops:
         message: str,
         idle_secs: int,
         *,
-        follows: bool,
+        follows: Any,
         lends: Callable[[], bool] = lambda: True,
         self_armed: bool = False,
         max_cycles: int = DEFAULT_MAX_CYCLES,
@@ -508,15 +528,21 @@ class Loops:
         origin: str = "monitor_start",
         loop_id: str = "",
         legacy_id: str = "",
+        legacy_mark: str = "",
+        replaces: str = "",
+        carried: tuple[int, float, float] | None = None,
     ) -> dict[str, Any]:
-        """Store a loop job of *chat*: ``{id, loop_id, next}``. *follows* is whether the arming
-        turn follows the chat's mode (``setter_follows(slot) is True``): a loop takes that right
-        or none, never ``wake_rights.LISTED``. *lends* is asked once the grant is signed, as
-        ``ChatWakes.schedule`` asks it: a no stores the loop with no right. A runtime of 0
-        needs *unbounded* (the owner's route). Raises ``ValueError`` for a bad argument or a
-        job that cannot be kept. Once its checks pass, an arm is done to its end even when
-        its caller is cancelled, so no row is left without its job. No caller yet."""
+        """Store a loop job of *chat*: ``{id, loop_id, next}``. *follows* is the arming turn's
+        ``wake_rights.setter_follows``: the chat's mode (True), a listed sender's own right
+        (``wake_rights.LISTED``) or none; a loop never has a right that turn lacked. *lends*
+        is asked once the grant is signed, as ``ChatWakes.schedule`` asks it: a no stores the
+        loop with no right. A runtime of 0 needs *unbounded* (the owner's route). *carried*
+        is an old loop's ``(cycle count, next due, created)``, which the job keeps. Raises
+        ``ValueError`` for a bad argument or a job that cannot be kept. Once its checks
+        pass, an arm is done to its end even when its caller is cancelled, so no row is left
+        without its job."""
         from kiro_crew.monitoring.limits import validate_runtime_secs
+        from kiro_crew.scheduling.chat_wakes import wake_rights
         from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
         if not idle.SOONEST_SECS <= idle_secs <= idle.LATEST_SECS:
@@ -540,8 +566,9 @@ class Loops:
                     chat,
                     safe,
                     idle_secs,
-                    follows=follows is True,
+                    follows=follows if follows == wake_rights.LISTED else follows is True,
                     lends=lends,
+                    carried=carried,
                     row=LoopRow(
                         loop_id=loop_id or secrets.token_hex(4),
                         max_cycles=max_cycles,
@@ -551,7 +578,10 @@ class Loops:
                         self_armed=self_armed is True,
                         origin=origin,
                         legacy_id=legacy_id,
+                        legacy_mark=legacy_mark,
+                        replaces=replaces,
                         goal_token=secrets.token_hex(8),
+                        runtime_from=float(carried[2]) if carried else 0.0,
                     ),
                 )
             )
@@ -564,9 +594,10 @@ class Loops:
         safe: str,
         idle_secs: int,
         *,
-        follows: bool,
+        follows: Any,
         lends: Callable[[], bool],
         row: LoopRow,
+        carried: tuple[int, float, float] | None = None,
     ) -> dict[str, Any]:
         """:meth:`add`'s writes: the job built and signed, its row stored, then the job."""
         from kiro_crew.cron_service.schedule import compute_next_run_ts
@@ -577,6 +608,10 @@ class Loops:
         async with self._wakes._lock:
             if self._wakes._stopping:
                 raise ValueError("Kiro Crew is stopping. Nothing was set.")
+            # As ``ChatWakes.schedule``: a chat deleted while this call ran gets no job,
+            # which would stay due with every send refused.
+            if not await self._wakes.reader.may_send(chat):
+                raise ValueError("This chat was deleted. Nothing was set.")
             name = chat_wakes._NAME_PREFIX + secrets.token_hex(6)
             job = cron._build_job(
                 name,
@@ -604,11 +639,13 @@ class Loops:
                 job.header = chat_wakes.wake_rights.NO_GRANT
             jobs = {found.id for found in self.jobs_of(chat=None)}
 
-            def arm(rows: Rows, _times: Rows) -> bool:
+            def arm(rows: Rows, times: Rows) -> bool:
                 # The loop id is checked on the rows as they are under the writer.
                 if any(row_of(rows.get(other), other).loop_id == loop_id for other in jobs):
                     return False
                 rows[job.id] = asdict(row)
+                if carried is not None:
+                    times[job.id] = _carried_times(carried, int(idle_secs))
                 return True
 
             # The row first, on disk, then the job: a job with no row would take the
@@ -634,6 +671,26 @@ class Loops:
         record_loop_started({"kind": "loop"})
         self._tell(job, "added")
         return {"id": job.id, "loop_id": loop_id, "next": compute_next_run_ts(job)}
+
+    async def carry_again(
+        self, job_id: str, message: str, wakes: int, due: float, *, mark: str
+    ) -> None:
+        """The old loop *job_id* was carried from runs again (resumed on an older build): the
+        job takes its text and its count and deadline, and the row's new *mark*
+        (``legacy_mark``) in the same write, so a row unchanged since is not taken twice.
+        Raises ``OSError``."""
+        job = self.job(job_id)
+        if job is None:
+            return
+        if message != job.message:
+            await self.edit(job_id, message=message)
+        every = int(job.schedule.every_secs or 0)
+
+        def take(rows: Rows, times: Rows) -> None:
+            rows[job_id] = asdict(replace(row_of(rows.get(job_id), job_id), legacy_mark=mark))
+            times[job_id] = _carried_times((wakes, due, 0.0), every)
+
+        await self._transact(take)
 
     def jobs_of(self, chat: Conversation | None) -> list[CronJob]:
         """The loop jobs of *chat*, or of every chat, stopped ones included."""
@@ -712,7 +769,7 @@ class Loops:
     async def resume(self, job_id: str, *, fresh: bool = True) -> bool:
         """Run a stopped loop job again, as the old engine's resume: holds and failure counts
         cleared, enabled only once that is on disk. Not with no stored reason, nor after its
-        stop file. *fresh* is a person's own resume (the old ``fresh_run``): each spent bound
+        stop file while that file is there. *fresh* is a person's own resume (the old ``fresh_run``): each spent bound
         is reset on its own; without it both counts are kept, so a spent bound ends the loop
         again at its next fire.
 
@@ -725,11 +782,17 @@ class Loops:
         if job is None or cron is None:
             return False
         model = _model()
+        # A loop its stop file finished runs again once the file is gone, as the old
+        # engine's ``_stop_file_lifted`` lets it.
+        stop_file = self.row(job_id).stop_file
+        lifted = bool(stop_file) and not await asyncio.to_thread(_exists, stop_file)
 
         def decide(rows: Rows, times: Rows) -> float | None:
             """None: not resumable. Else the new start of a spent budget, or 0."""
             row = row_of(rows.get(job_id), job_id)
-            if row.stopped_reason in model.FINISHED_LOOP_REASONS:
+            if row.stopped_reason in model.FINISHED_LOOP_REASONS and not (
+                lifted and row.stopped_reason == model.STOP_SENTINEL_REASON
+            ):
                 return None
             if not row.stopped_reason and not row.resuming:
                 return None
@@ -771,8 +834,24 @@ class Loops:
     def retiring(self, job_id: str) -> bool:
         """Whether another loop of *job_id*'s chat replaced it: it wakes nothing, no reader
         shows it, and it waits only for its removal (:meth:`retire`)."""
-        return job_id in self._replaced or (
-            self.job(job_id) is not None and self.row(job_id).replaced
+        if job_id in self._replaced:
+            return True
+        if self.job(job_id) is None:
+            return False
+        return self.row(job_id).replaced or self.replaced_by_job(self.row(job_id).loop_id)
+
+    def marked(self, job_id: str) -> bool:
+        """Whether *job_id*'s replacement is on disk: its own row, or the row of the job that
+        replaced it. Then a restart keeps it hidden."""
+        row = self.row(job_id)
+        return row.replaced or self.replaced_by_job(row.loop_id)
+
+    def replaced_by_job(self, loop_id: str) -> bool:
+        """Whether a loop job's own arm named the loop *loop_id* as the one it replaced
+        (``LoopRow.replaces``, written with that arm): a loop of the old engine, or another
+        loop job."""
+        return bool(loop_id) and any(
+            self.row(job.id).replaces == loop_id for job in self.jobs_of(None)
         )
 
     async def retire(self, job_id: str) -> bool:
@@ -925,11 +1004,6 @@ class Loops:
             ):
                 raise _model().AutoNudgeStaleBaseline(self.row(job_id).loop_id)
             moved = idle_secs is not None and int(idle_secs) != job.schedule.every_secs
-            # shortcut: the cron store's own update keeps its 60 s floor, so a quiet time is
-            # edited down to 60 s at the least (a text-only edit keeps any quiet time); give
-            # the store a 15 s path if C3's popover edits need less.
-            if moved and int(idle_secs or 0) < 60:
-                raise ValueError("a loop's quiet time can be edited down to 60 seconds")
             retext = safe is not None and safe != job.message
             if safe is not None and retext:
                 await asyncio.to_thread(_check_size, chat, job.id, safe)
@@ -955,6 +1029,7 @@ class Loops:
                             **fields,
                             "goal_token": secrets.token_hex(8),
                             "generation": row.generation + 1,
+                            "stale_event": self._pending_of(job_id) or row.stale_event,
                         }
                         if retext
                         else (fields or None)
@@ -996,12 +1071,14 @@ class Loops:
                 chat.inbox,
                 now.name,
                 [text, chat_wakes.time_rule(replace(now, message=text, schedule=schedule))],
-                follows=follows is True,
+                follows=follows,
             )
             edits: dict[str, Any] = {"header": header}
             if safe is not None:
                 edits["message"] = safe
             if every is not None:
+                # A loop job's quiet time keeps the floor it is armed with, not cron's 60 s
+                # (``cron_service.fields.apply_job_update``).
                 edits["every_secs"] = every
             await cron.update_job_async(job_id, **edits)
 
@@ -1173,7 +1250,8 @@ class Loops:
         # Kept until the event is settled (:meth:`settled`): a chat that does not take it
         # now (busy, closed) is offered it again, and that try reads the same generation.
         sent = self._sent_gen.get(event) if event is not None else None
-        if event is not None and sent is not None and sent != row.generation:
+        stale = sent is not None and sent != row.generation
+        if event is not None and (stale or event == row.stale_event):
             # Sent with a text since edited: dropped, counting no wake; a wake with the new
             # text is sent once its end clears the job's pending event (:meth:`superseded`).
             self._stale.add(event)
@@ -1304,6 +1382,13 @@ def _merged(live: Rows, before: Rows, edited: Rows) -> Rows:
             row = {**row, "end": now.get("end", 0.0), "wakes": int(row.get("wakes", 0)) + ran}
         out[job] = row
     return out
+
+
+def _carried_times(carried: tuple[int, float, float], every: int) -> dict[str, Any]:
+    """The quiet-time counts of an old loop's ``(cycle count, next due, created)``: its
+    count, and the turn end its next due is a quiet time after (none when it has none)."""
+    wakes, due, _created = carried
+    return {"end": max(float(due) - every, 0.0) if due else 0.0, "wakes": max(int(wakes), 0)}
 
 
 def _write_counts(counts: idle.IdleRows, rows: Rows) -> None:

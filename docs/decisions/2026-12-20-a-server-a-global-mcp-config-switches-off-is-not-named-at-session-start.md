@@ -1,5 +1,6 @@
 # A server a global MCP config switches off is not named at session start
 
+Summary: On KAS a server a global MCP config switches off stays off over an agent's own declaration, but the chat's start notice no longer names it (supersedes the 2026-11-21 entry in part: the notice only).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-20
 Supersedes: 2026-11-21-a-global-mcp-config-switch-off-holds-over-an-agents-own-declaration.md

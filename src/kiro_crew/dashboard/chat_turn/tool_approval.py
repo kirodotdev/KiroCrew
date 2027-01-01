@@ -718,8 +718,17 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     # adapted harness (claude, for one) forwards no spec grant, so its calls come here.
     _card_turn = turn._card_origin
     from kiro_crew import mate_held_rules, person_ask
-    from kiro_crew.dashboard import background_grant_end, deferred_approvals, session_approvals
+    from kiro_crew.dashboard import (
+        background_grant_end,
+        computer_card,
+        deferred_approvals,
+        session_approvals,
+    )
     from kiro_crew.security import soft_confirm as _soft_confirm
+
+    async def _approve(**timed: Any) -> Any:
+        waivers = _deny_waiver_kwargs(turn)
+        return await computer_card.approve(client, event, session_key, **timed, **waivers)
 
     # What the owner's mode and earlier yes answer of the holds below: nothing on a turn
     # that does not follow the chat's mode.
@@ -1210,9 +1219,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                     )
                     return _Flow.CONTINUE
                 await _lesson_triggers_advise(turn, event)
-                approval_sent = await client.approve_tool(
-                    event.request_id, **_deny_waiver_kwargs(turn)
-                )
+                approval_sent = await _approve()
                 if approval_sent is False:
                     _audit_approve_refused(turn, sel, event)
                     return _Flow.CONTINUE
@@ -1396,7 +1403,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             _safe_native_crew_debug_title(event.title),
             event.request_id,
         )
-        approval_sent = await client.approve_tool(event.request_id, **_deny_waiver_kwargs(turn))
+        approval_sent = await _approve()
         if approval_sent is False:
             _audit_approve_refused(turn, sel, event)
             return _Flow.CONTINUE
@@ -1627,18 +1634,14 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 )
                 return _Flow.CONTINUE
             if _tp_deadline is None:
-                approval_sent = await client.approve_tool(
-                    event.request_id, **_deny_waiver_kwargs(turn)
-                )
+                approval_sent = await _approve()
             else:
                 # A timed grant backs this approval: the transport
                 # checks its deadline again after the floor and, if it
                 # has passed, sends nothing and raises. The call then
                 # falls through to the normal prompt in _on_permission_prompt.
                 try:
-                    approval_sent = await client.approve_tool(
-                        event.request_id, deadline=_tp_deadline, **_deny_waiver_kwargs(turn)
-                    )
+                    approval_sent = await _approve(deadline=_tp_deadline)
                 except GrantEnded:
                     approval_sent = None
             if approval_sent is not None:
@@ -1770,7 +1773,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                     state=state,
                 )
                 return _Flow.CONTINUE
-            approval_sent = await client.approve_tool(event.request_id, **_deny_waiver_kwargs(turn))
+            approval_sent = await _approve()
             if approval_sent is False:
                 _audit_approve_refused(turn, sel, event)
                 return _Flow.CONTINUE
@@ -1832,7 +1835,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         _yolo_by = _bg().timed_grant_chat(slot, turn) if _yolo_only else None  # before the await
         # always=False — Kiro Crew owns trust scope; per-call request_permission
         # is required for PreToolUse hooks to run on every tool invocation.
-        approval_sent = await client.approve_tool(event.request_id, **_deny_waiver_kwargs(turn))
+        approval_sent = await _approve()
         if approval_sent is False:
             _audit_approve_refused(turn, sel, event)
             return _Flow.CONTINUE
@@ -1946,7 +1949,8 @@ async def _refuse_overridden_call(turn: _ChatTurn, event: Any, reason: str, *, w
     (*why* ``deny_override_declined``), and when an allowed call's second
     judgement still denies on another rule (``deny_override_still_denied``), and
     when an earlier rejection in the batch cascades over it before any card is
-    shown (``batch_rejection``). The
+    shown (``batch_rejection``), and when what a yes to a Computer Use call is for
+    cannot be kept (``approval_not_kept``). The
     agent reads the rule's refusal, as it does for a refusal no card was offered
     for, rather than kiro-cli's "User denied tool execution".
     """

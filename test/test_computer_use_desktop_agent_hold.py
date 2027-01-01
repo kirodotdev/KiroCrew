@@ -349,6 +349,19 @@ def test_pause_moves_only_a_running_run(held: Hold) -> None:
     assert held.snapshot().state == RUN_STOPPED
 
 
+def test_a_pause_with_requests_behind_a_run_that_is_over_is_theirs(held: Hold) -> None:
+    held.pause(waits=True)
+    assert held.snapshot().state == RUN_PAUSED
+    assert held.resume().state == RUN_IDLE
+    held.start_run(DESK)
+    held.stop()
+    # What a Stop ends is never run again by a Resume.
+    assert held.pause(waits=True).state == RUN_STOPPED
+    held.turn_ended(DESK)
+    assert held.pause(waits=True).state == RUN_PAUSED
+    assert held.resume().state == RUN_IDLE
+
+
 def test_resume_runs_again_while_the_turn_is_open_and_goes_idle_after(held: Hold, parts) -> None:
     clock, _, _ = parts
     held.start_run(DESK)
@@ -1518,6 +1531,27 @@ def test_an_idle_read_that_is_not_a_time_raises(fakes: _Fakes, table: str, bad: 
     getattr(fakes.cg, table)[CG_EVENT_KEY_DOWN] = bad
     with pytest.raises(ComputerUseError):
         macos_ffi.seconds_since_input(CG_EVENT_KEY_DOWN)
+
+
+@pytest.mark.usefixtures("fresh_darwin_libc_handles")
+def test_the_press_count_has_every_key_and_button_of_the_session_and_no_scroll(
+    fakes: _Fakes,
+) -> None:
+    counts = fakes.cg.event_counts
+    shift = hold_mod.CG_EVENT_FLAGS_CHANGED
+    for bit, event_type in enumerate((*hold_mod.PRESS_EVENT_TYPES, shift)):
+        counts[(0, event_type)] = 1 << bit
+        counts[(1, event_type)] = 1_000  # At this Mac alone: Screen Sharing is not in it.
+    counts[(0, CG_EVENT_SCROLL_WHEEL)] = 1_000
+    assert hold_mod.presses_so_far() == 0b11111
+
+
+def test_a_press_count_that_can_not_be_read_is_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(_event_type: int) -> int:
+        raise ComputerUseError("no frameworks")
+
+    monkeypatch.setattr(macos_ffi, "inputs_so_far", broken)
+    assert hold_mod.presses_so_far() is None
 
 
 def test_the_panel_reads_a_refusal_by_the_lead_the_tools_write() -> None:

@@ -850,9 +850,9 @@ class DashboardConfig:
             "The port is required and matched exactly, so one entry opens one dev "
             "server and never the rest of the machine; the gateway's own port is "
             "refused even when listed. Entries in any other shape are dropped; at "
-            "most 32 are kept. Edited on Settings -> Browser -> Local preview, or by "
-            "the Preview tab's own Allow button. The agent cannot set this while its "
-            "sandbox is on: config.json is read-only inside the sandbox.",
+            "most 32 are kept. Edited on Settings -> Browser -> More -> Local "
+            "addresses, or by the Preview tab's own Allow button. The agent cannot set this "
+            "while its sandbox is on: config.json is read-only inside the sandbox.",
         ),
     )
     verbosity: str = field(
@@ -1558,9 +1558,10 @@ class DashboardConfig:
     note_feedback: bool = field(
         default=False,
         metadata=_meta(
-            "Learn when to ping from my answers",
-            "Offer Sooner, Later and Not needed on a Bot's notes, and after two answers "
-            "in a row of one kind make a rule for that Bot's later notes from that source.",
+            "Let me choose how bots notify me",
+            "Offer Alert me, Show quietly and Hide on most notifications from your bots. When "
+            "you choose the same one twice in a row, it applies to notifications like this "
+            "from then on.",
         ),
     )
     translucent_panels: str = field(

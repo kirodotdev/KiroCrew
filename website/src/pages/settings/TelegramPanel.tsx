@@ -81,7 +81,6 @@ function telegramSpec(): BotChannelSpec {
     voiceReplies: {
       label: i18nT('pages.settings.telegramPanel.voice_replies_label'),
       description: i18nT('pages.settings.telegramPanel.voice_replies_description'),
-      summary: i18nT('pages.settings.telegramPanel.voice_replies_description_summary'),
     },
     forum: {
       toggleLabel: i18nT('pages.settings.telegramPanel.forum_toggle_label'),

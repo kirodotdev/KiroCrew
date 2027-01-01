@@ -1,5 +1,6 @@
 # A json_schema turn's own result call needs no owner approval
 
+Summary: On a `json_schema` turn of `POST /v1/responses`, the turn's own `submit_result` call runs without asking the owner, an app's grant turn included; no other tool or session gains anything, and a call only a person may approve still asks.
 Decided by: Ray Xu (maintainer, @buluoray)
 Date: 2026-12-18
 

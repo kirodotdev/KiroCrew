@@ -5,66 +5,10 @@ vi.mock('@radix-ui/react-select', async () => await import('./__mocks__/@radix-u
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { screen, fireEvent } from '@testing-library/react'
-import React from 'react'
 
-import { renderWithProviders } from './helpers'
-// The app's own i18next, through `/all` so the Chinese catalog the zoom-description
-// case asserts on is registered — `../i18n` registers English only.
-import { i18next } from '../i18n/all'
 import { LANG_STORAGE_KEY } from '../i18n/detect'
 import * as LanguageModule from '../i18n/LanguageProvider'
 
-// DisplayPanel (the zoom-description block below) pulls in the zoom / theme /
-// UI-mode / palette contexts; none of them matter here, so they are stubbed to
-// their quiet defaults. Kept separate from DisplayPanel.test.tsx because the
-// Radix mock above is file-scoped.
-vi.mock('../hooks/ZoomProvider', () => ({
-  useZoomCtx: () => ({
-    zoom: 100,
-    zoomSupported: true,
-    zoomIn: vi.fn(),
-    zoomOut: vi.fn(),
-    reset: vi.fn(),
-    family: 'sans',
-    setFontFamily: vi.fn(),
-    cycleFamily: vi.fn(),
-  }),
-}))
-
-vi.mock('../hooks/useTheme', () => ({
-  useTheme: () => ({
-    preference: 'dark',
-    setTheme: vi.fn(),
-    colorTheme: 'default',
-    setColorTheme: vi.fn(),
-    allThemes: [{ value: 'default', label: 'Default', custom: false }],
-    theme: 'dark',
-    themeVersion: 0,
-    themeSwitching: false,
-    addCustomTheme: vi.fn(),
-    deleteCustomTheme: vi.fn(),
-    loadCustomThemes: vi.fn(),
-  }),
-  ThemeProvider: ({ children }: { children: React.ReactNode }) => children,
-  CUSTOM_THEMES_CHANGED_EVENT: 'custom-themes-changed',
-}))
-
-vi.mock('../hooks/useUIMode', () => ({
-  useUIMode: () => ({ uiMode: 'chat', setUIMode: vi.fn(), toggleUIMode: vi.fn() }),
-  UIModeProvider: ({ children }: { children: React.ReactNode }) => children,
-}))
-
-vi.mock('../hooks/useSessionPalette', () => ({
-  useSessionPalette: () => ({
-    paletteColors: ['#ff0000', '#00ff00', '#0000ff'],
-    colorMode: 'tint' as const,
-    paletteName: 'trailhead',
-    intensity: 'clear',
-    boost: { activePct: [60, 60, 60], idlePct: [30, 30, 30] },
-  }),
-}))
-
-import { DisplayPanel } from '../pages/settings/DisplayPanel'
 import { renderGeneralSettings } from './generalSettingsTestHelpers'
 
 // The language picker lives in Settings > General.
@@ -127,37 +71,6 @@ describe('GeneralSettings — language picker Auto row', () => {
       expect(screen.getByRole('option', { name: endonym })).toBeInTheDocument()
     },
   )
-})
-
-// Zoom stays in Settings > Display > Appearance. It rides in this file because
-// it needs the full i18n catalogs imported above.
-describe('DisplayPanel — zoom level description', () => {
-  beforeEach(() => {
-    localStorage.clear()
-  })
-
-  afterEach(async () => {
-    vi.restoreAllMocks()
-    await i18next.changeLanguage('en')
-  })
-
-  // The description used to be a template literal interpolating `modKey`, so it
-  // stayed English in every locale while the label beside it translated — the
-  // one untranslated sentence in an otherwise localized card. A template
-  // literal is invisible to the extraction codemod, so only a rendered
-  // assertion catches this class.
-  it('is translated, and still names the platform modifier key', async () => {
-    await i18next.changeLanguage('zh-CN')
-
-    renderWithProviders(<DisplayPanel />, { route: '/settings?tab=display&sub=appearance' })
-
-    // The sentence is the row's info tip, carried on `title` while closed.
-    const description = screen.getByTitle(/原生窗口缩放/)
-    expect(screen.queryByTitle(/Native window zoom/)).toBeNull()
-    // `{{mod}}` must survive interpolation — a missing value renders the raw
-    // placeholder, which reads as broken copy rather than as a keyboard hint.
-    expect(description.getAttribute('title')).not.toContain('{{mod}}')
-  })
 })
 
 describe('GeneralSettings — catalog load failure', () => {

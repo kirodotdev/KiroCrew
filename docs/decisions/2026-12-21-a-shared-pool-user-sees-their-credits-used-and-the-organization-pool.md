@@ -1,5 +1,6 @@
 # A credit-sharing user with no personal limit sees their credits used and the organization's pool
 
+Summary: A credit-sharing user with no personal limit (the `999999` value, or `NON_POOLED` with no limit) sees the credits they used with no bar, balance or forecast, the pool's own `POOLED` entry on its own line as the organization's shared pool, and purchased packs as "Additional credits"; every other no-limit answer keeps the notice (supersedes the 2026-11-18 no-limit entry for this case).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-21
 Supersedes: 2026-11-18-a-usage-answer-with-no-credit-limit-says-so-instead-of-a-failed-balance-read.md (for this case only)

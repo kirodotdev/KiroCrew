@@ -1,5 +1,6 @@
 # A Slack Home tab action button starts a new thread in the owner's DM with the bot
 
+Summary: A Slack Home tab button whose `action_id` starts with `options_choice_` and a name rather than a bare number, without `_done_`, and whose `value` starts with `action::`, posts its label as a new top-level message in the owner's DM with the bot and runs the turn there as a card's action button does, for the owner's click only; the Home view is never edited, and the shape is a contract for owner-built Home views.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-14
 

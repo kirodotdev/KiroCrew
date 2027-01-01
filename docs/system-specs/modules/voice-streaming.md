@@ -227,7 +227,8 @@ such a sentence queues after the client speech before it (`speakOnClient`'s
 same fallback. A registration made with `bySentence` (`speaksRepliesBySentence`) never
 merges, and `enqueueVoiceSynthesis` cuts what it is handed where each sentence and
 code fence ends (`voiceSentences`: never at a line break, a clause or a `?` inside a
-word, so a table or a link stays whole), so several sentences from one stream flush or one tail still go
+word, so a table or a link stays whole; a numbered item begins one, and the stop after its number,
+of up to three digits at the line's start, ends none, here or in any other view), so several sentences from one stream flush or one tail still go
 one per request: each sentence is its own request, so what plays (`noteAudible`) is the sentence
 that plays, for a view that compares it with what its microphone hears. The desktop agent panel registers its chat
 while its Speak replies is on (computer-use.md, desktop agent "Config").
@@ -478,7 +479,7 @@ on `voice_start` a request made elsewhere) as a line of the current reply, in th
 renderer's memory only. A reply's first sentence is asked for only once the person is not in the
 middle of a phrase of an open hands-free session, and its first audio plays only then too (`personPauses`, 8 s at most; computer-use.md,
 "The hands-free voice session"). The desktop agent's self-echo guard reads only what
-played (`noteAudible`, which every playback path notes, read through `playedSince`):
+played (`noteAudible`, which every playback path notes, read through `linesSince`):
 an utterance whose words are mostly lines that played is the reply's own sound, and a
 line still queued is not.
 
@@ -497,7 +498,8 @@ the end of playback, and so does a sentence that failed to synthesize when the c
 fallback does not read it instead. A sentence the fallback reads is cut only when the
 webview stops short of its end or loses a queued sentence before it (`speakOnClient`'s
 `onCut`, heard just before its `onPlaying(false)`); one it reads to its end leaves the
-reply to play to its end.
+reply to play to its end. All of these but a failed sentence also stop the line that plays
+(`inLine`), so it was not heard whole.
 `noteVoiceIdle` runs whenever nothing is queued, playing on the media element or the
 PCM player, being spoken by client speech, or awaiting synthesis or audio
 (`replyEndedIfDone`); a reply that is complete and not cut has then played to its
@@ -664,14 +666,18 @@ same account and region even when a config PUT lands mid-request.
 provider selection. `text_to_ssml()` and `strip_markdown()` then produce
 speakable text. `strip_markdown()` replaces fenced code, diff blocks, widgets,
 tables, path-like inline code, and links with spoken placeholders or labels and
-removes option markers, emoji, formatting markers, and diff hunk headers. The
+removes option markers, emoji, formatting markers, and diff hunk headers. The stop after a
+list item's number becomes a comma: a voice reads `1.` as a sentence of its own, and the pause after
+it ends a phrase for a microphone in the room, which then has the number alone. The
 thresholds and pattern details remain in `voice_reply.strip_markdown()`. It redacts before
 identifier underscores and runs of spaces become one space, and the finished text once more.
 `text_to_ssml()` speaks at most `MAX_CHARS` (2,900) characters, cut after a
-sentence end, and never returns more than `POLLY_MAX_REQUEST_CHARS` (6,000), the
+sentence end or a line, so a list whose items have no stop keeps every item that fits (with
+neither in the second half of those characters, cut at the limit itself), and never returns
+more than `POLLY_MAX_REQUEST_CHARS` (6,000), the
 most Polly accepts in one request, tags included. A reply of short lines can pass
 that once each line break becomes a break tag; it is then cut at the latest
-earlier sentence end whose SSML fits.
+earlier such end whose SSML fits.
 
 `_synthesize_polly()` calls `aws_consent.refuse_and_log()` before resolving or
 spawning the AWS CLI. It returns no audio when consent is absent, which lets its

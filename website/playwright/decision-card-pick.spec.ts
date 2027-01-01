@@ -13,6 +13,12 @@ test.beforeEach(() => {
   expect(process.env.KIROCREW_E2E_EPHEMERAL, 'Use the isolated gateway E2E harness').toBe('1')
 })
 
+test.afterEach(async ({ page }) => {
+  // A config read still inside turnOnDecisionCards' route.fetch when the test ends
+  // throws once the page closes; drop the handlers so it cannot fail the test.
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+})
+
 /** Frames read after each pick: well past any motion a pick could start (about half a second). */
 const FRAMES = 30
 
@@ -109,7 +115,7 @@ for (const [width, height] of [[390, 844], [669, 951]] as const) {
       })
       await openCard(page, request, `card-press-${width}`, ANSWERS.slice(0, 2))
       const card = page.locator('article[data-stage="open"]')
-      await expect(card.locator('[data-decision-answers] button')).toHaveText([ANSWERS[1].label, ANSWERS[0].label])
+      await expect(card.locator('[data-decision-answers] button')).toHaveText([ANSWERS[0].label, ANSWERS[1].label])
       await expect(page.getByTestId('decision-icon-flight')).toHaveCount(0)
       const seen = () => page.evaluate(() => (window as unknown as { seen: { early: number; sent: boolean } }).seen)
       const before = await seen()

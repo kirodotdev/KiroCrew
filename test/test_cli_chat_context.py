@@ -9,13 +9,16 @@ skills. These drive ``cli_chat._chat`` end to end against a recording provider.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
+import types
 from pathlib import Path
 
 import pytest
 
 from kiro_crew import cli_chat
+from kiro_crew.acp import kas_hung_start
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.session_handle_mcp import turn_is_told
 from kiro_crew.acp.types import (
@@ -170,6 +173,28 @@ async def test_a_single_message_carries_the_agents_prompt_and_skills(
 
     assert len(provider.sent) == 1, provider.sent
     assert _carries_the_agent(provider.sent[0], "say hello"), provider.sent[0]
+
+
+@pytest.mark.asyncio
+async def test_the_prompt_comes_once_an_engine_given_up_is_gone(monkeypatch, tmp_path) -> None:
+    """The prompt blocks the loop, so the kill beside the start would stand still behind it."""
+    _pirate_agent(tmp_path / "agent-skills")
+    provider = _RecordingSession(PROVIDER_LABEL_CLAUDE)
+    _run_on(monkeypatch, provider)
+    order: list[str] = []
+
+    async def end() -> None:
+        for _ in range(5):
+            await asyncio.sleep(0)
+        order.append("ended")
+
+    async def start(*_a: object) -> None:
+        kas_hung_start.end_given_up(types.SimpleNamespace(), end)
+
+    monkeypatch.setattr(cli_chat, "start_run", start)
+    _type(monkeypatch, "one", between=lambda _line: order.append("prompt"))
+    await cli_chat._chat(None, None, agent="pirate")
+    assert order[:2] == ["ended", "prompt"]
 
 
 @pytest.mark.asyncio

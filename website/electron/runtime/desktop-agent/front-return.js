@@ -1,7 +1,7 @@
 "use strict";
 
 // Gives the front back to the app the person was in, once the panel they
-// clicked hides.
+// clicked hides, or stays with nothing to type in it (`giving`).
 //
 // A click on the panel makes Kiro Crew the active app: macOS lets a click pass
 // without that only on a real NSPanel, and Electron's "panel" window is an
@@ -26,6 +26,13 @@
 // the active app before the click, when the person went to another app or to
 // another window of Kiro Crew since, when the panel hides without the keys, or
 // when that app is gone.
+//
+// A panel that stays lets go of its keys in one of three ways. A click on it took the
+// front: that app is brought forward, and has the keys with it. The person was in another
+// window of Kiro Crew: that window gets them. The shell gave the panel its keys and no
+// click came since, so the app in front never left it: the panel only gives them up, and
+// macOS has them go to that app. Electron's `isActive` does not tell this: it is true as
+// soon as the panel has the keys, also while macOS names another app as the front one.
 //
 // Finder is left where it is: opened with no window of its own it makes one,
 // and whether it has one cannot be told from here.
@@ -122,11 +129,12 @@ async function stillRuns(one, run = execFile) {
  * @param {(one: object) => boolean} deps.isPanel whether a window is the panel
  * @param {(one: object) => Promise<boolean>} [deps.runs] `stillRuns`
  * @param {(line: string) => void} [deps.log]
- * @returns {{ looked: () => void, tookKeys: () => void, pressed: () => void, keysLeft: () => void, shown: () => void, hiding: (hasKeys: boolean) => Promise<void>, dispose: () => void }}
+ * @returns {{ looked: () => void, tookKeys: () => void, pressed: () => void, typed: () => void, keysLeft: () => void, shown: () => void, hiding: (hasKeys: boolean) => Promise<void>, giving: () => boolean, dispose: () => void }}
  *   *looked*: the panel shows with no keys, or the pointer is over it then;
  *   *tookKeys*: the panel was given its keys just now, with no click;
- *   *pressed*: a press on the panel; *keysLeft*: the panel lost the keys;
- *   *shown*: it shows, or was asked to; *hiding*: it hides now, with the keys or not
+ *   *pressed*: a press on the panel; *typed*: a key in it; *keysLeft*: the panel lost the keys;
+ *   *shown*: it shows, or was asked to; *hiding*: it hides now, with the keys or not;
+ *   *giving*: it stays and has no use for its keys. True when it is to give them up itself
  */
 function createFrontReturn({ app, platform, openPath, BaseWindow, isPanel, frontNow = readFrontNow, front = readFront, runs = (one) => stillRuns(one), log = () => {} }) {
   /** The other app in front as this was last read, before a click on the panel. */
@@ -137,10 +145,14 @@ function createFrontReturn({ app, platform, openPath, BaseWindow, isPanel, front
   /** The app a click on the panel took the front from, or a promise of it, while the
    *  person is still in the panel. */
   let taken = null;
-  /** The hide that gives the front back: none once the person did anything else. */
-  let hide = null;
+  /** What gives the front back now: none once the person did anything else. */
+  let back = null;
+  /** The other window of this app the person was in last, until they go to another app. */
+  let own = null;
+  /** The shell gave the panel the keys it has, and no click on it came since. */
+  let lent = false;
   // The person chose this app: another window of it, or its Dock tile.
-  const chosen = () => { before = look = taken = hide = null; };
+  const chosen = () => { before = look = taken = back = null; };
   const watched = new WeakSet();
   /** This app's windows but the panel. The first time, each is asked to tell of its keys. */
   function otherWindows() {
@@ -148,7 +160,10 @@ function createFrontReturn({ app, platform, openPath, BaseWindow, isPanel, front
     for (const one of others) {
       if (watched.has(one)) continue;
       watched.add(one);
-      one.on("focus", chosen);
+      one.on("focus", () => {
+        chosen();
+        own = one;
+      });
     }
     return others;
   }
@@ -162,7 +177,7 @@ function createFrontReturn({ app, platform, openPath, BaseWindow, isPanel, front
       look = null;
     });
   }
-  const wentBack = () => { taken = hide = null; };
+  const wentBack = () => { taken = back = own = null; };
   /** The windows kept from the keys now, each with what ends that. */
   const held = new Map();
   // A click on the Dock tile chooses this app. A window that shows already is only
@@ -207,6 +222,24 @@ function createFrontReturn({ app, platform, openPath, BaseWindow, isPanel, front
       }
     }
   }
+  /** Bring the app forward that a click on the panel took the front from, if one did. */
+  async function bringBack(hides) {
+    const read = taken;
+    taken = null;
+    if (!read) return;
+    const mine = (back = { read });
+    if (hides) keepOthersBack(otherWindows());
+    try {
+      const one = await read;
+      if (!one || one.bundle === FINDER || !(await runs(one)) || back !== mine) return;
+      // A window opened since was not asked to tell.
+      if (otherWindows().some((other) => other.isFocused())) return;
+      const error = await openPath(one.bundle);
+      if (error) log(`desktop agent: the app in front before did not come back: ${error}`);
+    } catch (err) {
+      log(`desktop agent: the app in front before did not come back: ${err && err.message}`);
+    }
+  }
   return {
     looked() {
       if (!mac) return;
@@ -216,10 +249,12 @@ function createFrontReturn({ app, platform, openPath, BaseWindow, isPanel, front
     tookKeys() {
       look = null;
       before = mac ? frontNow() : null;
+      lent = mac;
     },
     pressed() {
       const [reads, last] = [look, before];
-      look = null;
+      look = back = null;
+      lent = false;
       if (taken) return;
       taken = last;
       if (!reads) return;
@@ -228,27 +263,29 @@ function createFrontReturn({ app, platform, openPath, BaseWindow, isPanel, front
       const mine = (taken = reads.then((app) => app || (last && front({ behind: true }))));
       void mine.then((app) => { if (taken === mine) taken = app; });
     },
+    typed() {
+      if (!back) return;
+      taken ??= back.read;
+      back = null;
+    },
     keysLeft() {
       taken = null;
+      lent = false;
       if (mac) askFront();
     },
-    shown() { hide = null; },
+    shown() {
+      back = null;
+      if (mac) own = otherWindows().find((one) => one.isFocused()) ?? own;
+    },
     async hiding(hasKeys) {
-      const read = hasKeys ? taken : null;
-      taken = null;
-      if (!read) return;
-      const mine = (hide = {});
-      keepOthersBack(otherWindows());
-      try {
-        const one = await read;
-        if (!one || one.bundle === FINDER || !(await runs(one)) || hide !== mine) return;
-        // A window opened since was not asked to tell.
-        if (otherWindows().some((other) => other.isFocused())) return;
-        const error = await openPath(one.bundle);
-        if (error) log(`desktop agent: the app in front before did not come back: ${error}`);
-      } catch (err) {
-        log(`desktop agent: the app in front before did not come back: ${err && err.message}`);
-      }
+      if (!hasKeys) taken = null;
+      await bringBack(true);
+    },
+    giving() {
+      if (taken) void bringBack(false);
+      else if (own && !own.isDestroyed() && own.isVisible()) own.focus();
+      else return lent;
+      return false;
     },
     dispose() {
       if (!mac || typeof app.removeListener !== "function") return;

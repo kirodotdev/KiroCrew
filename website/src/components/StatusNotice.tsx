@@ -17,6 +17,7 @@ export default function StatusNotice({
   className = '',
   testId,
   footer,
+  announce = true,
 }: {
   /** Human notice text. Falsy renders nothing. */
   message?: string | null
@@ -26,6 +27,8 @@ export default function StatusNotice({
   testId?: string
   /** Controls under the message, as on `ErrorNotice` (a button per item it names). */
   footer?: ReactNode
+  /** Off while the host's own voice speaks, as on `ErrorNotice`. */
+  announce?: boolean
 }) {
   if (!message) return null
   const dismissName = i18nT('components.errorNotice.dismiss')
@@ -33,7 +36,7 @@ export default function StatusNotice({
   const text = <span className="min-w-0 flex-1 whitespace-pre-wrap" style={{ overflowWrap: 'anywhere' }}>{message}</span>
   return (
     <div
-      role="status"
+      role={announce ? 'status' : undefined}
       data-testid={testId}
       data-tone={tone}
       className={`rounded-lg border px-3 py-2 flex items-start gap-2 text-[13px] text-text ${

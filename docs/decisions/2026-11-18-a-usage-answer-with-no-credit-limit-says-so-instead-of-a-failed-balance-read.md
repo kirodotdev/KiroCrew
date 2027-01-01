@@ -1,5 +1,6 @@
 # A usage answer with no credit limit says so instead of reporting a failed balance read
 
+Summary: A Kiro usage answer with credits used and no credit limit shows that fact, not a failed balance read; the plan-pool pick is unchanged and no figure is shown.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-18
 

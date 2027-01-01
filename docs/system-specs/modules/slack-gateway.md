@@ -133,8 +133,11 @@ it rewrites, and then for the end of the server's start (`_server_start_over`, s
 that start failed, and not when a stop ended it): it walks every skill folder on worker
 threads, and beside the steps before the first page it took 0.08 s from that page with 20
 chats and 0.11 s with 2,500 (M2 Mac). Neither READY nor the page waits for that sync, which on
-a version's first start still copies every skill then. A session does: an agent process reads
-the skill folders once, as it starts, and a session's first prompt lists them once. So
+a version's first start still copies every skill then. A whole-install export and a Replace
+import shield-wait on the same gateway-owned task after authentication, owner authorization,
+and archive validation, so cancelling the request cannot cancel the sync. A memory-only
+export, Merge import and preview do not wait. A session does: an agent process reads the
+skill folders once, as it starts, and a session's first prompt lists them once. So
 `_init_services` hands the sync to `SessionManager.hold_starts_for`, and `get_or_create`,
 `get_subagent_runtime` and `start_pool` let nothing start before it is done, for 20 s at most
 (`_START_HOLD_SECS`); a sync that takes longer costs one such wait, and a warning.
@@ -1958,14 +1961,14 @@ A new place that opens one of the package's own modules by path is found by the 
 
 A full (generation 2) collection stops every thread, the loop included, for as long as it takes to walk every long-lived tracked object. `kirocrew gateway` imports with GC off (`_bootstrap.prepare_gateway_imports`), and so does `python -m kiro_crew gateway` (`kiro_crew/__main__.py`), the entry the desktop app's launcher and the Windows `kirocrew.cmd` use; once the saved chats are back, or the API socket is bound in a gateway without a dashboard, the start calls `gc.freeze()` on the boot heap and turns GC back on (`slack/gateway_runtime/saved_chats_barrier.py`).
 
-`KIROCREW_GC_WARM_FREEZE` (off by default; `1`, `true`, `yes` or `on` turns it on; read by `kiro_crew/gc_tuning.py`) adds two changes after that:
+Two changes follow (`kiro_crew/gc_tuning.py`). The threshold is always applied; the freeze only with `KIROCREW_GC_WARM_FREEZE` on (off by default; `1`, `true`, `yes` or `on` turns it on):
 
 | Change | When | Effect |
 |---|---|---|
-| Generation-2 threshold `10` -> `100` (`GEN2_THRESHOLD`) | Right after GC is turned back on | A full pass needs 100 generation-1 collections instead of 10, so objects that live for seconds or minutes trigger far fewer passes over the whole heap |
-| One more `gc.freeze()` | Once the dashboard's `startup_tabs_rebuilt` is set, on a tracked background task | Later full passes skip the heap warm-up built. At most once per process: a later set of the event does not freeze again |
+| Generation-2 threshold `10` -> `100` (`GEN2_THRESHOLD`), always | Right after GC is turned back on | A full pass needs 100 generation-1 collections instead of 10, so objects that live for seconds or minutes trigger far fewer passes over the whole heap. Only on a collector that keeps the third threshold: CPython 3.14's incremental collector ignores it, so there the change does nothing |
+| One more `gc.freeze()`, with the switch on | Once the dashboard's `startup_tabs_rebuilt` is set, on a tracked background task | Later full passes skip the heap warm-up built. At most once per process: a later set of the event does not freeze again |
 
-The cost is memory: an object alive at that freeze which later becomes part of an unreachable cycle is never collected, and finalizers on that cycle never run. Freezing once bounds it to what was alive at that moment. The API-only server (`--no-dashboard`) has no tabs to restore, so it gets the threshold change only. With the switch off, nothing touches the collector after that.
+The cost is memory: an object alive at that freeze which later becomes part of an unreachable cycle is never collected, and finalizers on that cycle never run. Freezing once bounds it to what was alive at that moment. The API-only server (`--no-dashboard`) has no tabs to restore, so it gets the threshold change only. With the switch off, the threshold is the only change after that.
 
 ### `handle_message(slack, sessions, channel, text, thread_ts, msg_ts, user_id, approval_mode, ..., subagent_manager) -> None`
 Processes a single incoming message with streaming. It stays in `slack/handler.py` as

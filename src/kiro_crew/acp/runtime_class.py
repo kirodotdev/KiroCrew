@@ -47,6 +47,7 @@ from kiro_crew.agent_sdk.tool_search import ToolSearchSettings
 from kiro_crew.validation import MODEL_ID_RE
 
 if TYPE_CHECKING:
+    from kiro_crew.acp.kas_hung_start import AccountRead
     from kiro_crew.acp.skill_projection import NativeSkillProjection
 
 #: The owner modules whose functions ``AcpRuntime`` binds as its members.
@@ -909,8 +910,8 @@ class AcpRuntime:
         # them satisfy the cap would let a burst of ordinary audits trip a
         # false mark_dead that kills every multiplexed session.
         self._answer_tasks: set[asyncio.Task] = set()
-        # Set while the engine's first answer about the account is late (``kas_hung_start``).
-        self._account_read_hung: asyncio.Event | None = None
+        # The clock of this engine's first start (``kas_hung_start``).
+        self._account_read_hung: AccountRead | None = None
         # Volume bound for in-flight auto-answer tasks. Each task can block
         # on stdin drain() against a backend that floods permission frames
         # while never reading its stdin — unbounded, that grows the task set

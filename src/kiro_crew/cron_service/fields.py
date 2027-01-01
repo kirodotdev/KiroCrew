@@ -50,6 +50,9 @@ from kiro_crew.cron_service.zone_default_migration import release_legacy_zone
 from kiro_crew.validation import CHANNEL_MAX_LEN, MAX_CRON_MESSAGE, MAX_SHORT_STRING
 
 _MIN_INTERVAL_SECS = 60
+#: What a loop job's target begins with (``scheduling.loops``): its interval may be edited
+#: down to the quiet time it is armed with (``scheduling.idle.SOONEST_SECS``).
+LOOP_TARGET_PREFIX = "wakes-loop:"
 #: The longest ``every`` interval, 30 days: the MCP ``cron_add`` and ``cron_update``
 #: schemas' ``max_val`` for ``every`` (``validation_parts/cron_schemas.py``).
 _MAX_INTERVAL_SECS = 86400 * 30
@@ -735,6 +738,13 @@ def _still_theirs(job: CronJob, asked_for: dict[str, Any], *, by_owner: bool) ->
     return not changed or (by_owner and changed.issubset(_ROUTINE_OWNERS))
 
 
+def edited_since(run: CronJob, listed: CronJob) -> bool:
+    """Whether the routine that *run* fired is another one by now, as *listed*: somebody changed
+    what the owner can change of it, or it is none any more."""
+    owners = {*_ROUTINE_OWNERS, *_ROUTINE_KEEPS} - {"last_error"}  # which the run writes too
+    return not listed.works_in_apps or any(getattr(run, n) != getattr(listed, n) for n in owners)
+
+
 def take_owner_edits(job: CronJob, listed: CronJob | None) -> bool:
     """A routine's run *job* that has not begun does what the owner's edits since, in *listed*,
     say: the words, the mode and what the run is held to. Its time is its own. Whether there were any.
@@ -757,7 +767,8 @@ def apply_job_update(
     *,
     by_owner: bool = False,
 ) -> None:
-    """Validate the update ``kwargs`` against ``job``, then apply it.
+    """Validate the update ``kwargs`` against ``job``, then apply it. A loop job's interval
+    minimum is the quiet time it is armed with; every other job's is 60 s.
 
     Every check runs before the first assignment, so a rejected update raises
     ``ValueError`` with ``job`` untouched. ``chat_folder_out`` is the caller's
@@ -843,8 +854,13 @@ def apply_job_update(
             # timer-arming path) -- same writer mirror as
             # _build_job, one predicate.
             raise ValueError(f"Invalid interval: {kwargs['every_secs']}")
-        if val < _MIN_INTERVAL_SECS:
-            raise ValueError(f"Interval must be >= {_MIN_INTERVAL_SECS}s, got {val}")
+        floor = _MIN_INTERVAL_SECS
+        if str(job.target_session_key or "").startswith(LOOP_TARGET_PREFIX):
+            from kiro_crew.scheduling.idle import SOONEST_SECS
+
+            floor = SOONEST_SECS
+        if val < floor:
+            raise ValueError(f"Interval must be >= {floor}s, got {val}")
     # The once-a-day floor, judged on the schedule and switch this update
     # leaves; only a request that names either one is checked.
     _schedule = job.schedule

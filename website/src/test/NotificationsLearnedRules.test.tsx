@@ -1,5 +1,5 @@
 /**
- * Settings → Notifications → Sources → Learned rules: the switch writes
+ * Settings → Notifications → Sources → Bot notifications: the switch writes
  * `dashboard.note_feedback`, the rules are grouped by Bot (a gone Bot under its
  * slug), the empty list says how a rule is made, and Undo is available to the
  * machine owner or an admitted teammate outside a relayed pane.

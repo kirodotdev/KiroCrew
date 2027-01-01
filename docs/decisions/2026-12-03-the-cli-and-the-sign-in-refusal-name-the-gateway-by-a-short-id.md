@@ -1,5 +1,6 @@
 # `kirocrew token` and the sign-in banner's refusal name each Kiro Crew by a short prefix of its gateway id
 
+Summary: `kirocrew token` prints on stderr the first 8 characters of the gateway id of the Kiro Crew its URL is for, and the banner's `invalid_signature` refusal adds a sentence naming the serving Kiro Crew's 8-character id when the gateway sees the browser as direct-local; extends the 2026-11-30 entry; no token claim, no instance label, nothing printed by `kirocrew restart` or the startup URL.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-03
 

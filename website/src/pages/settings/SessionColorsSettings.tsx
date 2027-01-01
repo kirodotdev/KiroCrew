@@ -106,21 +106,18 @@ export function SessionColorsSettings({ firstCardIndex = 0 }: { firstCardIndex?:
         <SettingsCard index={firstCardIndex}>
           <SettingsButtonGroup
             label={i18nT('pages.settings.displayPanel.palette')}
-            hint={i18nT('pages.settings.displayPanel.choose_a_color_palette_for_your_sidebar_sessions')}
             value={paletteName}
             options={PALETTE_NAMES.map(p => ({ value: p, label: p === 'categorical' ? i18nT('pages.settings.displayPanel.palette_categorical') : p.charAt(0).toUpperCase() + p.slice(1) }))}
             onChange={v => dispatch(setSessionColorsPalette(v as PaletteName))}
           />
           <SettingsButtonGroup
             label={i18nT('pages.settings.displayPanel.intensity')}
-            hint={i18nT('pages.settings.displayPanel.how_visible_the_color_tint_is_on_sidebar_rows')}
             value={intensity}
             options={INTENSITY_NAMES.map(n => ({ value: n, label: i18nT(INTENSITY_LABEL_KEYS[n]) }))}
             onChange={v => dispatch(setSessionColorsIntensity(v as IntensityName))}
           />
           <SettingsButtonGroup
             label={i18nT('pages.settings.displayPanel.display_mode')}
-            hint={i18nT('pages.settings.displayPanel.how_the_session_color_is_applied_to_the_row')}
             value={colorMode}
             options={[{ value: 'tint', label: i18nT('pages.settings.displayPanel.color_mode_solid_tint') }, { value: 'gradient', label: i18nT('pages.settings.displayPanel.color_mode_gradient') }]}
             onChange={v => dispatch(setSessionColorsMode(v as SessionColorMode))}
@@ -128,13 +125,11 @@ export function SessionColorsSettings({ firstCardIndex = 0 }: { firstCardIndex?:
           <SettingsToggle
             /* no-config-key: browser-local preference */
             label={i18nT('pages.settings.displayPanel.color_thread_header')}
-            hint={i18nT('pages.settings.displayPanel.color_thread_header_hint')}
             checked={headerBand}
             onChange={v => dispatch(setSessionHeaderBand(v))}
           />
           <SettingsStepper
             label={i18nT('pages.settings.displayPanel.highlight_recent_sessions')}
-            hint={i18nT('pages.settings.displayPanel.highlight_the_n_most_recently_active_sessions_wi')}
             value={shownTintCount}
             onIncrement={() => setTintCount(shownTintCount + 1)}
             onDecrement={() => setTintCount(shownTintCount - 1)}
@@ -174,7 +169,6 @@ export function SessionColorsSettings({ firstCardIndex = 0 }: { firstCardIndex?:
           <ErrorNotice message={unreadDotError} variant="inline" />
           <SettingsToggle
             label={i18nT('pages.settings.displayPanel.expand_linked_items')}
-            hint={i18nT('pages.settings.displayPanel.expand_linked_items_desc')}
             checked={shownExpandLinks}
             onChange={v => expandLinksMut.mutate(v)}
             disabled={expandLinksMut.isPending || !mcQ.isSuccess}
