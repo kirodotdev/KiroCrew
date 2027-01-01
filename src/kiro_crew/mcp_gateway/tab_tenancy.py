@@ -23,8 +23,9 @@ right page answering the right chat, not isolation.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -83,7 +84,8 @@ def ceiling_bundled() -> bool:
 
 def context_name(session_key: str) -> str:
     """The isolated context a caller's tabs live in: stable, short, not the key itself."""
-    return "kc-" + hashlib.sha256(session_key.encode("utf-8")).hexdigest()[:12]
+    # A name read from JSON can hold an unpaired surrogate.
+    return "kc-" + hashlib.sha256(session_key.encode("utf-8", "surrogatepass")).hexdigest()[:12]
 
 
 def find_tabs_tool(tools: Any) -> Optional[tuple[str, str]]:
@@ -153,6 +155,39 @@ def saved_profile_launch(argv: Sequence[str]) -> bool:
     return "userdatadir" in options or "isolated" not in options
 
 
+#: A launch part that names Playwright MCP: the package or its script.
+_PLAYWRIGHT_MCP_RE = re.compile(r"(?:.*/)?@playwright/mcp/cli\.js|@playwright/mcp(?:@.*)?")
+_LAUNCHER_RE = re.compile(r"(?:.*/)?(?:npx|bunx|node)(?:\.cmd|\.exe)?|-y|--yes", re.IGNORECASE)
+#: Its options that do not change whose browser it opens, or that it saves the profile.
+_PROFILE_KEPT = frozenset(
+    "browser caps executable-path headless no-sandbox output-dir sandbox user-data-dir"
+    " viewport-size".split()
+)
+
+
+def opens_saved_profile(argv: Sequence[str], env: Iterable[str]) -> bool:
+    """A Playwright MCP launch known to open a browser of its own, on a profile it saves.
+
+    With an option not known here it may use one the user has open, which is not
+    the gateway's to close. The names in *env* that set an option count too.
+    """
+    # npm installs ``playwright-mcp`` as a link to the package's script. Another
+    # script of that name may add options of its own.
+    parts = [os.path.realpath(p) if p.endswith("/playwright-mcp") else p for p in argv]
+    parts = [part.replace("\\", "/") for part in parts]
+    at = next((i for i, part in enumerate(parts) if _PLAYWRIGHT_MCP_RE.fullmatch(part)), None)
+    if at is None or not all(_LAUNCHER_RE.fullmatch(part) for part in parts[:at]):
+        return False
+    options = {part.lstrip("-").partition("=")[0] for part in parts[at + 1 :] if part[:1] == "-"}
+    prefix = "PLAYWRIGHT_MCP_"
+    options |= {
+        name[len(prefix) :].replace("_", "-").lower()
+        for name in env
+        if name.upper().startswith(prefix)
+    }
+    return options <= _PROFILE_KEPT
+
+
 def single_page_browser(tools: Any) -> bool:
     """A browser server with one page and no caller-ownable tab.
 
@@ -199,6 +234,15 @@ def parse_tabs(text: str) -> list[Tab]:
         if parsed is not None:
             tabs.append(parsed[0])
     return tabs
+
+
+def only_blank_tabs(text: str) -> bool:
+    """Whether a listing shows no page, as when the browser just opened.
+
+    Not read with ``parse_tabs``, which skips a tab whose title breaks its line.
+    """
+    tabs = [line.rstrip() for line in text.split("\n") if _TAB_PREFIX.match(line)]
+    return all(line.endswith("](about:blank)") for line in tabs)
 
 
 def own_tabs(tabs: list[Tab], ctx: str) -> list[Tab]:

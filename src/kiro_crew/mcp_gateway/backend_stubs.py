@@ -585,6 +585,8 @@ async def forward_from_stub(
         # here, so this stub's next frame (a cancel) is read at once.
         gate.submit(gated_fid, msg, origin=stub_frame)
         return
+    if method == "tools/call":
+        _scope_hooks.note_call(self, caller.session_key if caller else "", stub_uuid)
     try:
         await _write_json_line(self.stdin, msg, admitted if method == "tools/call" else None)
     except ForwardWithdrawn:
