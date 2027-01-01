@@ -728,7 +728,7 @@ def _batch_stall_path(raws: list[str]) -> str:
 
 
 def _classify_request_paths(raws: list[str]) -> list[tuple[str, str, str]]:
-    """Classify each request path exactly as ``HEAD /api/file-read?resolve=1`` would.
+    """Classify each request path as ``HEAD /api/file-read?resolve=1`` would, plus the picture retry.
 
     Blocking; one probe-pool hop answers the whole list. Returns one
     ``(kind, audit_outcome, audited_resource)`` triple per input, in order.

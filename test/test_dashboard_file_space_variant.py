@@ -60,7 +60,9 @@ def shots(tmp_path):
     folder = tmp_path / "Desktop"
     folder.mkdir()
     (folder / _REAL).write_bytes(_PNG)
-    return folder
+    # Resolved, because the checks see the validated path: on macOS tmp_path sits
+    # under /var, which the validator resolves to /private/var.
+    return type(folder)(os.path.realpath(folder))
 
 
 @pytest.mark.asyncio
