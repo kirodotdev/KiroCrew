@@ -30,7 +30,7 @@ import kiro_crew.agent_sdk.project_config_gate as project_config_gate
 from kiro_crew import acp_tool_gate, platform_compat
 from kiro_crew.acp import launch as launch_mod
 from kiro_crew.acp.harness.base import ProcessAdapter, ProcessSession, SpawnContext, SpawnPlan
-from kiro_crew.acp.harness.version_check import version_check_outcome
+from kiro_crew.acp.harness.version_check import stderr_detail, version_check_outcome
 from kiro_crew.acp.harness_tool_names import (
     MAX_HARNESS_CONFIG_MCP_SERVERS,
     MAX_HARNESS_TOOL_NAME_LEN,
@@ -779,7 +779,7 @@ def _verify_opencode_routing(
         # refusal learns both that the harness failed and which recognised fault it
         # hit.
         detail = f"exit {completed.returncode}"
-        detail = launch_mod._readback_detail_with_diagnosis(detail, completed.stderr)
+        detail = stderr_detail(detail, completed.stderr)
         return (
             f"the resolved configuration could not be read back ({detail})",
             _opencode_readback_remedy(),

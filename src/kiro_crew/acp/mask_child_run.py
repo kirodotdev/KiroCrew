@@ -31,6 +31,11 @@ _DRAIN_SECS = 5.0
 _STDOUT_MAX_CHARS = 1024 * 1024
 _STDERR_TAIL_CHARS = 64 * 1024
 _READ_CHARS = 64 * 1024
+STDERR_DISCARDED = f"stderr withheld: the child wrote more than {_STDERR_TAIL_CHARS} characters"
+
+
+class ChildOutputRefused(subprocess.SubprocessError):
+    pass
 
 
 def run_harness_child(
@@ -44,7 +49,8 @@ def run_harness_child(
     returns its exit code and stderr. Raises
     ``subprocess.TimeoutExpired`` after killing the whole tree when either bound runs
     out. A child whose stdout passes ``_STDOUT_MAX_CHARS`` raises
-    ``subprocess.SubprocessError``, and only the tail of its stderr is kept. *kwargs*
+    ``ChildOutputRefused``, and a stderr longer than ``_STDERR_TAIL_CHARS`` comes back
+    as ``STDERR_DISCARDED``. *kwargs*
     go to ``subprocess.Popen`` and must not set the output streams.
     """
     if not sandbox_windows.launches_mask(argv):
@@ -56,9 +62,12 @@ def run_harness_child(
     stderr: deque[str] = deque()
     started = threading.Event()
     overflow = threading.Event()
+    discarded = threading.Event()
     readers = [
         threading.Thread(target=_read_all, args=(proc.stdout, stdout, overflow), daemon=True),
-        threading.Thread(target=_read_stderr, args=(proc.stderr, stderr, started), daemon=True),
+        threading.Thread(
+            target=_read_stderr, args=(proc.stderr, stderr, started, discarded), daemon=True
+        ),
     ]
     bound = WINDOWS_MASK_PREPARE_TIMEOUT_SECS
     try:
@@ -77,7 +86,10 @@ def run_harness_child(
         platform_compat.kill_popen_tree(proc)
         _drain(proc, readers)
         raise subprocess.TimeoutExpired(
-            list(argv), round(bound, 1), output="".join(stdout), stderr="".join(stderr)
+            list(argv),
+            round(bound, 1),
+            output="".join(stdout),
+            stderr=_stderr_text(stderr, discarded),
         ) from None
     except BaseException:
         platform_compat.kill_popen_tree(proc)
@@ -85,14 +97,19 @@ def run_harness_child(
         raise
     _drain(proc, readers)
     if any(reader.is_alive() for reader in readers):
-        raise subprocess.SubprocessError("the child's output did not close after it exited")
+        raise ChildOutputRefused("the child's output did not close after it exited")
     if overflow.is_set():
-        raise subprocess.SubprocessError(
+        raise ChildOutputRefused(
             f"the child wrote more than {_STDOUT_MAX_CHARS} characters to stdout"
         )
     return subprocess.CompletedProcess(
-        list(argv), proc.returncode, "".join(stdout), "".join(stderr)
+        list(argv), proc.returncode, "".join(stdout), _stderr_text(stderr, discarded)
     )
+
+
+def _stderr_text(stderr: deque[str], discarded: threading.Event) -> str:
+    text = "".join(stderr)
+    return STDERR_DISCARDED if discarded.is_set() else text
 
 
 def _read_all(stream: IO[str] | None, into: list[str], overflow: threading.Event) -> None:
@@ -108,7 +125,12 @@ def _read_all(stream: IO[str] | None, into: list[str], overflow: threading.Event
             into.append(chunk)
 
 
-def _read_stderr(stream: IO[str] | None, into: deque[str], started: threading.Event) -> None:
+def _read_stderr(
+    stream: IO[str] | None,
+    into: deque[str],
+    started: threading.Event,
+    discarded: threading.Event,
+) -> None:
     if stream is None:
         return
     kept = 0
@@ -119,6 +141,7 @@ def _read_stderr(stream: IO[str] | None, into: deque[str], started: threading.Ev
         into.append(line)
         kept += len(line)
         while kept > _STDERR_TAIL_CHARS:
+            discarded.set()
             kept -= len(into.popleft())
 
 

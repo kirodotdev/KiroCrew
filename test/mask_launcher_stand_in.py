@@ -58,12 +58,16 @@ class FakeLauncher:
         self.returncode: int | None = None
         self._stopped = threading.Event()
         self._done = threading.Event()
+        self._released = threading.Event()
         out_r, self._out = os.pipe()
         err_r, self._err = os.pipe()
         self.stdout = open(out_r, encoding=encoding, errors=errors)
         self.stderr = open(err_r, encoding=encoding, errors=errors)
         mode, labelling, output = self.args[-3], float(self.args[-2]), self.args[-1]
-        threading.Thread(target=self._play, args=(mode, labelling, output), daemon=True).start()
+        self._player = threading.Thread(
+            target=self._play, args=(mode, labelling, output), daemon=True
+        )
+        self._player.start()
 
     def _write(self, fd: int, text: str) -> None:
         if not self._stopped.is_set():
@@ -97,7 +101,7 @@ class FakeLauncher:
             self._write(self._out, "1.19.6")
             self.returncode = 0
             self._done.set()
-            self._stopped.wait(float(output))
+            self._released.wait()
             return 0
         if mode == "noisy":
             for _ in range(int(output)):
@@ -119,6 +123,10 @@ class FakeLauncher:
 
     def kill(self) -> None:
         self._stopped.set()
+
+    def release(self) -> None:
+        self._released.set()
+        self._player.join(FALLBACK_TIMEOUT_SECS)
 
 
 def _argv_builder(script: str):

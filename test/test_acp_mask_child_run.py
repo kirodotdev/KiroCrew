@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import logging
 import subprocess
+import threading
+from collections import deque
 from types import SimpleNamespace
 
 import mask_launcher_stand_in
@@ -16,6 +18,7 @@ import pytest
 from kiro_crew import platform_compat, sandbox_windows
 from kiro_crew import sandbox_windows_launcher as launcher
 from kiro_crew.acp import mask_child_run
+from kiro_crew.acp.harness.version_check import stderr_detail, version_check_outcome
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _CHILD_LIMIT_S = 2.0
@@ -152,22 +155,62 @@ def test_stdout_past_its_bound_refuses_the_run(monkeypatch, masked_argv) -> None
     monkeypatch.setattr(mask_child_run, "_STDOUT_MAX_CHARS", 64)
     monkeypatch.setattr(mask_child_run, "_STDERR_TAIL_CHARS", 64)
     monkeypatch.setattr(mask_child_run, "_READ_CHARS", 16)
-    with pytest.raises(subprocess.SubprocessError, match="more than 64 characters"):
+    with pytest.raises(
+        mask_child_run.ChildOutputRefused, match="more than 64 characters"
+    ) as excinfo:
         _run(masked_argv("noisy", output="100", labelling=0.0))
+    outcome = version_check_outcome("opencode", excinfo.value, 0.0)
+    assert outcome == "the child wrote more than 64 characters to stdout"
 
 
 def test_output_still_open_past_the_drain_wait_refuses_the_run(monkeypatch, masked_argv) -> None:
+    launched: list[mask_launcher_stand_in.FakeLauncher] = []
+
+    class HeldLauncher(mask_launcher_stand_in.FakeLauncher):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            launched.append(self)
+
+    monkeypatch.setattr(mask_child_run.subprocess, "Popen", HeldLauncher)
     monkeypatch.setattr(mask_child_run, "_DRAIN_SECS", 0)
-    with pytest.raises(subprocess.SubprocessError, match="did not close"):
-        _run(masked_argv("holds-output", output="2", labelling=0.0))
+    try:
+        with pytest.raises(mask_child_run.ChildOutputRefused, match="did not close") as excinfo:
+            _run(masked_argv("holds-output", labelling=0.0))
+    finally:
+        for proc in launched:
+            proc.release()
+    outcome = version_check_outcome("opencode", excinfo.value, 0.0)
+    assert outcome == "the child's output did not close after it exited"
 
 
-def test_only_the_tail_of_stderr_is_kept(monkeypatch, masked_argv) -> None:
+def test_a_stderr_past_its_tail_is_withheld_whole(monkeypatch, masked_argv) -> None:
     monkeypatch.setattr(mask_child_run, "_STDERR_TAIL_CHARS", 64)
     completed = _run(masked_argv("noisy", output="100", labelling=0.0))
     assert completed.returncode == 0
     assert len(completed.stdout) == 100
-    assert completed.stderr == "noise\n" * 10
+    assert completed.stderr == mask_child_run.STDERR_DISCARDED
+
+
+def test_an_eviction_while_the_tail_is_joined_still_withholds_it() -> None:
+    discarded = threading.Event()
+
+    class Evicting(deque):
+        def __iter__(self):
+            discarded.set()
+            return super().__iter__()
+
+    stderr = Evicting(["tail\n"])
+    assert mask_child_run._stderr_text(stderr, discarded) == mask_child_run.STDERR_DISCARDED
+
+
+def test_a_withheld_stderr_is_named_once_in_the_refusal_and_the_log(caplog) -> None:
+    withheld = mask_child_run.STDERR_DISCARDED
+    assert stderr_detail("exit 1", withheld) == f"exit 1: {withheld}"
+    exc = subprocess.CalledProcessError(1, ["opencode"], stderr=withheld)
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.acp.client"):
+        assert version_check_outcome("opencode", exc, 0.0, record_stderr=True) == "exited 1"
+    logged = " ".join(r.getMessage() for r in caplog.records)
+    assert logged.count(withheld) == 1, logged
 
 
 def test_an_unmasked_child_runs_as_before(monkeypatch) -> None:
