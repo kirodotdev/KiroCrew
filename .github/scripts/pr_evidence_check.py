@@ -99,7 +99,7 @@ WAIVER = "<!-- no-visual-delta -->"
 RFC_RE = re.compile(r"^docs/request-for-change/rfc-[^/]+\.md$")
 STATUS_RE = re.compile(r"^status:[ \t]*(?P<status>[A-Za-z-]+)", re.M)
 # One line: of a folded or literal block a search shows only the marker.
-SUMMARY_RE = re.compile(r"^summary:[ \t]+(?![>|])\S", re.M)
+SUMMARY_RE = re.compile(r'summary:[ \t]+"((?:[^"\\]|\\.)*)"[ \t]*')
 DRAFT_LINE_RE = re.compile(r"^(?:[-*+][ \t]+)?RFC status: *draft *(?:--|\u2014) *\S", re.I)
 
 GIT_PINNED = ("-c", "color.ui=never", "-c", "core.quotePath=true", "-c", "diff.renames=false")
@@ -348,12 +348,24 @@ def rfc_problems(body: str, rfcs: dict[str, str]) -> list[str]:
 
 def rfc_summary_problems(rfcs: dict[str, str]) -> list[str]:
     """RFCs with no one-line ``summary:`` in the front matter, where a search looks."""
-    return [
-        f"{path} has no one-line 'summary:' in its front matter. Say what it changes in "
-        "one or two sentences, in double quotes, with the words people search for"
-        for path, text in sorted(rfcs.items())
-        if not SUMMARY_RE.search(text.split("\n---", 1)[0])
-    ]
+    problems = []
+    for path, text in sorted(rfcs.items()):
+        lines = text.splitlines()
+        if lines[:1] == ["---"] and "---" in lines[1:]:
+            summaries = [
+                line for line in lines[1 : lines.index("---", 1)] if line.startswith("summary:")
+            ]
+            if (
+                len(summaries) == 1
+                and (match := SUMMARY_RE.fullmatch(summaries[0]))
+                and match[1].strip()
+            ):
+                continue
+        problems.append(
+            f"{path} needs one 'summary:' line in its front matter. Say what it changes in "
+            "one or two sentences, in double quotes, with the words people search for"
+        )
+    return problems
 
 
 def enforced(created_at: str | None, enforce_from: str | None = None) -> bool:

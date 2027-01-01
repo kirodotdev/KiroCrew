@@ -23,6 +23,8 @@ in bash, PowerShell and `cmd`.
    git grep -iF -e "summary: " --and -e "sidebar" -- ":(glob)docs/request-for-change/*-*.md"
    ```
 
+   If the matching line does not start with `summary:`, it is body text.
+
 3. **Search the full text**, because a summary can leave out the word you know:
 
    ```
