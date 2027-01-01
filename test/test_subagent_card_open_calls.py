@@ -538,7 +538,11 @@ async def test_a_row_that_fails_to_send_costs_neither_the_next_row_nor_the_repor
 
 
 @pytest.mark.asyncio
-async def test_a_cancel_during_a_row_costs_no_row_and_still_reaches_the_runs_teardown() -> None:
+async def test_a_cancel_during_a_row_costs_no_row_and_still_reaches_the_runs_teardown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Read right after the run: the ending's wait for its write must not run out first.
+    monkeypatch.setattr("kiro_crew.subagent._STATE_DRAIN_TIMEOUT", 600.0)
     ended = await _run_managed(
         [
             _call("tc-1", title="Run"),
@@ -639,6 +643,8 @@ async def test_a_record_write_that_fails_at_the_ending_is_logged_and_costs_no_re
     def _fails(_agent_id: str, _text: str, _replace: bool) -> None:
         raise OSError("no room on the record")
 
+    # Read right after the run: the ending's wait for its write must not run out first.
+    monkeypatch.setattr("kiro_crew.subagent._STATE_DRAIN_TIMEOUT", 600.0)
     monkeypatch.setattr(card_tool_results, "_record", _fails)
     caplog.set_level(logging.DEBUG, logger=card_tool_results.logger.name)
 
