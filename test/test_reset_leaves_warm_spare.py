@@ -301,7 +301,7 @@ async def test_the_slot_reload_ends_the_sole_engine():
     await _assert_engine_ended(rt, kills)
 
 
-@pytest.mark.usefixtures("rss_runtimes_read_under_ceiling")
+@pytest.mark.usefixtures("rss_runtimes_read_under_ceiling", "sessions_hold_their_runtimes")
 @pytest.mark.asyncio
 async def test_the_rss_recycle_of_a_sole_lease_engine_ends_it():
     cfg = KiroCrewConfig()

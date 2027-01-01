@@ -27,6 +27,8 @@ NEW_PID = PID + 1
 #: A turn that ended this long before a tick leaves the tick reading its memory.
 JUST_USED = RSS_SETTLE_SECS / 2
 
+pytestmark = pytest.mark.usefixtures("sessions_hold_their_runtimes")
+
 
 class _Engine:
     acp_backend = ACP_BACKEND_KAS
@@ -89,8 +91,10 @@ class _Host:
             mark(acquired.lease)
         return acquired
 
-    async def _reset(self, key: str, *, expect_session, skip_if_busy, skip_if_injecting) -> bool:
-        if expect_session.semaphore.locked():
+    async def _reset(
+        self, key: str, *, expect_session, skip_if_busy, skip_if_injecting, refuse_if
+    ) -> bool:
+        if expect_session.semaphore.locked() or refuse_if():
             return False
         self.clock += self.close_secs
         del self.manager._sessions[key]

@@ -93,7 +93,9 @@ def test_on_the_cleanup_and_pressure_readers_count_the_gates_leases(fabric, monk
     cleanup = type("C", (), {"state": state})()
     assert session_cleanup_spare.rss_limit_for(cleanup, pid, None) == 200
     sizes: list[dict] = []
-    monkeypatch.setattr(resource_pressure, "note_session_rss", lambda got: sizes.append(dict(got)))
+    monkeypatch.setattr(
+        resource_pressure, "note_session_rss", lambda got, _unmeasured: sizes.append(dict(got))
+    )
     resource_pressure.note_watchdog_sizes([("k", pid, object())], {pid: 5})
     assert sizes == [{}]  # a shared tree (two leases on the gate's table) is left out
     asyncio.run(fabric.release(one.lease))
