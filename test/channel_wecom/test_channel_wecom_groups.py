@@ -183,17 +183,32 @@ def test_an_ai_assistant_s_or_a_wecom_channel_s_group_message_is_dropped(
 def test_the_bots_page_adds_no_star_for_wecom_and_keeps_one_written_by_hand() -> None:
     from kiro_crew import bot_channels
 
-    tokens = {"bot_id": "aib-1", "secret": "s"}
-    for body, creating in (
-        ({"tokens": tokens, "allow_senders": ["*"]}, True),
-        ({"add_senders": ["*"]}, False),
+    def save(body: dict[str, Any], current: object = None) -> dict[str, Any]:
+        request = bot_channels.parse_request("wecom", body, creating=current is None)
+        return bot_channels.build_entry(
+            "wecom", "momo", "momo", request, now=0.0, rev="r1", current=current
+        )
+
+    def senders(entry: dict[str, Any]) -> list[str]:
+        return entry["bots"]["momo"]["allow_senders"]
+
+    made = save({"tokens": {"bot_id": "aib-1", "secret": "s"}, "allow_senders": ["alice"]})
+    # A group listed by hand in config.json: "*" there would reach everyone in it.
+    listed = {**made, "bots": {"momo": {**made["bots"]["momo"], "allow_conversations": ["wrA"]}}}
+    for body, current in (
+        ({"tokens": {"bot_id": "aib-1", "secret": "s"}, "allow_senders": ["*"]}, None),
+        ({"add_senders": ["*"]}, listed),
+        ({"allow_senders": ["*", "alice"]}, listed),
     ):
         with pytest.raises(bot_channels.ChannelRequestError) as caught:
-            bot_channels.parse_request("wecom", body, creating=creating)
+            save(body, current)
         assert caught.value.code == "invalid_allow_senders"
-    # Removing a hand-written "*", or an edit that names other ids, is still taken.
-    assert bot_channels.parse_request("wecom", {"remove_senders": ["*"]}, creating=False)
-    assert bot_channels.parse_request("wecom", {"add_senders": ["bob"]}, creating=False)
+    # One written by hand is kept on other edits, a resent full list included, and
+    # may be removed.
+    starred = {**listed, "bots": {"momo": {**listed["bots"]["momo"], "allow_senders": ["*"]}}}
+    assert senders(save({"add_senders": ["bob"]}, starred)) == ["*", "bob"]
+    assert senders(save({"allow_senders": ["*", "bob"]}, starred)) == ["*", "bob"]
+    assert senders(save({"remove_senders": ["*"], "add_senders": ["bob"]}, starred)) == ["bob"]
 
 
 def test_a_kept_event_from_a_group_no_longer_listed_is_heard_by_no_one(tmp_path: Path) -> None:

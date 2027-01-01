@@ -63,7 +63,7 @@ channel's do. The built-in WeCom channel is unchanged.
   `u:<user id>` or a listed group (`chat_type` 2) and refuses anything else.
 - **Senders.** A one-to-one chat needs the sender's own id in the Bot's list; `*`
   never admits one, a DM restored from the inbox after a restart included (the
-  server keeps `*` apart from the ids), and the Bots page adds no `*` for WeCom (`bot_channels.parse_request`: a `*` in a new list or in `add_senders` is refused, since the page lists no groups and cannot say whom it reaches; one written in `config.json` is kept on other edits and may be removed). In
+  server keeps `*` apart from the ids), and the Bots page adds no `*` for WeCom (`bot_channels.build_entry`: a `*` the saved list did not already hold is refused, whether sent in a new list, a replacement list or `add_senders`, since the page lists no groups and cannot say whom it reaches; one written in `config.json` is kept on other edits and may be removed). In
   a listed group a sender is heard by id, or by a `*` written in `config.json`, which
   admits everyone in that group (`Inbox(hears=...)`, so a restored event is judged
   the same way, and one kept from a group no longer listed is heard by no one). A group sender no rule hears is logged once and never shown on the
