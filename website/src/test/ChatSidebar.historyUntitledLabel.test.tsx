@@ -12,7 +12,7 @@
  * Mock scaffolding mirrors ChatSidebar.olderSessionsTip.test.tsx.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -146,8 +146,9 @@ describe('ChatSidebar — untitled Older Sessions rows', () => {
     }
     expect(rows[2].textContent).toContain('Named work')
 
-    // Resume still targets the key; the payload title is unchanged.
-    fireEvent.keyDown(rows[0], { key: 'Enter' })
+    // The row's Resume control still targets the key; the payload title is
+    // unchanged. (A click on the row itself previews it.)
+    fireEvent.click(within(rows[0]).getByRole('button', { name: 'Resume session' }))
     await waitFor(() => expect(resumeMock).toHaveBeenCalledWith(UNTITLED, UNTITLED))
   })
 })
