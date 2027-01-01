@@ -9951,6 +9951,15 @@ waits on it only when no thread can start; `abandon` returns `None` (nothing has
 collect's reply was lost with no pending answer since, when it answers that the
 outcome is unknown, since the lost reply may have started the run. A lost reply to
 the first post answers the same.
+`artifact_get` and `artifact_revert` park while they read a body, which can take
+minutes while the gateway masks a large one (`artifact_body_read.BodyRead`):
+the read, and `artifact_get`'s own masking pass, run on the `artifact-read` pool
+(4 daemon threads started on the first read, with the caller's context copied onto it). The read starts in the
+call's first step, so a call the loop refuses never holds a reader, and each step only looks whether the read
+is done. An idle step-pool thread keeps no reference to the call it last ran, so a
+finished read's body is freed. A cancel drops a read that has not started; one that
+started runs to its end and its answer is dropped. The revert's write runs in the
+step that sees the read done, so a revert cancelled during its read writes nothing.
 The loop registers it
 and runs the deferred's short `step()` whenever its `due_at()` has passed. On
 POSIX the loop sleeps until the soonest `due_at()`, at most 1 s and at least

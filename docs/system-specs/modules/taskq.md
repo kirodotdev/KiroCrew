@@ -1266,7 +1266,8 @@ exclusive lock, and a process that closed any descriptor of the file has lost it
 (`sqlite_wal.keep_wal_on_close`). Another opener's close can therefore delete both under
 the gateway, whose later commits then land in a file no new connection reads, and a crash
 loses them. `open` records the path SQLite opened and the device and inode of the `-wal`
-and `-shm` beside it (none in DELETE mode); `close` drops the record. Every reaper sweep
+and `-shm` beside it (none in DELETE mode); `close` drops the record and, in every process
+(`kirocrew doctor` included), leaves both files on disk. Every reaper sweep
 (60 s) runs `store_wal.reopen_where_wal_was_deleted` off the loop
 (`taskq_reopen_if_wal_deleted`, which logs a failed check and never raises). For a file whose
 `-wal` or `-shm` on disk is missing or another inode, it logs an ERROR, checkpoints

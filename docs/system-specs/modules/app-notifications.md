@@ -449,6 +449,11 @@ and the note that unpinned Bots now follow the Settings harness instead of Kiro 
 `harness` param);
 and the note that a failing work-ledger patrol keeps trying, less often
 (`patrol_backing_off`, `slack/gateway_runtime/nudge_wiring.py`, the `backing_off` observer);
+and the note that apps' unattended tasks run on Kiro Agent under another harness
+(`unattended_tasks_on_kas`, `apps/unattended_harness_notice.py::deliver`, with the `app`
+param: the app's name in a code span, or its id where the name would take the body past
+the bus's limit;
+`test_app_agent_turn_unattended.py` pins the id, its param and its English);
 and the note on `system.terminal` that a terminal shell exited non-zero, one id per way
 it ended under one shared title (`terminal_exited_code` with the `code` param,
 `terminal_exited_signal` and `terminal_exited_signal_number` with the `signal` param,

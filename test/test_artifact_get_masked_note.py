@@ -25,6 +25,7 @@ from kiro_crew.dashboard.handlers.artifacts_parts.library_reads import (
     api_artifact_version_detail,
 )
 from kiro_crew.mcp_core import _artifact_reemit_hint, _artifact_ref_link, _call_tool_inner
+from kiro_crew.mcp_shared import drive_deferred
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
 from kiro_crew.validation import MAX_RESPONSE_LEN, build_tool_response
 
@@ -81,7 +82,7 @@ _MASKED_DOCS = {
 @pytest.mark.parametrize("text, value", _MASKED_DOCS.values(), ids=_MASKED_DOCS.keys())
 def test_a_masked_read_says_so_above_the_content(isolated_store, routes, text, value) -> None:
     isolated_store.create(name="Dev setup", content=text, kind="markdown", slug="dev-setup")
-    reply = _call_tool_inner("artifact_get", {"slug": "dev-setup"})
+    reply = drive_deferred(_call_tool_inner("artifact_get", {"slug": "dev-setup"}))
     meta, content = _parts(reply)
     assert value not in reply
     assert _TAG in content
@@ -100,7 +101,7 @@ def test_a_masked_read_says_so_above_the_content(isolated_store, routes, text, v
 def test_masked_note_allows_for_a_stored_placeholder(isolated_store, routes) -> None:
     text = f"# Runbook\n\n{_TAG}\nAlerts bot: {SAMPLE_SLACK_BOT_TOKEN}\n"
     isolated_store.create(name="Runbook", content=text, kind="markdown", slug="runbook")
-    reply = _call_tool_inner("artifact_get", {"slug": "runbook"})
+    reply = drive_deferred(_call_tool_inner("artifact_get", {"slug": "runbook"}))
     meta, content = _parts(reply)
     (note,) = _notes(meta)
     assert content.count(_TAG) == 2
@@ -112,8 +113,12 @@ def test_masked_note_allows_for_a_stored_placeholder(isolated_store, routes) -> 
 def test_a_masked_past_version_says_so(isolated_store, routes) -> None:
     isolated_store.create(name="Dev setup", content=_DEV_SETUP, kind="markdown", slug="dev-setup")
     isolated_store.update("dev-setup", content="# Setup\n\nMoved to the vault.\n", snapshot=True)
-    old, _ = _parts(_call_tool_inner("artifact_get", {"slug": "dev-setup", "version": 1}))
-    live, live_text = _parts(_call_tool_inner("artifact_get", {"slug": "dev-setup"}))
+    old, _ = _parts(
+        drive_deferred(_call_tool_inner("artifact_get", {"slug": "dev-setup", "version": 1}))
+    )
+    live, live_text = _parts(
+        drive_deferred(_call_tool_inner("artifact_get", {"slug": "dev-setup"}))
+    )
     assert len(_notes(old)) == 1, old
     assert not _notes(live), live
     assert live_text == "# Setup\n\nMoved to the vault.\n"
@@ -122,7 +127,7 @@ def test_a_masked_past_version_says_so(isolated_store, routes) -> None:
 def test_a_masked_widget_says_so_and_keeps_its_reemit_hint(isolated_store, routes) -> None:
     html = f"<p>token {SAMPLE_SLACK_BOT_TOKEN}</p>"
     isolated_store.create(name="Status", content=html, kind="widget", slug="status")
-    reply = _call_tool_inner("artifact_get", {"slug": "status"})
+    reply = drive_deferred(_call_tool_inner("artifact_get", {"slug": "status"}))
     head, body = reply.split(_OPEN, 1)
     assert len(_notes(head.split("\n"))) == 1, head
     assert body == f"<p>token {_TAG}</p>\n\n" + _artifact_reemit_hint("status", "Status", "widget")
@@ -140,7 +145,7 @@ def test_a_masked_widget_says_so_and_keeps_its_reemit_hint(isolated_store, route
 )
 def test_an_unmasked_read_is_the_stored_text_with_no_note(isolated_store, routes, text) -> None:
     isolated_store.create(name="Runbook", content=text, kind="markdown", slug="runbook")
-    reply = _call_tool_inner("artifact_get", {"slug": "runbook"})
+    reply = drive_deferred(_call_tool_inner("artifact_get", {"slug": "runbook"}))
     meta, content = _parts(reply)
     assert content == text
     assert not _notes(meta), meta
@@ -167,7 +172,7 @@ def test_an_unmasked_read_is_the_stored_text_with_no_note(isolated_store, routes
 def test_either_mask_alone_adds_the_note(monkeypatch, payload) -> None:
     doc = {"slug": "doc", "name": "Doc", "kind": "markdown", "version": 1, **payload}
     monkeypatch.setattr(mcp_core, "_get", lambda *a, **k: doc)
-    reply = _call_tool_inner("artifact_get", {"slug": "doc"})
+    reply = drive_deferred(_call_tool_inner("artifact_get", {"slug": "doc"}))
     meta, content = _parts(reply)
     assert len(_notes(meta)) == 1, meta
     assert _TAG in content and SAMPLE_SLACK_BOT_TOKEN not in reply
@@ -177,7 +182,7 @@ def test_a_masked_reply_past_the_cut_keeps_both_notes_and_its_end_line(monkeypat
     text = f"token {SAMPLE_SLACK_BOT_TOKEN}\n" + "a line of notes\n" * 10_000
     doc = {"slug": "big", "name": "Big", "kind": "markdown", "version": 1, "content": text}
     monkeypatch.setattr(mcp_core, "_get", lambda *a, **k: doc)
-    reply = _call_tool_inner("artifact_get", {"slug": "big"})
+    reply = drive_deferred(_call_tool_inner("artifact_get", {"slug": "big"}))
     assert len(reply) <= MAX_RESPONSE_LEN
     assert build_tool_response(reply)["content"][0]["text"] == reply
     meta, content = _parts(reply)
@@ -187,6 +192,6 @@ def test_a_masked_reply_past_the_cut_keeps_both_notes_and_its_end_line(monkeypat
 
 
 def test_an_error_reply_carries_no_note(isolated_store, routes) -> None:
-    reply = _call_tool_inner("artifact_get", {"slug": "missing"})
+    reply = drive_deferred(_call_tool_inner("artifact_get", {"slug": "missing"}))
     assert reply.startswith("Error:"), reply
     assert _NOTE not in reply
