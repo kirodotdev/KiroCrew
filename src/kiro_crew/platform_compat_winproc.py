@@ -114,12 +114,21 @@ def duplicate_asyncio_process_handle(process: object) -> int | None:
         get_extra_info = getattr(transport, "get_extra_info", None)
         popen = get_extra_info("subprocess") if callable(get_extra_info) else None
         source = getattr(popen, "_handle", None)
-        if not isinstance(source, int):
-            return None
-        source_value = int(source)
-        if source_value <= 0:
-            return None
+    except Exception:
+        return None
+    if not isinstance(source, int):
+        return None
+    return duplicate_own_handle(int(source))
 
+
+def duplicate_own_handle(source_value: int) -> int | None:
+    """A second handle, with the same access, to what this process's *source_value* names.
+
+    The caller owns it and closes it. None, never raising, off Windows or on failure.
+    """
+    if not IS_WINDOWS or source_value <= 0:
+        return None
+    try:
         duplicate_same_access = 0x00000002
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
         kernel32.GetCurrentProcess.argtypes = []

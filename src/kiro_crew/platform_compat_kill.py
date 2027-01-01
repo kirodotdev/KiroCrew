@@ -52,6 +52,7 @@ from kiro_crew.platform_compat_trust import trusted_system_bin
 from kiro_crew.platform_compat_winproc import (
     _open_process_termination_handle,
     close_process_handle,
+    duplicate_own_handle,
     open_process_termination_handle,
     open_windows_tree_job,
     resume_process_main_thread,
@@ -538,6 +539,18 @@ def start_in_tree_job(proc: subprocess.Popen[Any] | asyncio.subprocess.Process) 
         logger.error("Could not resume suspended pid %d; killing it", pid)
         with contextlib.suppress(OSError):
             proc.kill()
+
+
+def duplicate_tree_job(pid: int) -> int | None:
+    """A new handle to the tree Job :func:`start_in_tree_job` put *pid* in, or None.
+
+    The caller owns it and closes it. It keeps the Job readable after the Job's own
+    handle is closed with the child's ``Popen``, and, like that handle, it ends no
+    member when closed. Never raises.
+    """
+    with _TREE_JOBS_LOCK:
+        held = _TREE_JOBS.get(pid)
+        return None if held is None else duplicate_own_handle(held[0])
 
 
 def _close_tree_job(pid: int) -> None:

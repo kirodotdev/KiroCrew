@@ -1612,7 +1612,7 @@ _EXPORTS.update(_facade_mirror.install(_sys.modules[__name__], _OWNERS, excluded
 _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
-    from kiro_crew import agent_scratch  # noqa: F401
+    from kiro_crew import agent_scratch, agent_scratch_job  # noqa: F401
     from kiro_crew import mcp_structured_text as _structured_text  # noqa: F401
     from kiro_crew.agent_discovery import _read_agent_spec  # noqa: F401
     from kiro_crew.atomic_write import replace_with_retry  # noqa: F401

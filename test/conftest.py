@@ -769,6 +769,11 @@ from conftest_resets_workspace_fallback import (  # noqa: E402,F401 -- bound for
     _forget_workspace_fallback,
 )
 
+# Per-test resets of the scratch job handles a Windows script cron run holds.
+from conftest_resets_zz_scratch import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_scratch_job_handles,
+)
+
 # The in-memory Slack client and the Slack state resets.
 from conftest_slack import (  # noqa: E402,F401 -- bound for pytest and importers
     MockSlackClient,

@@ -25,7 +25,7 @@ import threading
 from pathlib import Path
 from typing import Callable
 
-from kiro_crew import agent_scratch, platform_compat
+from kiro_crew import agent_scratch, agent_scratch_job, platform_compat
 from kiro_crew.config.loader import read_local_secret
 from kiro_crew.config.paths import data_home
 from kiro_crew.port_resolution import resolve_serving_port
@@ -136,6 +136,10 @@ def _record_cron_scratch_owner(scratch: Path | None, proc: subprocess.Popen) -> 
     as they fail an agent spawn. ``unwritable`` is fail-open: an unowned dir is
     never deleted in place, only moved into the quarantine after a week with no
     write.
+
+    On Windows the tree's sweep also keeps the child's tree Job
+    (:mod:`kiro_crew.agent_scratch_job`), so it can see a background process
+    the script left behind after the child itself has exited.
     """
     if scratch is None:
         return True
@@ -143,6 +147,9 @@ def _record_cron_scratch_owner(scratch: Path | None, proc: subprocess.Popen) -> 
     if outcome in ("refused", "stale"):
         logger.warning("agent-scratch: cron child %s owner record %s; reaping", proc.pid, outcome)
         return False
+    # Fail-open like the rest of this hygiene: with no job, the sweep judges the
+    # run by the recorded pid alone.
+    agent_scratch_job.hold(scratch.name, proc)
     return True
 
 
