@@ -31,8 +31,92 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Builds the synthetic store once and saves it to the cache, so a cache miss (a
+  # schema change on main) costs one build, not one in each of the three bench jobs.
+  # The bench jobs keep their own build step for a cache the store job could not save.
+  store:
+    name: Build the synthetic store
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            setup.cfg
+
+      - name: Install into the checkout's .venv
+        run: |
+          uv venv .venv --python 3.12
+          uv pip install --python .venv/bin/python -e . --group dev
+
+      - name: Put every home in the runner's temp folder
+        run: |
+          base="$RUNNER_TEMP/tool-bench"
+          mkdir -p "$base/home" "$base/crew" "$base/kiro" "$base/tmp" "$base/store"
+          {
+            echo "BENCH_BASE=$base"
+            echo "KIROCREW_SCRATCH=$base"
+          } >> "$GITHUB_ENV"
+
+      - name: Read the pinned embedding-model digest
+        id: model
+        env:
+          HOME: ${{ env.BENCH_BASE }}/home
+          KIROCREW_HOME: ${{ env.BENCH_BASE }}/crew
+          KIRO_HOME: ${{ env.BENCH_BASE }}/kiro
+        run: |
+          echo "digest=$(.venv/bin/python -c 'from kiro_crew import embeddings; print(embeddings._GGUF_SHA256)')" >> "$GITHUB_OUTPUT"
+
+      # The same two cache keys as the bench job below.
+      - name: Cache the embedding model
+        id: gguf
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.BENCH_BASE }}/crew/models
+          key: gguf-${{ steps.model.outputs.digest }}
+
+      - name: Cache the synthetic store
+        id: store
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.BENCH_BASE }}/store
+          key: tool-bench-store-${{ steps.model.outputs.digest }}-${{ hashFiles('test/perf/tool_concurrency/make_store.py', 'src/kiro_crew/memory_schema.py', 'src/kiro_crew/knowledge/store_parts/schema_migrations.py') }}
+
+      - name: Fetch the embedding model
+        if: steps.gguf.outputs.cache-hit != 'true'
+        env:
+          HOME: ${{ env.BENCH_BASE }}/home
+          KIROCREW_HOME: ${{ env.BENCH_BASE }}/crew
+          KIRO_HOME: ${{ env.BENCH_BASE }}/kiro
+          TMPDIR: ${{ env.BENCH_BASE }}/tmp
+          KIROCREW_SKIP_MODEL_DOWNLOAD: ""
+        run: .venv/bin/python test/perf/tool_concurrency/make_store.py --model-only "$BENCH_BASE/store"
+
+      - name: Build the synthetic store
+        if: steps.store.outputs.cache-hit != 'true'
+        env:
+          HOME: ${{ env.BENCH_BASE }}/home
+          KIROCREW_HOME: ${{ env.BENCH_BASE }}/crew
+          KIRO_HOME: ${{ env.BENCH_BASE }}/kiro
+          TMPDIR: ${{ env.BENCH_BASE }}/tmp
+          KIROCREW_SKIP_MODEL_DOWNLOAD: ""
+        run: .venv/bin/python test/perf/tool_concurrency/make_store.py "$BENCH_BASE/store"
+
   bench:
     name: Tool concurrency bench (run ${{ matrix.run }})
+    needs: store
+    # A failed store job only costs the cache; each bench run still builds what it misses.
+    if: ${{ !cancelled() }}
     # GitHub's standard hosted runner: free for a public repository, 4 cores.
     runs-on: ubuntu-latest
     timeout-minutes: 120

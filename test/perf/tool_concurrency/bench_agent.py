@@ -296,6 +296,28 @@ def _outcome(answer: dict[str, Any] | None) -> tuple[bool, str]:
     return True, ""
 
 
+#: What ``local_knowledge_search`` appends when it answered without the vector leg.
+KEYWORD_ONLY_NOTE = "keyword results only"
+
+
+def keyword_only(answer: dict[str, Any] | None) -> bool:
+    """Whether a search answered from keywords alone, read from the tool's own note."""
+    result = (answer or {}).get("result")
+    if not isinstance(result, dict) or not isinstance(result.get("content"), list):
+        return False
+    return any(
+        KEYWORD_ONLY_NOTE in str(item.get("text", ""))
+        for item in result["content"]
+        if isinstance(item, dict)
+    )
+
+
+def question(queries: list[str], caller: int, index: int, round_: int) -> str:
+    """The question a caller asks: callers of one round ask different ones, as real
+    agents do, so a cache that only answers repeats does not make the bench faster."""
+    return queries[(caller + index + round_) % len(queries)]
+
+
 def _list(spec: dict[str, Any], session_id: str, servers, cwd: str, log_dir: Path) -> str:
     """Each projected server's tools with their required and known arguments."""
     listing: dict[str, Any] = {}
@@ -344,10 +366,9 @@ def run(spec_path: str, session_id: str, servers: list[dict[str, Any]], cwd: str
         arguments = dict(spec["arguments"])
         key, queries = spec.get("vary_key"), spec.get("queries") or []
         if key and queries:
-            # Searches take real questions from a small pool, so callers may repeat a
-            # question; a cache that answers repeats is part of what is measured.
-            pick = (sum(map(ord, session_id)) + index + int(spec.get("round", 0))) % len(queries)
-            arguments[key] = queries[pick]
+            arguments[key] = question(
+                queries, int(spec.get("caller", 0)), index, int(spec.get("round", 0))
+            )
         elif key:
             arguments[key] = f"{arguments[key]} {session_id} {index} {time.time_ns()}"
         late = (time.time() - go_at) * 1000
@@ -367,7 +388,15 @@ def run(spec_path: str, session_id: str, servers: list[dict[str, Any]], cwd: str
         if arrived - begun > CALL_LIMIT_SECS:
             answer = {"error": {"message": f"no answer within {CALL_LIMIT_SECS:.0f} s"}}
         ok, reason = _outcome(answer)
-        rows.append({"ms": (arrived - begun) * 1000, "ok": ok, "reason": reason, "late_ms": late})
+        rows.append(
+            {
+                "ms": (arrived - begun) * 1000,
+                "ok": ok,
+                "reason": reason,
+                "late_ms": late,
+                "keyword_only": keyword_only(answer),
+            }
+        )
     temp = out.with_suffix(".tmp")
     temp.write_text(
         json.dumps({"session": session_id, "rows": rows, "command": server.argv}), encoding="utf-8"

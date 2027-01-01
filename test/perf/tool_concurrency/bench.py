@@ -16,8 +16,11 @@ Two shapes, named in every row:
   pooled backend sees when N sessions share it (from one session's credentials).
 
 Every caller of a round signals ready and starts on one shared instant; each row
-reports the latest start (``late_ms_max``). Searches draw from a small pool of real
-questions, so callers can repeat one; a cache that answers repeats is measured too.
+reports the latest start (``late_ms_max``). The callers of one round each ask a
+different real question, as agents do, so a cache that only answers repeats does not
+make a search look fast. Each row counts the searches that answered from keywords
+alone (``keyword_only``), and ``learn_add`` rows count the saves left without a
+vector (``no_vector``): both are what a full model queue costs besides time.
 
 A ``knowledge.db`` beside ``--store-copy`` becomes the gateway's Knowledge Library.
 ``memory_recall`` rows also say which path answered: the gateway's recall children
@@ -53,10 +56,12 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import contextlib
 import http.cookiejar
 import json
 import os
 import shutil
+import sqlite3
 import statistics
 import subprocess
 import sys
@@ -71,7 +76,8 @@ sys.path.insert(0, str(HERE))
 from bench_agent import ALLOWED_ROOTS_ENV, check_command  # noqa: E402
 from index_wait import await_index_saved  # noqa: E402
 
-#: Questions a search tool rotates through, one per call.
+#: Questions a search tool asks, one per call. There are as many as the most callers,
+#: so the callers of one round each ask a different one (``bench_agent.question``).
 QUERIES = [
     "deploy pipeline review",
     "release candidate tag",
@@ -83,6 +89,16 @@ QUERIES = [
     "embedding model download",
     "pod test gateway",
     "cron job schedule",
+    "approval mode for tools",
+    "knowledge library folder sync",
+    "dashboard login page",
+    "github issue triage",
+    "code review comment reply",
+    "agent spec mcp servers",
+    "python test failure flaky",
+    "disk space cleanup",
+    "weekly report owners",
+    "bedrock model access",
 ]
 
 #: Each tool: the MCP server that serves it, its arguments, and the argument the
@@ -233,6 +249,35 @@ def _wait(paths: list[Path], limit: float) -> list[dict[str, Any]]:
     raise TimeoutError(f"no result after {limit:.0f} s: {missing}")
 
 
+def _tagged(spec: dict[str, Any], tag: str) -> dict[str, Any]:
+    """The tool's arguments; a write's text also names its round (``[<tag>]``), so the
+    rows one level wrote can be found in the store afterwards."""
+    arguments = dict(spec["arguments"])
+    key = spec.get("vary_key")
+    if key and key != "query":
+        arguments[key] = f"{arguments[key]} [{tag}]"
+    return arguments
+
+
+def saved_without_vector(stores: Path, marker: str) -> int:
+    """Lessons, in any store under *stores*, whose text holds *marker* and that have
+    no vector yet: saves the model's full queue turned away. The gateway's repair
+    sweep fills the live ones later.
+
+    Retired rows count too: a session's next round shares most keywords with its last
+    lesson, so each save retires the one before, and a retired row keeps its NULL."""
+    total = 0
+    for db in sorted(stores.glob("*/memory.db")):
+        with contextlib.closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True)) as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM semantic_memory WHERE embedding IS NULL"
+                " AND key LIKE 'lesson.%' AND instr(value_json, ?) > 0",
+                (marker,),
+            ).fetchone()
+        total += int(row[0])
+    return total
+
+
 def _round(client, slots, tool, shape, level, work: Path, tag: str) -> list[dict[str, Any]]:
     """One round: *level* calls of *tool* at once, in *shape*. Returns the call rows."""
     spec = TOOLS[tool]
@@ -247,10 +292,11 @@ def _round(client, slots, tool, shape, level, work: Path, tag: str) -> list[dict
                 {
                     "server": spec["server"],
                     "tool": tool,
-                    "arguments": spec["arguments"],
+                    "arguments": _tagged(spec, tag),
                     "vary_key": spec.get("vary_key", ""),
                     "queries": QUERIES if spec.get("vary_key") == "query" else [],
                     "round": int(tag.rsplit("-", 1)[-1]) if tag[-1].isdigit() else 0,
+                    "caller": index,
                     "calls": calls,
                     "wait_secs": float(os.environ.get("BENCH_WAIT", "300")),
                     "out": str(out),
@@ -493,7 +539,14 @@ def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
                 "reasons": sorted({row["reason"] for row in rows if row["reason"]})[:3],
                 "late_ms_max": round(max(row.get("late_ms", 0.0) for row in rows)),
                 "load1": round(os.getloadavg()[0], 1),
+                "keyword_only": sum(bool(row.get("keyword_only")) for row in rows),
             }
+            if tool == "learn_add":
+                # Counted right after the level's last round; the repair sweep may
+                # already have filled a few.
+                line["no_vector"] = saved_without_vector(
+                    gateway.home / "memory_stores", f"[{tool}-{shape}-{level}-"
+                )
             if tool == "memory_recall":
                 # Which path answered: CPU the recall children spent in these rounds,
                 # and the recalls the gateway log says it answered for a failed child.
