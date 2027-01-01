@@ -280,6 +280,12 @@ class SessionTreeProjection:
         #: that is still empty, so without this record the install would put the
         #: removed unit back and it would stay until the process restarts.
         self._forgotten_while_seeding: set[str] = set()
+        #: The spawns withdrawn while a seed was in flight, as ``(child, creator unit)``,
+        #: for the same reason; and how many were ever withdrawn, which a re-read of one
+        #: unit's spawns compares. Written only with the runtime fabric on
+        #: (``spawn_eviction_fabric.withdraw_spawned``).
+        self._withdrawn_while_seeding: set[tuple[str, str]] = set()
+        self._withdrawals = 0
         #: The last debounced write handed to the maintenance pool, so
         #: :func:`reset_for_tests` can wait for a cancelled one to return.
         self._pending_write: Future[None] | None = None
@@ -1038,6 +1044,7 @@ class SessionTreeProjection:
             self_parented = {
                 rec.slot for rec in self._records.values() if rec.slot and rec.parent_slot
             }
+            withdrawals = self._withdrawals
         try:
             root = _checked_crew_log_root(KIND_SESSION)
             if force and not (root / _store_name(sid)).is_dir():
@@ -1079,7 +1086,12 @@ class SessionTreeProjection:
                 return
             self._nodes = None
             self._dirty = True
+            stale = self._withdrawals != withdrawals
         self._changed()
+        if stale:
+            # A create failed while the log was read: its spawn may have been read
+            # without the withdrawal behind it, and the disk now holds both.
+            self._reconcile_spawned(sid, slot, force=force)
 
     def forget(self, sid: str) -> None:
         """Drop one unit's record -- retention removed it, or a delete took it.

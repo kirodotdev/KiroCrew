@@ -1406,3 +1406,105 @@ def test_a_withdrawal_frees_its_place_in_a_capped_read(runtime_fabric_on):
     window.add(entry(5, "spare", withdrawn=True))
     assert [e.seq for e in window.entries()] == [4]
     assert (window.cut, window.hit_cap) == (False, False)
+
+
+def test_a_read_keeps_only_the_withdrawals_its_caller_can_use(runtime_fabric_on):
+    """A creator's log holds one for every create that ever failed: a read that names each
+    would hold as many as the log, and only a spawn held from before the read needs one."""
+    from kiro_crew.crew_log.store_retention import SpawnWindow
+
+    def gone(seq: int, child: str):
+        return SimpleNamespace(seq=seq, data={"child": {"slot": child}, "withdrawn": True})
+
+    whole = SpawnWindow(2, set())
+    tail = SpawnWindow(2, set(), {"held"}.__contains__)
+    for window in (whole, tail):
+        for seq in range(50):
+            window.add(gone(seq, f"kid-{seq}"))
+        window.add(gone(50, "held"))
+    assert whole.withdrawn == set()
+    assert tail.withdrawn == {"held"}
+
+
+def _withdrawn_during(monkeypatch, tree, owner, name: str, child: str) -> None:
+    """*child*'s create fails right after *owner*.*name* has read the disk, once."""
+    from kiro_crew.crew_log.spawn_eviction_fabric import withdraw_spawned
+
+    real = getattr(owner, name)
+    failed: list[str] = []
+
+    def read_then_failed(*args, **kwargs):
+        answer = real(*args, **kwargs)
+        if not failed:
+            failed.append(child)
+            _withdraw("s-creator", child)
+            emit.flush()
+            withdraw_spawned("s-creator", child)
+        return answer
+
+    monkeypatch.setattr(stp, "projection", lambda: tree)
+    monkeypatch.setattr(owner, name, read_then_failed)
+
+
+@pytest.mark.parametrize("seeded_from", ["scan", "checkpoint"])
+def test_a_create_that_fails_while_the_tree_is_seeded_leaves_no_child(
+    runtime_fabric_on, monkeypatch, seeded_from
+):
+    from kiro_crew.crew_log.session_tree import SessionTree
+
+    _open_creator("s-creator", "chat-mom")
+    for child in ("chat-kept", "chat-gone"):
+        emit.on_session_spawned("s-creator", creator_slot="chat-mom", child_slot=child)
+    emit.flush()
+    if seeded_from == "checkpoint":
+        assert _restart().flush_checkpoint() is True
+    stp.reset_for_tests()
+    emit.reset_caches()
+    tree = SessionTreeProjection()
+    owner, name = (
+        (SessionTree, "reading")
+        if seeded_from == "scan"
+        else (SessionTreeProjection, "_replay_tail")
+    )
+    _withdrawn_during(monkeypatch, tree, owner, name, "chat-gone")
+    tree.ensure_seeded()
+
+    assert set(tree.created()) == {"chat-kept"}
+    assert tree._withdrawn_while_seeding == set()
+
+
+def test_a_child_made_again_while_the_tree_is_seeded_is_held(runtime_fabric_on, monkeypatch):
+    from kiro_crew.crew_log import session_tree
+
+    _open_creator("s-creator", "chat-mom")
+    emit.on_session_spawned("s-creator", creator_slot="chat-mom", child_slot="chat-again")
+    emit.flush()
+    stp.reset_for_tests()
+    emit.reset_caches()
+    tree = SessionTreeProjection()
+    _withdrawn_during(monkeypatch, tree, session_tree.SessionTree, "reading", "chat-again")
+    failed_then = session_tree.SessionTree.reading
+
+    def made_again(*args, **kwargs):
+        answer = failed_then(*args, **kwargs)
+        tree.apply_spawned(_spawn("chat-again", "chat-mom", "s-creator"))
+        return answer
+
+    monkeypatch.setattr(session_tree.SessionTree, "reading", made_again)
+    tree.ensure_seeded()
+
+    assert set(tree.created()) == {"chat-again"}
+
+
+def test_a_create_that_fails_while_its_creator_is_read_again_leaves_no_child(
+    runtime_fabric_on, monkeypatch
+):
+    _open_creator("s-creator", "chat-mom")
+    for child in ("chat-kept", "chat-gone"):
+        emit.on_session_spawned("s-creator", creator_slot="chat-mom", child_slot=child)
+    emit.flush()
+    tree = _restart()
+    _withdrawn_during(monkeypatch, tree, crew_store, "find_spawned_entries", "chat-gone")
+    tree._reconcile_spawned("s-creator", "chat-mom")
+
+    assert set(tree.created()) == {"chat-kept"}

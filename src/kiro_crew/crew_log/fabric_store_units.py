@@ -29,13 +29,38 @@ class _RootUnlistable(Exception):
 
 
 class _ProvedRows(dict[str, "tuple[str, str, int] | None"]):
-    """A listing's proved rows, and how many of them the slot-index file lacks.
+    """A listing's proved rows, and what the slot-index file says about them.
 
-    The count travels with the rows from one listing to the next, so it is dropped
-    whenever they are.
+    The three fields travel with the rows from one listing to the next, so they are
+    dropped whenever the rows are.
     """
 
-    unsaved = 0
+    #: The file holds every row here but the ``unsaved`` ones, so they can be appended.
+    filed = False
+
+    #: Rows the file holds for names the root no longer lists. They are never used; past
+    #: ``WRITE_AFTER_READS`` the next write replaces the file.
+    gone = 0
+
+    def __init__(self, rows: "dict[str, tuple[str, str, int] | None] | None" = None) -> None:
+        super().__init__(rows or {})
+        #: The rows the file lacks.
+        self.unsaved: "dict[str, tuple[str, str, int] | None]" = {}
+
+    def keep(self, root: Path, root_id: "tuple[Any, ...]") -> None:
+        """Write what the file lacks, once that is ``WRITE_AFTER_READS`` rows: appended,
+        or the whole file when there is none to append to or it holds too many gone rows."""
+        after = slot_index_file.WRITE_AFTER_READS
+        if len(self.unsaved) < after:
+            return
+        if self.filed and self.gone < after:
+            self.filed = slot_index_file.append(root, self.unsaved)
+        elif slot_index_file.save(root, root_id, self):
+            self.filed, self.gone = True, 0
+        else:
+            return
+        if self.filed:
+            self.unsaved = {}
 
 
 def shared_listing(
@@ -152,15 +177,16 @@ def _list_slot_index(
     # that drops ``_slot_index`` to force a fresh scan gets every header read again.
     root_id = fingerprint[:3]
     held_memo = su._PROVED_ROWS[0]
-    prior = (
-        held_memo[1]
-        if held_memo is not None and held_memo[0] == root_id and held_memo[2] is su._slot_index
-        else {}
-    )
+    prior = _ProvedRows()
     if held_memo is None:
-        # A new process: the rows an earlier one proved (``slot_index_file``).
-        prior = slot_index_file.load(root, root_id)
-    memo = _ProvedRows()
+        # A new process: the rows an earlier one proved (``slot_index_file``). With none
+        # it reads every header, as main's first listing does: the map must name every
+        # unit, and a write destination is chosen from it.
+        prior = _ProvedRows(slot_index_file.load(root, root_id))
+        prior.filed = bool(prior)
+    elif held_memo[0] == root_id and held_memo[2] is su._slot_index:
+        held = held_memo[1]
+        prior = held if isinstance(held, _ProvedRows) else _ProvedRows(held)
     # When the listing only GAINED names since the map this memo built, read just those
     # and change only the slots they joined; any name of the memo gone from the listing
     # (names are unique, so the count says it) rebuilds in full. ``prior`` is non-empty
@@ -169,12 +195,10 @@ def _list_slot_index(
     visit: "list[str] | None" = None
     if cached is not None and held_memo is not None and prior:
         visit = [name for name in names if name not in prior]
-        if len(names) - len(visit) == len(prior):
-            memo.update(prior)
-        else:
+        if len(names) - len(visit) != len(prior):
             visit = None
-    # Counted across listings: chats started minutes apart add one unit to each.
-    unsaved = getattr(prior, "unsaved", 0)
+    memo = _ProvedRows()
+    fresh: "dict[str, tuple[str, str, int] | None]" = {}
     for name in names if visit is None else visit:
         if name in prior:
             row = prior[name]
@@ -201,34 +225,39 @@ def _list_slot_index(
             # Provable as a store but not attributable to a slot -- a session that
             # never ran on one. It is not a pending unit and cannot become one: the
             # header is written once. So it is not re-checked.
-            memo[name] = None
-            unsaved += 1
+            fresh[name] = None
             continue
         created = parsed.get("createdAt")
         # A header with no usable ``createdAt`` still belongs to the slot, and
         # dropping it would silently lose that unit's updates. It sorts FIRST, the
         # position that lets any dated unit's later state win over it.
         order = created if isinstance(created, int) and not isinstance(created, bool) else 0
-        memo[name] = (unit_slot, unit_id, order)
-        unsaved += 1
+        fresh[name] = (unit_slot, unit_id, order)
         rows.setdefault(unit_slot, []).append((order, unit_id))
-    if visit is not None:
-        # Only the slots a new unit joined change; their pairs are taken from the rows
-        # themselves, the same (order, id) pairs the full loop collects for them.
-        touched: "dict[str, list[tuple[int, str]]]" = {key: [] for key in rows}
-        for row in memo.values():
-            if row is not None and row[0] in touched:
-                touched[row[0]].append((row[2], row[1]))
-        rows = touched
+    if visit is not None and cached is not None:
+        # Only the slots a new unit joined change, and only their own units are looked
+        # at: the map names them, and each one's row is under its directory name.
+        for key, found in rows.items():
+            for unit in cached[1].get(key, ()):
+                row = prior[su._store_name(unit)]
+                if row is not None:
+                    found.append((row[2], unit))
     by_slot = {key: tuple(unit for _order, unit in sorted(found)) for key, found in rows.items()}
     if visit is not None and cached is not None:
         by_slot = {**cached[1], **by_slot}
+        # The held rows themselves, changed only here, where nothing below can fail.
+        memo = prior
+    else:
+        memo.filed = prior.filed
+        memo.gone = prior.gone + len(prior) - len(memo)
+        memo.unsaved = {name: row for name, row in prior.unsaved.items() if name in memo}
+    memo.update(fresh)
+    # Counted across listings: chats started minutes apart add one unit to each.
+    memo.unsaved.update(fresh)
     built = (fingerprint, by_slot, tuple(unproven))
-    if unsaved >= slot_index_file.WRITE_AFTER_READS and slot_index_file.save(root, root_id, memo):
-        unsaved = 0
-    memo.unsaved = unsaved
     su._PROVED_ROWS[0] = (root_id, memo, built)
     su._slot_index = built
     su._SLOT_INDEX_TRUST[0] = su._next_trust(stat_key, built, now_ns, listed_ns)
     su._SLOT_INDEX_LISTED[0] = (built, local_changes)
+    memo.keep(root, root_id)
     return by_slot, built[2]

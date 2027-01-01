@@ -307,6 +307,12 @@ def _install_seed_spawned_locked(
         for key, spawn in scanned.items()
         if spawn.sid not in self._forgotten_while_seeding
     }
+    if _fabric_on():
+        # A create that failed while the scan ran: the scan may have read its spawn and
+        # not the withdrawal behind it. One made again since is held, and kept below.
+        for key in self._withdrawn_while_seeding:
+            merged.pop(key, None)
+        self._withdrawn_while_seeding.clear()
     for key, held in self._spawned.items():
         if held.sid not in self._forgotten_while_seeding:
             merged[key] = held
@@ -588,7 +594,17 @@ def _replay_tail(
         key = (record.slot, record.sid)
         mark = marks.pop(record.sid, None)
         try:
-            read = _read_unit(record.sid, directory, mark, SPAWNED_PER_UNIT_CAP, self_parented)
+            if _fabric_on():
+                read = _read_unit(
+                    record.sid,
+                    directory,
+                    mark,
+                    SPAWNED_PER_UNIT_CAP,
+                    self_parented,
+                    held_spawns=spawned,
+                )
+            else:
+                read = _read_unit(record.sid, directory, mark, SPAWNED_PER_UNIT_CAP, self_parented)
         except (OSError, ValueError, CrewLogError):
             incomplete = True
             if faults is not None:
@@ -650,7 +666,13 @@ def _replay_tail(
 
 
 def _read_unit(
-    sid: str, directory: "Path", mark: "ScanIdentity | None", limit: int, parented: "set[str]"
+    sid: str,
+    directory: "Path",
+    mark: "ScanIdentity | None",
+    limit: int,
+    parented: "set[str]",
+    *,
+    held_spawns: "dict[tuple[str, str], EdgeRecord] | None" = None,
 ) -> "Any":
     """*sid*'s decisions and spawns after *mark*, through :meth:`CrewLog.iter_from`.
 
@@ -664,7 +686,8 @@ def _read_unit(
     Otherwise the walk resumes at the mark's point, which ``iter_from`` verifies
     against the cut count and the record there; a removed oldest segment, a cut, a
     replaced or shorter file, or spawns past *limit* read the whole log instead.
-    ``None`` when the unit has no log.
+    ``None`` when the unit has no log. *held_spawns* are the spawns the caller holds: a
+    resumed read names the ones a withdrawal takes back (runtime fabric only).
     """
     from collections import deque
     from types import SimpleNamespace
@@ -724,7 +747,8 @@ def _read_unit(
     if _fabric_on():  # a spawn that is a child's only edge is not cut by *limit*
         from kiro_crew.crew_log.store_retention import SpawnWindow
 
-        window = SpawnWindow(limit, parented)
+        earlier = held_spawns if resume is not None and held_spawns is not None else {}
+        window = SpawnWindow(limit, parented, lambda child: (child, sid) in earlier)
     # A full walk starts one before the oldest segment's declared first seq, so a
     # skipped leading record shows as a gap too.
     walked = segments[0][0] - 1 if resume is None else resume.seq

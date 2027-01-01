@@ -110,6 +110,110 @@ def test_a_failed_write_is_tried_again_at_the_next_new_unit(monkeypatch) -> None
     assert reads == []
 
 
+def _cost_of_one_more_unit(units: int, monkeypatch: pytest.MonkeyPatch) -> "tuple[int, int, int]":
+    """What one new unit costs a root of *units*: headers read, held rows looked at, and
+    bytes the slot-index file grew by."""
+    root = store.crew_log_root(KIND_SESSION)
+    root.mkdir(parents=True, exist_ok=True)
+    for i in range(units):
+        CrewLog.create(KIND_SESSION, f"old-{units}-{i:03}", owner="o", agent="a", slot=f"s-{i}")
+    _restart(monkeypatch)
+    monkeypatch.setattr(slot_index_file, "WRITE_AFTER_READS", 1)
+    store_units.session_units_by_slot()
+    path = slot_index_file.path_for(root)
+    before = path.stat()
+
+    reads = _counting(monkeypatch)
+    looked: "list[str]" = []
+    memo = store_units._PROVED_ROWS[0][1]
+
+    class Watched(type(memo)):  # type: ignore[misc]
+        def __getitem__(self, name: str):
+            looked.append(name)
+            return super().__getitem__(name)
+
+        def values(self):
+            raise AssertionError("every held row was walked for one new unit")
+
+        items = __iter__ = values
+
+    memo.__class__ = Watched
+    CrewLog.create(KIND_SESSION, f"new-{units}", owner="o", agent="a", slot="s-0")
+    found = store_units.session_units_by_slot()["s-0"]
+    assert set(found) == {f"old-{units}-000", f"new-{units}"}
+    memo.__class__ = Watched.__mro__[1]
+    after = path.stat()
+    assert after.st_ino == before.st_ino, "the whole file was written again for one row"
+    return len(reads), len(looked), after.st_size - before.st_size
+
+
+@pytest.mark.parametrize("units", [10, 40])
+def test_one_more_unit_costs_the_same_however_many_the_root_holds(monkeypatch, units) -> None:
+    reads, looked, grew = _cost_of_one_more_unit(units, monkeypatch)
+    assert (reads, looked) == (1, 1)
+    name = store._store_name(f"new-{units}")
+    assert grew == len(slot_index_file._lines({name: ("s-0", f"new-{units}", 10**12)})) + 1
+
+    _restart(monkeypatch)
+    again = _counting(monkeypatch)
+    assert len(store_units.session_units_by_slot()["s-0"]) == 2
+    assert again == []
+
+
+def test_a_torn_line_costs_only_its_own_unit(monkeypatch) -> None:
+    monkeypatch.setattr(slot_index_file, "WRITE_AFTER_READS", 1)
+    root = store.crew_log_root(KIND_SESSION)
+    root.mkdir(parents=True, exist_ok=True)
+    _restart(monkeypatch)
+    _grow_one_at_a_time(0, 3)
+    path = slot_index_file.path_for(root)
+    path.write_bytes(path.read_bytes()[:-9])
+
+    _restart(monkeypatch)
+    reads = _counting(monkeypatch)
+    assert len(store_units.session_units_by_slot()) == 3
+    assert reads == [store._store_name("sess-g2")]
+    # Its row is added again behind the torn one, and both are read past.
+    _restart(monkeypatch)
+    reads.clear()
+    assert len(store_units.session_units_by_slot()) == 3
+    assert reads == []
+
+
+def test_rows_of_units_that_are_gone_leave_the_file(monkeypatch) -> None:
+    import shutil
+
+    monkeypatch.setattr(slot_index_file, "WRITE_AFTER_READS", 2)
+    root = store.crew_log_root(KIND_SESSION)
+    root.mkdir(parents=True, exist_ok=True)
+    _restart(monkeypatch)
+    _grow_one_at_a_time(0, 4)
+    for i in range(3):
+        shutil.rmtree(root / store._store_name(f"sess-g{i}"))
+    store_units.session_units_by_slot()
+    _grow_one_at_a_time(4, 6)
+    identity = store_units._PROVED_ROWS[0][0]
+    assert set(slot_index_file.load(root, identity)) == {
+        store._store_name(f"sess-g{i}") for i in (3, 4, 5)
+    }
+
+
+def test_a_file_that_is_gone_is_written_again_in_full(monkeypatch) -> None:
+    monkeypatch.setattr(slot_index_file, "WRITE_AFTER_READS", 1)
+    root = store.crew_log_root(KIND_SESSION)
+    root.mkdir(parents=True, exist_ok=True)
+    _restart(monkeypatch)
+    _grow_one_at_a_time(0, 2)
+    slot_index_file.path_for(root).unlink()
+    _grow_one_at_a_time(2, 3)
+    assert not slot_index_file.path_for(root).exists()
+    _grow_one_at_a_time(3, 4)
+    _restart(monkeypatch)
+    reads = _counting(monkeypatch)
+    assert len(store_units.session_units_by_slot()) == 4
+    assert reads == []
+
+
 def test_a_file_for_another_root_is_not_used(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(slot_index_file, "WRITE_AFTER_READS", 1)
     root = store.crew_log_root(KIND_SESSION)

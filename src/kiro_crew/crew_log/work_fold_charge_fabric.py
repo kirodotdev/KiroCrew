@@ -12,8 +12,9 @@ on each is charged by its own serialized size, so a board of thousands of small
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from kiro_crew.crew_log.schema import MAX_ENTRY_BYTES
 
@@ -31,18 +32,38 @@ def _opaque_size(value: Any) -> int:
     return _OPAQUE_OVERHEAD_BYTES + _OPAQUE_SIZE_FACTOR * raw
 
 
-def work_opaque_bytes(state: Mapping[str, Any]) -> int:
-    """What the ``work`` fold's whole-kept values weigh, each by its own size."""
-    total = 0
+#: Per holder of a ``work`` state, each whole-kept value it held at its last charge with
+#: that value's size, by ``id``. The value is kept beside its size, so its ``id`` names
+#: nothing else meanwhile. A row goes with its holder, and each charge keeps only the
+#: values the state still holds.
+_SIZES: "WeakKeyDictionary[object, dict[int, tuple[Any, int]]]" = WeakKeyDictionary()
+
+
+def work_opaque_bytes(state: Mapping[str, Any], owner: "object | None" = None) -> int:
+    """What the ``work`` fold's whole-kept values weigh, each by its own size.
+
+    The fold replaces such a value and never edits it (``projection_work._work_copy``),
+    so for the same *owner* only the values that came since the last charge are
+    serialized: a report costs its own, however many items the board holds.
+    """
+    known = {} if owner is None else _SIZES.get(owner, {})
+    held: "dict[int, tuple[Any, int]]" = {}
+    for value in _whole_kept(state):
+        size = known.get(id(value))
+        held[id(value)] = (value, _opaque_size(value)) if size is None else size
+    if owner is not None:
+        _SIZES[owner] = held
+    return sum(size for _value, size in held.values())
+
+
+def _whole_kept(state: Mapping[str, Any]) -> "Iterator[Any]":
+    """Every non-empty ``acceptance`` and ``artifacts``, and every parked entry."""
     items = state.get("items")
     if isinstance(items, dict):
         for item in items.values():
             if isinstance(item, Mapping):
-                for key in ("acceptance", "artifacts"):
-                    if item.get(key):
-                        total += _opaque_size(item[key])
+                yield from (item[key] for key in ("acceptance", "artifacts") if item.get(key))
     parked = state.get("parked")
     if isinstance(parked, dict):
         for held in parked.values():
-            total += _opaque_size(held)
-    return total
+            yield from held

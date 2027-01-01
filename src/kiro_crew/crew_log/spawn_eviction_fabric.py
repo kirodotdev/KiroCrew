@@ -40,12 +40,17 @@ def withdraw_spawned(creator_sid: str, child_slot: str) -> None:
 
     Called once the withdrawal is on *creator_sid*'s log, on the terms ``record_spawned``
     keeps: the memory never runs ahead of the disk, whose next read drops it too
-    (``store_retention.SpawnWindow``).
+    (``store_retention.SpawnWindow``). A read already running may have passed the spawn
+    and not the withdrawal, so it is noted for both reads that install what they found:
+    the seed, and a re-read of one unit's spawns (``_reconcile_spawned``).
     """
     from kiro_crew.crew_log.session_tree_projection import projection
 
     proj = projection()
     with proj._lock:
+        proj._withdrawals += 1
+        if proj._seeding:
+            proj._withdrawn_while_seeding.add((child_slot, creator_sid))
         if proj._spawned.pop((child_slot, creator_sid), None) is None:
             return
         proj._nodes = None

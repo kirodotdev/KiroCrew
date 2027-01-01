@@ -803,6 +803,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.crew_log.session_tree_projection", "creator_of"),
         ("kiro_crew.crew_log.session_tree_projection", "created_children"),
         ("kiro_crew.crew_log.session_tree_projection_seed", "_replay_tail"),
+        ("kiro_crew.crew_log.session_tree_projection_seed", "_install_seed_spawned_locked"),
         ("kiro_crew.crew_log.session_tree_projection_seed", "_read_unit"),
         ("kiro_crew.crew_log.store_retention", "find_spawned_entries"),
         ("kiro_crew.dashboard.chat_fork", "_bind_fork_execution"),

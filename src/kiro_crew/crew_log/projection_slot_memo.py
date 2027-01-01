@@ -1369,7 +1369,7 @@ def _save_during_fold(
                 or mark.origin is None
                 or mark.cuts is None
                 or base != sum(held.last_seq for held in marks[:index])
-                or slot_fold_cell_bytes(name, state) > slot_fold_cache_bytes()
+                or slot_fold_cell_bytes(name, state, fold) > slot_fold_cache_bytes()
             ):
                 return
             handle = open_session_log(unit_id)
@@ -1881,7 +1881,7 @@ def _cell_weight(name: str, registry: ProjectionRegistry, store: str) -> int:
         state, _watermark = registry.cells(store)[name]
     except Exception:  # pragma: no cover - a cell the registry did not build
         return slot_fold_cell_bytes(name)
-    return slot_fold_cell_bytes(name, state)
+    return slot_fold_cell_bytes(name, state, registry)
 
 
 def _digest_to_carry(

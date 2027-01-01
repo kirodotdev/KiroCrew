@@ -154,7 +154,9 @@ def slot_fold_row_bytes(name: str) -> int:
     return _TREE_FOLD_ROW_BYTES.get(name, _UNMEASURED_ROW_BYTES)
 
 
-def slot_fold_cell_bytes(name: str, state: "Mapping[str, Any] | None" = None) -> int:
+def slot_fold_cell_bytes(
+    name: str, state: "Mapping[str, Any] | None" = None, owner: "object | None" = None
+) -> int:
     """An upper bound on what *state* retains, charged against the ceiling.
 
     ``rows + 1`` rather than ``rows``: the extra row covers the fold's flat header fields
@@ -170,6 +172,9 @@ def slot_fold_cell_bytes(name: str, state: "Mapping[str, Any] | None" = None) ->
 
     *state* absent answers the one-row floor, which is what a caller asking about a fold
     rather than about a cell wants.
+
+    *owner* is the object that holds *state* from one charge to the next. With the
+    runtime fabric on, what it last held is not weighed again.
     """
     fold = _FOLDS.get(name)
     rows = 0
@@ -183,7 +188,7 @@ def slot_fold_cell_bytes(name: str, state: "Mapping[str, Any] | None" = None) ->
         if name == "work" and runtime_fabric_on():
             from kiro_crew.crew_log.work_fold_charge_fabric import work_opaque_bytes
 
-            return (rows + 1) * slot_fold_row_bytes(name) + work_opaque_bytes(state)
+            return (rows + 1) * slot_fold_row_bytes(name) + work_opaque_bytes(state, owner)
         if fold.count_opaque is not None:
             opaque = max(0, fold.count_opaque(state))
     return (rows + 1) * slot_fold_row_bytes(name) + opaque * MAX_ENTRY_BYTES
