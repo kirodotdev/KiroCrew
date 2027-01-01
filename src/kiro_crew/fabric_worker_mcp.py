@@ -183,11 +183,8 @@ def _dispatch_backend() -> str:
     from kiro_crew.config.load_memo import memoized
     from kiro_crew.config.loader import KiroCrewConfig
 
-    return memoized(
-        "worker_mcp.dispatch_backend",
-        KiroCrewConfig.load,
-        lambda config: str(config.agent.acp_backend or ""),
-    )
+    config = memoized("context.config", KiroCrewConfig.load, lambda c: c)
+    return str(config.agent.acp_backend or "")
 
 
 def _child_spec(agent: str, member: str, bot_worker: str, project: Any) -> Any:
