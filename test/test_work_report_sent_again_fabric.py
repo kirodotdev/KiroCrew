@@ -353,6 +353,18 @@ async def test_a_report_never_waits_for_the_boards_log_to_be_read_in(tmp_path, m
 
 
 @pytest.mark.asyncio
+async def test_a_savepoint_shows_a_done_while_the_fold_is_not_in_memory(tmp_path) -> None:
+    item_id = await _board(tmp_path)
+    await _report_ok(DONE)
+    projection.seal_slot_fold(CONDUCTOR, "work")
+    projection.forget_slot_folds()
+
+    await _report_ok(DONE)
+
+    assert _stored(item_id) == _logged(item_id) == ["create", "bind", "report"]
+
+
+@pytest.mark.asyncio
 async def test_the_store_write_follows_the_count_of_the_running_jobs_at_once(
     tmp_path, monkeypatch
 ) -> None:
