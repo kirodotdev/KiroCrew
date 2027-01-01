@@ -101,6 +101,28 @@ can be gated on a saved run of all of them. So is a scenario this run ran that t
 baseline holds but did not evaluate (its row's `not_evaluated`):
 `Not compared: alpha (not evaluated in the baseline)`.
 
+`--paired` (with `--baseline`) adds one section after those lines. It pairs the scenarios
+both runs scored and weighs the difference in their pass rates, `runs_passed / runs`, so
+both runs need `--repeat 2` or more:
+
+```
+Paired comparison (this run minus the baseline): 10 scenarios scored in both runs, 0 in only one (left out)
+  mean pass-rate difference +0.90 (95% interval 0.70 to 1.00), sign test p=0.0039: improved
+```
+
+The interval is a percentile bootstrap over scenarios with a fixed seed (the same rows
+always print the same interval, in any order); p is an exact two-sided sign test over
+scenarios, ties dropped, and `no pair differs` stands in its place when every pair is tied.
+Repeats steady a scenario's rate and are not independent trials. The verdict is `improved`
+or `regressed` only when the interval lies above or below 0 and p is below 0.05, else
+`inconclusive`. It reads the unrounded figures: a bound printed as 0.00 can lie above 0,
+and a p printed as 0.05 can lie below it. The section compares the two sets of rows it is
+given and cannot tell whether both runs used the same model, scenario text or settings, and
+it never changes the exit code, the JSON summary or the JUnit file. Fewer than 6 scenarios
+scored in both runs, a name one run scored twice, a paired row without usable `runs` and
+`runs_passed`, or no `--baseline` gives one warning that says which, and no section; an
+unusable baseline gives only its own warning.
+
 `--junit PATH` writes one test case per scenario, with a failure for each failed
 scenario and a `<skipped>` for each one that checked nothing; a regression's failure
 carries its `score fell from ... to ...` (or `not evaluated; ...`) line, and any
