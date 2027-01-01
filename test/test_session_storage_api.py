@@ -1098,11 +1098,15 @@ class TestTheReclaimRefreshIsCheapToCallPerSession:
     index must be rebuilt that often, and cheaply: selections reach six figures.
     """
 
-    def _write_map(self, payload: dict[str, str]) -> Path:
+    def _write_map(self, payload: dict[str, dict[str, str]]) -> Path:
         """Land a session map the way ``SessionMap`` does: replace, never edit.
 
         The token includes ``st_ino`` precisely because every real write arrives
         through ``os.replace``, so an in-place rewrite is not the case under test.
+
+        Rows are in today's shape. A map in an older one is written again as it loads:
+        that frees the first inode, and a later map of the same size can then get the
+        same inode in the same clock tick, which is the same token.
         """
         target = handler.config_dir() / handler.SESSION_MAP_FILENAME
         tmp = target.with_suffix(".tmp")
@@ -1136,7 +1140,7 @@ class TestTheReclaimRefreshIsCheapToCallPerSession:
 
     def test_a_mapping_write_forces_a_rebuild(self, stores: tuple[Path, Path]) -> None:
         """A resume maps the session, which replaces the file. That must be seen."""
-        self._write_map({"dashboard:chat-1": "aaaa1111"})
+        self._write_map({"dashboard:chat-1": {"sid": "aaaa1111"}})
 
         def _spy(**_kwargs: object) -> handler.SessionIndex:
             return handler.SessionIndex()
@@ -1144,7 +1148,12 @@ class TestTheReclaimRefreshIsCheapToCallPerSession:
         refresh = handler._MapBackedRefresh()
         with patch.object(handler, "_build_index", _spy):
             before = refresh()
-            self._write_map({"dashboard:chat-1": "aaaa1111", "dashboard:chat-2": "bbbb2222"})
+            self._write_map(
+                {
+                    "dashboard:chat-1": {"sid": "aaaa1111"},
+                    "dashboard:chat-2": {"sid": "bbbb2222"},
+                }
+            )
             after = refresh()
 
         assert before is not after
@@ -1181,13 +1190,13 @@ class TestTheReclaimRefreshIsCheapToCallPerSession:
         the rebuild had already raced past, and the next call would report the map
         unchanged — losing the very resume this exists to catch.
         """
-        self._write_map({"dashboard:chat-1": "aaaa1111"})
+        self._write_map({"dashboard:chat-1": {"sid": "aaaa1111"}})
         raced = {"yet": False}
 
         def _spy_that_races(**_kwargs: object) -> handler.SessionIndex:
             if not raced["yet"]:
                 raced["yet"] = True
-                self._write_map({"dashboard:chat-2": "bbbb2222"})
+                self._write_map({"dashboard:chat-2": {"sid": "bbbb2222"}})
             return handler.SessionIndex()
 
         refresh = handler._MapBackedRefresh()
