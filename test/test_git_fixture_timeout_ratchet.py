@@ -34,6 +34,7 @@ import ast
 from pathlib import Path
 
 import pytest
+from source_corpus import untraced
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -170,12 +171,15 @@ def _scanned_files(root: Path) -> list[Path]:
 
 def _offenders(root: Path) -> list[str]:
     offenders = []
-    for path in _scanned_files(root):
-        source = path.read_text(encoding="utf-8")
-        if "'git" not in source and '"git' not in source:
-            continue
-        rel = path.relative_to(root).as_posix()
-        offenders.extend(f"{rel}:{line}" for line in unbounded_git_sites(source))
+    with untraced():
+        for path in _scanned_files(root):
+            source = path.read_text(encoding="utf-8")
+            # A site needs a git literal and a spawn reached through an import of
+            # ``subprocess``, so only a file spelling both can hold one.
+            if "subprocess" not in source or ("'git" not in source and '"git' not in source):
+                continue
+            rel = path.relative_to(root).as_posix()
+            offenders.extend(f"{rel}:{line}" for line in unbounded_git_sites(source))
     return offenders
 
 

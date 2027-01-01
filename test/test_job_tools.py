@@ -129,8 +129,8 @@ def _served_tools(server: str) -> dict[str, dict[str, Any]]:
     return {tool["name"]: tool for tool in module._list_tools()}
 
 
-def _engine_tokens(tool_id: str) -> int:
-    """One listed tool's cost, computed the way the engine reports it.
+def _engine_tokens(*tool_ids: str) -> int:
+    """The listed tools' cost, computed the way the engine reports it.
 
     KAS's context breakdown counts a tool on the model's tool list as
     ``ceil(len(id + description + schema) / 4)``: the id it lists the tool under
@@ -138,13 +138,22 @@ def _engine_tokens(tool_id: str) -> int:
     JSON. The same sum over an agent's row reproduces the ``tools.mcp.tokens`` a
     live session reports to within six tokens on every row measured, with no
     engine running.
+
+    Each server is listed once per call: a ``tools/list`` answer builds every
+    descriptor, so asking for it per tool multiplies that cost by the tool count.
     """
-    server, _, name = tool_id.partition("::")
-    return _schema_tokens(tool_id, _served_tools(server)[name])
+    served: dict[str, dict[str, dict[str, Any]]] = {}
+    cost = 0
+    for tool_id in tool_ids:
+        server, _, name = tool_id.partition("::")
+        if server not in served:
+            served[server] = _served_tools(server)
+        cost += _schema_tokens(tool_id, served[server][name])
+    return cost
 
 
 def _schema_tokens(tool_id: str, tool: dict[str, Any]) -> int:
-    """:func:`_engine_tokens` of a tool whose descriptor is at hand."""
+    """:func:`_engine_tokens` of one tool whose descriptor is at hand."""
     server, _, name = tool_id.partition("::")
     listed_as = "mcp_" + server.replace("-", "_") + "_" + name
     schema = json.dumps(tool.get("inputSchema", {}), ensure_ascii=False, separators=(",", ":"))
@@ -184,7 +193,7 @@ def test_every_row_has_a_budget_and_no_budget_is_orphaned():
 def test_each_row_fits_its_budget(agent_name):
     """A row's tools ride in every request of that agent, so a tool may join one
     (or a description may grow) only while the row still fits its budget."""
-    cost = sum(_engine_tokens(tool_id) for tool_id in JOB_TOOLS[agent_name])
+    cost = _engine_tokens(*JOB_TOOLS[agent_name])
     assert cost <= JOB_TOOL_BUDGETS[agent_name], (
         f"{agent_name}: its job tools cost {cost} schema tokens per request, "
         f"over its budget of {JOB_TOOL_BUDGETS[agent_name]}"
@@ -207,7 +216,7 @@ def test_the_custom_agent_row_fits_its_budget():
     for tool_id in CUSTOM_AGENT_JOB_TOOLS:
         server, _, name = tool_id.partition("::")
         assert name in _served_tools(server), f"{tool_id} is not a tool {server} serves"
-    cost = sum(_engine_tokens(tool_id) for tool_id in CUSTOM_AGENT_JOB_TOOLS)
+    cost = _engine_tokens(*CUSTOM_AGENT_JOB_TOOLS)
     assert cost <= CUSTOM_AGENT_JOB_TOOL_BUDGET, (
         f"a custom agent's job tools cost {cost} schema tokens per request, "
         f"over its budget of {CUSTOM_AGENT_JOB_TOOL_BUDGET}"
@@ -228,7 +237,7 @@ def test_the_bot_conducting_worker_row_fits_its_budget():
         server, _, name = tool_id.partition("::")
         assert name in _served_tools(server), f"{tool_id} is not a tool {server} serves"
     assert len(set(BOT_CONDUCTING_WORKER_JOB_TOOLS)) == len(BOT_CONDUCTING_WORKER_JOB_TOOLS)
-    cost = sum(_engine_tokens(tool_id) for tool_id in BOT_CONDUCTING_WORKER_JOB_TOOLS)
+    cost = _engine_tokens(*BOT_CONDUCTING_WORKER_JOB_TOOLS)
     assert cost <= BOT_CONDUCTING_WORKER_JOB_TOOL_BUDGET, (
         f"a Bot's conducting worker's job tools cost {cost} schema tokens per request, "
         f"over its budget of {BOT_CONDUCTING_WORKER_JOB_TOOL_BUDGET}"
@@ -290,7 +299,7 @@ def test_every_conductor_lists_monitor_start(agent_name):
 def test_no_budget_is_wide_enough_to_hold_a_whole_server():
     """The budget is what stops a row from becoming "defer nothing"."""
     smallest_server = min(
-        sum(_engine_tokens(f"{server}::{name}") for name in _served_tools(server))
+        _engine_tokens(*(f"{server}::{name}" for name in _served_tools(server)))
         for server in ("kirocrew-core", "kirocrew-dashboard")
     )
     assert max(JOB_TOOL_BUDGETS.values()) < smallest_server
