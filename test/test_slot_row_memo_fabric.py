@@ -73,12 +73,19 @@ def redaction_off() -> None:
     redaction_seams.publish(True)
 
 
-def _from_nothing(state: DashboardState) -> str:
+def _whole_lists(state: DashboardState) -> str:
+    """The list with each of the flags that say who may see the status of a linked pull
+    request."""
+    flags = ({"include_check_status": True}, {"dashboard_user": True})
+    return json.dumps([state.serialize_slots(**flag) for flag in flags])
+
+
+def _from_nothing(state: DashboardState, build: Callable[[Any], str] = _frames) -> str:
     """The same frames as main builds them, with nothing kept of any chat."""
     with pytest.MonkeyPatch.context() as patched:
         patched.setenv(RUNTIME_FABRIC_ENV, "0")
         patched.setattr(slots_frame, "_row_memo_context", lambda _self: None)
-        return _frames(state)
+        return build(state)
 
 
 def _assert_equal(got: str, want: str, when: str) -> None:
@@ -253,8 +260,10 @@ def _assert_same_for_every_reader(state: DashboardState, when: str) -> None:
     for reader, scope in READERS.items():
         with scope():
             first, again, plain = _frames(state), _frames(state), _from_nothing(state)
+            whole, whole_plain = _whole_lists(state), _from_nothing(state, _whole_lists)
         _assert_equal(first, plain, f"{when}: {reader}")
         _assert_equal(again, plain, f"{when}: {reader}, the second pass")
+        _assert_equal(whole, whole_plain, f"{when}: {reader}, the whole list")
         as_written = reader == FILES or (reader != TEAMMATE and redaction_seams.published_off())
         assert (SECRET in plain) is as_written, f"{when}: {reader}"
 
@@ -289,7 +298,8 @@ def _three_chats(state: DashboardState) -> list[Any]:
     for key in ("chat-a", "chat-b", "chat-c"):
         slot = state.get_or_create_slot(key)
         slot.append("user", "what is the token?", "msg")
-        slot.append("assistant", f"it is {SECRET}", "msg")
+        pull = "https://github.com/acme/private/pull/2"
+        slot.append("assistant", f"it is {SECRET}, see {pull}", "msg")
         _retitle(slot, f"{key} about {SECRET}")
         chats.append(slot)
     return chats
@@ -476,19 +486,20 @@ def test_the_owners_running_turn_has_memos_of_its_own(
 
 
 def _rows_around(state: DashboardState, between: Callable[[int], None]) -> list[bool]:
-    """One pass that runs *between* after each row, as the loop runs; whether each row shows
-    the secret."""
+    """One pass over the owner's whole list that runs *between* after each row, as the loop
+    runs; whether each row shows the secret. Each shows the status of its pull request."""
     rows: list[dict[str, Any]] = []
     build = slots_frame._build_rows(
         state,
         list(state._slots.values()),
         rows,
         {},
-        include_check_status=False,
+        include_check_status=True,
         dashboard_user=False,
     )
     for built, _ in enumerate(build, 1):
         between(built)
+    assert all("ci" in row["source_links"][0] for row in rows)
     return [SECRET in json.dumps(row) for row in rows]
 
 
