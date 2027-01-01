@@ -670,9 +670,14 @@ Markdown list markers, paired prose delimiters, inline code delimiters, paired p
 emphasis, terminal punctuation, case, spacing, invisible characters and canonical Unicode
 spellings are folded, and `old` and `new` appearing verbatim (after stripping invisible
 characters and normalizing to NFC) on explicit clause/token boundaries in `old_rule` and
-`new_rule` (`_contradiction_verdict`, `_verdict_words`, `_quote_in_rule`): rules about
-different situations, or that
-can both be followed, do not contradict, and a bare verdict, the prompt's blank sample
+`new_rule` (`_contradiction_verdict`, `_verdict_words`, `_quote_in_rule`).
+An action quoted from inline code retains its underscores and terminal punctuation
+even if the judge omits the backticks. Ambiguous prose and code matches keep the lesson.
+Repeated sentence punctuation can end a quote, but a range such as `main..HEAD`
+cannot be split there. A Thai instruction can start an action immediately after
+`ให้` unless the preceding text contains a recognized negation.
+Rules about different situations, or that can both be followed, do not contradict,
+and a bare verdict, the prompt's blank sample
 object or any other reply keeps the candidate.
 Each sweep delete pushes the `lessons` refresh frame, so an
 open Memory tab re-reads, and on the default store also raises `lessons.changed`

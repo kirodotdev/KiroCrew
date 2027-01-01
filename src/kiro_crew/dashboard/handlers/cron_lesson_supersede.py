@@ -256,8 +256,8 @@ def _contradiction_verdict(text: str, old_rule: str, new_rule: str) -> str:
     ):
         return "KEEP"
     situation_key = _situation_key(reply["situation"])
-    old_action = _action_comparison_key(reply["old"])
-    new_action = _action_comparison_key(reply["new"])
+    old_action = _quote_in_rule(reply["old"], old_rule)
+    new_action = _quote_in_rule(reply["new"], new_rule)
     if (
         situation_key
         and situation_key not in _PLACEHOLDER_SITUATIONS
@@ -266,9 +266,6 @@ def _contradiction_verdict(text: str, old_rule: str, new_rule: str) -> str:
         # The two rules saying the same thing (ignoring outer code ticks and terminal
         # sentence punctuation) is no contradiction.
         and old_action != new_action
-        # Each quote must be drawn from its own rule rather than paraphrased or invented.
-        and _quote_in_rule(reply["old"], old_rule)
-        and _quote_in_rule(reply["new"], new_rule)
     ):
         return "CONTRADICTORY"
     return "KEEP"
@@ -372,7 +369,9 @@ def _strip_prose_emphasis(text: str) -> str:
     return cur
 
 
-def _extract_code_spans(value: str) -> tuple[str, list[str]]:
+def _extract_code_spans(
+    value: str, *, bounds: list[tuple[int, int]] | None = None
+) -> tuple[str, list[str]]:
     """Replace CommonMark backtick code spans with NUL-framed tokens so code stays literal."""
     out: list[str] = []
     spans: list[str] = []
@@ -406,6 +405,8 @@ def _extract_code_spans(value: str) -> tuple[str, list[str]]:
             out.append(value[tick:end_open])
             pos = end_open
             continue
+        if bounds is not None:
+            bounds.append((end_open, close_start))
         inner = value[end_open:close_start]
         if len(inner) >= 2 and inner.startswith(" ") and inner.endswith(" ") and inner.strip(" "):
             inner = inner[1:-1]
@@ -448,7 +449,7 @@ def _action_comparison_key(value: str) -> str:
         cur = cur.rstrip(_TERMINAL_SENTENCE_PUNCT).strip()
     for idx, inner in enumerate(spans):
         cur = cur.replace(f"\x00{idx}\x00", inner)
-    cur = " ".join(cur.split()).rstrip(_TERMINAL_SENTENCE_PUNCT).strip()
+    cur = " ".join(cur.split())
     if not _strip_outer_punctuation(cur):
         return ""
     return cur
@@ -465,6 +466,11 @@ def _has_word_boundary(rule: str, start: int, end: int) -> bool:
         left, first = rule[start - 1], rule[start]
         if left.isspace() or left in _CJK_SEPARATOR_PUNCT:
             pass
+        elif rule.endswith("ให้", 0, start) and ("ก" <= first <= "ฮ" or "เ" <= first <= "ไ"):
+            # Thai instructions can attach the action to ให้ without a space.
+            # A negative instruction (e.g. ไม่ให้) is not an affirmative boundary.
+            if any(negation in rule[:start] for negation in ("ไม่", "ห้าม", "อย่า", "มิ")):
+                return False
         elif left in _OPEN_BOUNDARY_CHARS:
             if (
                 left in _APOSTROPHE_CHARS
@@ -489,7 +495,9 @@ def _has_word_boundary(rule: str, start: int, end: int) -> bool:
             ):
                 return False
         elif right in _ASCII_PROSE_PUNCT:
-            nxt = rule[end + 1] if end + 1 < len(rule) else ""
+            while end < len(rule) and rule[end] in _ASCII_PROSE_PUNCT:
+                end += 1
+            nxt = rule[end] if end < len(rule) else ""
             if nxt and not (
                 nxt.isspace() or nxt in _PROSE_CLOSE_DELIMS or nxt in _CJK_SEPARATOR_PUNCT
             ):
@@ -500,19 +508,35 @@ def _has_word_boundary(rule: str, start: int, end: int) -> bool:
     return True
 
 
-def _quote_in_rule(quote: str, rule: str) -> bool:
-    """Whether *quote* appears verbatim in *rule* on clean token boundaries."""
+def _quote_in_rule(quote: str, rule: str) -> str:
+    """Return the grounded action key, or an empty key for missing or ambiguous evidence."""
     quote_clean = _strip_invisible_nfc(quote).strip()
     rule_clean = _strip_invisible_nfc(rule).strip()
-    if not quote_clean or not rule_clean:
-        return False
+    if not quote_clean or quote_clean not in rule_clean:
+        return ""
+    bounds: list[tuple[int, int]] = []
+    _extract_code_spans(rule_clean, bounds=bounds)
+    key = None
     pos = 0
     while True:
         idx = rule_clean.find(quote_clean, pos)
         if idx == -1:
-            return False
-        if _has_word_boundary(rule_clean, idx, idx + len(quote_clean)):
-            return True
+            return key or ""
+        end = idx + len(quote_clean)
+        if _has_word_boundary(rule_clean, idx, end):
+            # The judge can omit the delimiters of inline code. Never parse a
+            # literal identifier or pattern as prose just because it did so.
+            if any(left <= idx and end <= right for left, right in bounds):
+                current = _verdict_words(quote_clean)
+                if not _strip_outer_punctuation(current):
+                    return ""
+            elif any(left <= idx < right or left < end <= right for left, right in bounds):
+                return ""  # The quote cuts across a code delimiter.
+            else:
+                current = _action_comparison_key(quote_clean)
+            if key is not None and current != key:
+                return ""  # The same snippet appears as both prose and code.
+            key = current
         pos = idx + 1
 
 

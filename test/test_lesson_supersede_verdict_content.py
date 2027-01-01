@@ -423,3 +423,40 @@ def test_non_ascii_words_still_contradict():
         )
         == "CONTRADICTORY"
     )
+
+
+@pytest.mark.parametrize(
+    ("old_rule", "new_rule", "old", "new", "expected"),
+    [
+        ("Call `__init__`.", "Use `__init__`.", "__init__", "`__init__`", "KEEP"),
+        ("Call `__init__`.", "Use `init`.", "__init__", "init", "CONTRADICTORY"),
+        ("See __init__ or `__init__`.", "Use `init`.", "__init__", "init", "KEEP"),
+        ("Call ``__init__``.", "Use `__init__`.", "``__init__``", "__init__", "KEEP"),
+        ("Ignore `dist?`.", "Ignore `dist`.", "`dist?`", "`dist`", "CONTRADICTORY"),
+        ("Ignore `dist?`.", "Ignore `dist`.", "dist?", "dist", "CONTRADICTORY"),
+        ("Ignore `dist?`.", "Ignore `dist?`.", "`dist?`.", "dist?", "KEEP"),
+        (
+            "For staging, enable caching!!",
+            "Disable caching.",
+            "enable caching",
+            "Disable caching",
+            "CONTRADICTORY",
+        ),
+        ("Use main..HEAD", "Use develop", "main", "develop", "KEEP"),
+        ("Use report?.csv", "Use data", "report", "data", "KEEP"),
+        ("เมื่อทดสอบให้เปิดแคช", "เมื่อทดสอบให้ปิดแคช", "เปิดแคช", "ปิดแคช", "CONTRADICTORY"),
+        ("เมื่อทดสอบไม่ให้เปิดแคช", "เมื่อทดสอบให้ปิดแคช", "เปิดแคช", "ปิดแคช", "KEEP"),
+        ("ไม่อนุญาตให้เปิดแคช", "เมื่อทดสอบให้ปิดแคช", "เปิดแคช", "ปิดแคช", "KEEP"),
+        ("เมื่อทดสอบให้ไม่เปิดแคช", "เมื่อทดสอบให้ปิดแคช", "เปิดแคช", "ปิดแคช", "KEEP"),
+        (
+            "生产环境不允许匿名访问。",
+            "禁止匿名访问。",
+            "允许匿名访问",
+            "禁止匿名访问",
+            "KEEP",
+        ),
+    ],
+)
+def test_grounded_action_boundaries(old_rule, new_rule, old, new, expected):
+    reply = _reply(situation="during testing", old=old, new=new)
+    assert _contradiction_verdict(reply, old_rule, new_rule) == expected
