@@ -83,8 +83,13 @@ from kiro_crew.agent_sdk.backends import (
     permission_value_for,
     session_config_drift_issue,
 )
-from kiro_crew.constants import DENY_CAUSE_POLICY
-from kiro_crew.deny_notice import host_reject_kwargs
+from kiro_crew.constants import (
+    DENY_CAUSE_POLICY,
+    DENY_CAUSE_REUSED_CALL_ID,
+    DENY_CAUSE_SURFACE_POLICY,
+    DENY_CAUSE_UNREADABLE_IDENTITY,
+)
+from kiro_crew.deny_notice import DENY_CAUSE_NO_ALLOW_OFFERED, host_reject_kwargs
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.platform.guest_paths import runs_in_session_shell
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -350,7 +355,8 @@ async def approve_tool(
             permission_floor.loggable_reason(reason),
             store=batch_guard.FLOOR_REFUSALS,
         )
-        reject_kwargs = host_reject_kwargs(gate_event, reason)
+        cause = getattr(reason, "cause", DENY_CAUSE_POLICY)
+        reject_kwargs = host_reject_kwargs(gate_event, reason, cause=cause)
         if gate_event is not None:
             # A call the floor refused reaches the model as the backend's generic
             # user denial unless the host notice goes first, while the request is
@@ -362,7 +368,7 @@ async def approve_tool(
                 self,
                 gate_event,
                 reason,
-                cause=DENY_CAUSE_POLICY,
+                cause=cause,
                 reason_sent=bool(reject_kwargs),
             )
         await self.reject_tool(request_id, **reject_kwargs)
@@ -414,9 +420,17 @@ async def approve_tool(
             "approve_tool: req=%s offers no allow of the kind asked for; refusing",
             _loggable_request_id(request_id),
         )
+        batch_guard.keep_refusal(
+            self,
+            request_id,
+            permission_floor.REASON_NO_ALLOW_OFFERED,
+            store=batch_guard.FLOOR_REFUSALS,
+        )
         # Put back what was taken, so the reject answers with the offered reject id.
         _restore_withdrawn(self, request_id, gate_event, recorded, pi_gate_tool)
-        await self.reject_tool(request_id)
+        await self.reject_tool(
+            request_id, **host_reject_kwargs(gate_event, "", cause=DENY_CAUSE_NO_ALLOW_OFFERED)
+        )
         return False
     resolved_id = offered_id
     # The wait for the write lock is the last await before the answer goes
@@ -643,7 +657,13 @@ async def _handle_permission(self: AcpClient, msg: JsonRpcMessage) -> None:
                 outcome="denied",
                 reason="spec_disabled_tool_unidentified_call",
             )
-            await self.reject_tool(event.request_id)
+            reject_kwargs = host_reject_kwargs(
+                event,
+                "the agent spec switches tools off here, and this MCP call cannot be "
+                "identified to check it against them",
+                cause=DENY_CAUSE_UNREADABLE_IDENTITY,
+            )
+            await self.reject_tool(event.request_id, **reject_kwargs)
             return
     request_id = msg.id if msg.id is not None else ""
     reason = await asyncio.to_thread(
@@ -671,10 +691,9 @@ async def _handle_permission(self: AcpClient, msg: JsonRpcMessage) -> None:
         # circular import: llm_helpers_parts.tool_approval imports kiro_crew.acp as it loads.
         from kiro_crew.llm_helpers_parts.tool_approval import _steer_host_deny
 
-        reject_kwargs = host_reject_kwargs(event, reason)
-        await _steer_host_deny(
-            self, event, reason, cause=DENY_CAUSE_POLICY, reason_sent=bool(reject_kwargs)
-        )
+        cause = getattr(reason, "cause", DENY_CAUSE_POLICY)
+        reject_kwargs = host_reject_kwargs(event, reason, cause=cause)
+        await _steer_host_deny(self, event, reason, cause=cause, reason_sent=bool(reject_kwargs))
         await self.reject_tool(request_id, **reject_kwargs)
         return
 
@@ -772,7 +791,8 @@ async def _refuse_reused_call_id(self: AcpClient, event: AcpEvent) -> bool:
         reason=REFUSAL_REUSED_CALL_ID,
         tool_kind=event.tool_kind or "",
     )
-    await self.reject_tool(event.request_id)
+    reject_kwargs = host_reject_kwargs(event, "", cause=DENY_CAUSE_REUSED_CALL_ID)
+    await self.reject_tool(event.request_id, **reject_kwargs)
     return True
 
 
@@ -1395,7 +1415,12 @@ async def _deny_zero_tools(self: AcpClient, event: AcpEvent) -> bool:
     self._audit_spec_restriction(
         tool_name=name, outcome="denied", reason="spec_zero_tools", tool_kind="native"
     )
-    await self.reject_tool(event.request_id)
+    reject_kwargs = host_reject_kwargs(
+        event,
+        'the agent spec declares "tools": [], so no tool can run in this session',
+        cause=DENY_CAUSE_SURFACE_POLICY,
+    )
+    await self.reject_tool(event.request_id, **reject_kwargs)
     return True
 
 
@@ -1452,7 +1477,12 @@ async def _deny_spec_disabled_tool(self: AcpClient, event: AcpEvent) -> bool:
     self._audit_spec_restriction(
         tool_name=f"mcp__{server}__{tool}", outcome="denied", reason="spec_disabled_tool"
     )
-    await self.reject_tool(event.request_id)
+    reject_kwargs = host_reject_kwargs(
+        event,
+        "the agent spec switches this tool off in this session",
+        cause=DENY_CAUSE_SURFACE_POLICY,
+    )
+    await self.reject_tool(event.request_id, **reject_kwargs)
     return True
 
 

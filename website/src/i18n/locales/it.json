@@ -10713,6 +10713,8 @@
         "safety_policy_told_in_turn": "la policy di sicurezza ha bloccato la chiamata · l’agente è stato informato del motivo in questo turno",
         "invalid_name_told_in_turn": "il nome dello strumento non ha superato la convalida · l’agente è stato informato del motivo in questo turno",
         "hook_fault_told_in_turn": "un hook è andato in errore prima della chiamata · l’agente è stato informato del motivo in questo turno",
+        "gateway_refused_continuing": "il gateway ha rifiutato la chiamata, non una policy di sicurezza · continuazione inviata automaticamente",
+        "gateway_refused_told_in_turn": "il gateway ha rifiutato la chiamata, non una policy di sicurezza · l’agente è stato informato del motivo in questo turno",
         "session_busy_continuing": "sessione occupata · continuazione inviata automaticamente",
         "subagents_finished": "Subagenti completati",
         "summarized_mid_turn_continuing": "riassunto durante il turno · continuazione inviata automaticamente",

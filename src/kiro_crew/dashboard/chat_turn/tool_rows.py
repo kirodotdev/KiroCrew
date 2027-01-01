@@ -749,7 +749,7 @@ async def _quiet_cancel_response(
                         event.request_id, ELICITATION_CANCEL, None, person=False
                     )
                 elif event.kind == EVENT_PERMISSION_REQUEST:
-                    await _reject_after_cancel(turn, event.request_id)
+                    await _reject_after_cancel(turn, event)
                 elif event.kind == EVENT_TODO_UPDATE:
                     await _on_todo_update(turn, event)
                 elif event.kind in (

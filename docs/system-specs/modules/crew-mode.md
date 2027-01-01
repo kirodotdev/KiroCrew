@@ -8125,8 +8125,22 @@ governed, and the worker session still passes POLICY ∩ PROFILE. A Bot
 whose id is also a user-level agent's name is moved only when that agent is its
 own private copy (a fork whose lineage is private to it and that its binding runs,
 `_crew_owned_shadow`): the copy is moved to `~/.kiro/mates/retired/` and its
-lineage dropped just before the repoint (`_retire_shadow`), so pointing the binding
-back and moving the file back is a rollback. Any other user-level agent under its id
+lineage dropped right after the repoint (`_retire_shadow`), so pointing the binding
+back and moving the file back is a rollback. A move that fails before that, on a full
+disk too, leaves the copy and its lineage as they were, and so does a copy that changed
+since the move was planned: the Bot keeps running on it and the next start tries again.
+The copy moves only once the lineage's drop is written out, so a full disk stops both
+or neither; should the rename that drops it fail, the copy is put back. What is left to
+do is written down after the held limits and before the repoint (`migrated.json`
+`unfinished.<name>`: the old agent, how it moved and the `member_id`; where the copy
+goes is picked and added under the spec lock, just before the copy moves), so a Bot that
+moved while its lineage stayed or its completion record failed, or the gateway stopped
+first, is finished at the next start, before the repairs (`finish_moves`). A move that is
+undone drops that entry before its held limits; one whose private copy is gone by then
+has moved all the same and keeps both. One gateway of a Kiro home runs the move at a time
+(`~/.kiro/mates/moves.lock`), and a Bot whose row changed while it waited is left for the
+next start; without the lock no Bot moves, and the repairs still run. Any other
+user-level agent under its id
 is not Kiro Crew's: the Bot stays and is told once, and that spec is never
 written. A Bot named after a spec Kiro Crew generates is skipped. Its file would
 never be read, and giving it another file name breaks every reader that knows a

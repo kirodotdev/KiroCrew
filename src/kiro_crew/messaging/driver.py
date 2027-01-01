@@ -67,6 +67,7 @@ from kiro_crew.deny_notice import (
     decider_reject_kwargs,
     host_reject_kwargs,
     steer_refusal_notice,
+    told_cause,
 )
 from kiro_crew.executors import run_in_tool_gate_pool
 from kiro_crew.hooks import approver_present
@@ -1880,9 +1881,8 @@ class TurnDriver:
 
         *reason* may echo agent-authored text (a hook's reason quotes the
         matched path), so it is redacted here; the shared helper redacts the
-        title. Best-effort and bounded through
-        :func:`kiro_crew.deny_notice.steer_refusal_notice`; a failure there
-        never blocks the reject that follows.
+        title. Best-effort and bounded (:func:`kiro_crew.deny_notice.steer_refusal_notice`):
+        a failure there never blocks the reject that follows.
 
         Cancellation mid-steer (turn teardown) must still answer the wire: a
         stranded ``session/request_permission`` blocks the subprocess forever and
@@ -1898,9 +1898,9 @@ class TurnDriver:
         security control. In the first case it must not: the ledger is
         append-only, and a decision already on it would gain a second row
         nothing reconciles. *reason_sent* is True when the caller's reject carries
-        :func:`~kiro_crew.deny_notice.host_reject_kwargs`'s reason (see
-        :func:`~kiro_crew.deny_notice.build_refusal_steer_notice`).
+        :func:`~kiro_crew.deny_notice.host_reject_kwargs`'s reason.
         """
+        cause = told_cause(reason, cause)  # the redactor below drops a HostSaid's
         try:
             await steer_refusal_notice(
                 self.provider,
@@ -1911,7 +1911,8 @@ class TurnDriver:
                 reason_sent=reason_sent,
             )
         except asyncio.CancelledError:
-            reject = asyncio.ensure_future(self.provider.reject_tool(event.request_id))
+            sent = host_reject_kwargs(event, reason, cause=cause) if reason_sent else {}
+            reject = asyncio.ensure_future(self.provider.reject_tool(event.request_id, **sent))
             _orphan_rejects.add(reject)
             reject.add_done_callback(_orphan_rejects.discard)
             rejected = False

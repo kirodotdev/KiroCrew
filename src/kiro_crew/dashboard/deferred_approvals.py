@@ -406,11 +406,13 @@ def answer_text(
     *,
     written: str = "",
     expired: bool = False,
+    host_cause: str = "",
     by_person: bool = True,
     made: list[str] | None = None,
 ) -> str:
     """What the agent is told about the answer to the call *named*. *written* is what the
-    person typed with a no, redacted; *expired* says nobody answered. *by_person* is False
+    person typed with a no, redacted; *expired* says nobody answered, *host_cause* why
+    Kiro Crew itself said no (a ``DENY_CAUSE_*``). *by_person* is False
     for a yes to something else that allows the call too, such as a mode turned on. *made*
     names the files the call would create that were made since (:func:`files_made_since`)."""
     if allowed:
@@ -428,6 +430,15 @@ def answer_text(
             "that are left. In every other case make the same call now, with exactly the same "
             "arguments: a changed call can need a new approval. Then finish the work that "
             "waited for it." + made_meanwhile(made or [])
+        )
+    if host_cause:
+        from kiro_crew.deny_notice import host_decline_why, host_reject_reason
+
+        said = host_reject_reason(host_decline_why(host_cause), cause=host_cause)
+        return (
+            f"{APPROVAL_ANSWERED_RECOVERY_PREFIX}\n"
+            f"The call that was waiting for approval was refused:\n{named}\n\n{said}\n\n"
+            "It did not run. Finish what you can without it, and name this step in your answer."
         )
     if expired:
         return (

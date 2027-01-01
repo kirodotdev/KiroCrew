@@ -196,6 +196,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _approval_expired,
         _ask_person,
         _body_field_link_origin,
+        _HostCauses,
         _orphan_reject_done,
         _orphan_rejects,
         _ReadsAwareGate,
@@ -203,6 +204,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _steer_host_deny,
         approval_expiry_watch,
         note_approval_expired,
+        note_host_declined,
         tool_input_screen,
     )
     from kiro_crew.llm_helpers_parts.tool_input_denials import (  # noqa: F401
@@ -340,8 +342,11 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.credit_math import add_credits  # noqa: F401
     from kiro_crew.deny_notice import (  # noqa: F401
         DENY_CAUSE_APPROVAL_DEFERRED,
+        DENY_CAUSE_TURN_ENDED,
+        host_decline_why,
         host_reject_kwargs,
         steer_refusal_notice,
+        told_cause,
         unreadable_identity_clause,
     )
     from kiro_crew.edition_locks import runtime_fabric_on  # noqa: F401

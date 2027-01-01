@@ -115,6 +115,7 @@ from kiro_crew.autonudge import (
     terminal_notification_delivery_matches,
     terminal_wake_line,
 )
+from kiro_crew.background_pools import run_in_sweep_pool
 from kiro_crew.beacon import distribution
 from kiro_crew.channel_history import ChannelHistory
 from kiro_crew.channels import builtin_channel_descriptors

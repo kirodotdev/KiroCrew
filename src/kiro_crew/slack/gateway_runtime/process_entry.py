@@ -38,6 +38,7 @@ if TYPE_CHECKING:
         kiro_crew,
         logger,
         read_effective_agent,
+        run_in_sweep_pool,
         session_work_dir,
         set_publish_disabled,
         sweep_agents_dir,
@@ -387,7 +388,7 @@ async def run_gateway(
                 try:
                     from kiro_crew.agent import retry_held_conductor_specs
 
-                    await asyncio.to_thread(retry_held_conductor_specs)
+                    await run_in_sweep_pool(retry_held_conductor_specs)
                 except Exception:
                     logging.getLogger(__name__).debug(
                         "held conductor spec retry failed", exc_info=True
@@ -400,7 +401,7 @@ async def run_gateway(
 
                         await sweep_scratch(getattr(orchestrator, "sessions", None))
                     else:
-                        await asyncio.to_thread(agent_scratch.sweep_dead_scratch)
+                        await run_in_sweep_pool(agent_scratch.sweep_dead_scratch)
                 except Exception:
                     logging.getLogger(__name__).warning("agent-scratch sweep failed", exc_info=True)
                 # The cross-process work root rides the SAME hourly wake rather
@@ -409,7 +410,7 @@ async def run_gateway(
                 # double the wake cost for nothing. Its own try/except, so one
                 # root's failure never skips the other's sweep.
                 try:
-                    await asyncio.to_thread(work_root.sweep_work_root)
+                    await run_in_sweep_pool(work_root.sweep_work_root)
                 except Exception:
                     logging.getLogger(__name__).debug("work-root sweep failed", exc_info=True)
                 # The large-transfer staging roots ride the SAME hourly wake, same
@@ -420,7 +421,7 @@ async def run_gateway(
                 try:
                     from kiro_crew import staging
 
-                    await asyncio.to_thread(staging.sweep_staging)
+                    await run_in_sweep_pool(staging.sweep_staging)
                 except Exception:
                     logging.getLogger(__name__).debug("staging sweep failed", exc_info=True)
                 # The dashboard import spools and extracts under its own sandbox-hidden
@@ -428,7 +429,7 @@ async def run_gateway(
                 try:
                     from kiro_crew import staging
 
-                    await asyncio.to_thread(
+                    await run_in_sweep_pool(
                         staging.sweep_staging, leaf=staging.IMPORT_STAGING_DIRNAME
                     )
                 except Exception:
@@ -439,7 +440,7 @@ async def run_gateway(
                     from kiro_crew import staging
                     from kiro_crew.deploy.transfer_staging import STAGING_DIR_LEAF
 
-                    await asyncio.to_thread(staging.sweep_staging, leaf=STAGING_DIR_LEAF)
+                    await run_in_sweep_pool(staging.sweep_staging, leaf=STAGING_DIR_LEAF)
                 except Exception:
                     logging.getLogger(__name__).debug(
                         "transfer staging sweep failed", exc_info=True
@@ -454,7 +455,7 @@ async def run_gateway(
                 # ``orchestrator`` is bound later in this function and read only
                 # here, an hour in.
                 try:
-                    await asyncio.to_thread(
+                    await run_in_sweep_pool(
                         _sweep_predecessor_session_work_dirs,
                         _live_session_work_dirs(getattr(orchestrator, "sessions", None)),
                     )
@@ -480,7 +481,7 @@ async def run_gateway(
                         reap_orphaned_readonly_specs,
                     )
 
-                    await asyncio.to_thread(
+                    await run_in_sweep_pool(
                         reap_orphaned_readonly_specs,
                         _live_session_agents(getattr(orchestrator, "sessions", None)),
                     )
@@ -492,7 +493,7 @@ async def run_gateway(
                 # pile up until the engine can start no process. Foreign backups stay
                 # with the boot sweep: this wake must not act on a setting read at boot.
                 try:
-                    await asyncio.to_thread(
+                    await run_in_sweep_pool(
                         lambda: sweep_agents_dir(kiro_agents_dir(), sweep_backups=False)
                     )
                 except Exception:

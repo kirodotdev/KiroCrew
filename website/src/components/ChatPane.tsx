@@ -1,7 +1,7 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
 import { usePaneOnline } from '../lib/offlineReading'
 import { useOutageFailure } from '../hooks/useOutageFailure'
-import KeyboardChatViewport from './chat-input/KeyboardChatViewport'
+import KeyboardChatViewport, { KeyboardGround, KeyboardSlide } from './chat-input/KeyboardChatViewport'
 import { conductorDefaultPicker, crewApprovalDecidableHere, crewModeRoot, crewRootOf, showsAsCrewMode } from '../lib/crewMode'
 import CrewApprovalCards, { MateApprovalCards } from './crew/CrewApprovalCards'
 import MateWorkerQuestions from './crew/MateWorkerQuestions'
@@ -1323,6 +1323,7 @@ export default function ChatPane({
         {/* The scroller (theming hook 'chat-container', overflow contract,
             sentinels/spacers) is ChatMessageList's virtualized mount — see
             TranscriptScrollShell for the style contract it enforces. */}
+        <KeyboardSlide>
         <ChatProjectDirCtx.Provider value={paneProjectDir}>
           <ChatRunsHereCtx.Provider value={paneChatRunsHere}>
           <RunInTerminalOriginSlot.Provider value={slotKey}>
@@ -1491,7 +1492,8 @@ export default function ChatPane({
             No z-index on purpose: the dock paints over the scroller because
             it follows it in DOM order. `right: dockGutter` keeps the
             scrollbar column clear. */}
-        <div ref={dockRef} className="absolute left-0 bottom-0 pointer-events-none" style={{ right: dockGutter }} data-testid="composer-dock-root">
+        <div ref={dockRef} className="absolute left-0 bottom-0 pointer-events-none" style={{ right: dockGutter }} data-testid="composer-dock-root" data-keyboard-dock="">
+        <KeyboardGround />
         <JumpToBottomButton visible={!isAtBottom && messages.length > 0} onClick={scrollToBottom} unreadCount={unreadCount} />
 
         <div className="dock-inert" data-testid="composer-status-stack">
@@ -1886,6 +1888,7 @@ export default function ChatPane({
         {appControls.host}
         </div>
         </div>
+        </KeyboardSlide>
 
         <ChatPaneAgentMenu paneSlot={paneSlot} models={pickerModels} actions={pickerActions} navigate={navigate} />
 

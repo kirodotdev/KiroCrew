@@ -12121,6 +12121,8 @@
         "fallback_model_continuing": "yedek modele geçildi · devam iletisi otomatik gönderildi",
         "hook_asked_for_another_turn": "Kanca bir tur daha istedi",
         "hook_fault_told_in_turn": "çağrıdan önce bir kanca hata verdi · ajana nedeni bu turda bildirildi",
+        "gateway_refused_continuing": "çağrıyı güvenlik ilkesi değil, ağ geçidi reddetti · devam iletisi otomatik gönderildi",
+        "gateway_refused_told_in_turn": "çağrıyı güvenlik ilkesi değil, ağ geçidi reddetti · ajana nedeni bu turda bildirildi",
         "hook_loop_halted": "Kanca döngüsü durduruldu",
         "injected_by_the_gateway": "ağ geçidi tarafından eklendi",
         "invalid_name_told_in_turn": "araç adı doğrulaması çağrıyı engelledi · ajana nedeni bu turda bildirildi",

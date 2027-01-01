@@ -1275,6 +1275,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
     r"_reject_attributed\(": (
         "dashboard/chat_turn/approval_defer.py",
         "dashboard/chat_turn/deny_chokepoints.py",
+        "dashboard/chat_turn/host_refusals.py",
         "dashboard/chat_turn/permission_prompt.py",
         "dashboard/chat_turn/tool_approval.py",
     ),

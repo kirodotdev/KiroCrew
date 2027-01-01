@@ -10713,6 +10713,8 @@
         "safety_policy_told_in_turn": "la política de seguridad bloqueó la llamada · se informó el motivo al agente en este turno",
         "invalid_name_told_in_turn": "el nombre de la herramienta no pasó la validación · se informó el motivo al agente en este turno",
         "hook_fault_told_in_turn": "un hook falló antes de la llamada · se informó el motivo al agente en este turno",
+        "gateway_refused_continuing": "la puerta de enlace rechazó la llamada, no una política de seguridad · continuación enviada automáticamente",
+        "gateway_refused_told_in_turn": "la puerta de enlace rechazó la llamada, no una política de seguridad · se informó el motivo al agente en este turno",
         "session_busy_continuing": "sesión ocupada · continuación enviada automáticamente",
         "subagents_finished": "Subagentes finalizados",
         "summarized_mid_turn_continuing": "resumido a mitad del turno · continuación enviada automáticamente",

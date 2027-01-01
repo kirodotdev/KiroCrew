@@ -50,6 +50,10 @@ BINARY_CASES = [
 FULL = pytest.mark.parametrize("full", [False, True], ids=["noted-row", "full-pass"])
 
 
+async def _run_inline(fn, *args, **kwargs):
+    return fn(*args, **kwargs)
+
+
 @pytest.fixture
 def path(tmp_path):
     return tmp_path / "memory.db"
@@ -362,7 +366,7 @@ async def test_consolidation_leaves_a_binary_row_out(path, in_process, column, v
     store = _open(path)
     try:
         _, _, rows, entries = await _semantic_snapshot(
-            logging.getLogger(__name__), store, private_policy=False, run_pool=AsyncMock()
+            logging.getLogger(__name__), store, private_policy=False, run_pool=_run_inline
         )
     finally:
         store.close()

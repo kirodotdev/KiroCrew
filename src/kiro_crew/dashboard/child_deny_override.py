@@ -407,6 +407,7 @@ async def _ask_owner(
             decision = "approved"
         elif approved or not expired:
             decision, by = ("approved" if approved else "rejected"), ""
+            ask.deny_card_rejected = not approved
         else:
             cause = expired[0]
         return (card.get("scope", ""), answered_by) if approved else ("", "")

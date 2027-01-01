@@ -568,17 +568,29 @@ KAS is the exception to "no reason": its one-time Deny takes
 `_meta.kiro.rejectionReason` and puts it into the tool result after its own
 `The user rejected this tool call:`. So these host refusals on KAS also send
 `deny_notice.host_reject_reason` with the reject (`deny_notice.host_reject_kwargs`):
-the dashboard's `_reject_*` helpers, its host auto-declines and host-caused batch
-cascade, both transports' floor and identity refusals (`approve_tool`,
+the dashboard's `_reject_*` helpers, its rule refusals (a rule's override card nobody answered included; a person's
+Reject on that card, in the chat or for a sub-agent, sends the bare reject),
+its host auto-declines and host-caused batch cascade, both transports' floor and identity refusals (`approve_tool`,
 `_handle_permission`, `_reject_with_host_notice`), the batch guard, the headless
 funnel (`_resolve_permission`'s host refusals and the background one-liner), the
-native Slack handler's hook deny and expired prompt, and the messaging
+native Slack handler's hook deny and its expired or unposted prompt, the messaging
 `TurnDriver`'s refusals (deny-every-tool, the gate, a script hook, an expired or
-undelivered prompt). The other surfaces with deny sites of their own (the agent
-channel stream in `channel.py`, `kirocrew chat`, webhook and auto-title turns, the
-task runner, the optimizer, eval, the task planner and `tool_permission`) still
-send the bare reject and rely on the steer alone, as does the reject a cancelled
-steer sends in place of its caller's. The reason is a fixed "Not the user: Kiro Crew
+undelivered prompt), the agent channel stream in `channel.py`, `kirocrew chat`,
+webhook and auto-title turns, the task planner, the task refine turn, the optimizer,
+eval, every host refusal of `tool_permission`, and a refused workflow step
+(`kas_workflows`). The reject a cancelled steer sends in place of its caller's carries
+what its caller chose, so a person's Reject stays bare. Two more causes send a reason
+and steer nothing: `deny_notice.DENY_CAUSE_TURN_ENDED` (a run at a limit, a cancelled
+turn, a card a Stop closed, a rule's override card included) and `DENY_CAUSE_UNROUTABLE` (a stranded request drained
+before a new turn, a request no open session reads, which also names what kept it from
+a person). An approver that declines with nobody asked (`HostSpawnDecision`,
+`llm_helpers.note_host_declined`, the heartbeat's and an app turn's included) or that raises is the host's refusal, never a
+person's no, and so is a Slack Approve or Trust press that failed inside Crew,
+on a linked chat's card too
+(`DENY_CAUSE_ANSWER_FAILED`). A workflow step whose own check could not run says that
+(`DENY_CAUSE_CHECK_FAILED`), not that a policy refused it. `test_kas_host_reject_reason_surfaces.py` counts every
+reject in the source that sends no reason, with why. An answer with no one-time deny
+option has nowhere to put one. The reason is a fixed "Not the user: Kiro Crew
 refused this call itself; it <cause clause>." plus the redacted first line of the
 reason, within `rejection_reason.REJECTION_REASON_MAX_CHARS`. It is sent only when
 the event takes a reason (`AcpEvent.takes_rejection_reason`), never on another
@@ -801,8 +813,9 @@ code and its contract live in the app's own repository.
 permission requests of every autonomous-project and cron-launched step turn
 through `tool_permission.settle`, where every refusal says who refused: a HOST
 refusal carries a `DENY_CAUSE_*` cause and steers `llm_helpers._steer_host_deny`
-before the reject, a person's no and a teardown carry none and stay bare, and a
-host refusal without a cause cannot be built. The SEL row is written first at
+before the reject, a person's no and a teardown carry none and steer nothing (on KAS
+a teardown's reject says the run was ending), and a host refusal without a cause cannot
+be built. The SEL row is written first at
 every site. Per site:
 
 - the agent spec's PreToolUse gate blocked the call (a delivered deny, or a gate
@@ -937,7 +950,8 @@ A sub-agent run resumes on the last one, inside its existing
 `REFUSED_TURN_RESUME_MAX` bound (`subagent_manager/run_turn.py`). The
 other transport refusals steer nothing: the security floor inside
 `approve_tool` backstops a surface that approved, and a stranded request drained
-before a new turn has no turn in flight to steer into.
+before a new turn has no turn in flight to steer into; on KAS its reject carries the
+`unroutable` reason, so the session's record does not call it the user's.
 
 The recovery classification for the queued rows of the marker table above
 (every row except the display-only `[Tool blocked — reason sent to the agent]`)

@@ -175,6 +175,7 @@ async def test_a_step_whose_chats_agent_and_app_cannot_be_read_is_refused(reader
     await async_wait_until(lambda: router.approvals() or rt.responses)
     assert _sent(rt) == ["no"] and router.approvals() == []
     assert audits[-1]["metadata"]["reason"] == f"tool gate: {policy.REASON_NO_CHAT_IDENTITY}"
+    assert "own checks of it failed to run" in str(rt.responses[-1])
 
 
 @pytest.mark.asyncio

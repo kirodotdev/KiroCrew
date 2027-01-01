@@ -52,6 +52,7 @@ from kiro_crew import platform_compat
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.aws_vend.helper import CONFIG_DIR_NAME
+from kiro_crew.background_pools import run_in_sweep_pool
 
 if TYPE_CHECKING:
     from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
@@ -392,7 +393,7 @@ async def sweep_scratch(sessions: Any) -> None:
     """
     state = None if sessions is None else sessions._cleanup_boundary().state
     keys = frozenset(() if state is None else state.hibernated)
-    await asyncio.to_thread(_hold_then_sweep, keys)
+    await run_in_sweep_pool(_hold_then_sweep, keys)
 
 
 def _hold_then_sweep(keys: frozenset[str]) -> None:
