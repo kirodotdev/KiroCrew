@@ -475,19 +475,26 @@ def gateway(monkeypatch: pytest.MonkeyPatch) -> rest._Gateway:
 
 @pytest.mark.asyncio
 async def test_a_turn_is_work_from_its_claim_to_its_release(gateway) -> None:
-    await finished(agent_budget.AGENT_BUDGET.acquire("dashboard:chat-1"), "the claim")
+    budget, person = agent_budget.AGENT_BUDGET, agent_budget.PRIORITY_PERSON
+    await finished(budget.reserve("dashboard:chat-1", 10**6, priority=person), "a full budget")
     assert gateway.work.is_set() and gateway.has_work()
-    agent_budget.AGENT_BUDGET.release("dashboard:chat-1")
+    # A person's turn past the limit runs as well, and uses nothing of the budget.
+    await finished(budget.acquire("dashboard:chat-2", priority=person), "the claim past it")
+    budget.release("dashboard:chat-1")
+    assert budget.in_use == 0 and gateway.has_work()
+    budget.release("dashboard:chat-2")
     assert not gateway.has_work()
 
 
 @pytest.mark.asyncio
 async def test_a_channel_members_turn_is_work_though_it_holds_no_claim(gateway, tmp_path) -> None:
     """A member listens for life, so it gives its claim back (``mark_lifecycle_lease``)."""
-    manager = ChannelManager(channels_dir=str(tmp_path / "channels"))
+    manager = ChannelManager(channels_dir=str(tmp_path / "channels"), max_channels=2)
     gateway.state.channel_manager = manager
-    channel = manager.create("review")
-    assert channel is not None
+    quiet, channel = manager.create("quiet"), manager.create("review")
+    assert quiet is not None and channel is not None
+    for room in (quiet, channel):  # the one that works is the first of neither list
+        assert room.add_agent(role="qa", agent_name="qa") is not None
     member = channel.add_agent(role="dev", agent_name="dev")
     assert member is not None
     during: list[bool] = []
@@ -502,7 +509,7 @@ async def test_a_channel_members_turn_is_work_though_it_holds_no_claim(gateway, 
     try:
         await async_wait_until(lambda: member.state == "listening")
         assert not gateway.has_work()
-        await channel.post("human", "go")
+        await channel.post("human", "go", mention=member.id)
         await async_wait_until(lambda: bool(during) and member.state == "listening")
         assert during == [True] and not gateway.has_work()
     finally:
