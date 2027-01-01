@@ -28,6 +28,7 @@ from kiro_crew.constants import (
 from kiro_crew.sandbox_argv import _LAUNCHER_INTERPRETER_FLAGS, _unset_env_argv
 from kiro_crew.sandbox_cgroup import _probe_cgroup_scope
 from kiro_crew.sandbox_delegation import kiro_internal_sandbox_enabled
+from kiro_crew.sandbox_leaves import _SENSITIVE_ENV_PREFIXES
 from kiro_crew.sandbox_probe import enclosing_sandbox_tier
 from kiro_crew.sandbox_rlimit import run_limited
 from kiro_crew.sandbox_run_dir import _SANDBOX_ARTIFACT_PREFIX
@@ -36,7 +37,6 @@ from kiro_crew.sandbox_slice import cgroup_scope_argv
 from kiro_crew.sandbox_tiers import (
     _AGENT_DENIED_ENV_KEYS,
     _PYTHON_ENV_PREFIXES,
-    _SENSITIVE_ENV_PREFIXES,
     _TIER_ORDINALS,
     _clamp_sandbox_mode_to_floor,
     _floor_mandates_sandbox,

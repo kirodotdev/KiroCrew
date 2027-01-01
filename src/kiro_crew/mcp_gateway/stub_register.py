@@ -428,8 +428,46 @@ def _build_caller_block(channel_id: Optional[str]) -> dict[str, str]:
     }
 
 
-def _launch_fields(args: argparse.Namespace) -> tuple[dict[str, str], Optional[str]]:
+def _declared_env(args: argparse.Namespace) -> dict[str, str]:
+    """The server's declared env as *args* names it, read now."""
+    # Prefer --env-json when present (commas/equals round-trip intact);
+    # fall back to the legacy --env CSV for overlay files written by a
+    # pre-JSON rewriter that may still be on disk during the transition.
+    if args.env_file:
+        return _parse_env_file(args.env_file)
+    if args.env_json:
+        return _parse_env_json(args.env_json)
+    return _parse_env_csv(args.env)
+
+
+def _asks_to_share(args: argparse.Namespace, env_pairs: dict[str, str]) -> bool:
+    """Whether the server *args* launches with *env_pairs* may run on a shared backend.
+
+    ``--poolable`` is the rewriter's answer for the env the server had when this stub
+    started. The env file is written again when the owner edits the server, so a stub
+    that registers again (a gateway restart) applies the rewriter's rule to what the
+    file holds now. It only ever withdraws the flag, never grants it.
+    """
+    if not args.poolable:
+        return False
+    if not env_pairs:
+        return True
+    # Deferred: a stub whose server declares no env never needs it.
+    from kiro_crew.mcp_gateway.private_backend import _needs_private_backend, _withheld_env_count
+
+    # Forwarding is on wherever this runs: with it off, the rewriter shares only a
+    # server that declares no env, whose stub names no env file.
+    withheld = _withheld_env_count(env_pairs, True, _resolve_pool_identity_env(args))
+    return not _needs_private_backend(withheld, env_pairs)
+
+
+def _launch_fields(
+    args: argparse.Namespace, env_pairs: dict[str, str]
+) -> tuple[dict[str, str], Optional[str]]:
     """The Register fields that say WHAT *args* launches, and the stub code fingerprint.
+
+    *env_pairs* is :func:`_declared_env`, read once by the caller so that the hash here
+    and :func:`_asks_to_share` judge the same env.
 
     Apart from :func:`build_register_payload` so an event holder can read the launch a
     server has now (:mod:`kiro_crew.mcp_gateway.holder_launch`) from the one definition.
@@ -443,15 +481,6 @@ def _launch_fields(args: argparse.Namespace) -> tuple[dict[str, str], Optional[s
     binary_version, stub_code_fingerprint = _pool_binary_identity(
         args.target_command, target_args, work_dir
     )
-    # Prefer --env-json when present (commas/equals round-trip intact);
-    # fall back to the legacy --env CSV for overlay files written by a
-    # pre-JSON rewriter that may still be on disk during the transition.
-    if args.env_file:
-        env_pairs = _parse_env_file(args.env_file)
-    elif args.env_json:
-        env_pairs = _parse_env_json(args.env_json)
-    else:
-        env_pairs = _parse_env_csv(args.env)
     return {
         "command_args_hash": hash_command(args.target_command, target_args),
         "effective_env_hash": hash_effective_env(
@@ -497,7 +526,8 @@ def build_register_payload(args: argparse.Namespace) -> dict:
     The result is accepted verbatim by :meth:`PoolKey.from_register` —
     callers do not post-process."""
 
-    launch, stub_code_fingerprint = _launch_fields(args)
+    env_pairs = _declared_env(args)
+    launch, stub_code_fingerprint = _launch_fields(args, env_pairs)
     auto_approve = _parse_auto_approve(args.auto_approve)
     channel_id = _resolve_channel_id(args.channel_id)
 
@@ -562,7 +592,7 @@ def build_register_payload(args: argparse.Namespace) -> dict:
         # interchangeable. Keeping it out of the key is what lets a
         # per-connection backend exist without making every key
         # connection-private.
-        "poolable": bool(args.poolable),
+        "poolable": _asks_to_share(args, env_pairs),
         # Wire-compat ballast, NOT a pool dimension: an adopted daemon that
         # outlived a package upgrade (the manager adopts anything answering
         # ``pong`` with no version handshake — see the capability comment in

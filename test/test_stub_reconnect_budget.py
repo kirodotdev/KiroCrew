@@ -149,6 +149,42 @@ async def _run_reconnect(session: stub_mod.StubSession, **extra):  # noqa: ANN00
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken", [False, True], ids=["read", "unreadable"])
+async def test_a_register_is_built_again_while_the_gateway_is_away(
+    monkeypatch, broken: bool
+) -> None:
+    """An env edited during the outage reaches the gateway that comes back.
+
+    A build that fails keeps the Register the stub already had.
+    """
+    answer = _absent_until(_install_clock(monkeypatch), 1.0)
+    sent: list[bool] = []
+
+    async def _hs(socket_path: str, payload: dict):  # noqa: ANN202
+        sent.append(payload["poolable"])
+        return await answer(socket_path, payload)
+
+    async def _refresh() -> dict:
+        if broken:
+            raise OSError("wedged read")
+        return {"session_key": "dashboard:x", "poolable": False}
+
+    monkeypatch.setattr(stub_mod, "handshake", _hs)
+    attached = await stub_mod._reconnect(
+        "unused",
+        {"stub_uuid": "u", "session_key": "dashboard:x", "poolable": True},
+        _session_with_captured_init(),
+        asyncio.Event(),
+        poolable=True,
+        pool_label="probe:fake",
+        refresh=_refresh,
+    )
+    assert attached is not None
+    assert len(sent) > 1 and sent[0] is True
+    assert set(sent[1:]) == {broken}
+
+
 # --- (a) the budget is derived from the supervisor, not picked ---------------
 
 

@@ -161,6 +161,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         "_cleanup_retired_acp_snapshot_dir",
     ),
     "kiro_crew.sandbox_leaves": tuple("""
+        _SENSITIVE_ENV_PREFIXES
         _POLICY_CACHE_LEAF _VOICE_RUNTIME_LEAF _CREW_HOME_DEFAULT _CREW_HOME_PREFIXES
         _LIVE_TARGET_LEAF _LIVE_TARGET_STAGING_LEAF _AUTH_STORE_STAGING_LEAF
         _SECRET_REQUEST_POLICY_LEAF _UPDATE_STAGING_LEAF MD_NOTEBOOK_APP_NAME
@@ -186,7 +187,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _crew_home_alias_roots _relocated_crew_targets _POD_OS_HOME_GRANT_STORE_LEAVES
         _POD_OS_HOME_MASKED_SUBLEAVES _pod_os_home_targets _relocated_policy_cache_dirs
         _POD_HOST_CREW_SECRET_LEAVES _pod_host_crew_secret_targets
-        _CC_EXPOSE_FILES _UNLINK_EXEMPT_DIRS _CC_FILES _SENSITIVE_ENV_PREFIXES _PYTHON_ENV_PREFIXES
+        _CC_EXPOSE_FILES _UNLINK_EXEMPT_DIRS _CC_FILES _PYTHON_ENV_PREFIXES
         _AGENT_DENIED_ENV_KEYS _sandbox_policy _SANDBOX_MODE_FALLBACK configured_sandbox_mode
         _IN_SANDBOX_MARKER _IN_SANDBOX_LEVEL_VAR _TIER_ORDINALS _mode_to_level _SANDBOX_MODE_ALIASES
         _CGROUP_AGENTS_SLICE
@@ -514,6 +515,7 @@ _CARVED_IMPORTS: dict[str, frozenset[str]] = {
             "kiro_crew.sandbox_argv",
             "kiro_crew.sandbox_cgroup",
             "kiro_crew.sandbox_delegation",
+            "kiro_crew.sandbox_leaves",
             "kiro_crew.sandbox_probe",
             "kiro_crew.sandbox_rlimit",
             "kiro_crew.sandbox_run_dir",

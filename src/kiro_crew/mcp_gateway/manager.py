@@ -45,6 +45,10 @@ from kiro_crew.mcp_gateway.daemon_endpoint import _SOCKET_POLL_INTERVAL_SECS
 from kiro_crew.mcp_gateway.folder_scope import shared_crew_off
 from kiro_crew.mcp_gateway.hashing import GATEWAY_PATH_ENV, gateway_path
 from kiro_crew.mcp_gateway.pool import READ_BUFFER_LIMIT_BYTES
+from kiro_crew.mcp_gateway.private_backend import (  # noqa: F401 - re-exported
+    _SENSITIVE_ENV_PREFIXES,
+    is_credential_env_key,
+)
 from kiro_crew.mcp_gateway.shutdown_budget import TOTAL_SHUTDOWN_BUDGET_SECS
 from kiro_crew.mcp_gateway.tab_tenancy import ceiling_bundled
 from kiro_crew.metrics.events import (
@@ -55,7 +59,6 @@ from kiro_crew.metrics.events import (
 )
 from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.recovery.ladder import L4_GATEWAYD, LADDER, default_ladder
-from kiro_crew.sandbox import _SENSITIVE_ENV_PREFIXES as _SANDBOX_SENSITIVE_ENV_PREFIXES
 
 logger = logging.getLogger(__name__)
 
@@ -167,50 +170,10 @@ _REFUSED = "refused"
 # tests can monkey-patch it and the spawn path stays one line.
 _GATEWAYD_MODULE = "kiro_crew.mcp_gateway.gatewayd"
 
-# Env-var prefixes scrubbed before spawning the gateway daemon and every
-# pooled MCP backend it spawns. Reuse sandbox's canonical all-modes list so
-# the AWS/SSH/GPG/credential-helper prefixes stay in sync going forward
-# (the previous hand-maintained tuple carried a stale
-# "Mirrors sandbox" comment that could silently drift). ``AWS_ACCESS`` is kept
-# on top because the daemon is more exposed than a credential_process-backed
-# session. The scrub always runs; the one thing added back after it is the
-# gateway's boot-time ``SSH_AUTH_SOCK``, for the backends an operator names
-# (``agent_socket``), on its own channel and never through this list.
-#
-# We deliberately do NOT scrub ``sandbox._AGENT_DENIED_ENV_KEYS``
-# (SLACK_BOT_TOKEN/APP/USER, KIROCREW_OWNER_ID). config/loader_config.py seeds those
-# into os.environ specifically so TRUSTED children — the gateway, its pooled
-# MCP backends, and cron — inherit them (a pooled slack-mcp needs its Slack
-# token). The sandbox strips those keys from the LLM *agent* subprocess via
-# wrap_argv(); MCP backends sit on the trusted side of that boundary in both
-# per-session and pooled topologies, so scrubbing them here would break those
-# servers without closing any privilege gap.
-_SENSITIVE_ENV_PREFIXES: tuple[str, ...] = (
-    "AWS_ACCESS",
-    *_SANDBOX_SENSITIVE_ENV_PREFIXES,
-)
-
 #: gatewayd's env key for the one directory every backend it spawns runs in
 #: (:attr:`GatewaySpec.backend_work_dir`). In the daemon's env, not argv, like the
 #: target map; read by ``daemon.launch._backend_work_dir``.
 BACKEND_WORK_DIR_ENV = "KIROCREW_MCP_BACKEND_WORK_DIR"
-
-
-def is_credential_env_key(key: str) -> bool:
-    """Return ``True`` if ``key`` matches :data:`_SENSITIVE_ENV_PREFIXES`.
-
-    The single matching rule behind :func:`_scrub_sensitive_env`, exposed so the
-    declared-env forwarding path can refuse to re-introduce a credential key
-    that the daemon scrub deliberately removed. Note this list is BROADER than
-    ``hashing.ENV_SCRUB_PREFIXES`` (it also covers ``AWS_ACCESS``,
-    ``SSH_AUTH_SOCK``, ``GNUPGHOME``, ``GIT_ASKPASS``), so forwarding must
-    honour both.
-
-    The match folds case: Windows env names are case-insensitive, so a child
-    reads ``ssh_auth_sock`` as ``SSH_AUTH_SOCK``.
-    """
-    upper = key.upper()
-    return any(upper.startswith(prefix) for prefix in _SENSITIVE_ENV_PREFIXES)
 
 
 def _scrub_sensitive_env(env: dict[str, str]) -> dict[str, str]:

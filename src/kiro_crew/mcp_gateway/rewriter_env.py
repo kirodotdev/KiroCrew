@@ -27,10 +27,14 @@ import re
 import shlex
 import threading
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Collection, Mapping
+from typing import TYPE_CHECKING, Any, Mapping
 
 from kiro_crew.mcp_gateway.hashing import hash_command, is_secret_env_key
 from kiro_crew.mcp_gateway.manager import is_credential_env_key
+from kiro_crew.mcp_gateway.private_backend import (  # noqa: F401 - re-exported
+    _needs_private_backend,
+    _withheld_env_count,
+)
 from kiro_crew.mcp_gateway.rewriter_launch import (
     _WRAPPER_MARKER,
     _WRAPPER_MARKER_LEGACY,
@@ -95,20 +99,6 @@ def _normalized_env(entry: dict[str, Any], *, context: str = "") -> dict[str, An
     return {}
 
 
-def _needs_private_backend(withheld: int, entry_env: Mapping[str, Any]) -> bool:
-    """True when a routed server must get a connection-private backend to run at all.
-
-    A server whose env would be partly withheld from a SHARED backend is normally
-    left unwrapped, so the session launches it with its declared env. That cannot
-    work when the env names a vault secret: the session cannot read the vault, so
-    the server would start with the literal ``secret://`` text as its credential.
-    A private backend receives the whole declared env
-    (``daemon/launch._declared_env_for_private_backend``) and is spawned by the
-    gateway, which is the one place the reference is resolved.
-    """
-    return bool(withheld) and bool(secret_reference_keys(entry_env))
-
-
 def _must_stay_wrapped(entry_env: Mapping[str, Any]) -> bool:
     """True when a routed server must be wrapped even if it cannot be served yet.
 
@@ -120,45 +110,6 @@ def _must_stay_wrapped(entry_env: Mapping[str, Any]) -> bool:
     fallback refuses the reference), and the server does not start.
     """
     return bool(secret_reference_keys(entry_env))
-
-
-def _withheld_env_count(
-    entry_env: dict[str, Any],
-    forward_env: bool,
-    identity_keys: Collection[str] = (),
-) -> int:
-    """How many declared env keys a shared pooled backend would NOT receive.
-
-    The pooling bargain is "the backend starts with your declared env"; any
-    withheld key can be the one the server dies without, so a non-zero count
-    disqualifies the entry from pooling. With forwarding
-    off every key is withheld. With forwarding on, gatewayd's forwarder still
-    drops rotating-secret keys (excluded from the PoolKey, so co-tenants can
-    disagree on their values) and the daemon's own credential-scrub set —
-    mirroring ``gatewayd._declared_non_secret_env`` exactly, so this
-    classifier never promises an env the forwarder will refuse to apply.
-
-    ``identity_keys`` is :func:`pool_identity_env_keys`, and a named key stops
-    being withheld here for the same reason the forwarder starts applying it: it
-    is now inside ``effective_env_hash``. The two sides consult ONE resolved set
-    so they cannot disagree, and because that helper already drops
-    credential-scrub names, a name can never be un-withheld here while the
-    forwarder still refuses it.
-
-    That mirror is load-bearing BECAUSE of the default flip: with forwarding off
-    this function short-circuits on ``len(entry_env)`` and the forwarder is never
-    consulted, so the two could not disagree. With forwarding on they must agree
-    key for key, which ``test_the_eligibility_count_matches_the_forwarder_key_for_key``
-    pins by construction.
-    """
-    if not forward_env:
-        return len(entry_env)
-    identity = frozenset(identity_keys)
-    return sum(
-        1
-        for k in entry_env
-        if (is_secret_env_key(k) and k not in identity) or is_credential_env_key(k)
-    )
 
 
 # Expand ${VAR}/${env:VAR} in a brokered server's declared env, matching

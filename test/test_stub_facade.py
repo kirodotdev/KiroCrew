@@ -69,9 +69,7 @@ class _Run:
         self.payload_error: BaseException | None = None
         self.recaller_started = asyncio.Event()
         self.reconnect_payloads: list[dict[str, Any]] = []
-        #: Edits the server's env file once the stub reconnects, and the launch read then.
-        self.edit_env: Callable[[], object] | None = None
-        self.reread_launch: dict[str, str] = {}
+        self.reconnect_poolable: list[bool] = []
         #: Every payload ``build_register_payload`` returned, a fresh object each time.
         self.built: list[dict[str, Any]] = []
         self.argv = [
@@ -100,7 +98,7 @@ class _Run:
             if self.payload_error is not None and any(e[0] == "bridge" for e in events):
                 raise self.payload_error
             events.append(("payload", args.server))
-            self.built.append(dict(self.payload))
+            self.built.append({"poolable": args.poolable, **self.payload})
             return self.built[-1]
 
         async def handshake(socket_path: str, payload: dict[str, Any]) -> tuple[Any, ...]:
@@ -153,9 +151,10 @@ class _Run:
             return 5
 
         async def reconnect_while_draining(
-            socket_path, payload, session, stop, *, poolable, pool_label, read_launch=None
+            socket_path, payload, session, stop, *, poolable, pool_label, refresh
         ):
             events.append(("reconnect", session.reason))
+            self.reconnect_poolable.append(poolable)
             self.reconnect_payloads.append(payload)
             if self.edit_env is not None:
                 self.edit_env()
@@ -430,21 +429,14 @@ async def test_a_payload_rebuild_failure_keeps_the_previous_payload(run: _Run) -
 
 
 @pytest.mark.asyncio
-async def test_the_reconnect_can_read_a_launch_that_was_edited_meanwhile(
-    run: _Run, tmp_path: Path
-) -> None:
-    env_file = tmp_path / "env.json"
-    env_file.write_text('{"TEAM": "red"}', encoding="utf-8")
-    run.argv += ["--env-file", str(env_file)]
-    before = stub._launch_fields(stub._parse_args(run.argv))[0]
-    run.edit_env = lambda: env_file.write_text('{"TEAM": "blue"}', encoding="utf-8")
+async def test_a_reconnect_is_checked_for_the_backend_its_register_asks_for(run: _Run) -> None:
+    """An env edited while the chat was open can withdraw ``--poolable``."""
+    run.argv.append("--poolable")
     run.bridges = [{"reason": "socket_eof", "init": b'{"id": 1}\n'}, {"reason": "stdin_eof"}]
-    run.reattach = [("reader-2", "writer-2", {"capabilities": []}, "uuid-2")]
-
+    run.reattach = [("reader-2", "writer-2", {"capabilities": ["poolable_ack"]}, "uuid-2")]
+    run.payload["poolable"] = False
     assert await run() == 0
-
-    changed = {k for k, v in run.reread_launch.items() if before[k] != v}
-    assert changed == {"effective_env_hash"}
+    assert run.reconnect_poolable == [False]
 
 
 @pytest.mark.asyncio

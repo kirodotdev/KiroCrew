@@ -32,7 +32,7 @@ import re
 import signal
 import sys
 import sys as _sys
-from typing import TYPE_CHECKING, Any, NoReturn, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, NoReturn, Optional
 
 from kiro_crew import _facade_mirror
 from kiro_crew.executors import configure_default_executor, subprocess_executor
@@ -427,8 +427,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _KIROCREW_MCP_SUBCOMMANDS,
         _SCRIPT_SUFFIXES,
         _ancestor_pids,
+        _asks_to_share,
         _binary_version,
         _crew_home,
+        _declared_env,
         _hash_permission_profile,
         _launch_fields,
         _parse_auto_approve,
@@ -679,7 +681,7 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
     # connection asked for, and kiro-cli's ``initialize`` is still unread, so the
     # fallback is clean. A stub that DID ask to share needs no check — an old
     # daemon pools it, which is what it wanted.
-    if must_degrade_unshareable(bool(args.poolable), _caps):
+    if must_degrade_unshareable(payload["poolable"], _caps):
         reason = "gateway does not honour the poolable field"
         await alog_fallback(reason, payload["stub_uuid"], pool_label, args)
         logger.warning(
@@ -701,7 +703,7 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
     # honest answer rather than a loss, because an exclusive backend is exactly
     # where that per-process fallback separates sessions correctly, and
     # ``initialize`` is still unread so the exec is clean.
-    if must_degrade_nonce_blind(args.server, bool(args.poolable), _caps):
+    if must_degrade_nonce_blind(args.server, payload["poolable"], _caps):
         reason = "gateway mints no per-connection tenant nonce"
         await alog_fallback(reason, payload["stub_uuid"], pool_label, args)
         logger.warning(
@@ -954,10 +956,11 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
         # a broken write leaves the predecessor registration in place -- so
         # reusing a handle would either attach twice under one or let the
         # predecessor's teardown tear down the replacement.
+        def _build_payload() -> Awaitable[dict]:
+            return loop.run_in_executor(subprocess_executor(), build_register_payload, args)
+
         try:
-            payload = await loop.run_in_executor(
-                subprocess_executor(), build_register_payload, args
-            )
+            payload = await _build_payload()
         except Exception as exc:  # noqa: BLE001 — never lose the reconnect to this
             logger.warning(
                 "stub reconnect: keeping the previous register payload (%s)", exc
@@ -969,8 +972,10 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
             payload,
             session,
             stop_event,
-            poolable=bool(args.poolable),
+            # What this Register asks for, which an edited env may have changed.
+            poolable=payload["poolable"],
             pool_label=pool_label,
+            refresh=_build_payload,
             read_launch=lambda: loop.run_in_executor(
                 subprocess_executor(), current_launch, args
             ),

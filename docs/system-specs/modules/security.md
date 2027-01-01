@@ -4035,7 +4035,7 @@ Linux the scan of the host's `/proc` runs in a spawned child, `sandbox_pin_scan_
 pinned names and the coverage verdict as one JSON line; a child that cannot start, runs
 past 300 s, crashes, exits non-zero or replies malformed counts as an incomplete scan
 with coverage unproven, so that pass reclaims no directory. The rest is carved into owner modules, each with one
-job: `sandbox_leaves` names the crew-home leaves and the data-home prefixes and holds each
+job: `sandbox_leaves` names the crew-home leaves, the env-var prefixes every mode scrubs and the data-home prefixes and holds each
 leaf's `HIDDEN` / `READONLY` / `VISIBLE` disposition, with the leaves a foreign child is
 withheld or may read (`crew_host_runtime_leaves`); `sandbox_tiers` each tier's mask lists
 and carve-outs (the install-root, kiro-agents and app-backend targets), the environment

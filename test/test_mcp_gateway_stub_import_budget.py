@@ -240,6 +240,25 @@ def test_stub_for_a_crew_server_holds_none_of_the_heavy_modules(tmp_path):
     assert resident == [], f"a stub for a Kiro Crew server loaded: {resident}"
 
 
+def test_a_shared_stub_that_checks_its_env_holds_none_of_the_heavy_modules(tmp_path):
+    """The rule for a private backend is read from a leaf, not from the rewriter."""
+    env_file = tmp_path / "env.json"
+    env_file.write_text(json.dumps({"OAUTH_TOKEN": "secret://name"}), encoding="utf-8")
+    argv = [*STUB_ARGV, "--poolable", "--env-file", str(env_file)]
+    code = (
+        "import json, sys\n"
+        "import kiro_crew.mcp_gateway.stub as stub\n"
+        f"payload = stub.build_register_payload(stub._parse_args({argv!r}))\n"
+        "assert payload['poolable'] is False\n"
+        f"forbidden = {[*FORBIDDEN_WHEN_BRIDGING, 'kiro_crew.sandbox']!r}\n"
+        "print(json.dumps(sorted(m for m in forbidden if m in sys.modules)))\n"
+    )
+    result = _run_probe(tmp_path, code)
+    assert result.returncode == 0, result.stderr
+    resident = json.loads(result.stdout.strip().splitlines()[-1])
+    assert resident == [], f"checking the env loaded: {resident}"
+
+
 def test_crew_server_stub_on_the_mtime_rule_skips_importlib_metadata(tmp_path):
     """An installed build (no git tree) fingerprints by mtime without ``importlib.metadata``.
 

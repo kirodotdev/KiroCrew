@@ -48,6 +48,7 @@ from kiro_crew.sandbox_leaves import (
     _CREW_UNREADABLE_MASK_LEAVES,
     _MD_NOTEBOOK_RETIRED_STATE_LEAVES,
     _RELOCATED_CREW_HIDDEN_LEAVES,
+    _SENSITIVE_ENV_PREFIXES,
     _crew_home_entries,
 )
 from kiro_crew.sandbox_plan import scrub_prefixes as _agent_scrub_prefixes
@@ -104,7 +105,6 @@ from kiro_crew.sandbox_tiers import (
     _POD_OS_HOME_GRANT_STORE_LEAVES,
     _POD_OS_HOME_MASKED_SUBLEAVES,
     _PYTHON_ENV_PREFIXES,
-    _SENSITIVE_ENV_PREFIXES,
     _STANDARD_DIRS,
     _UNLINK_EXEMPT_DIRS,
     _crew_home_alias_roots,
