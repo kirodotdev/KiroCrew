@@ -7378,8 +7378,10 @@ The sweep keeps what a walk found, in memory only (`agent_scratch_sweep_memo`),
 and a memo hit only ever keeps a tree: no tree is deleted or moved into the
 quarantine without a full walk in the same wake. A dead-owner tree whose last
 walk found a newest write younger than the hold this wake works out for it (the
-grace, or `_UNOWNED_IDLE_SECONDS` for a tree a binding names), and whose top
-folder's device, inode, mtime and ctime are unchanged, is kept with no walk,
+grace, `_UNOWNED_IDLE_SECONDS` for a tree a binding names, or
+`_HIDDEN_USER_IDLE_SECONDS` while the process that could not be inspected, for which
+an earlier wake kept it, still cannot be), and whose top folder's device, inode,
+mtime and ctime are unchanged, is kept with no walk,
 provided that newest write is not ahead of this wake's clock. A clock set back
 behind that write walks the tree again. The memo stores that newest write,
 never a deadline, and the hold is read again each wake, so a deleted chat's
@@ -7434,6 +7436,30 @@ keep that shell's tree for the gateway's whole life. Their working directories
 and descriptors still count. On macOS and Windows nothing here lists every
 process's environment, so the named groups stay the only liveness signal there.
 Pinned by `test/test_agent_scratch_live_users.py`.
+
+A process that is not dumpable (`prctl(PR_SET_DUMPABLE, 0)`, file capabilities, a
+setuid program) refuses all three reads, so nothing says which tree it uses.
+While such a process of this user is alive, a dead tree it can have been started
+in (`agent_scratch_hidden.possible_user`) stays in place until three weeks with no
+write in it (`_HIDDEN_USER_IDLE_SECONDS`, the time a tree with no owner record
+spends in the root and the quarantine together). Until then the sweep logs
+"cannot be inspected and may still use it" on the same once-a-day rule. Hosts run
+many such processes, so three rules say which of them count:
+
+| Rule | What it leaves out |
+|---|---|
+| The process is an orphan (`is_orphan`): its parent, past hidden parents of this user, is gone or adopts orphans: pid 1, this user's `systemd`, the init of another pid namespace, or a process above the gateway that is in another session than its child | `sshd-session` of an SSH login, `sudo` in a shell, and the servers a live agent or the gateway started |
+| It started after the tree was created | `ssh-agent` from login |
+| The tree's owner record was written since pid 1 started | After a reboot, every older tree |
+
+A gateway that is itself pid 1 cannot tell a server it started from an orphan it
+adopted, so both count there. For a stepped clock the second rule allows a day (`_CLOCK_SLACK_SECONDS`) and the
+third an hour (`_BOOT_SLACK_SECONDS`), from the earliest boot time read
+since the gateway's first sweep: a paused virtual machine reads a later one. A date that cannot be read rules nothing out. A process whose main thread ended before
+its others is read the same way. One that `/proc` does not list at all (`hidepid=`)
+is not seen. A tree with no owner record keeps its own rule. A Codex kill (`only=`)
+has just confirmed that its process tree ended and skips this rule. Pinned by
+`test/test_agent_scratch_unreadable_users.py`.
 
 A ROOT that respawns is still its tree. An `AcpClient` whose process exited and
 is respawned by `ensure_ready`, an `AcpRuntime` respawned on the same object,

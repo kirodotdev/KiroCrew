@@ -39,7 +39,7 @@ def _held_tree(monkeypatch, user: int) -> tuple[Path, dict[str, int]]:
     path = sc.allocate_scratch("held")
     sc.record_owner(path, 2**22 - 1)
     users = {path.name: user}
-    monkeypatch.setattr(sc.agent_scratch_users, "scratch_users", lambda root, keys: users)
+    monkeypatch.setattr(sc.agent_scratch_users, "scratch_users", lambda root, keys, hidden: users)
     return path, users
 
 

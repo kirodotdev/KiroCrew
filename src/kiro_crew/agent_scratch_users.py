@@ -13,6 +13,10 @@ exec-time scratch exports, working directory or an open descriptor name a
 path inside a tree. It answers on Linux only. Elsewhere nothing here lists
 every process's environment, so the answer is empty and the sweep keeps its
 owner-group rule alone.
+
+A process that is not dumpable refuses all three reads: :func:`scratch_users` lists
+the orphans of this user that do beside its answer
+(:mod:`kiro_crew.agent_scratch_hidden`).
 """
 
 from __future__ import annotations
@@ -25,7 +29,11 @@ from kiro_crew import platform_compat
 
 
 def scratch_users(
-    root: Path, env_keys: Iterable[str], *, proc_root: Path | None = None
+    root: Path,
+    env_keys: Iterable[str],
+    hidden: list[tuple[int, float | None]] | None = None,
+    *,
+    proc_root: Path | None = None,
 ) -> dict[str, int]:
     """Map each direct child of *root* that a live process uses to one pid using it.
 
@@ -48,8 +56,10 @@ def scratch_users(
 
     Best effort, and a lower bound: a process whose entries cannot be read
     (another user's, or one that exited mid-read) is skipped, and a ``/proc``
-    that cannot be listed answers empty. *proc_root* is a fixture seam; when
-    given it is read on any host.
+    that cannot be listed answers empty. *hidden* receives (pid, wall-clock
+    start) of each orphan of this user that refused to be read, the start None
+    when unknown; one that ``/proc`` does not list (``hidepid=``) is not in it.
+    *proc_root* is a fixture seam; when given it is read on any host.
     """
     if proc_root is None:
         if not platform_compat.IS_LINUX:
@@ -61,6 +71,10 @@ def scratch_users(
         names = os.listdir(proc_root)
     except OSError:
         return {}
+    if hidden is not None:
+        from kiro_crew import agent_scratch_hidden as probe  # only the sweep needs it
+
+        adopting = probe.adopters()
     own = _own_images()
     users: dict[str, int] = {}
     for name in names:
@@ -68,12 +82,18 @@ def scratch_users(
             continue
         pid = int(name)
         entry = os.path.join(proc_root, name)
+        # Asked before the reads and after them: the flag can change in between, and
+        # a read it refused found nothing.
+        refused = hidden is not None and probe.refuses_reads(entry, pid, proc_root)
         paths = list(_descriptor_targets(entry))
         cwd = _readlink(os.path.join(entry, "cwd"))
         if cwd is not None:
             paths.append(cwd)
         if pid not in own:
             paths.extend(_env_values(entry, keys))
+        if hidden is not None and (refused or probe.refuses_reads(entry, pid, proc_root)):
+            if probe.is_ours(pid, proc_root) and probe.is_orphan(pid, adopting, proc_root):
+                hidden.append((pid, probe.started_at(pid, proc_root)))
         for path in paths:
             tree = _tree_name(path, prefixes)
             if tree:
