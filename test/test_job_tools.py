@@ -140,9 +140,7 @@ def _listed(tool_ids: Iterable[str]) -> dict[str, dict[str, dict[str, Any]]]:
     return {server: _served_tools(server) for server in servers}
 
 
-def _engine_tokens(
-    listed: dict[str, dict[str, dict[str, Any]]], tool_ids: Iterable[str]
-) -> int:
+def _engine_tokens(listed: dict[str, dict[str, dict[str, Any]]], tool_ids: Iterable[str]) -> int:
     """The listed tools' cost, computed the way the engine reports it.
 
     KAS's context breakdown counts a tool on the model's tool list as
