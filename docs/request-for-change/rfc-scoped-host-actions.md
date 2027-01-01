@@ -32,8 +32,8 @@ superseded-by: []
   [#39721](https://github.com/kirodotdev/KiroCrew/issues/39721), which scoped the sandbox
   in the other direction.
 - Claims about main were checked at `a43d031558`, and those in section 2.1 again at
-  `d9a786943b`. The edits of 2026-12-27 were checked at `794379ef9c`. Each claim names
-  a file and a symbol.
+  `d9a786943b`. The edits of 2026-12-27 were checked at `794379ef9c`, and those of
+  2026-12-31 at `1483d18fd6`. Each claim names a file and a symbol.
   A claim this document could not check on a running host says "unverified" where it
   is made. Section 10 lists them, and phase 0 measures the ones a phase depends on.
 - Decisions this document asks the maintainer for are marked **Decision** where they
@@ -362,7 +362,8 @@ The gateway runs `program` with the substituted argv:
   macOS and Windows have no such flag. There the refusals of 5.2 (setuid and setgid
   programs on macOS among them) and the declaration review carry it.
 - The program file is opened, checked and hashed when declared, and that same open
-  file runs (5.8).
+  file runs. macOS has no `fexecve` and no `/proc/self/fd`, so there the gateway runs
+  the path it checked (5.8).
 - An environment built from a short allowlist (`PATH` from a fixed default, `HOME`,
   `LANG`, `SystemRoot` on Windows). On Linux it also gets `XDG_RUNTIME_DIR`, and
   `DBUS_SESSION_BUS_ADDRESS` when one is found, as `systemctl_user_env` in
@@ -428,6 +429,7 @@ The runner then:
 4. opens the program with `O_NOFOLLOW`, checks owner root and no group or other write
    on it and on every parent folder, and for a declared `sha256` hashes the bytes it
    opened. It runs that same open file (`fexecve`, or `/proc/self/fd/<n>` on Linux).
+   macOS has neither, so there the runner runs the path it checked (5.8).
    An interpreter gets its script as a `/proc/self/fd/<n>` path to a file the runner
    holds open (Linux). On macOS the script must be root-owned in the catalog folder.
 5. builds the environment from nothing, sets the working folder to `/`, and runs the
@@ -441,14 +443,19 @@ are root-owned with no group or other write, and refuses otherwise. The runner a
 gateway exchange a protocol version first, and a mismatch is refused with a line that
 names the install step.
 
-**Who may elevate.** Elevated actions are refused while any agent on the gateway can run
+**Who may elevate.** Elevated actions are refused while Computer Use is on and does
+not refuse terminals (the `terminal` row #55733 asks about), because an agent can then
+type into a terminal outside the sandbox, start the runner and answer it (5.9). On
+Linux and macOS they are also refused while any agent on the gateway can run
 unsandboxed: `agent.sandbox` resolving to `off`, or `sandbox_allow_unsandboxed_exec`
-on a host with no sandbox backend. An unsandboxed agent can do what the owner's account
-can, so it could answer its own card. They are also refused while Computer Use is
-on and does not refuse terminals (the `terminal` row #55733 asks about), because an
-agent can then type into a terminal outside the sandbox, start the runner and answer
-it (5.9). The install step and `kirocrew doctor` check this, and the route checks it on
-each elevated call.
+on a host with no sandbox backend. An unsandboxed agent can do what the owner's
+account can, so it could answer its own card. The install step and `kirocrew doctor`
+check these rules, and the route checks them on each elevated call. Native Windows
+has its own rule for unconfined processes, in 5.7. The unsandboxed rule would refuse
+elevation on every default native Windows install. On native Windows,
+`sandbox_allow_unsandboxed_exec` defaults to true
+(`unsandboxed_exec_platform_default` in `src/kiro_crew/config/loader_document.py`),
+and the host has no sandbox backend (2.1).
 
 **Install.** The runner is a stdlib-only Python file run by the system's root-owned
 `python3` with `-I -S`, as the Windows launcher runs (module docstring of
@@ -515,6 +522,20 @@ owner gives at the PC. Kiro Crew does not click it, and an agent cannot:
   the consent prompt with the secure desktop off. The install step and the route, on
   each elevated call, read `PromptOnSecureDesktop` and `ConsentPromptBehaviorAdmin`
   and refuse elevated actions when the secure desktop is off or the prompt is skipped.
+
+**Who may elevate on Windows.** Elevation is allowed while agents, script crons and
+other processes of the owner run unconfined. On a gateway that is not elevated, each
+elevated run needs the owner's consent at the PC, and a process of the owner cannot
+press that prompt (the two points above). An unconfined process can raise a consent
+prompt with no card, or answer its own card as 5.6 describes. Either way it cannot
+approve the prompt, so the owner's consent at the PC is the person step. Section 8 lists
+the prompt with no card as a residual. The checks above refuse elevation when the prompt
+is off the secure desktop or skipped. On an elevated gateway there is no prompt, so the
+card is the only person step. A process the gateway starts unconfined there can answer
+that card, but it already runs as an administrator, so a host action adds no reach for
+it (9.7). A process of the owner that the gateway did not start is on the owner's side
+(section 8) unless an agent drives it. The Computer Use rule of 5.6 applies on Windows
+too, and it refuses elevation while Computer Use can drive such a process.
 
 The steps:
 
@@ -589,10 +610,16 @@ A path param is one too.
 
 - Elevated programs and scripts live where only an administrator can write. The runner
   still hashes the bytes it opened and runs that open file, so a check and a run never
-  read two different files.
+  read two different files. On macOS, which cannot run an open file, the runner runs
+  the path it checked. The root-only parents keep any process below root from swapping
+  the file between the check and the run.
 - A user action's program and any script it names must carry `sha256` unless the file
   is root-owned or admin-only. The gateway opens it, hashes it and runs the open file
-  the same way.
+  the same way. On macOS it runs the path it checked instead. A swap in that window
+  needs write access to the file or to a folder above it. The next bullet refuses a
+  file in a folder the agent can write, so only a process outside the sandbox should
+  be able to make the swap. That bound is unverified, and phase 0 probes it (section
+  10). Section 8 lists this as a residual.
 - A program, a script or an elevated `path` root in a folder the agent can write is
   refused at declare time and at run time. On Windows that set is the folders the
   harness mask labels Low, which is each live plan's `write` list (validated by
@@ -739,14 +766,15 @@ where 2.1 lets them run.
 | A user action used as a back door to root | Linux children run under `NO_NEW_PRIVS`. Escalators are refused as `program`, and setuid programs on macOS. Interpreters never get free text. A program that reaches root through a daemon the owner's account may drive (the docker socket, for one) stays a residual: the card shows it as not elevated, so the owner's review of the declaration carries it |
 | Argument injection | No shell. Params are typed, capped and checked by the gateway and again by the runner. A leading `-` needs `dash_ok`. Paths are resolved before the root check |
 | A changed call after the yes | The approval is keyed on call id, argv digest and declaration digest, spent once with its token |
-| TOCTOU on a program, script or path | Elevated files and path roots are admin-only. Hashes are checked on the bytes opened, and that open file runs (5.8) |
+| TOCTOU on a program, script or path | Elevated files and path roots are admin-only. Hashes are checked on the bytes opened. On Linux that open file runs. On Windows the runner holds the checked handle with no write or delete sharing while it starts the program (5.7). macOS runs the checked path, a residual below (5.8) |
 | A forged call from a harness that approves inside itself | No approval is recorded unless the hold saw the call |
-| Anything starts the runner directly | The runner pulls its request with a one-use, short-lived ticket from a socket or pipe the sandbox cannot reach, served by the process that started it, and runs nothing without one. A process of the owner outside the sandbox can start the runner and serve it, so elevation is refused while an agent can drive such a process (5.6) |
-| An unsandboxed agent answers its own card | Elevated actions are refused while any agent can run unsandboxed, or Computer Use can drive a terminal (5.6). Computer Use refuses Kiro Crew's own window |
+| Anything starts the runner directly | The runner pulls its request with a one-use, short-lived ticket from a socket or pipe the sandbox cannot reach, served by the process that started it, and runs nothing without one. A process of the owner outside the sandbox can start the runner and serve it. So elevation is refused while Computer Use can drive such a process. On Linux and macOS it is also refused while an agent can run unsandboxed (5.6). On Windows, a process of the owner that starts the runner directly raises a consent prompt it cannot press. The exception is a process that an elevated gateway started unconfined. It already runs as an administrator, so direct runner access adds no reach (5.7, 9.7) |
+| An unsandboxed agent answers its own card | Elevated actions are refused while Computer Use can drive a terminal, and on Linux and macOS also while any agent can run unsandboxed (5.6). On Windows the owner still consents at the PC for each run, except on an elevated gateway, where the processes it starts unconfined already run as an administrator (5.7, 9.7). Computer Use refuses Kiro Crew's own window |
 | A user action reads a credential home or writes Kiro Crew state through a param | Programs, scripts, path roots and fixed file arguments under the data home or refused by `security.is_sensitive_path` are refused (5.2) |
 | Approval fatigue | One pending card per session, a denial cooldown, an hourly cap, no card for a malformed call. Elevated calls always ask, so the card stays rare and means root |
 | The agent presses the Windows consent prompt | The secure desktop and UIPI, plus the refusal when the secure desktop is off, plus #55733's floor if it lands (5.7) |
 | A Medium process of the owner (a script cron an agent wrote) raises its own consent prompt and serves its own pipe | Residual. The owner sees a consent prompt with no card and should decline it. The prompt cannot show a request id (5.7) |
+| On macOS, a user action's program or script is swapped between the gateway's hash and its run | Residual. macOS has no `fexecve` and no `/proc/self/fd`, so the gateway runs the path it checked. Files in folders the agent can write are refused (5.8), so the swap should need a process outside the sandbox, which already has the owner's reach. That bound is unverified, and phase 0 probes it (section 10). A process below root cannot swap an elevated program this way, because only root can write it and its parents (5.6) |
 | Secrets in output | The owner declared what the action reads. Output is capped, redacted as a second layer, and never logged |
 | The gateway account is compromised | It can approve its own requests for any catalog action. On a host where `sudo` needs a password this is new reach, limited to the catalog (5.6). The runner's syslog and Application log lines record each run |
 
@@ -838,6 +866,9 @@ marked (P0) are phase 0 probes.
 - The PowerShell fallback under `AllSigned`, AppLocker or constrained language mode (P0).
 - Computer Use pressing the consent prompt with the secure desktop off (P0).
 - Which launcher symbol names the POSIX sandbox write roots, for 5.8 (P0).
+- That a sandboxed process on macOS cannot replace a user action's program or script
+  between the gateway's hash and its run. The macOS residual in section 8 rests on
+  this (P0).
 - `systemctl --user` from the Linux sandbox, for 9.3.
 - Whether each enforced harness sends a `host_action` call through a permission
   request the hold sees. Where one does not, the call is refused, as an `aws_access`
