@@ -23263,6 +23263,7 @@
       "status_done": "完了",
       "step_not_done": "未完了",
       "voice_setup": "設定で音声入力を設定してください",
+      "agent_says": "エージェントの説明: {{words}}",
       "allow_at_end": "許可するには最後までスクロール",
       "card_needs_ok": "許可が必要です",
       "card_has_question": "質問があります",

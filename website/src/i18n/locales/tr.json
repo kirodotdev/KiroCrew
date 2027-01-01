@@ -23858,6 +23858,7 @@
       "status_done": "Bitti",
       "step_not_done": "Yapılmadı",
       "voice_setup": "Ayarlar'da sesli girişi kurun",
+      "agent_says": "Aracı diyor ki: {{words}}",
       "allow_at_end": "İzin vermek için sona kaydırın",
       "card_needs_ok": "Onayınız gerekiyor",
       "card_has_question": "Bir sorusu var",

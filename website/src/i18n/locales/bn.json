@@ -23808,6 +23808,7 @@
       "status_done": "সম্পন্ন",
       "step_not_done": "করা হয়নি",
       "voice_setup": "সেটিংসে ভয়েস ইনপুট সেট আপ করো",
+      "agent_says": "এজেন্ট বলছে: {{words}}",
       "allow_at_end": "অনুমতি দিতে শেষ পর্যন্ত স্ক্রল করো",
       "card_needs_ok": "তোমার অনুমতি চাই",
       "card_has_question": "একটি প্রশ্ন আছে",

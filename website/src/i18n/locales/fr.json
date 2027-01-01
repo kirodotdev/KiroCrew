@@ -24353,6 +24353,7 @@
       "status_done": "Terminé",
       "step_not_done": "Non effectué",
       "voice_setup": "Configure la saisie vocale dans les Paramètres",
+      "agent_says": "L’agent dit : {{words}}",
       "allow_at_end": "Pour autoriser, va à la fin",
       "card_needs_ok": "Attend ton accord",
       "card_has_question": "A une question",

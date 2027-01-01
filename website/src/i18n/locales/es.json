@@ -24353,6 +24353,7 @@
       "status_done": "Hecho",
       "step_not_done": "No hecho",
       "voice_setup": "Configura la entrada de voz en Configuración",
+      "agent_says": "El agente dice: {{words}}",
       "allow_at_end": "Para permitir, ve al final",
       "card_needs_ok": "Necesita tu permiso",
       "card_has_question": "Tiene una pregunta",
