@@ -68,7 +68,7 @@ class _Relay:
         self.ended: list[int] = []
         self.end_call = self.ended.append
 
-    async def start(self, upstream: Any) -> str:
+    async def start(self, upstream: Any, check: Any = None) -> str:
         self.started.set()
         if self.start_gate is not None:
             await self.start_gate.wait()
@@ -790,7 +790,7 @@ async def test_user_browser_url_names_what_the_person_must_do(
 
     monkeypatch.setattr(supervisor, "_devtools_ws_url", _url)
     if user_browser_proof is not None:
-        monkeypatch.setattr(user_browser_proof, "listener_refusal", lambda url, timeout: "")
+        monkeypatch.setattr(user_browser_proof, "listener_refusal", lambda *_: "")
     with pytest.raises(supervisor.BrowserUnavailable, match="Chrome is not accepting"):
         await sup._user_browser_ws_url(_choice("user_chrome", tmp_path))
     assert sup._connection == supervisor.DISCONNECTED
@@ -821,7 +821,7 @@ async def test_an_inactive_moved_profile_does_not_hide_the_running_chrome(
     monkeypatch.setattr(supervisor, "_devtools_ws_url", _url)
     if user_browser_proof is not None:
         monkeypatch.setattr(
-            user_browser_proof, "listener_refusal", lambda url, _timeout: url == "refused"
+            user_browser_proof, "listener_refusal", lambda url, *_: url == "refused"
         )
     sup = HarnessSupervisor(tmp_path / "data", config_reader=lambda: {"choice": "auto"})
     assert await sup._auto_falls_back(choice) is False
