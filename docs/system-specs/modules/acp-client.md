@@ -289,6 +289,7 @@ names its responsibility, bound in the class under that owner's header.
 | `acp/runtime_wire.py` | JSON-RPC over the child's stdin: requests, notifications, responses and errors under the one write lock and the no-progress bound, the answer futures, and the awaited control-plane request (`_send_and_await`) |
 | `acp/engine_stuck_fabric.py` | Runtime Fabric only: watches the engine while a request or a cancelled prompt is unanswered, and ends one that is stopped or silent to everybody ([runtime-ownership.md](runtime-ownership.md), *A stuck engine*) |
 | `acp/kas_engine_edits_fabric.py` | Runtime Fabric only: replaces known slow spots of Crew's own engine while Node loads it (*Engine changes in memory*, below) |
+| `acp/kas_engine_connections_fabric.py` | the part of that preload that lets the engine keep its connections to the model server between messages |
 | `acp/runtime_liveness.py` | whether the runtime is alive, busy, dead or due to recycle: the exit watch, the stderr drain and its latches, death attribution and its summary, reap tracking, session occupancy and the age and RSS staleness checks |
 | `acp/runtime_host_requests.py` | requests the agent sends this host that no session turn answers: permission requests for unregistered sessions (bounded off-loop answers and their audit), the host credential callback, MCP sign-in and re-attempt, the consent URL, the engine's MCP secret store (`_kiro/secret/*`), and ownerless requests |
 | `acp/runtime_frame_accounting.py` | what the reader drops or truncates, counted instead of logged per frame: the backend subagent roster and its overflow episodes, whether a roster child's frames reach a session (`routes_roster_children_to`) and how many frames naming a session reached none (`unrouted_child_frames`), and the unroutable-frame drop summaries |
@@ -8944,6 +8945,7 @@ install record are not concerned. Each row of `EDITS` is one change:
 | `history-in-one-pass` | every model request adds the chat's messages to an empty context one by one and copies all of them again at each step | the engine's own `withMessages` takes the whole list in one step |
 | `tool-index-on-first-use` | every model request indexes the description of every tool for a text search, while the engine finds its tools by id | the index is built when something first reads it |
 | `server-changes-sent-together` | every change of one of a chat's MCP servers sends the state and the tools of all its servers, and makes the tool list, the context breakdown and the slash commands from all of them | changes that come close together are sent once |
+| `model-connection-kept` | a model request (`/v1/responses`) that goes through no proxy gets Node's default agent, which closes a connection after 5 idle seconds, so nearly every message first waits for a new one | the connection is kept for 240 idle seconds, and asked before a message goes over it |
 
 A row holds the exact text it replaces and the other texts that make the change mean the
 same. It is in force only when the file has each of them exactly once. Otherwise that row
@@ -8966,6 +8968,22 @@ between two sends is the same as on the engine as shipped. A chat that was close
 gets nothing. An error in a late send is logged under `kirocrew.engine.edits`, because an
 uncaught one would end the engine for every chat on it.
 
+`model-connection-kept` (`acp/kas_engine_connections_fabric.py`) gives each model server an
+agent that is Node's default one with a longer idle time. Certificates, the 5 seconds a new
+connection may take and a proxy Node itself was told of (`NODE_USE_ENV_PROXY`) stay as they
+are, and a request the engine sends through a proxy keeps the agent it brings. A connection
+that was idle for 5 seconds or less is used as Node uses it. One that was idle for longer is
+closed instead when it is over 240 seconds old by the wall clock (the clock of Node's timers
+stands still while a computer sleeps) or when this computer no longer has the address it was
+opened from. Otherwise the head of the request goes first, with `Expect: 100-continue`, and
+the message follows on the server's `100`. Nothing for 2 seconds, or a break, means the
+connection is dead: it is closed with every other idle one of that server, and the request
+ends as `ECONNRESET`, which the engine answers by sending it again, here over a new
+connection. The message had not left, so the server never gets it twice. Most dead
+connections are gone before that, because TCP probes start after 30 idle seconds. A server
+whose first answer to the question is not a `100` is not asked again, and its connections are
+kept for 5 seconds, as Node does.
+
 The preload writes one line to the engine's stderr, which the gateway logs:
 `kirocrew.engine.edits` with the rows in force and the rows it did not find. The `edits:` row
 of `kirocrew doctor` says the same from the installed file.
@@ -8976,6 +8994,8 @@ installed engine). It lists every row as in force or left out, with each text th
 there exactly once. For a row that is left out, read the new code, then cut its texts anew or
 delete the row when the engine no longer repeats that work. A text must hold no short name of
 a top-level function or class, because the engine's build gives those anew in every release.
+`model-connection-kept` rests on the engine sending a reset request again; its two other texts
+are where the engine decides that.
 `test_kas_real_engine.py` asks the same of the pinned engine, so the pin's own pull request
 shows a row that fell out. Pinned by `test_kas_engine_edits_fabric.py`.
 

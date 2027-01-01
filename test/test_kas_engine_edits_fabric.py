@@ -41,12 +41,13 @@ def _texts(edit: EngineEdit) -> tuple[str, ...]:
 #: The stand-in. It plays what the file it is given holds and prints what came of it: the messages
 #: a history's context holds and how many copies that took, and the same for a context that held
 #: two messages before; what two searches of a tool index answer and how often it was built before
-#: and after each; what each chat sent while its servers changed.
+#: and after each; what each chat sent while its servers changed; how long the agent of each model
+#: request keeps an idle connection.
 _ENGINE = Template("""
 import { readFileSync } from 'node:fs';
 const a = () => undefined;
 const input = JSON.parse(readFileSync(process.argv[2], 'utf8'));
-const out = { contexts: [], copies: [], built: [], sent: [] };
+const out = { contexts: [], copies: [], built: [], sent: [], kept: [] };
 
 let copies = 0, built = 0;
 const Message = class t { static { a$message'made';
@@ -148,15 +149,25 @@ for (const { changes, closes = Infinity, breaks = Infinity } of input.chats) {
   goTo(clock + 1000);
   out.sent.push(sent);
 }
+
+const proxy = { options: { timeout: 'its own' } };
+const request = (url, { agent }) => out.kept.push(agent ? agent.options.timeout : 'as Node does');
+const post = (i, c, s, u) => request${posted}() => {});
+for (const [url, agent] of [['https://model/'], ['https://model/', proxy], ['http://model/']]) {
+  post(new URL(url), {}, 'a message', agent);
+}
+const isSentAgain = (e, r = '') => { $reset return !1; };
+const Reset = class { get labels() { $again;
 out.url = import.meta.url;
 process.stdout.write(JSON.stringify(out) + '\\n');
 """)
 
 
 def _engine_source() -> str:
-    history, index, servers = EDITS
+    history, index, servers, model = EDITS
     texts = {"history": history.find, "servers": servers.find}
     texts |= dict(zip(("index", "filled", "searched"), _texts(index), strict=True))
+    texts |= dict(zip(("posted", "reset", "again"), _texts(model), strict=True))
     names = ("context", "with_messages", "dedupe", "copied", "message")
     texts |= dict(zip(names, history.needs, strict=True))
     texts |= dict(zip(("status_of", "merged", "listed", "connecting"), servers.needs, strict=True))
@@ -271,6 +282,9 @@ def test_the_changed_engine_answers_the_same_with_the_repeated_work_gone(run, tm
     # Built at once twice as shipped; with the change, by the first search of each index.
     assert shipped.out["built"] == [1, 1, 2, 2]
     assert changed.out["built"] == [0, 1, 1, 2]
+    # A request through a proxy brings an agent, and one to an http address needs none.
+    assert shipped.out["kept"] == ["as Node does", "its own", "as Node does"]
+    assert changed.out["kept"] == [240_000, "its own", "as Node does"]
 
 
 @pytest.mark.parametrize("edit", ["reworded", "doubled"])
@@ -291,7 +305,7 @@ def test_a_text_that_is_not_there_exactly_once_leaves_its_row_as_shipped(run, tm
     assert changed.out["contexts"] == shipped.out["contexts"]
     left_out = [row.name for row in hit]
     assert changed.said == [_line([name for name in _NAMES if name not in left_out], left_out)]
-    for name, work in zip(_NAMES, ("copies", "built", "sent")):
+    for name, work in zip(_NAMES, ("copies", "built", "sent", "kept"), strict=True):
         assert (changed.out[work] == shipped.out[work]) is (name in left_out)
     line = kas_engine_edits_fabric.doctor_line(engine)
     assert line.startswith("⚠️") and line.endswith(", ".join(left_out))

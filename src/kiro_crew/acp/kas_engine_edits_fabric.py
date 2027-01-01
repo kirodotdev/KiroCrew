@@ -29,6 +29,7 @@ import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from kiro_crew.acp.kas_engine_connections_fabric import CONNECTIONS
 from kiro_crew.acp.kas_key_preload import preload_dir, with_preload, write_preload
 
 __all__ = ["EDITS", "PRELOAD", "PRELOAD_NAME", "EngineEdit", "apply", "doctor_line", "main"]
@@ -116,6 +117,20 @@ EDITS = (
             'case"connecting":return{name:e,authType:r,status:"connecting",',
         ),
     ),
+    # A model request that goes through no proxy gets Node's default agent, which closes an idle
+    # connection after 5 s. The kept one is asked before it is used; when it is dead, the request
+    # ends as reset, and the engine sends one of those again.
+    EngineEdit(
+        "model-connection-kept",
+        find='(i,{method:"POST",headers:{...c,"Content-Length":Buffer.byteLength(s).toString()},'
+        "...u?{agent:u}:{}},",
+        put='(i,{method:"POST",headers:{...c,"Content-Length":Buffer.byteLength(s).toString()},'
+        "...u?{agent:u}:__kiroCrew.keptConnection(i)},",
+        needs=(
+            'if(e.code==="ECONNRESET"||r.includes("ECONNRESET"))return!0;',
+            'return["serverConnectionReset"]}get retryErrorType(){return"TRANSIENT"}}',
+        ),
+    ),
 )
 
 _PRELOAD = """'use strict';
@@ -167,6 +182,8 @@ Object.defineProperty(globalThis, '__kiroCrew', { value: {
     });
     within(settled ? 0 : 150, held, 'lists', isOpen, makeLists);
   },
+
+  keptConnection,
 } });
 
 // Of each open session: the servers its last status showed as connecting, when that went out,
@@ -188,6 +205,8 @@ function within(ms, held, timer, isOpen, run) {
   if (ms <= 0) go();
   else held[timer] ??= setTimeout(go, ms).unref();
 }
+
+__CONNECTIONS__
 
 function say(level, facts) {
   process.stderr.write(`[${level}] kirocrew.engine.edits ${JSON.stringify(facts)}\\n`);
@@ -244,7 +263,9 @@ try {
 }
 """
 
-PRELOAD = _PRELOAD.replace("__EDITS__", json.dumps([asdict(edit) for edit in EDITS], indent=1))
+PRELOAD = _PRELOAD.replace("__CONNECTIONS__", CONNECTIONS.strip()).replace(
+    "__EDITS__", json.dumps([asdict(edit) for edit in EDITS], indent=1)
+)
 
 
 def apply(argv: list[str]) -> list[str]:
