@@ -24,13 +24,10 @@ import tarfile
 from contextlib import ExitStack
 from datetime import timezone
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from kiro_crew.backup_target import BackupTarget
 
 from kiro_crew import pinned_fs, platform_compat, sandbox_launch_mark
 from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.backup_target import BackupTarget
 from kiro_crew.cron_service.store_location import component_source
 from kiro_crew.mcp_file_save import read_settled
 from kiro_crew.member_memory_backup import hold_stores_for_read
@@ -346,7 +343,7 @@ def _build_snapshot(
     skipped_out: list[dict[str, str]] | None = None,
     max_archive_bytes: int | None = None,
     scratch_dir: Path | None = None,
-    backup_target: "BackupTarget | None" = None,
+    backup_target: BackupTarget | None = None,
     install_id: str | None = None,
 ) -> Path:
     """Stage the data home into a temporary tree and publish it as one tarball.

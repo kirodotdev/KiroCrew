@@ -8,13 +8,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import tarfile
 from io import BytesIO
 from pathlib import Path
 
 import pytest
-
 from fakefiles.fakefiles_server import FakeFiles
 
 from kiro_crew.restore_journal import RestoreJournal, apply_file
@@ -176,6 +174,7 @@ def test_restore_without_journal_apply_fails_mutation(
         tar.extractall(staging, filter="data")
 
     snap = [d for d in staging.iterdir() if d.is_dir() and d.name.startswith("kirocrew-")][0]
+    assert snap.exists(), "Snapshot was extracted"  # mutation: we have the files but skip apply
 
     # Create journal but SKIP the apply_file calls (the mutation)
     journal = RestoreJournal(target_home)
