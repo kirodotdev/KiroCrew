@@ -7502,6 +7502,27 @@ request for that exact command in that turn (`dashboard/command_pictures.py`), t
 in. A picture that speaks the card's own words, or writes out a command, is refused: its words are read line by line, and
 together: the lines it draws as one, and what it only tells (`title`, `desc`, `aria-label`) as another. When that turn ends or is stopped before the picture is checked, it is refused (`409 turn_over`) and replaces nothing.
 
+A second kind of command card is no approval: a command that the chat's last reply hands to the owner in a
+`run-yourself` block. The row's pass notes only when such a reply came (`slot_row_memo.py`). With the preview on and no turn
+running, `run_yourself_fence.py` reads the reply and puts the commands on the row as `run_yourself`, in the owner's views of the
+list alone; it reads the reply again for each list and keeps none of it on the chat. (While a page listens for changed
+rows, `slots_diff.py` holds the last list it sent, and with it that list's replies.) An app and
+the Crew API never get the field. A Shared Crew teammate reads the owner's view, so the field comes off the rows in the list route
+(`slot_detail.py`) and in the websocket's list frames (`redaction_audience.py`); no other answer is touched. Only the owner's main
+chat with a Bot and an ordinary chat that names the owner as the one who opened or forked it give one (`gives_the_card`); what is
+not known gives none, with the Shared Crew preview on or off. Each
+`run-yourself` block of the reply gives its own card, in the reply's order, and each is judged alone: a command with a secret
+in it, one over 4,000 characters and one in a reply older than seven days stay in the chat. The secret is looked for in the
+whole reply and then in each command alone, and a command that has one is redacted in the reply that the row carries too. What the gateway read is a
+candidate. The row carries the reply too, redacted whatever the owner's redaction switch says; the page reads it with the chat's own
+parsers (`handedCommand.ts`: `readReply`, then `parseBlocks`), and a card shows only for a command that both gave,
+character for character. A block the two read differently, such as an indented or a nested one, shows in the chat alone, so a rule for
+reading a reply is never added to the gateway. The card
+has no lock and names the chat whose reply the command comes from (a Bot's by the Bot, an ordinary one by its title), since the tray stands on every page; the dialog and the run's errors do not say "this chat" either (`elsewhere`). Its button opens the confirm dialog of `RunYourselfCard`, and the
+tray hosts the run itself (`useRunInTerminalBridge`), so a run that was not sent is told on the card it was asked
+from, and in the tray once that card is gone: first that it was not sent, then the reason once it is known. The card goes when the command was sent to the terminal, from here or from the chat's card, and when the owner puts
+it away with the bin; `kirocrew.commandCards.dismissed.v1` in this browser keeps which.
+
 **Leaving the list.** A decision card leaves when it is answered on the card, when its Bot
 withdraws it, or after seven days. A message the person types into the thread leaves
 every card open: the Bot reads that message and withdraws a card the message settles.

@@ -2290,7 +2290,9 @@
     "runInTerminalConfirm": {
       "body_copy": "The command is copied for you to paste into the terminal.",
       "body_multi": "{{lines}} lines will run in a new terminal tab, in this chat's working directory.",
+      "body_multi_elsewhere": "{{lines}} lines will run in a new terminal tab, in the working directory of the chat they come from.",
       "body_single": "This will run in a new terminal tab, in this chat's working directory.",
+      "body_single_elsewhere": "This will run in a new terminal tab, in the working directory of the chat it comes from.",
       "cancel": "Cancel",
       "copy": "Copy",
       "flagged": "Flagged:",
@@ -10466,10 +10468,14 @@
     "command_more": "{{n}} more waiting",
     "command_more_below": "More below",
     "command_open_chat": "Open chat",
+    "command_ran": "Sent to your terminal",
     "command_reading": "Reading this request",
     "command_rejected": "Rejected",
+    "command_run_title": "Run this command yourself",
     "command_said": "{{name}} says: <words/>",
     "command_trusted": "Trusted",
+    "command_written": "Command from a reply in {{name}}'s chat",
+    "command_written_chat": "Command from a reply in the chat “{{name}}”",
     "tool_allow_title": "Allow this tool call?",
     "tool_locked": "Exact request",
     "tool_request": "Request",
@@ -10523,6 +10529,7 @@
     "your_reply": "Your reply",
     "command_asks": "{{name}} wants to run",
     "tool_asks": "{{name}} wants to do",
+    "command_hands": "For you to run, from {{name}}",
     "tool_hidden": "Request, secrets hidden"
   }
 }

@@ -1062,6 +1062,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # The slot projection's per-slot memos: it calls the redactor the
         # projection hands it and caches the result, inside the same boundary.
         "dashboard/slot_row_memo.py",
+        # The commands a reply hands to the owner, read for the owner's view of that
+        # row: it calls the display redactor, inside the same boundary.
+        "dashboard/run_yourself_fence.py",
         "dashboard/state_parts/dashboard_services.py",
         "dashboard/state_parts/notification_log.py",
         "dashboard/state_parts/slot_directory.py",

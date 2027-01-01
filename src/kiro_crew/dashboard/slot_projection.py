@@ -568,6 +568,9 @@ class SlotProjection:
         # lease. A reserved first turn's trailing user row is therefore a turn
         # on its way, not one a restart cut off.
         in_flight = turn_in_flight(slot)
+        # Kept on the slot and never put on this row, which apps and the Crew API read too:
+        # the owner's views of the list stamp it (``run_yourself_fence.with_handed_commands``).
+        slot._run_yourself_ts = None if in_flight else summary.run_yourself_ts
         # A turn with no task here (running only on the linked session, or
         # reserved and not yet dispatched) has no number: the generation is
         # bumped when the task lands, so the row would name the slot's LAST
