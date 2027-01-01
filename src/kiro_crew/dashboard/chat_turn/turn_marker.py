@@ -438,12 +438,6 @@ async def _clear_local_turn_marker(
         expected_history_key=slot_history_key(slot),
         expected_slot_name=slot.key,
     )
-    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
-
-    if runtime_fabric_on() and state._slots.get(slot.key) is not slot:
-        from kiro_crew.dashboard import open_tabs_fabric  # noqa: PLC0415 -- on only
-
-        await open_tabs_fabric.forget_turn(state, slot)  # That save was refused.
 
 
 def _gateway_shutdown_requested(state: DashboardState) -> bool:

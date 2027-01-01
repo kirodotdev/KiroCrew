@@ -252,10 +252,6 @@ async def _read(state: DashboardState, *, ahead: bool = False) -> BootTabs:
         # Nothing is persisted in this process, so no tab comes back.
         _publish_owed(state, (), ahead=ahead)
         return BootTabs([], (), {}, True, frozenset(), {}, ())
-    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
-
-    if runtime_fabric_on():  # on this thread: the read below asks for it off the loop
-        from kiro_crew.dashboard import open_tabs_fabric  # noqa: F401, PLC0415 -- on only
     files = RestoreFiles()
     try:
         registry = await files.read(_read_registry)

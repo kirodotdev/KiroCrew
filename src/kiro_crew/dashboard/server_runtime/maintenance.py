@@ -98,6 +98,7 @@ def _kick_tab_index_warm(state: DashboardState) -> None:
     if not runtime_fabric_on():
         return
     from kiro_crew.dashboard import (  # noqa: PLC0415 -- on only
+        open_tabs_fabric,
         person_chats_fabric,
         start_waits_push_fabric,
         tab_index_warm_fabric,
@@ -105,6 +106,7 @@ def _kick_tab_index_warm(state: DashboardState) -> None:
 
     person_chats_fabric.bind(state)  # the lease table asks these tabs whose chat it places
     start_waits_push_fabric.bind(state)  # a start's wait shows on its chat's row
+    open_tabs_fabric.bind(state)  # a chat is on the list of open tabs once its turn starts
     tab_index_warm_fabric.kick_tab_index_warm(state)
 
 
