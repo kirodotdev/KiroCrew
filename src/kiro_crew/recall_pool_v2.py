@@ -325,7 +325,13 @@ class StorePool:
         closed = False
         refused = False
         probe_t0 = time.monotonic()
-        logger.warning("PROBE child spawn start")
+        # Arm c: no warm-up while a recall is in flight, for at most WARM_YIELD_MAX_SECS.
+        quiet = _quiet.wait(WARM_YIELD_MAX_SECS)
+        logger.warning(
+            "PROBE child spawn start yielded_ms=%.0f quiet=%s",
+            (time.monotonic() - probe_t0) * 1000,
+            quiet,
+        )
         try:
             conn = recall_pool.spawn_child(
                 CHILD_MAX_RSS_MB,
@@ -864,7 +870,52 @@ def _drop_late(future: "asyncio.Future[Candidate | None]") -> None:
         future.exception()
 
 
-async def answer(
+#: A/B arm c: recalls in flight in this gateway. A child's warm-up waits until none is,
+#: for at most WARM_YIELD_MAX_SECS, so a cold start's burst keeps the cores.
+WARM_YIELD_MAX_SECS = 30.0
+_busy_guard = threading.Lock()
+_busy = 0
+_quiet = threading.Event()
+_quiet.set()
+#: Extra events (another process's) that mirror ``_quiet``.
+_quiet_mirrors: list[Any] = []
+
+
+def _note_busy(delta: int) -> None:
+    global _busy
+    with _busy_guard:
+        _busy += delta
+        events = [_quiet, *_quiet_mirrors]
+        for event in events:
+            try:
+                (event.set if _busy == 0 else event.clear)()
+            except Exception:  # noqa: BLE001 - a mirror of an ended process
+                pass
+
+
+def mirror_quiet(event: Any) -> None:
+    """Keep *event* set while no recall is in flight (arm d's index build)."""
+    with _busy_guard:
+        (event.set if _busy == 0 else event.clear)()
+        _quiet_mirrors.append(event)
+
+
+def unmirror_quiet(event: Any) -> None:
+    with _busy_guard:
+        if event in _quiet_mirrors:
+            _quiet_mirrors.remove(event)
+
+
+async def answer(*args: Any, **kwargs: Any) -> dict:
+    """:func:`_answer`, counted as a recall in flight."""
+    _note_busy(1)
+    try:
+        return await _answer(*args, **kwargs)
+    finally:
+        _note_busy(-1)
+
+
+async def _answer(
     tier: Any,
     store_name: str | None,
     query: str,
