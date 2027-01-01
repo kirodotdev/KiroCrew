@@ -163,9 +163,16 @@ def test_every_character_of_the_text_counts(memory, size, at) -> None:
     assert ask(planted) != planted
 
 
-def test_a_character_that_is_no_text_in_any_encoding_counts(memory) -> None:
-    assert ask(f"pass\ud800word={V}") == f"pass\ud800word={V}"
-    assert ask(f"password={V}") != f"password={V}"
+def test_a_text_one_character_away_is_another_text(memory, searched) -> None:
+    """A blank, a line end, a letter's case or width, a mark no reader sees: one of them
+    alone can make a credential of what was none."""
+    ask(TEXT)
+    for at in (0, TEXT.index(" "), len(TEXT)):
+        for mark in (*" \n\t\r\x07\u200b\ud800.12Oo\uff2f\u00e9", "e\u0301"):
+            text = TEXT[:at] + mark + TEXT[at:]
+            searched.clear()
+            ask(text)
+            assert text in searched, ascii(text)
 
 
 def test_the_companion_prefixes_in_force_count(memory, companion) -> None:
