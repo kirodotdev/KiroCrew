@@ -10,12 +10,21 @@ and renders the payload from the evidence it selected.
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 import logging
-from typing import TYPE_CHECKING, Callable
+import math
+import time
+from typing import TYPE_CHECKING, Callable, Iterator
 
 from kiro_crew import memory_recall_filters as recall_filters
 from kiro_crew import memory_usage, memory_v2
-from kiro_crew.embeddings import PRIORITY_INTERACTIVE, enter_work_phase
+from kiro_crew.embeddings import (
+    PRIORITY_INTERACTIVE,
+    EmbeddingWork,
+    embedding_work,
+    enter_work_phase,
+)
 from kiro_crew.vector_memory_runtime import embedding as _embedding
 from kiro_crew.vector_memory_runtime import episodic_search as _episodic_search
 from kiro_crew.vector_memory_runtime import lessons as _lessons
@@ -29,6 +38,44 @@ if TYPE_CHECKING:
 
 # The store's own logger: callers and tests filter on it by name.
 logger = logging.getLogger("kiro_crew.vector_memory")
+
+#: Most time a recall keeps after its query embed for the search itself. A query
+#: vector that cannot be back by then (a model still loading, a long model queue) is
+#: given up: the recall ranks by keyword and says so with ``vector_status``.
+SEARCH_RESERVE_SECS = 2.0
+#: The reserve is at most this share of the time left, so a short deadline (the
+#: gateway's own recall after a child attempt ran out, with 1-3 s left) still embeds.
+SEARCH_RESERVE_SHARE = 0.25
+
+
+@contextlib.contextmanager
+def embed_budget() -> Iterator[EmbeddingWork | None]:
+    """Run the query embed under the caller's work less the search's reserve:
+    :data:`SEARCH_RESERVE_SECS`, or :data:`SEARCH_RESERVE_SHARE` of the time left
+    when that is less.
+
+    The copy keeps the caller's cancellation, so a cancel still stops the embed.
+    Yields ``None`` (and changes nothing) for a caller with no deadline.
+    """
+    work = embedding_work.get()
+    if work is None or not math.isfinite(work.deadline):
+        yield None
+        return
+    left = max(0.0, work.deadline - time.monotonic())
+    reserve = min(SEARCH_RESERVE_SECS, SEARCH_RESERVE_SHARE * left)
+    budget = dataclasses.replace(work, deadline=work.deadline - reserve)
+    token = embedding_work.set(budget)
+    try:
+        yield budget
+    finally:
+        embedding_work.reset(token)
+
+
+def embed_gave_up(budget: EmbeddingWork | None) -> bool:
+    """Whether an embed run under *budget* ran out of its time (not cancelled)."""
+    return (
+        budget is not None and not budget.cancelled.is_set() and time.monotonic() >= budget.deadline
+    )
 
 
 def _kept_episodes(
@@ -143,11 +190,10 @@ def recall(
         generation = store._space_generation
         signature = store.recorded_embedding_space()
     enter_work_phase("embed")
-    vector = (
-        store._try_embed(query_text, PRIORITY_INTERACTIVE, query=True)
-        if query_text.strip() and cap > 0 and store.embed_fn
-        else None
-    )
+    embeds = bool(query_text.strip() and cap > 0 and store.embed_fn)
+    with embed_budget() as budget:
+        vector = store._try_embed(query_text, PRIORITY_INTERACTIVE, query=True) if embeds else None
+    late = embeds and vector is None and embed_gave_up(budget)
     enter_work_phase("search")
 
     def attempt(query: _RecallQuery) -> dict:
@@ -165,11 +211,14 @@ def recall(
             )
 
     try:
-        return attempt(_RecallQuery(vector, generation, signature, filters))
+        result = attempt(_RecallQuery(vector, generation, signature, filters))
     except _RecallSpaceChanged:
         # No inference on the retry, even when the first inference failed.
         # Keyword ranking cannot mix vector spaces during another switch.
-        return attempt(_RecallQuery(None, None, None, filters))
+        result = attempt(_RecallQuery(None, None, None, filters))
+    if late:
+        result["vector_status"] = "unavailable"
+    return result
 
 
 def _versioned(evidence: dict, row: dict, secret: bytes | None) -> dict:

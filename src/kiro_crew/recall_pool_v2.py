@@ -150,12 +150,7 @@ def _max_children() -> int:
     cores = quota_capped_cpus(affinity_cpu_count())
     if not cores:
         return 1
-    # A/B arm c: leave the model's threads their cores; at most cores - threads
-    # children search at once (at least one).
-    from kiro_crew.embeddings_settings import _embed_threads
-
-    spare = max(1, cores - _embed_threads())
-    return max(1, min(recall_pool.MAX_POOL_PROCESSES, cores, spare))
+    return max(1, min(recall_pool.MAX_POOL_PROCESSES, cores))
 
 
 class _Budget:
@@ -766,28 +761,6 @@ def in_child(
     pool = pool_for(tier, store_name)
     if pool is None or _space_stale(tier):
         return None
-    # A/B arm b: embed the query before taking a seat, so a child is held for its
-    # search only; the child's embed request for the same text is answered from it.
-    from kiro_crew.embeddings_settings import PRIORITY_INTERACTIVE
-
-    embed = recall_pool._serve_embed(tier)
-    pre: dict[str, Any] | None = None
-    if query.strip() and cap > 0 and tier.embed_fn is not None:
-        _pre_t0 = time.monotonic()
-        pre = embed({"text": query, "priority": PRIORITY_INTERACTIVE, "query": True})
-        logger.warning(
-            "PROBE pre-embed ok=%s ms=%.0f",
-            pre.get("vector") is not None,
-            (time.monotonic() - _pre_t0) * 1000,
-        )
-        if left() < MIN_JOB_SECS or (attempt is not None and attempt.expired()):
-            return None
-
-    def serve_embed(frame: dict[str, Any]) -> dict[str, Any]:
-        if pre is not None and frame.get("query") is True and frame.get("text") == query:
-            return pre
-        return embed(frame)
-
     _probe_t0 = time.monotonic()
     child = pool.acquire(max(0.0, min(WAIT_FOR_CHILD_SECS, left() - MIN_JOB_SECS)))
     _probe_t1 = time.monotonic()
@@ -813,6 +786,19 @@ def in_child(
             "keep": keep is not None,
         },
     }
+    embed = recall_pool._serve_embed(tier)
+    late: list[bool] = []
+
+    def serve_embed(frame: dict[str, Any]) -> dict[str, Any]:
+        # The child's query embed keeps the search its reserve, as a recall run here does.
+        from kiro_crew.vector_memory_runtime.recall import embed_budget, embed_gave_up
+
+        with embed_budget() as budget:
+            reply = embed(frame)
+        if frame.get("query") is True and reply.get("vector") is None and embed_gave_up(budget):
+            late.append(True)
+        return reply
+
     serve: dict[str, Callable] = {"embed": serve_embed}
     if keep is not None:
         serve["keep"] = _serve_keep(keep)
@@ -838,6 +824,8 @@ def in_child(
         # discards such an answer and ranks by keyword, so it answers this one.
         return None
     _restate_operating_point(tier, result)
+    if late:
+        result["vector_status"] = "unavailable"
     return Candidate(result, frame)
 
 
