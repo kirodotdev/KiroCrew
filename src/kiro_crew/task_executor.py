@@ -1215,6 +1215,12 @@ async def execute_task(
                 return False
 
             if partial:
+                from kiro_crew.edition_locks import runtime_fabric_on
+
+                if runtime_fabric_on():
+                    from kiro_crew.cut_answer_fabric import keep_end  # noqa: PLC0415 -- on only
+
+                    partial = keep_end(partial, 500)
                 task.error = (
                     f"Process crashed. Partial output before crash:\n"
                     f"{partial[:500]}\n\nContinue from where you left off."

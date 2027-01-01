@@ -4812,6 +4812,17 @@ its `meta.supersededBy` names the new row's `mid` so pins and links land there. 
 output's length cap bounds the assistant text alone, cut where it always was; a
 carried steer never spends it (each steer is capped like the request), so a
 redirect sent after a long stream is kept.
+With Runtime Fabric on that cut keeps the END of the text (`cut_answer_fabric.py`). A
+model told to go on from where its answer stopped needs the end of it, and with the first
+part alone it can write the last part a second time. An eighth of the room holds the start
+and the rest the end, with the number of characters left out between them. A line before the
+text says that the user has all of it on the screen and that none of it is to be written
+again; where the answer was complete, the model is to say only that. Which it was is for the
+model to see in the end it is given: an engine says nothing between an answer's last words
+and the end of its turn. Where the owner has redaction on, the text is masked before it is
+cut, so no edge of the cut splits a secret.
+A stopped turn's restore and the crash text of a Task Runner step are cut by the same rule.
+Pinned by `test_cut_answer_fabric.py`.
 A system notice the gateway wrote into the turn (an `assistant` row that
 `system_notice_kinds.is_system_notice` names, such as the compact-after-turn notice)
 is not the model's text: it is left out of the partial output and spends none of

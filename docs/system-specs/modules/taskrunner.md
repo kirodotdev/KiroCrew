@@ -1446,6 +1446,9 @@ finalizer removes the worktree.
 - 3rd identical error → step FAILED with "Loop detected" message
 - Different error resets the counter
 - `AcpProcessDied` (process crash) does NOT count — crashes don't pollute the error tracker
+- A crash leaves in `task.error`, which the prompt of a second or later attempt quotes, 500
+  characters of what the attempt had written: the beginning, or with Runtime Fabric on the
+  end ([session](session.md#interrupted-turn-context-restore))
 - A turn error that says the harness needs a new sign-in
   (`llm_helpers.acp_error_needs_sign_in`, typed tags only) never reaches the
   counter: the step fails on that attempt with the sign-in message, and so does
