@@ -23,6 +23,7 @@ home's ``engines``, which a sandboxed agent can read and not write.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import sys
@@ -306,8 +307,9 @@ function edited(source) {
 
 try {
   const engine = pathToFileURL(realpathSync(process.argv[1])).href;
-  // Another URL, so Node's compile cache keeps the changed text beside the shipped one.
-  const changed = `${engine}?kirocrew`;
+  // Node's compile cache holds one entry for a URL, and where the gateway fills it, an entry
+  // that is there stays. So the URL names this file's text: no other text ever had it.
+  const changed = `${engine}?kirocrew=__HASH__`;
   const hooks = registerHooks({
     resolve(name, context, next) {
       const found = next(name, context);
@@ -330,9 +332,16 @@ try {
 }
 """
 
-PRELOAD = _PRELOAD.replace("__CONNECTIONS__", CONNECTIONS.strip()).replace(
-    "__EDITS__", json.dumps([asdict(edit) for edit in EDITS], indent=1)
-)
+
+def _preload(edits: tuple[EngineEdit, ...]) -> str:
+    """The preload that makes *edits*, with a hash of itself for the changed engine's URL."""
+    text = _PRELOAD.replace("__CONNECTIONS__", CONNECTIONS.strip()).replace(
+        "__EDITS__", json.dumps([asdict(edit) for edit in edits], indent=1)
+    )
+    return text.replace("__HASH__", hashlib.sha256(text.encode("utf-8")).hexdigest()[:8])
+
+
+PRELOAD = _preload(EDITS)
 
 
 def apply(argv: list[str]) -> list[str]:

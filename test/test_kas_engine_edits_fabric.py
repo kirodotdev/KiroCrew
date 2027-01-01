@@ -26,7 +26,10 @@ from kiro_crew.acp import kas_bundle, kas_engine_edits_fabric, kas_key_preload
 from kiro_crew.acp.harness import kas as kas_harness
 from kiro_crew.acp.harness.base import SpawnContext
 from kiro_crew.acp.kas_engine_edits_fabric import EDITS, PRELOAD, PRELOAD_NAME, EngineEdit
-from kiro_crew.acp.node_compile_cache import _windows_startup_env
+from kiro_crew.acp.node_compile_cache import (
+    _windows_startup_env,
+    prewarm_engine_bundle_cache,
+)
 from kiro_crew.agent_sdk import kas_bundle as sdk_kas_bundle
 from kiro_crew.testing.wait import default_timeout
 
@@ -288,14 +291,14 @@ def node() -> str:
 @pytest.fixture
 def run(node, tmp_path):
     """Run an engine file as shipped, or *changed*: what each module printed, the engine's own
-    first, and the preload's lines."""
-    preload = kas_key_preload.write_preload(tmp_path / "pre" / PRELOAD_NAME, PRELOAD)
+    first, the preload's lines, and the command line."""
     played = tmp_path / "input.json"
 
     def start(
         engine: Path,
         *,
         changed: bool = True,
+        preload: str = PRELOAD,
         chats: list[dict] | None = None,
         looks: list[dict] | None = None,
         **env: str,
@@ -304,8 +307,11 @@ def run(node, tmp_path):
         given["looks"] = _A_QUIET_MINUTE if looks is None else looks
         played.write_text(json.dumps(given), encoding="utf-8")
         argv = [node, str(engine), str(played)]
+        if changed:
+            path = kas_key_preload.write_preload(tmp_path / "pre" / PRELOAD_NAME, preload)
+            argv = kas_key_preload.with_preload(argv, path)
         done = subprocess.run(
-            kas_key_preload.with_preload(argv, preload) if changed else argv,
+            argv,
             env={**_windows_startup_env(os.environ), **env},
             capture_output=True,
             encoding="utf-8",
@@ -315,7 +321,7 @@ def run(node, tmp_path):
         assert done.returncode == 0, done.stderr
         said = [line for line in done.stderr.splitlines() if "kirocrew.engine.edits" in line]
         out, *others = [json.loads(line) for line in done.stdout.splitlines()]
-        return SimpleNamespace(out=out, others=others, said=said)
+        return SimpleNamespace(out=out, others=others, said=said, argv=argv)
 
     return start
 
@@ -508,7 +514,8 @@ def test_any_path_to_the_engine_is_found_and_only_its_own_file_is_changed(run, t
         pass  # Windows, without the right to make a link
     for path in paths:
         ran = run(path)
-        assert ran.out["url"] == f"{engine.resolve().as_uri()}?kirocrew"
+        url, _, text = ran.out["url"].partition("?kirocrew=")
+        assert url == engine.resolve().as_uri() and re.fullmatch("[0-9a-f]{8}", text)
         assert (ran.out["copies"][-1], ran.others[0]["copies"][-1]) == (40, 820)
     assert engine.read_bytes() == before
 
@@ -518,7 +525,7 @@ def test_only_the_first_load_of_the_engine_in_its_main_thread_is_changed(run, tm
     from a text as here, has nothing to change and says nothing."""
     later = (
         "import { Worker } from 'node:worker_threads';\n"
-        "if (import.meta.url.endsWith('?kirocrew')) {\n"
+        "if (import.meta.url.includes('?kirocrew=')) {\n"
         "  await import('./acp-server.mjs');\n"
         "  const thread = new Worker('0', { eval: true });\n"
         "  await new Promise((done, fail) => thread.on('error', fail).on('exit', done));\n"
@@ -532,22 +539,42 @@ def test_only_the_first_load_of_the_engine_in_its_main_thread_is_changed(run, tm
     assert (again["url"], again["copies"][-1]) == (engine.resolve().as_uri(), 820)
 
 
+def _entries(cache: Path) -> dict[Path, int]:
+    """Each file of a compile cache and when it was written."""
+    return {path: path.stat().st_mtime_ns for path in cache.rglob("*") if path.is_file()}
+
+
 def test_node_keeps_the_shipped_and_the_changed_text_side_by_side_in_its_compile_cache(
     run, tmp_path
 ):
     engine, cache = _write(tmp_path / "acp-server.mjs", _engine_source()), tmp_path / "cache"
-
-    def entries() -> dict[Path, int]:
-        return {path: path.stat().st_mtime_ns for path in cache.rglob("*") if path.is_file()}
-
     run(engine, changed=False, NODE_COMPILE_CACHE=str(cache))
-    shipped = entries()
+    shipped = _entries(cache)
     run(engine, NODE_COMPILE_CACHE=str(cache))
-    both = entries()
+    both = _entries(cache)
     assert shipped.items() < both.items()
     for changed in (False, True):  # each finds its own entry and writes nothing anew
         run(engine, changed=changed, NODE_COMPILE_CACHE=str(cache))
-    assert entries() == both
+    assert _entries(cache) == both
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no OS sandbox, so the gateway fills no cache")
+def test_the_gateway_fills_the_compile_cache_anew_for_the_changes_of_a_later_release(
+    run, tmp_path, monkeypatch
+):
+    """It keeps an entry that is there, and a sandboxed engine cannot write one."""
+    monkeypatch.setattr(
+        "kiro_crew.sandbox_spawn.sandboxed_spawn_argv",
+        lambda argv, *, env, **_kw: (argv, env, None),
+    )
+    engine, cache = _write(tmp_path / "acp-server.mjs", _engine_source()), tmp_path / "cache"
+    later = kas_engine_edits_fabric._preload(EDITS[:-1])
+    for preload in (PRELOAD, later):
+        assert prewarm_engine_bundle_cache(run(engine, preload=preload).argv, str(cache))
+    filled = _entries(cache)
+    run(engine, preload=later, NODE_COMPILE_CACHE=str(cache))
+    # Only the small entry of the preload itself, whose path stays the same, is written anew.
+    assert len(_entries(cache).items() - filled.items()) == 1
 
 
 def test_a_node_that_cannot_change_the_text_runs_the_engine_as_shipped(run, tmp_path, monkeypatch):

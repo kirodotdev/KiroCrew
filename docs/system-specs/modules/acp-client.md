@@ -8955,8 +8955,10 @@ alone is left out and the engine runs the spot as shipped, as it runs the whole 
 Node has no `registerHooks` or the preload cannot be written. So a new engine version can be
 slower and cannot break on this. Looking for a text takes about 3 ms of every engine start,
 because the whole file is read for it. The changed module's URL is the file's plus
-`?kirocrew`: Node's compile cache keeps both texts side by side, and the prewarm, which is
-given the same argv, compiles the changed one. The engine's worker threads run as shipped.
+`?kirocrew=` and a hash of the preload. Node's compile cache holds one entry for a URL, and
+the gateway's prewarm, which is given the same argv, leaves an entry that is there as it is,
+so a release that changes the preload gets an entry of its own. The engine's worker threads
+run as shipped.
 
 `server-changes-sent-together` sends the status (`_kiro/mcp/status`) at once, or 50 ms after
 the last one of that chat, and has the lists made within 150 ms. Each is made from the state
