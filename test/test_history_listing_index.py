@@ -885,7 +885,7 @@ def test_an_equal_re_read_keeps_one_row_object_per_entry(tmp_path) -> None:
     log.list_sessions_indexed()
     assert index._snapshot is snapshot
     held = {id(e.row) for e in index._entries.values()}
-    assert {id(row) for row in snapshot} == held
+    assert {id(row) for row in snapshot[0]} == held
 
 
 def test_threaded_writers_and_reader_agree(indexed) -> None:
@@ -1127,3 +1127,19 @@ def test_rows_for_stems_over_a_bound_is_the_direct_scan_filtered(indexed, monkey
     assert direct.call_count == 1
     assert list(got) == ["dashboard_chat-5-5"]
     assert got["dashboard_chat-5-5"]["key"] == "dashboard_dashboard_chat-5-5"
+
+
+def test_a_reconcile_that_goes_over_a_bound_releases_the_snapshot_rows(
+    indexed, monkeypatch
+) -> None:
+    log, index = indexed.log, indexed.index
+    assert log.indexed_rows_for_stems(["dashboard_chat-1-1"])
+    assert index._snapshot is not None
+    monkeypatch.setattr(history_listing_index, "MAX_ROWS", 1)
+    indexed.clock.now += RECONCILE_SECS
+    index.has_messages("dashboard_chat-1-1")
+    log.list_sessions_indexed()
+    indexed.jobs.run()
+    assert (index._built, index._entries) == (False, {})
+    # Neither the sorted rows nor the by-key rows stay behind.
+    assert index._snapshot is None or index._snapshot == ([], {})

@@ -316,9 +316,9 @@ class SessionListingIndex:
         self._by_safe: dict[str, list[str]] = {}
         #: Stems whose last read failed; every listing re-reads them.
         self._retry: set[str] = set()
-        self._snapshot: list[dict] | None = None
-        #: The rows of ``_snapshot`` by canonical key; set and dropped with it.
-        self._snapshot_by_canon: dict[str, dict] = {}
+        #: The listing rows, sorted, and the same rows by canonical key; one value so
+        #: every place that drops the snapshot drops both.
+        self._snapshot: tuple[list[dict], dict[str, dict]] | None = None
         self._built = False
         #: The sum of ``size`` over ``_entries``.
         self._bytes = 0
@@ -431,10 +431,10 @@ class SessionListingIndex:
                 self._last_reconcile = now
             if self._snapshot is None:
                 self._snapshot = self._build_snapshot()
+            sorted_rows, by_canon = self._snapshot
             if canons is None:
-                rows = [dict(row) for row in self._snapshot]
+                rows = [dict(row) for row in sorted_rows]
             else:
-                by_canon = self._snapshot_by_canon
                 rows = [dict(by_canon[c]) for c in canons if c in by_canon]
             # A failed directory read leaves a pass due; a failed stat or read leaves its
             # row to retry, and the listing is not complete while one waits.
@@ -1119,8 +1119,11 @@ class SessionListingIndex:
         self._safe_of = safe_of
         self._by_safe = by_safe
 
-    def _build_snapshot(self) -> list[dict]:
-        """The scan's dedup and sort, over the indexed rows in directory order."""
+    def _build_snapshot(self) -> tuple[list[dict], dict[str, dict]]:
+        """The scan's dedup and sort, over the indexed rows in directory order.
+
+        The sorted rows, and the deduplicated rows by canonical key.
+        """
         by_canon: dict[str, dict] = {}
         for stem in self._order:
             entry = self._entries.get(stem)
@@ -1130,10 +1133,9 @@ class SessionListingIndex:
             existing = by_canon.get(entry.canon)
             if existing is None or meta["modified"] >= existing["modified"]:
                 by_canon[entry.canon] = meta
-        self._snapshot_by_canon = by_canon
         sessions = list(by_canon.values())
         sessions.sort(key=lambda s: s.get("modified", 0), reverse=True)
-        return sessions
+        return sessions, by_canon
 
 
 __all__ = ["RECONCILE_SECS", "SAVE_SECS", "SessionListingIndex"]
