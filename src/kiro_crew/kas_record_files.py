@@ -95,7 +95,7 @@ def _owns_dependents(bucket: Path, session_id: str, owners: _IndexOwners) -> boo
 
 
 class _IndexOwners:
-    """The session ids each bucket's index names as an owner, for one :func:`delete_unheld` call.
+    """The ids of one :func:`delete_unheld` call that each bucket's index names as an owner.
 
     A bucket's index holds a row for every session of its workspace, and each row
     carries that session's whole agent configuration. The index of a workspace that
@@ -104,45 +104,51 @@ class _IndexOwners:
     bucket, so its index is parsed once and each of them is answered from the owners
     found in it.
 
-    Before every answer the index is looked at again (one ``stat``), and parsed again
-    when it is not the file that was parsed: another inode, size or modification
-    time. KAS replaces its index by a rename (0.66.179), so a new index is another
-    file, and an answer is as current as one parsed for that record alone.
+    Every answer opens the index, and parses it again when the open file is not the
+    one that was parsed: another inode, size or modification time. KAS replaces its
+    index by a rename (0.66.179), so a new index is another file, and an answer is as
+    current as one parsed for that record alone. An index that cannot be opened or
+    read leaves its record to the engine, and that failure is not kept: the next
+    record asks the disk again.
+
+    Only owners among the call's own ids are kept. No answer needs another, and what
+    one call holds then does not grow with the owners an index names.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, wanted: Collection[str]) -> None:
+        self._wanted = frozenset(wanted)
         self._parsed: dict[Path, tuple[tuple[int, int, int], frozenset[str] | None]] = {}
 
     def of(self, bucket: Path) -> frozenset[str] | None:
-        """The owners the bucket's index names: none without an index, ``None`` when unreadable."""
-        index = bucket / ".index" / "index.json"
+        """Its owners among the call's ids: none without an index, ``None`` when unreadable."""
         try:
-            found = index.stat()
+            with (bucket / ".index" / "index.json").open(encoding="utf-8") as index:
+                found = os.fstat(index.fileno())
+                stamp = (found.st_ino, found.st_size, found.st_mtime_ns)
+                kept = self._parsed.get(bucket)
+                if kept is not None and kept[0] == stamp:
+                    return kept[1]
+                text = index.read()
         except FileNotFoundError:
             return frozenset()
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             return None
-        stamp = (found.st_ino, found.st_size, found.st_mtime_ns)
-        kept = self._parsed.get(bucket)
-        if kept is None or kept[0] != stamp:
-            # Stamped before the parse: an index replaced between the two is kept under
-            # the older stamp, so the next record parses it again.
-            kept = (stamp, _parse_owners(index))
-            self._parsed[bucket] = kept
-        return kept[1]
+        # Parsed with the file closed: an open file cannot be renamed over on Windows,
+        # and a parse takes seconds. Kept under the stamp the open file had before the
+        # read, so a file rewritten while it was read is parsed again for the next record.
+        owners = _parse_owners(text, self._wanted)
+        self._parsed[bucket] = (stamp, owners)
+        return owners
 
 
-def _parse_owners(index: Path) -> frozenset[str] | None:
-    """Every ``ownerSessionId`` anywhere in the rows of one index file.
+def _parse_owners(text: str, wanted: frozenset[str]) -> frozenset[str] | None:
+    """The ids of *wanted* that an ``ownerSessionId`` anywhere in an index's rows names.
 
-    Empty when the file is gone, ``None`` when it cannot be read or is not the layout
-    this module knows.
+    ``None`` when the text is not the layout this module knows.
     """
     try:
-        data = json.loads(index.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return frozenset()
-    except (OSError, ValueError):
+        data = json.loads(text)
+    except ValueError:
         return None
     entries = data.get("entries") if isinstance(data, dict) else None
     if not isinstance(entries, list):
@@ -154,7 +160,7 @@ def _parse_owners(index: Path) -> frozenset[str] | None:
         if isinstance(node, dict):
             owner = node.get("ownerSessionId")
             # A session id is a string, so a value of another type names no session.
-            if isinstance(owner, str):
+            if isinstance(owner, str) and owner in wanted:
                 owners.add(owner)
             pending.extend(v for v in node.values() if isinstance(v, (dict, list)))
         elif isinstance(node, list):
@@ -215,7 +221,7 @@ def delete_unheld(session_ids: Collection[str]) -> dict[str, str]:
     if located is None:
         return answers
     found, unsure = located
-    owners = _IndexOwners()
+    owners = _IndexOwners(wanted)
     for sid in wanted:
         try:
             if _held(sid):

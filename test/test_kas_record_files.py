@@ -4,8 +4,10 @@ Each test sweeps two due records: one that meets every condition of
 ``kas_record_files`` and one that breaks exactly one. The first is removed from disk
 with no engine call; the second is sent to the engine and its directory stays.
 
-The last three sweep records that share a bucket: its index is parsed once for all of
+The last tests sweep records that share a bucket: its index is parsed once for all of
 them, parsed again when it changes under the sweep, and answers each record for itself.
+An index that cannot be read at a record's turn is not answered from an earlier parse,
+a failed read is not remembered, and only the swept ids are kept as owners.
 """
 
 from __future__ import annotations
@@ -107,6 +109,38 @@ async def _sweep(tmp_path, *sids: str) -> list[str]:
 def _entries() -> set[str]:
     d = released_sessions.released_sessions_dir()
     return {p.stem for p in d.glob("*.json")} if d.exists() else set()
+
+
+def _index_reads(monkeypatch, kiro: Path, refuse=lambda step: False) -> list[str]:
+    """Record each read of the first bucket's index; ``refuse(step)`` fails an "open" or a "read".
+
+    Install it once the records are made: ``_record`` reads the index too.
+    """
+    index = (kiro / "sessions").resolve() / _BUCKET / ".index" / "index.json"
+    path_open = Path.open
+    reads: list[str] = []
+
+    def refuse_or_pass(step: str) -> None:
+        if refuse(step):
+            raise PermissionError(13, "Permission denied", str(index))
+
+    def opened(path: Path, *args, **kwargs):
+        if path != index:
+            return path_open(path, *args, **kwargs)
+        refuse_or_pass("open")
+        handle = path_open(path, *args, **kwargs)
+        read = handle.read
+
+        def counted(*size):
+            refuse_or_pass("read")
+            reads.append(path.name)
+            return read(*size)
+
+        handle.read = counted
+        return handle
+
+    monkeypatch.setattr(Path, "open", opened)
+    return reads
 
 
 @pytest.mark.asyncio
@@ -271,21 +305,85 @@ async def test_no_store_on_disk_sends_everything_to_the_engine(tmp_path, monkeyp
 async def test_one_sweep_parses_a_buckets_index_once(tmp_path, kiro, monkeypatch):
     """Three due records of one bucket cost one read of its index, not one each."""
     records = [_record(kiro, sid) for sid in (_FREE, _OTHER, _THIRD)]
-    index = (kiro / "sessions").resolve() / _BUCKET / ".index" / "index.json"
-    reads: list[Path] = []
-    read_text = Path.read_text
-
-    def counted(path: Path, *args, **kwargs) -> str:
-        if path == index:
-            reads.append(path)
-        return read_text(path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "read_text", counted)
+    reads = _index_reads(monkeypatch, kiro)
 
     assert await _sweep(tmp_path, _FREE, _OTHER, _THIRD) == []
 
     assert [record.exists() for record in records] == [False, False, False]
     assert len(reads) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_index_that_stops_being_readable_is_not_answered_from_memory(
+    tmp_path, kiro, monkeypatch
+):
+    """Once the first record is removed the index cannot be opened. The second goes to
+    the engine, though the file on disk is still the one that was parsed."""
+    records = [_record(kiro, sid) for sid in (_FREE, _OTHER)]
+    remove = kas_record_files.rmtree_force
+    removed: list[str] = []
+
+    def remove_and_note(target: Path, **kwargs) -> bool:
+        removed.append(target.name)
+        return remove(target, **kwargs)
+
+    monkeypatch.setattr(kas_record_files, "rmtree_force", remove_and_note)
+    _index_reads(monkeypatch, kiro, lambda step: step == "open" and bool(removed))
+
+    sent = await _sweep(tmp_path, _FREE, _OTHER)
+
+    assert len(removed) == 1
+    assert sent == [record.name for record in records if record.exists()]
+
+
+@pytest.mark.parametrize("step", ["open", "read"])
+@pytest.mark.asyncio
+async def test_an_index_read_that_fails_is_not_remembered(tmp_path, kiro, monkeypatch, step):
+    """The record whose look at the index fails goes to the engine, and the next one is
+    answered from a parse of its own."""
+    records = [_record(kiro, sid) for sid in (_FREE, _OTHER)]
+    failed: list[str] = []
+
+    def fail_once(at: str) -> bool:
+        if at != step or failed:
+            return False
+        failed.append(at)
+        return True
+
+    reads = _index_reads(monkeypatch, kiro, fail_once)
+
+    sent = await _sweep(tmp_path, _FREE, _OTHER)
+
+    assert failed == [step] and len(reads) == 1
+    assert len(sent) == 1
+    assert sent == [record.name for record in records if record.exists()]
+
+
+@pytest.mark.asyncio
+async def test_only_owners_among_the_swept_records_are_kept(tmp_path, kiro, monkeypatch):
+    """An index names the owner of every subagent session its workspace had. A sweep
+    keeps the ones that are among its own records."""
+    _record(kiro, _FREE)
+    other = _record(kiro, _OTHER)
+    index = kiro / "sessions" / _BUCKET / ".index" / "index.json"
+    data = json.loads(index.read_text())
+    data["entries"] += [
+        {"id": _CHILD, "ownerSessionId": _OTHER},
+        {"id": "sess_child-of-a-session-that-is-not-due", "ownerSessionId": _THIRD},
+    ]
+    index.write_text(json.dumps(data))
+    kept: list[frozenset[str] | None] = []
+    of = kas_record_files._IndexOwners.of
+
+    def noted(owners, bucket: Path) -> frozenset[str] | None:
+        kept.append(of(owners, bucket))
+        return kept[-1]
+
+    monkeypatch.setattr(kas_record_files._IndexOwners, "of", noted)
+
+    await _check_refused(tmp_path, kiro, other)
+
+    assert kept == [{_OTHER}, {_OTHER}]
 
 
 @pytest.mark.parametrize("change", ["renamed over", "rewritten in place"])
