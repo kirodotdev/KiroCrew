@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 
 import pytest
 from acp_seed_provenance_helpers import _empty_claude_settings_tiers  # noqa: F401
@@ -1103,26 +1104,27 @@ class TestOrphanedSeedInTheFlag:
         assert len(_logged(caplog, _WRITE_BUDGET_WARNING)) == 1
         assert not _logged(caplog, _CREDENTIAL_BUDGET_WARNING)
 
-    def test_past_the_argument_limit_an_old_adapter_is_refused(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("shared", [False, True], ids=["session", "shared"])
+    def test_past_the_argument_limit_an_old_adapter_is_refused(self, tmp_path, monkeypatch, shared):
         monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
         monkeypatch.setattr(client_claude_session, "_CLAUDE_SETTINGS_ARG_LIMIT", 300)
-        client, _ = _orphaned_seed(tmp_path, monkeypatch)
+        client, rules = _orphaned_seed(tmp_path, monkeypatch)
+        client._claude_restarts_on_stdin_refusal = not shared
 
         with pytest.raises(AcpToolGateUnroutable, match=_ARG_LIMIT_REFUSAL) as refused:
             client._claude_session_meta()
         assert "upgrade claude-agent-acp to 0.114.0" in str(refused.value)
+        local = os.path.join(".claude", "settings.local.json")
+        assert f"{local} ({len(rules)} deny/ask rules)" in str(refused.value)
+        assert ("stdin, and restart the gateway, or" in str(refused.value)) is shared
         assert refused.value.transient is False and refused.value.user_worded is True
 
-    @pytest.mark.parametrize(
-        "arm", ["unversioned", "unparsed", "suffixed", "bundled-cli", "shared"]
-    )
+    @pytest.mark.parametrize("arm", ["unversioned", "unparsed", "suffixed", "bundled-cli"])
     def test_past_the_argument_limit_an_adapter_that_may_take_stdin_starts(
         self, tmp_path, monkeypatch, arm
     ):
-        """An adapter whose version is unknown or not plain x.y.z, one below 0.114.0 that
-        starts its own bundled CLI, and a session on the shared runtime
-        (``_claude_restarts_on_stdin_refusal`` False) keep the delivery main leaves to the
-        adapter."""
+        """An adapter whose version is unknown or not plain x.y.z, and one below 0.114.0
+        that starts its own bundled CLI, keep the delivery left to the adapter."""
         monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
         monkeypatch.setattr(client_claude_session, "_CLAUDE_SETTINGS_ARG_LIMIT", 300)
         client, rules = _orphaned_seed(tmp_path, monkeypatch)
@@ -1133,10 +1135,8 @@ class TestOrphanedSeedInTheFlag:
                 "unparsed": "dev-build",
                 "suffixed": "0.113.0-dev",
             }[arm]
-        elif arm == "bundled-cli":
-            client._claude_cli_named = False
         else:
-            client._claude_restarts_on_stdin_refusal = False
+            client._claude_cli_named = False
         options = client._claude_session_meta()["claudeCode"]["options"]
 
         assert "settingsDelivery" not in options
@@ -1175,6 +1175,41 @@ class TestOrphanedSeedInTheFlag:
         options = client._claude_session_meta()["claudeCode"]["options"]
         assert 120_000 < _compact_bytes(options["settings"]) <= 131_071
         assert set(rules) <= set(options["settings"]["permissions"]["ask"])
+
+    def test_a_refusal_for_crews_own_asks_names_each_project_file(self, tmp_path, monkeypatch):
+        """The issue's case: a long project file pushes Crew's credential asks out."""
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 600)
+        rules = [f"Read(//srv/repro/dir-{i:05d}/**)" for i in range(40)]
+        _project_owned(tmp_path, {"permissions": {"ask": rules}})
+        checked_in = {"permissions": {"deny": ["Read(//srv/one)"]}}
+        _settings(tmp_path).with_name("settings.json").write_text(
+            json.dumps(checked_in), encoding="utf-8"
+        )
+        client = _client(tmp_path)
+        client._claude_adapter_disk_version = "0.113.0"
+        _seeded(client)
+
+        with pytest.raises(AcpToolGateUnroutable, match=_REFUSAL) as refused:
+            client._claude_session_meta()
+        local, shared = (
+            os.path.join(".claude", name) for name in ("settings.local.json", "settings.json")
+        )
+        named = f"{local} (40 deny/ask rules) and {shared} (1 deny/ask rules)"
+        assert named in str(refused.value)
+
+    @pytest.mark.parametrize("excluded", [False, True])
+    def test_a_hold_with_rules_gives_general_advice_even_after_exclusion(self, tmp_path, excluded):
+        from kiro_crew.agent_sdk.claude_project_settings_gate import HeldFile, ProjectSettingsHold
+
+        client = _client(tmp_path)
+        client._claude_local_settings_excluded = excluded
+        client._claude_rules_files = (("settings.local.json", 40),)
+        path = tmp_path.parent / ".claude" / "settings.local.json"
+        client._claude_project_settings_hold = ProjectSettingsHold(
+            (HeldFile("local", tmp_path.parent, path, ("hooks",)),), (("deny", "Read(//srv/one)"),)
+        )
+        fix = client_claude_file_asks._shorten_project_settings(client)
+        assert fix == "shorten the project's .claude settings files"
 
     @pytest.mark.parametrize("named", [True, False])
     def test_the_launch_records_whether_it_names_the_cli(self, tmp_path, monkeypatch, named):

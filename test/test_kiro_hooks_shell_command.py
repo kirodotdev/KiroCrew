@@ -242,6 +242,9 @@ def test_on_windows_a_shell_script_is_handed_to_git_for_windows_bash(
         )
 
     assert (warned(plain), warned(spaced), warned(other)) == (1, 1, 0)
+    # It names the folders searched, and says what a per-user install is: not used.
+    assert r"under C:\kc test\Git or C:\kc test (x86)\Git" in caplog.text
+    assert "a Git installed for the current user only is not used" in caplog.text
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="cmd, PowerShell and Git for Windows")

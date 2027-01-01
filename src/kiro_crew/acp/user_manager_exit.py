@@ -14,7 +14,7 @@ What ``systemd-run`` prints then depends on how far the exit got (a transaction
 refused as destructive, a bus that refuses or is gone, a job cancelled), so
 the refusal is not recognised by its words. It is recognised by what it means: the
 start died during scope admission, before the agent ran in its scope, and the user
-manager is not up (:func:`manager_unavailable`). A scope refused by a manager that
+manager is not up (:func:`mark_refusal`). A scope refused by a manager that
 is up (a bad property, a cgroup limit, a policy) is not this case and is not retried.
 :func:`settle` then waits, under a bound, while the manager reports ``stopping``.
 Both start drivers start once more: ``AcpRuntime`` through
@@ -35,12 +35,20 @@ from kiro_crew.acp.session_handle_runtime_contract import AcpRuntimeDead
 
 if TYPE_CHECKING:
     from kiro_crew.acp.runtime import AcpRuntime
+    from kiro_crew.acp.transport_errors import AcpProcessDied
 
 logger = logging.getLogger("kiro_crew.acp.runtime")
 
 #: ``is-system-running`` words of a manager that is up and answering. Any other word,
 #: or none (no bus), is a manager that cannot make a scope now.
 MANAGER_UP_STATES = frozenset({"running", "degraded"})
+
+#: Its words while it has not finished starting. Lingering does not help there.
+MANAGER_STARTING_STATES = frozenset({"initializing", "starting"})
+_STARTING_REMEDY = (
+    "the systemd user manager is still starting for this user; "
+    "start the chat again once it is up"
+)
 
 #: How long :func:`settle` waits for an exiting manager to finish. A manager stops
 #: its units in parallel; one seen with every chat and MCP server in it took 6 s.
@@ -74,12 +82,27 @@ def manager_state() -> str:
     return (res.stdout or "").strip()
 
 
-async def manager_unavailable(state: Callable[[], str] | None = None) -> bool:
-    """Whether the user manager cannot make a scope now: stopping, starting, or gone.
+async def mark_refusal(
+    death: AcpRuntimeDead | AcpProcessDied, state: Callable[[], str] | None = None
+) -> None:
+    """Record on *death* whether the user manager could make no scope, and why.
 
-    Read once, on a worker thread, only after a start died during scope admission.
+    ``scope_start_refused``: it is stopping, starting, or gone. ``user_manager_starting``:
+    it is starting. Read once, on a worker thread, only after a start died during scope
+    admission.
     """
-    return await asyncio.to_thread(state or manager_state) not in MANAGER_UP_STATES
+    word = await asyncio.to_thread(state or manager_state)
+    death.scope_start_refused = word not in MANAGER_UP_STATES
+    death.user_manager_starting = word in MANAGER_STARTING_STATES
+
+
+def refusal_remedy(death: BaseException | None) -> str:
+    """What the error of a second refused start says about the user manager."""
+    from kiro_crew.sandbox_cgroup import _CGROUP_LINGER_REMEDY
+
+    if getattr(death, "user_manager_starting", False):
+        return _STARTING_REMEDY
+    return _CGROUP_LINGER_REMEDY
 
 
 def _expire_probe() -> None:
@@ -157,8 +180,8 @@ async def spawn_riding_out_manager_exit(runtime: AcpRuntime) -> None:
     repeats no work. The retry waits for the manager to settle (:func:`settle`), and
     runs only after :meth:`~AcpRuntime._revive_after_failed_start` cleared the first
     start's death, and never on a remote-workspace handle, whose relay the failed
-    start closed. A second refusal propagates, with the sandbox's own words for a
-    user manager that is not running appended, so the error says how to keep it.
+    start closed. A second refusal propagates with :func:`refusal_remedy` appended, so the
+    error says how to keep a manager that is gone, or that it is still starting.
     """
     try:
         await runtime._spawn_admitted()
@@ -181,8 +204,7 @@ async def spawn_riding_out_manager_exit(runtime: AcpRuntime) -> None:
         except AcpRuntimeDead as second:
             if not second.scope_start_refused:
                 raise
-            from kiro_crew.sandbox_cgroup import _CGROUP_LINGER_REMEDY
-
-            again = AcpRuntimeDead(f"{second}; {_CGROUP_LINGER_REMEDY}")
+            again = AcpRuntimeDead(f"{second}; {refusal_remedy(second)}")
             again.scope_start_refused = True
+            again.user_manager_starting = second.user_manager_starting
             raise again from second

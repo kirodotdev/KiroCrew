@@ -1311,10 +1311,12 @@ def _spec_hook_command(path: str) -> str:
         if prefix is not None:
             return f'{prefix}{path}"'
         agent_mod.logger.warning(
-            "kiro_hooks: %s is a shell script but System32's cmd.exe or Git for Windows' bash "
-            "in its install folder is missing, so Windows opens it by file association: it "
-            "gets no hook event and its exit code is not read",
+            "kiro_hooks: %s is a shell script, which needs System32's cmd.exe and Git for "
+            "Windows' bash under %s. One of them was not found there, and a Git installed "
+            "for the current user only is not used, so Windows opens the script by file "
+            "association: it gets no hook event and its exit code is not read",
             agent_mod._hook_diagnostic(path),
+            " or ".join(str(PureWindowsPath(d).parent) for d in platform_compat._WINDOWS_GIT_DIRS),
         )
     if " " not in path:
         return path

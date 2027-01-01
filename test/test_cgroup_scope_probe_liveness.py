@@ -57,6 +57,9 @@ class _FakeUserManager:
         self.bus_path = os.path.join(self.runtime_dir, "bus")
         self.slice_dir = str(root / "slice")
         self.controllers = os.path.join(self.slice_dir, "cgroup.controllers")
+        #: The manager's own cgroup, one level below the slice. Absent unless a test
+        #: calls :meth:`delegate`.
+        self.manager_cgroup = str(root / "manager-cgroup")
         self.listeners: dict[str, socket.socket] = {}
 
     def start(self) -> None:
@@ -69,6 +72,12 @@ class _FakeUserManager:
             listener.bind(path)
             listener.listen(8)
             self.listeners[path] = listener
+
+    def delegate(self, controllers: str) -> None:
+        os.makedirs(self.manager_cgroup, exist_ok=True)
+        path = os.path.join(self.manager_cgroup, "cgroup.controllers")
+        with _REAL_OPEN(path, "w", encoding="utf-8") as fh:
+            fh.write(f"{controllers}\n")
 
     def stop(self) -> None:
         self.leave_stale_socket()
@@ -117,6 +126,7 @@ def fake_manager(tmp_path, monkeypatch):
         return real_trusted(name)
 
     monkeypatch.setattr(sb, "open", _open, raising=False)
+    monkeypatch.setattr(sb, "_USER_MANAGER_CGROUP_BASE", mgr.manager_cgroup)
     monkeypatch.setattr(sb.shutil, "which", _which)
     monkeypatch.setattr(sb.platform_compat, "trusted_system_bin", _trusted)
     monkeypatch.setattr(sb.platform_compat, "trusted_system_bin_quiet", _trusted)
@@ -303,6 +313,49 @@ def test_a_session_bus_with_no_manager_behind_it_is_unavailable(
         assert sb.cgroup_scope_argv(["true"]) == ["true"]
     finally:
         own.close()
+
+
+def test_the_managers_controllers_decide_over_the_slices(fake_manager, monkeypatch):
+    """The slice lists ``cpu memory pids``; the scopes can use only what the manager has."""
+    from kiro_crew.shared_crew import containment
+
+    monkeypatch.setattr(sb, "_CGROUP_SCOPE_PROBE", None)
+    assert sb._probe_cgroup_scope() == (True, "ok"), "no manager file: the slice's is read"
+    assert sb._cpu_controller_delegated() is True
+
+    fake_manager.delegate("memory pids")
+    assert sb._probe_cgroup_scope() == (True, "ok")
+    assert sb._cpu_controller_delegated() is False, "the manager's file appearing is noticed"
+    argv = sb.cgroup_scope_argv(["true"])
+    assert "TasksMax=8192" in argv
+    assert not any(arg.startswith("CPUWeight=") for arg in argv)
+    assert containment._delegated_controllers() == {"memory", "pids"}
+
+
+@pytest.mark.parametrize("held, missing", [("cpu pids", "memory"), ("cpu memory", "pids")])
+def test_a_manager_without_a_required_controller_is_unavailable(fake_manager, held, missing):
+    fake_manager.delegate(held)
+
+    assert sb._probe_cgroup_scope() == (False, f"controllers not delegated: ['{missing}']")
+    assert sb.cgroup_scope_argv(["true"]) == ["true"]
+
+
+def test_a_manager_cgroup_that_cannot_be_looked_at_is_not_a_missing_one(fake_manager, monkeypatch):
+    """Falling back to the slice there would report a delegation nobody checked."""
+    manager_file = os.path.join(fake_manager.manager_cgroup, "cgroup.controllers")
+    real_stat = os.stat
+
+    def _stat(path, *args, **kwargs):
+        if path == manager_file:
+            raise PermissionError(13, "Permission denied", path)
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", _stat)
+
+    assert sb._user_slice_controllers_path() == manager_file
+    available, reason = sb._probe_cgroup_scope()
+    assert available is False
+    assert "cannot read delegated controllers" in reason
 
 
 def test_a_percent_escaped_bus_address_is_decoded(fake_manager, monkeypatch, tmp_path):

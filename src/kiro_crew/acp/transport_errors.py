@@ -365,10 +365,12 @@ class AcpProcessDied(AcpError):  # noqa: N818
 
     ``scope_start_refused`` is the client's twin of ``AcpRuntimeDead``'s: the
     process exited during scope admission while the user manager was not up
-    (``acp.user_manager_exit``). Set only by the client's ``_admit_scope``.
+    (``acp.user_manager_exit``), and ``user_manager_starting`` that the manager was
+    still starting then. Set only by the client's ``_admit_scope``.
     """
 
     scope_start_refused = False
+    user_manager_starting = False
 
     def __init__(self, *args: object, ambiguous_delivery: bool = False, **kwargs: object) -> None:
         # Forward transient/code to AcpError so AcpRegistrationRateLimited (which

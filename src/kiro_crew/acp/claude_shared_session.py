@@ -91,7 +91,7 @@ class ClaudeSharedSession(ClaudeAcpClient):
         # (``ClaudeHarness.session_meta``).
         self._shared_title_advertised = False
 
-    async def prepare(self, argv: list[str]) -> None:
+    async def prepare(self, argv: list[str], running_version: str | None = None) -> None:
         """Write this session's seed and side-session deny rules, before its request.
 
         The same steps, in the same order, as ``harness.claude.prepare_claude_session``
@@ -99,14 +99,20 @@ class ClaudeSharedSession(ClaudeAcpClient):
         runtime the runtime's mirror builds it, told by
         :meth:`ClaudeHarness.permission_surface_owned` whether this seed governs the
         session. The exclusion record the envelope reads is taken here, beside the
-        seed that decided it.
+        seed that decided it. *running_version* is the version of the shared process's own
+        adapter, ``""`` when nothing named it. Only ``None`` permits reading the
+        installed package and falling back to the last handshake for this argv.
         """
         self._agent_version_read = False
         self._claude_adapter_argv = tuple(argv)
-        installed = await asyncio.to_thread(claude_mod._claude_adapter_installed_version, argv)
-        self._claude_adapter_disk_version = (
-            installed or claude_mod._claude_adapter_handshake_versions.get(tuple(argv), "")
-        )
+        installed = running_version
+        if installed is None:
+            installed = await asyncio.to_thread(claude_mod._claude_adapter_installed_version, argv)
+            self._claude_adapter_disk_version = (
+                installed or claude_mod._claude_adapter_handshake_versions.get(tuple(argv), "")
+            )
+        else:
+            self._claude_adapter_disk_version = installed
         await self._seed_session_settings()
         await self._prepare_claude_side_read_denies()
         # The held-limit asks of the Bot behind this session, read off the loop like

@@ -698,6 +698,33 @@ class TestHandOff:
             assert envs[0] is None
         assert "_KIROCREW_ENV_OWNED_KEYS" not in os.environ
 
+    @pytest.mark.parametrize("fell_back", [True, False])
+    def test_a_restarting_helper_hands_on_a_chosen_workspace_root_only(
+        self, host, monkeypatch, fell_back
+    ):
+        """The root a gateway fell back to is not one the person chose: its successor
+        resolves the saved root and the default again, as after ``kirocrew restart``."""
+        from kiro_crew.config import loader
+
+        root = str(loader.fallback_workspace_root())
+        monkeypatch.setenv("KIROCREW_WORKSPACE", root)
+        if fell_back:
+            monkeypatch.setenv(loader.WORKSPACE_FALLBACK_ENV, "1")
+        else:
+            monkeypatch.delenv(loader.WORKSPACE_FALLBACK_ENV, raising=False)
+        monkeypatch.setattr(desktop, "_powershell", lambda: "powershell.exe")
+        monkeypatch.setattr(desktop, "restart_argv", lambda: ("python.exe", "-m", "kiro_crew"))
+        envs: list[dict] = []
+        desktop.hand_off(
+            host.prepare(),
+            wait_pids=(11,),
+            restart=True,
+            spawn=lambda argv, env=None: envs.append(env) or 1,
+        )
+        assert envs[0].get("KIROCREW_WORKSPACE") == (None if fell_back else root)
+        assert loader.WORKSPACE_FALLBACK_ENV not in envs[0]
+        assert os.environ["KIROCREW_WORKSPACE"] == root, "this gateway keeps its own"
+
     def test_the_restart_command_is_this_gateways_own(self, monkeypatch):
         monkeypatch.setattr(sys, "argv", ["kirocrew", "start"])
         argv = desktop.restart_argv()
