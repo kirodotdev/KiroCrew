@@ -45,7 +45,7 @@ NO_REWRITE = {
     *("/environment", "/environment/file", "/limit-continue", "/merge-back/draft"),
     *("/question/answer", "/question/dismiss", "/question/steer", "/reasoning-effort"),
     *("/reset-conversation", "/side/queue/{queue_id}", "/source-links-off", "/terminal-run"),
-    "/start-now",
+    *("/start-now", "/workflow-launch"),
 }
 #: ``/v1`` chat writes: a title or model change, a new chat, a new message.
 V1_NO_REWRITE = {CHAT_PATH, CHATS_PATH, CHAT_MESSAGES_PATH}
