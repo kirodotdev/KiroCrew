@@ -899,6 +899,7 @@ def snapshot_main(
             scratch_dir=scratch_dir,
             backup_target=backup_target,
             install_id=install_id,
+            redact_copy=prepare_redacted_copy,
         )
     except _ArchiveTooLarge as e:
         # Refused by the estimate or while staging, before any tarball existed: nothing is
@@ -969,7 +970,7 @@ def snapshot_main(
     # The tarball was uploaded to the remote target, not written to disk.
     is_local_target = getattr(backup_target, "is_local", False)
     if not is_local_target:
-        print(f"✅ Snapshot uploaded to remote target")
+        print("✅ Snapshot uploaded to remote target")
         _report_unresolved_payload(selected, uploading=True)
         _report_chats_left_out(selected)
         _report_named_workspaces_left_out(mc, selected)

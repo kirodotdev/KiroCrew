@@ -7,7 +7,8 @@ stores them. An overlay supplies the real implementation; tests supply an in-pro
 
 from __future__ import annotations
 
-from typing import Any, Literal, Protocol
+from pathlib import Path
+from typing import Any, Callable, Literal, Protocol
 
 #: Sentence prefixes of the refusals a target answers with HTTP 429. A client tells them
 #: apart by prefix, never by status alone: a daily stop resumes after 00:00 UTC, a total
@@ -43,9 +44,40 @@ def classify_429(message: str) -> RefusalKind:
     return "rate"
 
 
+class ArchiveWriter(Protocol):
+    """A binary sink one archive streams into. Nothing is published before
+    :meth:`commit`; :meth:`abort` discards what was written. ``name`` is a file name,
+    which gzip records in its header."""
+
+    @property
+    def name(self) -> Any: ...
+
+    def write(self, data: bytes) -> int: ...
+
+    def flush(self) -> None: ...
+
+    def commit(self) -> None: ...
+
+    def abort(self) -> None: ...
+
+
 class BackupTarget(Protocol):
     """The operations a backup run and a restore need. Every call may raise
     :class:`BackupTargetError`."""
+
+    def open_write(
+        self,
+        name: str,
+        *,
+        spool_dir: Path,
+        install_id: str,
+        manifest: dict[str, Any],
+        redact: Callable[[Path], Path | None] | None = ...,
+    ) -> ArchiveWriter:
+        """A streaming writer for the archive *name*. *spool_dir* is an owner-only scratch
+        directory the caller holds for the run; *redact* turns an archive into its
+        off-host copy (or ``None`` when nothing needs removing)."""
+        ...
 
     def create_set(self, install_id: str, label: str) -> dict[str, Any]:
         """Idempotent on ``install_id``: ``{setId, created}``."""

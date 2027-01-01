@@ -113,6 +113,13 @@ class FakeFiles:
             if sha in bset.packs:
                 bset.pack_lease[sha] = run.lease_until
 
+    # -- streaming write ---------------------------------------------------------------
+    def open_write(self, name: str, **context: Any) -> Any:
+        """A pack-storing target streams through the core's spool-and-upload writer."""
+        from kiro_crew.backup_target_upload import PackUploadWriter
+
+        return PackUploadWriter(self, name, **context)
+
     # -- sets --------------------------------------------------------------------------
     def create_set(self, install_id: str, label: str) -> dict[str, Any]:
         self.calls.append("CreateBackupSet")

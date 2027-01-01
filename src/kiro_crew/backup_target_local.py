@@ -1,66 +1,107 @@
 """LocalDirectoryBackupTarget: the production BackupTarget for local directory writes.
 
-This is the default target for `kirocrew snapshot`: it writes the tarball and manifest
-to the output directory through the BackupTarget protocol. Every snapshot goes through
-the same interface, whether to local disk or a remote target.
-
-The implementation executes the same atomic write as the pre-BackupTarget code:
-temp file + owner-only permissions + restrict_to_owner + rename. The only difference
-is that the write now happens in commit_run instead of directly in _build_snapshot.
+This is the default target for `kirocrew snapshot`: the archive builder streams the
+tarball straight into :meth:`LocalDirectoryBackupTarget.open_write`, which writes it to a
+temp file in the output directory and atomically renames it on commit. Paths, names,
+modes and bytes are the ones the pre-BackupTarget code wrote; no copy of the archive is
+ever held in memory.
 """
 
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.owner_only_files import mkdirs_owner_only, owner_only_opener
 
 
+class _LocalArchiveWriter:
+    """Streams one archive into ``<final>.tmp``; :meth:`commit` publishes it.
+
+    The temp is created 0600 before its first byte (the archive can hold sel_hmac.key,
+    and a chmod after the write would not revoke a descriptor another account opened
+    during it). It is opened exclusively, so a clash never unlinks a temp this run did
+    not make.
+    """
+
+    def __init__(self, final: Path) -> None:
+        self._final = final
+        self._tmp = final.with_suffix(".tar.gz.tmp")
+        self._raw = open(self._tmp, "xb", opener=owner_only_opener)
+        self._done = False
+
+    @property
+    def name(self) -> Any:
+        # The raw file's own name, so gzip records the same header the direct write did.
+        return self._raw.name
+
+    def write(self, data: bytes) -> int:
+        return self._raw.write(data)
+
+    def flush(self) -> None:
+        self._raw.flush()
+
+    def commit(self) -> None:
+        self._raw.close()
+        # Lock the archive down BEFORE it is published: it can hold sel_hmac.key.
+        # restrict_to_owner fails loud, so a failure publishes nothing. A same-directory
+        # rename keeps the Windows owner-only ACE, and replace_with_retry waits out the
+        # sharing violation a scanner holding the fresh temp causes.
+        platform_compat.restrict_to_owner(str(self._tmp))
+        replace_with_retry(self._tmp, self._final)
+        self._done = True
+
+    def abort(self) -> None:
+        if self._done:
+            return
+        self._raw.close()
+        self._tmp.unlink(missing_ok=True)
+        self._done = True
+
+
 class LocalDirectoryBackupTarget:
-    """A BackupTarget that writes to a local directory.
+    """A BackupTarget that writes archives into a local directory.
 
-    This is the production default: `kirocrew snapshot /path/to/backups` creates a
-    LocalDirectoryBackupTarget pointing at that directory, and the snapshot flows
-    through the same code path as a remote target.
-
-    The implementation stores uploaded pack data in memory and writes the tarball
-    atomically in commit_run: temp file with owner-only permissions from the start,
-    restrict_to_owner before rename, then atomic rename.
+    Only :meth:`open_write` moves data. The set/run/pack operations belong to targets
+    that store content-addressed packs; a local directory has none of those, so they
+    answer with empty results or refuse.
     """
 
     # Local targets never apply upload redaction: the full archive stays on disk.
     is_local: bool = True
 
     def __init__(self, out_dir: Path, *, archive_name: str) -> None:
-        """Create a target that writes to *out_dir*.
-
-        *archive_name* is the stem of the tarball (e.g. "kirocrew-snapshot-20270101T120000Z"),
-        without the .tar.gz suffix. The target writes <archive_name>.tar.gz to *out_dir*.
-        """
+        """Create a target that writes ``<archive_name>.tar.gz`` into *out_dir*."""
         self._out_dir = Path(out_dir)
-        self._archive_name = archive_name
         self._tarball_path = self._out_dir / f"{archive_name}.tar.gz"
-        # Storage for uploaded data
-        self._packs: dict[str, bytes] = {}  # sha256 -> data
-        self._manifest_data: bytes | None = None
 
     @property
     def tarball_path(self) -> Path:
-        """The path where the tarball will be written."""
+        """The path where the tarball is published."""
         return self._tarball_path
 
-    # -- BackupTarget protocol ---------------------------------------------------------
+    def open_write(
+        self,
+        name: str,
+        *,
+        spool_dir: Path,
+        install_id: str,
+        manifest: dict[str, Any],
+        redact: Callable[[Path], Path | None] | None = None,
+    ) -> _LocalArchiveWriter:
+        """A writer for *name* in the output directory. The run context is for remote
+        targets; a local archive is never redacted and needs no install id."""
+        mkdirs_owner_only(self._out_dir)
+        return _LocalArchiveWriter(self._out_dir / name)
+
+    # -- pack/run operations: a local directory has no sets, runs or packs --------------
 
     def create_set(self, install_id: str, label: str) -> dict[str, Any]:
-        """Local target has no sets; return a synthetic set ID."""
-        return {"setId": "local", "created": True}
+        return {"setId": "local", "created": False}
 
     def list_sets(self) -> dict[str, Any]:
-        """Local target has no sets; no head to track."""
         return {"sets": [], "quota": {}}
 
     def begin_run(
@@ -74,52 +115,29 @@ class LocalDirectoryBackupTarget:
         kind: str = "manual",
         takeover: bool = False,
     ) -> dict[str, Any]:
-        """Local target has no runs; return a synthetic run ID."""
-        self._packs.clear()
-        self._manifest_data = None
-        return {"runId": "local-run", "resumed": False}
+        raise NotImplementedError("a local directory target has no runs; use open_write")
 
     def renew_run(self, set_id: str, run_id: str, *, install_id: str) -> dict[str, Any]:
-        """Local target has no lease to renew."""
-        return {}
+        raise NotImplementedError("a local directory target has no runs")
 
     def check_packs(self, set_id: str, run_id: str, sha256: list[str]) -> dict[str, Any]:
-        """Local target has no deduplication; all packs are missing."""
-        return {"missing": sha256}
+        raise NotImplementedError("a local directory target has no packs")
 
     def create_pack_upload(
         self, set_id: str, run_id: str, sha256: str, size: int
     ) -> dict[str, Any]:
-        """Accept a pack upload request."""
-        return {"exists": False, "uploadId": f"pack-{sha256}"}
+        raise NotImplementedError("a local directory target has no packs; use open_write")
 
     def create_manifest_upload(
         self, set_id: str, run_id: str, sha256: str, size: int
     ) -> dict[str, Any]:
-        """Accept a manifest upload request."""
-        return {"uploadId": "manifest"}
+        raise NotImplementedError("a local directory target has no packs; use open_write")
 
     def put_upload(self, upload_id: str, data: bytes) -> None:
-        """Store the upload data for later commit.
-
-        For pack uploads, stores in _packs keyed by sha256.
-        For manifest uploads, stores in _manifest_data.
-        """
-        if upload_id == "manifest":
-            self._manifest_data = data
-        elif upload_id.startswith("pack-"):
-            sha256 = upload_id[5:]  # Remove "pack-" prefix
-            # Verify the data matches the claimed sha256
-            actual_sha = hashlib.sha256(data).hexdigest()
-            if actual_sha != sha256:
-                from kiro_crew.backup_target import BackupTargetError
-
-                raise BackupTargetError(400, "sha_mismatch", f"expected {sha256}, got {actual_sha}")
-            self._packs[sha256] = data
+        raise NotImplementedError("a local directory target has no packs; use open_write")
 
     def finalize_upload(self, upload_id: str) -> dict[str, Any]:
-        """Finalize is a no-op for local; the actual write happens at commit."""
-        return {}
+        raise NotImplementedError("a local directory target has no packs; use open_write")
 
     def commit_run(
         self,
@@ -130,65 +148,16 @@ class LocalDirectoryBackupTarget:
         manifest_upload_id: str,
         if_head: str | None,
     ) -> dict[str, Any]:
-        """Write the tarball atomically to the output directory.
-
-        This is the actual file write: creates the output directory (owner-only),
-        writes to a temp file with owner-only permissions from the start,
-        calls restrict_to_owner before rename, then atomic rename.
-
-        The tarball is reconstructed from the uploaded packs. For a single-pack
-        archive (the common case), this is a direct copy. For multi-pack archives
-        (>48MB), the packs are concatenated in order.
-        """
-        import json
-
-        if not self._packs:
-            from kiro_crew.backup_target import BackupTargetError
-
-            raise BackupTargetError(400, "no_data", "no pack data was uploaded")
-
-        # Parse manifest to get pack order (for multi-pack archives)
-        if self._manifest_data:
-            manifest = json.loads(self._manifest_data)
-            pack_shas = manifest.get("packs", list(self._packs.keys()))
-        else:
-            pack_shas = list(self._packs.keys())
-
-        # Reconstruct the tarball from packs
-        tarball_data = b"".join(self._packs[sha] for sha in pack_shas)
-
-        # Create output directory with owner-only permissions
-        mkdirs_owner_only(self._out_dir)
-
-        # Write to temp file with owner-only permissions from the start
-        tmp_tar = self._tarball_path.with_suffix(".tar.gz.tmp")
-        raw = open(tmp_tar, "xb", opener=owner_only_opener)
-        try:
-            with raw:
-                raw.write(tarball_data)
-            # Lock the archive down BEFORE it is published: it can hold sel_hmac.key.
-            # This sets the Windows owner-only ACE and re-asserts the POSIX mode.
-            platform_compat.restrict_to_owner(str(tmp_tar))
-            # Atomic rename (retries Windows sharing violations)
-            replace_with_retry(tmp_tar, self._tarball_path)
-        except BaseException:
-            tmp_tar.unlink(missing_ok=True)
-            raise
-
-        return {"runId": run_id, "headRunId": run_id}
+        raise NotImplementedError("a local directory target has no runs; use open_write")
 
     def list_runs(self, set_id: str) -> list[dict[str, Any]]:
-        """Local target has no runs."""
         return []
 
     def get_run(self, set_id: str, run_id: str) -> dict[str, Any]:
-        """Not supported for local target."""
-        raise NotImplementedError("get_run not supported for local target")
+        raise NotImplementedError("a local directory target has no runs")
 
     def get_pack_download(self, set_id: str, sha256: str) -> dict[str, Any]:
-        """Not supported for local target."""
-        raise NotImplementedError("get_pack_download not supported for local target")
+        raise NotImplementedError("a local directory target has no packs")
 
     def fetch_download(self, url: str) -> bytes:
-        """Not supported for local target."""
-        raise NotImplementedError("fetch_download not supported for local target")
+        raise NotImplementedError("a local directory target has no downloads")

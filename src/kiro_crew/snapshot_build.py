@@ -14,26 +14,23 @@ The pinned copy, the consistent SQLite capture and the bundle format live in
 from __future__ import annotations
 
 import getpass
-import hashlib
-import io
 import json
 import os
 import socket
 import stat as _stat
 import tarfile
+from collections.abc import Callable
 from contextlib import ExitStack
 from datetime import timezone
 from pathlib import Path, PurePosixPath
 
 from kiro_crew import pinned_fs, platform_compat, sandbox_launch_mark
-from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.backup_target import BackupTarget
 from kiro_crew.cron_service.store_location import component_source
 from kiro_crew.mcp_file_save import read_settled
 from kiro_crew.member_memory_backup import hold_stores_for_read
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
 from kiro_crew.notifications.bus import without_restricted_notes
-from kiro_crew.owner_only_files import mkdirs_owner_only, owner_only_opener
 from kiro_crew.sandbox_leaves import _CREW_HIDDEN_LEAVES
 from kiro_crew.snapshot_archive import (
     MANIFEST_VERSION,
@@ -345,6 +342,7 @@ def _build_snapshot(
     scratch_dir: Path | None = None,
     backup_target: BackupTarget | None = None,
     install_id: str | None = None,
+    redact_copy: Callable[[Path, Path, list[str]], Path | None] | None = None,
 ) -> Path:
     """Stage the data home into a temporary tree and publish it as one tarball.
 
@@ -609,165 +607,33 @@ def _build_snapshot(
         # Output path for the tarball
         outfile = out / f"{name}.tar.gz"
 
-        # When backup_target is None, create a LocalDirectoryBackupTarget as
-        # the default so direct callers of _build_snapshot (tests, native staging) work.
-        # Every snapshot goes through the BackupTarget protocol; the target does the I/O.
+        # Every snapshot goes through a BackupTarget; with none given, the local
+        # directory target writes to *out* exactly as a direct write did.
         from kiro_crew.backup_target_local import LocalDirectoryBackupTarget
 
         if backup_target is None:
             backup_target = LocalDirectoryBackupTarget(out, archive_name=name)
 
-        # Build tarball in memory. Use a BytesIO subclass with a name attribute
-        # so gzip includes the FNAME header, matching the output of streaming to
-        # a real file (golden/sha parity with the pre-BackupTarget code path).
-        class _NamedBytesIO(io.BytesIO):
-            pass
-
-        tar_buffer = _NamedBytesIO()
-        tar_buffer.name = f"{name}.tar.gz"
-        with tarfile.open(fileobj=tar_buffer, mode="w:gz") as tar:
-            tar.add(str(stage), arcname=arcname, filter=_data_filter)
-        tarball_data = tar_buffer.getvalue()
-        tarball_sha = hashlib.sha256(tarball_data).hexdigest()
-
-        # Check redaction and prepare redacted copy if needed (for remote targets only).
-        # Local targets keep the full archive; upload redaction is for off-host backups.
-        from kiro_crew.snapshot import RedactionFailed, prepare_redacted_copy
-
-        # Original tarball data for local targets
-        original_tarball_data = tarball_data
-        original_tarball_sha = tarball_sha
-
-        # Only apply redaction for remote targets (those without is_local=True)
-        is_local_target = getattr(backup_target, "is_local", False)
-        if not is_local_target:
-            # Write temp tarball for redaction check into the work directory.
-            with scratch_tree("redact-", work) as redact_workdir:
-                tmp_for_redact = redact_workdir / "archive-for-redact.tar.gz"
-                try:
-                    # F630 fix: Use 'with raw' to ensure the handle closes before cleanup.
-                    raw = open(tmp_for_redact, "xb", opener=owner_only_opener)
-                    with raw:
-                        raw.write(tarball_data)
-                    # Belt and suspenders: restrict again before external code touches it
-                    platform_compat.restrict_to_owner(str(tmp_for_redact))
-                    redacted = prepare_redacted_copy(tmp_for_redact, redact_workdir, list(selected))
-                    if redacted is not None:
-                        # Use redacted data for remote upload
-                        tarball_data = redacted.read_bytes()
-                        tarball_sha = hashlib.sha256(tarball_data).hexdigest()
-                except RedactionFailed:
-                    raise
-                finally:
-                    tmp_for_redact.unlink(missing_ok=True)
-        else:
-            # Local targets: skip redaction entirely, keeping the full archive
-            pass
-
-        # Use a synthetic install_id for local targets (they don't need a real one)
-        effective_install_id = install_id or "local"
-
-        # F7 fix: Use full install_id in label to avoid collisions.
-        set_result = backup_target.create_set(
-            effective_install_id, f"kirocrew-{effective_install_id}"
+        # The tarball streams straight into the target's writer: no copy of the archive
+        # is held in memory. Nothing is published until commit; any failure aborts.
+        writer = backup_target.open_write(
+            f"{name}.tar.gz",
+            spool_dir=work,
+            install_id=install_id or "",
+            manifest=manifest,
+            # The facade hands in its redaction pass; only an off-host target runs it.
+            redact=(
+                None
+                if redact_copy is None
+                else lambda archive: redact_copy(archive, work, list(selected))
+            ),
         )
-        set_id = set_result["setId"]
-
-        # F3 fix: Read the set's current head to pass as if_head for compare-and-set.
-        sets_info = backup_target.list_sets()
-        current_head: str | None = None
-        for s in sets_info.get("sets", []):
-            if s.get("setId") == set_id:
-                current_head = s.get("headRunId")
-                break
-
-        # Begin a run.
-        run_result = backup_target.begin_run(
-            set_id, install_id=effective_install_id, base_run_id=current_head
-        )
-        run_id = run_result["runId"]
-
-        # F4 fix: Split large archives into bounded packs.
-        MAX_PACK_BYTES = 48 * 1024 * 1024
-        pack_shas: list[str] = []
-
-        if len(tarball_data) <= MAX_PACK_BYTES:
-            # Small archive: upload as single pack
-            upload_result = backup_target.create_pack_upload(
-                set_id, run_id, tarball_sha, len(tarball_data)
-            )
-            if not upload_result.get("exists"):
-                _upload_with_retry(backup_target, upload_result["uploadId"], tarball_data)
-            pack_shas.append(tarball_sha)
-        else:
-            # Large archive: split into chunks
-            offset = 0
-            while offset < len(tarball_data):
-                chunk = tarball_data[offset : offset + MAX_PACK_BYTES]
-                chunk_sha = hashlib.sha256(chunk).hexdigest()
-                upload_result = backup_target.create_pack_upload(
-                    set_id, run_id, chunk_sha, len(chunk)
-                )
-                if not upload_result.get("exists"):
-                    _upload_with_retry(backup_target, upload_result["uploadId"], chunk)
-                pack_shas.append(chunk_sha)
-                offset += MAX_PACK_BYTES
-
-        # Create and commit manifest with pack list.
-        manifest_upload_data = json.dumps(
-            {
-                "tarball_sha256": tarball_sha,
-                "manifest": manifest,
-                "packs": pack_shas,
-            }
-        ).encode()
-        manifest_sha = hashlib.sha256(manifest_upload_data).hexdigest()
-        manifest_upload = backup_target.create_manifest_upload(
-            set_id, run_id, manifest_sha, len(manifest_upload_data)
-        )
-        backup_target.put_upload(manifest_upload["uploadId"], manifest_upload_data)
-
-        # Commit with the current head for compare-and-set.
-        backup_target.commit_run(
-            set_id,
-            run_id,
-            manifest_sha256=manifest_sha,
-            manifest_upload_id=manifest_upload["uploadId"],
-            if_head=current_head,
-        )
+        try:
+            with tarfile.open(fileobj=writer, mode="w:gz") as tar:  # type: ignore[call-overload]
+                tar.add(str(stage), arcname=arcname, filter=_data_filter)
+            writer.commit()
+        except BaseException:
+            writer.abort()
+            raise
 
     return outfile
-
-
-def _upload_with_retry(
-    backup_target: BackupTarget, upload_id: str, data: bytes, max_retries: int = 5
-) -> None:
-    """Upload data with retry on rate limit errors (F6 fix).
-
-    Applies bounded backoff on 429 rate refusals. Quota stops (daily/total)
-    propagate immediately as BackupTargetError.
-    """
-    import time
-
-    from kiro_crew.backup_target import (
-        RATE_BACKOFF_SECONDS,
-        BackupTargetError,
-        classify_429,
-    )
-
-    for attempt in range(max_retries + 1):
-        try:
-            backup_target.put_upload(upload_id, data)
-            backup_target.finalize_upload(upload_id)
-            return
-        except BackupTargetError as e:
-            if e.status != 429:
-                raise
-            kind = classify_429(str(e))
-            if kind in ("daily", "total", "item"):
-                # Quota exhausted: propagate immediately with clear message
-                raise
-            # Rate limit: retry with backoff
-            if attempt >= len(RATE_BACKOFF_SECONDS):
-                raise
-            time.sleep(RATE_BACKOFF_SECONDS[attempt])
