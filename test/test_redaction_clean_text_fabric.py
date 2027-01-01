@@ -390,6 +390,24 @@ def test_threads_get_the_answers_one_thread_gets(memory, monkeypatch) -> None:
     assert len(memory._young) + len(memory._old) <= 32 + 8
 
 
+def test_an_answer_at_the_end_of_the_stack_leaves_no_verdict(memory) -> None:
+    """A token's JSON read that lacks a frame there answers "no token" for that one call."""
+
+    def under(frames: int) -> str:
+        return under(frames - 1) if frames else ask(TEXT)
+
+    kept = []
+    for frames in range(sys.getrecursionlimit() - 200, sys.getrecursionlimit()):
+        memory._young.clear()
+        try:
+            clean = under(frames) == TEXT
+        except RecursionError:
+            break
+        if clean:
+            kept.append(bool(held(memory)))
+    assert kept[0] and not kept[-1]
+
+
 # -- The audit log
 
 

@@ -96,10 +96,18 @@ def answer(
                     )
             finally:
                 _SEARCHING.reset(searching)
-            if any(plan):
+            if any(plan) or not _has_room():
                 return plan
         _keep(digest)
     return [], [], {}
+
+
+def _has_room(frames: int = 32) -> bool:
+    # A detector whose JSON read runs out of stack answers "no token" for that one call.
+    try:
+        return not frames or _has_room(frames - 1)
+    except RecursionError:
+        return False
 
 
 def _digest(text: str, *context: object) -> bytes:
