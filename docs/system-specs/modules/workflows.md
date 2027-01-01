@@ -2065,6 +2065,8 @@ never spawns `kiro-cli` in tests. Two production adapters:
   Otherwise, and
   whenever the shared open raises or `open_task_session` takes its own dedicated
   path, the step gets the `get_or_create` start above with every argument it had.
+  The same holds when the chat no longer answers for that runtime once the open
+  returns (the account check the open runs can flag or replace the chat).
   A shared step's session is always destroyed at its end on the cold path, and at
   `shutdown` on the pool. Covered by `test/test_workflows_shared_nodes.py` and the
   opt-in live lane `test/test_workflows_shared_nodes_real.py`.

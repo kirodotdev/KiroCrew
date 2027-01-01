@@ -645,7 +645,9 @@ class TestSpawnIdentityStamp:
         assert smap._subagent_runtimes["claude"] is foreign
 
     @pytest.mark.asyncio
-    async def test_a_key_replaced_in_use_parks_busy_companions_on_the_old_key(self) -> None:
+    async def test_a_key_replaced_in_use_parks_busy_companions_on_the_old_key(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """A key replaced while in use changes only the fingerprint's key part.
 
         No stamp check can prove that change, so a busy companion or background
@@ -660,6 +662,7 @@ class TestSpawnIdentityStamp:
         old = _combine_identity_fingerprints("cli-a", "", "key-old")
         new = _combine_identity_fingerprints("cli-a", "", "key-new")
         assert not kp.identity_stamp_mismatch(old, new)
+        monkeypatch.setenv("KIRO_API_KEY", "key-new")
         smap = SessionManager(KiroCrewConfig())
         bg = self._fake_runtime(old, busy=True)
         sub = self._fake_runtime(old, busy=True)
@@ -791,13 +794,37 @@ class TestSpawnIdentityStamp:
         assert smap._subagent_runtime_locks.get("parent") is lock
 
     @pytest.mark.asyncio
-    async def test_a_sweep_with_no_live_reading_parks_no_busy_companion(self) -> None:
+    async def test_a_removed_key_parks_a_busy_task_run_runtime(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A task run's next step must not reach a process on the removed key."""
+
+        from kiro_crew.config import KiroCrewConfig
+        from kiro_crew.kiro_prerequisite_identity import _combine_identity_fingerprints
+        from kiro_crew.session import SessionManager
+
+        monkeypatch.delenv("KIRO_API_KEY", raising=False)
+        smap = SessionManager(KiroCrewConfig())
+        task = self._fake_runtime(_combine_identity_fingerprints("cli-a", "", "key-old"), busy=True)
+        smap._subagent_runtimes["taskrunner:t:runtime"] = task  # type: ignore[index]
+
+        await smap.retire_kiro_identity_sessions(fingerprint="")
+
+        assert "taskrunner:t:runtime" not in smap._subagent_runtimes
+        assert task in smap._draining_subagent_runtimes and task.killed == []
+
+    @pytest.mark.asyncio
+    async def test_a_sweep_with_no_live_reading_parks_no_busy_companion(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """An unreadable store sweeps with an empty fingerprint, which proves nothing."""
 
         from kiro_crew.config import KiroCrewConfig
         from kiro_crew.kiro_prerequisite_identity import _combine_identity_fingerprints
         from kiro_crew.session import SessionManager
 
+        # The key is still set: only the store is unreadable.
+        monkeypatch.setenv("KIRO_API_KEY", "key-old")
         smap = SessionManager(KiroCrewConfig())
         bg = self._fake_runtime(_combine_identity_fingerprints("cli-a", "", "key-old"), busy=True)
         smap._bg_runtime = bg  # type: ignore[assignment]

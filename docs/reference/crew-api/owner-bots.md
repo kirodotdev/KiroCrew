@@ -1094,7 +1094,7 @@ Response body fields (`application/json`), [OwnerBotGoals](schemas.md#ownerbotgo
 | `removed_goal` | object or null | yes |  |
 | `goal_id` | string | no |  |
 | `dropped_characters` | array of string | no |  |
-| `spend` | object or null | no |  |
+| `spend` | object or null | no | On the read only: what the Bot's workers used. Proposed amendment, 2027-01-01, not built yet: for the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says. |
 | `limits` | object | yes |  |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
@@ -1169,7 +1169,7 @@ Response body fields (`application/json`), [OwnerBotGoals](schemas.md#ownerbotgo
 | `removed_goal` | object or null | yes |  |
 | `goal_id` | string | no |  |
 | `dropped_characters` | array of string | no |  |
-| `spend` | object or null | no |  |
+| `spend` | object or null | no | On the read only: what the Bot's workers used. Proposed amendment, 2027-01-01, not built yet: for the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says. |
 | `limits` | object | yes |  |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
@@ -1242,7 +1242,7 @@ Response body fields (`application/json`), [OwnerBotGoals](schemas.md#ownerbotgo
 | `removed_goal` | object or null | yes |  |
 | `goal_id` | string | no |  |
 | `dropped_characters` | array of string | no |  |
-| `spend` | object or null | no |  |
+| `spend` | object or null | no | On the read only: what the Bot's workers used. Proposed amendment, 2027-01-01, not built yet: for the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says. |
 | `limits` | object | yes |  |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
@@ -1314,7 +1314,7 @@ Response body fields (`application/json`), [OwnerBotGoals](schemas.md#ownerbotgo
 | `removed_goal` | object or null | yes |  |
 | `goal_id` | string | no |  |
 | `dropped_characters` | array of string | no |  |
-| `spend` | object or null | no |  |
+| `spend` | object or null | no | On the read only: what the Bot's workers used. Proposed amendment, 2027-01-01, not built yet: for the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says. |
 | `limits` | object | yes |  |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
@@ -1388,7 +1388,7 @@ Response body fields (`application/json`), [OwnerBotGoals](schemas.md#ownerbotgo
 | `removed_goal` | object or null | yes |  |
 | `goal_id` | string | no |  |
 | `dropped_characters` | array of string | no |  |
-| `spend` | object or null | no |  |
+| `spend` | object or null | no | On the read only: what the Bot's workers used. Proposed amendment, 2027-01-01, not built yet: for the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says. |
 | `limits` | object | yes |  |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
@@ -1461,7 +1461,7 @@ Response body fields (`application/json`), [OwnerBotGoals](schemas.md#ownerbotgo
 | `removed_goal` | object or null | yes |  |
 | `goal_id` | string | no |  |
 | `dropped_characters` | array of string | no |  |
-| `spend` | object or null | no |  |
+| `spend` | object or null | no | On the read only: what the Bot's workers used. Proposed amendment, 2027-01-01, not built yet: for the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says. |
 | `limits` | object | yes |  |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
@@ -1533,7 +1533,7 @@ Response body fields (`application/json`), [OwnerBotGoals](schemas.md#ownerbotgo
 | `removed_goal` | object or null | yes |  |
 | `goal_id` | string | no |  |
 | `dropped_characters` | array of string | no |  |
-| `spend` | object or null | no |  |
+| `spend` | object or null | no | On the read only: what the Bot's workers used. Proposed amendment, 2027-01-01, not built yet: for the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says. |
 | `limits` | object | yes |  |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
