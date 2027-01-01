@@ -681,6 +681,12 @@ def test_the_missed_minute_at_start_switch_is_the_owners() -> None:
     assert rule is not None and rule.action == "config.security"
 
 
+def test_the_patrol_wake_outbox_switch_is_the_owners() -> None:
+    """Whether a conductor's patrol wake waits on disk and is sent after a restart."""
+    rule = owner_rule_for_config_key("channel_servers.patrol_wake_outbox")
+    assert rule is not None and rule.action == "config.security"
+
+
 def test_a_row_its_handler_holds_still_passes_the_owner_gate() -> None:
     """The handler also admits this machine's own tailnet user, which a path cannot tell."""
     request = make_mocked_request(

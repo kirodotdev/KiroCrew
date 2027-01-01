@@ -21223,6 +21223,8 @@
         "wake_policy_at_claim_effect": "Açıkken, artık izin verilmeyen bir ileti asla çalışmaz.",
         "missed_minute_at_start": "{{productName}} durdurulmuşken kaçırılan tekrarlanan mesajı gönder",
         "missed_minute_at_start_effect": "Açıkken, {{productName}} başlamadan önceki 10 dakikada zamanı gelen bir kez, geç gelir. Kapalıyken atlanır.",
+        "patrol_wake_outbox": "{{productName}} yeniden başlatmasının kestiği iş raporlarını tekrar gönder",
+        "patrol_wake_outbox_effect": "Açıkken, iş dağıtan pano sohbetleri yeniden başlatmada raporlarını korur. Slack ve Discord sohbetleri korumaz.",
         "failed_to_confirm": "“{{name}}” kaydının yapılıp yapılmadığı doğrulanamadı.",
         "lts_unavailable": "Bu sürümde yok: bu sürüm bunu çalıştırmaz.",
         "lts_saved_on": "Bu sürümde yok: bu sürüm bunu çalıştırmaz. Yine de açık olarak kaydedilmiş durumda; Kapat bu kayıtlı değeri siler.",

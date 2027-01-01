@@ -17265,6 +17265,8 @@
         "wake_policy_at_claim_effect": "オンにすると、許可されなくなったものは実行されません。",
         "missed_minute_at_start": "{{productName}} の停止中に逃した繰り返しメッセージを送る",
         "missed_minute_at_start_effect": "オンにすると、{{productName}} 起動前の10分以内に予定されていたものが遅れて一度届きます。オフにすると、飛ばされます。",
+        "patrol_wake_outbox": "{{productName}} の再起動で途切れた作業報告を再送する",
+        "patrol_wake_outbox_effect": "オンの場合、作業を任せるダッシュボードのチャットは再起動後も報告を受け取ります。Slack と Discord は対象外です。",
         "failed_to_confirm": "「{{name}}」が保存されたか確認できませんでした。",
         "lts_unavailable": "このエディションにはありません：このエディションでは実行されません。",
         "lts_saved_on": "このエディションにはありません：このエディションでは実行されません。オンとして保存されたままです。オフにするを押すと、保存された値が消去されます。",

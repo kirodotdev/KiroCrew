@@ -17265,6 +17265,8 @@
         "wake_policy_at_claim_effect": "켜면 더 이상 허용되지 않는 것은 실행되지 않습니다.",
         "missed_minute_at_start": "{{productName}} 중지 중에 놓친 반복 메시지 보내기",
         "missed_minute_at_start_effect": "켜면 {{productName}} 시작 전 10분 안에 예정된 메시지가 늦게 한 번 옵니다. 끄면 건너뜁니다.",
+        "patrol_wake_outbox": "{{productName}} 재시작으로 끊긴 작업 보고 다시 보내기",
+        "patrol_wake_outbox_effect": "켜면 일을 맡기는 대시보드 채팅이 재시작 후에도 보고를 받습니다. Slack과 Discord 채팅은 아닙니다.",
         "failed_to_confirm": "‘{{name}}’이(가) 저장되었는지 확인하지 못했습니다.",
         "lts_unavailable": "이 에디션에 없음: 이 에디션에서는 실행되지 않습니다.",
         "lts_saved_on": "이 에디션에 없음: 이 에디션에서는 실행되지 않습니다. 켜짐으로 저장된 상태는 그대로이며, 끄기를 누르면 저장된 값이 지워집니다.",

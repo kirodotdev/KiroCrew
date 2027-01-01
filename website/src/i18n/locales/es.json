@@ -18171,6 +18171,8 @@
         "wake_policy_at_claim_effect": "Activado, el que ya no está permitido nunca se ejecuta.",
         "missed_minute_at_start": "Enviar un mensaje repetido perdido mientras {{productName}} estaba detenido",
         "missed_minute_at_start_effect": "Activado, uno que tocaba en los 10 minutos antes de iniciar {{productName}} llega una vez, tarde. Desactivado, se omite.",
+        "patrol_wake_outbox": "Reenviar informes de trabajo cortados por un reinicio de {{productName}}",
+        "patrol_wake_outbox_effect": "Activado, los chats del panel que reparten trabajo conservan sus informes tras un reinicio. Los de Slack y Discord no.",
         "failed_to_confirm": "No se pudo confirmar que “{{name}}” se guardó.",
         "lts_unavailable": "No está en esta edición: esta edición no lo ejecuta.",
         "lts_saved_on": "No está en esta edición: esta edición no lo ejecuta. Sigue guardado como activado; Desactivar borra ese valor guardado.",
