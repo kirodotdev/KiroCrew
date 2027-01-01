@@ -56,9 +56,43 @@ describe('extractSteeringAcks', () => {
     expect(cleaned).toBe('a  b')
   })
 
-  it('leaves an unclosed marker as prose', () => {
-    const input = 'a [STEERING steer-1: still streaming'
-    expect(extractSteeringAcks(input)).toEqual({ cleaned: input, acks: [] })
+  it.each([
+    ['a [STEERING steer-1: stopped here', 'a'],
+    ['a [STEERING steer-', 'a'],
+    ['a [STEERING steer-1: opened [PR\nThe rest.', 'a \nThe rest.'],
+    ['a [STEERING steer-1: opened\rThe rest.', 'a \rThe rest.'],
+    ['a [STEERING steer-1: ok] b [steering steer-2', 'a  b'],
+  ])('drops the marker a turn was stopped in, to the end of its line: %j', (input, cleaned) => {
+    expect(extractSteeringAcks(input).cleaned).toBe(cleaned)
+  })
+
+  it('keeps the words of a marker a turn was stopped in, but not of one still arriving', () => {
+    const cut = '[STEERING steer-1: Read [PR #7](https://example.com) and'
+    expect(extractSteeringAcks('[STEERING steer-1: I left').acks).toEqual(['I left'])
+    expect(extractSteeringAcks('[STEERING steer-1: I left', { hidePartial: true }).acks).toEqual([])
+    expect(extractSteeringAcks('[STEERING steer-1').acks).toEqual([''])
+    expect(extractSteeringAcks('[STEERING steer-1', { hidePartial: true }).acks).toEqual([])
+    expect(extractSteeringAcks(cut, { hidePartial: true })).toEqual({ cleaned: '', acks: [] })
+  })
+
+  it.each(['a [', 'a [STEER', 'see [STEERING', 'the [STEERING steer-1 form', 'a [STEERING steer- and an id'])(
+    'keeps a finished text that only looks like the start of one: %j', input => {
+      expect(extractSteeringAcks(input)).toEqual({ cleaned: input, acks: [] })
+    })
+
+  it('shows no part of a marker while it streams, and every other character', () => {
+    const answer = 'See [the notes](https://example.com). Applied it.'
+    const marker = '[STEERING steer-5657ec82-5aac: Read [PR #7](https://example.com/7)\nand ended the answer.]'
+    const whole = `${answer}\n\n${marker}\n\nMore.`
+    let before = ''
+    for (let end = 1; end <= whole.length; end++) {
+      const { cleaned } = extractSteeringAcks(whole.slice(0, end), { hidePartial: true })
+      // The text only grows, so what was read aloud or shown is never taken back.
+      expect(cleaned.startsWith(before)).toBe(true)
+      expect(`${answer}\n\nMore.`.startsWith(cleaned)).toBe(true)
+      before = cleaned
+    }
+    expect(before).toBe(`${answer}\n\nMore.`)
   })
 
   it('matches the real kiro-cli marker shape', () => {
@@ -96,5 +130,27 @@ describe('extractSteeringAcks', () => {
       String.prototype.indexOf = indexOf
     }
     expect(scans).toBe(1)
+  })
+
+  const note = '[STEERING steer-1a: ok]'
+
+  it.each([
+    ['a key id', `Use AKIAIOSF${note}ODNN7EXAMPLE now.`, 'Use [REDACTED] now.'],
+    ['two notes in it', `Use AKIA${note}IOSF${note}ODNN7EXAMPLE now.`, 'Use [REDACTED] now.'],
+    ['the name before the note', `aws_secret_access_key = ${note}wJalrXUtnFEMI now.`, '[REDACTED] now.'],
+    ['a password in a URL', `Use https://me:hun${note}ter2@example.com now.`, 'Use [REDACTED]example.com now.'],
+    ['an encoded one', `Use ${btoa('key AKIAIOSFODNN7EXAMPLE, for the tests').slice(0, 20)}${note}${btoa('key AKIAIOSFODNN7EXAMPLE, for the tests').slice(20)} now.`, 'Use [REDACTED] now.'],
+    ['one after prose that reads as a URL', `See https://a.com/x. At 10: AKIAIOSF${note}ODNN7EXAMPLE, ask @bob.`, 'See https://a.com/x. At 10: [REDACTED], ask @bob.'],
+  ])('covers a credential that a note stood inside: %s', (_, content, cleaned) => {
+    expect(extractSteeringAcks(content).cleaned).toBe(cleaned)
+    expect(extractSteeringAcks(content, { hidePartial: true }).cleaned).toBe(cleaned)
+  })
+
+  it.each([
+    ['a link, a note, then an @', `See https://a.com/x. ${note} At 10: ask @bob.`, 'See https://a.com/x.  At 10: ask @bob.'],
+    ['a tag of the gateway', `aws_secret_access_key = ${note}[REDACTED: credential]`, 'aws_secret_access_key = [REDACTED: credential]'],
+    ['a value the owner chose to see', `AKIAIOSFODNN7EXAMPLE ${note} ok`, 'AKIAIOSFODNN7EXAMPLE  ok'],
+  ])('covers nothing else: %s', (_, content, cleaned) => {
+    expect(extractSteeringAcks(content).cleaned).toBe(cleaned)
   })
 })

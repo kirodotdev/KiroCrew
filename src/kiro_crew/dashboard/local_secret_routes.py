@@ -234,7 +234,9 @@ async def api_shutdown(request: web.Request) -> web.Response:
     writes the user-stop mark first and the next boot ends the kept YOLO and chat
     trust (``kept_grants``). ``{"restart": true}`` is the desktop app's stop before
     its own relaunch: the chats the stop cuts resume at the next start, as after
-    ``POST /api/restart``. Requires loopback (or a
+    ``POST /api/restart``; with ``"overnight": true`` beside it, the stop before the
+    overnight update's relaunch, which also keeps the session yeses
+    (``kept_session_yeses``). Requires loopback (or a
     kernel-attested same-user AF_UNIX peer, ``_unix_peer_is_self``, which is how
     ``kirocrew stop``'s owner-verified socket send arrives, with an empty
     ``request.remote``) plus the local secret (same auth as
@@ -271,9 +273,12 @@ async def api_shutdown(request: web.Request) -> web.Response:
     # -- keeps them, as every exit the user did not choose does.
     # ``{"restart": true}`` says the desktop app relaunches right after this stop:
     # the chats it cuts are recorded as a planned restart's, so the next start
-    # resumes them on the same build too (``restart_resume``).
+    # resumes them on the same build too (``restart_resume``). ``"overnight": true``
+    # beside it says the relaunch is the overnight update's, which keeps the session
+    # yeses as the in-place overnight restart does (``kept_session_yeses``).
     user_stop = False
     restart = False
+    overnight = False
     if request.can_read_body:
         try:
             body = await request.json()
@@ -281,12 +286,22 @@ async def api_shutdown(request: web.Request) -> web.Response:
             body = None
         user_stop = isinstance(body, dict) and body.get("user_stop") is True
         restart = not user_stop and isinstance(body, dict) and body.get("restart") is True
+        overnight = restart and isinstance(body, dict) and body.get("overnight") is True
     state = request.app.get("state")
+    # Its start is over, and nobody else asked it to stop (``note_app_quit``).
+    only_stop = (
+        getattr(state, "ready", False) is True
+        and getattr(state, "_chat_trust_restored", False) is True
+        and getattr(state, "_shutdown_accepted", False) is not True
+        and not shutdown_event.is_set()
+    )
     if state is not None:
         # At once, not with the event below: a restart about to exec reads it.
         state._shutdown_accepted = True
         if restart:
             state._shutdown_is_restart = True
+        if overnight:
+            state._shutdown_is_overnight = True
     _sel().log_api_access(
         caller=request.remote or "unknown",
         operation="shutdown",
@@ -296,12 +311,17 @@ async def api_shutdown(request: web.Request) -> web.Response:
     )
     if user_stop:
         from kiro_crew import kept_grants
+        from kiro_crew.dashboard import chat_trust_restart
 
-        await asyncio.to_thread(kept_grants.mark_user_stop, "desktop")
+        mark = await asyncio.to_thread(kept_grants.mark_app_quit)
+        if only_stop:
+            await asyncio.to_thread(chat_trust_restart.note_app_quit, state, mark)
     info_past_default_gate(
         logger,
-        "shutdown requested via /api/shutdown — triggering graceful stop: restart=%s user_stop=%s",
+        "shutdown requested via /api/shutdown — triggering graceful stop: "
+        "restart=%s overnight=%s user_stop=%s",
         restart,
+        overnight,
         user_stop,
     )
 

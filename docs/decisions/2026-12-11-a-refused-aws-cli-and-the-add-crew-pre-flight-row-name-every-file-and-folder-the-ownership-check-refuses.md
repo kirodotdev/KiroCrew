@@ -1,5 +1,6 @@
 # A refused aws CLI and the Add Crew pre-flight row name every file and folder the ownership check refuses
 
+Summary: For an ownership refusal, the refused `aws` connect message, the `aws CLI` row of `kirocrew cloud doctor` and the Add Crew pre-flight rows for the plugin and the CLI name every file and folder the check refuses, each with its path, the way the plugin's connect message and doctor row already do.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-11
 

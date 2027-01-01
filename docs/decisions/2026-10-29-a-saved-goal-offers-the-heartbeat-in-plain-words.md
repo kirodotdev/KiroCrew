@@ -1,5 +1,6 @@
 # A mate offers the Heartbeat in plain words when a goal is saved, not after milestones are confirmed
 
+Summary: The Heartbeat is offered in plain words when a goal is saved, instead of after milestones are confirmed.
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-10-29
 

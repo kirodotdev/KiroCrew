@@ -758,7 +758,7 @@ class TestRequiresRestart:
         owner's own tests trip it. A section-wide registration whose applier
         ignores the marked leaf stays allowed."""
         w = ConfigWatch()
-        for pre in ("agent.jail", "agent.approval_mode", "agent.dangerously_skip_permissions"):
+        for pre in ("agent.jail", "dashboard.url", "tunnel.enabled"):
             with pytest.raises(ValueError, match="restart-marked"):
                 w.subscribe(pre, callback=lambda c: None, name="bad")
             with pytest.raises(ValueError, match="restart-marked"):

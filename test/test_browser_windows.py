@@ -198,6 +198,10 @@ class _Relay:
         self.opened: list[str] = []
         self.tags: list[str] = []
         self.closed = False
+        self.bare_contexts: dict[str, str] = {}
+
+    def session_context(self, key: str) -> str:
+        return ""
 
     async def open_agent_tab(self, context: str = "", tag: str = "", on_open: Any = None) -> str:
         self.opened.append(context)

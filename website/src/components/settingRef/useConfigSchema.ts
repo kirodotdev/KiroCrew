@@ -22,6 +22,7 @@ interface RawSchemaEntry {
   defaultChoice?: string
   defaultValue?: unknown
   requiresRestart?: boolean
+  restartsComponent?: string
   /** The backend's reason string; present only on a path this build locks. */
   lockedByPolicy?: string
   allSettings?: AllSettingsRecord
@@ -49,6 +50,8 @@ export async function fetchConfigSchema(): Promise<Map<string, SchemaEntry>> {
       // Carried through as-is: the backend omits the key for every hot field, so
       // `undefined` and `false` both mean "applies live".
       requiresRestart: entry.requiresRestart === true ? true : undefined,
+      // A field that restarts one part alone: the part's name, worded by the catalog.
+      restartsComponent: entry.restartsComponent || undefined,
       // Any reason string means locked; the UI shows its own translated copy.
       lockedByPolicy: entry.lockedByPolicy ? true : undefined,
       allSettings: entry.allSettings,

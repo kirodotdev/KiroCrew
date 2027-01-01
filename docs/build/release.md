@@ -1228,7 +1228,8 @@ the atomic bundle swap is unchanged and `NSURLCache` is no longer in the feed
 path. That way is for an update the app could not prepare; see "A macOS update is
 unpacked before the quit" below. On Linux the install shape decides: an AppImage is replaced in place (so
 the directory holding it must be writable, which `bundle-location.js`'s
-`canUpdateLinuxInstall` gates on), while a deb or rpm is handed to
+`canUpdateLinuxInstall` gates on; how a power cut is kept from damaging it is under
+"An AppImage update is on the disk" below), while a deb or rpm is handed to
 `dpkg`/`rpm` behind an elevation prompt by electron-updater's `DebUpdater` /
 `RpmUpdater`. `classifyLinuxInstall()` picks the shape from three positive
 signals — `resources/package-type`, `$APPIMAGE`, and an `/opt` install path —
@@ -1240,6 +1241,19 @@ signature **fail-closed** against the `publisherName` pinned in
 refuses to publish an installer whose signature or signer does not check out: a
 bad publish would not degrade updates, it would fail every client's update at
 once.
+
+**An AppImage update is on the disk before the restart is offered.** electron-updater
+deletes the running file, moves the download to its place with `mv -f` and starts it, and
+syncs none of it. The new name can be on the disk minutes before the bytes, so a power cut
+in between would leave a piece of the new AppImage and no old one.
+`runtime/update/appimage-disk.js` therefore syncs the verified download and its folder, and
+the lane reports `downloading` until that is done; nobody waits at the restart. The move is
+then a rename: a power cut leaves the old AppImage or the whole new one, or, in the
+milliseconds between the delete and the move, the whole download in the update cache. When
+the AppImage is on another file system than that cache, `mv` copies the file and deletes the
+download, and a separate `sync -f` that outlives the app writes the copy. Only a power cut
+before that `sync` ends can still damage it. A disk that refuses a sync costs one line in
+the launch log, not the update. A deb or rpm is the package manager's to write.
 
 Two Windows details do not generalise from the other platforms:
 

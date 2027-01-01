@@ -1,5 +1,6 @@
 # A new host signs in with this computer's saved Kiro API key
 
+Summary: A cloud launch, the owner's or an app's through `ctx.hosts`, may choose `sign_in: "api_key"`: the new host signs in with the `KIRO_API_KEY` this computer saved, with no device code; the gateway's launch worker alone reads the key and hands it over sealed to a key pair the host made, so AWS never stores it; refused `no_saved_key` without one; device code and skip are unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-20
 

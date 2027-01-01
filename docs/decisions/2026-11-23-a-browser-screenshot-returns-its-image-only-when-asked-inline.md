@@ -1,5 +1,6 @@
 # A browser screenshot returns its image in the tool result only when the agent asks with `inline: true`
 
+Summary: The browser `screenshot` op takes an opt-in `inline: true` that also puts the saved PNG in the tool result, held to the inline-image size budget, after the unchanged path text; without it the result is the path text alone, and no other tool returns an image.
 Decided by: Bolin Chen (bolichen97), Kiro Crew maintainer, 2026-11-23
 Date: 2026-11-23
 

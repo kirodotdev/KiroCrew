@@ -78,8 +78,13 @@ async def _caller_refusal(request: web.Request, operation: str) -> web.Response 
     return await deny_session_approval_caller(request, operation)
 
 
-async def _read_body(request: web.Request) -> dict | web.Response:
-    body, err = await read_bounded_json(request)
+#: The most bytes an answer's body takes: a step card's question is its key, up to 20,200
+#: characters of at most 12 bytes each in JSON, beside the answer.
+_ANSWER_BODY_MAX = 256 * 1024
+
+
+async def _read_body(request: web.Request, max_bytes: int = 64 * 1024) -> dict | web.Response:
+    body, err = await read_bounded_json(request, max_bytes)
     if err is not None:
         return err
     if not isinstance(body, dict):
@@ -174,7 +179,7 @@ async def api_chat_slot_question_answer(request: web.Request) -> web.Response:
     slot = state._slots.get(name)
     if slot is None:
         return slot_not_found()
-    body = await _read_body(request)
+    body = await _read_body(request, _ANSWER_BODY_MAX)
     if isinstance(body, web.Response):
         return body
     denied = await _after_body_refusal(request, slot, name, operation)
@@ -185,7 +190,7 @@ async def api_chat_slot_question_answer(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "ask_id is required", "code": "missing_ask_id"}, status=400
         )
-    parsed = _parse_answer_body(body)
+    parsed = _parse_answer_body(body, state._pending_questions.get(ask_id))
     if isinstance(parsed, web.Response):
         return parsed
     answers, reason = parsed

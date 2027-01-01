@@ -1,5 +1,6 @@
 ---
 title: Memory index -- a pluggable vector and word index so recall and memory search stop scanning every row
+summary: "Phases 1 and 2 in [#42927](https://github.com/kirodotdev/KiroCrew/pull/42927): `src/kiro_crew/memory_index/` (the `MemoryIndex` contract, registry, `exact` and `local` backends, conformance kit, change log, child-process rebuild) and V2 fact and episode recall reading through it, behind `memory.index.mode`. Phase 4, the default flip to `on`, skips the shadow release by the maintainer's decision of 2026-12-03, with a one-time removal of the `off` older builds stored. The Memory page and graph search (phase 3) are open. Tracks [#42910](https://github.com/kirodotdev/KiroCrew/issues/42910)"
 status: in-progress
 author: buluoray, with kirocrew-worker
 created: 2026-11-26

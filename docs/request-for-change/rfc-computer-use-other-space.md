@@ -1,5 +1,6 @@
 ---
 title: Computer Use drives a macOS app on another Space
+summary: "Answers [#51722](https://github.com/kirodotdev/KiroCrew/issues/51722). The pull request that sets this status builds it and asks a maintainer for acceptance: `computer_use/other_space_macos.py` finds windows on another Space (`macos_ffi.all_windows` with the private Space read in `macos_skylight.on_other_spaces`), `list_apps`, `resolve_app`, `window_bounds` and `snapshot_macos` use it, typing, `app_post` and `sky_click` work there, and `global` is refused. Not built: pressing File > New for an app that makes no window when it is launched in the background (§3.4). Deviations are in its §9."
 status: partial
 author: unstablebrainiac
 created: 2026-12-10

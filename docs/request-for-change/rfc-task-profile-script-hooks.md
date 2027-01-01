@@ -1,5 +1,6 @@
 ---
 title: Task profiles decide their own agent's script hooks
+summary: "Accepted by maintainer bolichen97 on 2026-12-22 ([decision](https://github.com/kirodotdev/KiroCrew/pull/54399#issuecomment-7940607270)): option C. A `task` profile naming `capabilities.script_hooks` decides its agent's spec hooks; it may widen a `user` spec's hooks on a sealed host and only narrow a `project` spec's. Code in [#54399](https://github.com/kirodotdev/KiroCrew/pull/54399); nothing on main, verified at `9c4c4f5f930e`."
 status: accepted
 author: rnoack1
 created: 2026-12-17

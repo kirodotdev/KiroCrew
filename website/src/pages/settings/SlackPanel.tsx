@@ -24,6 +24,7 @@ import { forgetSlackInstallReading } from './SlackManifestUpdate'
 import { lazyRetry } from '../../components/lazyRetry'
 import { useConnectionsUiEnabled } from '../../hooks/useConnectionsUi'
 import { connectionCardHref } from '../connections/connectionsLinks'
+import { SLACK_SETUP_GUIDE_URL as SETUP_GUIDE } from '../../utils/docsLink'
 import type { SlackOwnerClaimProps } from './SlackOwnerClaim'
 // Its own chunk, for the same budget reason as SlackSharedAccess below. A failed
 // load shows an inline notice with Try again; the manual member-ID field beside
@@ -72,7 +73,6 @@ const SlackSetupWizard = lazyRetry<ComponentProps<typeof SlackSetupWizardType>>(
 
 /** Brand name — do-not-translate, so it lives here rather than in the catalog. */
 const CHANNEL_NAME = "Slack"
-const SETUP_GUIDE = 'https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/slack-setup.md'
 
 type Draft = {
   owner_id: string
@@ -815,7 +815,7 @@ export function SlackPanel() {
                 user's alias; this card must not name a different app. */}
             {showWizard
               ? i18nT('pages.settings.slackWizard.card_while_open')
-              : i18nT('pages.settings.slackPanel.create_the_slack_app_from_the_manifest', { alias: manifestQ.data?.alias ?? 'you' })}
+              : i18nT('pages.settings.slackPanel.create_the_slack_app_from_the_manifest')}
           </p>
           <div className="flex items-center gap-2 mt-2 flex-wrap">
             {!showWizard && (
@@ -841,7 +841,7 @@ export function SlackPanel() {
               create link leaves it out. Code channels ask for both. */}
           {currentManifest && !data.code_channels && (
             <p className="text-[12px] text-muted m-0 mt-2" data-testid="slack-private-channel-note">
-              {i18nT('pages.settings.slackPanel.private_channel_mentions', { scope: 'groups:history', event: 'message.groups' })}
+              {i18nT('pages.settings.slackPanel.private_channel_mentions')}
             </p>
           )}
           {/* No hand-off for either: the token fields and the unsaved `draft`
@@ -862,7 +862,6 @@ export function SlackPanel() {
           <SecretField
             key={`bot-${botKey}`}
             label={i18nT('pages.settings.slackPanel.slack_bot_token')}
-            hint={i18nT('pages.settings.slackPanel.from_oauth_permissions_after_installing_your_sla')}
             placeholder={i18nT('pages.settings.slackPanel.paste_slack_bot_token_xoxb')}
             isSet={data.bot_token_set}
             preview={data.bot_token_preview}
@@ -880,7 +879,6 @@ export function SlackPanel() {
           <SecretField
             key={`app-${appKey}`}
             label={i18nT('pages.settings.slackPanel.slack_app_token')}
-            hint={i18nT('pages.settings.slackPanel.app_level_token_required_for_socket_mode_starts')}
             placeholder={i18nT('pages.settings.slackPanel.paste_slack_app_token_xapp')}
             isSet={data.app_token_set}
             preview={data.app_token_preview}
@@ -928,7 +926,7 @@ export function SlackPanel() {
           />
           <TagListEditor
             label={i18nT('pages.settings.slackPanel.allowed_enterprise_orgs')}
-            description={i18nT('pages.settings.slackPanel.enterprise_grid_org_ids_to_allow_starts_with_e_o_summary')} hint={i18nT('pages.settings.slackPanel.enterprise_grid_org_ids_to_allow_starts_with_e_o')}
+            description={i18nT('pages.settings.slackPanel.enterprise_grid_org_ids_to_allow_starts_with_e_o_summary')}
             values={draft.allowed_enterprise_ids}
             placeholder={i18nT('pages.settings.slackPanel.e0123abc456')}
             onChange={v => upd({ allowed_enterprise_ids: v })}
@@ -942,7 +940,6 @@ export function SlackPanel() {
           <TagListEditor
             label={i18nT('pages.settings.slackPanel.tracked_channels')}
             description={i18nT('pages.settings.slackPanel.tracked_channels_summary')}
-            hint={i18nT('pages.settings.slackPanel.tracked_channels_hint')}
             values={draft.tracking_channels}
             placeholder={i18nT('pages.settings.slackPanel.c0123abc456')}
             onChange={v => upd({ tracking_channels: v })}
@@ -963,7 +960,6 @@ export function SlackPanel() {
         <SettingsCard index={4}>
           <SettingsInput
             label={i18nT('pages.settings.slackPanel.slash_command')}
-            hint={i18nT('pages.settings.slackPanel.trigger_word_for_the_slack_slash_command_without')}
             value={draft.command}
             onChange={v => upd({ command: v })}
             placeholder={i18nT('pages.settings.slackPanel.kirocrew')}
@@ -977,7 +973,6 @@ export function SlackPanel() {
           <SettingsToggle
             label={i18nT('pages.settings.slackPanel.phase_reactions')}
             labelBadge={savedAt('reactions_enabled')}
-            hint={i18nT('pages.settings.slackPanel.show_phase_aware_emoji_reactions_queued_thinking')}
             checked={draft.reactions_enabled}
             onChange={v => flip({ reactions_enabled: v }, { reactions_enabled: v })}
             disabled={ro}
@@ -985,7 +980,7 @@ export function SlackPanel() {
           <SettingsToggle
             label={i18nT('pages.settings.slackPanel.show_thinking')}
             labelBadge={savedAt('show_thinking')}
-            hint={i18nT('pages.settings.slackPanel.post_the_model_s_reasoning_as_a_thread_reply_dis')}
+            description={i18nT('pages.settings.slackPanel.post_the_model_s_reasoning_as_a_thread_reply_dis')}
             checked={draft.show_thinking}
             onChange={v => flip({ show_thinking: v }, { show_thinking: v })}
             disabled={ro}
@@ -1003,8 +998,6 @@ export function SlackPanel() {
               {conductorCodeOnly ? (
                 <ConductorModeChoices
                   label={i18nT('pages.settings.slackPanel.slackCode.conductor_mode')}
-                  description={i18nT('pages.settings.slackPanel.slackCode.conductor_mode_choices_desc', { agent: data.code_channel_conductor_agent ?? '' })}
-                  hint={i18nT('pages.settings.slackPanel.slackCode.conductor_mode_hint')}
                   value="code"
                   options={[
                     { value: 'off', label: i18nT('pages.settings.slackPanel.slackCode.conductor_mode_off') },
@@ -1020,8 +1013,6 @@ export function SlackPanel() {
                 <SettingsToggle
                   label={i18nT('pages.settings.slackPanel.slackCode.conductor_mode')}
                   labelBadge={savedAt('conductor_mode')}
-                  description={i18nT('pages.settings.slackPanel.slackCode.conductor_mode_desc', { agent: data.code_channel_conductor_agent ?? '' })}
-                  hint={i18nT('pages.settings.slackPanel.slackCode.conductor_mode_hint')}
                   checked={conductorValue}
                   // An off is stored as false, which wins over the earlier code-channel key too.
                   onChange={v => flip({ code: { conductorMode: v } }, { conductor_mode: v })}
@@ -1053,7 +1044,6 @@ export function SlackPanel() {
               label={i18nT('pages.settings.slackPanel.auto_link_sessions')}
               labelBadge={savedAt('auto_link_sessions')}
               description={i18nT('pages.settings.slackPanel.auto_link_sessions_desc_summary')}
-              hint={i18nT('pages.settings.slackPanel.auto_link_sessions_desc')}
               checked={draft.auto_link_sessions}
               onChange={v => flip({ auto_link_sessions: v }, { auto_link_sessions: v })}
               disabled={ro}
@@ -1067,7 +1057,6 @@ export function SlackPanel() {
             <SettingsToggle
               label={i18nT('pages.settings.slackPanel.show_in_session_list')}
               labelBadge={savedAt('show_in_session_list')}
-              hint={i18nT('pages.settings.slackPanel.show_in_session_list_desc')}
               checked={draft.show_in_session_list}
               onChange={v => flip({ show_in_session_list: v }, { show_in_session_list: v })}
               disabled={ro}
@@ -1081,7 +1070,6 @@ export function SlackPanel() {
             <SettingsToggle
               label={i18nT('pages.settings.slackPanel.session_folder_custom')}
               labelBadge={savedAt('session_folder')}
-              hint={i18nT('pages.settings.slackPanel.session_folder_custom_desc')}
               checked={draft.session_folder_on}
               onChange={setFolderOn}
               disabled={ro}
@@ -1090,7 +1078,6 @@ export function SlackPanel() {
               <div className="mt-4">
                 <SettingsInput
                   label={i18nT('pages.settings.botChannelPanel.session_folder_name')}
-                  hint={i18nT('pages.settings.botChannelPanel.session_folder_name_desc')}
                   value={draft.session_folder}
                   onChange={v => upd({ session_folder: v })}
                   placeholder={CHANNEL_NAME}

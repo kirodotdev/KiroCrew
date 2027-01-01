@@ -1,5 +1,6 @@
 ---
 title: Reference a saved artifact from the composer "+" menu
+summary: "Nothing built; it changes no code. Verified at `ba3a1caec3`: the composer \"+\" menu's third group has three rows that open pickers (`website/src/components/chat-input/attach.tsx`) and none lists artifacts; `artifactReferencePrompt` (`website/src/components/artifactReference.prompt.ts`) is the sentence Send to a session appends to a draft; `appendSessionRefLinks` (`website/src/utils/sessionRefs.ts`) is the only pointer `buildOutgoingTurn` appends. Proposes a \"Reference an artifact\" row, a picker above the composer, a chip in the staged-reference strip, and a markdown link to `/artifacts/<slug>` appended on send. Acceptance requested from a maintainer; tracking [#18390](https://github.com/kirodotdev/KiroCrew/issues/18390)"
 status: draft
 author: rinbn, with kirocrew
 created: 2026-11-12

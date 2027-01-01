@@ -19,6 +19,12 @@ const isFirstScreen = (method: string, path: string): boolean => method === 'GET
 // A worker would make the document's requests out of this page's sight.
 test.use({ serviceWorkers: 'block' })
 
+test.afterEach(async ({ page }) => {
+  // A list read still inside route.fetch when the test ends throws once the page
+  // closes; drop the handler so it cannot fail the test.
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+})
+
 test('a page whose gateway is still loading asks for the list and its chat, and opens another', async ({ page, request }) => {
   const seeded: string[] = []
   for (const title of ['first-screen-open', 'first-screen-other']) {

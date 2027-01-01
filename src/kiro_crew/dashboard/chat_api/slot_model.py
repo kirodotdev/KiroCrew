@@ -1129,6 +1129,7 @@ async def api_chat_slots_model(request: web.Request) -> web.Response:
     effort while their live session keeps its current level until it next
     starts.
     """
+    from kiro_crew.dashboard.ready_worker import unlisted
     from kiro_crew.dashboard.transcript_binding import fallback_serves_binding
 
     state: DashboardState = request.app["state"]
@@ -1140,9 +1141,12 @@ async def api_chat_slots_model(request: web.Request) -> web.Response:
     if refusal is not None:
         return refusal
     model_name = _normalize_model(raw_model)
-    # One pick lands on every slot, so it must pass on every slot's harness.
+    # One pick lands on every slot, so it must pass on every slot's harness. One that no
+    # list shows is none of the chats the person switches.
+    kept = unlisted(state)
+    slots = [(name, slot) for name, slot in list(state._slots.items()) if name not in kept]
     reason = _model_rejected_reason(
-        model_name, session_keys=[effective_session_key(s) for s in list(state._slots.values())]
+        model_name, session_keys=[effective_session_key(s) for _, s in slots]
     )
     if reason:
         return web.json_response({"error": reason}, status=400)
@@ -1204,9 +1208,9 @@ async def api_chat_slots_model(request: web.Request) -> web.Response:
     # Switched slots that record the requested effort while their live session
     # keeps its current level until it next starts.
     effort_deferred: list[str] = []
-    # Snapshot the slot keys up front: sessions.reset awaits, so iterating the
+    # Over the snapshot taken up front: sessions.reset awaits, so iterating the
     # live dict directly would risk a concurrent-modification surprise.
-    for name, slot in list(state._slots.items()):
+    for name, slot in slots:
         # App Kit ownership isolation: app callers can only switch their own
         # slots (mirrors api_chat_slots_cleanup). Only an explicit dashboard
         # user bypasses the ownership check.

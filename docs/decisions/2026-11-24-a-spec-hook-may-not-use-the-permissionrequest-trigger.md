@@ -1,5 +1,6 @@
 # A spec hook may not use the engine's PermissionRequest trigger
 
+Summary: A hook on the engine's `PermissionRequest` trigger, in an agent spec or a `~/.kiro/hooks/*.json` file Kiro Crew reads, stays unsupported and is skipped: on the engine it can allow or deny the permission request itself, and Kiro Crew answers a permission request only through its own approval flow.
 Decided by: Bolin Chen (bolichen97), Kiro Crew maintainer
 Date: 2026-11-24
 

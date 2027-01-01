@@ -22,7 +22,6 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import test_crew_api_app_credential as kit
-import yaml
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
@@ -31,6 +30,7 @@ from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
 from jsonschema import Draft202012Validator
 from taskrunner_helpers import _make_mock_sessions
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.dashboard import crew_api_auth
 from kiro_crew.dashboard import crew_api_idempotency as idempotency
@@ -64,7 +64,7 @@ SCOPE = "workflows:run"
 ENTITLEMENT = "workflows.run"
 KEYS = (cw.LIST_KEY, cw.START_KEY, cw.READ_KEY, cw.CANCEL_KEY)
 _SPEC = Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api"
-_COMPONENTS = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))["components"]
+_COMPONENTS = load_yaml_file(_SPEC / "components.yaml")["components"]
 
 
 class _Service:

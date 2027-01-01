@@ -57,7 +57,7 @@ describe('the approval card header on a narrow pane', () => {
 
   it('uses no break-all, and no unbounded nowrap, in the card, its menus and its receipt', () => {
     // The class audit as a gate: break-all splits every word at the edge.
-    for (const file of ['components/chat-input/ToolApprovalCard.tsx', 'components/TrustDropdown.tsx', 'components/chat-input/CuedScrollBox.tsx', 'components/chat-input/approval.ts']) {
+    for (const file of ['components/chat-input/ToolApprovalCard.tsx', 'components/chat-input/ApprovalChoices.tsx', 'components/TrustDropdown.tsx', 'components/chat-input/CuedScrollBox.tsx', 'components/chat-input/approval.ts']) {
       const code = readFileSync(resolve(process.cwd(), 'src', file), 'utf8').split('\n').filter(l => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n')
       expect(code.match(/['"` ]break-all['"` ]/g) ?? [], file).toEqual([])
       expect(code.match(/whitespace-nowrap/g) ?? [], file).toEqual([])

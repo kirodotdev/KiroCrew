@@ -106,6 +106,10 @@ Response:
 - `kind` is `"file"` or `"dir"`. Directory entries always report `size: 0`.
 - The endpoint returns at most the normalized `limit`; `test_max_results_capped` and `test_limit_param_honoured` pin the default and expansion behavior. The folder panel expands through its fixed tiers while callers that omit `limit` retain the default page.
 - `root` echoes the sole scoped safe root. Unscoped fallback searches return an empty `root`, as `api_file_search` constructs the response.
+- The query and every name are lowered and then composed (NFC) before they are compared, so a name that a Mac stored
+  decomposed (`u` plus U+0308) is found by the `ü` a keyboard types. The page compares its own tree's rows in
+  the same form (`mergeTreeMatches`), so a path that both sides name is listed once.
+  The minimum query length counts composed characters.
 - Ranking is by fuzzy score, then **files before directories** on an equal score, then shorter name, then recency. The file bias keeps directory entries from crowding out the file a user is most likely searching for; `FileIndex.search` and `api_file_search` apply the same ordering, pinned by `test_index_files_outrank_dirs_on_equal_score`. A query holding a path separator, `/` or `\` (a folder and a name, with or without the extension, or a folder with a trailing separator), names a path, so an entry whose root-relative path holds it verbatim ranks above every entry that holds its characters only scattered in order. Root-relative paths use the platform's separator, so a query matches a path only when typed with that one. A query without one gives a path match its plain tier, below the exact, prefix and substring name matches, so a folder fragment such as `cfg` does not lift the files of a `cfg` folder above an abbreviation hit like `config.py`. `test_file_search_path_query_rank.py` pins both, on the index and walk paths.
 
 ### `GET /api/path-complete`
@@ -319,6 +323,14 @@ of a document's text — deadline, mid-read failure, or the character cap — ma
 the answer `truncated`. There is no extraction cache: the shared 2 s budget
 already bounds what one keystroke can cost, and a cache keyed by content had to
 carry the partial-parse flag with it to stay honest.
+
+**`.docx`, `.pptx` and `.xlsx` are parsed out of process**
+(`kiro_crew.office_extract`, under the same `extractor` profile as a PDF): opening
+a workbook or parsing an XML part is one library call that no check inside it can
+end, so the child is ended at the request deadline. One child serves the whole
+document pass. A document whose child was stopped counts in `skipped_docs` and
+marks the answer `truncated`. Titles and rows come back unredacted, and the
+gateway redacts them.
 
 **`.pdf` is extracted out of process.** Extracting PDF text has no memory ceiling
 this process can enforce: `pdfplumber` exposes no length limit, and the allocation

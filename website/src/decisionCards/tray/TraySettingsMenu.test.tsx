@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import '../../i18n/all'
 import { TraySettingsMenu, type TraySettingsMenuProps } from './TraySettingsMenu'
-import { TRAY_SETTINGS_KEY, readTraySettings, useTraySettings } from './traySettings'
+import { TRAY_SETTINGS_KEY, parseTraySettings, readTraySettings, useTraySettings } from './traySettings'
 
 function Menu(props: Omit<TraySettingsMenuProps, 'settings'>) {
   return <TraySettingsMenu settings={useTraySettings()} {...props} />
@@ -32,6 +32,24 @@ describe('the tray\u2019s settings', () => {
     expect(first).not.toBeChecked()
     expect(readTraySettings().newCards).toBe('last')
     expect(panel()).not.toBeNull()
+  })
+
+  it.each([['a computer', undefined, true], ['a phone', 'phone', false]] as const)('opens new cards by itself on %s as that does untouched, and keeps the choice only once it is made', (_, onCard, by) => {
+    // As it was stored before there was this setting.
+    localStorage.setItem(TRAY_SETTINGS_KEY, '{"newCards":"last"}')
+    render(<Menu reduced onCard={onCard} />)
+    fireEvent.click(screen.getByTestId(onCard ? 'decision-card-settings' : 'decision-tray-settings'))
+    const auto = screen.getByRole('switch', { name: 'Auto-open new cards' }), stored = () => JSON.parse(localStorage.getItem(TRAY_SETTINGS_KEY)!)
+    expect(auto).toHaveAttribute('aria-checked', String(by))
+    fireEvent.click(screen.getByRole('radio', { name: 'First' }))
+    expect(stored()).toEqual({ newCards: 'first' })
+    fireEvent.click(auto)
+    expect(auto).toHaveAttribute('aria-checked', String(!by))
+    expect(stored()).toEqual({ newCards: 'first', autoOpen: !by })
+  })
+
+  it.each([['{"newCards":"last","autoOpen":"no"}', { newCards: 'last' }], ['{"autoOpen":false}', { newCards: 'first', autoOpen: false }], ['nothing', { newCards: 'first' }], ['null', { newCards: 'first' }]])('reads %s as what it can of it', (raw, says) => {
+    expect(parseTraySettings(raw)).toEqual(says)
   })
 
   it.each([['done'], ['cancel']] as const)('is gone at once as it closes, and its copy fades and goes (%s)', async how => {

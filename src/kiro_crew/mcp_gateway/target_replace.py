@@ -90,6 +90,38 @@ def plan_swap(
     return None if gone & kept else swap
 
 
+def launches_not_taken_in_place(
+    running: Mapping[str, str], entries: Mapping[str, object]
+) -> list[str]:
+    """The servers in *entries* whose launch a daemon serving *running* cannot take in place.
+
+    *entries* are server entries an agent spec is about to carry. A server the daemon
+    holds no target for is added in place, and one whose launch it already serves needs
+    nothing from it. Any other launch is a second launch beside the one held, which
+    :func:`plan_swap` refuses, so taking it restarts the daemon. That counts a launch
+    replacing the only one held too: who else declares the held launch is not known here.
+    BLOCKING: resolves each command as the rewriter does.
+    """
+    import shlex
+
+    from kiro_crew.mcp_gateway.rewriter_launch import _resolve_target_command, _spec_args
+
+    out = []
+    for name, entry in entries.items():
+        stem = target_stem(name)
+        held = {v for k, v in running.items() if target_env_stem(k) == stem}
+        if not held or not isinstance(entry, dict):
+            continue
+        env = entry.get("env")
+        command = _resolve_target_command(
+            str(entry.get("command") or ""), env if isinstance(env, dict) else {}, None
+        )
+        # Spelled as the rewriter spells a target (``rewriter_env``).
+        if command and " ".join(shlex.quote(p) for p in [command, *_spec_args(entry)]) not in held:
+            out.append(name)
+    return sorted(out)
+
+
 async def replace_targets(
     manager: GatewayManager,
     swap: TargetSwap,

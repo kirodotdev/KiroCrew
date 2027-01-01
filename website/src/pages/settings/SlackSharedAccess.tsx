@@ -81,33 +81,41 @@ function unreadNames(e: unknown): string[] {
 /** The config key that turns Slack's check of each listed ID on. */
 const VERIFY_KEY = 'slack.shared_access.verify_with_slack'
 
-/** What the owner must read before sharing, shown on the page and in the confirm. */
-function SharedAccessWarning({ id, unchecked }: { id?: string, unchecked: boolean }) {
+/**
+ * What the owner must read before sharing: whole in the confirm, and on the page while
+ * sharing is on. `short` is the page while it is off: the title and one line that names
+ * everything a person on the list gets to use.
+ */
+function SharedAccessWarning({ id, unchecked, short = false }: { id?: string, unchecked: boolean, short?: boolean }) {
   return (
     <div id={id} role="note" className="flex items-start gap-2 px-3 py-2 my-2 text-[13px] rounded-md bg-warn/10 text-warn-text border border-warn/30">
       <AlertTriangle size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
       <div className="min-w-0">
         <div className="font-semibold">{i18nT('pages.settings.slackSharedAccess.warning_title')}</div>
-        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-          <li>{i18nT('pages.settings.slackSharedAccess.warning_acts_as_you')}</li>
-          <li>{i18nT('pages.settings.slackSharedAccess.warning_threads')}</li>
-          <li>{i18nT('pages.settings.slackSharedAccess.warning_memory')}</li>
-          {/* Named, not linked: this warning sits in the Slack settings form and its
-              confirm, whose unsaved fields a navigation away would unmount and lose. */}
-          <li>
-            {splitOnPlaceholder(i18nT('pages.settings.slackSharedAccess.warning_tools'), 'page').map((part, i) =>
-              part === null ? (
-                <strong key="page">{i18nT('nav.schedule')}</strong>
-              ) : (
-                <span key={i}>{part}</span>
-              ),
+        {short ? (
+          <p className="mt-1 mb-0">{i18nT('pages.settings.slackSharedAccess.warning_short')}</p>
+        ) : (
+          <ul className="list-disc pl-4 mt-1 space-y-0.5">
+            <li>{i18nT('pages.settings.slackSharedAccess.warning_acts_as_you')}</li>
+            <li>{i18nT('pages.settings.slackSharedAccess.warning_threads')}</li>
+            <li>{i18nT('pages.settings.slackSharedAccess.warning_memory')}</li>
+            {/* Named, not linked: this warning sits in the Slack settings form and its
+                confirm, whose unsaved fields a navigation away would unmount and lose. */}
+            <li>
+              {splitOnPlaceholder(i18nT('pages.settings.slackSharedAccess.warning_tools'), 'page').map((part, i) =>
+                part === null ? (
+                  <strong key="page">{i18nT('nav.schedule')}</strong>
+                ) : (
+                  <span key={i}>{part}</span>
+                ),
+              )}
+            </li>
+            {unchecked && (
+              <li>{i18nT('pages.settings.slackSharedAccess.warning_not_checked', { key: VERIFY_KEY, scope: 'users:read' })}</li>
             )}
-          </li>
-          {unchecked && (
-            <li>{i18nT('pages.settings.slackSharedAccess.warning_not_checked', { key: VERIFY_KEY, scope: 'users:read' })}</li>
-          )}
-          <li>{i18nT('pages.settings.slackSharedAccess.warning_trust')}</li>
-        </ul>
+            <li>{i18nT('pages.settings.slackSharedAccess.warning_trust')}</li>
+          </ul>
+        )}
       </div>
     </div>
   )
@@ -266,11 +274,11 @@ function SharedUserRow({ user, readOnly, sharing, onRemove, removing, limits, on
 /**
  * Settings → Messaging Channels → Slack → Share Slack access (`slack.shared_access`).
  *
- * Off by default. The warning stays on the page whatever the switch says, and
- * turning it on goes through a confirm that names who gets access and repeats it;
- * with nobody listed, nobody confirmed, or anyone unconfirmed it does not turn on.
- * Changes apply at once
- * (the gateway reads them on the next Slack event); there is no separate Save.
+ * Off by default. The warning stays on the page whatever the switch says, short while it
+ * is off, and turning it on goes through a confirm that names who gets access and shows
+ * the whole warning; with nobody listed, nobody confirmed, or anyone unconfirmed it does
+ * not turn on. Changes apply at once (the gateway reads them on the next Slack event);
+ * there is no separate Save.
  */
 export function SlackSharedAccess() {
   const qc = useQueryClient()
@@ -516,14 +524,17 @@ export function SlackSharedAccess() {
            are unsaved; a hand-off to the chat unmounts this panel and loses them. */
         <ErrorNotice variant="inline" messagePlacement="below" title={notApplied.stateNow} message={notApplied.detail} />
       )}
-      <SharedAccessWarning id="slack-shared-access-warning" unchecked={unchecked} />
-      {/* A remote session changes nothing here, so the owner-only line has nothing to say. */}
-      {!ro && <div className="text-[12px] text-muted mb-2">{i18nT('pages.settings.slackSharedAccess.owner_only')}</div>}
+      <SharedAccessWarning id="slack-shared-access-warning" unchecked={unchecked} short={!data.enabled} />
+      {/* A remote session changes nothing here, so the owner-only line has nothing to say.
+          While sharing is off nobody listed can change anything, so one short line says it. */}
+      {!ro && <div className="text-[12px] text-muted mb-2">{i18nT(data.enabled
+        ? 'pages.settings.slackSharedAccess.owner_only'
+        : 'pages.settings.slackSharedAccess.owner_only_off')}</div>}
       {/* The label changes with the switch; a `key:` highlight link finds this list by its config key. */}
       <div data-setting-label={peopleLabel} data-setting-key="slack.shared_access.user_ids" className="flex flex-col gap-1.5 py-1.5">
         <span className="text-[13px] font-semibold text-text">{peopleLabel}</span>
-        {/* What a role decides today, beside the role controls. An older gateway sends no role. */}
-        {users.some(u => u.role) && <div className="text-[12px] text-text">{i18nT('pages.settings.slackSharedAccess.roles_note')}</div>}
+        {/* What a role decides, beside the role controls while a role has an effect. An older gateway sends no role. */}
+        {data.enabled && users.some(u => u.role) && <div className="text-[12px] text-text">{i18nT('pages.settings.slackSharedAccess.roles_note')}</div>}
         {users.length === 0
           ? <div className="text-[12px] text-muted">{i18nT('pages.settings.slackSharedAccess.people_empty')}</div>
           : (

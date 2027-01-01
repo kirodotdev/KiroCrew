@@ -100,6 +100,9 @@ class FrameRegistry:
         self.local: set[str] = set()
         self._tags: dict[str, int] = {}
         self._by_tag: dict[int, str] = {}
+        #: ``frame tag -> host`` (``browser_host_trust.page_host``) as the last outline read
+        #: it, for a site grant's key, which is made where nothing can wait for the browser.
+        self.seen: dict[int, str] = {}
 
     def _known_child(self, sid: Any) -> bool:
         if not isinstance(sid, str) or not sid:
@@ -741,6 +744,9 @@ class FrameOps:
         tag = self.registry.tag_of(frame_id)
         if not tag:
             return None  # past the ref grammar's range: read as not readable
+        from kiro_crew.browser_host_trust import page_host  # kept out of the tool process
+
+        self.registry.seen[tag] = page_host(url)
         nodes = []
         for n in data["nodes"]:
             if not isinstance(n, dict):

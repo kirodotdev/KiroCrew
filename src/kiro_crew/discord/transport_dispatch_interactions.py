@@ -127,6 +127,12 @@ async def on_interaction(self: DiscordDispatcher, itx: "DiscordInteraction") -> 
         return
     # Auth first (deny-by-default short-circuit).
     if not authorized:
+        if not itx.is_command:
+            from kiro_crew.discord import change_card_actions
+
+            # Dropped silently like every press from off the roster; a change card's
+            # is recorded too.
+            change_card_actions.audit_off_roster(itx)
         if itx.is_message_command:
             # Silent, like every interaction from a caller off the roster, and
             # like Slack's message shortcut: the caller learns nothing. The entry
@@ -291,6 +297,15 @@ async def on_interaction(self: DiscordDispatcher, itx: "DiscordInteraction") -> 
                 {"content": _STOP_FINISHED_NOTICE, "flags": _EPHEMERAL_FLAG},
                 destination=itx.channel_id,
             )
+        return
+
+    # Change card: "kc_card_<op>_r<revision>_<card_id>" on a card this gateway posted where the
+    # owner's own message asked for it. Only the owner's press runs; anyone else's is
+    # refused privately and audited (``discord.change_card_actions``).
+    from kiro_crew.discord import change_card_actions
+
+    if change_card_actions.is_card_action(data):
+        await change_card_actions.handle_press(self, itx)
         return
 
     # Session picker: "s:<nonce>:<index>". The controller binds the nonce

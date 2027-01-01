@@ -1,5 +1,6 @@
 # An app update whose new version needs a newer Kiro Crew is not offered
 
+Summary: The App Store does not count, list or offer in Update All an app update whose new version declares a `minKiroCrewVersion` newer than the running Kiro Crew; it shows no separate group for such updates, and row updates stay one at a time.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-07
 

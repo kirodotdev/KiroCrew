@@ -22,6 +22,8 @@ from test_subagent_spawn_approval_parked import _drain, _manager, _ParkedApprova
 from turn_harness import Do, TurnContext, Wait, run_turn
 
 from kiro_crew import kept_grants, subagent_restart_resume, taskq
+from kiro_crew.config import live
+from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import (
     approval_news,
     chat_handlers,
@@ -34,6 +36,7 @@ from kiro_crew.dashboard import (
 )
 from kiro_crew.dashboard.approval_opener import OpenerMarks
 from kiro_crew.dashboard.chat_persistence_parts import restore_drivers
+from kiro_crew.dashboard.chat_turn import approval_defer
 from kiro_crew.dashboard.chat_turn.queue_drain import read_tab_notices
 from kiro_crew.dashboard.chat_utils_injected_rows import APPROVAL_ANSWERED_PROMPT_KIND
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
@@ -47,6 +50,7 @@ from kiro_crew.testing.wait import async_wait_until, finished
 _OWNER = OpenerMarks(user=True, owner=True)
 _CHANNEL = OpenerMarks("made-up", channel=True, source_channels=("C1", "C2"), reply_only=True)
 _CARD = OpenerMarks("made-up", card=True, outside=True, actor="card")
+_NOT_ALLOWED = "Not done: you did not allow the step that was waiting."
 
 
 @pytest.fixture
@@ -94,18 +98,20 @@ def _state(home: Path, *slots: Any) -> Any:
     return state
 
 
-def _open_card(slot: Any, marks: OpenerMarks = _OWNER, *, saves_nothing: bool = False) -> Any:
+def _open_card(
+    slot: Any, marks: OpenerMarks = _OWNER, *, saves_nothing: bool = False, key: str = "req-1"
+) -> Any:
     """A card in *slot* whose turn went on without an answer and ended."""
     future = asyncio.get_running_loop().create_future()
-    row = slot.append("permission", "make deploy", json.dumps({"request_id": "req-1"}))
-    slot.register_approval("req-1", future, row)
+    row = slot.append("permission", "make deploy", json.dumps({"request_id": key}))
+    slot.register_approval(key, future, row)
     card = MagicMock(crew_log_session="", crew_log_turn=0)
     entry = deferred_approvals.DeferredApproval(
-        "req-1", future, "k", row, card, slot._late_answers, MagicMock(), object()
+        key, future, "k", row, card, slot._late_answers, MagicMock(), object()
     )
     entry.asked_by, entry.named = marks, "make deploy"
     entry.turn = SimpleNamespace(_saves_nothing=saves_nothing)
-    slot._deferred_approvals["req-1"] = entry
+    slot._deferred_approvals[key] = entry
     return entry
 
 
@@ -220,7 +226,7 @@ async def test_a_note_names_a_call_only_when_the_chats_own_turn_asked(
     entry = _open_card(slot, marks, saves_nothing=saves_nothing)
     state = _state(home, slot)
     if ends == "rejected":
-        approval_news.tell_rejected(state, slot, entry, "")
+        await approval_news.tell_rejected(state, slot, entry, "")
     elif ends == "stopped":
         approval_news.tell_stopped(state, slot, entry)
     else:
@@ -232,6 +238,104 @@ async def test_a_note_names_a_call_only_when_the_chats_own_turn_asked(
         await _next_start(home, slot)
     [note] = slot._pending_subagent_failures
     assert ("make deploy" in note) is named and "did not run" in note
+
+
+@pytest.mark.parametrize("origin", ["desktop_agent", ""])
+@pytest.mark.asyncio
+async def test_a_plain_no_is_the_last_word_in_the_desktop_agents_panel(
+    home: Path, origin: str
+) -> None:
+    """The agent's own last words there say that the card waits, and no turn says more."""
+    slot = _ChatSlot("chat-1")
+    slot._origin = origin
+    card = _open_card(slot)
+    slot.append("assistant", "It waits for your OK.")
+    await approval_news.tell_rejected(_state(home, slot), slot, card, "")
+    last = slot.messages[-1]
+    said = (last["content"], (last.get("meta") or {}).get("ending"))
+    no = (_NOT_ALLOWED, "not-done")
+    assert said == (no if origin else ("It waits for your OK.", None))
+    assert len(slot._pending_subagent_failures) == 1
+
+
+@pytest.mark.parametrize(
+    ("since", "said"),
+    [
+        (("user", "And the other one."), False),
+        (("notice", "Notes", {"routine": "Notes"}), False),
+        (("user", "In blue, please.", {"steer": True}), True),
+    ],
+    ids=["another request", "the next run of the routine", "guidance"],
+)
+@pytest.mark.asyncio
+async def test_a_plain_no_is_no_answer_to_a_newer_request(
+    home: Path, since: "tuple[Any, ...]", said: bool
+) -> None:
+    slot = _ChatSlot("chat-1")
+    slot._origin = "desktop_agent"
+    card = _open_card(slot)
+    role, words, *meta = since
+    slot.append(role, words, meta=meta[0] if meta else None)
+    slot.append("assistant", "Done.")
+    await approval_news.tell_rejected(_state(home, slot), slot, card, "")
+    assert (slot.messages[-1]["content"] == _NOT_ALLOWED) is said
+    assert len(slot._pending_subagent_failures) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_plain_no_to_two_cards_of_one_request_is_told_once(home: Path) -> None:
+    slot = _ChatSlot("chat-1")
+    slot._origin = "desktop_agent"
+    slot.append("user", "Tidy my notes and my photos.")
+    cards = [_open_card(slot, key=key) for key in ("req-1", "req-2")]
+    slot.append("assistant", "Both wait for your OK.")
+    state = _state(home, slot)
+    await asyncio.gather(*(approval_news.tell_rejected(state, slot, card, "") for card in cards))
+    said = [row["content"] for row in slot.messages if row["role"] == "assistant"]
+    assert said == ["Both wait for your OK.", _NOT_ALLOWED]
+    assert len(slot._pending_subagent_failures) == 2, "the agent hears of each"
+
+
+@pytest.mark.asyncio
+async def test_a_plain_no_to_a_routine_is_told_in_the_language_of_its_name(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = KiroCrewConfig()
+    cfg.dashboard.preferred_language = "auto"
+    monkeypatch.setattr(live, "snapshot", lambda: cfg)
+    slot = _ChatSlot("chat-1")
+    slot._origin = "desktop_agent"
+    slot.append("notice", "Routine: 整理备忘录", meta={"routine": "整理备忘录"})
+    await approval_news.tell_rejected(_state(home, slot), slot, _open_card(slot), "")
+    assert slot.messages[-1]["content"] == "没有完成：你没有允许正在等待的那一步。"
+    assert not slot.reply_language, "a person who writes here next is answered in their own"
+
+
+@pytest.mark.parametrize(
+    ("setting", "asked", "line"),
+    [
+        ("fr", "Open Notes.", "Ce n’est pas fait : tu n’as pas autorisé l’étape en attente."),
+        ("auto", "打开备忘录。", "没有完成：你没有允许正在等待的那一步。"),
+        ("auto", "打開備忘錄，建立一個新的檔案。", "沒有完成：你沒有允許正在等待的那一步。"),
+    ],
+    ids=["as set", "as the chat", "in the characters of the request"],
+)
+@pytest.mark.asyncio
+async def test_a_plain_no_is_told_in_the_reply_language(
+    home: Path, monkeypatch: pytest.MonkeyPatch, setting: str, asked: str, line: str
+) -> None:
+    cfg = KiroCrewConfig()
+    cfg.dashboard.preferred_language = setting
+    monkeypatch.setattr(live, "snapshot", lambda: cfg)
+    slot = _ChatSlot("chat-1")
+    slot._origin = "desktop_agent"
+    slot.append("user", asked)
+    card = _open_card(slot)
+    no = deferred_approvals.LateAnswer("reject", False, "rejected", False, False, "", 0.0)
+    slot._late_answers[card.key] = no
+    await approval_defer._pass_on_answer(card.turn, _state(home, slot), slot, card, no, "")
+    last = slot.messages[-1]
+    assert (last["content"], last["meta"]["ending"]) == (line, "not-done")
 
 
 @pytest.mark.asyncio
@@ -990,6 +1094,7 @@ async def test_a_crash_with_a_running_job_leaves_one_row_and_starts_no_turn(
     await _start_after_crash(home, *fresh)
     [row] = _notices(worker)
     assert "how the 1 background job(s) of this chat ended" in row
+    assert "does not go on by itself; send a message to go on" in row
     assert not worker._pending_subagent_failures, "KAS tells the chat's own agent"
     assert not _notices(other) and not other._pending_subagent_failures
     [row], [note] = _notices(conductor), conductor._pending_subagent_failures

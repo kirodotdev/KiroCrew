@@ -196,6 +196,18 @@ describe('VoicePanel system fields', () => {
     expect(voices).not.toHaveBeenCalled()
   })
 
+  it('says that Amazon Polly sends the text to AWS only while it is the provider', async () => {
+    const line = 'Amazon Polly sends the text to AWS.'
+    const { unmount } = seed({ provider: 'system' })
+    await screen.findByRole('combobox', { name: /^Voice$/ })
+    expect(screen.queryByText(line)).toBeNull()
+    unmount()
+    seed({ provider: 'polly' })
+    expect(await screen.findByText(line)).toBeTruthy()
+    // Read out with the picker, not only drawn beside it.
+    expect(select(/^Provider$/)).toHaveAccessibleDescription(line)
+  })
+
   it('does not probe the host engine while another provider is selected', async () => {
     const { systemVoices } = seed({ provider: 'polly' })
     await field('AWS Profile (Amazon Polly)')
@@ -205,7 +217,9 @@ describe('VoicePanel system fields', () => {
   it('offers the OS default alongside each enumerated voice', async () => {
     seed({ provider: 'system' })
     await screen.findByRole('combobox', { name: /^Voice$/ })
-    await waitFor(() => expect(screen.getByText('Operating system default')).toBeTruthy())
+    // The picker is off until the host has listed its voices, asked for once the config has come.
+    await waitFor(() => expect(select(/^Voice$/)).not.toBeDisabled(), { timeout: 5000 })
+    expect(select(/^Voice$/)).toHaveTextContent('System default')
     fireEvent.click(select(/^Voice$/))
     expect(await screen.findByRole('option', { name: 'Alex (en-US)' })).toBeTruthy()
     expect(screen.getByRole('option', { name: 'Tingting (zh-CN)' })).toBeTruthy()

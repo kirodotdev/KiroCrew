@@ -220,7 +220,8 @@ async def test_every_row_names_registered_routes(
 def test_the_actions_are_unique_and_each_row_covers_something() -> None:
     actions = owner_only_actions()
     assert len(actions) == len(set(actions)) == len(OWNER_RULES)
-    assert all(rule.paths or rule.config_roots for rule in OWNER_RULES)
+    # A row no path decides names the handler that holds it.
+    assert all(rule.paths or rule.config_roots or rule.held_in for rule in OWNER_RULES)
     assert {rule.reason for rule in OWNER_RULES} == set(Reason)
 
 
@@ -655,6 +656,19 @@ def test_every_editable_safety_key_is_the_owners() -> None:
     assert {key for key in editable if owner_rule_for_config_key(key) is None} == set()
 
 
+def test_the_loops_on_schedule_switch_is_the_owners() -> None:
+    """Off, new loops arm on the old engine, whose wakes take the chat's mode: which
+    rights the Crew's wakes run with is the owner's to choose."""
+    rule = owner_rule_for_config_key("channel_servers.loops_on_schedule")
+    assert rule is not None and rule.action == "config.security"
+
+
+def test_the_wake_policy_at_claim_switch_is_the_owners() -> None:
+    """When a schedule's wake is judged against policy is the owner's to choose."""
+    rule = owner_rule_for_config_key("channel_servers.wake_policy_at_claim")
+    assert rule is not None and rule.action == "config.security"
+
+
 def test_a_row_its_handler_holds_still_passes_the_owner_gate() -> None:
     """The handler also admits this machine's own tailnet user, which a path cannot tell."""
     request = make_mocked_request(
@@ -772,7 +786,7 @@ def test_of_a_cards_steps_only_those_on_a_job_are_left_to_their_handler() -> Non
     ("routine", "extra", "applies"),
     [
         (False, {}, True),
-        # Other words end a routine, on the card as on the Schedule page.
+        # Other words on a card end a routine, also as the owner presses it: an agent wrote them.
         (True, {}, True),
         (True, {"approval_mode": "trust"}, False),
         (False, {"approval_mode": "trust"}, True),

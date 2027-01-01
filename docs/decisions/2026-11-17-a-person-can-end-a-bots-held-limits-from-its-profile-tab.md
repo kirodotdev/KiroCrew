@@ -1,5 +1,6 @@
 # A person can end a Bot's held limits from its Profile tab, and until then each one keeps asking
 
+Summary: While a Bot holds a limit that makes it ask, its Profile tab shows an "Asks you first" section under About listing each one and what it covers, with one confirmed "Stop asking for these" that ends them all while they are still the ones shown; only a person at the dashboard (its owner or a Shared Crew teammate) can do it, and each release writes one security event log row. Supersedes the 2026-11-14 entry in part: a held limit asks a person until a person ends it on the Bot's Profile tab.
 Decided by: Ray Xu (maintainer, @buluoray); placement and wording by Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-17
 Supersedes: 2026-11-14-a-bots-upgrade-move-carries-its-limits-or-holds-them-for-a-person.md (in part: a held limit makes the actions it covers ask a person until a person ends it on the Bot's Profile tab)

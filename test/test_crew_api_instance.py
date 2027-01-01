@@ -41,6 +41,7 @@ OWNER_SERVED = {
     "chat_create",
     "chat_edit",
     "chat_message_files",
+    "chat_queue",
     "file_uploads",
     "gateway_settings",
     "gateway_settings_change",

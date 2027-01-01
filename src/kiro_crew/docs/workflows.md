@@ -52,7 +52,7 @@ On the Kiro CLI and KAS, under the default `auto` approval mode, a chat on the
 default agent starts a workflow without asking too: `workflow_run` is one of Kiro Crew's own pre-approved
 tools. To make a Normal or Reads chat ask before the agent starts one, name a
 `@kirocrew-core` tool in
-`hooks.confirm_tools`; it applies from the next restart
+`hooks.confirm_tools`; an open chat takes it at its next message
 ([Interactive approval](security-model.md#interactive-approval)).
 
 When the gateway's approval mode is `interactive` or `reads` (`kirocrew gateway

@@ -203,4 +203,81 @@ describe("createDisplayMediaHandler", () => {
     });
     assert.deepEqual(granted, { video: screenSrc });
   });
+
+  describe("isSuspendedRequest", () => {
+    /** A handler whose getSources() promise is resolved by `arrive()`. */
+    function waitingHandler(isSuspendedRequest) {
+      let arrive;
+      const sources = new Promise((resolve) => { arrive = () => resolve([screenSrc]); });
+      const reasons = [];
+      const handler = createDisplayMediaHandler({
+        getSources: () => sources,
+        onPermissionNeeded: (r) => reasons.push(r),
+        platform: "linux",
+        isTrustedRequest: trustOnly(TRUSTED),
+        isSuspendedRequest,
+      });
+      return { handler, arrive, reasons };
+    }
+
+    it("for a trusted request it is not asked before the sources are here; a true answer then denies the request with reason suspended", async () => {
+      let suspended = false;
+      const asked = [];
+      const { handler, arrive, reasons } = waitingHandler((request) => {
+        asked.push(request);
+        return suspended;
+      });
+      let streams = "no answer yet";
+      const done = handler(TRUSTED, (s) => { streams = s; });
+      assert.deepEqual(asked, [], "not asked before the sources are here");
+      suspended = true;
+      arrive();
+      await done;
+      assert.deepEqual(streams, {});
+      assert.deepEqual(asked, [TRUSTED]);
+      assert.deepEqual(reasons, ["suspended"]);
+    });
+
+    it("a false answer once the sources are here leaves a trusted request granted", async () => {
+      let suspended = true;
+      const { handler, arrive, reasons } = waitingHandler(() => suspended);
+      let streams = "no answer yet";
+      const done = handler(TRUSTED, (s) => { streams = s; });
+      suspended = false;
+      arrive();
+      await done;
+      assert.deepEqual(streams, { video: screenSrc });
+      assert.deepEqual(reasons, []);
+    });
+
+    it("for a request the trust check refused, a true answer gives reason suspended and a false answer untrusted-frame", async () => {
+      for (const [suspended, reason] of [[true, "suspended"], [false, "untrusted-frame"]]) {
+        const asked = [];
+        const { handler, arrive, reasons } = waitingHandler((request) => { asked.push(request); return suspended; });
+        arrive();
+        let streams = "no answer yet";
+        await handler(UNTRUSTED, (s) => { streams = s; });
+        assert.deepEqual(streams, {});
+        assert.deepEqual(asked, [UNTRUSTED]);
+        assert.deepEqual(reasons, [reason]);
+      }
+    });
+
+    it("a throw from it denies a request the trust check refused, with reason error", async () => {
+      const { handler, reasons } = waitingHandler(() => { throw new Error("gone"); });
+      let streams = "no answer yet";
+      await handler(UNTRUSTED, (s) => { streams = s; });
+      assert.deepEqual(streams, {});
+      assert.deepEqual(reasons, ["error"]);
+    });
+
+    it("a throw from it once the sources are here denies a trusted request, with reason error", async () => {
+      const { handler, arrive, reasons } = waitingHandler(() => { throw new Error("gone"); });
+      arrive();
+      let streams = "no answer yet";
+      await handler(TRUSTED, (s) => { streams = s; });
+      assert.deepEqual(streams, {});
+      assert.deepEqual(reasons, ["error"]);
+    });
+  });
 });

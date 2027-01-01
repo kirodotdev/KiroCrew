@@ -1,5 +1,6 @@
 # Out-of-date Dashboard fields leave Feature previews and are on by default
 
+Summary: Marking a Bot's out-of-date Dashboard fields and waking it to rewrite them leave Feature previews and are on by default with no switch (a stored `dashboard_stale_fields` switch is ignored; supersedes the 2026-12-20 entry in part: the preview and its card).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-21
 Supersedes: 2026-12-20-one-out-of-date-fields-preview-marks-the-fields-and-wakes-the-bot.md (in part: the Feature Preview and its card)

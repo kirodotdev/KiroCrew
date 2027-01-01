@@ -52,6 +52,9 @@ ANSWER_PATIENCE_SECS = 60.0
 #: the notice that it was refused.
 _RUN_END_MARGIN_SECS = 10.0
 
+#: How often an approval card that waits out a 429 looks whether it is still wanted.
+_CARD_LOOK_SECS = 1.0
+
 
 def _retry_after_secs(exc: BaseException) -> float | None:
     """The ``Retry-After`` seconds a 429 ``SlackApiError`` carries, else ``None``.
@@ -194,6 +197,7 @@ async def post_answer(
     *,
     carries_answer: bool = True,
     stopped: Callable[[], bool] | None = None,
+    look_secs: float = math.inf,
 ) -> _T:
     """Send what carries a turn's answer with *post*, waiting out Slack's 429s.
 
@@ -201,7 +205,8 @@ async def post_answer(
     choices. As :func:`post_after_rate_limit`, but sent again until
     ``ANSWER_PATIENCE_SECS`` have passed, at least a second apart. With *carries_answer*
     False (a footer with no choices, an overwrite of a reply already shown) it is sent once.
-    *stopped* is asked after each wait: once true, the 429 is raised and nothing is sent.
+    *stopped* is asked after each wait, and every *look_secs* in it: once true, the 429 is
+    raised and nothing is sent.
     """
     from kiro_crew.dashboard.handlers.messaging import _slack_rate_limited
 
@@ -219,6 +224,28 @@ async def post_answer(
             ):
                 raise
             limited = exc
-        await asyncio.sleep(secs)
-        if stopped is not None and stopped():
-            raise limited
+        while secs > 0:
+            step = min(secs, look_secs)
+            await asyncio.sleep(step)
+            secs -= step
+            if stopped is not None and stopped():
+                raise limited
+
+
+async def post_card(
+    post: Callable[[], Awaitable[_T]], *, unwanted: Callable[[], bool] | None = None
+) -> _T | None:
+    """Send an approval card with *post*, waiting out Slack's 429s as :func:`post_answer` does.
+
+    Sent again only after a 429, so Slack never shows the card twice. ``None``, with no
+    card sent, once *unwanted* says during a wait that nobody is to answer it any more: it
+    was answered elsewhere, or a Stop ended its turn. That is no answer; the caller has it.
+    """
+    from kiro_crew.dashboard.handlers.messaging import _slack_rate_limited
+
+    try:
+        return await post_answer(post, stopped=unwanted, look_secs=_CARD_LOOK_SECS)
+    except Exception as exc:
+        if unwanted is not None and _slack_rate_limited(exc) and unwanted():
+            return None
+        raise
