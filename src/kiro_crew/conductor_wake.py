@@ -165,7 +165,8 @@ class _Registry:
             if order is None:
                 self.seqs[board] = dict(seqs)
             return []
-        kept = held if order is None else {i: n for i, n in held.items() if i in set(order)}
+        named = None if order is None else set(order)
+        kept = held if named is None else {i: n for i, n in held.items() if i in named}
         risen = [item_id for item_id, seq in seqs.items() if seq > kept.get(item_id, 0)]
         self.seqs[board] = dict(seqs) if order is None else {**kept, **seqs}
         return risen

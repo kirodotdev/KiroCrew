@@ -249,3 +249,24 @@ def test_a_url_with_no_host_or_a_space_in_its_host_is_refused():
     for ref in ["https:///v", "https://", "https://a b/v"]:
         with pytest.raises(work_ledger.WorkLedgerError):
             work_ledger._require_deliverables([ref])
+
+
+def test_a_report_reads_the_boards_list_of_items_once():
+    """The cost of one report's news grows with the board, not with its square."""
+    from kiro_crew import conductor_wake
+
+    class _Order(list):
+        reads = 0
+
+        def __iter__(self):
+            type(self).reads += 1
+            return super().__iter__()
+
+    registry = conductor_wake._Registry()
+    ids = [f"it_{n}" for n in range(50)]
+    assert registry.note_seqs("b", dict.fromkeys(ids, 1), None) == []
+
+    assert registry.note_seqs("b", {"it_7": 2}, _Order(ids[:-1])) == ["it_7"]
+
+    assert _Order.reads == 1
+    assert registry.seqs["b"] == {**dict.fromkeys(ids[:-1], 1), "it_7": 2}, "it_49 left the board"
