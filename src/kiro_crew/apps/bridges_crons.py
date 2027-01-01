@@ -797,6 +797,10 @@ async def register_app_crons_with_service(
     # request and the heartbeat for the scan.
     defs, app_root = await asyncio.to_thread(_admitted_app_cron_defs, app_name)
     if not defs:
+        # shortcut: no definitions also means a denied app, so the kept ids and pauses
+        # (kept_app_crons) are left for the next enable; a version that declares no
+        # crons at all keeps them until the next disable rewrites them or an uninstall
+        # drops them. Tell the two apart here if a re-added job ever picks one up.
         return []
 
     sdk = CronSDK(app_name, cron_service)
@@ -1023,6 +1027,21 @@ async def register_app_crons_with_service(
                 resources=f"app={app_name} cron={name}",
                 error=str(exc),
             )
+
+    if kept:
+        # Used up: a rebuilt job holds its id and pause again, and a job the manifest
+        # does not declare must not hand them to a later job of the same name. Only
+        # a declared job this pass could not build keeps its entry for the next one.
+        declared = {d.get("name", "") for d in defs}
+        live = {j.name for j in sdk.list_jobs()}
+        left = {n: v for n, v in kept.items() if n in declared and n not in live}
+        try:
+            if left:
+                await asyncio.to_thread(kept_app_crons.remember, app_name, left)
+            else:
+                await asyncio.to_thread(kept_app_crons.forget, app_name)
+        except (OSError, ValueError):
+            logger.warning("App %s: could not update its kept cron jobs", app_name, exc_info=True)
 
     if newly_registered:
         logger.info(

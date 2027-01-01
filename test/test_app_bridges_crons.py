@@ -295,6 +295,54 @@ class TestCronRegistration:
             await svc.stop()
 
     @pytest.mark.asyncio
+    async def test_a_job_dropped_while_disabled_does_not_pass_its_pause_on(self, tmp_path, app_env):
+        # The kept id and pause are used up by the enable that rebuilds the job. A job
+        # the manifest stopped declaring while the app was disabled is not rebuilt, and
+        # its entry goes too: the same name declared again later is a new job, under a
+        # new id and in the manifest's state.
+        from kiro_crew.apps import kept_app_crons
+        from kiro_crew.apps.bridges import deregister_app_crons_from_service
+        from kiro_crew.cron import CronService
+
+        nightly = {"name": "nightly", "every": 7200, "agent": "my-agent", "message": "go"}
+        refresh = {"name": "refresh", "every": 3600, "agent": "my-agent", "message": "go"}
+        install_app(_make_app_source(tmp_path, crons=[refresh, nightly]))
+        raw = json.loads(
+            (app_env["home"] / "apps" / "test-app" / APP_MANIFEST_FILENAME).read_text()
+        )
+
+        def declare(*crons):
+            _register_crons("test-app", AppManifest.from_dict({**raw, "crons": list(crons)}))
+
+        def job(svc, name="test-app/refresh"):
+            return [j for j in svc.list_jobs(include_disabled=True) if j.name == name]
+
+        declare(refresh, nightly)
+        svc = CronService(base_dir=app_env["home"] / "crons")
+        await svc.start()
+        try:
+            await register_app_crons_with_service("test-app", svc)
+            (first,) = job(svc)
+            assert await svc.enable_job_async(first.id, False)
+            await deregister_app_crons_from_service("test-app", svc)
+            await register_app_crons_with_service("test-app", svc)
+            assert kept_app_crons.read("test-app") == {}, "the rebuild used the entries up"
+
+            await deregister_app_crons_from_service("test-app", svc)
+            assert "test-app/refresh" in kept_app_crons.read("test-app")
+            declare(nightly)  # the app's next version drops refresh
+            assert await register_app_crons_with_service("test-app", svc) == ["test-app/nightly"]
+            assert not job(svc)
+            assert kept_app_crons.read("test-app") == {}
+
+            declare(refresh, nightly)  # a later version declares it again
+            assert await register_app_crons_with_service("test-app", svc) == ["test-app/refresh"]
+            (back,) = job(svc)
+            assert back.id != first.id and back.enabled is True
+        finally:
+            await svc.stop()
+
+    @pytest.mark.asyncio
     async def test_register_with_running_service_arms_timer_on_loop(self, tmp_path, app_env):
         # register_app_crons_with_service is async: it awaits the async CronSDK
         # mutation API (add_job -> CronService.add_job_async), which offloads the
