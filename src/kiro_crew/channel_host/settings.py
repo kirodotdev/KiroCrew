@@ -179,17 +179,25 @@ class ServerSpec:
     def policy_member(self) -> str:
         return self.channel_type or self.name
 
+    @property
+    def routes(self) -> bool:
+        """Whether each conversation goes to one bot (:func:`listening.route`): a shared
+        server, or one entry of two or more bots one of which listening rules read. An
+        entry of legacy bots only lets each bot's own list decide, as before."""
+        return self.shared or (len(self.bots) > 1 and any(b.listen is not None for b in self.bots))
+
     def takes(self, bot: BotSpec, conversation: str, channel_kind: str = "") -> bool:
         """Whether *bot* takes an event from *conversation* on this server.
 
-        A server of one entry asks the bot's own list (:meth:`BotSpec.listens_in`).
-        On a shared one each conversation goes to one bot (:func:`listening.route`):
+        A server that does not route (:attr:`routes`) asks the bot's own list
+        (:meth:`BotSpec.listens_in`). On one that does, each conversation goes to one
+        bot (:func:`listening.route`):
         the bot that names it; else a direct message to the bot that takes them, and
         any other conversation to the bot that takes the rest. A legacy bot with no
         list takes both; under listening rules ``all`` takes the rest and a
         ``direct_messages`` other than ``nobody`` takes direct messages.
         """
-        if not self.shared:
+        if not self.routes:
             return bot.listens_in(conversation, self.policy_member)
         claimed = {id(b): b.claims() for b in self.bots}
         return id(bot) in listening.route(

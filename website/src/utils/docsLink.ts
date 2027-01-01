@@ -92,6 +92,9 @@ const DOC_SECTION_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*\.md#[a-z0-9]+(?:-[a-z0-9]+)*$/
 
 /** The public URL for a `<file>.md#<anchor>` docs section, or `null` for any
  *  other shape, on the same refuse-rather-than-render terms as `tipDocHref`. */
+/** Where a person reads how to write a Bot's Slack listening rules. */
+export const LISTEN_RULES_DOC = 'configuration.md#slack-listening-rules'
+
 export function docSectionHref(section: string | undefined): string | null {
   if (!section || !DOC_SECTION_RE.test(section)) return null
   return `${DOCS_BASE}/${section}`

@@ -3277,10 +3277,9 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
-    "id": "developer.slack-listening-rules-for-a-bot-s-own-connection",
-    "label": "Slack listening rules for a Bot's own connection",
+    "id": "developer.slack-listening-rules",
+    "label": "Slack listening rules",
     "labelKey": "pages.settings.devSwitchesSection.slack_listen_rules",
-    "description": "A Bot's own Slack hears DMs and channels as its listening rules say. Takes effect after a restart.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,

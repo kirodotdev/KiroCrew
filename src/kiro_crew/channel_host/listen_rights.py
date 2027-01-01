@@ -27,9 +27,15 @@ from kiro_crew.channel_host.settings import BotSpec, ServerSpec
 
 logger = logging.getLogger(__name__)
 
-#: ``channel_servers.slack_listen_rules`` as the running host started; set by
-#: ``boot`` at start, read by a save that checks shared claims (``bot_channels``).
-started_on = False
+#: The Developer switch these rules are read under, as the gateway started with it.
+SWITCH = "channel_servers.slack_listen_rules"
+
+
+def switch_on() -> bool:
+    """Whether this gateway started with :data:`SWITCH` on (off outside a gateway)."""
+    from kiro_crew.dashboard.dev_switches_at_start import started_on
+
+    return started_on(SWITCH)
 
 
 def ruled(bot: BotSpec | None) -> bool:

@@ -231,8 +231,17 @@ def decide(
         # The remedy for this knock is the DM rule, not a channel entry.
         return KNOCK if mention and person else DROP
     if where != CHANNEL:
-        # Slack named no kind: it may be a group DM, which ``all`` must not open.
-        return DROP
+        # Slack named no kind: an ``app_mention`` in a private channel (the app hears
+        # no ``message.groups``), or one that came before its typed copy. It may be a
+        # group DM, which ``all`` must not open. A mention in a conversation the rules
+        # name by id is delivered: the owner chose that id. Only mentions arrive so,
+        # so ``all_messages`` there gives mentions too. Any other person's mention
+        # knocks; nothing else is heard.
+        if kind != "message" or not mention:
+            return DROP
+        if any(r.channel == conversation for r in rules.channels):
+            return DELIVER
+        return KNOCK if person else DROP
     rule = rules.rule_for(conversation)
     if kind == "reaction":
         # shortcut: under "mentions" a reaction on the Bot's own message or in a

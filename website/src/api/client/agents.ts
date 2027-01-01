@@ -112,8 +112,15 @@ export interface BotChannelConnection {
   shared_with?: string[]
   /** On a shared connection: the Bot that takes direct messages, '' when none does. */
   direct_messages?: string
-  /** Why a shared connection was not started: two Bots would take one channel. */
-  refused?: '' | 'shared_conversation' | 'shared_no_list'
+  /** Why a shared connection was not started: two Bots would take one channel, or
+   *  both the channels no Bot names, or both the direct messages. */
+  refused?: '' | 'shared_conversation' | 'shared_no_list' | 'shared_all' | 'shared_direct_messages'
+  /** Slack: the entry stores listening rules (absent for one that stores none). Its
+   *  sender and channel lists are then a stand-in no page edits; a token-only save keeps them. */
+  listen_rules?: boolean
+  /** Whether the gateway reads those rules now. Only `active` hears anyone; `waiting` is
+   *  the switch saved on before the restart that starts it. */
+  listen_state?: 'active' | 'off' | 'waiting' | 'relay' | 'unreadable'
   /** The other Bot of that pair, and the channel both list ('' when neither lists any). */
   refused_bot?: string
   /** Both participants are named when this entry holds neither of them. */

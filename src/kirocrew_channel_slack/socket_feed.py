@@ -593,9 +593,11 @@ class SocketFeed:
                 self._rollback_size = None
             if key in self._keys:
                 return False
-            if message.get("kind") == "message" and not message.get("channel_type"):
-                # Known from an earlier message event or the channel list; "" when not,
-                # and listening rules then do not hear it (a group DM is told only so).
+            if not message.get("channel_type"):
+                # Every row kind: a button, a Stop, a reaction and an ``app_mention``
+                # name no kind. Known from an earlier message event or the channel
+                # list; "" when not, and listening rules then do not hear it (a group
+                # DM is told only so).
                 known = self.conv_types.get(str(message.get("conversation") or ""), "")
                 if known:
                     message = {**message, "channel_type": known}

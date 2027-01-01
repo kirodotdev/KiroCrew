@@ -1183,15 +1183,17 @@ class ChannelServersConfig:
     slack_listen_rules: bool = field(
         default=False,
         metadata=_meta(
-            "Slack listening rules for a Bot's own connection",
-            "When on, a Bot's own (direct) Slack connection whose entry holds listening rules "
-            "(the listen key: who may send direct messages, which channels, and mentions only "
-            "or all messages in each) hears as those rules say, and threads it was mentioned "
-            "in or posted in stay followed for 7 days. Its messages get no Trust and no owner "
-            "label; a text reply where a message was delivered needs no approval. Off (the "
-            "default), such an entry hears nobody. Entries without listen are unchanged "
-            "either way, and shared or relay connections keep the old rules. Only the owner "
-            "can change it. Takes effect after a restart.",
+            "Slack listening rules",
+            "When on, a Bot's Slack entry on its own app that holds listening rules (the "
+            "listen key: who may send direct messages, which channels, and mentions only or "
+            "all messages in each) hears as those rules say, and threads it was mentioned in "
+            "or posted in stay followed for 7 days. On an app two Bots share, each Bot's "
+            "rules decide which conversations go to it. Its messages get no Trust and no "
+            "owner label; a text reply where a message was delivered needs no approval. Off "
+            "(the default), such an entry hears nobody and its rules stay saved. Entries "
+            "without listen are unchanged either way; over the Slack relay listening rules "
+            "are not read and the entry hears nobody. Only the owner can change it. Takes "
+            "effect after a restart.",
             restart=True,
         ),
     )

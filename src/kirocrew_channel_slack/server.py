@@ -32,7 +32,8 @@ Environment (all set by the channel host):
 * ``CHANNEL_UI_KEYS``: JSON ``{key: label}``, the host's keys for the dashboard's
   own tools (``channel_list``); unset, there are none.
 * ``CHANNEL_ALLOW_SENDERS``: JSON ``{bot: [slack user id, ...]}``; deny by default.
-* ``CHANNEL_CONVERSATIONS``: shared servers only, JSON ``{bot: [conversation id, ...]}``;
+* ``CHANNEL_CONVERSATIONS``: shared servers, and one entry of several bots one of which
+  listening rules read, only; JSON ``{bot: [conversation id, ...]}``;
   an empty list takes conversations no bot lists. Unset leaves admission sender-only.
 * ``CHANNEL_LISTEN``: JSON ``{bot: listen}``, the bots read by their Slack listening
   rules (``kiro_crew.channel_host.listening``; set only while
@@ -485,9 +486,24 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     reply_only = env.get("SLACK_REPLY_ONLY") == "1"
     rules = _listen_rules(env, relay, set(allow))
     follows = Follows(state_dir / "follows.json" if state_dir else None, log=log)
+    #: On a shared server with a bot read by rules, the bots an event's conversation
+    #: goes to; None elsewhere.
+    router = _router(json_env(env, "CHANNEL_CONVERSATIONS"), rules) if rules else None
 
     def hears(bot: str, data: dict[str, Any]) -> bool:
-        """The one answer to whether *bot* hears *data* (``listening.hears``)."""
+        """The one answer to whether *bot* hears *data* (``listening.hears``): on a
+        shared server only a bot the conversation goes to, so the queue, the reply-only
+        grants and the follow marks never see another bot's conversation."""
+        learned = getattr(feed, "conv_types", None)
+        if not data.get("channel_kind") and isinstance(learned, dict):
+            # A row that named no kind (an ``app_mention`` first in a conversation):
+            # what this feed has learned of it since, from a typed message event.
+            # shortcut: a mention that reaches the queue before its typed copy in a
+            # conversation never seen reads as no kind (``listening.decide``: heard
+            # where the rules name the id, else a knock); a later mention is typed.
+            data = {**data, "channel_kind": learned.get(data.get("conversation_id"), "")}
+        if router is not None and bot not in router(data):
+            return False
         return (
             listening.hears(
                 frozenset(allow.get(bot, ())),
@@ -512,7 +528,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             if data.get("is_mention") == "true" or listening.place(data) == listening.DM:
                 follows.mark(bot, conv, key, listening.event_time(data), user)
             else:
-                follows.wrote(bot, conv, key, user)
+                follows.wrote(bot, conv, key, user, listening.event_time(data))
 
     # shortcut: kept in memory and rebuilt from the inbox's pending messages, so
     # after a restart the bot cannot edit or react on posts it made before it;
@@ -561,7 +577,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             json_env(env, "CHANNEL_CONVERSATIONS") if "CHANNEL_CONVERSATIONS" in env else None
         ),
         bot_hears=hears if rules else None,
-        route=_router(json_env(env, "CHANNEL_CONVERSATIONS"), rules) if rules else None,
+        route=router,
     )
     if relay:
         from kirocrew_channel_slack.relay_feed import RelayFeed
@@ -665,6 +681,18 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             cleared = {"blocks": []} if method == "chat.update" else {}
             return await api.web_call(method, may, **where, text=body["text"], **cleared)
 
+    def own(bot: str, conversation: str, ts: str, thread_id: str | None) -> None:
+        """The Bot posted message *ts*: it may edit and react on it, and under listening
+        rules its thread (*thread_id*, else the post's own) is followed from Slack's own
+        time for it."""
+        grants.own(bot, conversation, ts)
+        if bot in rules:
+            try:
+                at = float(ts)
+            except ValueError:
+                at = time.time()
+            follows.mark(bot, conversation, thread_id or ts, at)
+
     async def post(
         bot: str, conversation: str, text: str, fmt: str, thread_id: str | None = None
     ) -> list[str]:
@@ -694,10 +722,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
                     f"(message_ids {', '.join(ids)})"
                 ) from None
             ids.append(str(r.get("ts")))
-            grants.own(bot, conversation, ids[-1])
-            if bot in rules:
-                # The Bot's own post opens (or keeps) its thread for replies.
-                follows.mark(bot, conversation, thread_id or ids[0], time.time())
+            own(bot, conversation, ids[-1], thread_id)
         return ids
 
     fmt_help = (
@@ -882,7 +907,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
                 share_client, r["file_id"], conversation, thread_id
             )
         if r["message_id"]:
-            grants.own(bot, conversation, r["message_id"])
+            own(bot, conversation, r["message_id"], thread_id)
             if body.get("blocks"):
                 await format_comment(bot, conversation, r["message_id"], body)
         return r

@@ -47,6 +47,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useState } from 'react'
 import { Trans } from 'react-i18next'
+import { LISTEN_RULES_DOC, docSectionHref } from '../../utils/docsLink'
 import { ApiError } from '../../api/apiError'
 import { api } from '../../api/client'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -481,7 +482,13 @@ export function DevSwitchesSection() {
           <OwnerOnly action="config.security">
             <SettingsToggle
               label={i18nT('pages.settings.devSwitchesSection.slack_listen_rules')}
-              description={i18nT('pages.settings.devSwitchesSection.slack_listen_rules_effect')}
+              description={
+                <Trans
+                  i18nKey="pages.settings.devSwitchesSection.slack_listen_rules_effect"
+                  // eslint-disable-next-line jsx-a11y/anchor-has-content, jsx-a11y/control-has-associated-label
+                  components={{ docs: <a href={docSectionHref(LISTEN_RULES_DOC) ?? undefined} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline" /> }}
+                />
+              }
               descriptionBadge={badge(slackListenKey)}
               checked={saved[slackListenKey]}
               onChange={toggle(slackListenKey)}

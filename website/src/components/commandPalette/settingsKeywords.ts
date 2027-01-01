@@ -345,7 +345,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.file-and-page-updates-wait-safely-for-a-busy-chat': ['durable resource wakes', 'event service inbox', 'keep updates after restart'],
   'developer.messages-from-other-programs-wait-safely-for-a-busy-chat': ['webhook inbox', 'durable webhook messages', 'keep webhook messages after restart', 'queued webhook messages'],
   'developer.keep-a-chat-s-loops-running-through-a-restart': ['loops on schedule', 'nudge loop survives restart', 'monitor loop quiet time', 'autonudge schedule'],
-  'developer.slack-listening-rules-for-a-bot-s-own-connection': ['slack listen rules', 'who a bot hears', 'bot direct messages allowlist', 'mentions only or all messages', 'followed threads'],
+  'developer.slack-listening-rules': ['slack listen rules', 'who a bot hears', 'bot direct messages allowlist', 'mentions only or all messages', 'followed threads'],
   'developer.recheck-scheduled-messages-that-wait': ['wake-up permissions', 'scheduled message check', 'wake policy at claim', 'schedule policy check', 'governance check wake', 'cron capability at claim'],
   'developer.keep-waiting-messages-with-the-chat-s-scheduled-wake-ups': ['webhook wake inbox', 'webhook messages through the chat inbox', 'webhook messages with schedules'],
   'developer.send-a-recurring-message-missed-while-kiro-crew-was-stopped': ['missed minute at start', 'missed wake-up after restart', 'catch up missed schedule', 'late cron wake'],

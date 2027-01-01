@@ -2416,11 +2416,10 @@
       "guidable": true
     },
     {
-      "id": "developer.slack-listening-rules-for-a-bot-s-own-connection",
-      "label": "Slack listening rules for a Bot's own connection",
+      "id": "developer.slack-listening-rules",
+      "label": "Slack listening rules",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.slack_listen_rules",
-      "description": "A Bot's own Slack hears DMs and channels as its listening rules say. Takes effect after a restart.",
       "configKey": "channel_servers.slack_listen_rules",
       "searchWords": "slack listen rules, who a bot hears, bot direct messages allowlist, mentions only or all messages, followed threads",
       "guidable": true

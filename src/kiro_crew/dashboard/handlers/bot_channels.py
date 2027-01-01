@@ -135,12 +135,16 @@ def _payload(cfg: KiroCrewConfig, slug: str, bot: str) -> dict[str, Any]:
         server_listening,
         config_held(),
         config_held_by(),
+        relay=_slack_relay(cfg),
+        saved_on=getattr(getattr(cfg, "channel_servers", None), "slack_listen_rules", False)
+        is True,
     )
     for row in connections:
         if row["channel_type"] == "slack":
             row["senders"] = bot_sender_views(row["allow_senders"], row.get("owner_id") or "")
         if row.get("held_by"):
             row["held_by"] = _bot_label(cfg, row["held_by"])
+
     return {
         "preview": any(_preview_on(cfg, kind) for kind in bot_channels.CHANNEL_TYPES),
         # Whether a host runs: a save and a connection restart apply at once then.

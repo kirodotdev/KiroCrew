@@ -9,6 +9,7 @@ server against the fake Slack.
 from __future__ import annotations
 
 import copy
+import sys
 import time
 from typing import Any
 
@@ -206,7 +207,7 @@ def test_the_legacy_shape_keeps_today_s_sender_check() -> None:
 
 def _entry(bot: str = "momo", **grant: Any) -> dict[str, Any]:
     return {
-        "command": ["/usr/bin/python3", "-m", "kirocrew_channel_slack"],
+        "command": [sys.executable, "-m", "kirocrew_channel_slack"],
         "env": {"SLACK_BOT_TOKEN": "secret://t"},
         "channel_type": "slack",
         "bots": {bot: {"session": "s", **grant}},
@@ -379,6 +380,109 @@ def test_switch_off_rules_entries_neither_take_nor_block_a_legacy_bot() -> None:
     assert all(not b.allow_senders for b in alone.bots)
 
 
+# --- two Bots in one entry ---------------------------------------------------------
+
+_ALL = {"channel": "all", "hear": "all_messages"}
+_NAMED = {"channel": "C_NAMED", "hear": "all_messages"}
+
+
+def _one_entry(*raws: dict[str, Any]) -> dict[str, Any]:
+    """One ``channel_servers`` entry holding the bots of every *raws*."""
+    raw = copy.deepcopy(raws[0])
+    for other in raws[1:]:
+        raw["bots"].update(copy.deepcopy(other["bots"]))
+    for key, bot in raw["bots"].items():
+        bot.pop("session")
+        bot["bot"] = key.title()
+    return raw
+
+
+def _grouped(raw: dict[str, Any]) -> tuple[list[ServerSpec], dict[str, dict[str, Any]]]:
+    from kiro_crew.channel_host.grouping import group_servers
+
+    spec = parse_server("slack-pair", raw)
+    assert spec is not None
+    return group_servers([listen_rights.switched(spec, True)], lambda env: env)
+
+
+def test_one_entry_routes_a_named_channel_to_the_bot_that_names_it(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from kiro_crew.channel_host import host
+
+    raw = _one_entry(
+        _new_form("momo", channels=[_NAMED]),
+        _new_form("lego", dms="everyone", channels=[_ALL]),
+    )
+    run, state = _grouped(raw)
+    (spec,) = run
+    assert state == {}
+    assert spec.routes and not spec.shared and spec.name == "slack-pair"
+    assert _taker(spec, "C_NAMED") == ["momo"]
+    assert _taker(spec, "C_B") == ["lego"]
+    assert _taker(spec, "D1", "im") == ["lego"]
+    monkeypatch.setattr(host, "_gate_env", lambda: {})
+    env = host.ServerProcess(spec, tmp_path, dict)._child_env()
+    assert set(json.loads(env["CHANNEL_CONVERSATIONS"])) == {"momo", "lego"}
+
+
+@pytest.mark.parametrize(
+    ("momo", "lego", "code", "conversation"),
+    [
+        ({"channels": [_ALL]}, {"channels": [_ALL]}, "shared_all", ""),
+        ({"dms": "everyone"}, {"dms": ["U_ANA"]}, "shared_direct_messages", ""),
+        ({"channels": [_NAMED]}, {"channels": [_NAMED]}, "shared_conversation", "C_NAMED"),
+    ],
+)
+def test_one_entry_whose_bots_clash_is_refused_with_the_reason(
+    momo: dict[str, Any],
+    lego: dict[str, Any],
+    code: str,
+    conversation: str,
+    tmp_path: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from kiro_crew.bot_channels import connections_for
+    from kiro_crew.channel_host.settings import entry_fingerprint
+
+    raw = _one_entry(_new_form("momo", **momo), _new_form("lego", **lego))
+    with caplog.at_level("WARNING"):
+        run, state = _grouped(raw)
+    assert run == []
+    assert state["slack-pair"]["refused"] == code
+    assert "not started" in caplog.text
+    applied = {"slack-pair": entry_fingerprint(raw)}
+    for bot, mate in (("Momo", "Lego"), ("Lego", "Momo")):
+        (row,) = connections_for(
+            {"slack-pair": raw}, bot, bot.lower(), tmp_path, applied, shared=state
+        )
+        assert (row["refused"], row["refused_bot"], row["refused_second"]) == (code, mate, "")
+        assert row["refused_conversation"] == conversation
+        assert row["server"] == "slack-pair"
+
+
+def test_one_entry_of_old_lists_keeps_today_s_behaviour(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.channel_host import host
+
+    raw = _one_entry(
+        _entry("momo", allow_senders=["*"], allow_conversations=["C_NAMED"]),
+        _entry("lego", allow_senders=["*"]),
+    )
+    run, state = _grouped(raw)
+    (spec,) = run
+    assert state == {}
+    assert not spec.routes
+    # Older than listening rules: both hear the named channel, as on main.
+    assert _taker(spec, "C_NAMED") == ["momo", "lego"]
+    assert _taker(spec, "C_B") == ["lego"]
+    monkeypatch.setattr(host, "_gate_env", lambda: {})
+    assert "CHANNEL_CONVERSATIONS" not in host.ServerProcess(spec, tmp_path, dict)._child_env()
+
+
 # --- rights ------------------------------------------------------------------------
 
 
@@ -438,12 +542,27 @@ def test_a_token_only_save_keeps_listen() -> None:
     assert entry["bots"]["momo"]["allow_senders"] == []
 
 
-def test_a_sender_edit_drops_listen() -> None:
-    entry = _save(_stored(**RULES_GRANT), {"allow_senders": ["U_ANA"]})
-    grant = entry["bots"]["momo"]
-    assert "listen" not in grant and grant["allow_senders"] == ["U_ANA"]
-    # The placeholder stays: the edited Bot hears those senders in DMs only, never wider.
-    assert grant["allow_conversations"] == [listening.placeholder("momo")]
+@pytest.mark.parametrize("on", [True, False])
+@pytest.mark.parametrize(
+    "request_",
+    [
+        {"allow_senders": ["U_ANA"]},
+        {"add_senders": ["U_ANA"]},
+        {"remove_senders": ["U_ANA"]},
+        {"allow_conversations": ["C1"]},
+        {"add_conversations": ["C1"]},
+        {"remove_conversations": ["listen:momo"]},
+    ],
+)
+def test_a_list_edit_of_a_rules_entry_is_refused_switch_on_or_off(
+    on: bool, request_: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.bot_channels import ChannelRequestError
+
+    monkeypatch.setattr(listen_rights, "switch_on", lambda: on)
+    with pytest.raises(ChannelRequestError) as err:
+        _save(_stored(**RULES_GRANT), request_)
+    assert err.value.code == "listen_rules_kept"
 
 
 def test_a_save_refuses_listen_beside_a_sender_list() -> None:
@@ -492,3 +611,118 @@ def test_the_host_hands_the_server_rules_only_for_bots_read_by_them(
         assert "CHANNEL_LISTEN" not in env
     relayed = host.ServerProcess(listen_rights.off_relay(spec), tmp_path, dict)._child_env()
     assert "CHANNEL_LISTEN" not in relayed
+
+
+def test_the_switch_is_read_as_the_gateway_started(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard import dev_switches_at_start
+
+    monkeypatch.setattr(dev_switches_at_start, "_at_start", None)
+    assert listen_rights.switch_on() is False
+    on = SimpleNamespace(channel_servers=SimpleNamespace(slack_listen_rules=True))
+    dev_switches_at_start.record(on)
+    assert listen_rights.switch_on() is True
+
+
+def test_a_control_in_a_channel_all_covers_reaches_the_bot() -> None:
+    rules = listening.parse(_rules(channels=[{"channel": "all", "hear": "all_messages"}]))
+    stop = _data("C1", "U_STRANGER", kind="stop", thread="1.0")
+    assert listening.decide(rules, stop) == DELIVER
+    assert listening.decide(rules, {**stop, "channel_kind": ""}) == DROP
+
+
+@pytest.mark.parametrize(
+    ("channels", "mention", "bot", "verdict"),
+    [
+        ([{"channel": "G7", "hear": "mentions"}], True, False, DELIVER),
+        ([{"channel": "G7", "hear": "all_messages"}], True, False, DELIVER),
+        ([{"channel": "G7", "hear": "all_messages"}], False, False, DROP),  # only mentions
+        ([{"channel": "all", "hear": "all_messages"}], True, False, KNOCK),
+        ([{"channel": "all", "hear": "all_messages"}], False, False, DROP),
+        ("none", True, False, KNOCK),
+        ("none", True, True, DROP),  # a bot never knocks
+    ],
+)
+def test_a_mention_slack_named_no_kind_for(
+    channels: Any, mention: bool, bot: bool, verdict: str
+) -> None:
+    """An ``app_mention`` in a private channel names no kind: the id the owner named
+    hears its mentions, any other person's mention knocks, ``all`` never delivers it."""
+    rules = listening.parse(_rules("everyone", channels))
+    data = _data("G7", mention=mention, bot=bot, channel_kind="")
+    assert listening.decide(rules, data) == verdict
+
+
+def test_a_known_group_dm_follows_the_dm_rule_even_when_its_id_is_named() -> None:
+    rules = listening.parse(_rules(["U_ANA"], [{"channel": "G7", "hear": "all_messages"}]))
+    group = lambda user: _data("G7", user, mention=True, channel_kind="mpim")  # noqa: E731
+    assert listening.decide(rules, group("U_ANA")) == DELIVER
+    assert listening.decide(rules, group("U_BO")) == KNOCK
+    assert listening.decide(rules, {**group("U_ANA"), "is_mention": "false"}) == DROP
+
+
+def test_a_named_private_channel_routes_to_the_bot_that_names_it() -> None:
+    rules = _new_form("rulo", dms="everyone", channels=[{"channel": "G7", "hear": "mentions"}])
+    rest = _new_form("rest", channels=[{"channel": "all", "hear": "all_messages"}])
+    spec = _shared(rules, rest)
+    assert _taker(spec, "G7", "") == ["rulo"]
+    assert _taker(spec, "G8", "") == ["rest"]
+    assert _taker(spec, "G7", "mpim") == ["rulo"]  # the DM taker, by the kind
+
+
+def test_a_legacy_entry_keeps_today_s_list_edit() -> None:
+    entry = _save(_stored(allow_senders=["U_BO"]), {"add_senders": ["U_ANA"]})
+    assert entry["bots"]["momo"]["allow_senders"] == ["U_BO", "U_ANA"]
+
+
+def test_the_bots_page_read_says_whether_an_entry_holds_readable_rules(tmp_path: Any) -> None:
+    from kiro_crew.bot_channels import connections_for
+
+    rules = _new_form("momo", dms="everyone")
+    rules["bots"]["momo"]["bot"] = "Momo"
+    broken = copy.deepcopy(rules)
+    broken["bots"]["momo"]["listen"] = {"v": 1}
+    legacy = _entry("momo", allow_senders=["U_ANA"])
+    legacy["bots"]["momo"]["bot"] = "Momo"
+    for raw, want in ((rules, True), (broken, True), (legacy, None)):
+        raw["bots"]["momo"].pop("session", None)
+        rows = connections_for({"slack-momo": raw}, "Momo", "momo", tmp_path, {})
+        assert [r.get("listen_rules") for r in rows] == [want]
+        # The stand-in is never shown as a conversation.
+        assert all("listen:momo" not in r["allow_conversations"] for r in rows)
+
+
+@pytest.mark.parametrize(
+    ("on", "saved_on", "relay", "readable", "state"),
+    [
+        (True, True, False, True, "active"),
+        (False, False, False, True, "off"),
+        (False, True, False, True, "waiting"),
+        (True, True, True, True, "relay"),
+        (True, True, False, False, "unreadable"),
+    ],
+)
+def test_the_bots_page_read_says_whether_the_rules_are_read_now(
+    on: bool,
+    saved_on: bool,
+    relay: bool,
+    readable: bool,
+    state: str,
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew.bot_channels import connections_for
+
+    monkeypatch.setattr(listen_rights, "switch_on", lambda: on)
+    raw = _new_form("momo", dms="everyone")
+    raw["env"]["CHANNEL_REAL"] = "1"
+    raw["bots"]["momo"]["bot"] = "Momo"
+    raw["bots"]["momo"].pop("session")
+    if not readable:
+        raw["bots"]["momo"]["listen"] = {"v": 1}
+    (row,) = connections_for(
+        {"slack-momo": raw}, "Momo", "momo", tmp_path, {}, relay=relay, saved_on=saved_on
+    )
+    assert (row["listen_rules"], row["listen_state"]) == (True, state)
+    assert row["allow_conversations"] == []  # the stand-in shows nowhere

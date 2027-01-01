@@ -45,8 +45,8 @@ class Server:
     def __init__(self, mcp: Any, inbox: Any) -> None:
         self.mcp, self.inbox = mcp, inbox
 
-    def read(self, fake: FakeSlack) -> list[str]:
-        """Read every update the fake holds; the texts the Bot ``momo`` is shown."""
+    def read(self, fake: FakeSlack, bot: str = "momo") -> list[str]:
+        """Read every update the fake holds; the texts *bot* is shown."""
         want = len(fake.updates)
 
         async def go() -> None:
@@ -56,7 +56,7 @@ class Server:
                 tg.cancel_scope.cancel()
 
         anyio.run(go)
-        events, _ = self.inbox.visible("momo", 0)
+        events, _ = self.inbox.visible(bot, 0)
         return [e["data"]["text"] for e in events]
 
     def use(self, tool: str, **args: Any) -> Any:
@@ -70,6 +70,7 @@ def _start(
     monkeypatch: pytest.MonkeyPatch,
     listen: dict[str, Any] | None,
     senders: list[str] | None = None,
+    **extra: str,
 ) -> Server:
     from kirocrew_channel_slack import server as slack_server
     from kirocrew_channel_slack.server import create_server
@@ -93,6 +94,7 @@ def _start(
     }
     if listen is not None:
         env["CHANNEL_LISTEN"] = json.dumps({"momo": listen})
+    env.update(extra)
     mcp = create_server(env)
     ctx = SimpleNamespace(headers={"authorization": "Bearer ev"})
     anyio.run(lambda: mcp._tool_manager.get_tool("set_posting").fn(ctx, allowed=True))
@@ -228,3 +230,95 @@ def test_a_legacy_bot_beside_is_read_as_before(
     _post(fake, "C1", "U_ANA", "post")
     _post(fake, "C1", "U_BO", "other")
     assert server.read(fake) == ["dm", "post"]
+
+
+def test_a_shared_bot_is_shown_only_the_conversations_routed_to_it(
+    fake: FakeSlack, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rules = _rules(channels=[{"channel": "all", "hear": "all_messages"}])
+    server = _start(
+        fake,
+        tmp_path,
+        monkeypatch,
+        None,
+        CHANNEL_ACTION_KEYS=json.dumps({"act": "momo", "act2": "lego"}),
+        CHANNEL_EVENT_KEYS=json.dumps({"ev": "momo", "ev2": "lego"}),
+        CHANNEL_ALLOW_SENDERS=json.dumps({"momo": [], "lego": ["U_ANA"]}),
+        CHANNEL_CONVERSATIONS=json.dumps({"momo": ["listen:momo"], "lego": ["C_LEGO"]}),
+        CHANNEL_LISTEN=json.dumps({"momo": rules}),
+    )
+    _post(fake, "C_LEGO", "U_ANA", "for lego")
+    _post(fake, "C_REST", "U_ANA", "for momo")
+    assert server.read(fake) == ["for momo"]
+    assert server.read(fake, "lego") == ["for lego"]
+
+
+def test_the_author_of_a_plain_post_can_stop_after_the_channel_left_the_list(
+    fake: FakeSlack, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rules = _rules(channels=[{"channel": "all", "hear": "all_messages"}])
+    server = _start(fake, tmp_path, monkeypatch, rules)
+    root = _post(fake, "C1", "U_ANA", "do the thing")
+    assert server.read(fake) == ["do the thing"]
+    again = _start(fake, tmp_path, monkeypatch, _rules())
+    fake.stop("C1", "U_ANA", root["ts"])
+    fake.stop("C1", "U_STRANGER", root["ts"])
+    again.read(fake)
+    assert [e["data"]["user_id"] for e in again.inbox.stops("momo", 0)] == ["U_ANA"]
+
+
+def test_the_rust_build_is_not_run_for_listening_rules() -> None:
+    from kirocrew_channel_slack import __main__ as launcher
+
+    env = {"SLACK_RUST_SERVER": "1", "CHANNEL_LISTEN": json.dumps({"momo": _rules()})}
+    assert launcher.bundled_binary(env) is None
+
+
+def test_every_row_kind_carries_the_conversation_kind_the_feed_learned(tmp_path: Path) -> None:
+    from slack_sdk.web import WebClient
+
+    from kirocrew_channel_slack.socket_feed import SocketFeed
+
+    feed = SocketFeed("xapp-test", WebClient(token="xoxb-test"), "UBOT", tmp_path / "j.jsonl", 0)
+    feed.web = SimpleNamespace()  # type: ignore[assignment]
+    feed.conv_types = {"C1": "channel", "G1": "mpim"}
+    for key, kind, conversation in (
+        ("stop:1", "stop", "C1"),
+        ("interactive:1", "interactive", "G1"),
+        ("message:C1:1.0", "message", "C1"),
+        ("message:C9:1.0", "message", "C9"),
+    ):
+        feed.take(key, {"kind": kind, "conversation": conversation, "user": "U1", "ts": 1.0})
+    rows = [json.loads(line) for line in (tmp_path / "j.jsonl").read_text().splitlines()]
+    assert [r["message"].get("channel_type", "") for r in rows] == [
+        "channel",
+        "mpim",
+        "channel",
+        "",
+    ]
+
+
+def test_a_private_channel_the_owner_named_hears_its_mentions(
+    fake: FakeSlack, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Slack's docs: only ``app_mention`` arrives there, with no ``channel_type``
+    (the app hears no ``message.groups``); not tried on real Slack."""
+    rules = _rules(channels=[{"channel": "G7", "hear": "all_messages"}])
+    server = _start(fake, tmp_path, monkeypatch, rules)
+    _post(fake, "G7", "U_ANA", MENTION, channel_type="")
+    _post(fake, "G7", "U_ANA", "plain, no kind", channel_type="")
+    _post(fake, "G8", "U_ANA", f"unnamed {MENTION}", channel_type="")
+    assert server.read(fake) == [MENTION]
+
+
+def test_a_participant_s_later_writes_reach_the_file_at_least_hourly(tmp_path: Path) -> None:
+    from kirocrew_channel_slack.follows import Follows
+
+    follows = Follows(tmp_path / "follows.json", clock=lambda: 1_800_000_000.0)
+    start = 1_800_000_000.0 - 3 * 86400
+    follows.wrote("momo", "C1", "1.0", "U_ANA", start)
+    for minutes in range(0, 24 * 60, 50):  # replies less than an hour apart, for a day
+        follows.wrote("momo", "C1", "1.0", "U_ANA", start + minutes * 60)
+    saved = json.loads((tmp_path / "follows.json").read_text())
+    seen = saved["bots"]["momo"]["C1\t1.0"]["seen"]
+    assert seen >= start + 23 * 3600

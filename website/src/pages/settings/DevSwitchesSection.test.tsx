@@ -32,8 +32,8 @@ const DURABLE = { name: /File and page updates wait safely for a busy chat/ }
 const INBOX = { name: /Messages from other programs wait safely for a busy chat/ }
 const LOOPS = { name: /Keep a chat's loops running through a restart/ }
 const CLAIM = { name: /Recheck scheduled messages that wait/ }
-const LISTEN = { name: /Slack listening rules for a Bot's own connection/ }
-const LISTEN_EFFECT = "A Bot's own Slack hears DMs and channels as its listening rules say. Takes effect after a restart."
+const LISTEN = { name: /^Slack listening rules/ }
+const LISTEN_EFFECT = "On: a Bot with listening rules hears only what they allow. Off: it hears nobody; its saved rules are kept."
 const WAKE = { name: /Keep waiting messages with the chat's scheduled wake-ups/ }
 const MISSED = { name: /Send a recurring message missed while Kiro Crew was stopped/ }
 const PATROL = { name: /Resend work reports cut off by a Kiro Crew restart/ }
@@ -384,7 +384,7 @@ describe('DevSwitchesSection', () => {
     const listen = await screen.findByRole('switch', LISTEN)
     expect(listen).toHaveAttribute('aria-checked', 'false')
     expect(rowOf(listen)).toHaveAttribute('data-setting-key', 'channel_servers.slack_listen_rules')
-    expect(within(areaOf(listen)).getByText(LISTEN_EFFECT)).toBeInTheDocument()
+    expect(areaOf(listen).textContent).toContain(LISTEN_EFFECT)
     expect(within(areaOf(listen)).queryByTestId('restart-required-badge')).toBeNull()
     cleanup()
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ channel_servers: { slack_listen_rules: true } })
@@ -399,7 +399,7 @@ describe('DevSwitchesSection', () => {
     wrap(<DevSwitchesSection />)
     const listen = await screen.findByRole('switch', LISTEN)
     await waitFor(() => expect(listen).not.toHaveAttribute('aria-disabled'))
-    expect(within(areaOf(listen)).getByText(LISTEN_EFFECT)).toBeInTheDocument()
+    expect(areaOf(listen).textContent).toContain(LISTEN_EFFECT)
     expect(within(areaOf(listen)).queryByText(/Not in this edition/)).toBeNull()
     fireEvent.click(listen)
     await waitFor(() => expect(api.patchConfig).toHaveBeenCalledWith('channel_servers.slack_listen_rules', true))

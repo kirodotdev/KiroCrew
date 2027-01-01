@@ -48,6 +48,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from kiro_crew.channel_host import listen_rights
 from kiro_crew.channel_host.settings import (
     MAX_ALLOW_CONVERSATIONS,
     MAX_ALLOW_SENDERS,
@@ -57,7 +58,7 @@ from kiro_crew.channel_host.settings import (
     parse_server,
     valid_name,
 )
-from kiro_crew.channel_host.slack_relay import lacks_own_app, relay_carries
+from kiro_crew.channel_host.slack_relay import lacks_own_app, relay_carries, relay_entry
 
 #: ``managed_by`` on an entry this module wrote. An entry without it is a hand-written
 #: one: it is shown as such and never edited or removed from the Bots page.
@@ -526,6 +527,12 @@ def build_entry(
     )
     if carry:
         grant["listen"] = stored["listen"]
+    elif "listen" in stored:
+        # A sender or conversation edit would silently replace the Bot's listening
+        # rules with the legacy lists, the switch on or off: refused, nothing written.
+        raise ChannelRequestError(
+            "listen_rules_kept", "this Bot's Slack uses listening rules; change them instead"
+        )
     # Two edits that each remove one sender may leave none between them.
     if not grant["allow_senders"] and not (ct.senders_optional or senders_optional or carry):
         raise ChannelRequestError("missing_allow_senders", "allow_senders needs at least one id")
@@ -626,11 +633,9 @@ def refuse_shared_claims(
             return
         # Read as the host runs them: by listening rules while the switch it started
         # with is on, so two Bots' rules that take one conversation are refused too.
-        from kiro_crew.channel_host import listen_rights
-
         spec = parse_server(name, raw)
         if spec is not None:
-            spec = listen_rights.switched(spec, listen_rights.started_on)
+            spec = listen_rights.switched(spec, listen_rights.switch_on())
         bots[name] = resolve_grants([spec], cfg)[0].bots if spec is not None else ()
     # Only a clash of this entry's own: two other Bots' clash is theirs to fix, and
     # must not hold this save.
@@ -668,6 +673,30 @@ def _running(state_dir: Path, server: str, bot: str, listening: Callable[[str], 
     return listening(server) and runtime_file(state_dir, server, bot).is_file()
 
 
+def _listen_state(spec: Any, bot: object, relay: bool, saved_on: bool) -> str:
+    """Whether the host reads an entry's stored listening rules now: ``active``;
+    ``unreadable`` (refused by the parser); ``relay`` (a real Slack entry over the relay,
+    where they never run); ``waiting`` (the switch is saved on, the gateway started
+    with it off); ``off``. Only ``active`` hears anyone."""
+    readable = spec is not None and any(
+        sb.name == bot and sb.listen_read is not None for sb in spec.bots
+    )
+    if not readable:
+        return "unreadable"
+    if relay and relay_entry(spec):
+        return "relay"
+    if listen_rights.switch_on():
+        return "active"
+    return "waiting" if saved_on else "off"
+
+
+def _placeholder(grant: dict[str, Any], bot: object, conversation: object) -> bool:
+    """Whether *conversation* is the stand-in a rules entry stores for an older build."""
+    from kiro_crew.channel_host.listening import placeholder
+
+    return "listen" in grant and conversation == placeholder(str(bot))
+
+
 def connections_for(
     servers: dict[str, Any],
     bot: str,
@@ -679,6 +708,8 @@ def connections_for(
     listening: Callable[[str], bool] = lambda server: True,
     held: dict[str, str] | None = None,
     held_by: dict[str, str] | None = None,
+    relay: bool = False,
+    saved_on: bool = False,
 ) -> list[dict[str, Any]]:
     """What the Bots page shows for Bot *bot*: every entry given to it. Blocking.
 
@@ -692,7 +723,10 @@ def connections_for(
     but still runs the entry the host read, and an entry written by hand since is
     not that one, so neither the key file's age nor a clock says anything here.
     ``valid`` is whether the host takes this bot of the entry, ``real`` whether the
-    entry talks to the chat app itself (``CHANNEL_REAL=1``). ``denied`` is true
+    entry talks to the chat app itself (``CHANNEL_REAL=1``). An entry that stores
+    Slack listening rules (``listen``) also reads ``listen_rules`` true and
+    ``listen_state`` (:func:`_listen_state`; *relay* is the Slack transport, *saved_on*
+    the switch as saved now). ``denied`` is true
     for an entry the ``channels`` policy denied at that read (*denied*,
     ``boot.config_denied``): a restart does not start it, so it never reads as
     needing one.
@@ -761,7 +795,13 @@ def connections_for(
                 "allow_senders": [s for s in senders if isinstance(s, str)],
                 # The conversations the Bot listens in; empty is every conversation.
                 # Only a list the host took is returned: that one is within its bounds.
-                "allow_conversations": b.get("allow_conversations", []) if valid else [],
+                # A rules entry's placeholder (``listening.placeholder``) names no
+                # conversation, so the page never shows it as one.
+                "allow_conversations": (
+                    [c for c in b.get("allow_conversations", []) if not _placeholder(b, key, c)]
+                    if valid
+                    else []
+                ),
                 # The owner's own id on the app, "" when unset or not a string.
                 "owner_id": b.get("owner_id") if isinstance(b.get("owner_id"), str) else "",
                 "denied": name in denied,
@@ -772,6 +812,11 @@ def connections_for(
                 and not held_why
                 and (not current or not (refused or runs)),
             }
+            if "listen" in b:
+                # The entry stores listening rules: the page offers no list edit, which
+                # would replace them (``listen_rules_kept``). Absent for a legacy entry.
+                row["listen_rules"] = True
+                row["listen_state"] = _listen_state(spec, key, relay, saved_on)
             # The server's own word counts only for the entry the host applied, while
             # its server runs: a file an earlier run left says nothing about this one.
             status = (
@@ -801,8 +846,10 @@ def connections_for(
                 row["shared_with"] = list(group["with"])
                 row["direct_messages"] = str(group["direct"])
                 row["refused"] = refused
-                row["refused_bot"] = str(group["other"])
-                row["refused_second"] = str(group.get("second", ""))
+                # Two Bots of this one entry that clash: each names the other.
+                mate = (group.get("others") or {}).get(bot)
+                row["refused_bot"] = str(mate or group["other"])
+                row["refused_second"] = "" if mate else str(group.get("second", ""))
                 row["refused_conversation"] = str(group["conversation"])
             for field in ct.secrets if ct else ():
                 row[f"has_{field.id}"] = str(env.get(field.env, "")).startswith("secret://")

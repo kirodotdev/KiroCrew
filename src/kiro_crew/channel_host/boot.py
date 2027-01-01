@@ -606,8 +606,7 @@ async def _start_channel_host(
     from kiro_crew.channel_host import listen_rights
 
     #: ``channel_servers.slack_listen_rules`` as this gateway started (restart only).
-    listen_on = getattr(cfg, "slack_listen_rules", False) is True
-    listen_rights.started_on = listen_on
+    listen_on = listen_rights.switch_on()
     from kiro_crew.channel_host.slack_relay import relay_entry
     from kiro_crew.config.sections_slack import SLACK_TRANSPORT_RELAY
 
@@ -971,12 +970,12 @@ async def _start_channel_host(
 
     def takes(server: str, bot: str, conversation: str, event_id: str = "", kind: str = "") -> bool:
         """Whether *bot* takes an event from *conversation* (of Slack ``channel_type``
-        *kind*): its own list or rules, or on a shared server the one bot it goes to."""
+        *kind*): its own list or rules, or on a routing server the one bot it goes to."""
         spec = judged[server]
         if spec.takes(bots[(server, bot)], conversation, kind):
             return True
         if (
-            spec.shared
+            spec.routes
             and event_id
             and unclaimed.get(server) != event_id
             and not any(spec.takes(b, conversation, kind) for b in spec.bots)
@@ -1246,20 +1245,22 @@ async def _start_channel_host(
     async def conversation_ok(member: str, conversation: str) -> bool:
         return await asyncio.to_thread(conversation_permitted, member, conversation)
 
-    async def may_stop(server: str, bot: str, conversation: str) -> bool:
+    async def may_stop(server: str, bot: str, conversation: str, kind: str = "") -> bool:
         member = members.get(server)
         if member is None or not await asyncio.to_thread(permitted, member):
             return False
         # A Stop checks whether the receiving bot takes the conversation, as it reads
         # now. Read after the wait above, with no wait before its use.
-        if (server, bot) not in bots or not takes(server, bot, conversation):
+        if (server, bot) not in bots or not takes(server, bot, conversation, "", kind):
             return False
         # A Stop from a conversation the posture does not list is dropped, as a
         # message from it is.
         return await conversation_ok(member, conversation)
 
-    async def stop(server: str, bot: str, session_key: str, conversation: str) -> None:
-        if await may_stop(server, bot, conversation):
+    async def stop(
+        server: str, bot: str, session_key: str, conversation: str, kind: str = ""
+    ) -> None:
+        if await may_stop(server, bot, conversation, kind):
             await stop_session(lambda: orch.dashboard_state, session_key)
 
     async def permitted_now(server: str) -> bool:
