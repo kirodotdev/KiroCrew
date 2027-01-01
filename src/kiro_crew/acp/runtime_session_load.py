@@ -290,7 +290,7 @@ async def load_session(
     if not self._can_load_session:
         raise AcpRuntimeError("Backend does not advertise session/load support")
     if runtime_fabric_on():
-        from kiro_crew.acp import abandoned_load_fabric  # noqa: PLC0415
+        from kiro_crew.acp import abandoned_load_fabric, load_replay_fabric  # noqa: PLC0415
 
         await abandoned_load_fabric.wait_closed(self, resume_sid)
     # A Bot chat's load (``current_start_key``) first waits out a close of an
@@ -765,6 +765,9 @@ async def load_session(
         # Parked before its close, unless a refused load took it out of the start agent since.
         if getattr(before_send, "parked", False) and not crew_web_port:
             parking = None
+        load_params, parking = load_replay_fabric.last_turn_only(
+            self.acp_backend, load_params, parking, must_exist=require_replay
+        )
     budget = await self._session_start_budget()
     _add_start_phase(phases, "session_load.compose", compose_t0)
     _merge_start_phases(phases, compose_steps)
@@ -866,6 +869,8 @@ async def load_session(
             # queue; close the window for both if it bites.
             kas_registry_loopback.forget(pid=self.pid, session_id=resume_sid)
 
+    if runtime_fabric_on():
+        replayed_turn_frames += load_replay_fabric.older_entries(resp)
     if require_replay and not replayed_turn_frames:
         # Free the resident session but keep its stored record: on KAS the
         # teardown verb deletes the record, and a refusal that was wrong would

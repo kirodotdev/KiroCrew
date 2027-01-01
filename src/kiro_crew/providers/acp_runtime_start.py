@@ -868,6 +868,11 @@ async def _load_session_with_retry(
                 )
                 if isinstance(exc, AcpResumeNotRestored):
                     self._resume_refused_sid = resume_sid
+                elif runtime_fabric_on():
+                    from kiro_crew.acp.load_replay_fabric import no_record  # noqa: PLC0415 -- on
+
+                    if no_record(exc, resume_sid):
+                        self._resume_refused_sid = resume_sid
                 return None
             if not runtime.is_alive():
                 logger.warning(
