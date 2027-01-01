@@ -222,8 +222,11 @@ jobs:
           KIROCREW_HOME: ${{ env.BENCH_BASE }}/crew
           KIRO_HOME: ${{ env.BENCH_BASE }}/kiro
           TMPDIR: ${{ env.BENCH_BASE }}/tmp
+          PYTHONPATH: ${{ github.workspace }}/test/perf/tool_concurrency/probe
         run: |
           set -o pipefail
+          export BENCH_PROBE_OUT="$BENCH_BASE/out/probe"
+          mkdir -p "$BENCH_PROBE_OUT"
           result="$BENCH_BASE/out/result-${{ matrix.run }}.json"
           echo "cores $(nproc); load $(cut -d' ' -f1-3 /proc/loadavg)"
           .venv/bin/python test/perf/tool_concurrency/bench.py \
@@ -231,6 +234,7 @@ jobs:
             --member slack-bench --store member-slack-bench \
             --models "$BENCH_BASE/crew/models" --index-mode on \
             --shapes per-session --levels 1,5,20 \
+            --tools nothing_to_do,local_knowledge_search \
             --out "$result" 2>&1 | tee "$BENCH_BASE/out/bench-${{ matrix.run }}.log"
           echo "load after $(cut -d' ' -f1-3 /proc/loadavg)"
           if [ ! -s "$result" ]; then
