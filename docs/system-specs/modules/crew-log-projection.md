@@ -1511,6 +1511,29 @@ baseline: [`rfc-crew-log-wake`, amendment 2026-10-02](../../request-for-change/r
 records the decision that the eager folder only folds and publishes, and consumers
 subscribe.
 
+With the runtime fabric on, the publisher holds no slot subscription while no owner tab is
+open, because a pushed board would reach nobody; every other subscriber keeps its own. The
+folder then skips each slot cell nobody subscribes to, as it does beside tabs that route by
+watch set. A tab that opens is subscribed as above and reads each fold from where it
+stands.
+
+While no open tab watches a board, a skip leaves neither that reader nor the next process
+`read_budget.K` records or more of one log (`crew_log/unwatched_folds_fabric.py`; beside a
+tab that watches one, a cell nobody subscribes to is left to its reader). The folder folds a
+cell nobody subscribes to:
+
+- with nothing to go on from, at the first entry that moves it. A first fold reads the
+  whole log, and a gateway starts a child process for it once the log has
+  `checkpoint.MIN_ADVANCE_ENTRIES` records. `workstreams` and a worker's own cell, which
+  every session's opener moves, wait until the slot's one log has K/2 records, so a shorter
+  session costs neither, and then any entry folds them;
+- held, when its next savepoint is due, and at the first entry of every later log of the
+  slot, so what a reader decodes does not grow with the logs the slot has had.
+
+A worker's own cell is folded for itself, never through its creator's `workers` board. One
+cold part makes that whole board cold, and a cold `workers` goes to a child process by the
+length of the creator's log.
+
 **The `work` fold also publishes a delta.**
 [`rfc-fold-delta-push`](../../request-for-change/rfc-fold-delta-push.md) section 4
 splits the work. A `work` `FoldAdvanced` carries `kind` (`delta` or `snapshot_needed`),

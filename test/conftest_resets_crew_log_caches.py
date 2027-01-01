@@ -37,7 +37,10 @@ _MAPS = {
 }
 
 #: Module -> the scalar memos, ``None`` until a function stores a computed value.
-_MEMOS = {"kiro_crew.crew_log.read": ("_PROJECTED",)}
+_MEMOS = {
+    "kiro_crew.crew_log.read": ("_PROJECTED",),
+    "kiro_crew.crew_log.unwatched_folds_fabric": ("_unwatched",),
+}
 
 
 @per_test_guard

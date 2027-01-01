@@ -897,6 +897,15 @@ def _fold_batch(
             # render would be for no one. The read path folds it when someone reads.
             continue
         _advance(slot, name)
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.crew_log import unwatched_folds_fabric  # noqa: PLC0415 -- on only
+
+        # While no open tab watches a board, some of the cells skipped above are folded all
+        # the same, so that no reader finds one more than a read's budget behind.
+        for slot, name in unwatched_folds_fabric.owed(work, newest):
+            _advance(slot, name)
     # Every woken unit, once: its session folds share one pass over its one file, and
     # ``status`` and ``class`` read every type, so any wake moves at least one of them.
     for unit_id, seq in newest.items():

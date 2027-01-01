@@ -1057,6 +1057,10 @@ class CrewLogPublisher:
         except Exception:
             logger.debug("fold watch routing could not be read", exc_info=True)
             return None
+        if runtime_fabric_on() and not legacy and not capable:
+            # No tab is open, so a pushed board would reach nobody. The tab that opens
+            # reads each fold from where it stands.
+            return frozenset()
         if legacy or not capable:
             return None
         return self._expand_boards(watched)
@@ -1184,6 +1188,12 @@ class CrewLogPublisher:
             # A delta base (a whole board render) is held only for a board some tab
             # that applies deltas watches. Narrowed or widened with the watch sets.
             crew_log_bus.set_delta_boards(delta_boards)
+            if runtime_fabric_on():
+                from kiro_crew.crew_log import (  # noqa: PLC0415 -- on only
+                    unwatched_folds_fabric,
+                )
+
+                unwatched_folds_fabric.set_unwatched(boards == frozenset())
         for dispose in removed:
             dispose()
 
