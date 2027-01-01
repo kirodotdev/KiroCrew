@@ -521,8 +521,9 @@ the agent's own engine would be sent, and no other
 tool the agent reaches. Reach is the spec's `tools` read by the engine's own matcher, never
 a server's name, and takes in every agent the spec's sub-agent tool may start there. An
 agent file that cannot be read, or a `*`, reaches everything, so only its own list fits.
-A chat is therefore shown the tools its own engine would show it, whoever spoke first after
-a restart: a conductor and an ordinary chat, whose job tools differ, run on two engines.
+A chat is therefore shown the tools its own engine would show it, on every engine it wakes
+on and whoever spoke first after a restart: a conductor and an ordinary chat, whose job
+tools differ, run on two engines.
 
 - **Groups.** The user's installed agents are split by that rule into groups whose joined
   list fits every member (`groups`), in a fixed order that names no agent. An agent that
@@ -551,6 +552,12 @@ a restart: a conductor and an ordinary chat, whose job tools differ, run on two 
   removed makes another joined list, and engines on the earlier one serve on. A spec that
   mounts no tool, and an app's agent in a required run, which runs without the loader, keep
   their own agent and spec keyed.
+- **A conductor another session opened.** Its list also holds `work_report`, the tool it
+  hands its result in with (`_report_tool`), so such conductors share an engine with each
+  other and not with one a person opened. Who opened a chat is read from its tab
+  (`person_chats_fabric.is_dispatched_chat`, asked by session key through the lease table).
+  The answer holds for the chat's whole life, a restart and a reopen from history included:
+  the service refuses a conversation whose requests open with other tools than it began with.
 - **Checked where it is used.** The fit is asked on the spec as it stands before the
   placement, after it, and at the handshake. A founder whose spec moved in between sends its
   own list. An engine sent anything but its key, in either direction, is closed to joins.

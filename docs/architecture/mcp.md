@@ -8414,6 +8414,13 @@ the agent's spec mounts on `toolSearch.neverDefer` for a spec that grants
 | `kirocrew-conductor`, `kirocrew-ledger-conductor`, `kirocrew-team-lead` | the thirteen above and `work_brief` | 9,150 |
 | a custom agent (`CUSTOM_AGENT_JOB_TOOLS`) | `spawn_run`, `spawn_sub_agents`, `spawn_status`, `mcp_server_wait` | 3,050 (`CUSTOM_AGENT_JOB_TOOL_BUDGET`) |
 
+With the Runtime Fabric on, a chat of a conductor whose row names `work_brief` also keeps
+`work_report` up front when another session opened it
+(`acp/kas_deferral_share_fabric._report_tool`), 971 schema tokens a request. It works on an
+item of that session's board and hands its result in with that tool, at the end, when the
+request that loads a tool resends the whole conversation. A conductor a person or a cron
+opened seldom has an item to report on and keeps its row.
+
 A desktop agent chat (Ask Kiro Crew) keeps `DESKTOP_CHAT_TOOLS` loaded beside its agent's
 row: the eleven `computer_*` tools and the five session and drawing tools only that chat is
 given, of those its spec mounts (`desktop_chat_tool_ids`, budget 5,200). The handshake adds

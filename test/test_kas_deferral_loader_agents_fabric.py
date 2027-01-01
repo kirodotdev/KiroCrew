@@ -469,6 +469,60 @@ class TestOtherAgents(_Shipped):
         assert len(passes) == 1
 
 
+class TestAConductorAnotherSessionOpened(_Shipped):
+    """It works on an item of that session's board: it reads the item with ``work_brief``,
+    up front for every conductor that may have one, and hands its result in with
+    ``work_report``."""
+
+    _REPORT = "kirocrew-work::work_report"
+    _TAKE_AN_ITEM = [_CONDUCTOR, "kirocrew-ledger-conductor", "kirocrew-team-lead"]
+
+    def _opened(self, *numbers: int) -> None:
+        """The chats of these numbers are ones a session opened."""
+        keys = {_key(n) for n in numbers}
+        runtime_ownership.table().dispatched_chats = keys.__contains__  # type: ignore[attr-defined]
+
+    @pytest.mark.parametrize("root_first", [True, False])
+    def test_it_sees_the_report_tool_and_the_one_a_person_opened_does_not(self, root_first):
+        mains = {agent: self.on_main(agent) for agent in self._TAKE_AN_ITEM}
+        self._opened(2, 3, 4)
+
+        async def go() -> None:
+            chats = [(_CONDUCTOR, 1), *zip(self._TAKE_AN_ITEM, (2, 3, 4))]
+            on = {
+                n: await self.open(agent, _key(n))
+                for agent, n in (chats if root_first else chats[::-1])
+            }
+            assert on[2] is on[3] is on[4] is not on[1]
+            assert self.shown(_CONDUCTOR, on[1]) == mains[_CONDUCTOR]
+            for agent in self._TAKE_AN_ITEM:
+                assert self.shown(agent, on[2]) == mains[agent] | {self._REPORT} != mains[agent]
+
+        asyncio.run(go())
+
+    def test_no_other_agent_sees_more_for_having_been_opened_by_a_session(self):
+        others = [agent for agent in _SHIPPED if agent not in self._TAKE_AN_ITEM]
+        mains = {agent: self.on_main(agent) for agent in others}
+        self._opened(*range(1, len(others) + 1))
+
+        async def go() -> None:
+            for agent in others:
+                assert self.shown(agent, await self.open(agent)) == mains[agent], agent
+
+        asyncio.run(go())
+
+    def test_an_engine_no_chat_joins_is_told_it_too_and_main_never(self):
+        self._opened(1)
+        main = self.on_main(_CONDUCTOR)
+        alone = asyncio.run(self.told(_CONDUCTOR, _key(1)))
+        assert self.shown(_CONDUCTOR, alone) == main | {self._REPORT} != main
+
+    def test_an_operators_own_list_stays_the_whole_list(self):
+        self.mp.setenv(MANDATORY_MCPS_ENV, "")
+        self._opened(1)
+        assert self.shown(_CONDUCTOR, asyncio.run(self.open(_CONDUCTOR))) == set()
+
+
 @pytest.fixture(autouse=True)
 def _no_installed_agent_of_this_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """No project agent of the folder the tests run in."""

@@ -319,6 +319,8 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         #: Whether a session key's chat is a person's (``dashboard.person_chats_fabric``);
         #: None until a dashboard binds it.
         self.person_chats: Callable[[str], bool] | None = None
+        #: Whether another session opened a session key's chat (the same module).
+        self.dispatched_chats: Callable[[str], bool] | None = None
         #: Whether leaving its engine now would end work a session key's session holds
         #: (``session_hibernate.holds_live_work``); None until a dashboard binds it.
         self.live_work: Callable[[str], Awaitable[bool]] | None = None
@@ -329,6 +331,10 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
     def is_person_chat(self, session_key: str) -> bool:
         """Whether *session_key* is a chat a person opened, whatever turn starts it now."""
         return self.person_chats is not None and self.person_chats(session_key)
+
+    def is_dispatched_chat(self, session_key: str) -> bool:
+        """Whether *session_key* is a chat another session opened."""
+        return self.dispatched_chats is not None and self.dispatched_chats(session_key)
 
     # -- writes --
 

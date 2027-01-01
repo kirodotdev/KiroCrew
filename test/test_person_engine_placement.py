@@ -236,3 +236,43 @@ def test_a_worker_reopened_from_history_is_still_not_a_persons_chat():
     assert is_person_chat(slot)
     slot._saved_created_by = "chat-lead"
     assert not is_person_chat(slot)
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")  # the lease table that asks is the fabric's
+@pytest.mark.parametrize(
+    ("fields", "dispatched"),
+    [
+        ({"_created_by": "chat-9-9"}, True),
+        ({"_created_by": "chat-9-9", "_saved_created_by": "chat-9-9"}, True),
+        ({"_created_by": "unverified:creator", "_saved_created_by": "chat-9-9"}, True),
+        ({"_saved_created_by": "chat-9-9"}, True),
+        ({}, False),
+        ({"_created_by": "unverified:creator"}, False),
+        ({"_created_by": "unverified:creator", "_saved_created_by": "unverified:creator"}, False),
+        ({"_created_by": "cron:job-1"}, False),
+        ({"_saved_created_by": "cron:job-1"}, False),
+        ({"_created_by": "chat-9-9", "linked_session_key": "cron:job-1"}, False),
+    ],
+    ids=[
+        "a_session_opened_it",
+        "after_a_restart",
+        "after_one_that_could_not_confirm_it",
+        "reopened_from_history",
+        "a_persons_chat",
+        "handed_to_a_manager_and_reopened",
+        "that_one_after_a_restart",
+        "a_script_cron_opened_it",
+        "a_script_crons_reopened",
+        "runs_on_a_cron",
+    ],
+)
+def test_the_table_knows_which_chats_another_session_opened(fields, dispatched):
+    """One answer for a chat's whole life: the service refuses a conversation whose requests
+    open with other tools than the ones its signed blocks were made under."""
+    from kiro_crew.dashboard import person_chats_fabric
+
+    assert table().is_dispatched_chat(_KEY) is False, "no dashboard is bound yet"
+    tabs = _Tabs(**fields)
+    person_chats_fabric.bind(tabs)  # type: ignore[arg-type]
+    assert table().is_dispatched_chat(_KEY) is dispatched
+    assert table().is_dispatched_chat("slack:dm:U1") is False

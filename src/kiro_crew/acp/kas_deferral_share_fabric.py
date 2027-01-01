@@ -31,12 +31,13 @@ import logging
 import threading
 from collections.abc import Callable, Collection, Iterable, Iterator
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache, partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final, TypeVar, cast
 
+from kiro_crew import runtime_ownership
 from kiro_crew.acp import chat_runtime_sharing_fabric, kas_engine_loader
 from kiro_crew.acp.types import ACP_BACKEND_KAS
 from kiro_crew.agent_sdk.tool_search import (
@@ -53,6 +54,7 @@ from kiro_crew.agent_sdk.tool_search import (
 
 if TYPE_CHECKING:
     from kiro_crew.agent_sdk.tool_search import ToolSearchSettings
+    from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +70,10 @@ LOADER: Final = "loader"
 DEFERS: Final = "defers"
 DIRECT: Final = "direct"
 _EVERYTHING: Final = ("*",)
+#: A conductor that a session may have given an item looks with the first, so it is up front
+#: in each of its chats. In a chat a session opened it reports on the item with the second.
+_READS_ITEM: Final = "kirocrew-work::work_brief"
+_REPORTS_ITEM: Final = "kirocrew-work::work_report"
 
 
 @dataclass(frozen=True)
@@ -166,16 +172,18 @@ def founding(keyed: str) -> Iterator[None]:
 def list_to_send(runtime: Any, spec: dict[str, Any] | None, own: list[str]) -> list[str]:
     """The ``neverDefer`` *runtime*'s handshake sends: the list it is founded under when that
     still fits *spec*, else *own*, which closes the engine to joins. Blocking."""
-    keyed = _FOUNDING.get()
+    keyed, session_key = _FOUNDING.get(), runtime._founder_session_key or ""
     if not spec:
         return own
+    patterns = _patterns(runtime._agent, spec)
+    own = [*own, *_report_tool(own, patterns, session_key)]
     kind = _kind(runtime._tool_search, spec, runtime.defers_mcp_tools)
     if not keyed.startswith(f"{SURFACE_PREFIX}{kind}:"):
         return own
     listed = _listed(keyed)
-    reads = _Reads(runtime._work_dir, runtime._founder_session_key or "")
-    reach = (*_patterns(runtime._agent, spec), *_targets(runtime._agent, spec, reads))
-    return sorted(listed) if Surface(kind, frozenset(own), reach).fits(listed) else own
+    targets = _targets(runtime._agent, spec, _Reads(runtime._work_dir, session_key))
+    mine = Surface(kind, frozenset(own), (*patterns, *targets))
+    return sorted(listed) if mine.fits(listed) else own
 
 
 def surface_of(runtime: Any) -> str:
@@ -510,7 +518,9 @@ def _surface(
     kind = _kind(tool_search, spec, defers)
     targets = _targets(agent, spec, asked)
     if reads is None:
-        return _made(agent, spec, added, kind, targets, asked)
+        mine = _made(agent, spec, added, kind, targets, asked)
+        report = _report_tool(mine.own, _patterns(agent, spec), session_key)
+        return replace(mine, own=mine.own.union(report))
     declared = spec.get("mcpServers")
     servers = sorted(declared) if isinstance(declared, dict) else []
     made_from = (
@@ -595,6 +605,16 @@ def _own_list(
     if added:
         return custom_agent_never_defer_ids(spec, tools, added)
     return sorted({*loaderless_never_defer_ids(spec, tools), *session_server_job_ids(agent, spec)})
+
+
+def _report_tool(own: Collection[str], patterns: Iterable[str], session_key: str) -> list[str]:
+    """``work_report``, for the chat of a conductor another session opened: it hands its
+    result in with it, and behind the loader the load resends the whole conversation. Any
+    other conductor seldom needs it, and its definition is a tenth of their list."""
+    if _READS_ITEM not in own or _REPORTS_ITEM in own:
+        return []
+    leases = cast("FabricRuntimeOwnership", runtime_ownership.table())
+    return reached(patterns, [_REPORTS_ITEM]) if leases.is_dispatched_chat(session_key) else []
 
 
 def _patterns(agent: str, spec: dict[str, Any]) -> tuple[str, ...]:
