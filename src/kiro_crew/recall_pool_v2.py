@@ -455,7 +455,8 @@ class StorePool:
         pool's own ceiling (the explicit recall API shares the pool). Every caller
         that has to wait is counted before the pool grows, so a cold burst asks
         for the configured capacity instead of leaving waiters stuck behind the
-        first children.
+        first children. The target is busy children plus waiting callers:
+        :meth:`grow` already counts the children still starting against it.
         """
         limit = self.ceiling if ceiling is None else max(1, min(ceiling, self.ceiling))
         deadline = _now() + max(0.0, wait)
@@ -466,9 +467,7 @@ class StorePool:
             if self._idle:
                 return self._take_locked()
             self._waiting += 1
-            wanted = min(
-                limit, max(start_children, len(self._busy) + self._starting + self._waiting)
-            )
+            wanted = min(limit, max(start_children, len(self._busy) + self._waiting))
         try:
             self.grow(wanted)
             with self._cond:
@@ -954,6 +953,10 @@ def offload(tier: Any, kind: str, args: dict[str, Any]) -> str | None:
             "A context recall child reported an error (%s); reading here",
             frame.get("message"),
         )
+        return None
+    if _space_stale(tier):
+        # As in :func:`in_child`: the embedding model moved while the child read,
+        # which a child cannot see, so the gateway reads this one again itself.
         return None
     recall_pool._replay_records(frame)
     uses = frame.get("uses")
