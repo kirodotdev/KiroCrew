@@ -171,6 +171,16 @@ EDITS = (
             'b>=e&&i("kas.eventLoop.delay",{maxMs:',
         ),
     ),
+    # Every tool of every MCP server in every chat gets a check of its own for its arguments.
+    # All of them accept any object, and making one takes longer than the rest of the tool.
+    EngineEdit(
+        "argument-check-shared",
+        find="schema:e.inputSchema,validationSchema:",
+        put="schema:e.inputSchema,validationSchema:__kiroCrew.anyArguments??=",
+        needs=(
+            ".object({}).passthrough(),tags:[`@${e.serverName}/${e.toolName}`,`@${e.serverName}`,",
+        ),
+    ),
 )
 
 _PRELOAD = """'use strict';

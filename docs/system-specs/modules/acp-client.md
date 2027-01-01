@@ -8946,6 +8946,7 @@ while Node loads it. The installed file stays as it is. Each row of `EDITS` is o
 | `model-connection-kept` | a model request (`/v1/responses`) that goes through no proxy gets Node's default agent, which closes a connection after 5 idle seconds, so nearly every message first waits for a new one | the connection is kept for 240 idle seconds, and asked before a message goes over it |
 | `garbage-returned-when-quiet` | V8 collects the garbage of a burst of turns once the engine is quiet, but not after every burst, and then the engine keeps it | an engine that has been quiet for a minute and holds 80 MiB more than the least since the last time collects once and gives the memory back |
 | `delay-timer-off` | a timer of 20 ms measures how late the event loop runs, so an idle engine wakes 50 times a second | the timer is never started |
+| `argument-check-shared` | every tool of every MCP server in every chat builds a check of its own for its arguments, and all of them accept any object | one check serves them all |
 
 A row is in force only when the file has the text it replaces, and every other text that makes
 the change mean the same, exactly once. Otherwise the engine runs that spot as shipped, as it

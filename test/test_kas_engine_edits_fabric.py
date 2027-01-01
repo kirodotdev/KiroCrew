@@ -52,16 +52,18 @@ def _texts(edit: EngineEdit) -> tuple[str, ...]:
 #: The stand-in. It plays what the file it is given holds and prints what came of it: the messages
 #: a history's context holds and how many copies that took, and the same for a context that held
 #: two messages before; what two searches of a tool index answer and how often it was built before
-#: and after each; what each chat sent while its servers changed; how long the agent of each model
-#: request keeps an idle connection; at which of its looks, one every 10 s, the engine collected
-#: its garbage; what it logs of an event loop that was late.
+#: and after each; what three MCP tools are made of, how many checks of their arguments were made
+#: and how many they have; what each chat sent while its servers changed; how long the agent of
+#: each model request keeps an idle connection; at which of its looks, one every 10 s, the engine
+#: collected its garbage; what it logs of an event loop that was late.
 _ENGINE = Template("""
 import { readFileSync } from 'node:fs';
 import { setImmediate as turn } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 const a = () => undefined;
 const input = JSON.parse(readFileSync(process.argv[2], 'utf8'));
-const out = { contexts: [], copies: [], built: [], sent: [], kept: [], collected: [], late: [] };
+const out = { contexts: [], copies: [], built: [], checks: [] };
+Object.assign(out, { sent: [], kept: [], collected: [], late: [] });
 
 let copies = 0, built = 0;
 const Message = class t { static { a$message'made';
@@ -97,6 +99,15 @@ for (const texts of [undefined, ['a handed text']]) {
   out.contexts.push(tools.search('a'), tools.search('file'), Object.keys(tools));
   out.built.push(built);
 }
+
+let checks = 0;
+const E = { object: (shape) => { checks += 1; return { passthrough: () => ({ shape, any: true }) }; } };
+const Tool = class { constructor(made) { Object.assign(this, made); } };
+const McpTool = class extends Tool { constructor(e) { super({ ${schema}E${tagged} 'mcp'] }); } };
+const made = ['read', 'write', 'run'].map((toolName) =>
+  new McpTool({ serverName: 'disk', toolName, inputSchema: { of: toolName } }));
+out.contexts.push(made);
+out.checks.push(checks, new Set(made.map((tool) => tool.validationSchema)).size);
 
 // A clock of this script's own: it stands still until a timer or a change is due.
 let clock = 0;
@@ -228,12 +239,13 @@ process.stdout.write(JSON.stringify(out) + '\\n');
 
 
 def _engine_source() -> str:
-    history, index, servers, model, garbage, delay = EDITS
+    history, index, servers, model, garbage, delay, check = EDITS
     texts = {"history": history.find, "servers": servers.find}
     texts |= dict(zip(("index", "filled", "searched"), _texts(index), strict=True))
     texts |= dict(zip(("posted", "reset", "again"), _texts(model), strict=True))
     texts |= dict(zip(("closes", "made", "active", "turns"), _texts(garbage), strict=True))
     texts |= dict(zip(("enabled", "stalled", "delayed"), _texts(delay), strict=True))
+    texts |= dict(zip(("schema", "tagged"), _texts(check), strict=True))
     names = ("context", "with_messages", "dedupe", "copied", "message")
     texts |= dict(zip(names, history.needs, strict=True))
     texts |= dict(zip(("status_of", "merged", "listed", "connecting"), servers.needs, strict=True))
@@ -362,6 +374,7 @@ def test_the_changed_engine_answers_the_same_with_the_repeated_work_gone(run, tm
     # Built at once twice as shipped; with the change, by the first search of each index.
     assert shipped.out["built"] == [1, 1, 2, 2]
     assert changed.out["built"] == [0, 1, 1, 2]
+    assert (shipped.out["checks"], changed.out["checks"]) == ([3, 3], [1, 1])
     # A request through a proxy brings an agent, and one to an http address needs none.
     assert shipped.out["kept"] == ["as Node does", "its own", "as Node does"]
     assert changed.out["kept"] == [240_000, "its own", "as Node does"]
@@ -381,7 +394,7 @@ def test_a_text_that_is_not_there_exactly_once_leaves_its_row_as_shipped(run, tm
     for row in hit:
         text = _texts(row)[at]
         if edit == "reworded":
-            source = source.replace(text, re.sub(r"[({]", r"\g<0>/**/", text, count=1))
+            source = source.replace(text, re.sub(r"[({:]", r"\g<0>/**/", text, count=1))
         else:
             source += f"\n/* {text} */\n"
     engine = _write(tmp_path / "acp-server.mjs", source)
@@ -391,7 +404,7 @@ def test_a_text_that_is_not_there_exactly_once_leaves_its_row_as_shipped(run, tm
     left_out = [row.name for row in hit]
     said = _line([name for name in _NAMES if name not in left_out], left_out)
     assert changed.said == [said, *[_COLLECTED] * ("garbage-returned-when-quiet" not in left_out)]
-    works = ("copies", "built", "sent", "kept", "collected", "late")
+    works = ("copies", "built", "sent", "kept", "collected", "late", "checks")
     for name, work in zip(_NAMES, works, strict=True):
         assert (changed.out[work] == shipped.out[work]) is (name in left_out)
     line = kas_engine_edits_fabric.doctor_line(engine).splitlines()[0]
