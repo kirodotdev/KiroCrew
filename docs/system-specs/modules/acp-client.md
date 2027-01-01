@@ -8994,16 +8994,20 @@ process used less than 2 % of a core since the last look. With 60 chats a collec
 engine for 0.1 to 0.2 seconds, and the first word of the next message comes about 45 ms later,
 once. Only the `last-resort` kind of collection gives the memory back to the system. The V8
 flag for it is on only while the function is made, because Node's compile cache is good only
-for the V8 flags it was written with. Each collection is a line in the log, with the memory
-before and after it and the time it took.
+for the V8 flags it was written with. Each collection is an info line in the log, with the
+memory before and after it and the time it took.
 
 `delay-timer-off` costs one kind of log line, `kas.eventLoop.delay`, which the engine writes
 for every 10 seconds with a stall of a second or more. Its timer of 250 ms logs the stalls as
 before (`kas.eventLoop.stallEnded`), though it can miss one shorter than 1.25 seconds.
 
-The preload writes one line to the engine's stderr, which the gateway logs:
-`kirocrew.engine.edits` with the rows in force and the rows it did not find. The `edits:` row
-of `kirocrew doctor` says the same from the installed file.
+What the preload says on the engine's stderr is whole in `gateway.log`, under
+`kirocrew.engine.edits` (`log_line`, called by `_drain_stderr`). At the default log level the
+file has what runs as shipped, as a warning: a row whose texts the engine does not have, with
+the rows that are in force, or a change that failed. That every row is in force is an info
+line (`kirocrew gateway -v`). Of an engine whose output is not recorded, as in a temporary
+chat, nothing is logged. The `edits:` row of `kirocrew doctor` says from the installed file
+which rows fit.
 
 Whoever moves the engine version runs one command on the new file:
 `python -m kiro_crew.acp.kas_engine_edits_fabric <acp-server.js>` (with no argument, on the

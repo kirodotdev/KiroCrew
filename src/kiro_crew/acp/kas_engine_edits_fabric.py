@@ -11,9 +11,10 @@ runs it as shipped: slower, never wrong. No text may hold a name the engine's bu
 gives anew in every release (the short names of its top-level functions and classes),
 or the row would fall out with the next release for no reason.
 
-The preload writes one line to the engine's stderr, which the gateway logs: the rows in
-force and the rows whose texts it did not find. ``kirocrew doctor`` prints the same from
-the file on disk, and so does, with the texts themselves::
+The preload says on the engine's stderr which rows are in force and which texts it did not
+find, and :func:`log_line` logs that: as a warning when a row is left out, otherwise at info
+level. ``kirocrew doctor`` prints the same from the file on disk, and so does, with the texts
+themselves::
 
     python -m kiro_crew.acp.kas_engine_edits_fabric [acp-server.js]
 
@@ -33,7 +34,16 @@ from pathlib import Path
 from kiro_crew.acp.kas_engine_connections_fabric import CONNECTIONS
 from kiro_crew.acp.kas_key_preload import preload_dir, with_preload, write_preload
 
-__all__ = ["EDITS", "PRELOAD", "PRELOAD_NAME", "EngineEdit", "apply", "doctor_line", "main"]
+__all__ = [
+    "EDITS",
+    "PRELOAD",
+    "PRELOAD_NAME",
+    "EngineEdit",
+    "apply",
+    "doctor_line",
+    "log_line",
+    "main",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -301,7 +311,7 @@ function edited(source) {
     from = end;
   }
   parts.push(text.subarray(from));
-  say('INFO', { inForce, notFound });
+  say(notFound.length ? 'WARN' : 'INFO', { inForce, notFound });
   return Buffer.concat(parts);
 }
 
@@ -355,6 +365,14 @@ def apply(argv: list[str]) -> list[str]:
     except OSError as exc:
         logger.warning("KAS engine runs as shipped: cannot write %s: %s", path, exc)
         return argv
+
+
+def log_line(line: str) -> None:
+    """Log *line* of an engine's stderr, whole, when the preload wrote it: as a warning when
+    something runs as shipped."""
+    level, _, said = line.partition(" ")
+    if said.startswith("kirocrew.engine.edits "):
+        logger.log(logging.WARNING if level == "[WARN]" else logging.INFO, "%s", said)
 
 
 def _counts(text: bytes, edit: EngineEdit) -> dict[str, int]:

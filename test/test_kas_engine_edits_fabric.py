@@ -7,8 +7,10 @@ as shipped and with the preload, and compares what the two print.
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import json
+import logging
 import os
 import random
 import re
@@ -22,7 +24,12 @@ import pytest
 from node_vm_child import require_node
 
 from kiro_crew import cli_doctor
-from kiro_crew.acp import kas_bundle, kas_engine_edits_fabric, kas_key_preload
+from kiro_crew.acp import (
+    kas_bundle,
+    kas_engine_edits_fabric,
+    kas_key_preload,
+    runtime_liveness,
+)
 from kiro_crew.acp.harness import kas as kas_harness
 from kiro_crew.acp.harness.base import SpawnContext
 from kiro_crew.acp.kas_engine_edits_fabric import EDITS, PRELOAD, PRELOAD_NAME, EngineEdit
@@ -338,7 +345,8 @@ def _write(path: Path, source: str) -> Path:
 
 def _line(in_force: list[str], not_found: list[str]) -> str:
     facts = {"inForce": in_force, "notFound": not_found}
-    return f"[INFO] kirocrew.engine.edits {json.dumps(facts, separators=(',', ':'))}"
+    level = "WARN" if not_found else "INFO"
+    return f"[{level}] kirocrew.engine.edits {json.dumps(facts, separators=(',', ':'))}"
 
 
 def test_the_changed_engine_answers_the_same_with_the_repeated_work_gone(run, tmp_path):
@@ -583,6 +591,31 @@ def test_a_node_that_cannot_change_the_text_runs_the_engine_as_shipped(run, tmp_
     ran = run(engine, NODE_OPTIONS=f"--require {old.as_posix()}")
     assert ran.out["copies"][-1] == 820
     assert [line.split("] ")[0] for line in ran.said] == ["[WARN"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recording", [True, False])
+async def test_the_gateway_logs_what_the_preload_says_whole(recording, caplog, runtime_fabric_on):
+    """A start with every change in force is no warning, and anything that runs as shipped is.
+    Of an engine whose output is not to be kept nothing is logged."""
+    many = _NAMES * 20  # the drain itself logs 200 characters of a line
+    all_fit, one_is_left_out = _line(many, []), _line(many, _NAMES[:1])
+    stderr = asyncio.StreamReader()
+    stderr.feed_data("\n".join([all_fit, "a line of the engine's own", one_is_left_out]).encode())
+    stderr.feed_eof()
+    runtime = SimpleNamespace(
+        _process=SimpleNamespace(stderr=stderr),
+        _stderr_lines=[],
+        _saw_auth_failure=False,
+        _first_session_ready=True,
+        recording_allowed=recording,
+    )
+    with caplog.at_level(logging.INFO):
+        await runtime_liveness._drain_stderr(runtime)
+    assert stderr.at_eof()
+    logged = [(record.levelname, record.getMessage()) for record in caplog.records]
+    said = [("INFO", all_fit), ("WARNING", one_is_left_out)]
+    assert logged == [(level, line.split("] ")[1]) for level, line in said if recording]
 
 
 async def _plan(monkeypatch, tmp_path) -> tuple[list[str], list[str]]:

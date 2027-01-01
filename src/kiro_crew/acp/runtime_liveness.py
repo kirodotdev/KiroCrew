@@ -1006,9 +1006,12 @@ async def _drain_stderr(self: AcpRuntime) -> None:
                 # level, against this sink's own convention. The condition is
                 # surfaced where it is actionable instead -- as AcpAuthRequired.
                 if runtime_fabric_on():
+                    from kiro_crew.acp import kas_engine_edits_fabric  # noqa: PLC0415 -- on only
                     from kiro_crew.engine_heap_fabric import note_stderr  # noqa: PLC0415 -- on only
 
                     note_stderr(self, text)
+                    if self.recording_allowed:
+                        kas_engine_edits_fabric.log_line(text)
                 if not self._saw_auth_failure and is_auth_failure_output(text):
                     self._saw_auth_failure = True
                 # Same sink, same reason as the auth latch: matched
