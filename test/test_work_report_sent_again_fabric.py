@@ -21,7 +21,7 @@ from work_ledger_projection_helpers import CONDUCTOR, WORKER, _record, _report, 
 
 from kiro_crew import mcp_work, mcp_work_eval
 from kiro_crew import work_ledger as wl
-from kiro_crew.crew_log import projection
+from kiro_crew.crew_log import projection, slot_prime
 from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.dashboard.handlers import work_ledger_worker, work_report_turns_fabric
 from kiro_crew.mcp_shared_calls import drive_deferred
@@ -314,8 +314,9 @@ async def test_a_done_the_boards_log_does_not_show_is_recorded_again(
     item_id = await _board(tmp_path)
     if log == "lacks it":
         # As a gateway leaves it that stopped between the store's write and the log's.
+        await _report_ok({**DONE, "status": "progress"})
         wl.apply_worker_report(CONDUCTOR, item_id, worker_session_key=WORKER, **DONE)
-        assert _logged(item_id) == ["create", "bind"]
+        assert _logged(item_id) == ["create", "bind", "report"]
     else:
         await _report_ok(DONE)
 
@@ -328,6 +329,25 @@ async def test_a_done_the_boards_log_does_not_show_is_recorded_again(
     await _report_ok(DONE)
 
     assert len(_logged(item_id)) == before + 1 and _logged(item_id)[-1] == "report"
+
+
+@pytest.mark.asyncio
+async def test_a_report_never_waits_for_the_boards_log_to_be_read_in(tmp_path, monkeypatch) -> None:
+    """After a restart the board's fold is not in memory. A ``done`` that comes again then is
+    recorded again and asks for the fold in the background; the next one is judged by it."""
+    item_id = await _board(tmp_path)
+    await _report_ok(DONE)
+    asked: list[Any] = []
+    monkeypatch.setattr(slot_prime, "schedule", lambda *fold, **_more: asked.append(fold))
+    projection.forget_slot_folds()
+
+    await _report_ok(DONE)
+    assert _stored(item_id) == ["create", "bind", "report", "report"]
+    assert asked == [(CONDUCTOR, "work")]
+
+    projection.read_slot_state(CONDUCTOR, "work")
+    await _report_ok(DONE)
+    assert _stored(item_id) == _logged(item_id) == ["create", "bind", "report", "report"]
 
 
 @pytest.mark.asyncio
