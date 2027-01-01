@@ -228,6 +228,30 @@ def test_the_installed_app_counts_when_its_bundle_is_a_symlink(
     assert groups["gateway"] == [90, 100]
 
 
+@pytest.mark.parametrize("index", [0, 1])
+def test_a_symlink_loop_at_an_unused_app_path_leaves_the_breakdown_readable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, index: int
+) -> None:
+    bundles = _installed_apps(monkeypatch, tmp_path)
+    loop = bundles[1 - index]
+    loop.parent.mkdir(parents=True)
+    loop.symlink_to(loop, target_is_directory=True)
+    app = str(bundles[index] / "Contents" / "MacOS" / "Crew")
+    children = {1: [90], 90: [100], 100: [200]}
+    exes = {**_EXES, 90: app}
+
+    groups = mb.attribute(
+        _roots(),
+        children,
+        gateway_pid=100,
+        executable=exes.get,
+        desktop=None,
+        argv=lambda pid: [app, "-e", "shim"] if pid == 90 else None,
+    )
+
+    assert groups["gateway"] == [90, 100]
+
+
 @pytest.mark.parametrize("inside", ["Contents/Frameworks/Crew Helper", "Contents/MacOSX/Crew"])
 def test_a_dash_e_parent_beside_the_installed_app_executables_is_not_the_gateway(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, inside: str

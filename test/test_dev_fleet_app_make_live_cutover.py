@@ -1377,6 +1377,22 @@ async def test_the_shim_of_a_symlinked_app_counts_for_the_gateway_it_runs(monkey
     assert await cutover_mod._service_runs_this_process(svc) is True
 
 
+def test_a_symlink_loop_at_another_app_path_does_not_hide_the_shim(monkeypatch, tmp_path):
+    from kiro_crew.service import gateway_identity
+    from kiro_crew.service import macos as svc_macos
+
+    loop = tmp_path / "Applications" / "Family.app"
+    loop.parent.mkdir()
+    loop.symlink_to(loop, target_is_directory=True)
+    real = tmp_path / "home" / "Applications" / "Family.app"
+    (real / "Contents" / "MacOS").mkdir(parents=True)
+    app = str((real / "Contents" / "MacOS" / "Family").resolve())
+    monkeypatch.setattr(svc_macos, "APP_BUNDLES", (loop, real))
+    monkeypatch.setattr(platform_compat, "process_argv", lambda pid: [app, "-e", "shim"])
+    assert gateway_identity._is_app_shim(4242, app) is True
+    assert gateway_identity._is_app_shim(4242, str(loop / "Contents" / "MacOS" / "Family")) is False
+
+
 @pytest.mark.asyncio
 @_POSIX_ONLY
 @pytest.mark.parametrize("dry_run", [False, True])

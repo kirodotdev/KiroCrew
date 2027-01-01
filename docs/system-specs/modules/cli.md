@@ -3422,8 +3422,9 @@ service definition sets). A unit installed before that marker existed runs
 without it, so a gateway without the marker asks the service manager
 (`service/gateway_identity.py`: the main pid of OUR running unit in each scope
 or domain a service restart reaches, read through `gateway_restart._systemd_show`
-on systemd with the alias guard's canonical `Id`, against its own pid or its
-parent's) and adds `service_identity`. `"other"` (any of those units runs
+on systemd with the alias guard's canonical `Id`, against its own pid, its
+parent's, or a main pid `is_this_gateway` accepts, such as the family app's
+shim above a Toolbox launcher) and adds `service_identity`. `"other"` (any of those units runs
 another process, so the restart would stop work nobody checked) answers
 `idle: false` without asking its gate, so its admission is never paused for a
 restart that would go to the service, and the command exits 78 on that answer,

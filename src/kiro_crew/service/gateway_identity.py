@@ -68,7 +68,8 @@ def _identity(*, selected: bool) -> Identity:
         return "unknown"
     if selected:
         return judge(pids, {pid for pid in pids if pid and is_this_gateway(pid)})
-    return judge(pids, {os.getpid(), os.getppid()})
+    mine = {os.getpid(), os.getppid()}
+    return judge(pids, mine | {pid for pid in pids if pid not in mine and is_this_gateway(pid)})
 
 
 def is_this_gateway(main_pid: int) -> bool:
@@ -91,12 +92,16 @@ def is_this_gateway(main_pid: int) -> bool:
 def _is_app_shim(pid: int, exe: str) -> bool:
     from kiro_crew.service import macos
 
-    if not exe or not any(
-        Path(exe).resolve().is_relative_to((bundle / "Contents" / "MacOS").resolve())
-        for bundle in macos.APP_BUNDLES
-    ):
+    if not exe or not any(_runs_from(exe, bundle) for bundle in macos.APP_BUNDLES):
         return False
     return (platform_compat.process_argv(pid) or [])[1:2] == ["-e"]
+
+
+def _runs_from(exe: str, bundle: Path) -> bool:
+    try:
+        return Path(exe).resolve().is_relative_to((bundle / "Contents" / "MacOS").resolve())
+    except (OSError, RuntimeError):
+        return False
 
 
 def judge(pids: list[int], mine: set[int]) -> Identity:

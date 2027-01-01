@@ -178,8 +178,40 @@ class TestAppDetection:
     ):
         exe = Path(_with_app(monkeypatch, tmp_path))
         exe.write_bytes(header)
+        monkeypatch.setattr(svc, "_host_cpu_types", lambda: {svc._MACHO_CPU_TYPES[machine]})
+        assert (svc.service_app_executable() == str(exe)) is found
+
+    @pytest.mark.parametrize(
+        ("sysctls", "rosetta", "machine", "cpu", "found"),
+        [
+            ({b"hw.optional.arm64"}, True, "x86_64", 0x0100000C, True),
+            ({b"sysctl.proc_translated"}, True, "x86_64", 0x0100000C, True),
+            ({b"hw.optional.arm64"}, True, "arm64", 0x01000007, True),
+            ({b"hw.optional.arm64"}, False, "arm64", 0x01000007, False),
+            ({b"hw.optional.arm64"}, False, "arm64", 0x0100000C, True),
+            (set(), False, "x86_64", 0x0100000C, False),
+            (set(), False, "x86_64", 0x01000007, True),
+        ],
+    )
+    def test_accepts_the_slices_this_mac_can_run(
+        self, monkeypatch, tmp_path, sysctls, rosetta, machine, cpu, found
+    ):
+        exe = Path(_with_app(monkeypatch, tmp_path))
+        exe.write_bytes(struct.pack("<Ii", 0xFEEDFACF, cpu))
+        runtime = tmp_path / "libRosettaRuntime"
+        if rosetta:
+            runtime.write_bytes(b"")
+        monkeypatch.setattr(svc, "_ROSETTA_RUNTIME", runtime, raising=False)
+        monkeypatch.setattr(svc, "_sysctl_is_one", lambda name: name in sysctls, raising=False)
         monkeypatch.setattr(platform, "machine", lambda: machine)
         assert (svc.service_app_executable() == str(exe)) is found
+
+    @pytest.mark.skipif(sys.platform != "darwin", reason="reads a macOS sysctl")
+    def test_reads_the_arm64_sysctl(self):
+        shown = subprocess.run(
+            ["sysctl", "-n", "hw.optional.arm64"], capture_output=True, text=True, check=False
+        ).stdout.strip()
+        assert svc._sysctl_is_one(b"hw.optional.arm64") is (shown == "1")
 
 
 _FAMILIES = {
@@ -414,7 +446,7 @@ class TestAdoptAppLaunch:
         app = _with_app(monkeypatch, tmp_path, shim=None if disqualified == "shim" else True)
         if disqualified == "cpu":
             Path(app).write_bytes(struct.pack("<Ii", 0xFEEDFACF, 0x01000007))
-            monkeypatch.setattr(platform, "machine", lambda: "arm64")
+            monkeypatch.setattr(svc, "_host_cpu_types", lambda: {svc._MACHO_CPU_TYPES["arm64"]})
         monkeypatch.setattr(gateway_identity, "_launchd_pids", lambda selected: [os.getppid()])
         launcher = self._launcher(
             monkeypatch, tmp_path, svc.render_live_program("/opt/kirocrew", app_executable=app)

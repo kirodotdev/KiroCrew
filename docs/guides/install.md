@@ -957,7 +957,8 @@ A stable or insider install uses `KiroCrew.app`, a nightly install
 `KiroCrew Nightly.app` and an LTS install `KiroCrew LTS.app`. The lookup never
 falls back to another family's app. An app whose `Info.plist` does not set
 `KiroCrewServiceShim` to true (a build too old to recognize a gateway
-started through it), or one built only for another processor, is skipped.
+started through it), or one with no build this Mac can run, is skipped. On
+Apple silicon an Intel-only app counts only when Rosetta is installed.
 Without a usable app, the agent starts the gateway directly, as before, and
 an agent already starting through an app that stops qualifying goes back to
 the direct start by itself. An agent installed before this change switches

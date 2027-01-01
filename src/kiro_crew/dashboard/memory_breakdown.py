@@ -41,7 +41,7 @@ from __future__ import annotations
 
 import logging
 import sys
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Optional
@@ -200,11 +200,17 @@ def _is_service_app(exe: str) -> bool:
         candidate.startswith(
             _dir_prefix((*PurePosixPath(_posix_path(str(bundle))).parts, "Contents", "MacOS"))
         )
-        for bundle in (
-            *service_macos.APP_BUNDLES,
-            *(Path(bundle).resolve() for bundle in service_macos.APP_BUNDLES),
-        )
+        for bundle in _service_app_bundles()
     )
+
+
+def _service_app_bundles() -> Iterator[Path]:
+    yield from service_macos.APP_BUNDLES
+    for bundle in service_macos.APP_BUNDLES:
+        try:
+            yield Path(bundle).resolve()
+        except (OSError, RuntimeError):
+            continue
 
 
 def _app_launcher(

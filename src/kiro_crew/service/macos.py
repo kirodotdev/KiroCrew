@@ -263,10 +263,39 @@ def service_app_executable() -> str | None:
 
 
 _MACHO_CPU_TYPES = {"arm64": 0x0100000C, "x86_64": 0x01000007}
+_ROSETTA_RUNTIME = Path("/Library/Apple/usr/libexec/oah/libRosettaRuntime")
+
+
+def _sysctl_is_one(name: bytes) -> bool:
+    import ctypes
+
+    from kiro_crew.platform_compat_proctable import _darwin_sysctl_handle
+
+    libc = _darwin_sysctl_handle()
+    if libc is None:
+        return False
+    value = ctypes.c_int(0)
+    size = ctypes.c_size_t(ctypes.sizeof(value))
+    try:
+        result = libc.sysctlbyname(name, ctypes.byref(value), ctypes.byref(size), None, 0)
+    except (OSError, ValueError, ctypes.ArgumentError):
+        return False
+    return result == 0 and value.value == 1
+
+
+def _host_cpu_types() -> set[int]:
+    import platform
+
+    if _sysctl_is_one(b"hw.optional.arm64") or _sysctl_is_one(b"sysctl.proc_translated"):
+        types = {_MACHO_CPU_TYPES["arm64"]}
+        if _ROSETTA_RUNTIME.is_file():
+            types.add(_MACHO_CPU_TYPES["x86_64"])
+        return types
+    native = _MACHO_CPU_TYPES.get(platform.machine())
+    return {native} if native is not None else set()
 
 
 def _runs_on_this_mac(executable: Path) -> bool:
-    import platform
     import struct
 
     try:
@@ -289,7 +318,7 @@ def _runs_on_this_mac(executable: Path) -> bool:
                 return True
     except OSError:
         return False
-    return _MACHO_CPU_TYPES.get(platform.machine()) in cpu_types
+    return not _host_cpu_types().isdisjoint(cpu_types)
 
 
 def render_live_program(target_bin: str, *, working_dir: str | None = None,
