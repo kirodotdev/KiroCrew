@@ -59,6 +59,8 @@ logger = logging.getLogger("kiro_crew.history")
 # ``asyncio.to_thread`` (``_persist_turn``) or :func:`append_off_loop`.
 _FLOCK_ACQUIRE_TIMEOUT_S = 10.0
 _FLOCK_POLL_INTERVAL_S = 0.05
+#: Probe only (never merged): flock poll sleeps taken in this process.
+PROBE_POLLS = [0]
 
 #: How many times one acquire attempt re-opens a sidecar whose name stopped
 #: reaching the inode it locked (pruned by the session janitor) before it reads
@@ -356,6 +358,7 @@ def _locked_stem(self: ConversationLog, key: str) -> Iterator[None]:
                                 f"{key!r} within "
                                 f"{_FLOCK_ACQUIRE_TIMEOUT_S:.1f}s"
                             )
+                        PROBE_POLLS[0] += 1
                         _time.sleep(_FLOCK_POLL_INTERVAL_S)
                 with type(self)._flock_guard:
                     state[2] = 1  # flock now held on state[0]

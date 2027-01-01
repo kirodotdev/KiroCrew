@@ -24,6 +24,24 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
+import json as _probe_json
+import os as _probe_os
+import sys as _probe_sys
+import time as _probe_time
+
+# Probe only (never merged): per-phase wall and thread CPU of one search, in ms.
+_PROBE: dict[str, float] = {}
+
+
+def _probe_now() -> tuple[float, float]:
+    return _probe_time.perf_counter(), _probe_time.thread_time()
+
+
+def _probe_mark(name: str, start: tuple[float, float]) -> None:
+    wall, cpu = _probe_now()
+    _PROBE[name] = _PROBE.get(name, 0.0) + (wall - start[0]) * 1e3
+    _PROBE[name + ".cpu"] = _PROBE.get(name + ".cpu", 0.0) + (cpu - start[1]) * 1e3
+
 from kiro_crew import mcp_core
 from kiro_crew.context_assembly.replay import REPLAY_ROLES
 from kiro_crew.history import ConversationLog, TranscriptBusy, TranscriptWithheld
@@ -326,7 +344,11 @@ class _ScanListedLog(ConversationLog):
     """
 
     def list_sessions_indexed(self) -> list[dict]:
-        return _listing_log().list_sessions_current()
+        start = _probe_now()
+        try:
+            return _listing_log().list_sessions_current()
+        finally:
+            _probe_mark("listing", start)
 
 
 def _release_search_log(cl: ConversationLog) -> None:
@@ -351,13 +373,37 @@ def _release_search_log(cl: ConversationLog) -> None:
 
 
 def search_chat_history(name: str, args: dict[str, Any]) -> str:
+    from kiro_crew import history_locks
+
+    _PROBE.clear()
+    polls = history_locks.PROBE_POLLS[0]
+    start = _probe_now()
+    cpu = _probe_time.process_time()
+    try:
+        return _search_chat_history(name, args)
+    finally:
+        _probe_mark("whole", start)
+        row = {
+            "pid": _probe_os.getpid(),
+            "t": _probe_time.time(),
+            "load1": _probe_os.getloadavg()[0],
+            "process_cpu_ms": (_probe_time.process_time() - cpu) * 1e3,
+            "polls": history_locks.PROBE_POLLS[0] - polls,
+            **{key: round(value, 1) for key, value in _PROBE.items()},
+        }
+        print("SCHPROBE " + _probe_json.dumps(row), file=_probe_sys.stderr, flush=True)
+
+
+def _search_chat_history(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, SEARCH_CHAT_HISTORY_SCHEMA)
     session_key, refusal = mcp_core.require_strict_session_key(
         "Error: chat history requires an established session."
     )
     if refusal:
         return refusal
+    start = _probe_now()
     refusal = _owner_history_refusal(session_key)
+    _probe_mark("access", start)
     if refusal:
         return refusal
     query = args["query"]
@@ -412,6 +458,7 @@ def search_chat_history(name: str, args: dict[str, Any]) -> str:
     # The excerpt is built below for the rows kept, so the ranking reads none. The
     # meaning leg caps its rows, so it fills that cap from in-scope sessions only.
     try:
+        search_start = _probe_now()
         ranked: list[dict] = cl.search_sessions(
             query,
             limit=mcp_core._search_history_scan(query),
@@ -422,6 +469,7 @@ def search_chat_history(name: str, args: dict[str, Any]) -> str:
             # window slot either: every window is a slice of the visible sessions.
             visible_only=True,
         )
+        _probe_mark("search", search_start)
         # Said in the reply, empty or not: a session older than the scan window was
         # never searched, and "no matches" must not read as "not in history". The
         # hint names the window that searches the next older sessions.
@@ -455,10 +503,13 @@ def search_chat_history(name: str, args: dict[str, Any]) -> str:
             # Through the derivation seam: the line checked above is a snapshot, and
             # a writer can tighten it before the rows are read; the seam validates
             # the line with the rows under one lock and refuses them together.
+            derive_start = _probe_now()
             try:
                 rows_for_snippet = cl.derive_messages(key)
             except TranscriptWithheld:
                 continue
+            finally:
+                _probe_mark("derive", derive_start)
             if meta.get("match") == "meaning":
                 # The matched chunk, read by the ranking under the same seam: the
                 # keyword excerpt would centre on a word the chunk need not hold.
@@ -490,7 +541,9 @@ def search_chat_history(name: str, args: dict[str, Any]) -> str:
             if len(results) >= limit:
                 break
     finally:
+        release_start = _probe_now()
         _release_search_log(cl)
+        _probe_mark("release", release_start)
 
     if not results:
         mcp_core.sel().log_tool_invocation(
