@@ -1,5 +1,6 @@
 ---
 title: Quarantine keeps only unsaved work, not the whole clone
+summary: "Nothing yet. Verified at `6432cad9e`: `agent_scratch._quarantine` renames a dead, idle tree holding a git repository whole into `.quarantine`, and `_expire_quarantine` deletes it after `QUARANTINE_TTL_SECONDS` (14 days). This document proposes keeping only the work a trusted object store does not have, built by git inside the agent sandbox, with today's whole-tree move as the fallback."
 status: draft
 kind: change
 author: iamwhatever

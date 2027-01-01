@@ -1,5 +1,6 @@
 ---
 title: The dashboard agent may offer a "keep waiting" choice as a note chip, which costs no model turn
+summary: "Accepted 2026-12-09 by maintainer iamwhatever in a [review of #45797](https://github.com/kirodotdev/KiroCrew/pull/45797#pullrequestreview-6256730712). Phase 1, the note chip, is built by [#45751](https://github.com/kirodotdev/KiroCrew/pull/45751) and, for `ChatEmbed`, [#46627](https://github.com/kirodotdev/KiroCrew/pull/46627). Phase 2, the agent rule this document records, is not built: verified at `447b400e1f`, `_DIFF_RULE_DASHBOARD` (`output_contract.py`) teaches no `option-action` tag; [#50036](https://github.com/kirodotdev/KiroCrew/issues/50036) tracks it. Answers [#45629](https://github.com/kirodotdev/KiroCrew/issues/45629)."
 status: partial
 author: rnoack1, with kirocrew
 created: 2026-12-02

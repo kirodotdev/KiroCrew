@@ -1,5 +1,6 @@
 ---
 title: Retire chat Autopilot mode — the plan / approve / stage-loop slot mode
+summary: "Backend removal [#15362](https://github.com/kirodotdev/KiroCrew/pull/15362), frontend removal [#15359](https://github.com/kirodotdev/KiroCrew/pull/15359) and the stage-plumbing removal [#15682](https://github.com/kirodotdev/KiroCrew/pull/15682) (`6f70008e33`) have merged. Verified at `ea7e91c8e6`: no `StageBoundary` or `_in_stage_execution` reference remains under `src/`, which is rollout step 3's exit, and `_RETIRED_MODES` contains `\"orchestrator\"`. [history](../system-specs/modules/history.md) owns the plain-chat restore"
 status: implemented
 author: iamwhatever
 created: 2026-09-30

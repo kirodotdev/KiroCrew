@@ -1289,7 +1289,10 @@ inode the worker records in that sidecar. The apps' writers skip the same way, o
 (`unchanged_file.already_written`: the same bytes in a regular single-link file, on POSIX of
 this user and with no permission bit beyond what the write would give). A rebuild that changes nothing therefore keeps every
 sealed file leaf's identity (`test/test_rebuild_keeps_pinned_files.py`); one that changes the
-sidecar still refuses a spawn whose pass and pin straddle the write, as the table says. A
+sidecar still refuses a spawn whose pass and pin straddle the write, as the table says. That
+spawn is made once more wherever one refused by a config save is (below): the sidecar is in
+`write_provenance.PUBLISHED_LEAVES` for that, and no save of it is ever recorded, so the seal's
+further tries (below) refuse it too. A
 rebuild must also not RUN for nothing: the profile watch rebuilds when the governance answer
 generation moves, and that generation moves only for a profile snapshot that differs from the
 one it replaces (governance.md, the profile watch). The empty `profiles` directory the first
@@ -2140,7 +2143,7 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
 - `diagnostics.py` — what a refusal says about ITSELF: the refusal-diagnostic record, the character-class census behind it, and the one appender every tier uses. A refusal that names only a matcher cannot be acted on — the agent receiving it cannot tell which tier decided, cannot tell where in its own command the decision landed, and so cannot tell a true positive from a matcher firing on text position. Three properties make it safe to put in front of a model and in an audit record. It carries no payload bytes: the matched region is reported as offsets plus a character-class census, because a refusal is the one message guaranteed to concern content the policy judged sensitive, so echoing the match would make the explanation the leak. Its identifiers are closed: the rule id and the component name are screened against an identifier pattern and replaced by a placeholder otherwise, so the format is structurally incapable of quoting a command rather than merely careful not to. And its cost is bounded: the census reads a fixed maximum of the span while the reported length stays true, because the one tier that refuses WITHOUT scanning refuses precisely because its subject is too large to walk on the event loop. It imports nothing from the package, which is what lets both the keystone and the catalog tier reach it without an import-time cycle; it and `vocabulary.py` and `helpers.py` are peers at the bottom of the order.
 - `vocabulary.py` — the bottom of the dependency order: the product's own name in the two spellings the matchers need, one that matches the name anywhere in a token and one that matches it only as a whole program name, plus the kill programs that select their target by name. Pure vocabulary — no predicate and no verdict, so nothing here can decide anything. It sits below the reader because two tiers read it and neither owns it: the reader consults it to work out what a computed word expands to, and the argv-structural floor above the reader matches the same name in command position. Holding the spellings here is what keeps that dependency one-way instead of the reader depending on the floor and the floor on the reader, an import-time cycle. It imports nothing from the package.
 - `helpers.py` — the foundation: the public prompt-injection screen over the shared vocabulary, and the resource-limit policy reader with the `preexec_fn` builder it feeds (see [resource-protection.md](../../architecture/resource-protection.md)). It imports nothing from the package, which is what makes it the bottom of the dependency order and keeps the split acyclic. The resource limits sit here rather than with a matcher because they bound a *spawn*, not a path or a command.
-- `shell_normalizer.py` — the shell text reader every tier that judges a command line goes through, and its attribution layer: argv attribution, the expansion shapes whose value cannot be known without running the line, and the top of the reader — the public path normalizer, the tokenizer and the quote-literal decoder behind it, the nested-payload extractor and the payload walk that descends through every literal wrapper, and the local-assignment resolver that substitutes a variable with a literal assigned on the same line, together with the per-line assignment-resolved views the gate re-scans and the argument-position rule that keeps an argument shaped like an assignment from being read as one. It also holds the word and shape layer that reads a native-shell line into words and each word into a path shape and the change-directory vocabulary. The rest of the reader is seven owners below it, which never import it: `shell_normalizer_walk.py`, the lexical layer (statement and word splitting, the split of a brace body at its top-level commas, the quote and escape state machine, line continuations, the structural matches a substitution, a backtick or a `case` arm needs, substitution bodies, and the word views that peel brackets, parameter defaults and empty substitutions off a word); `shell_normalizer_redirects.py`, where program text rides outside argv (redirections, here-strings, heredocs, stdin carriers and the `-c` carrier forms); `shell_normalizer_escapes.py`, printer and ANSI-C escape decoding; `shell_normalizer_programs.py`, the program vocabulary attribution reads; `shell_normalizer_values.py`, the computed and transformed variable values the local-assignment resolver meets; `shell_normalizer_globs.py`, the glob and brace reading of a program name (what a word such as `kiro[c]rew` could expand to); and `shell_normalizer_options.py`, the option run of a nested shell's argv (which options take a value and where the run ends). `vocabulary.py` keeps the product's own name and the by-name kill verbs; a new program-name set the reader attributes goes to `shell_normalizer_programs.py`. A name a test patches stays in the module with every reader of it, which is what keeps the payload walk and its helpers, the data-consumer exemption, the stdin-program reading and the quote-literal decoder here; the glob family and the option run each sit whole in their own owner, the names tests patch together with every reader of them. `shell_normalizer.py` re-imports every name a caller imports from it. It decides nothing, and imports only `vocabulary.py`, the layer below, and its seven owners — the tiers depend on the reader, never the reverse. The reader deliberately **over**-approximates: one that under-approximates blinds every tier at once, and no OS sandbox sees shell text. Narrowing therefore belongs at the site that decides, never here. The whole-program recognizer and the mint-verb predicate sit here rather than with the argv floor that also reads them: each is a thin test over this module's own basename and operand readers, so a module below the reader cannot hold either without taking those readers down with it, and placing either in the floor would make the reader depend on the floor and the floor on the reader, an import-time cycle. They recognize a word rather than decide anything about it. The name spellings they match are one layer further down, in `vocabulary.py`.
+- `shell_normalizer.py` — the shell text reader every tier that judges a command line goes through, and its attribution layer: argv attribution, the expansion shapes whose value cannot be known without running the line, and the top of the reader — the public path normalizer, the tokenizer and the quote-literal decoder behind it, the nested-payload extractor and the payload walk that descends through every literal wrapper, and the local-assignment resolver that substitutes a variable with a literal assigned on the same line, together with the per-line assignment-resolved views the gate re-scans and the argument-position rule that keeps an argument shaped like an assignment from being read as one. It also holds the word and shape layer that reads a native-shell line into words and each word into a path shape and the change-directory vocabulary. The rest of the reader is seven owners below it, which never import it: `shell_normalizer_walk.py`, the lexical layer (statement and word splitting, the split of a brace body at its top-level commas, the quote and escape state machine, line continuations, the structural matches a substitution, a backtick or a `case` arm needs, substitution bodies, and the word views that peel brackets, parameter defaults and empty substitutions off a word); `shell_normalizer_redirects.py`, where program text rides outside argv (redirections, here-strings, heredocs, stdin carriers and the `-c` carrier forms); `shell_normalizer_escapes.py`, printer and ANSI-C escape decoding; `shell_normalizer_programs.py`, the program vocabulary attribution reads; `shell_normalizer_values.py`, the computed and transformed variable values the local-assignment resolver meets; `shell_normalizer_globs.py`, the glob and brace reading of a program name (what a word such as `kiro[c]rew` could expand to); and `shell_normalizer_options.py`, the option run of a nested shell's argv (which options take a value and where the run ends). `shell_normalizer_backticks.py`, which the walk imports only when it needs it, reads a backtick body as bash runs it. `vocabulary.py` keeps the product's own name and the by-name kill verbs; a new program-name set the reader attributes goes to `shell_normalizer_programs.py`. A name a test patches stays in the module with every reader of it, which is what keeps the payload walk and its helpers, the data-consumer exemption, the stdin-program reading and the quote-literal decoder here; the glob family and the option run each sit whole in their own owner, the names tests patch together with every reader of them. `shell_normalizer.py` re-imports every name a caller imports from it. It decides nothing, and imports only `vocabulary.py`, the layer below, and its seven owners — the tiers depend on the reader, never the reverse. The reader deliberately **over**-approximates: one that under-approximates blinds every tier at once, and no OS sandbox sees shell text. Narrowing therefore belongs at the site that decides, never here. The whole-program recognizer and the mint-verb predicate sit here rather than with the argv floor that also reads them: each is a thin test over this module's own basename and operand readers, so a module below the reader cannot hold either without taking those readers down with it, and placing either in the floor would make the reader depend on the floor and the floor on the reader, an import-time cycle. They recognize a word rather than decide anything about it. The name spellings they match are one layer further down, in `vocabulary.py`.
 - `paths.py` — the keystone sensitive-path floor, as a mirror facade
   (`kiro_crew._facade_mirror`) that keeps the read/write path gates, their matchers
   (`_path_in_home_dirs`, the keystone publish-artifact check), the scan-size ceiling and
@@ -2783,6 +2786,13 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
   `#`, `<<`, `$`, a backslash or a control byte (a newline, or a separator the ssh
   floor masked), and any text whose quotes do not all close.
   A catalog row still matches its raw text either way.
+  Bash removes one backslash before `\`, a backtick and `$` each time it enters a
+  backtick body. Except on a message-shaped line, the walk therefore also reads each
+  backtick body that holds an escaped backtick with that one level removed (`_unescaped_backtick_bodies`), beside the
+  body as written, so a command nested any number of escaped backticks deep is judged as
+  bash runs it. It pairs backticks by quote and comment state, and reads here-document
+  bodies apart, line by line, so their quotes cannot mislead the command's own reading.
+  Text between two substitutions, and text in a comment, is not read as a command.
   Before the ssh floor walks a line, it masks every quoted separator and paren
   (`argv_floor_ssh._mask_quoted_separators`), so a quoted `;` or `(` does not end its
   walk, and a double-quoted word stays one word of the command's argv. Bash still runs
@@ -4443,6 +4453,10 @@ stdlib-only and does four things:
    "Medium, no write up". Which files are exposed is
    read from the plans of every live masked spawn in the run folder
    (`exposed_by_plans`), so one session does not hide another's hand-off file;
+   Windows can make one folder case-sensitive, so a name that only folds to an
+   exposed file's is another file and stays hidden (`is_entry`), also while the
+   exposed file does not exist. The other checks that leave an entry off the mask
+   tell two such entries apart too, and a check that hides or refuses more may fold;
    a label already on a file exempts nothing, because an ordinary Medium label is
    one any tool can leave on a credential. The gateway's run-folder sweep removes
    a file an hour old whoever uses it, so a live launcher stamps its own plan
@@ -6560,6 +6574,10 @@ that hiding the input keeps it. No batch approve
 takes such a call, and the App SDK marks it `rejectOnly`. A line saying the engine reached
 no verdict ("Kiro couldn't approve") is an ordinary ask; any other wording counts as
 flagged.
+In such a chat a Computer Use call that sends, deletes, pays or the like is left to the card,
+whatever the engine found and whatever grant names the tool (`computer_card.asks_first`): the
+engine judges a click by its number, and Crew knows the control's own name ("What a press
+commits" in [computer-use](computer-use.md)). Trust and YOLO ask for none.
 The `approval_modes` policy decides `approve_for_me` by edition
 (`approval_mode_policy._ceiling_permits_approve_for_me`): an `oss` build permits it
 unless the installed rule refuses it (an `allow` list that omits it, a deny list that
@@ -6585,6 +6603,43 @@ turn holds or that waits on a person; the restart waits for idle. A change made 
 chat's background start is still on its way finds no session to reset: that start is
 thrown away when it finishes (`eager_spawn._slot_binding` counts such changes), and the
 next message starts an engine with the switch as picked.
+
+*What the engine's check reads as the request.* The check allows a dangerous call the
+person asked for, and it reads the first 20,000 characters (as JSON) of each user
+message. A chat's first prompt opens with far more context than that, and the person's
+words are its end. So on a turn with the option `on` whose prompt is longer than the
+check reads, `kas_approve_for_me.show_own_words` sends those words as
+`_meta.kiro.displayText`, which the check reads in place of the prompt; the model still
+gets the whole prompt. The engine's replay of a session and its own session title use
+the same text; Crew takes a chat's rows and title from neither. The words are
+`SegmentedPrompt.own_words`, set only by `turn_own_words.with_asked_words`, all or
+nothing, because a line left out could be the one that takes the request back:
+
+- The composer called the message typing (`meta.typedOnly`). It does that only for text
+  that keys, an input method or a short paste put in the box, letter for letter. The record is
+  the composer's own-draft one (`website/src/chat-core/composer/ownDraft.ts`), narrowed to
+  typing: every other write (a suggestion, a chip,
+  a card, a widget's or a link's prefill, a template, dictation, the optimizer, a recalled or
+  restored message, a drop, a long paste, a list marker the composer adds, a draft carried to
+  another chat), and anything a send adds to the text, leaves the
+  mark off, and so does a send that takes its text from anywhere but the box. No source is
+  listed as untyped, so one nobody thought of does not count. A steer, a message that waits
+  in the queue and a message to a Bot that answers beside its turn carry no mark. The queue
+  itself drops one when a message is edited, and when any part of a merged message has none.
+- The turn's text came from the dashboard composer, and `turn_is_owners` holds for the
+  turn. A job end, a wake-up, a cron or webhook message, a sub-agent's result, an app's,
+  a channel's or a card's text, a restored or a regenerated turn sends nothing. Crew's own
+  retry of a message (after a rate limit, say) sends them when its text is the words the
+  prompt before it carried (`slot._asked_words`, kept in this process only).
+- The message holds nothing else: no attachment, quote, paste, knowledge block, expanded
+  prompt or loaded skill (`$name`), no `[` (every marker has one) and no line that starts with `>`.
+- The words fit in what the check reads. A longer message sends nothing: the check would
+  not see its end.
+- The finished prompt is text only, and it is measured after its last change (the MCP
+  sign-in note).
+
+Where nothing is sent the check reads the start of the prompt, so it finds a dangerous
+call unsafe unless it sees the request there, and a card asks.
 
 **KAS spec built-in grant** (`spec-builtin-grant`, the fifth grant row of
 `GATE_TIERS`, after `operator-grants`) — a built-in the KAS session's agent spec
@@ -10212,7 +10267,7 @@ The case model is data (`approvalFlow/model.ts`). It restates the decision chain
 | S2 | A PreToolUse hook on the tool makes Kiro Crew project an Agent-scope `ask`, which outranks a User-scope `allow`, so the call comes back to Kiro Crew | `acp/kas_hook_coverage.py` |
 | S3 | Approve for me adds a blanket `evaluate`, the weakest effect | `acp/kas_approve_for_me.py` |
 | S4 | Kiro Agent compiles every scope into one engine: any `deny` wins, else any `ask`, else `allow`, else `evaluate`; no match is an implicit ask. An `allow` raises no permission request, so Kiro Crew's gate does not see it | `acp/kas_permissions.py` (Kiro Crew never projects an `allow` for shell or file tools) |
-| S5 | Classifier verdict under `evaluate`: safe tags the request `autoApproval`; unsafe is an ask flagged `trustClassifier`, since Kiro Crew sets the engine's strike limits to 0; unsure is a plain ask | `acp/kas_approve_for_me.py` |
+| S5 | Classifier verdict under `evaluate`: safe tags the request `autoApproval`; unsafe is an ask flagged `trustClassifier`, since Kiro Crew sets the engine's strike limits to 0; unsure is a plain ask. It reads what the person typed (`displayText`), never injected text sent as theirs | `acp/kas_approve_for_me.py`, `dashboard/turn_own_words.py` |
 | S6 | Only an ask reaches Kiro Crew, as `request_permission`, carrying the consent scope of an organization or administration ask | `acp/_dispatch_parts/permission_requests.py` |
 | S7 | On LTS, an explicit organization or administration ask is for a person: every auto-approve rung below is skipped. OSS ignores the mark. A flagged ask is for a person on both | `web_ask_rule.py`, `person_ask.py` |
 | S8 | A gate deny row (deny floor, sensitive paths, governance, spec limits) refuses | `hooks.py` `on_tool_call` |

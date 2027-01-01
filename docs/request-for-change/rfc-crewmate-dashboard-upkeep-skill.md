@@ -1,5 +1,6 @@
 ---
 title: Crewmate dashboard upkeep -- per-field upkeep text served by dashboard_fields, generated helper scripts for the fields whose data is outside the crew log, named by one pointer line that survives compaction
+summary: "[#19069](https://github.com/kirodotdev/KiroCrew/pull/19069) shipped `src/kiro_crew/dashboard_upkeep.py`, the `upkeep` rows in `dashboard_fields` (`dashboard_agentic.py`) and the helpers under `dashboard_templates/builtin/pr-watch/helpers/` and `project-report/helpers/`. Rollout step 3, the v3 package Model `upkeep` key, is not built. Re-audited 2026-11-14 against `1d08e941b3`."
 status: partial
 author: Raymond Chen, with kirocrew-worker
 created: 2026-10-11

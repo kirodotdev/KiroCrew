@@ -1,5 +1,6 @@
 ---
 title: Central governance ceiling — time-boxed local override (break_glass) and platform managed tier
+summary: "No maintainer acceptance recorded, so the status stays `draft`. On main ([#7362](https://github.com/kirodotdev/KiroCrew/pull/7362), `952da48a8d`; verified at `ea7e91c8e6`): the tighten-only ladder in `load_security_policy` (`platform/governance_parts/tiers.py`) and central-above-env precedence, with no local rollback lever. Not on any branch, and design-of-record only: the withdrawn `break_glass` override and its four defect classes (#9106), the whole platform managed tier, and the Windows `HKLM\\SOFTWARE\\Policies\\<vendor>\\<product>` rung (Windows stays advisory)"
 status: draft
 author: kirocrew agent session, directed by maintainers of #7362
 created: 2026-09-08

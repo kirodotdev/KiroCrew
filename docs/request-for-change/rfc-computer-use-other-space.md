@@ -1,5 +1,6 @@
 ---
 title: Computer Use drives a macOS app on another Space
+summary: "Answers [#51722](https://github.com/kirodotdev/KiroCrew/issues/51722). The pull request that sets this status builds it and asks a maintainer for acceptance: `computer_use/other_space_macos.py` finds windows on another Space (`macos_ffi.all_windows` with the private Space read in `macos_skylight.on_other_spaces`), `list_apps`, `resolve_app`, `window_bounds` and `snapshot_macos` use it, typing, `app_post` and `sky_click` work there, and `global` is refused. Not built: pressing File > New for an app that makes no window when it is launched in the background (§3.4). Deviations are in its §9."
 status: partial
 author: unstablebrainiac
 created: 2026-12-10
@@ -327,6 +328,11 @@ It differs from §3 in these points:
 - **`sky_click` and the key-window borrow are allowed (§3.1, §7).** Both land and switch no
   Space, so `_window_is_current` accepts such a window. Without the borrow PowerPoint takes no
   text there.
+- **`AXRaise` on a window activates its app and shows the window's Space (§3.3,
+  [decision](../decisions/2026-12-31-an-app-that-is-already-open-comes-to-the-front-when-the-person-asks-to-open-it.md)).** That is for a
+  person who asked to see it: the agent names the action, the result says that the user's keys go
+  there now, and nothing else here switches a Space ("A macOS window comes to the front when the
+  agent asks for it" in `computer-use.md`).
 - **`window_above_target` skips the app's windows on no Space (§3.1).** They are drawn nowhere,
   and counting them would refuse every `app_post` click in an app that keeps hidden helpers.
 - **A denied title there refuses its window and not the app (§3.1, §5).** The owner decided on

@@ -215,15 +215,27 @@ def test_list_renders_every_metadata_bit_when_a_row_carries_them_all(get):
     assert "agent=kirocrew" in out
     assert "transcript 15.6 MB" in out
     assert "msgs" not in out
-    assert "2026-09-16T10:00" in out
+    assert "created 2026-09-16T10:00 UTC" in out
     assert "first line" in out
 
 
 def test_list_truncates_the_created_stamp_to_minutes(get):
     get({"sessions": [{"key": "k", "created": "2026-09-16T10:00:00.123456+00:00"}]})
     out = s._crew_list_sessions("chick", 10, KEY)
-    assert "2026-09-16T10:00" in out
+    assert "created 2026-09-16T10:00 UTC" in out
     assert "123456" not in out
+
+
+def test_list_labels_the_created_stamp_in_utc_rather_than_cutting_its_offset(get):
+    """A peer row's aware stamp prints as a UTC minute, as the local list does.
+
+    Cutting the stamp to 16 characters dropped the offset with no zone label
+    in its place, so an evening session west of UTC read as the next day's.
+    """
+    get({"sessions": [{"key": "k", "created": "2026-12-19T20:15:00-05:00"}]})
+    out = s._crew_list_sessions("chick", 10, KEY)
+    assert "created 2026-12-20T01:15 UTC" in out
+    assert "2026-12-19T20:15" not in out
 
 
 def test_list_renders_a_zero_size_rather_than_dropping_it(get):

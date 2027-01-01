@@ -9,7 +9,9 @@ call's words.
 A window can be read again while the card is open, and the number can be another control's
 then, also one of the same name. So each call the person allowed is held to the very reading
 its card named (:func:`hold`), and :func:`release` hands that to the dispatcher, which acts on
-no other reading. A card that named only the app holds its call to that window. Not every
+no other reading. A card that named only the app holds its call to that window. A press that asks
+nobody, since by its control it commits nothing, takes along what it was judged by
+(:class:`Judged`), and is judged again when its window was read again meanwhile. Not every
 engine sends an id of the call with it, so the gateway finds it by the tool and the arguments, in
 the turn it takes the call in; of two alike, the one allowed last, whose reading is the newer.
 
@@ -53,9 +55,14 @@ MAX_NAME = 60
 #: What has its words as its value and no title: an item of a list that Chrome opened on a Mac.
 #: Elsewhere the value of such an item is its state.
 _LIST_ITEM = "AXMenuItem"
-#: The refusals of an allowed call whose window was read again meanwhile, and of one that is for
-#: another window or comes after its turn.
-READ_AGAIN = "the window of {app} was read again after the person was asked."
+#: The refusals of an allowed call whose window was read again meanwhile, of a click at a point
+#: where a control is by then that nobody judged, and of a call that is for another window or
+#: comes after its turn.
+READ_AGAIN = "the window of {app} was read again while this call waited."
+OTHER_CONTROL = (
+    "what is at this point of {app} now needs the person's yes, and nobody was asked about it. "
+    "If you mean it, send the call again: then a card asks the person."
+)
 OTHER_WINDOW = "what the person allowed was not about this window of {app} in this turn."
 #: The refusal of a call that can be one of an earlier turn, with the ways that stay open.
 EARLIER_TURN = (
@@ -69,8 +76,18 @@ MAX_WAITING = 64
 
 #: One reading of one window: the window's key and the number of the walk.
 Reading = tuple[str, int]
+Control = tuple[int, str]
 #: What :func:`release` gives for a call that can be one of an earlier turn: no window's reading.
 EARLIER: frozenset[Reading] = frozenset({("", 0)})
+
+
+@dataclass(frozen=True)
+class Judged:
+    """What a press that asks nobody was let through on (``commit_rule.judged``)."""
+
+    #: The readings, each with what has the call's number there, and for a key with what has the
+    #: focus: a number and an identity (``render.fingerprint``), or ``None`` for nothing.
+    controls: Mapping[Reading, "tuple[Control | None, Control | None]"]
 
 
 @dataclass(frozen=True)
@@ -91,7 +108,7 @@ class Held:
 
     call: str
     #: ``None`` for a yes without a card, which is for the window as it is when the call comes.
-    readings: "frozenset[Reading] | None"
+    readings: "frozenset[Reading] | Judged | None"
     #: The number of the turn it was allowed in, and runs in. A later turn has a higher one.
     turn: int
     #: The provider that was answered: only its engine can send the call.
@@ -116,6 +133,13 @@ def reading_of(snap: Snapshot) -> Reading:
     return snap.key, snap.walk
 
 
+def own_title(rec: ElementRec) -> str:
+    """*rec*'s title, or ``""`` when it is what *rec* holds, or can be: some Linux fields give
+    their text as their name too."""
+    same = rec.title.strip()[:MAX_NAME] == rec.value.strip()[:MAX_NAME]
+    return "" if rec.unread or (same and not what_changed.holds_no_text(rec)) else rec.title
+
+
 def _name_of(rec: ElementRec) -> str:
     """What the app calls *rec*, cut, or ``""``.
 
@@ -125,10 +149,7 @@ def _name_of(rec: ElementRec) -> str:
     """
     if rec.secure:
         return ""
-    title, value = rec.title.strip(), rec.value.strip()
-    content = title[:MAX_NAME] == value[:MAX_NAME] and not what_changed.holds_no_text(rec)
-    if content or rec.unread:
-        title = ""  # some Linux fields give their text as their name too
+    title, value = own_title(rec).strip(), rec.value.strip()
     name = title or (value if rec.described or rec.role == _LIST_ITEM else "")
     return name if len(name) <= MAX_NAME else name[: MAX_NAME - 1].rstrip() + "…"
 
@@ -166,25 +187,32 @@ def name_for(session_key: str, app: object, number: object) -> "NamedControl | N
     return NamedControl(name, window.heading[0], readings)
 
 
+def has_room(session_key: str) -> bool:
+    """Whether what one more yes in this session is for can be kept."""
+    with _lock:
+        waiting = len(_held.get(session_key, ()))
+        return waiting < MAX_WAITING and (
+            waiting > 0 or len(_held) < live_source.MAX_TRACKED_SESSIONS
+        )
+
+
 def hold(
     session_key: str,
     tool: str,
     args: Mapping[str, Any],
-    readings: "frozenset[Reading] | None",
+    readings: "frozenset[Reading] | Judged | None",
     engine: Any = None,
 ) -> "Held | None":
-    """The person allowed this call of *engine*, the provider that is answered, on a card that was
-    about *readings*. ``None`` when there is no room to keep that: then the call must not go out.
+    """This call of *engine*, the provider that is answered, is allowed on a card, or by a rule,
+    that was about *readings*. ``None`` when there is no room to keep that: then it must not go out.
     *readings* are ``None`` for a yes without a card. Without an *engine* only the call ends it."""
     turn = live_source.driving().turn_of(session_key)
     sender = None if engine is None else weakref.ref(engine)
     held = Held(_spelled(tool, args), readings, turn, sender)
     with _lock:
-        waiting = _held.get(session_key, [])
-        no_room = not waiting and len(_held) >= live_source.MAX_TRACKED_SESSIONS
-        if no_room or len(waiting) >= MAX_WAITING:
+        if not has_room(session_key):
             return None
-        _held[session_key] = [*waiting, held]
+        _held[session_key] = [*_held.get(session_key, ()), held]
     return held
 
 
@@ -208,8 +236,8 @@ def drop(session_key: str, held: Held) -> None:
 
 def release(
     session_key: str, tool: str, args: Mapping[str, Any], turn: int
-) -> "frozenset[Reading] | None":
-    """The readings this call may act on, once, or ``None`` when it needed no card.
+) -> "frozenset[Reading] | Judged | None":
+    """The readings this call may act on, once, or ``None`` when it is held to none.
 
     For the gateway as it takes the call, in *turn*: it can wait for a worker past the turn's
     end. Only a yes of that turn is used up. While one of an earlier turn is known, a call just

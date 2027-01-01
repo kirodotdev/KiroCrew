@@ -1,5 +1,6 @@
 ---
 title: The sandbox seals the gateway checkout's git control files
+summary: "Nothing on main yet. Verified at `7df9837c60`: the sandbox masks no part of the gateway checkout's `.git`, and the host-side guards from #24808, #24822 and #24824 are on main. The decision: inside the sandbox, the gateway's own checkouts (`gateway_checkout_roots()`: `KIROCREW_PROJECT_DIR` and the source checkout) get read-only `config`, `hooks/`, `info/`, `commondir` and include targets, so `git push -u`, `remote add`, `gh pr checkout` and `pre-commit install` fail there and in their linked worktrees; separate clones and other repositories are unaffected. Implemented by #24812."
 status: accepted
 author: iamwhatever
 created: 2026-10-29

@@ -1,5 +1,6 @@
 ---
 title: The Ultra Mode conductor takes stated defaults instead of asking
+summary: "Shipped in [#31822](https://github.com/kirodotdev/KiroCrew/pull/31822) (`0760ba5dd3`). Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: kirocrew agent session, directed by iamwhatever
 created: 2026-11-06

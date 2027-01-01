@@ -140,7 +140,9 @@ a warning on the result, and the screenshot is still saved. With `inline`
 set to true the agent also gets the picture in the same step instead of opening
 the file, at the cost of carrying it in the conversation from then on; the path
 is still returned, and without `inline` nothing changes. The
-same checks for passwords and filled fields apply to every form.
+same checks for passwords and filled fields apply to every form. A frame from another site that
+cannot be checked for a password is left blank in the picture, and the result says so. In the
+browser's window it is blank for that moment too.
 
 A page can open a JavaScript dialog (an alert, a confirm, a prompt, or a
 "leave this page?" question). While one is open the page's script is held, so the

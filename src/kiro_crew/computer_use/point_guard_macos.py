@@ -254,6 +254,25 @@ def point_verdict(
         return PointVerdict(False, _LABEL_UNREADABLE, first)
 
 
+def no_other_app_at(pid: int, point: "tuple[float, float]") -> PointVerdict:
+    """May a later press of a ``global`` click, whose first one went to *pid*, follow at *point*?
+
+    Only a window that is known to be another application's and to hold the point refuses: what
+    opened in *pid* itself, as the menu of the button that was pressed, takes the press as it
+    does a person's. Reads the window server alone. Never raises.
+    """
+    try:
+        x, y = point
+        display = macos_ffi.display_bounds_at(x, y)
+        top = _deciding_window(_Gesture(pid, on_screen_windows()), x, y, display)
+    except Exception:
+        logger.debug("no answer about the window at %s", point, exc_info=True)
+        return PointVerdict(True)
+    if display is None or top is None or top.bounds is None or top.pid == pid:
+        return PointVerdict(True)
+    return PointVerdict(False, f"the topmost window there is {_describe(top)}", point)
+
+
 def window_above_target(
     pid: int, window_id: int, points: "Iterable[tuple[float, float]]"
 ) -> PointVerdict:
@@ -636,6 +655,7 @@ __all__ = [
     "SHARING_INDICATOR_SERVICE",
     "SHARING_INDICATOR_WIDTH",
     "PointVerdict",
+    "no_other_app_at",
     "point_verdict",
     "sharing_indicator_ids",
     "window_above_target",
