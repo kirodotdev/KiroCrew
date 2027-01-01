@@ -7,12 +7,13 @@ import contextlib
 import importlib.util
 import sqlite3
 import sys
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pytest
 from source_corpus import repo_root
 
 from kiro_crew.memory_schema import CREW_SCHEMA_SQL, KIND_DIRECTIVE
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 HERE = repo_root() / "test" / "perf" / "tool_concurrency"
 
@@ -37,16 +38,37 @@ def agent() -> ModuleType:
     return _load("bench_agent")
 
 
-def test_the_callers_of_a_round_each_ask_a_different_question(bench, agent):
-    assert len(set(bench.QUERIES)) == len(bench.QUERIES) >= 20
-    for round_ in range(5):
-        asked = [agent.question(bench.QUERIES, caller, 0, round_) for caller in range(20)]
-        assert len(set(asked)) == 20
+def test_every_call_of_a_run_asks_a_question_no_earlier_call_asked(
+    bench, agent, tmp_path, monkeypatch
+):
+    """Over a whole run of one tool, warm-up included: the real ``_measure`` picks each
+    round's first question, and the agent reads each call's question from the spec
+    fields ``_round`` writes for it."""
+    asked: list[str] = []
 
+    def spy(client, slots, tool, shape, level, work, tag, first=0):
+        callers, calls = (level, 1) if shape == "per-session" else (1, level)
+        for caller in range(callers):
+            spec = {"vary_key": "query", "queries": bench.QUESTIONS, "first": first}
+            asked.extend(agent.questions({**spec, "caller": caller, "calls": calls}))
+        return [{"ms": 1.0, "ok": True, "reason": ""}]
 
-def test_a_single_caller_moves_through_the_questions_round_by_round(bench, agent):
-    asked = [agent.question(bench.QUERIES, 0, 0, round_) for round_ in range(20)]
-    assert len(set(asked)) == 20
+    monkeypatch.setattr(bench, "_round", spy)
+    monkeypatch.setattr(bench, "_recall_children", lambda _pid: (0, 0.0))
+    monkeypatch.setattr(bench, "_gateway_answered", lambda _log: 0)
+    args = SimpleNamespace(index_mode="off", shapes="per-session,one-server", rounds=5)
+    gateway = SimpleNamespace(proc=SimpleNamespace(pid=UNALLOCATABLE_PID), home=tmp_path)
+    report: dict = {"rows": []}
+    bench._measure(None, [], "local_knowledge_search", args, [1, 5, 20], tmp_path, report, gateway)
+    assert len(set(bench.QUESTIONS)) == len(bench.QUESTIONS) == 400
+    assert len(asked) == 20 + 20 + 25 + 100 + 25 + 100
+    assert len(set(asked)) == len(asked)
+    assert all(row["keyword_only"] == 0 for row in report["rows"])
+
+    # Only the knowledge search says when it answered from keywords alone.
+    report = {"rows": []}
+    bench._measure(None, [], "search_chat_history", args, [1], tmp_path, report, gateway)
+    assert report["rows"] and all("keyword_only" not in row for row in report["rows"])
 
 
 def _answer(text: str) -> dict:
@@ -54,7 +76,10 @@ def _answer(text: str) -> dict:
 
 
 def test_a_search_is_keyword_only_only_when_the_tool_says_so(agent):
-    assert agent.keyword_only(_answer("hit one (vector path unavailable; keyword results only)"))
+    note = " (vector path unavailable; keyword results only)"
+    assert agent.keyword_only(_answer("Knowledge Library (reference):" + note + "\n1. hit"))
+    assert agent.keyword_only(_answer("No relevant knowledge found." + note))
+    assert not agent.keyword_only(_answer("Knowledge Library (reference):\n1. says" + note))
     assert not agent.keyword_only(_answer("hit one"))
     assert not agent.keyword_only({"error": {"message": "keyword results only"}})
     assert not agent.keyword_only(None)
@@ -84,8 +109,9 @@ def _store(path, rows) -> None:
 
 def test_saves_without_a_vector_are_counted_per_level_across_stores(bench, tmp_path):
     level = "[learn_add-per-session-20-"
+    stores = tmp_path / "run#1 %20"  # URI characters in the path still name the file
     _store(
-        tmp_path / "member-a" / "memory.db",
+        stores / "member-a" / "memory.db",
         [
             ("lesson.1", '{"rule": "bench rule [learn_add-per-session-20-0]"}', None, 0),
             ("lesson.2", '{"rule": "bench rule [learn_add-per-session-20-1]"}', b"v", 0),
@@ -95,8 +121,9 @@ def test_saves_without_a_vector_are_counted_per_level_across_stores(bench, tmp_p
         ],
     )
     _store(
-        tmp_path / "default" / "memory.db",
+        stores / "default" / "memory.db",
         [("lesson.6", '{"rule": "bench rule [learn_add-per-session-20-4]"}', None, 0)],
     )
     # lesson.3 was retired by a later round and still counts.
-    assert bench.saved_without_vector(tmp_path, level) == 3
+    assert bench.saved_without_vector(stores, level) == 3
+    assert sorted(p.name for p in tmp_path.iterdir()) == [stores.name]

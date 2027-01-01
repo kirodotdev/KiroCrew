@@ -16,11 +16,12 @@ Two shapes, named in every row:
   pooled backend sees when N sessions share it (from one session's credentials).
 
 Every caller of a round signals ready and starts on one shared instant; each row
-reports the latest start (``late_ms_max``). The callers of one round each ask a
-different real question, as agents do, so a cache that only answers repeats does not
-make a search look fast. Each row counts the searches that answered from keywords
-alone (``keyword_only``), and ``learn_add`` rows count the saves left without a
-vector (``no_vector``): both are what a full model queue costs besides time.
+reports the latest start (``late_ms_max``). Every call of a search tool asks a
+question no earlier call of that tool asked, warm-up included, as agents do, so a
+cache that only answers repeats does not make a search look fast.
+``local_knowledge_search`` rows count the searches that answered from keywords alone
+(``keyword_only``), and ``learn_add`` rows count the saves left without a vector
+(``no_vector``): both are what a full model queue costs besides time.
 
 A ``knowledge.db`` beside ``--store-copy`` becomes the gateway's Knowledge Library.
 ``memory_recall`` rows also say which path answered: the gateway's recall children
@@ -76,8 +77,8 @@ sys.path.insert(0, str(HERE))
 from bench_agent import ALLOWED_ROOTS_ENV, check_command  # noqa: E402
 from index_wait import await_index_saved  # noqa: E402
 
-#: Questions a search tool asks, one per call. There are as many as the most callers,
-#: so the callers of one round each ask a different one (``bench_agent.question``).
+#: Subjects of the questions a search tool asks. ``QUESTIONS`` pairs each with a
+#: ``CONTEXTS`` entry, so a tool's calls ask different questions for 400 calls.
 QUERIES = [
     "deploy pipeline review",
     "release candidate tag",
@@ -100,6 +101,34 @@ QUERIES = [
     "weekly report owners",
     "bedrock model access",
 ]
+
+CONTEXTS = [
+    "for a new member",
+    "on windows",
+    "after the upgrade",
+    "in the slack channel",
+    "for the nightly run",
+    "on a shared machine",
+    "with a large store",
+    "when the gateway restarts",
+    "for the release branch",
+    "in the dashboard",
+    "behind a proxy",
+    "for a second bot",
+    "after a failed sync",
+    "on macos",
+    "with no network",
+    "for the on-call",
+    "in a remote instance",
+    "after a long idle",
+    "for a fork pull request",
+    "with many workers",
+]
+
+#: Every question, in the order a tool's calls ask them: 20 subjects, then the next
+#: context. A run asks at most about 300 per tool, all different, more than the
+#: gateway's 128-entry query-vector cache can hold back.
+QUESTIONS = [f"{query} {context}" for context in CONTEXTS for query in QUERIES]
 
 #: Each tool: the MCP server that serves it, its arguments, and the argument the
 #: bench varies per call (a question from ``QUERIES``, or a unique text for a write).
@@ -268,7 +297,8 @@ def saved_without_vector(stores: Path, marker: str) -> int:
     lesson, so each save retires the one before, and a retired row keeps its NULL."""
     total = 0
     for db in sorted(stores.glob("*/memory.db")):
-        with contextlib.closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True)) as conn:
+        uri = f"{db.resolve().as_uri()}?mode=ro"
+        with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
             row = conn.execute(
                 "SELECT COUNT(*) FROM semantic_memory WHERE embedding IS NULL"
                 " AND key LIKE 'lesson.%' AND instr(value_json, ?) > 0",
@@ -278,8 +308,11 @@ def saved_without_vector(stores: Path, marker: str) -> int:
     return total
 
 
-def _round(client, slots, tool, shape, level, work: Path, tag: str) -> list[dict[str, Any]]:
-    """One round: *level* calls of *tool* at once, in *shape*. Returns the call rows."""
+def _round(
+    client, slots, tool, shape, level, work: Path, tag: str, first: int = 0
+) -> list[dict[str, Any]]:
+    """One round: *level* calls of *tool* at once, in *shape*. Returns the call rows.
+    A search's calls ask ``QUESTIONS[first]`` onward, one each."""
     spec = TOOLS[tool]
     callers = slots[:level] if shape == "per-session" else slots[:1]
     calls = 1 if shape == "per-session" else level
@@ -294,8 +327,8 @@ def _round(client, slots, tool, shape, level, work: Path, tag: str) -> list[dict
                     "tool": tool,
                     "arguments": _tagged(spec, tag),
                     "vary_key": spec.get("vary_key", ""),
-                    "queries": QUERIES if spec.get("vary_key") == "query" else [],
-                    "round": int(tag.rsplit("-", 1)[-1]) if tag[-1].isdigit() else 0,
+                    "queries": QUESTIONS if spec.get("vary_key") == "query" else [],
+                    "first": first,
                     "caller": index,
                     "calls": calls,
                     "wait_secs": float(os.environ.get("BENCH_WAIT", "300")),
@@ -506,6 +539,7 @@ def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
     """Warm *tool* once, then time it at each shape and level; one row each."""
     # Warm every session's server and the store once, unmeasured.
     _round(client, slots, tool, "per-session", max(levels), work, f"{tool}-warm")
+    asked = max(levels)  # questions this tool's calls have asked so far
     if tool == "memory_recall" and args.index_mode == "on":
         # Time no recall while the gateway still builds its index: the single calls
         # would be the gateway's own answers, not the recall children's.
@@ -525,7 +559,8 @@ def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
             rounds = max(args.rounds, -(-20 // level)) if level == 1 else args.rounds
             for number in range(rounds):
                 tag = f"{tool}-{shape}-{level}-{number}"
-                rows.extend(_round(client, slots, tool, shape, level, work, tag))
+                rows.extend(_round(client, slots, tool, shape, level, work, tag, asked))
+                asked += level
             ms = [row["ms"] for row in rows]
             line = {
                 "tool": tool,
@@ -539,8 +574,10 @@ def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
                 "reasons": sorted({row["reason"] for row in rows if row["reason"]})[:3],
                 "late_ms_max": round(max(row.get("late_ms", 0.0) for row in rows)),
                 "load1": round(os.getloadavg()[0], 1),
-                "keyword_only": sum(bool(row.get("keyword_only")) for row in rows),
             }
+            if tool == "local_knowledge_search":
+                # Only this tool says when it answered from keywords alone.
+                line["keyword_only"] = sum(bool(row.get("keyword_only")) for row in rows)
             if tool == "learn_add":
                 # Counted right after the level's last round; the repair sweep may
                 # already have filled a few.

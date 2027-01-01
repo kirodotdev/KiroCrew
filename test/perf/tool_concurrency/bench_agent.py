@@ -296,26 +296,32 @@ def _outcome(answer: dict[str, Any] | None) -> tuple[bool, str]:
     return True, ""
 
 
-#: What ``local_knowledge_search`` appends when it answered without the vector leg.
-KEYWORD_ONLY_NOTE = "keyword results only"
+#: What ``local_knowledge_search`` appends to its first line when it answered without
+#: the vector leg (``mcp_tools/knowledge.py``), with or without results.
+KEYWORD_ONLY_NOTE = " (vector path unavailable; keyword results only)"
 
 
 def keyword_only(answer: dict[str, Any] | None) -> bool:
-    """Whether a search answered from keywords alone, read from the tool's own note."""
+    """Whether a search answered from keywords alone, read from the tool's own note on
+    its first line; a passage further down that quotes the words does not count."""
     result = (answer or {}).get("result")
-    if not isinstance(result, dict) or not isinstance(result.get("content"), list):
+    content = result.get("content") if isinstance(result, dict) else None
+    if not isinstance(content, list) or not content or not isinstance(content[0], dict):
         return False
-    return any(
-        KEYWORD_ONLY_NOTE in str(item.get("text", ""))
-        for item in result["content"]
-        if isinstance(item, dict)
-    )
+    return str(content[0].get("text", "")).split("\n", 1)[0].endswith(KEYWORD_ONLY_NOTE)
 
 
-def question(queries: list[str], caller: int, index: int, round_: int) -> str:
-    """The question a caller asks: callers of one round ask different ones, as real
-    agents do, so a cache that only answers repeats does not make the bench faster."""
-    return queries[(caller + index + round_) % len(queries)]
+def questions(spec: dict[str, Any]) -> list[str]:
+    """The question each of a caller's calls asks, or none for a tool that takes no
+    question. A tool's calls ask ``queries[first]`` onward, one each, so no call asks
+    what an earlier one did, as real agents do: a cache that only answers repeats
+    does not make the bench faster."""
+    queries = spec.get("queries") or []
+    if not spec.get("vary_key") or not queries:
+        return []
+    calls = int(spec.get("calls", 1))
+    first = int(spec.get("first", 0)) + int(spec.get("caller", 0)) * calls
+    return [queries[(first + index) % len(queries)] for index in range(calls)]
 
 
 def _list(spec: dict[str, Any], session_id: str, servers, cwd: str, log_dir: Path) -> str:
@@ -362,13 +368,12 @@ def run(spec_path: str, session_id: str, servers: list[dict[str, Any]], cwd: str
     server = _server_for(session_id, spec["server"], servers, cwd, log_dir)
     go_at = _wait_for_go(out, float(spec.get("wait_secs", GO_LIMIT_SECS)))
     sent: list[tuple[float, float, queue.Queue]] = []
+    asks = questions(spec)
     for index in range(int(spec.get("calls", 1))):
         arguments = dict(spec["arguments"])
-        key, queries = spec.get("vary_key"), spec.get("queries") or []
-        if key and queries:
-            arguments[key] = question(
-                queries, int(spec.get("caller", 0)), index, int(spec.get("round", 0))
-            )
+        key = spec.get("vary_key")
+        if asks:
+            arguments[key] = asks[index]
         elif key:
             arguments[key] = f"{arguments[key]} {session_id} {index} {time.time_ns()}"
         late = (time.time() - go_at) * 1000
