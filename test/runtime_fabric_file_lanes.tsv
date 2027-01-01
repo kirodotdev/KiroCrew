@@ -538,3 +538,13 @@ src/kiro_crew/context_assembly/replay.py	L2
 src/kiro_crew/task_executor.py	L4
 src/kiro_crew/dashboard/chat_utils.py	L8b
 src/kiro_crew/dashboard/chat_utils_injected_rows.py	L8b
+src/kiro_crew/acp/kas_mcp_lazy_sign_in_fabric.py	L5b-1
+src/kiro_crew/agent_sdk/mcp_sign_in_fabric.py	L5b-1
+src/kiro_crew/dashboard/mcp_sign_in_elsewhere_fabric.py	L7b
+src/kiro_crew/engine_start_load_fabric.py	L5b-1
+src/kiro_crew/runtime_ownership_leases_fabric.py	L6b
+src/kiro_crew/acp/declared_server_count_fabric.py	L6b
+src/kiro_crew/acp/kas_file_servers_fabric.py	L1
+src/kiro_crew/providers/chat_share_fabric.py	L1b
+src/kiro_crew/acp/front_upgrade_fabric.py	L6a
+src/kiro_crew/fabric_session_verdict.py	L2
