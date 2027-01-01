@@ -202,7 +202,14 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
           hides it for the same reason (`tb-drop-update-label`, index.css).
           With `showLabel` it stays, truncated to the capped pill. */}
       {line
-        ? <span id={statusId} className="flex min-w-0 items-center gap-1.5">{status('min-w-0', 13)}</span>
+        ? <span className="flex min-w-0 flex-wrap items-center justify-center gap-x-1.5">
+            <span id={statusId} className="flex min-w-0 items-center gap-1.5">{status('min-w-0', 13)}</span>
+            {/* Where the tap goes, in the menu row's own words (`menu-item`
+                above): a "ready" or "installing" line must not read as a
+                restart or an interruption. */}
+            <span aria-hidden="true" className="text-muted">—</span>
+            <span className="text-muted" data-testid="update-line-destination">{i18nT('components.updatePill.open_update_settings')}</span>
+          </span>
         : status(showLabel ? 'min-w-0 truncate' : 'tb-drop-update-label hidden sm:inline', 13)}
       {/* The line opens a page (Settings › About) and does nothing on its own:
           the same trailing chevron the identity chip uses for navigation. */}

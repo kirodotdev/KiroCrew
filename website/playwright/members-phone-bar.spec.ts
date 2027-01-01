@@ -188,7 +188,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 360, height: 740 }
           if (remote) await expect(page.locator('.tb-crew-active-chip')).toBeVisible()
           if (update) {
             // A line of its own under the stack, with its whole label; the bar row keeps only the bell.
-            await expect(page.getByTestId('member-update-line').getByTestId('update-pill')).toHaveText('Update available')
+            await expect(page.getByTestId('member-update-line').getByTestId('update-pill')).toContainText('Update available')
             await expect(page.locator('.tb-trail').getByTestId('update-pill')).toHaveCount(0)
           }
           // The pinned chip is in the row even when it has no room on screen.
@@ -267,7 +267,9 @@ for (const width of [320, 390]) {
         await expect(page.getByTestId('member-panel-toggle')).toBeVisible()
         const line = page.getByTestId('member-update-line')
         const pill = line.getByTestId('update-pill')
-        await expect(pill).toHaveText(s.label)
+        await expect(pill).toContainText(s.label)
+        // The line says where the tap goes, so a ready or installing step does not read as a restart.
+        await expect(pill.getByTestId('update-line-destination')).toHaveText('Open update settings')
         await expect(page.getByTestId('update-pill')).toHaveCount(1)
         // A tap opens a page: the trailing chevron says so, the name says where,
         // and the description says which step the update is at.
@@ -477,14 +479,15 @@ test.describe('update line and decision pill in the phone bar', () => {
     await turnOnDecisionCards(page)
     await page.goto(`/members?member=${encodeURIComponent(name)}`)
     await expect(page.getByTestId('member-identity-pill')).toBeVisible({ timeout: 20_000 })
-    await expect(page.getByTestId('member-update-line').getByTestId('update-pill')).toHaveText('Update available')
+    await expect(page.getByTestId('member-update-line').getByTestId('update-pill')).toContainText('Update available')
     await expect(page.getByTestId('decision-bar-icon')).toBeVisible()
     await expect.poll(() => page.evaluate(() => {
       const line = document.querySelector('[data-testid="member-update-line"]')!.getBoundingClientRect()
       const pill = document.querySelector('[data-testid="decision-bar-icon"]')!.getBoundingClientRect()
       const over = pill.left < line.right && pill.right > line.left && pill.top < line.bottom && pill.bottom > line.top
       // A tap on the line's middle reaches the line, not the decision pill.
-      const hit = document.elementFromPoint((line.left + line.right) / 2, (line.top + line.bottom) / 2)?.closest('[data-testid]')?.getAttribute('data-testid')
+      const at = document.elementFromPoint((line.left + line.right) / 2, (line.top + line.bottom) / 2)
+      const hit = at?.closest('[data-testid="update-pill"], [data-testid="decision-bar-icon"]')?.getAttribute('data-testid')
       return { over, below: pill.top >= line.bottom, hit }
     })).toEqual({ over: false, below: true, hit: 'update-pill' })
   })
