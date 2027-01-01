@@ -135,7 +135,8 @@
     "worker_reopen_failed": "无法重新打开该会话。请重试。",
     "crew_approval_waiting": "等待工具决定的团队成员：{{count}}",
     "crew_approval_on_card": "请在 {{name}} 的审批卡片上决定。",
-    "open_approval_card": "打开审批卡片"
+    "open_approval_card": "打开审批卡片",
+    "crew_panel_load_failed": "无法加载 Crew 面板。请检查与网关的连接，然后重试。"
   },
   "terminalTab": {
     "rename": "重命名",
@@ -10135,7 +10136,8 @@
         "copy_details": "复制详情",
         "copy_details_hint": "只复制错误代码和时间",
         "host_sandbox_teammate_named": "这个 Crew 的电脑现在无法开始聊天。请让 {{owner}}（Crew 所有者）检查一下。",
-        "repeated_in_a_row_other": "连续发生 {{count}} 次，最近一次在 {{time}}"
+        "repeated_in_a_row_other": "连续发生 {{count}} 次，最近一次在 {{time}}",
+        "load_failed": "无法加载此错误的详细信息。请检查与网关的连接，然后重试。"
       },
       "folderPanel": {
         "back": "后退",
@@ -10804,6 +10806,8 @@
         "webhook_message_waiting": "Webhook 设置无法读取，一条 webhook 消息正在等待。设置恢复可读后会运行。"
       },
       "turnBlock": {
+        "browser_card_load_failed": "无法加载实时浏览器卡片。请检查与网关的连接，然后重试。",
+        "desktop_card_load_failed": "无法加载实时桌面卡片。请检查与网关的连接，然后重试。",
         "earlier_step_other": "之前的 {{count}} 个步骤",
         "folded_message_other": "{{count}} 条消息",
         "hide_earlier_steps": "隐藏之前的步骤",
@@ -17232,6 +17236,11 @@
         "needs_setup": "需要设置：完成一次性设置前无法使用。<docs>告诉我怎么做</docs>",
         "webhook_inbox": "其他程序的消息会安全地等待忙碌的聊天",
         "webhook_inbox_effect": "关闭时，重启会丢失这些等待中的消息。",
+        "webhook_wake_inbox": "把等待中的消息和聊天的定时唤醒放在一起",
+        "webhook_wake_inbox_effect": "开启后，等待中的消息和聊天定时唤醒一起等待。",
+        "needs_webhook_inbox": "需要开启“其他程序的消息会安全地等待忙碌的聊天”：此项从属于该开关。",
+        "needs_webhook_inbox_saved_on": "已保存为开启，但要等“其他程序的消息会安全地等待忙碌的聊天”开启后才生效。",
+        "webhook_wake_inbox_not_local": "不适用于这个聊天收件箱：它只适用于本机上的收件箱。",
         "loops_on_schedule": "重启后仍让对话的 Loop 签到继续运行",
         "loops_on_schedule_effect": "关闭只影响新的。",
         "wake_policy_at_claim": "重新检查等待中的定时消息",

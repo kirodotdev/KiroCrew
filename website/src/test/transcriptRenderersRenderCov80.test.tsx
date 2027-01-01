@@ -24,6 +24,9 @@ import WorkflowCompletionCard from '../pages/chat/WorkflowCompletionCard'
 import SubagentCompletionCard from '../pages/chat/SubagentCompletionCard'
 import { ErrorCard } from '../pages/chat/ErrorCard'
 
+// The app loads the error card on first use (lazyErrorCard.tsx); these specs read the loaded card.
+vi.mock('../pages/chat/lazyErrorCard', async () => ({ ErrorCard: (await import('../pages/chat/ErrorCard')).ErrorCard }))
+
 const msg = (role: string, over: Partial<ChatMessage> = {}): ChatMessage =>
   ({ role, content: '', cls: '', ...over }) as ChatMessage
 

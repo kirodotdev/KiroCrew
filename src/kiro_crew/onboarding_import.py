@@ -315,7 +315,10 @@ def _write_memory(
         if vector_store is None:
             return _WriteOutcome("rejected")
         text = str(item.payload["text"])
-        if vector_store.has_episodic_text(text):
+        marked_text = item.payload.get("marked_text")
+        if vector_store.has_episodic_text(text) or (
+            marked_text and vector_store.has_episodic_text(marked_text)
+        ):
             return _WriteOutcome("existing")
         # Embed OFF the request. Inference cost grows with text length (~0.4s per
         # 2000-char chunk on CPU), and import writes hundreds of chunks, so an

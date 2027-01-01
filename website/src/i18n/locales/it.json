@@ -153,7 +153,8 @@
     "worker_reopen_failed": "Impossibile riaprire la sessione. Riprova.",
     "crew_approval_waiting": "Membri della squadra in attesa di una decisione su uno strumento: {{count}}",
     "crew_approval_on_card": "Decidi sulla scheda di approvazione in {{name}}.",
-    "open_approval_card": "Apri la scheda di approvazione"
+    "open_approval_card": "Apri la scheda di approvazione",
+    "crew_panel_load_failed": "Impossibile caricare il pannello Crew. Controlla la connessione al gateway e riprova."
   },
   "terminalTab": {
     "rename": "Rinomina",
@@ -10541,7 +10542,8 @@
         "host_sandbox_teammate_named": "Il computer di questa Crew non può avviare chat in questo momento. Chiedi a {{owner}} (proprietario della Crew) di controllare.",
         "repeated_in_a_row_many": "È successo {{count}} volte di seguito, l'ultima il {{time}}",
         "repeated_in_a_row_one": "È successo {{count}} volta di seguito, l'ultima il {{time}}",
-        "repeated_in_a_row_other": "È successo {{count}} volte di seguito, l'ultima il {{time}}"
+        "repeated_in_a_row_other": "È successo {{count}} volte di seguito, l'ultima il {{time}}",
+        "load_failed": "Impossibile caricare i dettagli di questo errore. Controlla la connessione al gateway e riprova."
       },
       "folderPanel": {
         "back": "Indietro",
@@ -11302,6 +11304,8 @@
         "webhook_message_waiting": "Un messaggio webhook è in attesa perché non è possibile leggere le impostazioni dei webhook. Verrà eseguito quando saranno di nuovo leggibili."
       },
       "turnBlock": {
+        "browser_card_load_failed": "Impossibile caricare la scheda del browser dal vivo. Controlla la connessione al gateway e riprova.",
+        "desktop_card_load_failed": "Impossibile caricare la scheda del desktop dal vivo. Controlla la connessione al gateway e riprova.",
         "earlier_step_many": "{{count}} passaggi precedenti",
         "earlier_step_one": "{{count}} passaggio precedente",
         "earlier_step_other": "{{count}} passaggi precedenti",
@@ -18132,6 +18136,11 @@
         "needs_setup": "Serve una configurazione: non può funzionare prima di una configurazione da fare una sola volta. <docs>Mostrami come</docs>",
         "webhook_inbox": "Messaggi di altri programmi in attesa sicura per una chat occupata",
         "webhook_inbox_effect": "Disattivato, un riavvio perde questi messaggi in attesa.",
+        "webhook_wake_inbox": "Conserva i messaggi in attesa con le sveglie pianificate della chat",
+        "webhook_wake_inbox_effect": "Attivo, i messaggi in attesa attendono con le sveglie pianificate della chat.",
+        "needs_webhook_inbox": "Richiede «Messaggi di altri programmi in attesa sicura per una chat occupata» attivo: è una scelta sotto quell’interruttore.",
+        "needs_webhook_inbox_saved_on": "Salvato come attivo, ma spento finché «Messaggi di altri programmi in attesa sicura per una chat occupata» non è attivo.",
+        "webhook_wake_inbox_not_local": "Non con questa casella delle chat: funziona solo con una su questo computer.",
         "loops_on_schedule": "Mantieni attivi i controlli Loop di una chat dopo un riavvio",
         "loops_on_schedule_effect": "Disattivarlo cambia solo quelli nuovi.",
         "wake_policy_at_claim": "Ricontrolla i messaggi programmati in attesa",

@@ -19,6 +19,8 @@ export function speculativeChunkLoad<M>(
   let loaded: Promise<M> | null = null
   /** The load still in flight: who is waiting on it, or null once it settled. */
   let inFlight: { demanded: boolean } | null = null
+  /** The preload error main.tsx cancelled for the load in flight, which then resolves to undefined. */
+  let cancelled: unknown = null
 
   function start(): Promise<M> {
     if (!loaded) {
@@ -28,14 +30,16 @@ export function speculativeChunkLoad<M>(
       // fired `vite:preloadError`, and main.tsx then reloaded the page.
       const load = { demanded: false }
       inFlight = load
+      cancelled = null
       const p = importChunk()
       const settle = () => { if (inFlight === load) inFlight = null }
       loaded = p.then(
         m => {
           settle()
           // main.tsx cancels the preload error of a speculative load; Vite then
-          // resolves to undefined instead of rejecting.
-          if (!m) throw loadError()
+          // resolves to undefined instead of rejecting. The cancelled error names
+          // the failed chunk, so a retry (freshChunkImport) can fetch it again.
+          if (!m) throw cancelled ?? loadError()
           return m
         },
         (e: unknown) => { settle(); throw e },
@@ -62,8 +66,9 @@ export function speculativeChunkLoad<M>(
       const message = error && typeof error === 'object' && 'message' in error ? (error as { message?: unknown }).message : undefined
       if (typeof message !== 'string') return false
       // WebKit names no URL; in this window the speculative load is the likely source.
-      if (!/\/assets\//.test(message)) return true
-      return chunk.test(message)
+      if (/\/assets\//.test(message) && !chunk.test(message)) return false
+      cancelled = error
+      return true
     },
   }
 }

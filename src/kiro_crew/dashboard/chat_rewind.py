@@ -1133,9 +1133,12 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                 # this process, and the drop is written to disk at once (``webhook_inbox``).
                 from sys import modules as _loaded
 
-                _webhook_inbox = _loaded.get("kiro_crew.dashboard.webhook_inbox")
-                if _webhook_inbox is not None:
-                    _webhook_inbox.note_dropped(slot.key, removed_queue)
+                for _webhook_inbox in (
+                    _loaded.get("kiro_crew.dashboard.webhook_inbox"),
+                    _loaded.get("kiro_crew.dashboard.webhook_wake_inbox"),
+                ):
+                    if _webhook_inbox is not None:
+                        _webhook_inbox.note_dropped(slot.key, removed_queue)
                 from kiro_crew.dashboard import stop_report_hold
 
                 stop_report_hold.drop(state, slot, discarded_queue_ids)
@@ -1543,4 +1546,14 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
 
     state.push_slots_update()
     unsaved = await unsaved_removal_warning(state, slot, removal)
+    # The discarded webhook messages the chat's wake inbox keeps are dropped on disk before
+    # the answer (``channel_servers.webhook_wake_inbox``); one that is not says so.
+    from sys import modules as _loaded
+
+    _wake_webhooks = _loaded.get("kiro_crew.dashboard.webhook_wake_inbox")
+    if _wake_webhooks is not None and not await _wake_webhooks.drops_written(slot.key):
+        warning = "the waiting webhook messages could not be cleared: they may run after a restart"
+        if unsaved.get("warning"):
+            warning = f"{warning}. {unsaved['warning']}"
+        unsaved = {"warning": warning, "code": "webhook_messages_not_cleared"}
     return web.json_response({"ok": True, "at_message_index": index + disk_older, **unsaved})
