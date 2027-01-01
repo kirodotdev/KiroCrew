@@ -85,7 +85,17 @@ async function stubInstances(page: Page, crews: (typeof CREW)[]) {
  *  `dashboard` frames, which replace the status every few seconds. `extra`
  *  adds a later step of the update (installing, ready). */
 async function offerUpdate(page: Page, extra: Record<string, unknown> = {}) {
-  const offer = (status: Record<string, unknown>) => ({ ...status, update_available: true, update_latest_version: '999.0.0', ...extra })
+  await patchStatus(page, { update_available: true, update_latest_version: '999.0.0', ...extra })
+}
+
+/** The gateway's status with no update of any kind, whatever release the test gateway itself sees. */
+async function withholdUpdate(page: Page) {
+  await patchStatus(page, { update_available: false, update_restart_ready: false, update_armed_version: null, update_required: false, update_progress: null })
+}
+
+/** `patch` laid over both status carriers: the `/api/status` read and the socket's `dashboard` frames. */
+async function patchStatus(page: Page, patch: Record<string, unknown>) {
+  const offer = (status: Record<string, unknown>) => ({ ...status, ...patch })
   await page.route(url => url.pathname === '/api/status', async route => {
     const response = await route.fetch()
     await route.fulfill({ response, json: offer(await response.json()) })
@@ -259,6 +269,11 @@ for (const width of [320, 390]) {
         const pill = line.getByTestId('update-pill')
         await expect(pill).toHaveText(s.label)
         await expect(page.getByTestId('update-pill')).toHaveCount(1)
+        // A tap opens a page: the trailing chevron says so, the name says where,
+        // and the description says which step the update is at.
+        await expect(pill.getByTestId('update-line-chevron')).toBeVisible()
+        await expect(pill).toHaveAccessibleName('Open update settings')
+        await expect(pill).toHaveAccessibleDescription(s.label)
         // Whole: no text inside the line is cut.
         expect(await pill.evaluate(el => [el, ...el.querySelectorAll('*')].filter(n => n.scrollWidth > n.clientWidth + 1).length)).toBe(0)
         await expect.poll(async () => {
@@ -303,6 +318,7 @@ test.describe('no update in the phone bar', () => {
   test('shows no update line', async ({ page, request }) => {
     const name = await bot(request, `Ivy${randomUUID().slice(0, 6)}`)
     await stubInstances(page, [])
+    await withholdUpdate(page)
     await page.goto(`/members?member=${encodeURIComponent(name)}`)
     await expect(page.getByTestId('member-identity-pill')).toBeVisible({ timeout: 20_000 })
     await expect(page.getByTestId('member-header-search')).toBeVisible()
@@ -446,3 +462,30 @@ async function pinnedCrewsClearTheStack(page: Page, request: APIRequestContext, 
     }
   }
 }
+
+// A waiting decision's pill hangs under the stack too: it stands below the update line, never over it.
+test.describe('update line and decision pill in the phone bar', () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+  test('the decision pill hangs below the update line', async ({ page, request }) => {
+    const name = await bot(request, `Ivy${randomUUID().slice(0, 6)}`)
+    await stubInstances(page, [])
+    await offerUpdate(page)
+    await page.route(url => url.pathname === '/api/decision-cards', route => route.fulfill({ json: { epoch: 1, seq: 1, cards: [{
+      card_id: 'b'.repeat(32), open_id: 'open-1', slot: `member-${name}`, owner_kind: 'bot', owner_name: name, kind: 'choose', title: 'Merge now?', subtitle: 'All checks pass.',
+      answers: [{ id: 'a', label: 'Merge', send: 'yes' }, { id: 'b', label: 'Wait', send: 'no' }],
+    }] } }))
+    await turnOnDecisionCards(page)
+    await page.goto(`/members?member=${encodeURIComponent(name)}`)
+    await expect(page.getByTestId('member-identity-pill')).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId('member-update-line').getByTestId('update-pill')).toHaveText('Update available')
+    await expect(page.getByTestId('decision-bar-icon')).toBeVisible()
+    await expect.poll(() => page.evaluate(() => {
+      const line = document.querySelector('[data-testid="member-update-line"]')!.getBoundingClientRect()
+      const pill = document.querySelector('[data-testid="decision-bar-icon"]')!.getBoundingClientRect()
+      const over = pill.left < line.right && pill.right > line.left && pill.top < line.bottom && pill.bottom > line.top
+      // A tap on the line's middle reaches the line, not the decision pill.
+      const hit = document.elementFromPoint((line.left + line.right) / 2, (line.top + line.bottom) / 2)?.closest('[data-testid]')?.getAttribute('data-testid')
+      return { over, below: pill.top >= line.bottom, hit }
+    })).toEqual({ over: false, below: true, hit: 'update-pill' })
+  })
+})

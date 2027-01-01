@@ -1,6 +1,7 @@
+import { useId } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
-import { Download, RefreshCw } from 'lucide-react'
+import { ChevronRight, Download, RefreshCw } from 'lucide-react'
 
 import { useAppDispatch, useAppSelector, type RootState } from '../store'
 import { setActiveId } from '../store/instancesSlice'
@@ -103,6 +104,8 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
   })
 
   const installFailed = useFailedInstall()
+  // The line's status text, which its button names as its description.
+  const statusId = useId()
 
   // Read only while there is a pill to hide.
   const remindersShown = useUpdateRemindersShown({ enabled: updateAvailable && !installFailed })
@@ -187,8 +190,13 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
         className="flex w-full items-center justify-center gap-1.5 min-h-8 px-2.5 py-1 rounded-xl cursor-pointer text-[12px] text-center border border-accent/30 bg-[linear-gradient(var(--accent-subtle),var(--accent-subtle))] bg-bg text-accent shadow-[var(--shadow-float,var(--shadow-lg))] hover:opacity-90 transition-opacity"
         onClick={openAbout}
         aria-label={i18nT('components.updatePill.open_update_settings')}
+        // The name says what a tap does; the description says which step the update is at.
+        aria-describedby={statusId}
       >
-        {status('min-w-0', 13)}
+        <span id={statusId} className="flex min-w-0 items-center gap-1.5">{status('min-w-0', 13)}</span>
+        {/* A tap opens a page (Settings › About) and does nothing on its own:
+            the same trailing chevron the identity chip uses for navigation. */}
+        <ChevronRight size={13} className="shrink-0" aria-hidden="true" data-testid="update-line-chevron" />
       </button>
       </>
     )
