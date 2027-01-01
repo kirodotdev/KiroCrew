@@ -759,7 +759,7 @@ async def load_session(
         if before_send is not None and not await before_send(mcp_fingerprint):
             raise McpProjectionUnchanged([*launch_snapshots, *crew_bridged], prereg_clients)
     if runtime_fabric_on():
-        from kiro_crew.acp.start_steps_fabric import parking_needed  # noqa: PLC0415 -- on only
+        from kiro_crew.acp.start_steps_fabric import parking_needed, switch_needed  # noqa: PLC0415
         from kiro_crew.session_scratch_fabric import with_session_scratch  # noqa: PLC0415
 
         load_params = await with_session_scratch(self, load_params, session_key or "")
@@ -1112,14 +1112,18 @@ async def load_session(
         self._switched_model_record().pop(resume_sid, None)
         mode_t0 = time.monotonic()
         try:
-            activated_alias = await self._activate_mode_bracketed(
-                resume_sid,
-                mode_agent,
-                budget=budget,
-                payload_snapshot=payload_snapshot,
-                wire_registered=kas_agents is not None,
-                mode_id=mode_wire,
-            )
+            if runtime_fabric_on() and not switch_needed(kas_agents, resp, mode_wire):
+                # It runs in that agent: what is left of the switch is its check of the file.
+                await self._require_unchanged_mirrored_spec(resume_sid, payload_snapshot)
+            else:
+                activated_alias = await self._activate_mode_bracketed(
+                    resume_sid,
+                    mode_agent,
+                    budget=budget,
+                    payload_snapshot=payload_snapshot,
+                    wire_registered=kas_agents is not None,
+                    mode_id=mode_wire,
+                )
         finally:
             _add_start_phase(phases, "session_load.mode", mode_t0)
         set_mode_ran = True

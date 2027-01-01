@@ -285,7 +285,7 @@ names its responsibility, bound in the class under that owner's header.
 | `acp/runtime_session_create.py` | `session/new` end to end: `create_session`, the collector hand-off of a start that outlives its budget and the late-session teardown, the finish every answered start shares, and the entitlement probe session, with the words for an agent the engine did not register as a mode (`_known_mode_refusal`) in `acp/session_mode_refusal.py`, which it imports back The late session of a model-list probe is closed by `acp/session_late_probe.py` |
 | `acp/runtime_session_load.py` | `session/load` end to end: resuming a prior session and waiting for its managed MCP servers |
 | `acp/load_replay_fabric.py` | Runtime Fabric only: how much of the stored conversation a KAS `session/load` replays, and what then proves that the history came back |
-| `acp/start_steps_fabric.py` | Runtime Fabric only: whether a KAS re-open a person waits on is parked in the start agent first or loaded once |
+| `acp/start_steps_fabric.py` | Runtime Fabric only: which steps of a KAS start are needed: parking a re-open a person waits on in the start agent first, and the `session/set_mode` to the session's agent |
 | `acp/runtime_session_registry.py` | the sessions this runtime holds and how each one leaves: init frames staged before a session id is known, the start-stall MCP diagnostics, turn-active marks, and terminate and unregister |
 | `acp/runtime_mode_activation.py` | putting a started session on its agent: the bracketed `session/set_mode` with its skill-view aliases and the one-at-a-time projection generation, the spawn-agent checks, and the model an agent switch selected |
 | `acp/runtime_wire.py` | JSON-RPC over the child's stdin: requests, notifications, responses and errors under the one write lock and the no-progress bound, the answer futures, and the awaited control-plane request (`_send_and_await`) |
@@ -3002,7 +3002,9 @@ The turn's two opt-ins sit on the handle, so a handle the load returns starts wi
 server, as it leaves its stubs for the loopback front, and what a server asks in that turn
 is shown, not declined (`test_kas_mcp_reinject_question_fabric.py`).
 
-Step 3 (`set_mode`) is **conditional**: sent for all kiro-cli backend agents.
+Step 3 (`set_mode`) is **conditional**: sent for all kiro-cli backend agents, and
+for every KAS one unless the Runtime Fabric is on and the session already runs in its
+agent (below).
 Skipped for claude-agent-acp, whose `session/set_mode` takes permission modes
 (`default`, `acceptEdits`, `plan`, ...) rather than agent names. A claude
 session uses that verb only to pin `default` when it starts in `auto`,
@@ -3109,8 +3111,20 @@ when an entry already carries the id, or when the batch is at the engine's limit
 of 50. `set_mode` is sent either way. Guards (A) and
 (C) therefore judge a session that may already run the named mode, and a refusal
 ends it through `terminate_session` before any prompt, so no prompt runs in the
-start agent. An id the engine cannot
-resolve falls back to `vibe` with a `_kiro/customAgent/not_found` notification
+start agent.
+
+With the Runtime Fabric on, no `set_mode` is sent when the answer to `session/new` or
+`session/load` names the session's agent as its current mode and that agent's block
+declares no MCP server (`acp/start_steps_fabric.switch_needed`). The engine then runs
+the agent as this request registered it, a file edited since the session was stored
+included: the model got the same requests, with the same permissions asked, with and
+without the switch (0.66.202). Guards (A) and (C) still go first, and the check that the
+agent's file did not change while the session started, which ends the bracket of a
+switch, is made without one too. An answer that names another agent or none, and an
+agent whose block declares servers, get the switch.
+
+An id the engine cannot resolve falls back to `vibe` with a
+`_kiro/customAgent/not_found` notification
 (measured on the 0.66.33 bundle), so (A) still refuses a dropped entry.
 `session/load` names no mode: the engine resumes a session in the mode it
 stored, its own agent, and ignores `_meta.kiro.modeId` on a load, so that

@@ -1,11 +1,16 @@
-"""Whether a re-open a person waits on still needs the start agent, with the Runtime Fabric on.
+"""Which steps of a KAS session's start are needed with the Runtime Fabric on.
 
-Main loads such a session twice when its agent brings MCP servers: parked in the start agent
-first, so that Kiro Crew's servers, which the start waits for, connect before the agent's
-(:mod:`kiro_crew.acp.kas_start_agent`). With the fabric on Kiro Crew's are web servers, and
-the engine connects those :data:`~kiro_crew.engine_start_load_fabric.WEB_SLOTS` at a time, in
-a queue apart from the servers it starts itself. Where all of them get a slot at once, the
-order gains nothing and the session is loaded once.
+**Parking.** Main loads a session a person waits on twice when its agent brings MCP servers:
+parked in the start agent first, so that Kiro Crew's servers, which the start waits for,
+connect before the agent's (:mod:`kiro_crew.acp.kas_start_agent`). With the fabric on Kiro
+Crew's are web servers, and the engine connects those
+:data:`~kiro_crew.engine_start_load_fabric.WEB_SLOTS` at a time, in a queue apart from the
+servers it starts itself. Where all of them get a slot at once, the order gains nothing and
+the session is loaded once.
+
+**The switch.** Main ends every start with a ``session/set_mode`` to the session's agent. A
+session the engine already runs in that agent gets the same prompt, tools and permissions
+without it.
 """
 
 from __future__ import annotations
@@ -13,6 +18,8 @@ from __future__ import annotations
 from typing import Any, cast
 
 from kiro_crew import runtime_ownership
+from kiro_crew.acp._dispatch import parse_session_modes
+from kiro_crew.acp.kas_agents_registered import active_registered_entry
 from kiro_crew.acp.kas_settings_mcp import CREW_SETTINGS_MCP_KEY
 from kiro_crew.acp.mcp_session_report import required_managed_servers, roster_names
 from kiro_crew.acp.mcp_start_wait import first_prompt_brief_wait
@@ -47,3 +54,15 @@ def parking_needed(
     ahead = sum("command" not in server for server in own.get("mcpServers", {}).values())
     table = cast(FabricRuntimeOwnership, runtime_ownership.table())
     return table.web_places_beside(runtime, session_key) + ahead + len(waited) > WEB_SLOTS
+
+
+def switch_needed(agents: list[dict[str, Any]] | None, answer: dict[str, Any], mode: str) -> bool:
+    """Whether a session must still be switched to *mode*, its agent's id on the wire.
+
+    Not when *answer*, the one to ``session/new`` or ``session/load``, names it. An agent
+    that brings MCP servers is always switched to: that is what queues them behind Kiro
+    Crew's. *agents* is the batch the request registered; a host that got none has no agent
+    of ours to be in.
+    """
+    own = active_registered_entry(agents, "", mode)
+    return own is None or bool(own.get("mcpServers")) or parse_session_modes(answer)[1] != mode

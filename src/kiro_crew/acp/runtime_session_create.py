@@ -1664,16 +1664,22 @@ async def _finish_create_session(
         reported_before_switch = handle.mcp_session_report().fold_mark()
         # Only the frame THIS activation sends may be judged afterwards.
         self._switched_model_record().pop(session_id, None)
+        if runtime_fabric_on():
+            from kiro_crew.acp.start_steps_fabric import switch_needed  # noqa: PLC0415 -- on only
         mode_t0 = time.monotonic()
         try:
-            activated_alias = await self._activate_mode_bracketed(
-                session_id,
-                mode_agent,
-                budget=budget,
-                payload_snapshot=payload_snapshot,
-                wire_registered=kas_agents is not None,
-                mode_id=mode_wire,
-            )
+            if runtime_fabric_on() and not switch_needed(kas_agents, resp, mode_wire):
+                # It runs in that agent: what is left of the switch is its check of the file.
+                await self._require_unchanged_mirrored_spec(session_id, payload_snapshot)
+            else:
+                activated_alias = await self._activate_mode_bracketed(
+                    session_id,
+                    mode_agent,
+                    budget=budget,
+                    payload_snapshot=payload_snapshot,
+                    wire_registered=kas_agents is not None,
+                    mode_id=mode_wire,
+                )
         finally:
             _add_start_phase(phases, "session_new.mode", mode_t0)
         set_mode_ran = True

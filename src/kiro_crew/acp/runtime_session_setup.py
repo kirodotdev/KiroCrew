@@ -1269,6 +1269,8 @@ async def _require_unchanged_mirrored_spec(
     Only called when :meth:`_mirrored_spec_check_needed` said there is one, so the
     kiro and KAS paths never reach it. The guard stays as a second line of defence.
     """
+    # With the Runtime Fabric on a KAS start that needs no ``session/set_mode`` ends its own
+    # bracket here (``start_steps_fabric.switch_needed``).
     if snapshot is None:
         return
     from kiro_crew.agent import DerivedSpecStale, require_unchanged_derived_spec
