@@ -31,6 +31,8 @@ from kiro_crew.notifications.memory_fall_watch import (
 BIG_HOST = (18.45, 6.15)
 #: What the guard needs from a signal to a freed host (the horizon's own comment).
 GUARD_NEEDS_SECS = 10.0
+#: The horizon the code comment says already stops builds.
+WIDER_HORIZON_SECS = 15.0
 
 
 def _series(points: list[tuple[float, float]]) -> deque[tuple[float, float]]:
@@ -163,7 +165,7 @@ def test_a_build_that_12_s_spares_is_one_that_15_s_stops(monkeypatch: pytest.Mon
     # never reaches critical from there, a 15 s one does (56.2 - 6.15 = 50 GB).
     values = _moves(110.0, [(2, 0.0), (16, 3.36), (30, 0.0)])
     assert _first_fall(values, BIG_HOST) is None
-    monkeypatch.setattr(mfw, "FALL_HORIZON_SECS", 15.0)
+    monkeypatch.setattr(mfw, "FALL_HORIZON_SECS", WIDER_HORIZON_SECS)
     assert _first_fall(values, BIG_HOST) is not None
 
 
