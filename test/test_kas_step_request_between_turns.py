@@ -1150,9 +1150,8 @@ async def test_an_observed_turn_on_a_kas_queue_ends_as_on_main(case, switch, mon
 
 
 #: What a step's permission request does to a KAS parent no turn reads, from the
-#: real create and load paths: main at MAIN_BASE off (/tmp/c1207/r4/gate-main-off.txt),
-#: and the runtime fabric on. Off it is main's: a plain queue, nothing watched, no
-#: turn, the request refused.
+#: real create and load paths: main at MAIN_BASE off, and the runtime fabric on.
+#: Off it is main's: a plain queue, nothing watched, no turn, the request refused.
 _REFUSED = [
     {
         "error": None,
@@ -1210,8 +1209,11 @@ async def test_a_step_request_to_an_idle_kas_parent_is_mains_with_the_switch_off
             for c in proc.stdin.write.call_args_list[before:]
             for d in map(json.loads, c.args[0].decode().splitlines())
         ]
+        # main sends its own reason with the refusal (deny_notice.host_reject_reason).
+        reasons = [answer["result"].pop("_meta") for answer in written]
         got = (type(handle._queue).__name__, watched, calls, handle._queue.qsize(), written)
         assert got == _GATE[switch]
+        assert all(r["kiro"]["rejectionReason"].startswith("Not the user:") for r in reasons)
     finally:
         await _drain_audits(rt)
         await _stop_reader(task)
