@@ -171,8 +171,19 @@ crons are paused; the chat then continues on the default agent; turning
 conductor mode on again later brings the Board back. **Cancel** changes
 nothing.
 
-The route uses the gate the Crew panel's routes use: owner only, app token
-refused (`dashboard/handlers/crew_workers.py`).
+The route uses the gate the Crew panel's routes use
+(`dashboard/handlers/crew_workers.py`, `_gate`): it admits the owner and an
+admitted Shared Crew teammate (`require_owner_dashboard_request` without
+`host_only`) and refuses an app token.
+
+Both this route and the run below first read the line with
+`_whole_conductor_line` (`chat_api/conductor_close.py`), as the person's close
+of a conductor does. After a restart the root can be restored before its
+workers, and `_conductor_line` reads only the slots restored so far, so it
+would answer an empty member set, not `None`. `_whole_conductor_line` waits
+until every saved chat is back; when that takes too long it raises
+`owed_tabs.ChatStillLoading` and the route answers the still-loading response
+before anything changes.
 
 ### 2. The run
 
@@ -287,6 +298,10 @@ root's line has **no live member**. The check reads `_conductor_line` under the
 slot lock, in the same critical section that commits the switch, the way the
 lock already reads the transcript there.
 
+This locked read is the last of two. The run started only after
+`_whole_conductor_line` had waited for every restored worker (section 1), so
+the locked read does not meet a worker a restart has not brought back yet.
+
 The exception needs a positive read. `_conductor_line` answers `None` when the
 root's row is missing and on a fault, and a `None` refuses the switch: the lock
 answers `409 crew_mode_locked` and the chat stays in conductor mode. The commit
@@ -366,7 +381,8 @@ of the conversation. No new import path is needed.
 | A worker's close fails | The switch is refused, the chat stays in conductor mode, the card reports which worker. |
 | The root holds an untaken ready worker | Closed in step 5 through `ready_worker.close_for`. It ran nothing and holds no item, so the summary does not name it. |
 | A grandchild session | Closed down the line by `_close_managed`, like a person's close of the conductor. |
-| The gateway restarts mid-run | The mark is in memory, so it is gone. Nothing switched, because the switch is last. Already closed workers stay closed. Crons the run paused stay paused, and the persisted `crew_wrap_up_paused_crons` field names them on the next preview and summary; the person can run wrap-up again. |
+| The root's workers are still being restored after a restart | The preview and the run wait for them through `_whole_conductor_line`; on timeout the route answers still loading and nothing changes. |
+| The gateway restarts mid-run | The mark is in memory, so it is gone. Nothing switched, because the switch is last. Until the next run nothing stops the conductor opening sessions, and the commit's member check alone covers that: it refuses the switch while any of them is live. Already closed workers stay closed. Crons the run paused stay paused, and the persisted `crew_wrap_up_paused_crons` field names them on the next preview and summary; the person can run wrap-up again. |
 | The summary turn fails | The gateway appends the ledger-built summary and still switches. |
 | A Bot thread | Not offered: not a conductor mode root. |
 | Incognito or Temporary | Not offered: cannot be conductor mode. |
@@ -391,6 +407,9 @@ Exit criteria:
   the default template, and leaves `crew_mode_root` false on the root's row.
 - A wrap-up of a root with one untaken ready worker leaves no ready worker
   held for the root after the run, and that session is closed.
+- A run started while a saved worker of the root is not restored yet waits
+  for it, and answers still loading without closing anything when the wait
+  times out.
 - A worker whose close is forced to fail keeps the root on the conductor, and
   the run answers that worker in `failed_workers`.
 - After a successful run, `crew_mode.list_view(rows, "", agent=False)` holds no
@@ -470,8 +489,8 @@ page.
 
 ## Security considerations
 
-- The routes are owner only and refuse an app token, as the Crew panel's
-  routes do. An agent cannot start a wrap-up: there is no agent tool for it,
+- The routes admit the owner and an admitted Shared Crew teammate and refuse
+  an app token, as the Crew panel's routes do. An agent cannot start a wrap-up: there is no agent tool for it,
   and the `crew_wrap_up` flag is set only by the route.
 - Rejecting a pending approval is the narrowest answer to it and is shown on
   the card before the person confirms. Nothing is approved on anyone's behalf.
