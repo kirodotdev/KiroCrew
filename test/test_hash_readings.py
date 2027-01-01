@@ -63,6 +63,68 @@ def test_a_hash_after_an_earlier_line_stays_in_doubt():
     assert hash_readings.extra_readings('cat <<"E"\n`\nE\necho `true`#; echo next')
 
 
+MARK = "\\`"
+#: A description as an agent writes it: code marks, two of them right before a ``#``.
+NOTE = f"see {MARK}#1{MARK} and {MARK}#2{MARK} in {MARK}a.py{MARK}, not \\$(pwd), it's done"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f'gh pr create --title x --body "{NOTE}"',
+        f'gh pr edit 3 --body="{NOTE}" --add-label bug',
+        f'gh issue comment 3 -b "{NOTE}"',
+        f'gh issue create --title "{NOTE}" --body y',
+        f'git commit -m "{NOTE}" --no-edit',
+        f'git commit -m"{NOTE}"',
+        "git tag v1 --message 'see `#1` and `#2`'",
+    ],
+)
+def test_hashes_in_the_text_of_a_message_get_one_more_reading(command):
+    assert hash_readings.extra_readings(command) == (command.replace("`#", "`_"),)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f'git commit -m "{NOTE}"; echo `a`#b',
+        f'git commit -m "x" {MARK}#1{MARK} {MARK}#2{MARK}',
+        f'git add . && git commit -m "{NOTE}"',
+        f'gh pr create --body "{NOTE}" | sh',
+        'bash -c "git commit -m \\"\\`#1\\` \\`#2\\`\\""',
+        f'bash <<EOF\ngit commit -m "{NOTE}"\nEOF',
+        f'gh pr create --body "{NOTE} `id`"',
+        f'gh pr create --body "{NOTE} $(id)"',
+        f'gh pr create --body "{NOTE} $X"',
+        f'gh pr create --body "{NOTE}\r"',
+        f'gh pr create --body "{NOTE}',
+        "gh pr create --body $'`#1` `#2`'",
+        f'git commit -m "{NOTE}"x',
+        f"git commit -m \"{NOTE}\"'y'",
+        # A backslash before the closing quote, which it does not escape.
+        f'git commit -m "{NOTE} \\\\"{MARK}#3',
+        f'git commit -m "{NOTE} \\\\"x{MARK}#3',
+        "git commit -m 'see `#1` and `#2` \\'\\`#3",
+        "git commit -m 'see `#1` and `#2` \\'x\\`#3",
+        f'git commit -m --message "{NOTE}"',
+        f'git commit -m "{MARK}#1{MARK}" --author "{MARK}#2{MARK}"',
+        f'git commit -F "{NOTE}"',
+        f'gh pr create --body-file "{NOTE}"',
+        f'gh pr create --template "{NOTE}" --body y',
+        f'git -c alias.x="{NOTE}" commit -m y',
+        f'docker run -m "{NOTE}"',
+    ],
+)
+def test_hashes_anywhere_else_keep_every_reading(command):
+    assert len(hash_readings.extra_readings(command)) > 2
+
+
+def test_a_hash_after_a_message_still_hides_no_command():
+    """The message's own hashes are text; the one behind it stays in doubt with them."""
+    command = f'git commit -m "{NOTE}"; echo `true`#b; echo next'
+    assert any(_sees_next(text) for text in hash_readings.extra_readings(command))
+
+
 def test_an_extra_reading_changes_only_hashes_and_the_readings_are_bounded():
     pieces = ["a", " ", "\\", "#", ")", "`", "\n", "'", '"', ";", "$("]
     rng = random.Random(7)
