@@ -981,8 +981,10 @@ them late.
   asks the gateway to remove the old endpoint. For a Shared Crew teammate the
   toggle is held while it is off (`useOwnerOnlyAction('web_push.subscribe')`,
   under the owner-only notice), so no permission prompt leads to a refusal; a
-  toggle that is on is not held, and turning it off works as for the owner
-  (`website/src/test/NotificationsPushSection.ownerOnly.test.tsx`).
+  toggle that is on is not held, and turning it off works as for the owner.
+  On an iOS Safari tab, where the page draws the install hint and no toggle, a
+  teammate whose turn-on is held reads the owner-only notice in place of that
+  hint (`website/src/test/NotificationsPushSection.ownerOnly.test.tsx`).
   `test/test_web_push.py`, `test/test_notification_push_routes.py`
   and `website/src/test/notificationSharedTag.test.ts` cover the contract.
 
