@@ -4344,6 +4344,15 @@
       "undo_filing": "Geri al",
       "yes_move_it": "Taşı"
     },
+    "projectSuggestionCard": {
+      "project_suggestion": "Proje önerisi",
+      "work_in_prompt": "Sonraki mesajdan itibaren {{path}} içinde çalışılsın mı?",
+      "moved_to": "{{path}} konumuna taşındı. Sonraki mesajdan itibaren geçerli.",
+      "yes": "Evet, değiştir",
+      "no": "Şimdi değil",
+      "keep": "Koru",
+      "undo": "Geri al"
+    },
     "followUpBar": {
       "action_note": "Sohbete not olarak ekle: {{label}}",
       "action_note_failed": "Not kaydedilmedi. Yeniden deneyin.",
@@ -19102,6 +19111,9 @@
         "folder_count_includes_subfolders": "Klasör Sayılarına Alt Klasör İçeriklerini Dahil Et",
         "folder_suggestions": "Klasör önerileri",
         "folder_suggestions_auto_apply": "Klasör önerilerini otomatik uygula",
+        "project_suggestions": "Proje önerileri",
+        "project_suggestions_desc": "Yeni bir sohbetin ilk mesajı bir git deposunu adlandırdığında, sonraki mesajdan itibaren orada çalışmayı öner.",
+        "project_suggestions_auto_apply": "Proje önerilerini otomatik uygula",
         "follow_default_button": "Sohbetlerim varsayılanı izlesin",
         "follow_default_changed": "Hiçbir şey değiştirilmedi. Sayımdan sonra bazı sohbetler değişti. Yeni sayıyı görmek için düğmeye yeniden basın.",
         "follow_default_confirm": "Varsayılanı izle",

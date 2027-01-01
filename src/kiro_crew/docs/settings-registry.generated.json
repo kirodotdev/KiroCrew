@@ -847,6 +847,15 @@
       "guidable": true
     },
     {
+      "id": "chat.apply-project-suggestions-automatically",
+      "label": "Apply project suggestions automatically",
+      "tab": "chat",
+      "route": "/settings/chat/sessions?highlight=key%3Adashboard.project_suggestions_auto_apply",
+      "configKey": "dashboard.project_suggestions_auto_apply",
+      "searchWords": "auto switch project, move chat into repo automatically, apply project suggestion",
+      "guidable": true
+    },
+    {
       "id": "chat.auto-compact-threshold",
       "label": "Auto-Compact Threshold",
       "tab": "chat",
@@ -1401,6 +1410,16 @@
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.preview-lines-on-session-cards",
       "searchWords": "session card preview, message preview lines, snippet lines, latest message on the card",
+      "guidable": true
+    },
+    {
+      "id": "chat.project-suggestions",
+      "label": "Project suggestions",
+      "tab": "chat",
+      "route": "/settings/chat/sessions?highlight=key%3Adashboard.project_suggestions_enabled",
+      "description": "When a new chat's first message names a git repository, offer to work there from the next message.",
+      "configKey": "dashboard.project_suggestions_enabled",
+      "searchWords": "suggest a project, work in the repo I named, switch project from first message",
       "guidable": true
     },
     {

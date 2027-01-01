@@ -1148,6 +1148,17 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         # Default project to workspace directory so file search works out of the box
         if not slot.project:
             slot.project = await _birth_default_project(cfg, workspace)
+            # Only a person's new dashboard chat on the default may be offered
+            # the repository its first message names (chat_project_suggest).
+            if (
+                is_new_slot
+                and not request_app
+                and not cron_creator
+                and not body.get("ephemeral")
+                and not body.get("artifact")
+                and is_owner_dashboard_request(request)
+            ):
+                slot._project_suggest_from = slot.project
         # A person's create on an app's page names that app (the app SDK's client adds
         # it) on the first line this create writes, ahead of the owner's selection record
         # below (``app_chat_launch_resume.record_launched_slot`` says why).

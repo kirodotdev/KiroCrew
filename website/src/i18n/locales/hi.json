@@ -3446,6 +3446,15 @@
       "undo_filing": "पूर्ववत करो",
       "yes_move_it": "ले जाएँ"
     },
+    "projectSuggestionCard": {
+      "project_suggestion": "प्रोजेक्ट सुझाव",
+      "work_in_prompt": "अगले संदेश से {{path}} में काम करो?",
+      "moved_to": "{{path}} पर ले जाया गया। यह अगले संदेश से लागू होगा।",
+      "yes": "हाँ, बदलो",
+      "no": "अभी नहीं",
+      "keep": "रहने दो",
+      "undo": "पूर्ववत करो"
+    },
     "followUpBar": {
       "plan_action_failed": "वह योजना कार्रवाई भेजी नहीं जा सकी।",
       "click_to_add_to_input_double_click_to_select_and": "इनपुट में जोड़ने के लिए क्लिक करें (चुनने और भेजने के लिए डबल-क्लिक करें)",
@@ -17315,6 +17324,9 @@
         "file_change_chips": "फ़ाइल बदलाव चिप्स",
         "folder_suggestions": "फ़ोल्डर सुझाव",
         "folder_suggestions_auto_apply": "फ़ोल्डर सुझाव अपने आप लागू करो",
+        "project_suggestions": "प्रोजेक्ट सुझाव",
+        "project_suggestions_desc": "जब नई चैट का पहला संदेश किसी git रिपॉज़िटरी का नाम ले, तो अगले संदेश से वहीं काम करने का सुझाव दो।",
+        "project_suggestions_auto_apply": "प्रोजेक्ट सुझाव अपने आप लागू करो",
         "follow_up_bar_layout": "फ़ॉलो-अप बार का लेआउट",
         "full": "पूरा",
         "head_preserve_start_of_stream": "हेड (स्ट्रीम की शुरुआत बचाएँ)",

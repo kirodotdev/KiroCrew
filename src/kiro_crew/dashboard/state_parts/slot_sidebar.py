@@ -6,9 +6,9 @@ here) that every slot stamps at birth and on each tag edit.
 Instance fields of ``_ChatSlot`` this module reads and writes:
 
 Writes: ``_artifact``, ``_channel_folder_filed``, ``_folder_changed``,
-``_folder_suggested``, ``color_hex``, ``color_index``, ``color_theme``, ``folder_id``,
-``muted``, ``mutes_opened``, ``pinned``, ``tags``, ``tags_revision``, ``theme_consent``,
-``theme_consent_sha``.
+``_folder_suggested``, ``_project_suggest_from``, ``color_hex``, ``color_index``,
+``color_theme``, ``folder_id``, ``muted``, ``mutes_opened``, ``pinned``, ``tags``,
+``tags_revision``, ``theme_consent``, ``theme_consent_sha``.
 
 A function whose first parameter is ``self`` is a ``_ChatSlot`` method: the
 class binds it under the same name (``state_parts/chat_slot.py``), so it reads
@@ -178,6 +178,10 @@ def init_sidebar_fields(self: _ChatSlot) -> None:
     # slot is already titled, so the suggestion hook re-fires for it only when a
     # refresh replaces a title that was just its first message, once per chat.
     self._folder_suggested = False
+    # The birth default project while the chat may still get one project
+    # suggestion (see chat_project_suggest); "" once spent or never eligible.
+    # Set by slot_create for a new owner dashboard chat. In-memory only.
+    self._project_suggest_from = ""
     self.pinned = False  # pinned to top of sidebar
     # When set on a creating session, every session it opens (and anything
     # those open, down the ``_created_by`` chain) is muted for attention:

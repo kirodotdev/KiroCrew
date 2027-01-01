@@ -3521,6 +3521,15 @@
       "undo_filing": "Annuler",
       "yes_move_it": "Déplacer"
     },
+    "projectSuggestionCard": {
+      "project_suggestion": "Suggestion de projet",
+      "work_in_prompt": "Travailler dans {{path}} à partir du prochain message ?",
+      "moved_to": "Déplacé vers {{path}}. Cela s'applique à partir du prochain message.",
+      "yes": "Oui, changer",
+      "no": "Pas maintenant",
+      "keep": "Garder",
+      "undo": "Annuler"
+    },
     "followUpBar": {
       "plan_action_failed": "Impossible d'envoyer cette action de plan.",
       "click_to_add_to_input_double_click_to_select_and": "Clique pour ajouter à la saisie (double-clic pour sélectionner et envoyer)",
@@ -17764,6 +17773,9 @@
         "file_change_chips": "Puces de modification de fichier",
         "folder_suggestions": "Suggestions de dossier",
         "folder_suggestions_auto_apply": "Appliquer automatiquement les suggestions de dossier",
+        "project_suggestions": "Suggestions de projet",
+        "project_suggestions_desc": "Quand le premier message d'une nouvelle discussion nomme un dépôt git, proposer d'y travailler à partir du message suivant.",
+        "project_suggestions_auto_apply": "Appliquer automatiquement les suggestions de projet",
         "follow_up_bar_layout": "Disposition de la barre de suivi",
         "full": "Complet",
         "head_preserve_start_of_stream": "Début (conserver le début du flux)",

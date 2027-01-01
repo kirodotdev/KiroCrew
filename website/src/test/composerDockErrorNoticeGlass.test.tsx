@@ -34,6 +34,8 @@ function renderBand(controls: Partial<BandOptions['controls']>, rest: Partial<Ba
     folderSuggestionAccept: () => {},
     folderSuggestionUndo: () => {},
     folderSuggestionDecline: () => {},
+    projectSuggestion: undefined,
+    projectSuggestionDone: () => {},
     slotFolderId: undefined,
     slotProject: '',
     setProject: async () => {},

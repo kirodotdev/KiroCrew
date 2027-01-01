@@ -837,6 +837,9 @@ export function useWebSocket() {
           case 'slot_folder_suggestion':
             cards.onFolderSuggestion(data)
             break
+          case 'slot_project_suggestion':
+            cards.onProjectSuggestion(data)
+            break
           case 'activity_event': {
             const ev = data as { slot: string; kind: string; text: string; spawned?: boolean }
             // A session was just created or resumed, which is the ONLY moment the

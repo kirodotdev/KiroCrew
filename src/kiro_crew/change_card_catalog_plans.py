@@ -253,6 +253,7 @@ DASHBOARD_SETTINGS: dict[str, tuple[str, tuple[Any, ...]]] = {
     "chat.restore-window": ("restore_window_minutes", (15, 30, 60, 120, 360, 720, 1440, 0)),
     "chat.pr-and-issue-chips-on-session-cards": ("session_card_source_links", _BOOL_VALUES),
     "chat.folder-suggestions": ("folder_suggestions_enabled", _BOOL_VALUES),
+    "chat.project-suggestions": ("project_suggestions_enabled", _BOOL_VALUES),
     "chat.default-memory-mode": ("default_memory_mode", ()),
 }
 #: Body keys of ``PUT /api/dashboard/config`` a card may write, by key.

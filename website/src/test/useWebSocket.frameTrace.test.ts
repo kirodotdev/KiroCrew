@@ -444,6 +444,10 @@ const FRAME_CASES: Array<[string, Frame[], Frame[]]> = [
     { type: 'slot_folder_suggestion', data: { slot: ACTIVE, folder_id: 'f1', folder_name: 'Work', breadcrumb: 'A / Work', ts: 7 } },
     { type: 'slot_folder_suggestion', data: { slot: ACTIVE, folder_id: 'f1' } },
   ]],
+  ['slot_project_suggestion', [], [
+    { type: 'slot_project_suggestion', data: { slot: ACTIVE, path: '/r/app', previous: '/w', ts: 8, applied: true } },
+    { type: 'slot_project_suggestion', data: { slot: ACTIVE, path: 3 } },
+  ]],
   ['activity_event', [], [
     { type: 'activity_event', data: { slot: ACTIVE, kind: 'session', text: 'spawned', spawned: true } },
     { type: 'activity_event', data: { slot: ACTIVE, kind: 'session', text: 'warm' } },
@@ -1418,6 +1422,9 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
   ],
   "slot_folder_suggestion": [
     'action chat/setFolderSuggestion {"slot":"slot-a","folderId":"f1","folderName":"Work","breadcrumb":"A / Work","ts":7}',
+  ],
+  "slot_project_suggestion": [
+    'action chat/setProjectSuggestion {"slot":"slot-a","path":"/r/app","previous":"/w","ts":8,"applied":true}',
   ],
   "activity_event": [
     'query invalidateQueries ["available-models"]',

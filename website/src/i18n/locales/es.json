@@ -3521,6 +3521,15 @@
       "undo_filing": "Deshacer",
       "yes_move_it": "Mover"
     },
+    "projectSuggestionCard": {
+      "project_suggestion": "Sugerencia de proyecto",
+      "work_in_prompt": "¿Trabajar en {{path}} a partir del próximo mensaje?",
+      "moved_to": "Movido a {{path}}. Se aplica a partir del próximo mensaje.",
+      "yes": "Sí, cambiar",
+      "no": "Ahora no",
+      "keep": "Mantener",
+      "undo": "Deshacer"
+    },
     "followUpBar": {
       "plan_action_failed": "No se pudo enviar esa acción del plan.",
       "click_to_add_to_input_double_click_to_select_and": "Clic para añadir a la entrada (doble clic para seleccionar y enviar)",
@@ -17764,6 +17773,9 @@
         "file_change_chips": "Chips de cambios de archivos",
         "folder_suggestions": "Sugerencias de carpeta",
         "folder_suggestions_auto_apply": "Aplicar las sugerencias de carpeta automáticamente",
+        "project_suggestions": "Sugerencias de proyecto",
+        "project_suggestions_desc": "Cuando el primer mensaje de un chat nuevo nombra un repositorio git, ofrecer trabajar allí a partir del siguiente mensaje.",
+        "project_suggestions_auto_apply": "Aplicar las sugerencias de proyecto automáticamente",
         "follow_up_bar_layout": "Diseño de la barra de seguimiento",
         "full": "Completa",
         "head_preserve_start_of_stream": "Principio (conserva el inicio del flujo)",

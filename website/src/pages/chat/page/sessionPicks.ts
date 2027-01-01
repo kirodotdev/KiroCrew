@@ -349,8 +349,11 @@ export function useSessionChoices({
     setModelDropdown(false)
     if (modelPickerReturnsFocusRef.current) focusComposer()
   }, [switchModel, setModelDropdown, modelPickerReturnsFocusRef])
-  const setProject = useCallback(async (path: string) => {
-    if (!activeSlot) { setPendingProject(path); return }
+  // Resolves to the failure message, or null once the pick confirmed. `quiet`
+  // leaves the failure to the caller (the project-suggestion card shows it
+  // inline) instead of the shared switch notice.
+  const setProject = useCallback(async (path: string, opts?: { quiet?: boolean }): Promise<string | null> => {
+    if (!activeSlot) { setPendingProject(path); return null }
     // Counted per slot, so overlapping picks clear only when the last one
     // ends, and a pick still waiting on one chat never shows on another.
     const slot = activeSlot
@@ -364,10 +367,13 @@ export function useSessionChoices({
           return r?.project ?? path
         },
         (value) => dispatch(updateSlot({ key: activeSlot, project: value })))
+      return null
     } catch (e) {
-      dispatch(setAgentSwitchNotice(agentSwitchErrorNotice(e)))
+      const notice = agentSwitchErrorNotice(e)
+      if (!opts?.quiet) dispatch(setAgentSwitchNotice(notice))
       // eslint-disable-next-line no-console -- surface setProject failures for debugging
       console.error('setProject failed', e)
+      return notice.message
     } finally {
       setProjectSwitches(prev => {
         const left = (prev[slot] ?? 1) - 1

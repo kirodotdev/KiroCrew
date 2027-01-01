@@ -596,6 +596,7 @@ from kiro_crew.dashboard.chat_persistence import (  # noqa: F401
     remember_unknown_row_fields,
     save_slot_off_loop,
 )
+from kiro_crew.dashboard.chat_project_suggest import schedule_project_suggestion  # noqa: F401
 from kiro_crew.dashboard.chat_regenerate import PERSON_REQUEST_META_KEY
 from kiro_crew.dashboard.chat_runner import (  # noqa: F401
     _arm_pending_reset_retry,

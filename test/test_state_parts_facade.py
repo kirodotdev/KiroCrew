@@ -555,6 +555,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_file_changes_flush": ("value", "None"),
     "_folder_changed": ("value", "False"),
     "_folder_suggested": ("value", "False"),
+    "_project_suggest_from": ("value", "''"),
     "_foreign_reported": ("value", "frozenset()"),
     "_fork_lock": ("type", "asyncio.locks.Lock"),
     "_fork_title_spent": ("value", "False"),

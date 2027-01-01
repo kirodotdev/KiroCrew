@@ -1504,6 +1504,15 @@
       "undo_filing": "Undo",
       "yes_move_it": "Move it"
     },
+    "projectSuggestionCard": {
+      "project_suggestion": "Project suggestion",
+      "work_in_prompt": "Work in {{path}} from the next message?",
+      "moved_to": "Moved to {{path}}. This applies from the next message.",
+      "yes": "Yes, switch",
+      "no": "Not now",
+      "keep": "Keep it",
+      "undo": "Undo"
+    },
     "followUpBar": {
       "scroll_left": "Scroll left",
       "scroll_right": "Scroll right",
@@ -8010,6 +8019,9 @@
         "file_change_chips": "File Change Chips",
         "folder_suggestions": "Folder suggestions",
         "folder_suggestions_auto_apply": "Apply folder suggestions automatically",
+        "project_suggestions": "Project suggestions",
+        "project_suggestions_desc": "When a new chat's first message names a git repository, offer to work there from the next message.",
+        "project_suggestions_auto_apply": "Apply project suggestions automatically",
         "follow_up_bar_layout": "Follow-Up Bar Layout",
         "how_long_models_think_before_answering_by_defaul": "Higher is slower and costs more.",
         "knowledge_library": "Knowledge Library",

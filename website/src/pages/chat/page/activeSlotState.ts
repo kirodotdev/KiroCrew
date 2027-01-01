@@ -46,6 +46,8 @@ export const selectTipYieldsToComposerSurface = (s: RootState): boolean =>
   // ambient and re-offered, so the tip yields. Slot-keyed like the follow-up
   // card, so a card parked in another session must not suppress tips here.
   (!!s.chat.activeSlot && !!s.chat.folderSuggestions?.[s.chat.activeSlot]) ||
+  // The project-suggestion card sits in the same band and lands on turn 1 too.
+  (!!s.chat.activeSlot && !!s.chat.projectSuggestions?.[s.chat.activeSlot]) ||
   // Active subagents render the progress bar in the same above-composer
   // zone the floating tip occupies — the tip always yields: never crowd
   // the queue/subagent surfaces.
@@ -167,6 +169,7 @@ export function useActiveSlotState({
   const restoredQuestionNotice = useAppSelector(s => (s.chat.activeSlot ? s.chat.restoredQuestionNotices?.[s.chat.activeSlot] : undefined))
   const pendingFollowup = useAppSelector(s => (s.chat.activeSlot ? s.chat.followups?.[s.chat.activeSlot] : undefined))
   const folderSuggestion = useAppSelector(s => (s.chat.activeSlot ? s.chat.folderSuggestions?.[s.chat.activeSlot] : undefined))
+  const projectSuggestion = useAppSelector(s => (s.chat.activeSlot ? s.chat.projectSuggestions?.[s.chat.activeSlot] : undefined))
   const followupTsBySlot = useAppSelector(s => s.chat.followups) ?? EMPTY_FOLLOWUPS
   const tipSuppressed = useAppSelector(selectTipYieldsToComposerSurface)
     || knowledgeFetch.loading || knowledgeFetch.results.length > 0
@@ -306,7 +309,7 @@ export function useActiveSlotState({
   return {
     messages, messagesRef, kiroCrewVersion, completedTurnCount, knowledgeFetch, knowledgeFetchRef, softStopAtMapRef, sentMessages, slotRunning, slotRunningRef, turnDisclosure, setTurnDisclosureFor,
     toolDisclosure, setToolDisclosureFor, turnRowMayBeLive, composerBusy, projectLocked, slotStopping, slotLoading, slotSwitchTarget, pendingQuestion, restoredQuestionNotice, pendingFollowup,
-    folderSuggestion, followupTsBySlot, splitMode, setSplitMode, clearSplitOnSelect, crewWindow, openEmbeddedCrewWindow, navigateToEmbeddedSlot, splitAnchor, setSplitAnchor, activeTip, dismissTip, tipError, tipTurnId,
+    folderSuggestion, projectSuggestion, followupTsBySlot, splitMode, setSplitMode, clearSplitOnSelect, crewWindow, openEmbeddedCrewWindow, navigateToEmbeddedSlot, splitAnchor, setSplitAnchor, activeTip, dismissTip, tipError, tipTurnId,
     slotState, contextPct, contextTokens, activityOpen, slotHasMore, slotOldestIndex, cursorIsForActiveSlot, loadingOlder, olderFailed, activeViewIsBoundedPage, history, historyHasMore, environmentStart,
   }
 }

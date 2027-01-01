@@ -1722,6 +1722,24 @@ class DashboardConfig:
             "an undo. Ignored while folder suggestions are off.",
         ),
     )
+    project_suggestions_enabled: bool = field(
+        default=False,
+        metadata=_meta(
+            "Project Suggestions Enabled",
+            "Offer to move a new chat that is still on the default project into the git "
+            "repository its first message names, by path or by the name of a known "
+            "project. The move applies from the next message.",
+        ),
+    )
+    project_suggestions_auto_apply: bool = field(
+        default=False,
+        metadata=_meta(
+            "Project Suggestions Auto Apply",
+            "While project suggestions are on, move the chat into the suggested "
+            "repository instead of asking first; the card then says where it went, with "
+            "an undo. Ignored while project suggestions are off.",
+        ),
+    )
     project_tags_enabled: bool = field(
         default=True,
         metadata=_meta(

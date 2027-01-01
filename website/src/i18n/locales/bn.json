@@ -3446,6 +3446,15 @@
       "undo_filing": "আনডু",
       "yes_move_it": "সরান"
     },
+    "projectSuggestionCard": {
+      "project_suggestion": "প্রোজেক্ট প্রস্তাব",
+      "work_in_prompt": "পরের বার্তা থেকে {{path}}-এ কাজ করবে?",
+      "moved_to": "{{path}}-এ সরানো হয়েছে। এটি পরের বার্তা থেকে প্রযোজ্য।",
+      "yes": "হ্যাঁ, বদলাও",
+      "no": "এখন না",
+      "keep": "রাখো",
+      "undo": "আগের মতো করো"
+    },
     "followUpBar": {
       "plan_action_failed": "সেই পরিকল্পনা ক্রিয়াটি পাঠানো যায়নি।",
       "click_to_add_to_input_double_click_to_select_and": "ইনপুটে যোগ করতে ক্লিক করো (নির্বাচন করে পাঠাতে ডাবল-ক্লিক করো)",
@@ -17315,6 +17324,9 @@
         "file_change_chips": "ফাইল পরিবর্তনের চিপ",
         "folder_suggestions": "ফোল্ডার প্রস্তাব",
         "folder_suggestions_auto_apply": "ফোল্ডার প্রস্তাব নিজে থেকে প্রয়োগ করো",
+        "project_suggestions": "প্রোজেক্ট প্রস্তাব",
+        "project_suggestions_desc": "নতুন চ্যাটের প্রথম বার্তায় কোনো git রিপোজিটরির নাম থাকলে, পরের বার্তা থেকে সেখানে কাজ করার প্রস্তাব দাও।",
+        "project_suggestions_auto_apply": "প্রোজেক্ট প্রস্তাব নিজে থেকে প্রয়োগ করো",
         "follow_up_bar_layout": "ফলো-আপ বারের লেআউট",
         "full": "পূর্ণ",
         "head_preserve_start_of_stream": "হেড (স্ট্রিমের শুরুটা রাখে)",

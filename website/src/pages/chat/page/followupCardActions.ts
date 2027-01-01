@@ -2,7 +2,7 @@ import { useRef, useCallback, useEffect, type Dispatch, type MutableRefObject, t
 import type { MoveSlotOptions } from '../../../hooks/useMoveSlotToFolder'
 import { store, type AppDispatch } from '../../../store'
 import type { ChatSlot } from '../../../types'
-import { type FollowupItem, setPendingInput, dismissFollowupItem, clearFolderSuggestion, setAgentSwitchNotice, captureForkOrigin, forkMayOpen } from '../../../store/chatSlice'
+import { type FollowupItem, setPendingInput, dismissFollowupItem, clearFolderSuggestion, clearProjectSuggestion, setAgentSwitchNotice, captureForkOrigin, forkMayOpen } from '../../../store/chatSlice'
 import { api } from '../../../api/client'
 import { mergeIntoDraft } from '../../../utils/chatDrafts'
 import { i18nT } from '../../../i18n/t'
@@ -15,6 +15,7 @@ interface FollowupCardActionsOptions {
   moveSlotToFolder: (slotKey: string, folderId: string | null, opts?: MoveSlotOptions) => void
   activeSlot: string | null
   folderSuggestion: { folderId: string; folderName: string; breadcrumb: string; ts: number; turns: number; } | undefined
+  projectSuggestion: { ts: number } | undefined
   followupTsBySlot: Record<string, { items: FollowupItem[]; ts: number; }>
   inputRef: MutableRefObject<string>
 }
@@ -27,7 +28,7 @@ interface FollowupCardActionsOptions {
  * Called from ChatPage at the position its statements held, so React registers its effects in the same order.
  */
 export function useFollowupCardActions({
-  dispatch, moveSlotToFolder, activeSlot, folderSuggestion, followupTsBySlot, inputRef,
+  dispatch, moveSlotToFolder, activeSlot, folderSuggestion, projectSuggestion, followupTsBySlot, inputRef,
 }: FollowupCardActionsOptions) {
   // ── Follow-up card actions (suggest_followup MCP tool) ───────────────────
   // "Add to this session" PRE-FILLS this composer and sends nothing (the Start
@@ -88,6 +89,12 @@ export function useFollowupCardActions({
     dispatch(clearFolderSuggestion({ slot: activeSlot, ts: folderSuggestion.ts }))
   }, [activeSlot, folderSuggestion, dispatch])
 
+  // The project-suggestion card's answers post through the project route from
+  // the card itself; this only takes the card away, by the ts it rendered with.
+  const projectSuggestionDone = useCallback(() => {
+    if (activeSlot && projectSuggestion) dispatch(clearProjectSuggestion({ slot: activeSlot, ts: projectSuggestion.ts }))
+  }, [activeSlot, projectSuggestion, dispatch])
+
   // Fallback branch name when the agent did not supply one: slugify the title
   // under FOLLOWUP_BRANCH_RE's grammar (the server re-validates, so a slug that
   // degenerates to empty is replaced rather than sent and rejected). The
@@ -106,7 +113,7 @@ export function useFollowupCardActions({
     return `followup/${slug || `suggestion-${deriveWidgetBodySlug('followup', JSON.stringify([item.title, item.prompt]))}`}`
   }, [])
   return {
-    followupTsRef, followupAddToSession, folderSuggestionAccept, folderSuggestionUndo, folderSuggestionDecline, followupBranchFor,
+    followupTsRef, followupAddToSession, folderSuggestionAccept, folderSuggestionUndo, folderSuggestionDecline, projectSuggestionDone, followupBranchFor,
   }
 }
 
