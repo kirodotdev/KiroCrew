@@ -7042,22 +7042,21 @@ flight. The rules below apply while it is on.
   (`request_limit_level_fabric.level_for`): a person's message is interactive on every
   channel, a turn of a dispatched worker is background, every other turn is normal. A
   worker is a chat bound to an item of a conductor's work ledger that has no ledger of its
-  own (`turn_class.classify`). So workers, however many, wait behind people, jobs, a
+  own (`turn_class.classify`), so workers, however many, wait behind people, jobs, a
   conductor's wakes and the sub-agents of a person's chat, and go on whenever none of those
   waits. The session claim applies the rule (`claims_fabric._budget_claim`), because every
   turn on every channel makes one and its start class says whether a person waits for it. A
   dashboard turn asks again right before its prompt (`_bind_request_limit`), because only
   the chat's rows show a decision card's answer, which is a person's too, and whose words a
   turn answers that goes on after an interruption. Such a turn is interactive when a person
-  wrote in the turn that was cut: the message that opened it, or one that joined it while it
-  ran. It is interactive too when a person pressed Resume, with one exception. Two buttons
-  send many chats on with one press and mark their turns (`START_BACKGROUND_META_KEY`):
-  "Resume N sessions" in the sidebar, at most four at a time, and "Resume all" on the Board,
-  a whole crew at once. A worker's turn among them is interactive only when a person wrote
-  in it. A worker's turn whose message is not among the loaded rows stays background. A
-  sub-agent's run has the priority of the chat it works for: background under a worker,
-  unless a person asked for it there, and normal anywhere else. The level holds for the
-  turn's own task, until that task claims a session for its next turn.
+  pressed Resume, or wrote in the turn that was cut: the message that opened it, or one that
+  joined it while it ran. Two buttons send many chats on with one press and mark their turns
+  (`START_BACKGROUND_META_KEY`): "Resume N sessions" in the sidebar, at most four at a time,
+  and "Resume all" on the Board, a whole crew at once; a worker's turn among them is
+  interactive only when the loaded rows show that a person wrote in it. A sub-agent's run
+  has the priority of the chat it works for: background under a worker, unless a person
+  asked for it there, and normal anywhere else. The level holds for the turn's own task,
+  until that task claims a session for its next turn.
 - **Switch read.** The gate reads `agent.request_limit_gate` and
   `agent.request_limit_wait_secs` from the config watcher's snapshot
   (`config.live.snapshot`), an attribute read with no file access on the event loop.
