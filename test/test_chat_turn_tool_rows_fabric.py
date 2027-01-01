@@ -1,6 +1,6 @@
 """With the runtime fabric on, a turn finds the rows of a tool call in a table of its own.
 
-Main's turn walks all rows of the chat for them, about five times a call. The table has to
+Main's turn walks all rows of the chat for them, several times a call. The table has to
 give what those walks give: the same row objects, the same notes of the backend session, and
 so the same frames and rows of the turn. The comparisons below ask both ways about one chat,
 with the switch off and with it on.
@@ -88,10 +88,12 @@ class _Chat:
             slot.messages = rows
 
     def row(self, role: str = "tool", call: str = CALLS[0]) -> Row:
+        """One in seven has no id of its own. Rows of other roles hold a call's id too: only a
+        tool row is a row of the call."""
         n = next(self._made)
-        meta = {"mid": f"mid-{n}"} if role != "chunk" else {}
-        if role == "tool":
-            meta["tool_call_id"] = call
+        meta = {"tool_call_id": call} if role != "chunk" else {}
+        if meta and n % 7:
+            meta["mid"] = f"mid-{n}"
         if role == "queued":
             meta["queueId"] = f"queue-{n}"
         return {"role": role, "content": f"row {n}", "ts": f"ts-{n}", "meta": meta}
@@ -279,7 +281,8 @@ def test_a_turn_that_looks_up_no_call_is_noted_without_a_table(monkeypatch) -> N
 
 @pytest.mark.parametrize("mids", [None, [], ["m1"], ["m1", "m3"], ["m3", "left the chat"]])
 def test_a_flush_finds_every_chunk_row_wherever_its_segment_starts(mids) -> None:
-    roles = ("user", "assistant", "tool", "assistant", "chunk", "notice", "chunk", "tool", "chunk")
+    roles = ["user", "assistant", "tool", "assistant", "chunk", "assistant", "chunk", "notice"]
+    roles += ["chunk", "tool", "chunk"]
     rows = [{"role": role, "meta": {"mid": f"m{n}"}} for n, role in enumerate(roles)]
     slot = SimpleNamespace(messages=rows, _turn_reply_mids=mids)
     for end in range(len(rows) + 1):
@@ -423,6 +426,10 @@ def _steps(rng: random.Random, answers: dict[str, Any]) -> list[Step]:
             )
             ask = AcpEvent(kind=EVENT_PERMISSION_REQUEST, request_id=name, tool_call_id=call)
             steps.append(replace(ask, title=f"Running: ask {name}", tool_kind="execute"))
+            if rng.random() < 0.5:
+                # Once approved the call has two rows, and its failure is told to both in order.
+                steps.insert(-1, _call(call, f"Running: step {name}", read_path_arg="a.txt"))
+                steps.append(_result(call, f"output {name}", "failed"))
         elif drawn == 11:
             steps += [Do(partial(_queue_a_message, name=name)), _result(call, name, status="")]
             if rng.random() < 0.5:
