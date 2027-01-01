@@ -3,10 +3,11 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { Loader2, Unlink } from 'lucide-react'
 import { ApiError, api } from '../api/client'
 import { i18nT } from '../i18n/t'
-import { useAppDispatch, useAppSelector } from '../store'
+import { useStore } from 'react-redux'
+import { useAppDispatch, useAppSelector, type RootState } from '../store'
 import { dropSlotLinks, fetchSlots, patchSlotLink, updateSlot } from '../store/dashboardSlice'
 import { addNotification } from '../store/notificationsSlice'
-import type { ChatSlot, ConfiguredChannelTarget, SessionLink } from '../types'
+import type { ConfiguredChannelTarget, SessionLink } from '../types'
 import { channelBrandLabel } from '../utils/channelOrigin'
 import { parseErrorCode } from '../utils/errorReport'
 import { ChannelBrandIcon } from './ChannelBrandIcon'
@@ -208,6 +209,11 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
   const targetsErrorId = useId()
   const rowErrorIdPrefix = useId()
   const dispatch = useAppDispatch()
+  const store = useStore<RootState>()
+  // The fetch payload is not what renders: the reducer keeps a local row written
+  // while the list was in flight. Read the row the menu actually shows.
+  const renderedLinks = (): SessionLink[] =>
+    slotRowByKey(store.getState().dashboard.slots, slotKey)?.links ?? []
   const navigate = useAskingNavigate()
   const slot = useAppSelector(s => slotRowByKey(s.dashboard.slots, slotKey))
   // No synthesized Slack row. The wire emits a Slack row on exactly the condition
@@ -331,8 +337,8 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
   ): Promise<{ reason: string; errorKey?: string }> => {
     let freshLinks: SessionLink[] = []
     try {
-      const rows = await dispatch(fetchSlots()).unwrap()
-      freshLinks = rows.find((row: ChatSlot) => row.key === slotKey)?.links ?? []
+      await dispatch(fetchSlots()).unwrap()
+      freshLinks = renderedLinks()
     } catch {
       // The localized fallback below still explains the refusal.
     }
@@ -476,9 +482,8 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
         // to the bound Slack row only once the fresh row has it; until then the
         // offer the user clicked is the row on screen.
         try {
-          const rows = await dispatch(fetchSlots()).unwrap()
-          const fresh = rows.find((row: ChatSlot) => row.key === slotKey)?.links ?? []
-          if (fresh.some((link: SessionLink) => link.channel === 'slack')) failureKey = 'slack'
+          await dispatch(fetchSlots()).unwrap()
+          if (renderedLinks().some(link => link.channel === 'slack')) failureKey = 'slack'
         } catch {
           // Keep the notice on the visible offer.
         }

@@ -9,7 +9,7 @@ import { afterEach } from 'vitest'
 import { i18next } from '../i18n/all'
 import { renderWithProviders, createTestStore } from '../test/helpers'
 import LinkedSurfacesSection from './LinkedSurfacesSection'
-import { addSlotOptimistic, sseSlots } from '../store/dashboardSlice'
+import { addSlotOptimistic, sseSlots, updateSlot } from '../store/dashboardSlice'
 import { ApiError, api } from '../api/client'
 import { i18nT } from '../i18n/t'
 import type { ChatSlot, ConfiguredChannelTarget, SessionLink } from '../types'
@@ -607,6 +607,31 @@ describe('LinkedSurfacesSection', () => {
       chatSlots.mockResolvedValue([{ key: SLOT, links: [] }] as never)
       mount({ links: [] })
       fireEvent.click(await screen.findByText(L('connect_to', { label: 'zzq-slack-eng' })))
+      const rowError = await screen.findByTestId('linked-surfaces-error-slack:C-eng')
+      expect(rowError).toHaveTextContent(L('conductor_already_on_owner_dm', { target: 'zzq-slack-eng' }))
+    })
+
+    it('keeps the owner-DM refusal visible when a slot write during the re-read keeps the stale row', async () => {
+      // The fetch reply has the Slack row, but a write that lands while it is in
+      // flight makes the reducer keep the local (no-link) row. The notice must
+      // follow the row on screen, not the raw reply.
+      slackLink.mockRejectedValue(
+        new ApiError(409, 'conflict', JSON.stringify({ code: 'conductor_already_on_owner_dm' })),
+      )
+      channelTargets.mockResolvedValue([
+        target({ channel_type: 'slack', target_id: 'C-eng', label: 'zzq-slack-eng' }),
+        target({ channel_type: 'slack', target_id: 'dm', label: 'Slack · Direct Message' }),
+      ] as never)
+      const { store } = mount({ links: [] })
+      let resolve!: (rows: unknown) => void
+      chatSlots.mockImplementation(() => new Promise(r => { resolve = r }) as never)
+      const callsBefore = chatSlots.mock.calls.length
+      fireEvent.click(await screen.findByText(L('connect_to', { label: 'zzq-slack-eng' })))
+      await waitFor(() => expect(chatSlots.mock.calls.length).toBeGreaterThan(callsBefore))
+      act(() => { store.dispatch(updateSlot({ key: SLOT, title: 'renamed' })) })
+      await act(async () => {
+        resolve([{ key: SLOT, links: [link({ channel: 'slack', label: 'Slack', direction: 'both' })] }])
+      })
       const rowError = await screen.findByTestId('linked-surfaces-error-slack:C-eng')
       expect(rowError).toHaveTextContent(L('conductor_already_on_owner_dm', { target: 'zzq-slack-eng' }))
     })

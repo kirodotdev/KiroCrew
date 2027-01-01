@@ -1288,8 +1288,9 @@ describe('ChatPage URL prompt hand-off', () => {
     // The send seam stays unused once the gateway connects (the control below
     // proves the same setup does send when the link succeeds).
     const sendChat = apiSpy('sendChat')
-    act(() => { store.dispatch(sseConnected()) })
-    await new Promise(r => setTimeout(r, 300))
+    // act(async) flushes the connect effect and its microtasks, which is where
+    // the control's send starts; no timer guess.
+    await act(async () => { store.dispatch(sseConnected()) })
     expect(sendChat).not.toHaveBeenCalled()
   })
 
