@@ -812,7 +812,9 @@ class _Patched:
             p.stop()
 
 
-@pytest.mark.parametrize(("env", "real"), [({"CHANNEL_REAL": "1"}, True), ({}, False)])
+@pytest.mark.parametrize(
+    ("env", "real"), [({"CHANNEL_REAL": "1"}, True), ({"CHANNEL_REAL": "0"}, False), ({}, False)]
+)
 def test_a_row_says_whether_its_entry_talks_to_the_chat_app_itself(tmp_path, env, real):
     """``boot`` gives no Trust to an entry without ``CHANNEL_REAL=1``, so the page must know."""
     entry = {**_entry(), "channel_type": "wecom", "env": env}

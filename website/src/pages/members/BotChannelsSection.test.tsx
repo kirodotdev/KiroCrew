@@ -121,6 +121,7 @@ describe('BotChannelsSection', () => {
       { state: { bot_id_changed: true }, type: 'bot_id', shown: true },
       { state: { bot_id_changed: true }, type: 'secret', shown: false },
       { state: { held: 'same_bot_twice' as const }, type: 'bot_id', shown: true },
+      { state: { held: 'same_bot_twice' as const }, type: 'secret', shown: false },
       { state: { held: 'builtin_same_bot' as const }, type: 'bot_id', shown: true },
       { state: { held: 'preview_off' as const }, type: 'bot_id', shown: true },
       { state: { denied: true }, type: 'bot_id', shown: false },

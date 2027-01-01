@@ -2663,11 +2663,12 @@ or background job holds the chat, or at the next apply. The read's `live` says a
 host runs. Its `proves_live` comes from
 `proof_channel.proves_live()` (the same answer that gives a server its channel at each
 start: yes on Linux, macOS and Windows). The WeCom
-Trust notes in the dialog, beside **Add** and on the Permissions page appear only when
+Trust notes in the dialog, beside **Add**, in the Channels tab's Add person dialog and
+on the Permissions page appear only when
 it is true and the connection is valid, not denied, held or refused, and has neither a
 changed Bot ID nor rejected credentials. A `preview_off` hold counts as waiting for a
-restart once the current WeCom preview and MCP events are on. The dialog and **Add**
-notes also require that preview now; the Permissions note does not, since a running
+restart once the current WeCom preview and MCP events are on. The dialog, Add
+person and **Add** notes also require that preview now; the Permissions note does not, since a running
 connection keeps running until a restart. The dialog judges the latest row with the
 same `entry` (or the row it opened with if none matches) as a save of what is typed
 would leave it: a typed Bot ID or Secret answers rejected credentials, a typed Bot ID
@@ -2675,7 +2676,7 @@ also a changed or already used one. Its form edits still use the row it opened w
 The Permissions page leaves out a connection whose row says `real: false` (no
 `CHANNEL_REAL=1`), since its messages always ask. A new connection
 still shows the dialog note. Waiting for a restart does
-not hide the notes. A missing `proves_live` hides all three WeCom notes. Any Slack
+not hide the notes. A missing `proves_live` hides every WeCom note. Any Slack
 connection shows the Permissions page's Slack note. Each non-refused connection
 then has its own Restart button, `POST
 /api/members/{slug}/channels/restart` with `{member, server}`, gated as a save is.
