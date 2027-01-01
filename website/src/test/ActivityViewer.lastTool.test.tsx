@@ -84,6 +84,12 @@ describe('the tool a run ended on', () => {
     expect(line.className).not.toMatch(/text-muted\//)
   })
 
+  it('masks a credential value in the tool name', async () => {
+    const { container } = renderAgent(mkAgent({ status: 'stopped', lastTool: 'Post with xoxb-0000000000-0000000000-example' }))
+    fireEvent.click(cardHeader(container))
+    expect(await lastToolLine()).toHaveTextContent('Last tool: Post with [REDACTED]')
+  })
+
   it.each([
     ['stopped', undefined],
     ['error', 'timed out'],
