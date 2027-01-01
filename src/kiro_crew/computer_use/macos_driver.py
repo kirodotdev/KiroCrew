@@ -630,7 +630,13 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
         if req.method in (CLICK_METHOD_APP_POST, CLICK_METHOD_SKY_CLICK):
             points = () if req.point is None else (req.point,)
             return _at_point(app, req.method, "click", run, points)
-        return _in_place("click", app, run)
+        act = partial(_in_place, "click", app, run)
+        if req.method == CLICK_METHOD_ACCESSIBILITY and _in_a_field(rec, req.button):
+            # It can move the focus, so it has the keyboard's turn: the rest of a text that
+            # another call is typing would go on in this field. Taken before the window's
+            # lock, as the keyboard verbs do.
+            return _guarded("click", lambda: type_text_macos.in_turn(act))
+        return act()
 
     def drag(self, app: AppRef, req: DragRequest) -> DriverResult:
         """Drag between two screen points, app-scoped unless *req* moves the pointer.
@@ -793,10 +799,18 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
         selected or it is on a web page; it refuses a row that reports disabled right
         now through :func:`_reports_disabled`, as the ladder does. A double click still
         runs the ladder, which is how it opens the item.
+
+        In a text or password field these clicks send ``AXPress`` or no action: most list
+        ``AXConfirm`` in its place, which submits their text, as Return does. A left click
+        gives a field that takes no press the app's focus (:func:`type_text_macos.click`),
+        which refuses a password field.
         """
         if rec is None:
             return DriverResult(ok=False, text=REFUSAL_ACCESSIBILITY_NEEDS_INDEX)
         ladder = AX_MENU_LADDER if button == MOUSE_BUTTON_RIGHT else AX_PRESS_LADDER
+        field = _in_a_field(rec, button)
+        if field:
+            ladder = (AX_PRESS_ACTION,)
         # What was judged for a fast run is one press of this very element.
         press_only = press_only or structured.guarded()
         if press_only:
@@ -849,7 +863,7 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                 # Nothing in the ladder was advertised at all: attempt the primary
                 # verb anyway. Advertisement is unreliable on web content, where a
                 # node can perform a press it never listed.
-                if not page and not any(a in advertised for a in ladder):
+                if not page and not field and not any(a in advertised for a in ladder):
                     last_action = ladder[0]
                     structured.gate()
                     served_call.check()
@@ -874,6 +888,10 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                 macos_ffi.AX_ERR_ACTION_UNSUPPORTED,
                 macos_ffi.AX_ERR_ATTRIBUTE_UNSUPPORTED,
             )
+            focuses = field and (rec.secure or button == MOUSE_BUTTON_LEFT)
+            if focuses and unsupported and not press_only:
+                if (clicked := type_text_macos.click(app, rec, element)) is not None:
+                    return clicked
             if press_only and unsupported:
                 structured.not_known()
             elif button != MOUSE_BUTTON_RIGHT and unsupported:
@@ -1312,6 +1330,13 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
             macos_ffi.reset_frameworks()
         except Exception:
             logger.debug("framework reset failed", exc_info=True)
+
+
+def _in_a_field(rec: "ElementRec | None", button: str) -> bool:
+    """Is it a left or middle click in a text or password field?"""
+    if rec is None or button == MOUSE_BUTTON_RIGHT:
+        return False
+    return rec.secure or rec.role in type_text_macos.TEXT_ROLES
 
 
 def _keys_need_screen(app: AppRef, rec: ElementRec, element: object) -> bool:

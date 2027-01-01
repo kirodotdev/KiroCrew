@@ -663,6 +663,10 @@ class CallerContext:
     #: (``session_control.helper_bot_thread_key``); ``cron_add`` records it as the
     #: owner. ``from_meta`` never reads it, so a caller cannot claim it.
     bot_thread_key: str = ""
+    #: The agents this caller runs as, set only by ``api_cron_tools``: ``cron_add``
+    #: asks their ``task`` profiles and records them on the job. ``from_meta`` never
+    #: reads it, so a caller cannot claim it.
+    agents: tuple[str, ...] = ()
 
     @classmethod
     def from_meta(cls, meta: Any) -> "CallerContext | None":

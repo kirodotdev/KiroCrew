@@ -513,6 +513,17 @@ describe('ToolCallPill', () => {
     expect((screen.getByRole('button') as HTMLElement).className).toContain('text-warn')
   })
 
+  it.each([
+    ['was refused', { output: 'Error: the window of Notes was read again after the person was asked. Nothing was done.' }, 'text-warn'],
+    ['ended as failed', { output: '', tool_failed: true }, 'text-warn'],
+    ['was carried out', { output: 'pressed element 2' }, 'text-ok'],
+  ])('tones a Computer Use call that %s', (_what, meta, tone) => {
+    render(<ToolCallPill
+      message={msg({ role: 'tool', content: '🔧 zzq', meta: { mcp_server: 'kirocrew-computer', tool_name: 'computer_click', ...meta } })} running
+    />)
+    expect((screen.getByRole('button') as HTMLElement).className).toContain(tone)
+  })
+
   it('tones a rejected, a finished and a pending-permission call differently', () => {
     const rejected = render(<ToolCallPill
       message={msg({ role: 'tool', content: '🔧 zzq', meta: { resolved: 'rejected' } })}

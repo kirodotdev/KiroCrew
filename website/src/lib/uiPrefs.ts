@@ -43,6 +43,7 @@ import { adoptBoardFolderCollapse, boardFolderCollapseBackup } from '../utils/bo
 import { DURABLE_PREF_KEYS, PRE_ROSTER_KEYS } from './uiPrefsKeys'
 import { apiTransport } from '../api/apiTransport'
 import { registerModuleStateReset } from './moduleStateReset'
+import { firstScreenOver, gatewayStarting, onFirstScreenOver } from './firstScreen'
 
 export { DURABLE_PREF_KEYS } from './uiPrefsKeys'
 
@@ -1032,6 +1033,8 @@ let inFlight: Promise<void> | null = null
 let dirtyDuringFlush = false
 /** Set while something else is rewriting the HOST copy (see `pauseUiPrefsSync`). */
 let paused = false
+/** Stops the sync's wait for the end of the page's first screen. */
+let stopFirstScreenWait: (() => void) | undefined
 
 function readLocalSnapshot(): Map<string, string> {
   const snapshot = new Map<string, string>()
@@ -1613,17 +1616,30 @@ function scheduleFlush(): void {
   if (flushTimer !== undefined) clearTimeout(flushTimer)
   flushTimer = setTimeout(() => {
     flushTimer = undefined
-    void flushUiPrefs()
+    // Until the page's first screen is up it asks for nothing else (lib/firstScreen.ts):
+    // a gateway still loading itself holds the PUT, and one of the browser's six
+    // connections with it. The end of that screen sends what it held (flushHeld).
+    if (firstScreenOver()) void flushUiPrefs()
   }, FLUSH_DEBOUNCE_MS)
 }
 
 /** Unload-path flush: the request must outlive the document (see putPatch). */
 function flushNow(): void {
-  void flushUiPrefs(true)
+  // A gateway still loading itself would hold it past this page, on a connection the
+  // next page's first screen then lacks. The value stays here for the next page.
+  if (!gatewayStarting()) void flushUiPrefs(true)
 }
 
 function flushIfHidden(): void {
+  // A page that only hides keeps its first screen's rule.
+  if (document.visibilityState === 'hidden' && firstScreenOver()) flushNow()
+}
+
+/** The end of the first screen sends what it held: at once from a hidden page, which the
+ *  browser may freeze before a timer fires, otherwise on the usual debounce. */
+function flushHeld(): void {
   if (document.visibilityState === 'hidden') flushNow()
+  else scheduleFlush()
 }
 
 /**
@@ -1650,6 +1666,7 @@ export function startUiPrefsSync(): void {
   window.addEventListener('pagehide', flushNow)
   document.addEventListener('visibilitychange', flushIfHidden)
   pollTimer = setInterval(scheduleFlush, POLL_INTERVAL_MS)
+  stopFirstScreenWait = onFirstScreenOver(flushHeld)
   // First flush right away: on a warm profile this is what creates the backup.
   scheduleFlush()
 }
@@ -1784,6 +1801,8 @@ export function __resetUiPrefsSyncForTests(): void {
   window.removeEventListener('storage', scheduleFlush)
   window.removeEventListener('pagehide', flushNow)
   document.removeEventListener('visibilitychange', flushIfHidden)
+  stopFirstScreenWait?.()
+  stopFirstScreenWait = undefined
   lastSent = null
   inFlight = null
   dirtyDuringFlush = false

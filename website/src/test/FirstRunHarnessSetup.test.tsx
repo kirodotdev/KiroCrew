@@ -283,6 +283,7 @@ describe('FirstRunHarnessSetup', () => {
     fireEvent.click(screen.getByTestId('harness-setup-continue'))
     // Claude Code may run tools unasked: Cancel saves nothing, and Accept goes on.
     const dialog = await screen.findByRole('dialog', { name: 'Confirm Claude Code tool use' }, WAIT)
+    expect(dialog).toHaveTextContent('you make Claude Code the default harness and allow it to run those tools')
     expect(dialog).toHaveTextContent('This applies to chats and bots that use the default harness.')
     // Above the setup screen, whose own layer is z-[120].
     expect(dialog.closest('.fixed.inset-0')).toHaveClass('z-[10001]')

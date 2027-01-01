@@ -5163,11 +5163,18 @@ prompt carries no logged exchange of the key either (`build_message` with
 - `start_pool()`: prunes stale entries (files deleted by kiro-cli GC).
 
 **A file the load cannot use is never written over unread.** One leading UTF-8
-byte-order mark reads normally. A file that is not a JSON object starts the map
-empty, and the first write moves it to `session_map.json.corrupt-<utc>` before
-landing; a failed move fails that write and the state stays owed. A file whose
-read raises `OSError` is left alone, and every write raises until an async
-flush re-reads it or a restart does (`session_map_store._load`, `_write_payload`).
+byte-order mark reads normally. A file that is not a JSON object, or holds rows of
+which none is usable, starts the map empty, and the first write moves it to
+`session_map.json.corrupt-<utc>` before landing; a failed move fails that write and the state stays owed. Only a read that
+raises `FileNotFoundError` proves the file absent and starts an empty map that may
+write; `Path.exists` proves nothing, since it can answer False for a folder that
+cannot be entered. A file whose read raises any other `OSError` is left alone, and
+every write raises until an async flush re-reads it or a restart does
+(`session_map_store._load`, `_write_payload`).
+A map left empty by either failure, unread or kept aside, knows none of its rows, so a
+reader that acts on a MISSING row asks `bindings_unknown()` first: storage cleanup
+starts no batch (`_MapBackedRefresh`) and a late Slack Trust click is refused
+(`_grant_late_trust`).
 The deferred flush and `aflush` all wait for one re-read, run in a worker thread
 and never under `_MAP_LOCK`; inline writes keep raising until it has run. It
 adopts the file beside the keys written since only when the file holds none of
@@ -5254,7 +5261,7 @@ binds its other members by name from three owner modules:
 
 | Owner | Owns |
 |---|---|
-| `session_map_store.py` | `_MAP_LOCK` and `_guarded`, the load and the refuse-writes state it can leave (`writes_refused`), the deferred flush's scheduling and snapshot claims, and the atomic write (`batched_save`, `_save`, `flush`, `aflush`, `aclose`, `_write_payload`); the debounced task itself, `_flush_async`, stays in the facade, where tests patch its debounce |
+| `session_map_store.py` | `_MAP_LOCK` and `_guarded`, the load and the states it can leave (`writes_refused`, `bindings_unknown`), the deferred flush's scheduling and snapshot claims, and the atomic write (`batched_save`, `_save`, `flush`, `aflush`, `aclose`, `_write_payload`); the debounced task itself, `_flush_async`, stays in the facade, where tests patch its debounce |
 | `session_map_links.py` | the Slack thread link and its reverse index, the channel-neutral mirror binding, the session's own link, the compare-and-clear unlinks, the mutes, the binding nonces and `ConversationOwnershipConflict` |
 | `session_map_selection.py` | whom a conversation belongs to and what it runs as: the `owning_app` field (`OWNING_APP_FIELD`, read by `app_owner`, written once by `stamp_app_owner` or, saved before it answers, `claim_app_owner`), the allocation's refusal (`require_app_conversation`, `AppConversationRefused`) and the per-thread agent and project overrides |
 | `session_map_sids.py` | each entry's earlier native session ids (`previous_sids`, written by `set` through `note_replaced_sid`) and `sids_by_key`, which reads them |
@@ -6171,7 +6178,11 @@ flush on a crash leaves a well-formed older map, never a truncated file.
 **Auto-prune:** `SessionMap.get()` auto-removes entries whose `.json` file
 no longer exists, or whose `.jsonl` holds no turn (the entry drops from memory
 immediately; the file write rides the deferred flush). `SessionMap.prune()`
-bulk-removes all stale entries at startup. The resumability rule itself —
+bulk-removes all stale entries at startup. Only a file known to be absent is stale
+(`history_files.path_present`): when the check itself fails, for example in a
+folder that cannot be entered, both keep the entry with its `sid`, and `get()`
+returns that `sid`, because `None` would start a session whose id replaces it. The
+resumability rule itself —
 kiro-cli's `.json` present and `.jsonl` at least `_RESUMABLE_JSONL_MIN_BYTES`,
 any other backend left to `session/load` — has ONE definition:
 `_RESUMABLE_JSONL_MIN_BYTES` read through `_jsonl_holds_a_turn`, which `get()`
