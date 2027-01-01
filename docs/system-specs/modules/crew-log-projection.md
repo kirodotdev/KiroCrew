@@ -550,8 +550,9 @@ timeout inside it) is seen by the next one: the crew log and ledger roots are hi
 from sandboxed processes, so only a writer that could already write the log can make
 it. A pass that ended is closed, so a context copied during it starts a fresh one.
 With the runtime fabric on, one job of the crew-log writer is one pass as well, a pass
-answers only on the thread that opened it, and no coroutine opens one, so none stays open
-while the event loop runs other work (`test_resolved_pass_one_thread_fabric.py`). A
+holds a directory's check only once the directory exists and answers only on the thread
+that opened it, and no coroutine opens one, so none stays open while the event loop runs
+other work (`test_resolved_pass_one_thread_fabric.py`). A
 warm read reads ONE file -- the newest unit, from
 its remembered position -- after checking each unit's `_UnitMark` fingerprint and
 proving the newest unit's already-folded prefix intact, which it needs because the store

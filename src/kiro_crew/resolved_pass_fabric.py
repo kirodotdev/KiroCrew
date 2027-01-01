@@ -5,7 +5,11 @@ to another thread. So a folder whose parents are already settled is asked about 
 itself here, and an answer outlives one pass (:mod:`kiro_crew.resolved_pass`) only in the
 work ledger's memo (``work_ledger_store._contained``). That memo's own text says what
 makes an answer stale, and why it keeps none on Windows or for a data home reached
-through a link: those two resolve in full, once per pass.
+through a link.
+
+Every path whose answer is held here, by that memo or by a pass, lies under ``crew-log``,
+``ledger`` or ``work-ledger`` in the data home. Those three are hidden from sandboxed
+processes, so whoever can swap something there can write the records themselves.
 
 Every function here is called by a seam that has read the switch. What a seam cannot
 settle here goes through main's full check, which words the refusal.
@@ -26,7 +30,7 @@ class OneThreadPass(_Pass):
     """A pass that answers on the thread that opened it, and on no other.
 
     A helper thread started during the pass, in a copy of its context, checks for
-    itself: its work can outlast the folders this thread checked.
+    itself: what it does is an operation of its own.
     """
 
     __slots__ = ("_running", "_thread")
@@ -50,7 +54,8 @@ def is_real_root(root: Path) -> bool:
     Main resolves the root and the data home and compares. Both share every folder down
     to the data home, so without a link at the last two names they always agree. ``False``
     decides nothing: a link, an absent root, and Windows, whose ``lstat`` does not report
-    a junction, go to the full check. Nothing is kept, so a swap is seen by the next call.
+    a junction, go to the full check. The caller's pass is the longest a yes is held, so
+    the next pass sees a swap.
     """
     if os.name == "nt":
         return False
@@ -64,10 +69,9 @@ def within_once(key: tuple[str, ...], base: Path, name: str) -> Path | None:
     """``resolved_within(base, name)``, for a pass that holds no answer under *key*.
 
     The folders asked about are a unit's, a session ledger's and the ledger's control
-    folder, all under data-home leaves that are hidden from sandboxed processes: only a
-    writer that could already write the record itself can swap one. A swap is refused by
-    the next pass, and by the next call outside a pass. The pass holds no folder that is
-    not there, so one made during it is checked when it is first seen.
+    folder. A swap is refused by the next pass, and by the next call outside a pass. The
+    pass holds no folder that is not there, so one made during it is checked when it is
+    first seen.
     """
     from kiro_crew.work_ledger import _contained, _is_absent  # noqa: PLC0415 -- needed here only
 
