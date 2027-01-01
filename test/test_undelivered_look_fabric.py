@@ -169,7 +169,25 @@ def test_every_look_says_what_it_says_on_main(tmp_path, monkeypatch) -> None:
 
 
 @pytest.mark.usefixtures("runtime_fabric_on")
-def test_a_folder_that_cannot_be_listed_holds_no_record() -> None:
+def test_a_folder_that_cannot_be_listed_hides_no_record(monkeypatch) -> None:
+    not_started = _bound("chat-w0")
+    work_ledger.note_undelivered("chat-w0", work_ledger.NOT_STARTED)
+    folder, listdir = work_ledger.undelivered_dir(), os.listdir
+
+    def refused(path="."):
+        if os.fspath(path) == os.fspath(folder):
+            raise PermissionError(path)
+        return listdir(path)
+
+    monkeypatch.setattr(os, "listdir", refused)
+    assert [not_started in brief for *_, brief in _look(WorkLedgerProbe(budget=_Budget()))] == [
+        True
+    ]
+    assert [row.item_id for row in _needs_you()] == [not_started]
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_folder_that_is_none_holds_no_record() -> None:
     _bound("chat-w0")
     work_ledger.note_undelivered("chat-w0", "work_report")
     folder = work_ledger.undelivered_dir()
