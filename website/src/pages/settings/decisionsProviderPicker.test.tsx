@@ -251,10 +251,11 @@ describe('DecisionsProviderPicker', () => {
     await renderPicker()
     fireEvent.click(await screen.findByRole('radio', { name: /Plumb-4B/ }))
     expect(
-      screen.getByText(/Plumb-4B keeps about 15\s*GB of memory in use.*fewer subagents.*Pick No model to free it/),
+      screen.getByText(/Plumb-4B uses up to 15\s*GB of memory while it loads, and less between decisions.*fewer subagents.*Pick No model to free it/),
     ).toBeTruthy()
+    expect(screen.queryByText(/even between decisions/)).toBeNull()
     fireEvent.click(screen.getByRole('radio', { name: /Jev, hosted/ }))
-    expect(screen.queryByText(/of memory in use/)).toBeNull()
+    expect(screen.queryByText(/of memory while it loads/)).toBeNull()
   })
 
   it('says a downloaded model only needs starting', async () => {
