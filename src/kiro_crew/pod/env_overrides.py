@@ -236,7 +236,8 @@ def engine_root_refusal(
 
 #: The engine-pin variables a caller's shell can export. A booted pod gets none of
 #: them from that shell (the service manager's environment starts it), so a caller
-#: drops them and takes only what the plane pins (:func:`pod.config.environment_vars`).
+#: drops them and takes only what the service manager and the plane pin
+#: (:func:`pod_engine_env`).
 _ENGINE_PIN_ENV: tuple[str, ...] = ("KIROCREW_KAS_VERSION", KAS_ENGINE_DIR_KEY)
 
 
@@ -305,12 +306,17 @@ def service_engine_env(
     return out
 
 
-def pod_engine_env(cfg: PodConfig, name: str, caller_env: Mapping[str, str]) -> dict[str, str]:
+def pod_engine_env(
+    cfg: PodConfig, name: str, caller_env: Mapping[str, str], *, installed: bool = False
+) -> dict[str, str]:
     """:func:`service_engine_env` for pod *name* of *cfg* from a caller's environment:
-    the engine environment ``pod up`` and ``pod exec`` ask and run with."""
+    the engine environment ``pod up`` and ``pod exec`` ask and run with, including
+    the pins the service manager sets for the pod (:mod:`kiro_crew.pod.manager_env`)."""
     from kiro_crew.pod.config import environment_vars
+    from kiro_crew.pod.manager_env import service_env
 
-    return service_engine_env(caller_env, cfg.home_dir(name), environment_vars(cfg))
+    plane = service_env(cfg, name, _ENGINE_PIN_ENV, environment_vars(cfg), installed=installed)
+    return service_engine_env(caller_env, cfg.home_dir(name), plane)
 
 
 def engine_root_unhonoured(env_data: Mapping[str, str], applied: Mapping[str, str]) -> bool:

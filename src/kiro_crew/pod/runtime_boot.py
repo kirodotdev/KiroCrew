@@ -214,7 +214,7 @@ def pod_context(cfg: PodConfig, name: str) -> tuple[Path, dict[str, str]]:
     env.pop(pod_host_sign_in.SOCKET_ENV, None)
     # build_pod_env starts from the CALLER's shell here, not the service's
     # environment, so the engine pins are the ones the pod's gateway holds.
-    env = env_overrides.pod_engine_env(cfg, name, env)
+    env = env_overrides.pod_engine_env(cfg, name, env, installed=True)
     applied, refused = env_overrides.overrides_from_env_data(
         env_data, checkout=checkout, home=cfg.home_dir(name), base_env=env
     )
