@@ -583,10 +583,12 @@ def _repair_store_once(self: GatewayOrchestrator, name: str, store: Any, *, fres
         backlog = False
     boost = bulk_backlog_boost(host_idle) if backlog else contextlib.nullcontext()
     with boost:
-        # A visit for new rows takes up to 128 a kind, so 100 lessons saved at
-        # once get their vectors in one visit; the old-row backlog stays at 16.
+        # A visit for new rows takes up to 128 a kind, unpaced and on the normal
+        # class, so 100 lessons saved at once get their vectors in one visit; a
+        # waiting interactive search still goes before each row. The old-row
+        # backlog stays paced, 16 a kind.
         store.backfill_missing_embeddings(
-            max_rows_per_kind=128 if fresh else 16, should_stop=should_stop
+            pace=not fresh, max_rows_per_kind=128 if fresh else 16, should_stop=should_stop
         )
     return True
 
