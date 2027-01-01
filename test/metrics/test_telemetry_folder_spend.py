@@ -374,8 +374,8 @@ def test_cost_breakdown_caps_the_slot_map_and_sums_the_rest(tmp_path, monkeypatc
 
 
 def test_cost_breakdown_sums_each_shard_in_one_pass(tmp_path, monkeypatch):
-    # The billing-unit probe opens the shard first; the per-session spend then
-    # comes from the same pass as every other figure, with no read of its own.
+    # The billing unit, the per-session spend and every other figure come from one read of
+    # the shard: no probe of its own, and none for the dollar view beside the credits.
     shard = _write_shard(tmp_path, [_token_row("chat-1-1", 1.0, 0)], monkeypatch)
     opened: list[Any] = []
     real = usage_mod.bounded_records
@@ -386,7 +386,7 @@ def test_cost_breakdown_sums_each_shard_in_one_pass(tmp_path, monkeypatch):
 
     monkeypatch.setattr(usage_mod, "bounded_records", counting)
     usage_mod.cost_breakdown(7)
-    assert opened == [shard, shard]
+    assert opened == [shard]
 
 
 def test_slot_spend_keeps_the_transcript_each_kept_session_recorded(tmp_path, monkeypatch):
