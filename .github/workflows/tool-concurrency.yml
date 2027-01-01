@@ -119,7 +119,7 @@ jobs:
     if: ${{ !cancelled() }}
     # GitHub's standard hosted runner: free for a public repository, 4 cores.
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       max-parallel: 3
@@ -129,6 +129,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
@@ -216,7 +217,10 @@ jobs:
           KIROCREW_SKIP_MODEL_DOWNLOAD: ""
         run: .venv/bin/python test/perf/tool_concurrency/make_store.py "$BENCH_BASE/store"
 
-      - name: Run the bench
+      # Throwaway A/B of the recall embed reserve (never merged). Each arm is a
+      # fresh gateway on a fresh copy of the store. base = main; head = the fix,
+      # this branch's parent commit.
+      - name: Run the bench, recall arms
         env:
           HOME: ${{ env.BENCH_BASE }}/home
           KIROCREW_HOME: ${{ env.BENCH_BASE }}/crew
@@ -224,30 +228,34 @@ jobs:
           TMPDIR: ${{ env.BENCH_BASE }}/tmp
         run: |
           set -o pipefail
-          result="$BENCH_BASE/out/result-${{ matrix.run }}.json"
-          echo "cores $(nproc); load $(cut -d' ' -f1-3 /proc/loadavg)"
-          .venv/bin/python test/perf/tool_concurrency/bench.py \
-            --store-copy "$BENCH_BASE/store/memory.db" \
-            --member slack-bench --store member-slack-bench \
-            --models "$BENCH_BASE/crew/models" --index-mode on \
-            --shapes per-session --levels 1,5,20 \
-            --out "$result" 2>&1 | tee "$BENCH_BASE/out/bench-${{ matrix.run }}.log"
-          echo "load after $(cut -d' ' -f1-3 /proc/loadavg)"
-          if [ ! -s "$result" ]; then
-            echo "::error::the bench wrote no result"
-            exit 1
-          fi
-          if grep -q '"harness_error"' "$result"; then
-            echo "::error::the bench could not measure every tool; see the summary"
-            exit 1
-          fi
+          head_sha="$(git rev-parse HEAD)"
+          fix_sha="$(git rev-parse HEAD~1)"
+          case "${{ matrix.run }}" in
+            2) arms="head base" ;;
+            *) arms="base head" ;;
+          esac
+          number=0
+          for arm in $arms; do
+            number=$((number + 1))
+            case "$arm" in
+              base) sha=c1bc5e00f182c5c692c609cca59b8433d78de165 ;;
+              head) sha="$fix_sha" ;;
+            esac
+            git restore --source="$sha" --worktree -- src
+            result="$BENCH_BASE/out/result-${{ matrix.run }}-$number-$arm.json"
+            echo "arm $arm src $sha cores $(nproc); load $(cut -d' ' -f1-3 /proc/loadavg)"
+            .venv/bin/python test/perf/tool_concurrency/bench.py \
+              --store-copy "$BENCH_BASE/store/memory.db" \
+              --member slack-bench --store member-slack-bench \
+              --models "$BENCH_BASE/crew/models" --index-mode on \
+              --recall-ab --out "$result" 2>&1 | tee "$BENCH_BASE/out/bench-${{ matrix.run }}-$number-$arm.log"
+            echo "arm $arm load after $(cut -d' ' -f1-3 /proc/loadavg)"
+          done
+          git restore --source="$head_sha" --worktree -- src
 
       - name: Write this run's table
         if: always()
-        run: |
-          if [ -f "$BENCH_BASE/out/result-${{ matrix.run }}.json" ]; then
-            .venv/bin/python test/perf/tool_concurrency/summary.py "$BENCH_BASE/out/result-${{ matrix.run }}.json" >> "$GITHUB_STEP_SUMMARY"
-          fi
+        run: echo "recall A/B; see the artifacts" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the raw result and log
         if: always()

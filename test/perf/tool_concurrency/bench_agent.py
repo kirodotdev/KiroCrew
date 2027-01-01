@@ -311,6 +311,32 @@ def keyword_only(answer: dict[str, Any] | None) -> bool:
     return str(content[0].get("text", "")).split("\n", 1)[0].endswith(KEYWORD_ONLY_NOTE)
 
 
+def recall_words_only(answer: dict[str, Any] | None) -> dict[str, bool]:
+    """A memory_recall answer's words-only flags (throwaway A/B, never merged).
+
+    ``words_only``: at least one evidence row and none with a cosine; ``notice``:
+    the reply carries ``recall_notice``. Empty for any other reply.
+    """
+    result = (answer or {}).get("result")
+    content = result.get("content") if isinstance(result, dict) else None
+    if not isinstance(content, list) or not content or not isinstance(content[0], dict):
+        return {}
+    text = str(content[0].get("text", ""))
+    try:
+        decoded, _ = json.JSONDecoder().raw_decode(text)
+    except ValueError:
+        return {}
+    if not isinstance(decoded, dict) or "retrieval" not in decoded:
+        return {}
+    retrieval = decoded.get("retrieval") or {}
+    rows = list(retrieval.get("facts") or []) + list(retrieval.get("episodes") or [])
+    cosines = [(row.get("retrieval") or {}).get("cosine") for row in rows if isinstance(row, dict)]
+    return {
+        "words_only": bool(cosines) and all(value is None for value in cosines),
+        "notice": bool(decoded.get("recall_notice")),
+    }
+
+
 def questions(spec: dict[str, Any]) -> list[str]:
     """The question each of a caller's calls asks, or none for a tool that takes no
     question. A tool's calls ask ``queries[first]`` onward, one each, so no call asks
@@ -400,6 +426,7 @@ def run(spec_path: str, session_id: str, servers: list[dict[str, Any]], cwd: str
                 "reason": reason,
                 "late_ms": late,
                 "keyword_only": keyword_only(answer),
+                **recall_words_only(answer),
             }
         )
     temp = out.with_suffix(".tmp")

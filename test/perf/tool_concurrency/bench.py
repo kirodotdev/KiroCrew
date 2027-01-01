@@ -308,6 +308,85 @@ def saved_without_vector(stores: Path, marker: str) -> int:
     return total
 
 
+def _ab_stats(tool: str, label: str, level: int, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """One A/B row (throwaway, never merged)."""
+    ms = [row["ms"] for row in rows] or [0.0]
+    return {
+        "tool": tool,
+        "label": label,
+        "level": level,
+        "calls": len(rows),
+        "p50_ms": round(statistics.median(ms)),
+        "p95_ms": round(_pct(ms, 0.95)),
+        "max_ms": round(max(ms)),
+        "failures": sum(not row["ok"] for row in rows),
+        "timeouts": sum(
+            "timed out" in str(row.get("reason") or "").lower()
+            or "no answer within" in str(row.get("reason") or "")
+            for row in rows
+        ),
+        "words_only": sum(bool(row.get("words_only")) for row in rows),
+        "notice": sum(bool(row.get("notice")) for row in rows),
+        "reasons": sorted({row["reason"] for row in rows if row["reason"]})[:3],
+        "load1": round(os.getloadavg()[0], 1),
+    }
+
+
+def _recall_ab(client, slots, args, work: Path, report, gateway) -> None:
+    """Throwaway A/B of the recall embed reserve (never merged).
+
+    Slots 0-19 save, 20-39 recall. Rows: memory_recall x1 (20 calls), x5 (20),
+    x20 (100), then x20 during 20 savers (100), with the savers' own row.
+    """
+    import threading
+
+    savers, recallers = slots[:20], slots[20:40]
+    asked = [0]
+
+    def emit(line: dict[str, Any]) -> None:
+        report["rows"].append(line)
+        print(json.dumps(line), flush=True)
+
+    def recalls(level: int, count: int, label: str) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for number in range(count):
+            tag = f"{label}-{number}"
+            rows.extend(
+                _round(
+                    client, recallers, "memory_recall", "per-session", level, work, tag, asked[0]
+                )
+            )
+            asked[0] += level
+        return rows
+
+    _round(client, savers, "learn_add", "per-session", 20, work, "lawarm")
+    recalls(20, 1, "mrwarm")
+    if args.index_mode == "on":
+        await_index_saved(gateway.home / "memory_stores" / args.store / "memory.db.index")
+    emit(_ab_stats("memory_recall", "x1", 1, recalls(1, 20, "mr1")))
+    emit(_ab_stats("memory_recall", "x5", 5, recalls(5, 4, "mr5")))
+    emit(_ab_stats("memory_recall", "x20", 20, recalls(20, 5, "mr20")))
+    stop = threading.Event()
+    saved: list[dict[str, Any]] = []
+
+    def save_loop() -> None:
+        number = 0
+        while not stop.is_set():
+            saved.extend(
+                _round(client, savers, "learn_add", "per-session", 20, work, f"las-{number}")
+            )
+            number += 1
+
+    saver = threading.Thread(target=save_loop, daemon=True)
+    saver.start()
+    time.sleep(1.0)  # flake-ok: throwaway A/B, let the savers start first
+    during = recalls(20, 5, "mrsave")
+    stop.set()
+    saver.join(timeout=600)
+    emit(_ab_stats("memory_recall", "during-saves", 20, during))
+    emit(_ab_stats("learn_add", "during-recall", 20, saved))
+
+
 def _round(
     client, slots, tool, shape, level, work: Path, tag: str, first: int = 0
 ) -> list[dict[str, Any]]:
@@ -441,6 +520,7 @@ def main() -> int:
     parser.add_argument("--history-sessions", type=int, default=1000)
     parser.add_argument("--history-messages", type=int, default=40)
     parser.add_argument("--list", action="store_true", help="print each server's tools and stop")
+    parser.add_argument("--recall-ab", action="store_true", help="throwaway recall A/B rows")
     parser.add_argument("--member", required=True, help="the member id the store copy belongs to")
     parser.add_argument("--store", required=True, help="the store name the copy was taken from")
     args = parser.parse_args()
@@ -515,7 +595,17 @@ def _run(args, work: Path, spawn_feature_gateway) -> int:
         timeout=180,  # flake-ok: bench script, gateway start budget
     ) as gateway:
         client = Client(gateway.port, gateway.token)
-        slots = [_new_slot(client, index, args.member) for index in range(max(levels))]
+        count = 40 if args.recall_ab else max(levels)
+        slots = [_new_slot(client, index, args.member) for index in range(count)]
+        if args.recall_ab:
+            try:
+                _recall_ab(client, slots, args, work, report, gateway)
+            except Exception as exc:  # noqa: BLE001 - the row says why
+                line = {"tool": "recall_ab", "harness_error": f"{type(exc).__name__}: {exc}"[:300]}
+                report["rows"].append(line)
+                print(json.dumps(line), flush=True)
+            args.out.write_text(json.dumps(report, indent=1), encoding="utf-8")
+            return 0
         if args.list:
             spec, out = work / "list.spec.json", work / "list.json"
             spec.write_text(json.dumps({"list": True, "out": str(out)}), encoding="utf-8")
