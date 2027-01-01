@@ -1,5 +1,6 @@
 ---
 title: Bots in Channels - a Bot joins a Channels room as itself, with its own memory, rules and workspace
+summary: "Nothing built; it changes no code. Tracks [#23808](https://github.com/kirodotdev/KiroCrew/issues/23808): verified at `c1612bce45`, a Channels room member starts on its template through `_resolve_cli_agent` ([#41589](https://github.com/kirodotdev/KiroCrew/pull/41589)) with no memory store bound, no channel path calls `bind_session_execution`, and no room seat is consolidated. Acceptance requested from a maintainer."
 status: draft
 author: unstablebrainiac
 created: 2026-11-25
