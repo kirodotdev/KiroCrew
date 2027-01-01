@@ -302,6 +302,7 @@ async def run_script_hook(
     import functools
     from contextvars import copy_context
 
+    from kiro_crew.edition_locks import runtime_fabric_on
     from kiro_crew.hook_fire_timing import (
         CURRENT_FIRE_TIMING,
         HookFireTiming,
@@ -312,6 +313,14 @@ async def run_script_hook(
 
     # The fire that awaits this run logs these phases; a direct call discards them.
     timing = CURRENT_FIRE_TIMING.get() or HookFireTiming(hook.name or hook.id, firing_event)
+    audit_trip: Any = None
+    if runtime_fabric_on() and hook.bundled_audit and hook_event is not None:
+        from kiro_crew.hook_audit_fabric import AuditTrip  # noqa: PLC0415 -- on only
+
+        # The checks below and the append they allow leave the loop in one trip.
+        env = _hook_subprocess_env(hook, context, acp_session_id, session_model)
+        audit_trip = AuditTrip(timing, hook, env, hook_event)
+        timing = audit_trip
     # Governance for this hook and each copy folded into it (``joined``), then the shell
     # deny list on the command read above: one hop off the loop (``_fire_gates``).
     gov_denied, capability_denied, each, agent, deny_reason = await _fire_gates(
@@ -364,6 +373,8 @@ async def run_script_hook(
             refused=True,
             duration_ms=int((time.monotonic() - start) * 1000),
         )
+    if audit_trip:
+        return audit_trip.result(command, start)
     # A script saved on Windows with a BOM or CRLF would run under /bin/sh as other
     # bytes than its author wrote, and a BOM guard exits 0: block it with exit 2. Not
     # ``refused``: that marks a policy refusal, and a file's bytes are not one.
@@ -1601,6 +1612,24 @@ class ScriptHookStore:
                     "persist", self._persist_current, executor=hook_persist_executor()
                 )
                 persist_timing.warn_if_slow(logger)
+        except asyncio.CancelledError:
+            from kiro_crew.edition_locks import runtime_fabric_on
+
+            if runtime_fabric_on():
+                from kiro_crew.hook_audit_fabric import run_unreached  # noqa: PLC0415 -- on only
+
+                # Cut in a hook ahead of the audit hook: the finished command is owed its line.
+                names = extra_hooks_tool_names
+                if names is None:
+                    names = tool_match_names or (tool_name,)
+                run_unreached(
+                    hook,
+                    extra_hooks,
+                    event,
+                    names,
+                    lambda audit: run_script_hook(audit, context, spec_event, **extra_run),
+                )
+            raise
         finally:
             event_timing.warn_if_slow(logger)
         return results

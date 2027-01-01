@@ -12426,7 +12426,8 @@ names every phase in order: `matcher`, `gates`, `line_endings` (POSIX, not the b
 audit hook), `hook_path`, `hook_cwd` (Windows, a share working directory only), `prepare`,
 `spawn`, `tree_job` (Windows), `communicate`, `end_tree_job` (Windows, a hook killed on its
 timeout or a cancel after its shell exited); the bundled audit hook has `audit_append`
-after `gates` instead. Each thread-pool hop is split into
+after `gates` instead (with the Runtime Fabric on, as the last step named inside `gates`,
+counted from its hand-over to the audit pool). Each thread-pool hop is split into
 `wait` (until a pool worker started it), `run` (in the worker) and `resume` (until
 the event loop resumed the fire), so a busy pool or a stalled loop shows apart from
 slow work. `gates` is one hop that runs the hook's gate checks in their order
@@ -13045,6 +13046,22 @@ Merge rules (implemented in `_merge_kiro_hooks()` in `agent_materialization/kiro
   failed run there while kiro-cli still follows it. The same command in a Hooks-page hook, a user's
   `kiro_hooks` or any other slot still runs as a sandboxed hook, and kiro-cli,
   which runs the spec's hooks itself, is unchanged
+
+  With the Runtime Fabric on (`edition_locks.runtime_fabric_on`), those checks and
+  that append leave the event loop in one trip (`hook_audit_fabric.AuditTrip`): a hop
+  worker runs the checks in the same order and, when none refuses, hands the record to
+  the audit pool itself, so the fire waits for the loop once. A fire cancelled meanwhile
+  (its chat deleted, its turn timed out, the gateway stopping) ends only that wait: the
+  finished command's line is still written, and an append that fails then logs the
+  warning the fire would have. A fire cancelled in a hook ahead of the audit hook, such
+  as a Hooks-page script still running, starts the audit hook on its own
+  (`run_unreached`). The gateway's exit and in-place restart wait for the trips on their
+  way (`pre_exec_stops`, within `PRE_EXEC_STOP_TIMEOUT_SECS`). A record that waits past
+  the hook's timeout ends the fire as timed out and is still written once a worker takes
+  it, and past 16 waiting appends a record is skipped only while an earlier one has
+  waited that long, so a burst of finished commands keeps every line and a stuck
+  filesystem still costs lines, not memory. Results, hook fields, security rows and
+  their order are those of the switch off (`test_hook_audit_one_trip_fabric.py`)
 - User hooks are appended per event type after bundled hooks
 - Deduped by `(command, matcher)` tuple — same hook won't fire twice. `command` is the form written into the spec: the validated path, shell-quoted on POSIX because kiro-cli runs it through `$SHELL -c`; on Windows a `.sh` script as `<System32>\cmd.exe /d /c call "<bash>" "<path>"`, where `<bash>` is Git for Windows' `bin\bash.exe` under one of its fixed install roots (`platform_compat._WINDOWS_GIT_DIRS`, never `PATH`), because cmd.exe would open the script by file association, which passes it no event on stdin and returns no exit code; without that bash or System32's `cmd.exe` the script is written like any other path, with a warning naming it. Any other path is written as is, or, for a path with a space, as `<System32>\cmd.exe /d /c "<path>"`. Each form is one kiro-cli's `cmd.exe` (engine v3) and PowerShell (v2) and Crew's own `%ComSpec% /c` all run as one program (`_spec_hook_command`). `_spec_hook_script` reads the absolute path of an existing file back out of a spec copy in exactly those forms, so a `~/.kiro/hooks/*.json` hook or a Hooks-page hook naming that script by exactly its path still counts as the same hook (`merge_user_hook_files` on KAS, and the prompt-event skip in `ScriptHookStore.fire` wherever Crew fires spec hooks)
 - Malformed entries (missing `command`, non-dict, non-list) are skipped with warning
