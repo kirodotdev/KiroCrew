@@ -67,7 +67,7 @@ import logging
 import time
 from collections import OrderedDict
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from kiro_crew import verdict_log
@@ -87,6 +87,7 @@ from kiro_crew.acp.batch_guard_tokens import (
 )
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.constants import DENY_CAUSE_BATCH_READ_WRITE, DENY_CAUSE_BATCH_WRITE_RUN
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.platform.tool_names import KIRO_CLI_NAME_BY_KAS_TOOL, KIRO_TOOL_ALIASES
 from kiro_crew.program_name import windows_program_name
 from kiro_crew.security import argv_rules as _argv_rules
@@ -776,6 +777,9 @@ class _Member:
     scanned: int = 0
     scanned_tail: str = ""
     scanned_hash: int = 0
+    #: Runtime Fabric only: what the member was last read from, and the class that
+    #: reading gave (``batch_guard_fabric``).
+    reading: tuple[tuple[Any, ...], str] | None = field(default=None, compare=False, repr=False)
 
     def class_with(self, extra_write_commands: tuple[str, ...]) -> str:
         if self.command and extra_write_commands:
@@ -1272,6 +1276,11 @@ def note_dispatched(window: BatchWindow | None, event: Any) -> None:
     call_id = ""
     try:
         call_id = str(getattr(event, "tool_call_id", "") or "")
+        if runtime_fabric_on():
+            from kiro_crew.acp import batch_guard_fabric  # noqa: PLC0415 -- on only
+
+            batch_guard_fabric.dispatched(window, call_id, event)
+            return
         command = _command_of(event) if _is_shell_call(event) else ""
         window.dispatched(
             call_id,
@@ -1452,6 +1461,11 @@ def note_refined(window: BatchWindow | None, event: Any) -> None:
     if liveness_key(call_id) not in window._members:
         return
     try:
+        if runtime_fabric_on():
+            from kiro_crew.acp import batch_guard_fabric  # noqa: PLC0415 -- on only
+
+            batch_guard_fabric.refresh(window, call_id, event)
+            return
         command = _command_of(event) if _is_shell_call(event) else ""
         # ``refresh`` keeps the held member when this update resolves no class
         # (a title-only or kind-only refinement), so a known read is never erased.
@@ -1572,10 +1586,19 @@ async def screen_approval(transport: Any, event: Any) -> str | None:
     # among them is refused (fail closed), not judged on a stale or missing record.
     unjudged = key in window._unrecorded
     try:
-        command = _command_of(event) if _is_shell_call(event) else ""
-        window.refresh(
-            call_id, classify(event), command, text=_input_text(event), creator=is_creator(event)
-        )
+        if runtime_fabric_on():
+            from kiro_crew.acp import batch_guard_fabric  # noqa: PLC0415 -- on only
+
+            klass = batch_guard_fabric.refresh(window, call_id, event)
+        else:
+            command = _command_of(event) if _is_shell_call(event) else ""
+            window.refresh(
+                call_id,
+                classify(event),
+                command,
+                text=_input_text(event),
+                creator=is_creator(event),
+            )
     except Exception:
         logger.warning("batch guard: could not refresh a member", exc_info=True)
         unjudged = True
@@ -1602,6 +1625,8 @@ async def screen_approval(transport: Any, event: Any) -> str | None:
         except Exception:
             klass = WRITE
         reason = UNJUDGED_REFUSAL if klass == WRITE else None
+    elif runtime_fabric_on() and not extra_write_commands:
+        reason = window.refusal_for(call_id, klass)
     else:
         reason = window.refusal_for(
             call_id, classify(event, extra_write_commands), extra_write_commands
