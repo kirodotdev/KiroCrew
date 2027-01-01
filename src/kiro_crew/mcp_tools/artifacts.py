@@ -275,6 +275,12 @@ def artifact_save(name: str, args: dict[str, Any]) -> str:
     )
 
 
+#: How long a read of one artifact's body may take. The gateway masks a body of many
+#: megabytes once, one body at a time, which can take a minute or more behind another
+#: body; the 10 s default made every read of such a body fail while its masking ran on.
+ARTIFACT_BODY_READ_TIMEOUT_SECS = 300.0
+
+
 def artifact_get(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, ARTIFACT_GET_SCHEMA)
     slug = args["slug"]
@@ -282,7 +288,7 @@ def artifact_get(name: str, args: dict[str, Any]) -> str:
     path = f"/api/artifacts/{slug}"
     if version:
         path = f"/api/artifacts/{slug}/versions/{int(version)}"
-    d = mcp_core._get(path)
+    d = mcp_core._get(path, timeout=ARTIFACT_BODY_READ_TIMEOUT_SECS)
     if d.get("error"):
         return f"Error: {d['error']}"
 
@@ -446,7 +452,9 @@ def artifact_revert(name: str, args: dict[str, Any]) -> str:
     # Step 1: read the target version's content. Using the API endpoint
     # so the actor / session_id inference from the PATCH stays consistent
     # — we don't bypass the auth-aware handler.
-    target = mcp_core._get(f"/api/artifacts/{slug}/versions/{target_version}")
+    target = mcp_core._get(
+        f"/api/artifacts/{slug}/versions/{target_version}", timeout=ARTIFACT_BODY_READ_TIMEOUT_SECS
+    )
     if target.get("error"):
         return f"Error: cannot fetch version {target_version}: {target['error']}"
     if target.get("content_redacted"):
