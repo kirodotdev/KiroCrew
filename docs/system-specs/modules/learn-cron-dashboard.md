@@ -5316,6 +5316,19 @@ specified compatibility change.
   `test/test_dashboard_server_composition_contract_guards.py` names the file that
   holds each.
 
+  **A gateway with nothing to do** (runtime fabric on, `gateway_rest_fabric.py`): a
+  started gateway has work while an agent turn runs (it holds a claim on the agent budget,
+  or a channel's member is working), while a page or another client is connected, and while
+  somebody reads the interpreter-lock probe. The rest of the time that probe
+  (`diag/threads.py`) looks twice a second instead of fifty times. At either rate it asks
+  for work twice a second, so it rests again within half a second of the last of it. A
+  turn's claim, a page's arrival and a reader's question end its rest at once; an event
+  stream and a member's turn end it at the next look. A rest ends no later than the loop's
+  silence becomes a stall, so a `loop_stall` row is written as soon as at the full rate. The
+  recorder's 0.25 s heartbeat keeps its pace, because its lag and stall figures are measured
+  with it, and so does the memory fall watch, because a runaway child is not the gateway's
+  own work.
+
   **Where new code goes**: new work for a responsibility an owner holds goes in that
   owner; a new boot step goes in the entrypoint, at its place in the sequence,
   calling an owner when it is more than a few lines. A new internal API path goes

@@ -129,7 +129,7 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable
 
-from kiro_crew import _facade_mirror, cron_wake_fabric
+from kiro_crew import _facade_mirror, cron_wake_fabric, gateway_rest_fabric
 from kiro_crew.agent_budget_price import (
     LEAN_WEIGHT,
     OWN_ENGINE_WEIGHT,
@@ -372,6 +372,11 @@ class AgentBudget(ThrottleLine):
     def in_use(self) -> float:
         """The sum of the held slots' weights, overdraft aside."""
         return self._in_use
+
+    @property
+    def busy(self) -> bool:
+        """Whether a turn holds a claim now, one that is still being prepared included."""
+        return bool(self._held)
 
     @property
     def lean_held(self) -> int:
@@ -1079,6 +1084,7 @@ class AgentBudget(ThrottleLine):
         self._held[key] = held
         if held.slots:
             self._warm[key] = (time.monotonic(), held.slots * held.weight * SESSION_COST_MB)
+        gateway_rest_fabric.wake_probe()
 
     def _pop_held(self, key: str, into: str | None = None) -> Any:
         """Take *key*'s grant (``None`` when unheld) out of :attr:`_held` with its warm charge:

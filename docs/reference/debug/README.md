@@ -158,6 +158,18 @@ give up on it after 2 s. The owner's `/kirocrew restart` on a managed service, w
 exits for the service manager to start a new gateway, writes none; on any other gateway it
 is an in-place restart.
 
+With Runtime Fabric on, the GIL probe looks about fifty times a second while the gateway
+has work (an agent turn, a connected page or client, a `debug_threads` read) and twice a
+second the rest of the time. A sample row of a quiet 30 s then carries `gil_wait.samples`
+of about 60 instead of about 1,500. Each look is the same measurement, so `p50_ms`,
+`p95_ms`, `max_ms` and `frac_over_5ms` keep their meaning and only come from fewer looks: a
+lock held for less than half a second can fall between two of them. A loop that stands
+still is recorded as `loop_stall` as soon as at the full rate. Beside `interpretation`,
+which reads `p95_ms`, no other field of a row depends on how often the probe looks.
+`debug_threads` mode=`now` answers from the last 30 s and keeps the full rate for the next
+30 s, so ask twice for a dense reading of a quiet gateway; mode=`sample` has the full rate
+for its whole window.
+
 On Windows, where `mem_available_mb`, `mem_total_mb` and the `swap_*` fields are null,
 each sample row also carries `commit_used_mb` and `commit_limit_mb`: the host's commit
 charge and commit limit from `GlobalMemoryStatusEx` (both null when that call fails). A

@@ -109,6 +109,7 @@ _KEYS_TO_NONE = (("kiro_crew.turn_timing_probe", "_state"),)
 _NONE_AT_IMPORT = (
     ("kiro_crew.agent_scratch_trees_fabric", "_INDEX_PARSED"),
     ("kiro_crew.dashboard.chat_eager_spawn_fabric", "_SEM"),
+    ("kiro_crew.gateway_rest_fabric", "_gateway"),
     ("kiro_crew.limits_off", "_DEFAULTS"),
 )
 

@@ -1273,6 +1273,10 @@ class WebSocketHub:
     def register_ws(self, ws: web.WebSocketResponse, *, owner: bool = False) -> None:
         """Register a client and latch the serving loop before its first frame."""
         self._owner._ws_clients.append(ws)
+        if runtime_fabric_on():
+            from kiro_crew.gateway_rest_fabric import client_arrived  # noqa: PLC0415 -- on only
+
+            client_arrived()
         if owner:
             self._owner._owner_ws_clients.add(ws)
         # Before any await: a non-owner joining mid-card reads each running card's text
