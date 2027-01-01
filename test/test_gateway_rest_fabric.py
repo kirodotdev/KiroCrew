@@ -58,7 +58,7 @@ class _World:
         self.budget = types.SimpleNamespace(busy=False)
         self._due: list[tuple[float, int, Callable[[], object]]] = []
         self._order = itertools.count()
-        self._loop_free_at = 0.0
+        self._loop_free_at = self._lock_free_at = 0.0
         self.probe = dt._Probe()
 
     @property
@@ -71,6 +71,11 @@ class _World:
     def block_loop(self, elapsed: float, secs: float) -> None:
         self.at(elapsed, lambda: setattr(self, "_loop_free_at", self.now + secs))
 
+    def hold_lock(self, elapsed: float, secs: float) -> None:
+        """One call keeps the interpreter lock, on the loop's thread or on another: no thread
+        runs until it returns, and then the probe's, if it waits for the lock, before the loop."""
+        self.at(elapsed, lambda: setattr(self, "_lock_free_at", self.now + secs))
+
     def pass_time(self, secs: float, woken: Callable[[], bool] = lambda: False) -> None:
         """Pass *secs*, letting what is due happen on the way; *woken* ends it early."""
         end = self.now + secs
@@ -79,18 +84,19 @@ class _World:
             self.now = max(self.now, when)
             happen()
         if not woken():
-            self.now = end
+            self.now = max(end, self._lock_free_at)
 
     def _look(self, secs: float) -> None:
         self.looks.append(round(self.elapsed, 6))
         self.pass_time(secs + self.look_late)
 
     def _beat(self) -> None:
-        if self.now >= self._loop_free_at:
+        free_at = max(self._loop_free_at, self._lock_free_at)
+        if self.now >= free_at:
             self.probe.beat()
             self.at(self.elapsed + HEARTBEAT_SECS, self._beat)
         else:  # the loop is blocked: this beat is due the moment it is free
-            self.at(self._loop_free_at - self.began, self._beat)
+            self.at(free_at - self.began, self._beat)
 
     def _stalled(self, kind: str, payload: dict[str, Any]) -> None:
         assert kind == "loop_stall"
@@ -134,7 +140,9 @@ def make_world(monkeypatch: pytest.MonkeyPatch) -> Callable[..., _World]:
         # Each module's own binding, never ``time`` itself: a patch of that would reach every
         # thread of the worker (testing-conventions.md, "Never rebind a stdlib clock").
         clock = {"sleep": world._look, "perf_counter": lambda: world.now, "time": lambda: world.now}
-        monkeypatch.setattr(dt, "time", types.SimpleNamespace(**{**vars(real_time), **clock}))
+        for module in (dt, rest):
+            fake = types.SimpleNamespace(**{**vars(real_time), **clock})
+            monkeypatch.setattr(module, "time", fake)
         compat = {**vars(platform_compat), "awake_now": lambda: world.now}
         monkeypatch.setattr(dt, "platform_compat", types.SimpleNamespace(**compat))
         monkeypatch.setattr(rest, "platform_compat", types.SimpleNamespace(**compat))
@@ -299,26 +307,86 @@ def test_the_recorder_reads_sixty_looks_from_thirty_seconds_of_rest(make_world) 
     assert stats["window_truncated"] is False
 
 
+def _waits(world: _World, begin: float, end: float, ms: float) -> None:
+    """From *begin* to *end* each look waits *ms* for the lock, as beside a busy thread."""
+    world.at(begin, lambda: setattr(world, "look_late", ms / 1000.0))
+    world.at(end, lambda: setattr(world, "look_late", 0.0))
+
+
+def _busy_turn(world: _World) -> None:
+    world.at(10.0, lambda: _turn(world))
+    _waits(world, 11.0, 12.2, 6.0)
+    world.at(13.0, lambda: setattr(world.budget, "busy", False))
+
+
+def _calls_that_keep_the_lock(world: _World) -> None:
+    for call in range(40):
+        world.hold_lock(10.0 + 0.051 * call, 0.05)
+
+
+HALF_MINUTES = {
+    "a turn with a busy second in it": _busy_turn,
+    "two seconds of calls that keep the lock": _calls_that_keep_the_lock,
+    "three seconds beside a busy thread": lambda world: _waits(world, 10.0, 13.0, 6.0),
+    "one call that keeps the lock for two seconds": lambda world: world.hold_lock(10.1, 2.0),
+}
+
+
+@pytest.mark.parametrize("happen", HALF_MINUTES.values(), ids=HALF_MINUTES)
+def test_a_half_minute_reads_the_same_with_the_probe_at_rest_for_most_of_it(
+    make_world, happen
+) -> None:
+    """A second counts as a second, whether the probe looked fifty times in it or twice."""
+    rows = []
+    for begin in (_page, lambda _world: None):
+        world = make_world()
+        world.probe._window_from = world.now
+        begin(world)
+        happen(world)
+        rows.append(world.run(30.0).probe.window())
+    full, rested = rows
+    assert rested["samples"] < 250 and full["samples"] > 1300
+    a_look_at_rest = 1 / 60
+    for figure, near in (("p50_ms", 0.01), ("p95_ms", 0.01), ("frac_over_5ms", a_look_at_rest)):
+        assert rested[figure] == pytest.approx(full[figure], abs=near), (figure, full, rested)
+    # A rest reads a wait from the rest's end on, a look from its own sleep's.
+    assert full["max_ms"] - 500.0 <= rested["max_ms"] <= full["max_ms"] + 20.0
+
+
+def test_a_look_that_work_brings_forward_counts_as_one(make_world) -> None:
+    """A recording of two seconds begins with one. The rest it ended lies before them."""
+    world = make_world()
+    _waits(world, 10.2, 10.21, 6.0)
+    world.at(10.2, lambda: rest.asked(2.0))
+    world.run(12.2)
+    stats = world.probe.recent(2.0)
+    assert stats["samples"] > 90 and stats["max_ms"] == 6.0
+    assert stats["frac_over_5ms"] < 0.02
+
+
 # ── a loop that stands still ─────────────────────────────────────────────────
 
 
-def _blocked(world: _World, begin: float, secs: float) -> list[tuple[float, float]]:
-    world.block_loop(begin, secs)
-    return world.run(begin + secs + 1.0).stalls
-
-
+@pytest.mark.parametrize("stand", [_World.block_loop, _World.hold_lock], ids=["free", "held"])
 @pytest.mark.parametrize("secs", [0.7, 0.8, 0.9, 1.0, 1.2, 1.5, 3.0])
-def test_a_standing_loop_is_recorded_at_rest_as_at_the_full_rate(make_world, secs: float) -> None:
+def test_a_standing_loop_is_recorded_at_rest_as_at_the_full_rate(
+    make_world, secs: float, stand: Callable[[_World, float, float], None]
+) -> None:
     """For a block that begins at any point between two beats and between two looks.
 
-    The full rate records a silence of a second at the first look past it. At rest the look
-    that ends with that second is the one that records it, so it is never the later of the
-    two by more than one look, and never records a shorter silence.
+    The full rate records a silence of a second at the first look past it. A rest ends with
+    that second, so it is never the later of the two by more than one look, and never records
+    a shorter silence. A call that keeps the interpreter lock holds the probe's thread too:
+    either rate records it as the call returns.
     """
     for begin in (2.0 + 0.01 * step for step in range(50)):
-        full = make_world()
-        _page(full)
-        at_work, at_rest = _blocked(full, begin, secs), _blocked(make_world(), begin, secs)
+        stalls = []
+        for work in (_page, lambda _world: None):
+            world = make_world()
+            work(world)
+            stand(world, begin, secs)
+            stalls.append(world.run(begin + secs + 1.0).stalls)
+        at_work, at_rest = stalls
         assert len(at_rest) <= 1
         assert all(drift >= 999.9 for _when, drift in at_rest)
         for when, _drift in at_work:
@@ -334,6 +402,12 @@ def test_a_loop_blocked_for_two_seconds_is_recorded_once_and_again_the_next_time
     world.run(15.0)
     assert [round(drift / 1000.0, 1) for _when, drift in world.stalls] == [1.0, 1.0]
     assert world.stalls[0][0] < 7.1 and world.stalls[1][0] < 12.1  # while it stood still
+
+
+def test_a_stall_question_that_fails_ends_no_probe(make_world) -> None:
+    world = make_world()
+    world.probe._check_stall = MagicMock(side_effect=OSError("no space left"))
+    assert len(world.run(10.0).looks) == 20
 
 
 # ── the real thread and the real event ───────────────────────────────────────

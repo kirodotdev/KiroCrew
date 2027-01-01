@@ -5317,18 +5317,24 @@ specified compatibility change.
   holds each.
 
   **A gateway with nothing to do** (runtime fabric on, `gateway_rest_fabric.py`): a
-  started gateway has work while an agent turn runs (it holds a claim on the agent budget,
-  or a channel's member is working), while a page or another client is connected, and while
-  somebody reads the interpreter-lock probe. The rest of the time that probe
+  started gateway has work while an agent turn runs (it holds a claim on the agent
+  budget, or a channel's member is working), while a page or another client is connected,
+  and while somebody reads the interpreter-lock probe. The rest of the time that probe
   (`diag/threads.py`) looks twice a second instead of fifty times. At either rate it asks
   for work twice a second, so it rests again within half a second of the last of it. A
   turn's claim, a page's arrival and a reader's question end its rest at once; an event
-  stream and a member's turn end it at the next look. A rest ends no later than the loop's
-  silence becomes a stall, so a `loop_stall` row is written as soon as at the full rate. Two
-  loop pollers stand still until there is something to watch: the developer-mode watch until
-  a page is connected, the terminal titles until a terminal is open. The recorder's 0.25 s
-  heartbeat keeps its pace, because its lag and stall figures are measured with it, and so
-  does the memory fall watch, because a runaway child is not the gateway's own work.
+  stream and a member's turn end it at the next look. A rest ends no later than the
+  loop's silence becomes a stall, so a `loop_stall` row is written as soon as at the full
+  rate. One call that keeps the interpreter lock stops the probe's thread as well as the
+  loop, and the loop beats as soon as the lock is free: the probe therefore asks for a
+  stall the moment a rest is over, before its look, and keeps how late the rest ended as
+  a reading. In the percentiles and the fraction over 5 ms a look at rest weighs as many
+  looks as the rest had room for, so a window that holds work and rest describes its
+  whole length. Two loop pollers stand still until there is something to watch: the
+  developer-mode watch until a page is connected, the terminal titles until a terminal is
+  open. The recorder's 0.25 s heartbeat keeps its pace, because its lag and stall figures
+  are measured with it, and so does the memory fall watch, because a runaway child is not
+  the gateway's own work.
 
   **Where new code goes**: new work for a responsibility an owner holds goes in that
   owner; a new boot step goes in the entrypoint, at its place in the sequence,

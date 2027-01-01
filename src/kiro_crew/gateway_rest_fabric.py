@@ -16,13 +16,16 @@ nothing rests.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import threading
+import time
 from typing import TYPE_CHECKING, Callable
 
 from kiro_crew import platform_compat
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
+    from kiro_crew.diag.threads import _Probe
 
 #: The resting probe's pause before a look. The look itself sleeps 20 ms, so the probe
 #: looks twice a second.
@@ -43,6 +46,7 @@ class _Gateway:
         self.budget = AGENT_BUDGET
         self.asked_until = 0.0
         self.asking = threading.Lock()
+        self.looks = 0  # the probe takes these before it asks for work again
         self.work = threading.Event()  # set from any thread
         self.arrival = asyncio.Event()  # set on the gateway's loop
 
@@ -71,18 +75,56 @@ def watch(state: DashboardState) -> None:
     _gateway = _Gateway(state)
 
 
-def rest_probe(at_most: float) -> int:
-    """Hold the probe's thread while the gateway has no work: for :data:`PROBE_REST_SECS`,
-    for *at_most* seconds if that is less, and only until work begins. Returns how many
-    looks to take before the next call: one after a rest, else :data:`LOOKS_AT_WORK`."""
+def rest_probe(probe: _Probe, sleep: float) -> float:
+    """Hold the thread of *probe* before its next look while the gateway has no work.
+
+    A rest lasts :data:`PROBE_REST_SECS`, and less when the loop's silence becomes a stall
+    before that. Work ends it at once. A look sleeps *sleep* seconds. Returns the length of a
+    rest that ran to its end, for :class:`Rested`, else 0.
+    """
     gateway = _gateway
-    if gateway is None or at_most <= 0:
-        return LOOKS_AT_WORK
+    if gateway is None:
+        return 0.0
+    if gateway.looks > 0:
+        gateway.looks -= 1
+        return 0.0
+    silence = platform_compat.awake_now() - probe._beat_at
+    rest = min(PROBE_REST_SECS, probe._stall_after - silence)
     gateway.work.clear()  # before the question: work that begins after it sets this again
-    if gateway.has_work():
-        return LOOKS_AT_WORK
-    gateway.work.wait(min(PROBE_REST_SECS, at_most))
-    return 1
+    if rest <= 0 or gateway.has_work():
+        gateway.looks = LOOKS_AT_WORK - 1
+        return 0.0
+    began = time.perf_counter()
+    woken = gateway.work.wait(rest)
+    late = time.perf_counter() - began - rest
+    # One call that keeps the interpreter lock stops this thread as well as the loop, and the
+    # loop beats as soon as this thread gives the lock up: ask now, not after the look.
+    with contextlib.suppress(Exception):  # the watch never kills the probe
+        probe._check_stall(platform_compat.awake_now())
+    # At the full rate no wait for the lock that is longer than a look goes unread, so the one
+    # that made this rest late is read too. A timer alone is not that late.
+    if late > sleep:
+        with probe._lock:
+            probe._readings.append((time.time(), late * 1000.0))
+    return 0.0 if woken else rest
+
+
+class Rested(float):
+    """The reading of a look after a rest. It stands for the looks the rest left out as well:
+    for as many like it as the rest had room for. A quiet second then weighs as much as a busy
+    one in the figures of a window that holds both."""
+
+    looks: int
+
+    def __new__(cls, read_ms: float, rest: float, sleep: float) -> Rested:
+        look = super().__new__(cls, read_ms)
+        look.looks = 1 + round(rest / (sleep + read_ms / 1000.0))
+        return look
+
+
+def spread(readings: list[float]) -> list[float]:
+    """*readings* with each :class:`Rested` one repeated for the looks it stands for."""
+    return [float(read) for read in readings for _ in range(getattr(read, "looks", 1))]
 
 
 def wake_probe() -> None:

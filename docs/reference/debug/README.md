@@ -160,15 +160,17 @@ is an in-place restart.
 
 With Runtime Fabric on, the GIL probe looks about fifty times a second while the gateway
 has work (an agent turn, a connected page or client, a `debug_threads` read) and twice a
-second the rest of the time. A sample row of a quiet 30 s then carries `gil_wait.samples`
-of about 60 instead of about 1,500. Each look is the same measurement, so `p50_ms`,
-`p95_ms`, `max_ms` and `frac_over_5ms` keep their meaning and only come from fewer looks: a
-lock held for less than half a second can fall between two of them. A loop that stands
-still is recorded as `loop_stall` as soon as at the full rate. Beside `interpretation`,
-which reads `p95_ms`, no other field of a row depends on how often the probe looks.
-`debug_threads` mode=`now` answers from the last 30 s and keeps the full rate for the next
-30 s, so ask twice for a dense reading of a quiet gateway; mode=`sample` has the full rate
-for its whole window.
+second the rest of the time. `gil_wait.samples` counts the looks: about 1,500 in a sample
+row of a busy 30 s, about 60 in one of a quiet 30 s. A look at rest weighs as many looks as
+the rest had room for, so `p50_ms`, `p95_ms` and `frac_over_5ms`, and the `interpretation`
+that reads `p95_ms`, describe the whole 30 s, also when the gateway worked for a part of
+them. A lock held for less than half a second can fall between two looks at rest; one held
+longer is in `max_ms`, up to half a second short. A loop that stands still is recorded as
+`loop_stall` as soon as at the full rate. `top_cpu`, `top_runqueue_wait` and
+`runqueue_wait_pct` cover the probe's own thread like any other, so they follow its rate. No
+other field of a row depends on how often the probe looks. `debug_threads` mode=`now`
+answers from the last 30 s and keeps the full rate for the next 30 s, so ask twice for a
+dense reading of a quiet gateway; mode=`sample` has the full rate for its whole window.
 
 On Windows, where `mem_available_mb`, `mem_total_mb` and the `swap_*` fields are null,
 each sample row also carries `commit_used_mb` and `commit_limit_mb`: the host's commit

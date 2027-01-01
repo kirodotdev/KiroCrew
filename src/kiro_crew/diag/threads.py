@@ -282,24 +282,18 @@ class _Probe:
         sleep = PROBE_SLEEP_SECONDS
         fabric = runtime_fabric_on()
         if fabric:
-            from kiro_crew.gateway_rest_fabric import rest_probe  # noqa: PLC0415 -- on only
-
-            looks = 0  # to take before the next question
+            from kiro_crew.gateway_rest_fabric import Rested, rest_probe  # noqa: PLC0415 -- on only
         while not self._stop.is_set():
             if fabric:
-                # Two looks a second while the gateway has nothing to do. The look after the
-                # rest ends no later than the loop's silence becomes a stall, so a stall is
-                # recorded as soon as at the full rate.
-                if looks == 0:
-                    silence = platform_compat.awake_now() - self._beat_at
-                    looks = rest_probe(self._stall_after - silence - sleep)
-                looks -= 1
+                rest = rest_probe(self, sleep)  # two looks a second while there is no work
             t0 = time.perf_counter()
             time.sleep(sleep)
             excess_ms = (time.perf_counter() - t0 - sleep) * 1000.0
             # A negative excess is a clock artefact, not a negative wait; clamp
             # so it cannot drag a percentile below zero.
             reading = max(0.0, excess_ms)
+            if fabric and rest:
+                reading = Rested(reading, rest, sleep)
             with self._lock:
                 self._readings.append((time.time(), reading))
             try:
@@ -359,6 +353,12 @@ def _distribution(values: list[float]) -> dict[str, Any]:
     measured", and reporting 0.0 would read as "no contention", which is the
     opposite conclusion.
     """
+    if runtime_fabric_on():
+        from kiro_crew.gateway_rest_fabric import spread  # noqa: PLC0415 -- on only
+
+        looks = spread(values)
+        if len(looks) > len(values):
+            return {**_distribution(looks), "samples": len(values)}
     count = len(values)
     if count == 0:
         return {
