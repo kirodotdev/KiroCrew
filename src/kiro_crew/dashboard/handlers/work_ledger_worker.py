@@ -467,13 +467,6 @@ async def _work_report(request: web.Request) -> web.Response:
             )
 
         async def _commit_and_record() -> web.Response:
-            if done and runtime_fabric_on():
-                from kiro_crew.dashboard.handlers.work_report_turns_fabric import recorded_already
-
-                report = {**cleaned, "discussion": discussion, "deliverables": new_deliverables}
-                answer = await recorded_already(caller, conductor_key, item_id, report)
-                if answer is not None:
-                    return answer
             try:
                 result = await asyncio.to_thread(
                     _report,
@@ -501,6 +494,10 @@ async def _work_report(request: web.Request) -> web.Response:
                 return _refuse_503("ledger_write_failed", "ledger write failed; try again")
 
             item = result["item"]
+            if runtime_fabric_on() and result.get("held"):  # sent again: nothing was written
+                from kiro_crew.dashboard.handlers.work_report_turns_fabric import recorded_already
+
+                return await recorded_already(caller, item)
             board = await asyncio.to_thread(work_ledger.read_conductor, conductor_key)
             established, board = await _board_header(conductor_key, board)
             if not established:
@@ -690,6 +687,14 @@ def _report(
     deliverables: Any = None,
     worker_session_key: str | None = None,
 ) -> dict[str, Any]:
+    if status == "done" and runtime_fabric_on():
+        from kiro_crew.dashboard.handlers.work_report_turns_fabric import held_done
+
+        item = held_done(
+            conductor_key, item_id, summary, artifacts, pr, wake_at, discussion, deliverables
+        )
+        if item is not None:
+            return {"item": item, "held": True}
     return work_ledger.apply_worker_report(
         conductor_key,
         item_id,

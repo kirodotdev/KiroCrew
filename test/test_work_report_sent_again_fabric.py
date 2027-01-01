@@ -331,6 +331,28 @@ async def test_a_done_the_boards_log_does_not_show_is_recorded_again(
 
 
 @pytest.mark.asyncio
+async def test_the_store_write_follows_the_count_of_the_running_jobs_at_once(
+    tmp_path, monkeypatch
+) -> None:
+    """A job that starts while anything else is awaited between the two is not seen, and the
+    ``done`` is recorded over live work."""
+    await _board(tmp_path)
+    steps: list[Any] = []
+    real = asyncio.to_thread
+
+    async def _noted(func: Callable[..., Any], /, *args: Any, **more: Any) -> Any:
+        steps.append(func)
+        return await real(func, *args, **more)
+
+    monkeypatch.setattr(asyncio, "to_thread", _noted)
+    monkeypatch.setattr(work_ledger_worker, "_running_jobs", lambda _key: steps.append("jobs"))
+    for _ in ("first", "sent again"):
+        await _report_ok(DONE)
+        assert steps[steps.index("jobs") + 1] is work_ledger_worker._report
+        steps.clear()
+
+
+@pytest.mark.asyncio
 async def test_a_done_that_is_refused_stays_refused_when_it_is_sent_again(
     tmp_path, monkeypatch
 ) -> None:
