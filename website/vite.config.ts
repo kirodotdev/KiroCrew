@@ -18,9 +18,19 @@ import path from 'path'
 import {
   MERMAID_RUNTIME_PATH,
   MERMAID_RUNTIME_SRC,
+  D3_RUNTIME_PATH,
+  D3_RUNTIME_SRC,
+  PLOT_RUNTIME_PATH,
+  PLOT_RUNTIME_SRC,
   TAILWIND_RUNTIME_PATH,
   TAILWIND_RUNTIME_SRC,
+  WIDGET_KIT_CSS_SRC,
+  WIDGET_KIT_LINT_CSS_PATH,
+  WIDGET_KIT_LINT_ICONS_PATH,
+  WIDGET_KIT_LINT_RUNTIME_PATH,
+  WIDGET_KIT_RUNTIME_SRC,
 } from './src/lib/vendorPaths'
+import { lucideIconsFile } from './scripts/lib/lucideIconsFile.mjs'
 import { precompressPlugin } from './scripts/precompress.mjs'
 import { compileHintsPlugin } from './scripts/compile-hints.mjs'
 import { stripHtmlCommentsPlugin } from './scripts/strip-html-comments.mjs'
@@ -30,7 +40,7 @@ import { cosmosGraphActivityPlugin } from './scripts/cosmos-graph-activity.mjs'
 import { atomicPublishPlugin } from './scripts/publish-dist.mjs'
 import { firstLoadGroups } from './scripts/lib/firstLoadGroup.mjs'
 import { uiAutoStampPlugin } from './scripts/lib/ui-auto-stamp.mjs'
-import { lucideDeepImportsPlugin } from './scripts/lib/lucideDeepImports.mjs'
+import { lucideDeepImportsPlugin, lucideExportMap } from './scripts/lib/lucideDeepImports.mjs'
 import { enCatalogSplitPlugin } from './scripts/lib/enCatalogSplit.mjs'
 import { CONTEXT_SINGLETON_DEDUPE } from './vite.shared'
 import { REACT_COMPILER_OPTIONS, reactCompilerIdFilter } from './react-compiler.config.mjs'
@@ -128,7 +138,7 @@ function appImportMapPlugin(): Plugin {
  * `/vendor/`. Each is copied from its tracked npm dependency at build time (NOT
  * a committed blob), satisfying software-supply-chain policy.
  *
- * Both entries exist for the same reason: a sandboxed null-origin iframe cannot
+ * Every entry exists for the same reason: a sandboxed null-origin iframe cannot
  * be allowed to reach a public CDN.
  *   - Tailwind v4 replaces cdn.tailwindcss.com, which restricted network
  *     environments block — crashing the whole page on artifact render.
@@ -136,6 +146,8 @@ function appImportMapPlugin(): Plugin {
  *     `connect-src 'none'`; same-origin is the only way that frame can draw a
  *     diagram, so the app renders offline and a prompt-injected document has no
  *     network egress to exfiltrate meeting content through.
+ *   - d3 and Observable Plot draw the widget kit's charts in the `<mcwidget>`
+ *     frame (lib/widgetKit.ts), whose CSP admits exactly these two paths.
  *
  * One table-driven plugin rather than one plugin per runtime: the dev-serve and
  * build-emit halves are identical apart from the paths.
@@ -144,6 +156,8 @@ function vendorRuntimePlugin(): Plugin {
   const RUNTIMES: ReadonlyArray<{ servePath: string; src: string }> = [
     { servePath: TAILWIND_RUNTIME_PATH, src: TAILWIND_RUNTIME_SRC },
     { servePath: MERMAID_RUNTIME_PATH, src: MERMAID_RUNTIME_SRC },
+    { servePath: D3_RUNTIME_PATH, src: D3_RUNTIME_SRC },
+    { servePath: PLOT_RUNTIME_PATH, src: PLOT_RUNTIME_SRC },
   ]
   return {
     name: 'kirocrew-vendor-runtimes',
@@ -154,26 +168,39 @@ function vendorRuntimePlugin(): Plugin {
         const hit = RUNTIMES.find((r) => r.servePath === url)
         if (!hit) return next()
         res.setHeader('Content-Type', 'text/javascript; charset=utf-8')
-        // The consumers of these two files are sandboxed srcdoc iframes — null
+        // The consumers of these files are sandboxed srcdoc iframes — null
         // origin — whose <script> tags load with crossorigin="anonymous", which
         // makes this header MANDATORY (without it the load hard-fails at the
         // CORS layer and dev-mode widgets/sketches render unstyled). Vite's own
         // cors default cannot supply it: since Vite 6.2 the default is a
         // localhost-origin allowlist that `Origin: null` does not match. Scoped
-        // to exactly these two public runtime files, mirroring the gateway's
+        // to exactly these public runtime files, mirroring the gateway's
         // /vendor/-only grant in production.
         res.setHeader('Access-Control-Allow-Origin', '*')
         res.end(readFileSync(hit.src))
       })
     },
     // Build: emit into dist/vendor/, served same-origin like the /vendor/*.mjs stubs.
-    generateBundle() {
+    // The widget kit's lint copies are build-only (see WIDGET_KIT_LINT_CSS_PATH):
+    // a file the `widgets` skill's lint reads from the bundle on disk, never a
+    // URL a page loads, so the dev server has no route for them.
+    async generateBundle() {
       for (const runtime of RUNTIMES) {
         this.emitFile({
           type: 'asset',
           fileName: runtime.servePath.replace(/^\//, ''),
           source: readFileSync(runtime.src),
         })
+      }
+      const { icons } = await import('lucide-react')
+      const barrel = readFileSync('./node_modules/lucide-react/dist/esm/lucide-react.js', 'utf8')
+      const lintCopies: ReadonlyArray<{ path: string; source: string | Buffer }> = [
+        { path: WIDGET_KIT_LINT_CSS_PATH, source: readFileSync(WIDGET_KIT_CSS_SRC) },
+        { path: WIDGET_KIT_LINT_RUNTIME_PATH, source: readFileSync(WIDGET_KIT_RUNTIME_SRC) },
+        { path: WIDGET_KIT_LINT_ICONS_PATH, source: lucideIconsFile(icons, lucideExportMap(barrel)) },
+      ]
+      for (const copy of lintCopies) {
+        this.emitFile({ type: 'asset', fileName: copy.path.replace(/^\//, ''), source: copy.source })
       }
     },
   }

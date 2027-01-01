@@ -32,6 +32,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_switch_command import LiveDefaultAgent
+from kiro_crew.approval_mode_live import ApprovalModeSource, LiveApprovalMode
 from kiro_crew.config import live
 from kiro_crew.config.sections import _normalize_threshold_pair
 from kiro_crew.history import _redact_at_write_boundary, mint_row_mid
@@ -126,6 +127,8 @@ class WeComDispatcher:
     construction.
     """
 
+    approval_mode = LiveApprovalMode()
+
     def __init__(
         self,
         *,
@@ -135,7 +138,7 @@ class WeComDispatcher:
         owner_id: str = "",
         agent: str | None = None,
         conv_log: "ConversationLog | None" = None,
-        approval_mode: str = APPROVAL_INTERACTIVE,
+        approval_mode: ApprovalModeSource = APPROVAL_INTERACTIVE,
     ) -> None:
         self.sessions = sessions
         self.ctx_builder = ctx_builder
@@ -392,6 +395,7 @@ class WeComDispatcher:
                     auto_approve_session=None if guest else lambda: safety_override().is_active(),
                     minimal_context=guest,
                     deny_all_tools=guest,
+                    staged_paths=tuple(media_temp_paths),
                     # Uploads are confined to the provider's OWN resolved cwd, read
                     # once the session exists (the first turn of a generation has
                     # none before this), plus its `$KIROCREW_SCRATCH`, where the

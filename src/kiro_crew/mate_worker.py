@@ -730,7 +730,7 @@ def resolve_worker_spec(
                 f"by a user-level agent, so its worker would run without its limits"
             )
         return revocations.strip(
-            _with_conducting_kit(merge_worker_spec(base, _offs({})), conducting),
+            _with_conducting_kit(merge_worker_spec(base, _offs({})), conducting, member_id),
             _revoked_or_refuse(member_id, _binding_alias(member_id)),
         )
     from kiro_crew.agent_sdk import agent_specs
@@ -790,7 +790,7 @@ def resolve_worker_spec(
     # and a capability a held limit covers keeps no pre-approval, so its calls ask.
     return strip_held_approvals(
         revocations.strip(
-            _with_conducting_kit(merge_worker_spec(base, _offs(additions)), conducting),
+            _with_conducting_kit(merge_worker_spec(base, _offs(additions)), conducting, member_id),
             _revoked_or_refuse(member_id, name),
         ),
         member_id,
@@ -798,13 +798,13 @@ def resolve_worker_spec(
     )
 
 
-def _with_conducting_kit(spec: dict[str, Any], conducting: bool) -> dict[str, Any]:
+def _with_conducting_kit(spec: dict[str, Any], conducting: bool, member_id: str) -> dict[str, Any]:
     """*spec* with the conducting kit layered on when *conducting*, else untouched."""
     if not conducting:
         return spec
-    from kiro_crew.mate_worker_conducts import conducting_worker_kit
+    from kiro_crew.mate_worker_conducts import bot_dispatches_in_one_call, conducting_worker_kit
 
-    return conducting_worker_kit(spec)
+    return conducting_worker_kit(spec, one_call=bot_dispatches_in_one_call(member_id))
 
 
 def _use_registered_app_launch_lines(base: dict[str, Any], mate_spec: dict[str, Any]) -> bool:

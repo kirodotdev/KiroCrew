@@ -141,11 +141,11 @@ describe('availability reasons', () => {
   })
 })
 
-describe('the download prompt', () => {
+describe('the model name in the picker', () => {
   it('states the size before the click', () => {
     // The cost of the press is the one thing the user cannot discover afterwards:
     // the smallest model is 78 MB and the largest is 1.6 GB.
-    expect(manualStt.model_download_prompt).toContain('{{size}}')
+    expect(manualStt.model_option).toContain('{{size}}')
   })
 
   it('is translated into every shipped catalog', () => {
@@ -158,9 +158,9 @@ describe('the download prompt', () => {
       const root = (bundle as { translation: unknown }).translation as {
         pages?: { settings?: { sttSettings?: Record<string, string> } }
       }
-      const value = root.pages?.settings?.sttSettings?.model_download_prompt
-      // A missing key renders the dotted path into the UI, and this line is the
-      // only warning a user gets before a multi-hundred-megabyte transfer.
+      const value = root.pages?.settings?.sttSettings?.model_option
+      // A missing key renders the dotted path into the UI, and the size in the
+      // picker, above Download now, is the only warning a user gets before a multi-hundred-megabyte transfer.
       expect(value, code).toBeTruthy()
       expect(value, code).toContain('{{size}}')
       seen.push(code)
@@ -221,10 +221,12 @@ describe('a streaming session that failed', () => {
     // `duplex_failed` and the codes of a start refused come from `lib/duplexVoice.ts`, for the desktop agent panel alone.
     // An omission renders the backend's English sentence.
     expect(Object.keys(STREAM_ERROR_CODE_KEY).sort()).toEqual([
+      'duplex_account_waits',
       'duplex_failed',
       'duplex_no_answer',
       'duplex_no_permission',
       'duplex_not_ready',
+      'duplex_too_many',
       'stt_aws_access_denied',
       'stt_consent_required',
       'stt_decode_failed',

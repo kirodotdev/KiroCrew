@@ -18,7 +18,7 @@ from aiohttp import web
 
 from kiro_crew import session_directive
 from kiro_crew.agent_sdk.mcp_problems import mcp_server_state
-from kiro_crew.dashboard import directive_queue
+from kiro_crew.dashboard import directive_queue, kept_pause
 from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ACTIONS
 from kiro_crew.dashboard.handlers._shared import (
@@ -558,6 +558,9 @@ async def api_session_keepalive(request: web.Request) -> web.Response:
     wait_id = str(body.get("wait_id") or "").strip()[:64]
     if wait_id:
         _service_wait_ping(state, session_key, wait_id, body, reply, provider)
+        slot = _displaying_slot(state, session_key)
+        if slot is not None:
+            await kept_pause.after_ping(request, state, slot, provider, body, reply)
     # The parked ``mcp_server_wait`` tool asks, on this same ping, what is true of
     # one of THIS session's MCP servers. A read of the session's own report.
     mcp_server = body.get("mcp_server")
@@ -601,7 +604,7 @@ async def _run_keepalive(
     reply: dict = {"ok": True}
     wait_id = str(body.get("wait_id") or "").strip()[:64]
     if wait_id:
-        _end_on_own_job(session_key, wait_id, body, reply, provider)
+        _end_on_own_job(state, session_key, wait_id, body, reply, provider)
     return web.json_response(reply)
 
 
@@ -761,6 +764,9 @@ def _wait_end_reason(state, slot, wait_id: str, provider: Any) -> str | None:
         so a sleep for it holds the turn while work the request still needs stands idle.
         The reply says so, and a `wait` called again in the same turn, for something no
         job watches, sleeps (``agent_sdk.held_job_notices.take_running_note``).
+        Not while the hourly cap on job turns would stop the turn the job's end starts
+        (``background_tasks.wake_would_stop``): this turn is then the one that can read the
+        result, so the sleep goes on until ``"job_end"``.
 
     "After this sleep began" is decided by comparing the provider's steer stamp
     against the reading taken when this sleep was minted, so the handler reads
@@ -793,16 +799,23 @@ def _wait_end_reason(state, slot, wait_id: str, provider: Any) -> str | None:
         return "steer"
     if _queued_ids(state, slot) - slot._wait_queue_seen:
         return "queued"
-    return _own_job_reason(provider, wait_id)
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+    return _own_job_reason(state, slot.key, effective_session_key(slot), provider, wait_id)
 
 
-def _own_job_reason(provider: Any, wait_id: str) -> str | None:
+def _own_job_reason(
+    state: Any, slot_key: str, session_key: str, provider: Any, wait_id: str
+) -> str | None:
     """``"job_end"`` or ``"job_running"`` when a job of *provider*'s session ends the sleep."""
     if _own_job_ended(provider, wait_id):
         return "job_end"
     from kiro_crew.agent_sdk import background_tasks, held_job_notices
+    from kiro_crew.dashboard.background_tasks import wake_would_stop
 
     if provider is None or not background_tasks.provider_running_jobs(provider):
+        return None
+    if wake_would_stop(state, slot_key, session_key):
         return None
     session_id = background_tasks.provider_session(provider)[0]
     return "job_running" if held_job_notices.take_running_note(session_id, wait_id) else None
@@ -821,13 +834,17 @@ def _own_job_ended(provider: Any, wait_id: str) -> bool:
     return bool(session_id) and held_job_notices.take_for_wait(session_id, wait_id)
 
 
-def _end_on_own_job(session_key: str, wait_id: str, body: dict, reply: dict, provider: Any) -> None:
+def _end_on_own_job(
+    state: Any, session_key: str, wait_id: str, body: dict, reply: dict, provider: Any
+) -> None:
     """End the sleep *wait_id* of a session no tab shows for a job of its own.
 
     No countdown renders and no button is pressed for it, so a job that ended or still
     runs (:func:`_own_job_reason`) is its one reason.
     """
-    reason = None if body.get("wait_done") else _own_job_reason(provider, wait_id)
+    reason = None
+    if not body.get("wait_done"):
+        reason = _own_job_reason(state, "", session_key, provider, wait_id)
     if reason is not None:
         reply["end_wait"] = wait_id
         reply["end_wait_reason"] = reason
@@ -881,7 +898,7 @@ def _service_wait_ping(
     """
     slot = _displaying_slot(state, session_key)
     if slot is None:
-        _end_on_own_job(session_key, wait_id, body, reply, provider)
+        _end_on_own_job(state, session_key, wait_id, body, reply, provider)
         return
     now = time.time()
     # How stale the incumbent's last ping must be before its sleep is presumed

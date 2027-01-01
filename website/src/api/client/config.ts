@@ -5,6 +5,7 @@
  */
 
 import type { ClientTransport } from './transport'
+import { setupRead } from '../setupRead'
 
 /**
  * Whether THIS MACHINE has an ACP backend's components installed.
@@ -101,7 +102,7 @@ export interface CrewmateHarnessReadout {
   settings_harness: string
   /** Bots with no pin that their own settings keep on KAS, by name. Absent from an older gateway. */
   kept_on_kas?: string[]
-  /** The Bots that "Use default" keeps on KAS because of their own settings, pinned ones too, by name. Absent from an older gateway. */
+  /** The Bots that "Default" keeps on KAS because of their own settings, pinned ones too, by name. Absent from an older gateway. */
   inherits_kas?: string[]
   /** Whether the Bots on KAS cannot start for want of Kiro Crew's sign-in, as the gateway decides it: the stored one lapsed, or their route has none; false when unknown. Absent from an older gateway. */
   bots_need_sign_in?: boolean
@@ -349,7 +350,7 @@ export function createConfigEndpoints({ post, put, j, jfetch: fetch }: ClientTra
     /** Pin which file a contested agent name runs (`agent.spec_pins`). Owner-only. */
     setAgentSpecPin: (agent: string, file: string) =>
       put('/api/agent-spec-pins/' + encodeURIComponent(agent), { file }).then(j) as Promise<{ ok: boolean; agent: string; file: string }>,
-    kirocrewConfig: () => fetch('/api/config/kirocrew').then(j),
+    kirocrewConfig: () => setupRead(() => fetch('/api/config/kirocrew')).then(j),
     saveKirocrewConfig: (agent: object) => put('/api/config/kirocrew', { agent }).then(j) as Promise<{ ok?: boolean; restart_required?: boolean; error?: string }>,
     /** Owner-only. */
     optimizerInstructions: () => fetch('/api/optimizer/instructions').then(j) as Promise<OptimizerInstructions>,
@@ -361,7 +362,7 @@ export function createConfigEndpoints({ post, put, j, jfetch: fetch }: ClientTra
     // `kiro_selection_runs_on_kas`: `agent.acp_backend` is stored as Kiro CLI and
     // sessions run it on KAS, so the Agent Harness panel explains that.
     acpBackends: () =>
-      fetch('/api/acp-backends').then(j) as Promise<{
+      setupRead(() => fetch('/api/acp-backends')).then(j) as Promise<{
         backends: AcpBackendProbe[]
         kiro_selection_runs_on_kas?: boolean
         crewmate_harness?: CrewmateHarnessReadout

@@ -384,7 +384,11 @@ class TestReplayOnRegistration:
 
         w = ConfigWatch(poll_interval_secs=0.05)
         self._write_settled(cfg_file, {"agent": {"model": "model-a", "log_level": "INFO"}})
-        degraded = replace(KiroCrewConfig.load(), _degraded_sections=frozenset({"agent"}))
+        degraded = replace(
+            KiroCrewConfig.load(),
+            _degraded_sections=frozenset({"agent"}),
+            _read_degraded_sections=frozenset({"agent"}),
+        )
         w.prime(degraded, ConfigWatch._current_fingerprint())
 
         owner = _ModelOwner(KiroCrewConfig())

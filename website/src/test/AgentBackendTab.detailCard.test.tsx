@@ -531,7 +531,8 @@ describe('AgentBackendTab detail card', () => {
     expect(summary().tagName).toBe('SUMMARY')
 
     highlight('Claude Code')
-    expect(summary().textContent).toContain('1 safety note\u00a0· Some tools may run without asking')
+    // No count: the warning beside it says the point.
+    expect(summary().textContent).toBe('About Claude Code\u00a0· 1 of 2 main features\u00a0· Some tools may run without asking')
     // Wraps at 320px rather than overflowing the row that clips it.
     expect(screen.getByTestId('agent-harness-about-warning').className).not.toContain('nowrap')
     expect(summary()).toHaveAttribute('data-warning', 'true')
@@ -887,14 +888,13 @@ describe('AgentBackendTab standing caveats', () => {
     expect(screen.queryByText(/doesn't check or log those/)).toBeNull()
   })
 
-  it('states BOTH the gating caveat and the sign-in remedy on a harness that has both', async () => {
-    // Claude is the harness that carries two, and an earlier revision returned early
-    // on the gating line -- so the one harness with two facts showed one of them.
+  it('states the gating caveat and says the sign-in once, at the top, on Claude', async () => {
+    // The server's remedy repeats the sign-in line of the row.
     acpBackendsMock.mockResolvedValue({
       backends: [
         probeRow('kiro', card()),
         probeRow('claude', {
-          auth: { sign_in_remedy: 'Run: claude login', signs_in_separately: true },
+          auth: { sign_in_remedy: 'Run: claude login', signs_in_separately: true, sign_in_steps: ['claude'] },
           ...card(),
         }),
       ],
@@ -902,7 +902,8 @@ describe('AgentBackendTab standing caveats', () => {
     wrap()
     await waitFor(() => expect(row('Claude Code')).toBeInTheDocument())
     highlight('Claude Code')
-    await waitFor(() => expect(screen.getByText('Run: claude login')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('agent-harness-sign-in')).toHaveTextContent('run claude in a terminal'))
+    expect(screen.queryByText('Run: claude login')).toBeNull()
     expect(screen.getByText(/needs approval before it runs commands.*Kiro Crew doesn't check or log those/)).toBeInTheDocument()
   })
 
@@ -1166,7 +1167,7 @@ describe('AgentBackendTab new backend', () => {
     highlight(unheardOf)
 
     // A status strip.
-    await waitFor(() => expect(panel().getByText('Experimental')).toBeInTheDocument())
+    await waitFor(() => expect(within(screen.getByTestId(`harness-setup-${unheardOf}`)).getByText('Experimental')).toBeInTheDocument())
     // Every capability line, with its verdict as a word.
     expect(screen.getByText('Kiro Crew tools work in the chat')).toBeInTheDocument()
     expect(screen.getByText('The /compact command works')).toBeInTheDocument()

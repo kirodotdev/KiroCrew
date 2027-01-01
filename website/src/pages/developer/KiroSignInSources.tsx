@@ -5,7 +5,7 @@ import { api, type KasBundleStatus, type KasLoginSourceAccount, type KasLoginSou
 import { isPermissionRefusal } from '../../api/apiError'
 import { ACP_BACKEND_KAS, KAS_API_KEY_SETTING, type AcpBackendConfig } from '../../api/acpBackend'
 import { accountProviderLabel } from '../../components/kasProviderLabel'
-import { KIRO_ACCOUNT_EMAIL_HIDDEN_KEY } from '../../components/KiroAccountModal'
+import { KIRO_ACCOUNT_EMAIL_HIDDEN_KEY } from '../../components/kiroAccountUsage'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
 import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
 import { clearCachedModels } from '../../providers/adapters/acp'

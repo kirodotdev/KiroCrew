@@ -54,6 +54,7 @@ Backend, as the union of:
   unused or one listed in ``__all__``, an owner-keyed name table, or a mirror or
   compose facade over it) and name one of those names, as a surface contract that
   pins ``kiro_crew.agent``'s names does
+* on the frontend, specs that import a changed module, or import a module that does
 * the cross-surface set ``ci-surface-tests.py`` computes, when the OTHER surface
   changed. That one is CI's own reduction rather than a second answer invented here
 
@@ -79,9 +80,14 @@ a directory.
 
 Frontend is the same shape over vitest specs, re-rooted to ``cwd=website``.
 
-The set is never silently swapped for the full suite because it came out large:
-the count is printed and the set is what runs. Two things still fail closed,
-because both mean the gate cannot see what it is reducing:
+The budget
+----------
+For a widely used module that set is most of the suite, so it is ordered by how likely
+each test is to fail and cut at a CPU budget (``--budget-minutes``, 20 by default, 0 for
+no limit). ``scripts/run_scoped_tests_budget.py`` owns the order and the measurements
+behind it. What is cut is counted and CI runs it.
+
+Two things fail closed, because both mean the gate cannot see what it is reducing:
 
 * base ref missing or unresolvable -> exit 2, run nothing
 * the diff or the cross-surface selector unreadable -> exit 2, run nothing
@@ -96,7 +102,7 @@ taking every core starves every other session on it. See
 Usage
 -----
     SCOPED_TESTS_BASE_REF="$(git merge-base HEAD origin/main)" \
-        python3 scripts/run_scoped_tests.py --surface backend [--tree-scans]
+        python3 scripts/run_scoped_tests.py --surface backend [--tree-scans] [--budget-minutes N]
 
     python3 scripts/run_scoped_tests.py --surface frontend [--tree-scans] --dry-run
     python3 scripts/run_scoped_tests.py --test
@@ -115,6 +121,7 @@ import re
 import shutil
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path, PurePosixPath
 from types import ModuleType
 
@@ -133,6 +140,14 @@ from run_scoped_tests_argv import (  # noqa: E402  (path set immediately above)
     CMD_ARGV_CHAR_LIMIT,
     _launcher_through_cmd,
     argv_batches,
+)
+from run_scoped_tests_budget import (  # noqa: E402  (path set immediately above)
+    BUDGET_ENV,
+    DEFAULT_MINUTES,
+    Choice,
+    budget_minutes,
+    choose,
+    past_failures,
 )
 from run_scoped_tests_facades import (  # noqa: E402  (path set immediately above)
     SRC_ROOT,
@@ -223,6 +238,7 @@ BROAD_IMPACT_PATH_PREFIXES = (
     ".github/workflows/",
     "scripts/run_scoped_tests.py",
     "scripts/run_scoped_tests_argv.py",
+    "scripts/run_scoped_tests_budget.py",
     "scripts/run_scoped_tests_facades.py",
     "scripts/run_scoped_tests_tree_scans.py",
 )
@@ -279,12 +295,15 @@ def local_gate_workers() -> int:
     because past roughly a dozen workers a related-set run is dominated by
     per-worker startup rather than by test time.
 
-    There is deliberately no override here: this is sized for the one caller the
-    gate scripts have, the agent iterating on a shared box. A human who wants the
-    machine saturated runs a bare ``python -m pytest`` and gets the budget's own
-    default; a tighter ``PYTEST_XDIST_AUTO_NUM_WORKERS`` already in the
-    environment is honoured over this cap (see :func:`pytest_worker_env`).
+    There is deliberately no override here: this is sized for the agent iterating
+    on a shared box. A human who wants the machine saturated runs a bare
+    ``python -m pytest`` and gets the budget's own default; a tighter
+    ``PYTEST_XDIST_AUTO_NUM_WORKERS`` already in the environment is honoured over
+    this cap (see :func:`pytest_worker_env`). A GitHub Actions runner is nobody's
+    shared box, so there the cap is every CPU, up to the same ceiling.
     """
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        return min(max(os.cpu_count() or _WORKER_FLOOR, _WORKER_FLOOR), _WORKER_CEILING)
     return min(max((os.cpu_count() or _WORKER_FLOOR) // 3, _WORKER_FLOOR), _WORKER_CEILING)
 
 
@@ -399,6 +418,16 @@ def _read_text(root: Path, rel: str) -> str:
         ) from None
 
 
+@functools.lru_cache(maxsize=1)
+def _repeated_names() -> frozenset[str]:
+    """File names that more than one file of the checkout has, ``SKILL.md`` for one."""
+    listed = _run(["git", "ls-files", "-z"])
+    if listed.returncode != 0:
+        raise SelectionUntrustworthy(f"git ls-files failed: {listed.stderr.strip()}")
+    names = Counter(PurePosixPath(rel).name for rel in _parse_diff_z(listed.stdout))
+    return frozenset(name for name, count in names.items() if count > 1)
+
+
 def reference_tokens(path: str) -> set[str]:
     """Strings a test would contain if it reaches ``path``.
 
@@ -413,6 +442,8 @@ def reference_tokens(path: str) -> set[str]:
     components are used instead. ``SKILL.md`` or ``index.ts`` as a bare name
     matches nearly every file that merely mentions a skill or a barrel, which is
     noise rather than reach; a test that really reads such a file names its path.
+    It may build that path, ``REPO_ROOT / ".github" / "workflows" / "ci.yml"``, so the
+    quoted name counts too when no other file has it.
     """
     p = PurePosixPath(path)
     tokens = {path}
@@ -424,6 +455,8 @@ def reference_tokens(path: str) -> set[str]:
         if parts and parts[0] == "src":
             parts = parts[1:]
         tokens.add(".".join([*parts[:-1], p.stem]))
+    elif p.name not in _repeated_names():
+        tokens |= {f'"{p.name}"', f"'{p.name}'"}
     return {t for t in tokens if t}
 
 
@@ -434,7 +467,7 @@ def _word_bounded(token: str) -> re.Pattern[str]:
 
 class _ReferenceMatcher:
     """Does a text reference any of a token set? A bare name is word-bounded, a
-    path is not.
+    path or a quoted name is not.
 
     Word-bounding a bare stem keeps ``session`` from matching ``sessions_view``
     while still matching ``import session`` and ``"session"``. A path or dotted
@@ -451,8 +484,9 @@ class _ReferenceMatcher:
     """
 
     def __init__(self, tokens: set[str]) -> None:
-        self._paths = tuple(sorted(t for t in tokens if "/" in t))
-        self._names = tuple(sorted(t for t in tokens if "/" not in t))
+        whole = {t for t in tokens if "/" in t or t[0] in "\"'"}
+        self._paths = tuple(sorted(whole))
+        self._names = tuple(sorted(tokens - whole))
 
     def search(self, text: str) -> bool:
         for token in self._paths:
@@ -843,6 +877,103 @@ def _referencing_tests(
     return [rel for rel in tree if rel not in changed and matcher.search(_read_text(root, rel))]
 
 
+def _frontend_importers(root: Path) -> dict[str, set[str]]:
+    """``{module key: website modules and specs that import it}``, read from every import.
+
+    Only the checkout's is kept, for the reason :func:`_tree_files` gives.
+    """
+    return _checkout_importers(root) if root == REPO_ROOT else _read_importers(root)
+
+
+@functools.lru_cache(maxsize=1)
+def _checkout_importers(root: Path) -> dict[str, set[str]]:
+    return _read_importers(root)
+
+
+def _read_importers(root: Path) -> dict[str, set[str]]:
+    out: dict[str, set[str]] = {}
+    for rel in _tree_files(root, ("website",), _FRONTEND_MODULE_NAME):
+        if not rel.startswith(_FRONTEND_HELPER_EXCLUDE):
+            for key in _imported_frontend_modules(rel, _read_text(root, rel)):
+                out.setdefault(key, set()).add(rel)
+    return out
+
+
+def _importing_specs(
+    surface: str, paths: list[str], root: Path
+) -> dict[tuple[str, str], set[str]]:
+    """(e) Specs that import a changed module, or a module that imports it.
+
+    An import carries no extension (``../components/Foo``), so (c), which looks for the
+    file's name, misses it. Two steps and no more: a third reaches most of the suite.
+    """
+    changed = [p for p in paths if p.startswith("website/") and _FRONTEND_MODULE_NAME.search(p)]
+    if surface != "frontend" or not changed:
+        return {}
+    importers = _frontend_importers(root)
+    specs = {
+        rel for rel in _tree_files(root, _FRONTEND_SPEC_ROOTS, _FRONTEND_SPEC_NAME)
+    }
+    out: dict[tuple[str, str], set[str]] = {}
+    for path in changed:
+        direct = importers.get(_frontend_module_key(path), set())
+        further: set[str] = set()
+        for module in direct - specs:
+            further |= importers.get(_frontend_module_key(module), set())
+        for kind, found in (("import", direct), ("indirect", further - direct)):
+            out[path, kind] = {rel[len("website/") :] for rel in found & specs}
+    return out
+
+
+def links_to(
+    surface: str, paths: list[str], targets: list[str], root: Path = REPO_ROOT
+) -> dict[tuple[str, str], set[str]]:
+    """``{(changed path, kind): targets tied to it that way}``, which the budget orders by.
+
+    The kinds are ``run_scoped_tests_budget.LINK_WEIGHTS``. Only *targets* are read: this
+    says how closely a selected test is tied to the diff, never whether it is.
+    """
+    wanted = set(targets)
+    links = {key: found & wanted for key, found in _importing_specs(surface, paths, root).items()}
+    tree = tuple(targets)
+    named: list[tuple[str, _ReferenceMatcher]] = []
+    words: list[tuple[str, str, re.Pattern[str]]] = []
+    for path in paths:
+        links[path, "name"] = set(_name_matched_tests(surface, [path], tree))
+        tokens = reference_tokens(path)
+        stem = PurePosixPath(path).stem
+        if path.endswith(".py"):
+            tokens.discard(stem)
+            package = (module_of(path) or "").rpartition(".")[0]
+            if surface == "backend":
+                words.append((path, stem, _package_import(package, stem)))
+        named.append((path, _ReferenceMatcher(tokens)))
+    tree_root = root if surface == "backend" else root / "website"
+    for rel in targets:
+        text = _read_text(tree_root, rel)
+        for path, matcher in named:
+            if matcher.search(text):
+                links.setdefault((path, "path"), set()).add(rel)
+        for path, stem, package_import in words:
+            if stem not in text or not _word_bounded(stem).search(text):
+                continue
+            kind = "path" if package_import.search(text) else "word"
+            links.setdefault((path, kind), set()).add(rel)
+    if surface == "backend":
+        for facade, tests in _facade_ties(paths, tree, root).items():
+            links[facade, "facade"] = tests
+    return links
+
+
+def _package_import(package: str, stem: str) -> re.Pattern[str]:
+    """``from <package> import ..., <stem>``, on one line or in parentheses."""
+    if not package:
+        return re.compile(r"(?!)")
+    return re.compile(
+        rf"from {re.escape(package)} import (?:\([^)]*|[^#\n(]*)\b{re.escape(stem)}\b"
+    )
+
+
 def _facade_tests(surface: str, paths: list[str], tree: tuple[str, ...], root: Path) -> list[str]:
     """(d) Test files that reach a changed module's names through a facade.
 
@@ -855,22 +986,25 @@ def _facade_tests(surface: str, paths: list[str], tree: tuple[str, ...], root: P
     """
     if surface != "backend":
         return []
-    reach = facade_reexports(paths, root)
-    if not reach:
-        return []
-    pairs = [
-        (_ReferenceMatcher(names), _ReferenceMatcher(_facade_tokens(facade)))
-        for facade, names in sorted(reach.items())
-    ]
+    ties = _facade_ties(paths, tree, root).values()
     changed = set(paths)
-    out: list[str] = []
-    for rel in tree:
-        if rel in changed:
-            continue
+    return [rel for rel in tree if rel not in changed and any(rel in tests for tests in ties)]
+
+
+def _facade_ties(paths: list[str], tree: tuple[str, ...], root: Path) -> dict[str, set[str]]:
+    """``{facade: test files of *tree* that use a changed module's name through it}``."""
+    ties: dict[str, set[str]] = {}
+    matchers = [
+        (ties.setdefault(facade, set()), _ReferenceMatcher(names), _ReferenceMatcher(_facade_tokens(facade)))
+        for facade, names in sorted(facade_reexports(paths, root).items())
+    ]
+    # The files are the outer loop: a text is read again for each pass over the tree.
+    for rel in tree if matchers else ():
         text = _read_text(root, rel)
-        if any(named.search(text) and facade.search(text) for named, facade in pairs):
-            out.append(rel)
-    return out
+        for using, named, holds in matchers:
+            if named.search(text) and holds.search(text):
+                using.add(rel)
+    return ties
 
 
 def _facade_tokens(facade: str) -> set[str]:
@@ -950,6 +1084,10 @@ def related_targets(
         ("name-matched", _name_matched_tests(surface, paths, tree)),
         ("referencing a changed file", _referencing_tests(surface, paths, tree, tree_root)),
         ("reaching a changed module through a facade", _facade_tests(surface, paths, tree, root)),
+        (
+            "importing a changed module, or one that does",
+            {rel for found in _importing_specs(surface, paths, root).values() for rel in found},
+        ),
     ):
         fresh = {f for f in found if f not in selected}
         if fresh:
@@ -1012,7 +1150,8 @@ def tree_scan_tier(paths: list[str], related: list[str]) -> tuple[list[str], str
     The ``--tree-scans`` tier, shared by this runner's backend gate and ``local-gate.py``.
     A guard can read the whole checkout (``source_corpus.repo_files``) or the test trees,
     not only ``src/``, so every path outside ``website/`` and ``temp-screenshots/`` brings
-    :func:`tree_scan_targets`, and a ``test/`` change also brings the gates CI's leaf-test
+    :func:`tree_scan_targets` and the tests that failed on pull requests lately, and a
+    ``test/`` change also brings the gates CI's leaf-test
     lane runs beside it (``leaf_test_scope.gates_for``). A frontend-only diff brings
     neither: CI then runs only its cross-surface set, which the related set holds.
     """
@@ -1028,9 +1167,20 @@ def tree_scan_tier(paths: list[str], related: list[str]) -> tuple[list[str], str
             raise SelectionUntrustworthy("the corpus-gate derivation found no test/ scan")
         tier |= set(gates) - platform_uncollected_targets()
     tier -= set(related)
+    lately = _failed_lately("backend", REPO_ROOT) - platform_uncollected_targets()
+    lately -= tier | set(related)
     lane = ", with the gates CI's leaf-test lane runs beside a test/ edit" if test_edits else ""
     note = f"tree scans: {len(tier)} whole-tree guard file(s) not already related{lane}"
-    return sorted(tier), note
+    return sorted(tier | lately), note + _lately_note(lately)
+
+
+def _failed_lately(surface: str, tree_root: Path) -> set[str]:
+    """Tests that failed on pull requests lately. A renamed or deleted one is dropped."""
+    return {rel for rel in past_failures(surface) if (tree_root / rel).is_file()}
+
+
+def _lately_note(lately: set[str]) -> str:
+    return f", and {len(lately)} that failed on pull requests lately" if lately else ""
 
 
 def _frontend_module_key(rel: str) -> str:
@@ -1098,11 +1248,47 @@ def frontend_tree_scan_tier(paths: list[str], related: list[str]) -> tuple[list[
     if "frontend" not in {surface_bucket(path) for path in paths}:
         return [], "frontend tree scans: no change under website/, none needed"
     tier = set(frontend_tree_scan_targets()) - set(related)
+    lately = _failed_lately("frontend", REPO_ROOT / "website") - tier - set(related)
     note = f"frontend tree scans: {len(tier)} directory-listing spec file(s) not already related"
-    return sorted(tier), note
+    return sorted(tier | lately), note + _lately_note(lately)
 
 
-def plan(surface: str, base: str, *, tree_scans: bool = False) -> tuple[list[str], str]:
+def fit(
+    surface: str, paths: list[str], related: list[str], tier: list[str], minutes: float, workers: int
+) -> Choice:
+    """The part of *related* and *tier* that fits *minutes* of CPU, most likely to fail first."""
+    targets = [*related, *tier]
+    links = {} if minutes == float("inf") else links_to(surface, paths, targets)
+    edited = set(_diff_tests(surface, paths))
+    return choose(surface, targets, links, minutes, workers=workers, edited=edited, guards=tier)
+
+
+def gate_workers() -> int:
+    """How many xdist workers a gate run starts: the cap of :func:`pytest_worker_env`, less
+    what the root ``xdist_budget.py`` takes off for memory."""
+    cap = int(pytest_worker_env()[XDIST_CAP_ENV])
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    try:
+        import xdist_budget
+    except ImportError:  # an interpreter without the package's own dependencies
+        return cap
+    return xdist_budget.expected_workers(cap)
+
+
+def edited_left_note(choice: Choice) -> str | None:
+    """Name the edited test files the budget left out, or None when it left none."""
+    if not choice.edited_left:
+        return None
+    return (
+        "edited test file(s) longer than the budget, so NOT run here; run the tests you "
+        f"changed in them by name: {', '.join(map(shown, choice.edited_left))}"
+    )
+
+
+def plan(
+    surface: str, base: str, *, tree_scans: bool = False, minutes: float = float("inf")
+) -> tuple[list[str], str]:
     """Return (targets, verdict). Raises rather than ever answering "everything".
 
     ``ValueError`` (no usable base ref) and ``SelectionUntrustworthy`` (the diff
@@ -1110,18 +1296,24 @@ def plan(surface: str, base: str, *, tree_scans: bool = False) -> tuple[list[str
     see what it is reducing. That fails closed at exit 2 -- run nothing, say why --
     because the old fallback of "then run everything" is the behaviour this script
     exists to remove. *tree_scans* adds the surface's tree-scan tier to the related set
-    (:func:`tree_scan_tier` or :func:`frontend_tree_scan_tier`).
+    (:func:`tree_scan_tier` or :func:`frontend_tree_scan_tier`), and *minutes* is the CPU
+    budget the two share (:func:`fit`).
     """
     base_sha = resolve_base(base)
     paths = changed_files(base_sha)
     if not paths:
         return [], RELATED_VERDICT.format(count=0) + ": the diff is empty against the base"
-    targets, verdict = related_targets(surface, paths)
-    if not tree_scans:
-        return targets, verdict
-    tier_for = tree_scan_tier if surface == "backend" else frontend_tree_scan_tier
-    tier, note = tier_for(paths, targets)
-    return [*targets, *tier], f"{verdict}; {note}"
+    related, verdict = related_targets(surface, paths)
+    tier: list[str] = []
+    if tree_scans:
+        tier_for = tree_scan_tier if surface == "backend" else frontend_tree_scan_tier
+        tier, note = tier_for(paths, related)
+        verdict = f"{verdict}; {note}"
+    choice = fit(surface, paths, related, tier, minutes, workers=gate_workers())
+    if choice.run or choice.left:
+        verdict = f"{verdict}; {choice.note()}"
+    edited_note = edited_left_note(choice)
+    return choice.run, f"{verdict}; {edited_note}" if edited_note else verdict
 
 
 def main(argv: list[str]) -> int:
@@ -1137,6 +1329,12 @@ def main(argv: list[str]) -> int:
         "outside website/ changed; for frontend the specs that list a directory, when "
         "anything under website/ changed",
     )
+    parser.add_argument(
+        "--budget-minutes",
+        metavar="N",
+        help="CPU minutes of tests to run, the most likely to fail first; CI runs the rest "
+        f"(default: ${BUDGET_ENV}, else {DEFAULT_MINUTES:.0f}; 0 for no limit)",
+    )
     args = parser.parse_args(argv)
 
     if args.test:
@@ -1147,8 +1345,9 @@ def main(argv: list[str]) -> int:
     build = backend_argv if args.surface == "backend" else frontend_argv
 
     try:
+        minutes = budget_minutes(args.budget_minutes)
         base = os.environ.get("SCOPED_TESTS_BASE_REF", "")
-        targets, reason = plan(args.surface, base, tree_scans=args.tree_scans)
+        targets, reason = plan(args.surface, base, tree_scans=args.tree_scans, minutes=minutes)
     except ValueError as exc:
         print(f"run_scoped_tests: {exc}", file=sys.stderr)
         return 2
@@ -1647,13 +1846,25 @@ def _self_test_checks() -> int:
 
     # Reference tokens: a python module contributes its stem (that is what an
     # import or an importlib string spells), a non-python file does not, because a
-    # bare `SKILL.md` matches nearly everything that mentions a skill.
+    # bare `SKILL.md` matches nearly everything that mentions a skill. A name that only
+    # one file has counts in quotes: a test that joins the path has nothing else of it.
     py_tokens = reference_tokens("src/kiro_crew/session.py")
     check("python tokens carry the stem", "session" in py_tokens)
     check("python tokens carry the dotted path", "kiro_crew.session" in py_tokens)
     check("python tokens carry the repo path", "src/kiro_crew/session.py" in py_tokens)
     md_tokens = reference_tokens("src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/SKILL.md")
-    check("a non-python file does not contribute a bare basename", "SKILL.md" not in md_tokens)
+    check(
+        "a non-python file does not contribute a name that others have",
+        not {"SKILL.md", '"SKILL.md"'} & md_tokens,
+    )
+    check(
+        "a test that joins the path of a workflow references it",
+        bool(
+            _reference_matcher(reference_tokens(".github/workflows/pr-policy.yml")).search(
+                'ROOT / ".github" / "workflows" / "pr-policy.yml"'
+            )
+        ),
+    )
     check("a non-python file contributes its last two components", "kirocrew-prepare-pr/SKILL.md" in md_tokens)
     check(
         "a bare stem is word-bounded, not a substring",

@@ -24,6 +24,7 @@ from kiro_crew.monitoring.github_provider_errors import (
     REASON_SHARED_COOLDOWN,
     SharedCooldown,
     classify_cli_error,
+    cli_failure,
     provider_exception_kind,
     shared_cooldown,
     shared_cooldown_summary,
@@ -492,7 +493,7 @@ class GitHubPullRequestProvider:
     ) -> set[str]:
         """Re-read the rate-limited subjects on REST and name the ones that recovered.
 
-        A watch reading only GraphQL retires on ``max_provider_errors`` whenever
+        A watch reading only GraphQL learns nothing for as long as
         the account's point budget is spent, with the REST bucket untouched and
         answering. This is the one place that asymmetry is spent.
 
@@ -1001,14 +1002,14 @@ class GitHubPullRequestProvider:
             payload = _json_object(proc.stdout)
         except ValueError:
             if proc.returncode != 0:
-                return None, _classified_failure(_classify_cli_error(stderr))
+                return None, cli_failure(stderr)
             return None, (ProviderErrorKind.TRANSIENT, "provider_malformed_response")
         if not isinstance(payload.get("data"), Mapping):
             reported = _reported_error_kinds(payload.get("errors"))
             if reported:
                 return None, _classified_failure(_reduce_provider_errors(reported))
             if proc.returncode != 0:
-                return None, _classified_failure(_classify_cli_error(stderr))
+                return None, cli_failure(stderr)
             # Parseable JSON carrying no ``data`` and reporting no error is a
             # response this adapter cannot read, which is malformed rather than a
             # transport failure.
@@ -1857,11 +1858,9 @@ def _exception_failure(error: BaseException) -> _Failure:
 
     ``provider_exception_kind`` returns only TRANSIENT or SETUP, so the reason is
     derivable from the kind. The split is not cosmetic: TRANSIENT becomes
-    RETRY_PROVIDER, but only until ``max_provider_errors`` (3 by default) is
-    reached, after which it too retires the monitor; SETUP is not retryable at all
-    and retires it on the FIRST occurrence (STOP_BLOCKED, outcome BLOCKED). So a
-    host fault mislabelled SETUP costs the whole watch immediately rather than
-    after the budget. If that classifier ever gains a third kind, this must gain
+    RETRY_PROVIDER until the runtime budget ends the watch; SETUP is not retryable
+    at all and retires it on the FIRST occurrence (STOP_BLOCKED, outcome BLOCKED).
+    So a host fault mislabelled SETUP costs the whole watch immediately. If that classifier ever gains a third kind, this must gain
     the matching reason rather than stamping ``"provider_setup"`` on it.
     """
     return _classified_failure(provider_exception_kind(error))

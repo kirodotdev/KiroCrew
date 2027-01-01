@@ -51,6 +51,18 @@ export function mcpSessionFailureReason(
 }
 
 /**
+ * The case, command and technical step behind ``name``'s failure reason, or ''
+ * when Kiro Crew did not name the cause itself. The row's "Ask the agent" prompt
+ * carries it, so the agent can do the step the row only points at.
+ */
+export function mcpSessionFailureDetail(
+  name: string,
+  report?: McpSessionReport | null,
+): string {
+  return report?.failure_details?.[name] ?? ''
+}
+
+/**
  * True when ``name`` failed for want of a credential, so restarting the session
  * once the credential exists loads it. A server listed only because a config
  * write changed it (``reload_pending``) is not a credential failure; the chat's

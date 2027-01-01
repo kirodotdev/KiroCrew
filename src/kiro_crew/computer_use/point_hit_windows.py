@@ -17,8 +17,8 @@ press:
 
 * **``ElementFromPointBuildCache`` at the physical point**, inside the DPI scope the
   snapshot and the ownership check read their coordinates in. One element-scope cache
-  request carries what the climb and the match read (:data:`HIT_PROPERTIES`), so no
-  live property read crosses the process boundary.
+  request carries what the climb and the match read (:data:`HIT_PROPERTIES`), so neither
+  makes a live property read across the process boundary.
 * **A climb up the control view** (``get_ControlViewWalker`` and
   ``GetParentElementBuildCache``), the view the snapshot walk numbers, to the nearest
   control of a role in ``point_click_windows.POINT_CLICK_ROLES``. The element at the
@@ -61,6 +61,7 @@ import time
 from typing import Any
 
 from kiro_crew.computer_use import point_click, windows_ffi
+from kiro_crew.computer_use.point_click import ERR_POINT_NOW_ANOTHER
 from kiro_crew.computer_use.point_click_windows import POINT_CLICK_ROLES
 from kiro_crew.computer_use.snapshot_windows import _answering, _local_frame, _role_for, _text
 from kiro_crew.computer_use.types import (
@@ -84,22 +85,19 @@ HIT_PROPERTIES: tuple[int, ...] = (
     windows_ffi.UIA_IsControlElementPropertyId,
 )
 
+#: What says what a control with no word in its name does, as an icon has none: the first of them
+#: with a word. Read live, of the control found alone: a system that does not know one of them gives
+#: no answer, where a cache request that names it would fail.
+SAYS_PROPERTIES: tuple[int, ...] = (
+    windows_ffi.UIA_HelpTextPropertyId,
+    windows_ffi.UIA_FullDescriptionPropertyId,
+)
+
 ERR_POINT_POSITIONAL = (
     "the point ({x}, {y}) in '{app}' is on a {role}, where the point itself is the input "
     "(a value, a scroll position or a place in the text), so pressing a control cannot "
     "reproduce the click and nothing was sent. Address the control by element_index, or "
     "name click_method 'global' to move the real cursor"
-)
-#: At the press, the control on top is not the element the point matched when it was
-#: resolved. Either the window changed in between, or the app's hit test answered
-#: another control the first time: on a fresh Edge window the first point click at an
-#: overlay button was refused here on 10 of 10 windows, and the same click again pressed
-#: the button.
-ERR_POINT_NOW_ANOTHER = (
-    "the control under ({x}, {y}) in '{app}' is now {control}, not element {index} "
-    "({record}) that the point matched a moment ago: the window changed, or the app's "
-    "hit test first answered another control, so nothing was sent. Click the same point "
-    "again, or address the control by element_index"
 )
 ERR_POINT_HIT_FAILED = (
     "could not tell which control of '{app}' is under ({x}, {y}): {why}, so nothing was "
@@ -125,14 +123,22 @@ def hit(
             return found
         element, role = found
         with windows_ffi.owned(element):
-            name = windows_ffi.cached_prop(element, windows_ffi.UIA_NamePropertyId)
+            name = _text(windows_ffi.cached_prop(element, windows_ffi.UIA_NamePropertyId))
             rect = windows_ffi.cached_prop(element, windows_ffi.UIA_BoundingRectanglePropertyId)
             enabled = windows_ffi.cached_prop(element, windows_ffi.UIA_IsEnabledPropertyId)
+            # Beside a word for it the next one tells of more than the press: "Look at it before
+            # you send it".
+            says = name
+            for one in SAYS_PROPERTIES:
+                if any(map(str.isalnum, says)):
+                    break
+                says = _text(windows_ffi.prop_value_ex(element, one)[2])
     return point_click.PointHit(
         role=role,
-        title=_text(name),
+        title=name,
         frame=_local_frame(rect, origin),
         enabled=enabled is not False,
+        texts=(says,) if says and says != name else (),
     )
 
 
@@ -273,6 +279,7 @@ __all__ = [
     "ERR_POINT_NOW_ANOTHER",
     "ERR_POINT_POSITIONAL",
     "HIT_PROPERTIES",
+    "SAYS_PROPERTIES",
     "STOP_ROLES",
     "confirm",
     "hit",

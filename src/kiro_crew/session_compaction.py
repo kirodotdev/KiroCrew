@@ -24,7 +24,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Protocol
 
-from kiro_crew import background_compaction_scope, session_compaction_mark
+from kiro_crew import background_compaction_scope
+from kiro_crew import session_compaction_kept_session as _kept
+from kiro_crew import session_compaction_mark
 from kiro_crew import session_compaction_rotation as _rotation
 from kiro_crew.agent_sdk import stale_compaction
 from kiro_crew.agent_sdk.capabilities import UNKNOWN_BACKEND_CAPABILITIES, capabilities_of
@@ -1622,6 +1624,7 @@ class CompactionCoordinator:
         result_wait_used: float | None = None
         # The terminal status the harness reported, if any; ``None`` on a timeout.
         reported: str | None = None
+        own = _kept.OwnCompactTurn(session.provider, self._deps.logger, key)
         # Read AFTER the semaphore is held: a Stop that landed while this waited
         # for the turn ended THAT turn, not this compaction.
         stop_gen = self._stop_generation(key)
@@ -1639,7 +1642,9 @@ class CompactionCoordinator:
                 from kiro_crew.acp.types import EVENT_COMPACTION_STATUS
 
                 status: str | None = None
+                stop_reason = ""
                 async for event in session.provider.stream_command("/compact"):
+                    stop_reason = getattr(event, "stop_reason", "") or stop_reason
                     if event.kind == EVENT_COMPACTION_STATUS and event.text in (
                         "completed",
                         "failed",
@@ -1649,6 +1654,8 @@ class CompactionCoordinator:
                         # still time out before it ends, and an idle settle must
                         # not then drain for a status it already consumed.
                         reported = status
+                if own.cancelled and status is None:
+                    status = own.status_after_cancel(stop_reason)
                 if status is None:
                     # No special case for an inline harness HERE. This loop
                     # drives the harness through ``stream_command`` rather than
@@ -1670,9 +1677,11 @@ class CompactionCoordinator:
 
             # The inner status wait spends the full remainder; margin keeps its
             # graceful no-result diagnostic ahead of the outer backstop.
-            await asyncio.wait_for(
-                _run_compaction(), timeout=run_budget + self._deps.compact_result_wait_margin_secs
-            )
+            run_timeout = run_budget + self._deps.compact_result_wait_margin_secs
+            if own.keeps_session:
+                await own.run(_run_compaction, run_timeout)
+            else:
+                await asyncio.wait_for(_run_compaction(), timeout=run_timeout)
         except (Exception, asyncio.TimeoutError):
             if self._stop_generation(key) > stop_gen:
                 # A user Stop ended the ``/compact`` turn. That is not the harness
@@ -1711,27 +1720,30 @@ class CompactionCoordinator:
                     # as the guard above does, before either arm below acts on it.
                     if self._stop_generation(key) > stop_gen:
                         return await self._settle_cancelled(key, pct)
-                if (
-                    _harness_managed_backend(session.provider) is not None
-                    and self._owner._sessions.get(key) is session
-                ):
+                harness_managed = _harness_managed_backend(session.provider) is not None
+                if (harness_managed or own.keeps_after_failure()) and self._owner._sessions.get(
+                    key
+                ) is session:
                     # Only while the held session is still registered; a replacement
                     # leaves this process to ``_restart_held`` below, which reaps it.
-                    # Crew sends such a backend ``/compact`` only for an explicit
-                    # threshold. Read the capability, not that threshold: a slider
-                    # reset meanwhile must not turn this failure into a recycle. The
-                    # harness summarizes on its own (KAS refuses the verb while doing
-                    # so), so a failed compaction gets the failure cooldown and a
+                    # Crew sends a harness-managed backend ``/compact`` only for an
+                    # explicit threshold. Read the capability, not that threshold: a
+                    # slider reset meanwhile must not turn this failure into a recycle.
+                    # The harness summarizes on its own (KAS refuses the verb while
+                    # doing so), so a failed compaction gets the failure cooldown and a
                     # failed verdict, not a recycle that would end the conversation.
                     # An engine without the verb is declined at the gate
                     # (``crew_compacts_harness_managed``) and does not get here.
+                    # The same answer for a backend that keeps its session
+                    # (``session_compaction_kept_session``).
                     elapsed = time.monotonic() - started
                     timed_out = failed_by_timeout(session.provider, elapsed)
                     self._deps.logger.warning(
                         "Session %s in-place /compact failed after %.0fs on a backend that "
-                        "compacts on its own — %s, no recycle",
+                        "%s — %s, no recycle",
                         key,
                         elapsed,
+                        _kept.KEPT_BECAUSE[harness_managed],
                         "ran out of time, long backoff" if timed_out else "cooldown",
                         exc_info=True,
                     )
@@ -1775,7 +1787,7 @@ class CompactionCoordinator:
             "idle before cache expiry" if idle else "context overflow",
         )
         did_reset = False
-        if escalate and not idle:
+        if escalate and not idle and not own.keeps_still_critical(pct):
             did_reset = await self._owner._reset_still_critical(
                 key, pct, session.provider.context_usage_pct(), expect=session
             )

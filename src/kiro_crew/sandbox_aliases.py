@@ -9,10 +9,12 @@ into: every name here stays readable and patchable as ``kiro_crew.sandbox.<name>
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import os
 import shlex
 import stat
+import threading
 from pathlib import Path
 from typing import NamedTuple
 
@@ -1105,3 +1107,376 @@ def masked_credential_leaf_aliases() -> list[tuple[str, int, str, bool]]:
                 }
                 found.append((target, info.st_nlink, root, len(located) + 1 == info.st_nlink))
     return found
+
+
+def _name_check_targets() -> tuple[list[str], list[str], list[str], list[str]]:
+    """Every path a dashboard read refuses by name, in on-disk case.
+
+    ``(targets, artifact parents, file targets, temp parents)``, as
+    :class:`kiro_crew.security.disk_targets.ReadGateDiskTargets` names them.
+
+    Two sources, neither restated here: the read gate's own
+    (:func:`kiro_crew.security.read_gate_disk_targets`), and the leaves the spawn-time
+    refusal judges (:func:`_hardlink_refused_leaves`, app-declared masks included) under
+    :func:`_masked_crew_home_roots`. Raises when the gate's sources cannot be read, so the
+    caller refuses rather than judge a partial set.
+    """
+    from kiro_crew.security import read_gate_disk_targets
+
+    gate = read_gate_disk_targets()
+    targets = [
+        os.path.join(root, leaf)
+        for root in _masked_crew_home_roots()
+        for leaf in _hardlink_refused_leaves()
+    ]
+    targets.extend(gate.targets)
+    return targets, list(gate.artifact_parents), list(gate.file_targets), list(gate.temp_parents)
+
+
+def _may_have_another_name(info: os.stat_result, path: str) -> bool:
+    """Whether the file opened as *path* (fstat *info*) may have a name besides *path*.
+
+    ``st_nlink`` alone misses an alias unlinked between the open and the fstat: the
+    descriptor then counts one link, the credential's own. So *path* is looked up again
+    after the fstat. Gone, another file, or two links there: the file may have another
+    name. Only a file that still sits at *path* with one link on both reads has none.
+    """
+    if info.st_nlink > 1:
+        return True
+    try:
+        now = os.lstat(path)
+    except (OSError, ValueError):
+        return True
+    return (now.st_dev, now.st_ino) != (info.st_dev, info.st_ino) or now.st_nlink > 1
+
+
+def credential_alias_refused(info: os.stat_result, path: str) -> bool:
+    """Whether the regular file opened as *path* (fstat *info*) is a refused file's other name.
+
+    A name check cannot see a hard link, so a reader in the gateway, which no mask covers,
+    compares the file it opened with every file the name check refuses
+    (:func:`_name_check_targets`). A file target matches by ``(st_dev, st_ino)``, its stat
+    following a symlinked leaf (a dotfile manager's ``.env``) to the referent. A directory
+    target (``~/.ssh``, ``~/.aws``, an app's mask directory) is walked (:func:`_tree_holds`,
+    following symlinked members and subdirectories), and an artifact
+    parent's direct ``.tmp`` / ``.lock`` children are compared.
+
+    Only a file that may have another name (:func:`_may_have_another_name`) can match, so
+    the common case reads one ``lstat``. Past that, every doubt refuses: a source list that
+    cannot be read, a target that exists but cannot be stat'ed, a directory that cannot be
+    listed. Only a target that is not there (``FileNotFoundError``, ``NotADirectoryError``)
+    is skipped. The walk holds one entry at a time and has no file cap.
+
+    The comparison runs on a thread of its own (:func:`_bounded_alias_scan`), so a target on
+    a mount that does not answer holds that thread and not the caller's file worker. When it
+    cannot run or finish in time, :class:`AliasCheckUnavailable` is raised: the file is not
+    served, and the caller answers busy rather than sensitive.
+    """
+    if not stat.S_ISREG(info.st_mode) or not _may_have_another_name(info, path):
+        return False
+    return _bounded_alias_scan((info.st_dev, info.st_ino), path)
+
+
+class AliasCheckUnavailable(OSError):
+    """The hard-link alias check could not run or finish in time; the file is not served."""
+
+
+#: Alias comparisons that may run at once, one stalled on a mount included. One more refuses.
+_ALIAS_SCAN_SLOTS = threading.BoundedSemaphore(4)
+#: How long a reader waits for one comparison before it refuses the file.
+_ALIAS_SCAN_DEADLINE_SECS = 10.0
+
+
+def _bounded_alias_scan(wanted: tuple[int, int], path: str) -> bool:
+    """:func:`_alias_scan` on a thread of its own, with a slot and a deadline.
+
+    Raises :class:`AliasCheckUnavailable` when no slot is free, the thread cannot start, or
+    the scan does not finish in time. A late scan is told to stop and does so at its next
+    filesystem call; it keeps its slot until it returns, so scans stalled on a dead mount use
+    up the slots and later multi-linked files are answered busy at once. Single-link files
+    never get here. The caller's context travels with the scan, so a resolution deadline
+    armed there holds.
+    """
+    slots = _ALIAS_SCAN_SLOTS
+    if not slots.acquire(blocking=False):
+        logger.warning("every hard-link alias check is still running; not serving %s", path)
+        raise AliasCheckUnavailable(f"no free alias check for {path}")
+    answer = [True]
+    finished = threading.Event()
+    stop = threading.Event()
+    context = contextvars.copy_context()
+
+    def scan() -> None:
+        try:
+            answer[0] = context.run(_alias_scan, wanted, path, stop)
+        except Exception:
+            logger.warning("hard-link alias check failed; refusing %s", path, exc_info=True)
+        finally:
+            slots.release()
+            finished.set()
+
+    try:
+        threading.Thread(target=scan, name="credential-alias-check", daemon=True).start()
+    except RuntimeError:
+        slots.release()
+        logger.warning("could not start a hard-link alias check; not serving %s", path)
+        raise AliasCheckUnavailable(f"alias check could not start for {path}") from None
+    if not finished.wait(_ALIAS_SCAN_DEADLINE_SECS):
+        stop.set()
+        logger.warning("hard-link alias check did not finish in time; not serving %s", path)
+        raise AliasCheckUnavailable(f"alias check timed out for {path}")
+    return answer[0]
+
+
+def _alias_scan(wanted: tuple[int, int], path: str, stop: threading.Event | None = None) -> bool:
+    """The comparison :func:`credential_alias_refused` describes, for the file *wanted*.
+
+    Each refused path is taken in every spelling the name gate's case-folded match covers
+    (:func:`_spellings_on_disk`). Once *stop* is set the caller has stopped waiting: the
+    scan returns at its next step.
+    """
+    stop = stop or threading.Event()
+    if stop.is_set():
+        return True
+    try:
+        targets, parents, files, temps = _name_check_targets()
+    except Exception:
+        logger.warning("could not list the refused files; refusing %s", path, exc_info=True)
+        return True
+    walked: set[tuple[int, int]] = set()
+    from kiro_crew.security.paths_lists import _KEYSTONE_ARTIFACT_SUFFIXES
+
+    try:
+        # Each path as written and as it resolves, as the name gate fences both forms.
+        targets, files, parents, temps = (
+            _with_resolved(group, stop) for group in (targets, files, parents, temps)
+        )
+        spelled = _spelling_memo((*targets, *files, *parents, *temps))
+        for target in targets:
+            for spelling in _spellings_on_disk(target, spelled, stop):
+                if stop.is_set():
+                    return True
+                try:
+                    found = os.stat(spelling)
+                except (FileNotFoundError, NotADirectoryError, ValueError):
+                    continue
+                except OSError:
+                    return True
+                if stat.S_ISREG(found.st_mode):
+                    if (found.st_dev, found.st_ino) == wanted:
+                        return True
+                    continue
+                if stat.S_ISDIR(found.st_mode) and _tree_holds(
+                    spelling, found, wanted, walked, stop
+                ):
+                    return True
+        for target in files:
+            for spelling in _spellings_on_disk(target, spelled, stop):
+                if stop.is_set():
+                    return True
+                if _same_entry(spelling, wanted):
+                    return True
+        for folders, suffixes in ((parents, _KEYSTONE_ARTIFACT_SUFFIXES), (temps, (".tmp",))):
+            for parent in folders:
+                for spelling in _spellings_on_disk(parent, spelled, stop):
+                    if _children_hold(spelling, suffixes, wanted, stop):
+                        return True
+    except _SpellingsUnknown as exc:
+        logger.warning("could not list every spelling of %s; refusing %s", exc, path)
+        return True
+    return False
+
+
+def _with_resolved(paths: list[str], stop: threading.Event) -> list[str]:
+    """*paths*, each followed by its resolved form when that differs (``os.path.realpath``)."""
+    found: list[str] = []
+    for item in paths:
+        if stop.is_set():
+            raise _SpellingsUnknown(item)
+        found.append(item)
+        try:
+            real = os.path.realpath(item)
+        except (OSError, ValueError):
+            continue
+        if real != item:
+            found.append(real)
+    return found
+
+
+def _spelling_memo(paths: tuple[str, ...]) -> dict:
+    """A memo for :func:`_spellings_on_disk` that knows which names each folder is asked for.
+
+    ``("wanted", folded folder) -> folded child names`` for every prefix of *paths*, so a
+    folder's listing keeps only the entries a refused path can name there.
+    """
+    from kiro_crew.security.paths_targets import _match_fold
+
+    memo: dict = {}
+    for item in paths:
+        parent, name = os.path.split(item)
+        while name and parent != item:
+            memo.setdefault(("wanted", _match_fold(parent)), set()).add(_match_fold(name))
+            item = parent
+            parent, name = os.path.split(item)
+    return memo
+
+
+def _children_hold(
+    parent: str, suffixes: tuple[str, ...], wanted: tuple[int, int], stop: threading.Event
+) -> bool:
+    """Whether a direct child of *parent* ending in one of *suffixes* is *wanted*.
+
+    The children are compared by identity and never walked. A folder that cannot be listed
+    answers yes; one that is not there, no.
+    """
+    if stop.is_set():
+        return True
+    try:
+        names = os.listdir(parent)
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        return False
+    except OSError:
+        return True
+    for name in names:
+        if stop.is_set():
+            return True
+        if name.casefold().endswith(suffixes) and _same_entry(os.path.join(parent, name), wanted):
+            return True
+    return False
+
+
+class _SpellingsUnknown(Exception):
+    """The spellings of a refused path could not all be found, or the scan was told to stop."""
+
+
+def _spellings_on_disk(target: str, memo: dict, stop: threading.Event) -> list[str]:
+    """Every existing spelling of *target* that the name gate's folded match covers.
+
+    The gate compares paths folded by ``_match_fold`` (case, and Unicode composition where
+    names open in either form), so on a case-sensitive volume ``~/.NPMRC`` is refused as
+    ``~/.npmrc`` is. Each component is matched against its folder's entries the same way
+    (:func:`_matching_entries`); the literal spelling is always kept. *memo* is a
+    :func:`_spelling_memo` and holds the answer for each prefix within one scan.
+    """
+    if target in memo:
+        return memo[target]
+    parent, name = os.path.split(target)
+    if not name or parent == target:
+        memo[target] = [target]
+        return memo[target]
+    from kiro_crew.security.paths_targets import _match_fold
+
+    wanted = _match_fold(name)
+    found: list[str] = []
+    for folder in _spellings_on_disk(parent, memo, stop):
+        found.append(os.path.join(folder, name))
+        matching = _matching_entries(folder, memo, stop)
+        found.extend(
+            os.path.join(folder, entry) for entry in matching.get(wanted, ()) if entry != name
+        )
+    memo[target] = found
+    return found
+
+
+def _matching_entries(folder: str, memo: dict, stop: threading.Event) -> dict[str, list[str]]:
+    """The entries of *folder* a refused path can name there, by their fold; once per scan.
+
+    The folder is read as a stream and only the entries whose fold a refused path asks for
+    (:func:`_spelling_memo`) are kept, so memory follows the matches, not the folder. A folder
+    that is not there, or is not a folder, has none, and so has one that cannot be listed:
+    the literal spelling stands for it, as before the case expansion. shortcut: a folder
+    this user's agent made unlistable keeps its case variants unknown; telling that from
+    another account's folder (a second Windows profile, ``/home``) needs more than the
+    owner a mount reports. Stops, by raising, once *stop* is set.
+    """
+    from kiro_crew.security.paths_targets import _match_fold
+
+    key = ("entries", folder)
+    if key in memo:
+        return memo[key]
+    asked = memo.get(("wanted", _match_fold(folder)), set())
+    kept: dict[str, list[str]] = {}
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if stop.is_set():
+                    raise _SpellingsUnknown(folder)
+                folded = _match_fold(entry.name)
+                if folded in asked:
+                    kept.setdefault(folded, []).append(entry.name)
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except (OSError, ValueError):
+        pass
+    memo[key] = kept
+    return kept
+
+
+def _tree_holds(
+    top: str,
+    top_info: os.stat_result,
+    wanted: tuple[int, int],
+    walked: set[tuple[int, int]],
+    stop: threading.Event | None = None,
+) -> bool:
+    """Whether the directory *top* holds *wanted*, or might: an unlistable directory answers yes.
+
+    Every entry is compared by its own inode and, for a symlink, its referent's
+    (:func:`_same_entry`), and a symlinked subdirectory is followed, so a dotfile-managed
+    ``~/.ssh/id_ed25519`` or ``~/.ssh/keys -> ~/dotfiles/keys`` is judged by the file it
+    names. *walked* holds each directory's ``(st_dev, st_ino)``, which ends a symlink cycle
+    and visits a directory reached twice once. One directory is listed at a time, afresh on
+    every read: a kept listing would have to be proved current, and a slow walk refuses
+    with a busy answer instead. Once *stop* is set the walk answers yes at its next step.
+    """
+    pending = [(top, top_info)]
+    while pending:
+        if stop is not None and stop.is_set():
+            return True
+        folder, folder_info = pending.pop()
+        identity = (folder_info.st_dev, folder_info.st_ino)
+        if identity in walked:
+            continue
+        walked.add(identity)
+        try:
+            names = os.listdir(folder)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except (OSError, ValueError):
+            return True
+        for name in names:
+            if stop is not None and stop.is_set():
+                return True
+            entry = os.path.join(folder, name)
+            if _same_entry(entry, wanted):
+                return True
+            try:
+                referent = os.stat(entry)
+            except (FileNotFoundError, NotADirectoryError):
+                continue  # gone, or a dangling link: names no file
+            except (OSError, ValueError):
+                return True
+            if stat.S_ISDIR(referent.st_mode):
+                pending.append((entry, referent))
+    return False
+
+
+def _same_entry(entry: str, wanted: tuple[int, int]) -> bool:
+    """Whether *entry*, or the file it links to, is *wanted*; an unreadable entry is."""
+    try:
+        member = os.lstat(entry)
+    except (FileNotFoundError, NotADirectoryError):
+        return False  # removed since the listing, so not a name in the directory
+    except (OSError, ValueError):
+        return True
+    if (member.st_dev, member.st_ino) == wanted:
+        return True
+    if not stat.S_ISLNK(member.st_mode):
+        return False
+    try:
+        referent = os.stat(entry)
+    except (FileNotFoundError, NotADirectoryError):
+        return False  # a dangling link names no file
+    except (OSError, ValueError):
+        return True
+    return (referent.st_dev, referent.st_ino) == wanted

@@ -51,12 +51,20 @@ async def api_member_worker_kit(request: web.Request) -> web.Response:
             body = await request.json()
         except ValueError:
             raise WorkerKitError("invalid_json", 400) from None
-        if request.method == "POST":
-            return web.json_response(await drained_to_thread(mate_worker_kit.preview, name, body))
         from kiro_crew.dashboard.handlers.agent_capabilities import (
+            broker_restart_rows,
             routed_entries,
             save_and_refresh_overlays,
         )
+
+        if request.method == "POST":
+
+            def _preview() -> dict:
+                view, added = mate_worker_kit.preview_reporting(name, body)
+                # What pressing Add restarts beyond this Bot, before the press.
+                return {**view, "restarts": broker_restart_rows(routed_entries(added))}
+
+            return web.json_response(await drained_to_thread(_preview))
 
         policy_changed = False
         routed: dict = {}

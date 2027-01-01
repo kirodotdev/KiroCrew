@@ -1,5 +1,6 @@
 ---
 title: The dashboard agent may offer a close-session chip, confirmed by a second click, when its work is done
+summary: "Nothing: superseded on 2026-12-04 by the decision [2026-12-04-the-dashboard-offers-no-agent-close-session-chip.md](../decisions/2026-12-04-the-dashboard-offers-no-agent-close-session-chip.md) (repository owner iamwhatever, [#47419](https://github.com/kirodotdev/KiroCrew/issues/47419)). The chip built in [#6823](https://github.com/kirodotdev/KiroCrew/pull/6823) and its dashboard rule are removed; `constants.py` still strips a close tag an older reply carries, and the note chip keeps the shared `option-action` grammar."
 status: superseded
 author: rnoack1, with kirocrew
 created: 2026-11-14

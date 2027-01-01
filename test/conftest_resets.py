@@ -179,10 +179,9 @@ def _approve_every_mcp_launch(request, _floor_monkeypatch):
     gatewayd refuses a target command or declared env the operator has not
     approved (``mcp_gateway.launch_approval``), and a hermetic home has no
     approval store, so every resolver and forwarding test would otherwise
-    exercise the refusal instead of the behaviour it pins. The stub toggle and
-    seeding resolve the launch they approve from the agent specs, which a
-    hermetic home does not carry either, so each name resolves to one stand-in
-    launch. A module that tests the approval itself sets
+    exercise the refusal instead of the behaviour it pins. The stub toggle and seeding
+    resolve what they approve from the agent specs, which it does not carry either, so
+    each name resolves to one stand-in launch. A module that tests the approval itself sets
     ``ENFORCE_LAUNCH_APPROVAL = True``.
     """
     if getattr(request.module, "ENFORCE_LAUNCH_APPROVAL", False):
@@ -192,7 +191,8 @@ def _approve_every_mcp_launch(request, _floor_monkeypatch):
     except ImportError:
         return
     monkeypatch = _floor_monkeypatch
-    monkeypatch.setattr(launch_approval, "launch_approved", lambda *_a, **_k: True)
+    for check in ("launch_approved", "edited_launch_has_no_env"):
+        monkeypatch.setattr(launch_approval, check, lambda *_a, **_k: True)
 
     def _stand_in_launches(names, **_kwargs):
         env_hash = launch_approval.env_fingerprint({})
@@ -779,20 +779,19 @@ def _reset_channel_turn_ceiling():
     that conversation for the rest of the worker: every LATER test on the same key
     gets a refused turn instead of the behaviour it asserts, in files that never
     mention the ceiling. A wide shard reaches the default of 90 and reds the
-    native-route turn-verdict tests in ``test_slack_handler_turn_outcomes.py``,
-    which then book neither success nor failure because the handler returns at
-    the gate.
+    native-route turn-verdict tests in ``test_slack_handler_turn_outcomes.py``.
 
-    The notification sink is module-global for the same reason and is cleared with
-    it, so a test that registers an observer cannot be heard by the next one.
+    Both sinks are module-global too: no test hears an observer of the last one.
     """
-    from kiro_crew.messaging.turn_ceiling import set_notification_sink, shared_ceiling
+    from kiro_crew.messaging import turn_ceiling
 
-    shared_ceiling().clear()
-    set_notification_sink(None)
+    turn_ceiling.shared_ceiling().clear()
+    turn_ceiling.set_notification_sink(None)
+    turn_ceiling._person_message_sink = None
     yield
-    shared_ceiling().clear()
-    set_notification_sink(None)
+    turn_ceiling.shared_ceiling().clear()
+    turn_ceiling.set_notification_sink(None)
+    turn_ceiling._person_message_sink = None
 
 
 @per_test_guard

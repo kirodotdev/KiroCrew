@@ -79,6 +79,137 @@ def _worktree_dir(repo_root: str, task_id: str) -> str:
     return str(Path(repo_root).parent / ".kirocrew-work" / _safe_task_name(task_id))
 
 
+#: At a folder path this long Git for Windows answers "not a git repository" even with
+#: ``core.longpaths``; past 259 ``CreateProcess`` refuses it as cwd (``NotADirectoryError``).
+WINDOWS_REPO_PATH_LIMIT = 248
+
+
+class WorkspacePathTooLong(ValueError):
+    """A Windows repository path too long for git; a run fails on it, a restart or retry is refused."""
+
+
+def _in_place(path: Path, kind: int) -> os.stat_result | None:
+    """*path*'s own lstat when it is of *kind* (``stat.S_IFDIR``, ``stat.S_IFREG``), else None."""
+    try:
+        st = os.lstat(path)
+    except (OSError, ValueError):
+        return None
+    surrogate = platform_compat.lstat_is_name_surrogate(st)  # a junction; a symlink is not *kind*
+    return st if stat.S_IFMT(st.st_mode) == kind and not surrogate else None
+
+
+def _holds_a_repository(folder: Path) -> bool | None:
+    """True: a non-empty ``.git`` file or git dir in place; None: a ``.git`` folder git walks past.
+
+    shortcut: a garbage HEAD or dangling ``gitdir:`` counts; both go unread. Else False."""
+    git_dir = folder / ".git"
+    if (marker := _in_place(git_dir, stat.S_IFREG)) is not None:  # a worktree's ``gitdir:``
+        return marker.st_size > 0
+    if not _in_place(git_dir, stat.S_IFDIR):
+        return False
+    head = _in_place(git_dir / "HEAD", stat.S_IFREG)
+    dirs = all(_in_place(git_dir / name, stat.S_IFDIR) for name in ("objects", "refs"))
+    return (head is not None and head.st_size > 0 and dirs) or None
+
+
+def long_windows_path(path: str) -> tuple[str, int] | None:
+    """*path* made absolute and its length, on Windows at or past the limit; else None."""
+    if not platform_compat.IS_WINDOWS:
+        return None
+    full = os.path.abspath(platform_compat.strip_extended_length_prefix(path))  # count the folder
+    length = len(full.encode("utf-16-le", "surrogatepass")) // 2  # Win32 counts UTF-16 units
+    return (full, length) if length >= WINDOWS_REPO_PATH_LIMIT else None
+
+
+def _extended_spelling(full: str) -> str:
+    """*full*, an absolute Windows path, in the extended form that reaches past MAX_PATH."""
+    if full.startswith(("\\\\?\\", "\\\\.\\")):
+        return full
+    return "\\\\?\\UNC\\" + full[2:] if full.startswith("\\\\") else "\\\\?\\" + full
+
+
+def long_path_spelling(path: str) -> str:
+    """*path* as Windows reaches it with long paths off; elsewhere *path* as it is.
+
+    The path flavour decides, not IS_WINDOWS."""
+    return _extended_spelling(os.path.abspath(path)) if os.name == "nt" else path
+
+
+def _windows_path_refusal(path: str) -> str:
+    """Why a Windows *path* at or past the limit, in or under a repository, cannot use git."""
+    if (measured := long_windows_path(path)) is None:
+        return ""
+    full, length = measured
+    folder = Path(long_path_spelling(full))
+    if not os.path.isdir(folder):  # False, not PermissionError, where it cannot look
+        return ""
+    for parent in (folder, *folder.parents):  # git's walk: past a .git folder that is no repo
+        if os.path.lexists(parent / ".git") and (found := _holds_a_repository(parent)) is not None:
+            break
+    else:
+        return ""
+    if not found:  # a link or junction is not followed but ends the walk
+        return ""
+    return (
+        f"The project folder's path is {length} characters long; on Windows git "
+        f"cannot use a repository at a path of {WINDOWS_REPO_PATH_LIMIT} characters or "
+        "more, so the run cannot get its own worktree and did not start in your "
+        f"checkout. Move the repository to a shorter path and run it again: {full}"
+    )
+
+
+async def _is_repo_or_refuse(path: str) -> bool:
+    """``_is_git_repo``, refusing where its no is the path length; a missing git or folder is no.
+
+    A git that cannot start (another ``OSError``) at a long repository path is refused too."""
+    try:
+        probe = await _probe_git_repo(path)
+    except OSError as exc:
+        if refusal := await asyncio.to_thread(_windows_path_refusal, path):
+            raise WorkspacePathTooLong(refusal) from exc
+        raise
+    if probe in (_NOT_A_REPO, _NOT_A_CWD):
+        refusal = await asyncio.to_thread(_windows_path_refusal, path)
+        if refusal:
+            raise WorkspacePathTooLong(refusal)
+    return probe == _REPO
+
+
+async def is_a_long_repo_path(path: str) -> bool:
+    """Whether the length check refuses *path* when git answers no; read without git."""
+    return long_windows_path(path) is not None and bool(
+        await asyncio.to_thread(_windows_path_refusal, path)
+    )
+
+
+async def refuse_a_long_repo_path(
+    path: str, *, kept: bool = False, planned: bool = True, no_worktree: bool = False
+) -> None:
+    """Refuse *path* as a first start would; *no_worktree* (a retry) also where git reads it.
+
+    *kept*: the check stopped the run at a long repository (``Project.progress_kept``). It
+    is refused before any reset with no planned steps, and with no long repository at its
+    folder now (the repository moved, with or without its folder)."""
+    if kept and not planned:
+        raise ValueError(
+            "This run has no planned steps, so a restart or retry has nothing to run. "
+            "Start the spec again, from the repository's new location if you moved it."
+        )
+    long_repo = await is_a_long_repo_path(path)
+    if kept and not long_repo:
+        raise ValueError(
+            "This run's folder no longer holds its repository, so a restart or retry has "
+            "nowhere to run. Start a new run from its spec or plan, from the repository's new "
+            "location."
+        )
+    if long_repo and await _is_repo_or_refuse(path) and no_worktree:  # git reads it here
+        raise WorkspacePathTooLong(
+            "This run has no worktree of its own, so a retry would run it in your checkout; "
+            "the retry did not start. Start a new run from its spec or plan to give it its "
+            "own worktree."
+        )
+
+
 async def init_workspace(run: Project) -> None:
     """Set up git isolation for a run when the workspace is a git repo.
 
@@ -92,6 +223,7 @@ async def init_workspace(run: Project) -> None:
       control on a folder the user didn't set up as a repo is surprising. Git
       isolation (per-step commit / revert / diff-review) is simply disabled for
       the run via ``git_enabled = False``.
+    - **Windows repo at a long path**: :class:`WorkspacePathTooLong` (git cannot read it).
     """
     orig_dir = run.work_dir
     branch = _branch_name(run.task_id)
@@ -102,7 +234,7 @@ async def init_workspace(run: Project) -> None:
     # survive the failure with ``work_dir`` still naming that checkout.
     run.git_enabled = False
 
-    if not await _is_git_repo(orig_dir):
+    if not await _is_repo_or_refuse(orig_dir):
         # General coding task on a non-git folder — run directly in it, no git.
         return
 
@@ -203,7 +335,7 @@ async def mark_step_start(
     if not await on_run_branch(run):
         if stopping is None or not stopping():
             run.status = "failed"
-            run.error = f"Task {step.index} did not start. {_keep_off_branch(run)}"
+            run.error = f'{_RESTART} "{step.title}" did not start. {_keep_off_branch(run)}'
         return False
     step.start_tree = await snapshot(run)
     try:
@@ -229,6 +361,10 @@ async def on_run_branch(run: Project) -> bool:
     return head.strip() == f"refs/heads/{run.branch_name}"
 
 
+#: The next step a stopped run's error starts with: a restart runs every task again.
+_RESTART = "Restart this run to do its tasks again."
+
+
 def _keep_off_branch(run: Project) -> str:
     """What to say about a folder off the run's branch, and the mark that it is kept.
 
@@ -237,8 +373,8 @@ def _keep_off_branch(run: Project) -> str:
     """
     run.keep_worktree = True
     return (
-        "The run's folder is not on the run's git branch, or git could not tell, so what was "
-        f"made there is not in the result. It is in {run.worktree_path}"
+        f"Git did not find the run's folder on the branch {run.branch_name}. "
+        f"Work that is not on that branch is in {run.worktree_path}"
     )
 
 
@@ -257,7 +393,7 @@ async def left_run_branch(
         return True
     run.status = "failed"
     step.error = _keep_off_branch(run)
-    run.error = f"Task {step.index} failed: {step.error}"
+    run.error = f'{_RESTART} "{step.title}" failed. {step.error}'
     return True
 
 
@@ -1422,7 +1558,15 @@ async def _read_git_output(
     return output
 
 
+#: ``_probe_git_repo``'s answers: git's yes or no, the folder refused as cwd, or git missing.
+_REPO, _NOT_A_REPO, _NOT_A_CWD, _MISSING = "repo", "not-a-repo", "not-a-cwd", "missing"
+
+
 async def _is_git_repo(path: str) -> bool:
+    return await _probe_git_repo(path) == _REPO
+
+
+async def _probe_git_repo(path: str) -> str:
     # git runs against an agent-selected repo whose local hooks and config can
     # execute code, so route through the sandbox chokepoint (OS isolation +
     # credential-scrubbed env).
@@ -1440,8 +1584,8 @@ async def _is_git_repo(path: str) -> bool:
             env=env,
         )
         await _read_git_output(proc, probe, path)
-        return proc.returncode == 0
-    except (FileNotFoundError, NotADirectoryError):
+        return _REPO if proc.returncode == 0 else _NOT_A_REPO
+    except (FileNotFoundError, NotADirectoryError) as exc:
         # Something in the invocation is NOT THERE, which is genuinely
         # answerable as "no git repo here": either no ``git`` binary on the
         # host (the task runner is git-optional, so such a host simply has no
@@ -1459,7 +1603,7 @@ async def _is_git_repo(path: str) -> bool:
         # against the user's own checkout with no worktree isolation and no
         # per-step commits. Those must propagate and fail the run instead.
         logger.debug("git unavailable for %s; treating as non-git", path, exc_info=True)
-        return False
+        return _NOT_A_CWD if isinstance(exc, NotADirectoryError) else _MISSING
     finally:
         if cleanup:
             await remove_files(cleanup)

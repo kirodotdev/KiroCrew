@@ -148,6 +148,7 @@ def mark_child_call_finished(
     activity.tool_output = result.tool_output
     activity.hook_tool_output = result.hook_tool_output
     activity.hook_tool_output_cut = result.hook_tool_output_cut
+    activity.tool_output_dropped = result.tool_output_dropped
     activity.is_shell = bool(result.is_shell or handle._tool_call_is_shell.get(key))
     activity.tool_name = result.tool_name or handle._tool_call_tool_name.get(key, "")
     activity.mcp_server_name = result.mcp_server_name or handle._tool_call_mcp_server.get(key, "")

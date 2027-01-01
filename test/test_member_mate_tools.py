@@ -123,7 +123,7 @@ def test_the_goal_nudges_follow_the_tools() -> None:
     rec = {"goals": [GOAL], "key_results": [], "schedules": {}}
     assert "set_key_results" in goal_setup.kickoff_prompt(rec, "g1")
     bare = goal_setup.kickoff_prompt(rec, "g1", has_mate_tools=False)
-    assert bare is not None and "set_key_results" not in bare and "Goals tab" in bare
+    assert bare is not None and "set_key_results" not in bare and "KAS as Agent harness" in bare
     krs = {**rec, "key_results": [{"id": "k1", "text": "notes out", "goal_ids": ["g1"]}]}
     assert "set_check_ins" in goal_setup.milestones_prompt(krs)
     off = goal_setup.milestones_prompt(krs, has_mate_tools=False)

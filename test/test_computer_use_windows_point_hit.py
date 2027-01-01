@@ -16,6 +16,7 @@ the one cache request the hit test registers:
 * every native failure refuses by name with nothing leaked;
 * the answer is in the snapshot's terms (the clipped title, the window-local frame,
   the floor pixel, the enabled state);
+* what a button with no word in its name says of itself, read live;
 * the check at the press (same, different, failed, and the climb's own refusal), and
   its own text for a different control, naming both;
 * a window that does not answer, and a hit test, parent read or comparison that times
@@ -27,7 +28,7 @@ from __future__ import annotations
 
 import ctypes
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterator
 
 import pytest
@@ -46,6 +47,7 @@ _APP = AppRef(name="files", pid=7, bundle_id="files.exe", window_id=0x51, window
 _ORIGIN = (100.0, 50.0, 800.0, 600.0)
 _POINT = (150.0, 80.0)
 _E_FAIL = -2147467259
+_E_INVALIDARG = -2147024809
 
 
 @dataclass(eq=False)
@@ -61,6 +63,8 @@ class _Node:
     parent: "_Node | None" = None
     #: What ``GetParentElementBuildCache`` answers from this element.
     parent_hr: int = ffi.S_OK
+    #: What a live read of each property answers. Without one the system does not know it.
+    says: "dict[int, Any]" = field(default_factory=dict)
 
 
 def _chain(*nodes: _Node) -> _Node:
@@ -93,6 +97,7 @@ class _FakeCom:
         self.compare_hr = ffi.S_OK
         self.points: list[tuple[int, int]] = []
         self.parents_read: list[str] = []
+        self.read_live: list[int] = []
         self.compared: list[tuple[_Node, _Node]] = []
         self.caches: list[tuple[tuple[int, ...], int]] = []
         self.on_parent: Any = None
@@ -196,6 +201,13 @@ class _FakeCom:
             ffi.UIA_IsControlElementPropertyId: node.control,
         }[prop_id]
 
+    def prop_value_ex(self, element: Any, prop_id: int) -> "tuple[int, int, Any]":
+        says = self.node_of(element).says
+        self.read_live.append(prop_id)
+        if prop_id not in says:
+            return _E_INVALIDARG, 0, None
+        return ffi.S_OK, 0, says[prop_id]
+
 
 @pytest.fixture
 def com(monkeypatch: pytest.MonkeyPatch) -> _FakeCom:
@@ -215,6 +227,7 @@ def com(monkeypatch: pytest.MonkeyPatch) -> _FakeCom:
 
     monkeypatch.setattr(ffi, "vcall", fake.vcall)
     monkeypatch.setattr(ffi, "cached_prop", fake.cached_prop)
+    monkeypatch.setattr(ffi, "prop_value_ex", fake.prop_value_ex)
     monkeypatch.setattr(ffi, "create_cache_request", fake.cache_request)
 
     @contextmanager
@@ -319,6 +332,64 @@ class TestTheClimbFindsTheNearestControl:
         com.at = _chain(_Node("Edit", "a.txt"), _Node("ListItem", "a.txt"), _Node("Window"))
         _hit(com)
         assert com.calls and all(depth > 0 for _iface, _method, depth in com.calls)
+
+
+_HELP, _FULL = ffi.UIA_HelpTextPropertyId, ffi.UIA_FullDescriptionPropertyId
+
+
+class TestWhatAnIconSaysItDoes:
+    """Its help text, or else its description, is told beside its name, which stays as it was read."""
+
+    def test_the_ids_are_the_ones_of_the_system(self) -> None:
+        assert (_HELP, _FULL) == (30013, 30159)
+
+    @pytest.mark.parametrize("name", ["", "\u27a4", "\ue724"], ids=["none", "arrow", "icon font"])
+    @pytest.mark.parametrize(
+        ("says", "told"),
+        [
+            ({_HELP: "Send"}, ("Send",)),
+            ({_HELP: "", _FULL: "Send"}, ("Send",)),
+            ({_HELP: "\ue724", _FULL: "Send"}, ("Send",)),
+            ({_HELP: ctypes.c_void_p(1), _FULL: None}, ()),
+            ({}, ()),
+        ],
+        ids=["help", "description", "a sign as help", "not supported", "not known to the system"],
+    )
+    def test_a_button_with_no_word_in_its_name_is_told_by_them(
+        self,
+        com: _FakeCom,
+        clock: Any,
+        name: str,
+        says: "dict[int, Any]",
+        told: "tuple[str, ...]",
+    ) -> None:
+        button = _Node("Button", name, says=says)
+        com.at = _chain(_Node("Image", "plane"), button, _Node("Window"))
+        assert _hit(com) == replace(_found(button), texts=told)
+
+    def test_beside_a_word_for_it_the_rest_is_not_read(self, com: _FakeCom, clock: Any) -> None:
+        """A tooltip tells of more than the press."""
+        more = "See how it looks before you send it."
+        named = _Node("Button", "Preview", says={_HELP: more})
+        com.at = _chain(named, _Node("Window"))
+        assert _hit(com) == _found(named)
+        assert com.read_live == []
+        icon = _Node("Button", "\ue724", says={_HELP: "Preview", _FULL: more})
+        com.at = _chain(icon, _Node("Window"))
+        assert _hit(com) == replace(_found(icon), texts=("Preview",))
+        assert com.read_live == [_HELP]
+
+    def test_one_that_does_not_answer_in_time_refuses_the_click(
+        self, com: _FakeCom, clock: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def late(element: Any, prop_id: int) -> Any:
+            raise ffi.UiaTimedOut("a property read")
+
+        monkeypatch.setattr(ffi, "prop_value_ex", late)
+        com.at = _chain(_Node("Button"), _Node("Window"))
+        with pytest.raises(stuck_windows.WindowNotResponding):
+            _hit(com)
+        assert com.leaked() == []
 
 
 class TestTheStopSet:

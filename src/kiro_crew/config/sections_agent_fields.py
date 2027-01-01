@@ -197,7 +197,7 @@ KAS_API_KEY_HELP = {
         "answers for the key (otherwise it says Kiro Crew is running on a key and "
         "shows none); 'kirocrew kas whoami' still reports no Kiro Crew sign-in and "
         "names the key. Sign out does not turn the key off: set "
-        "this to false and restart to stop using it, or use Remove key on "
+        "this to false to stop using it, or use Remove key on "
         "Settings > Kiro account, which also takes a key saved there out of the "
         "data home's .env."
     ),
@@ -285,7 +285,9 @@ def normalize_agent_model(model: object) -> str:
 # sub-agent work pins it here without changing the interactive chat default.
 # ``subagent_light`` is the tier a spawn marked ``light`` takes while
 # ``agent.subagent_light_tier`` is on. ``optimizer`` is what Optimize prompt runs
-# on; unset, it follows the background role.
+# on; unset, it follows the background role. ``ask_panel`` is what a new Ask Kiro Crew
+# chat starts on; unset, that is the shipped preference where the account is offered it
+# (``dashboard.desktop_chat_defaults``), so here alone "auto" is a choice and is kept.
 #
 # The kinds of work a caller may name on a spawn (``spawn_run`` / ``POST /api/spawn``
 # ``task_kind``). Each kind is a sub-agent role of its own, ``subagent_<kind>``, so
@@ -302,7 +304,10 @@ ROLE_MODEL_KEYS: tuple[str, ...] = (
     "subagent_light",
     *(f"subagent_{_kind}" for _kind in TASK_KINDS),
     "optimizer",
+    "ask_panel",
 )
+#: The role whose unset value is not Auto, so that a chosen Auto has to be told apart.
+ASK_PANEL_ROLE = "ask_panel"
 
 
 # The effort a turn in a Bot's own chat runs at when no person sent it (a worker
@@ -347,7 +352,8 @@ def coerce_role_models(raw: object) -> dict[str, str]:
     :func:`normalize_agent_model`, so an ``"auto"`` or non-string entry collapses
     to ``""`` ("inherit the next tier down"). Empty results are dropped so the
     stored map only ever carries real pins — a role absent from the map and a
-    role explicitly set to ``"auto"`` behave identically (both inherit).
+    role explicitly set to ``"auto"`` behave identically (both inherit). Not so for
+    :data:`ASK_PANEL_ROLE`, whose ``"auto"`` is kept.
     """
     if not isinstance(raw, dict):
         return {}
@@ -356,6 +362,9 @@ def coerce_role_models(raw: object) -> dict[str, str]:
         val = normalize_agent_model(raw.get(role))
         if val:
             out[role] = val
+    chosen = raw.get(ASK_PANEL_ROLE)
+    if isinstance(chosen, str) and chosen.strip() == DEFAULT_MODEL:
+        out[ASK_PANEL_ROLE] = DEFAULT_MODEL
     return out
 
 
@@ -1146,3 +1155,16 @@ def validate_acp_failover(value: object) -> dict:
     if unusable:
         raise ValueError(f"chain names {unusable}, which cannot be selected here")
     return dict(value)
+
+
+#: ``agent.request_limit_gate`` (``acp/request_limit_gate.py``).
+REQUEST_LIMIT_GATE_HELP = (
+    "Makes all your chats and agents wait together when Kiro limits how fast "
+    "you send requests, so a chat waits and goes on instead of stopping on an "
+    "error. Your own messages go first."
+)
+#: ``agent.request_limit_wait_secs``.
+REQUEST_LIMIT_WAIT_HELP = (
+    "How long a chat keeps waiting and trying again before it stops and offers "
+    "Resume. Used only while Kiro Request Limit Gate is on."
+)

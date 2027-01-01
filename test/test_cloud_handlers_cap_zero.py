@@ -1,5 +1,5 @@
 """The cloud preflight's 503 body for a host whose user-namespace cap reads as 0,
-and for one whose AppArmor setting stops the sandbox."""
+and for one whose AppArmor setting stops the sandbox, on the machine or in a container."""
 
 from __future__ import annotations
 
@@ -92,4 +92,27 @@ class TestPreflightAppArmorRefusal:
         assert body.get("fix_command") == command
         assert f"Run `{command}`" in body["error"]
         assert "kirocrew doctor" not in body["error"]
+        assert "credentials were not checked" in body["error"]
+
+    async def test_preflight_in_a_container_points_to_the_fix_on_its_host(
+        self, tmp_path, monkeypatch
+    ):
+        """No command on this machine lifts the host's restriction, so none is offered."""
+        from kiro_crew import sandbox
+
+        def _refused(p, r):
+            raise sandbox.SandboxUnavailableError(
+                "refused", kind="no_backend", detail="probe", remedy="container_apparmor_userns"
+            )
+
+        monkeypatch.setattr(hc.iam, "reachability_check", _refused)
+        resp = await hc.api_cloud_preflight(
+            _req("GET", "/api/cloud/preflight", state=_state(tmp_path))
+        )
+        assert resp.status == 503
+        body = _body(resp)
+        assert body["remedy"] == "container_apparmor_userns"
+        assert body["fix_command"] is None
+        assert "docker.md#hosts-that-restrict-user-namespaces" in body["error"]
+        assert "service install" not in body["error"]
         assert "credentials were not checked" in body["error"]

@@ -58,6 +58,7 @@ from kiro_crew.hooks import (
 )
 from kiro_crew.late_approvals import LateApprovals
 from kiro_crew.llm_helpers import (
+    acp_error_needs_sign_in,
     provider_last_turn_usage,
     record_interaction_event,
     stream_and_collect_json,
@@ -92,6 +93,7 @@ from kiro_crew.sandbox import (
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 from kiro_crew.session_allocation_parts.errors import TaskSessionModelError
+from kiro_crew.session_compaction_kept_session import task_compaction_outcome
 from kiro_crew.session_directive import strip_quoted_markers
 from kiro_crew.task_error_fingerprint import _error_fingerprint
 from kiro_crew.task_model_retry import passes_with_time, retried_when_throttled
@@ -445,7 +447,6 @@ async def execute_single_task(
                 commit_failed = True
                 logger.debug("Git commit failed for task %d", task.index, exc_info=True)
 
-        judged = await git_coord.snapshot(run, task.commit_sha) if run.branch_name else ""
         # Passed only when set, so the common call keeps its existing shape.
         _review_kw = {"commit_failed": True} if commit_failed else {}
         review_ok = await self_review(
@@ -461,9 +462,6 @@ async def execute_single_task(
             success, review_unverified = False, True  # the review's own commands did it
         elif not review_ok:
             undone = False
-            # The review's own commands can change files, and a reset takes only some of that
-            # back: then no comparison tells whether the re-run made the rejected files again.
-            left = await git_coord.snapshot(run) if run.branch_name else ""
             if committed and run.branch_name:
                 try:
                     undone = await git_coord.revert_step(run, task)
@@ -471,7 +469,6 @@ async def execute_single_task(
                     logger.debug("Git revert before retry failed", exc_info=True)
             hint = task.resume_hint = rejected_step_hint(task.error, undone=undone)
             task.status = TaskStatus.FAILED
-            before = await git_coord.snapshot(run) if run.branch_name else ""
             success = await execute_task(
                 run,
                 task,
@@ -490,25 +487,32 @@ async def execute_single_task(
                 task.status = TaskStatus.REVIEWING
                 if await git_coord.left_run_branch(run, task, stopping):
                     success, review_unverified = False, True
-            if success and run.branch_name:
+            if success:
                 again = ""
-                try:
-                    again = await git_coord.commit_step(run, task)
-                except Exception:
-                    pass
-                if left != judged or await git_coord.re_run_needs_review(
-                    run, task, judged, left, before
-                ):
-                    # Rejected, and the re-run may still lack the work: it passes only when
-                    # the reviewer finds the task done in the files as they are.
-                    success = await self_review(
-                        run, task, sessions, agent, session_key, ctx=ctx, need_verdict=True
-                    )
-                    if not success:
-                        if again:  # this commit stays, so its changes are not gone
-                            hint = rejected_step_hint(task.error)
-                        task.status, task.resume_hint = TaskStatus.FAILED, hint
-                        review_unverified = task.error.startswith(_REVIEW_UNVERIFIED)
+                _review_kw = {}
+                if run.branch_name:
+                    try:
+                        again = await git_coord.commit_step(run, task)
+                    except Exception:
+                        _review_kw = {"commit_failed": True}  # no diff will show its files
+                # Rejected once, so it passes only on a clear verdict. Changed files do not
+                # show that the re-run succeeded: its report can still say that it failed.
+                task.status = TaskStatus.REVIEWING
+                success = await self_review(
+                    run,
+                    task,
+                    sessions,
+                    agent,
+                    session_key,
+                    ctx=ctx,
+                    need_verdict=True,
+                    **_review_kw,
+                )
+                if not success:
+                    if again or not run.branch_name:  # its changes are not gone
+                        hint = rejected_step_hint(task.error)
+                    task.status, task.resume_hint = TaskStatus.FAILED, hint
+                    review_unverified = task.error.startswith(_REVIEW_UNVERIFIED)
 
     if success:
         task.status = TaskStatus.PASSED
@@ -1261,13 +1265,14 @@ async def execute_task(
                     compact_result = await client.wait_for_compaction(
                         timeout=sessions.compact_wait_budget_secs()
                     )
-                    if compact_result.get("type") == "completed":
+                    ended = task_compaction_outcome(client, compact_result, _MID_STREAM_COMPACT_PCT)
+                    if ended == "completed":
                         logger.info("Task %d: compaction succeeded", task.index)
                     else:
                         logger.warning(
                             "Task %d: compaction %s, resetting session",
                             task.index,
-                            compact_result.get("type", "unknown"),
+                            ended,
                         )
                         await sessions.reset(session_key)
                 except Exception:
@@ -1420,6 +1425,17 @@ async def execute_task(
             task.error = str(exc)
             logger.warning("Task %d attempt %d failed: %s", task.index, attempt, exc)
             await sessions.record_failure(session_key)
+            if acp_error_needs_sign_in(exc):
+                # Only a sign-in fixes it, so neither a re-prompt nor a re-plan (a
+                # turn on the same harness) can: the step and the run end on the
+                # sign-in message.
+                task.status = TaskStatus.FAILED
+                if run.status == "running":
+                    clean_err, _ = redact_exfiltration_urls(task.error)
+                    clean_err, _ = redact_credentials(clean_err)
+                    run.status = "failed"
+                    run.error = f"Task {task.index} failed: {clean_err}"
+                return False
 
             # A dependency error (a 429 with Retry-After, a 5xx, an auth
             # failure) is not a logic failure: the step parks in

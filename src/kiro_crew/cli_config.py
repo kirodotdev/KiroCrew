@@ -41,9 +41,13 @@ from kiro_crew.config.loader import (
 )
 from kiro_crew.config.paths import config_dir
 from kiro_crew.config.resolution import (
+    _RENAMED_KEY_SPELLINGS,
+    _RENAMED_KEYS_READ_AS_REAL_BOOL,
     _SECTION_KEYS_EMITTED_ELSEWHERE,
     _SECTION_KEYS_READ_FROM_THE_FILE,
     _deep_merge,
+    _overlay_under_current_names,
+    _reader_uses,
     drop_extra_section_keys,
     overlay_keys_not_in_effect,
 )
@@ -1157,20 +1161,17 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
                 print(f"✅ {key} removed — the current default now applies")
         if not removed:
             print("Nothing removed — the stored values changed since they were listed.")
-        # The schema's restart=True mark is the one statement of which fields a
-        # running gateway cannot adopt, so the restart hint names exactly those keys
+        # The schema's restart=True and part marks are the one statement of what a
+        # running gateway restarts for a field, so the notice names exactly those keys
         # -- and only where the effective value moved: an overlay-shadowed key runs
         # the same value after the edit as before it.
-        # Imported here: the schema builds the full registry at import time, which
-        # the listing and --keep paths never need.
-        from kiro_crew.config.schema import requires_restart
+        from kiro_crew.cli_config_restart_hint import names_a_restart, restart_notice
 
-        restart_bound = [key for key in removed if key not in overridden and requires_restart(key)]
-        if restart_bound:
-            print(
-                "\nRestart the gateway for a running instance to pick up: "
-                + ", ".join(restart_bound)
-            )
+        moved = [key for key in removed if key not in overridden and names_a_restart(key)]
+        if moved:
+            print()
+        for line in restart_notice(moved, command=False):
+            print(line)
         return
 
     if keeping:
@@ -1259,7 +1260,8 @@ def _read_overlay() -> dict:
         # ValueError covers malformed JSON and invalid UTF-8 alike; either way the
         # overlay is treated as carrying nothing.
         return {}
-    return raw if isinstance(raw, dict) else {}
+    # A renamed key counts under its current name, as the load merges it.
+    return _overlay_under_current_names(raw) if isinstance(raw, dict) else {}
 
 
 def _read_base() -> dict:
@@ -1272,7 +1274,7 @@ def _read_base() -> dict:
 
 
 def _overlay_shadowing_keys(
-    leaf_paths: list[tuple[str, ...]], overlay: dict | None = None
+    leaf_paths: list[tuple[str, ...]], overlay: dict | None = None, base: dict | None = None
 ) -> set[tuple[str, ...]]:
     """Return the overlay key paths that decide any of *leaf_paths* at load.
 
@@ -1286,17 +1288,36 @@ def _overlay_shadowing_keys(
     when the caller has read it.
     """
     raw = _read_overlay() if overlay is None else overlay
-    found = set()
-    for parts in leaf_paths:
+
+    def shadowing_key(parts: tuple[str, ...]) -> tuple[str, ...] | None:
+        if len(parts) >= 2:
+            section, written = parts[:2]
+            body = raw.get(section)
+            if isinstance(body, dict):
+                for current, older in _RENAMED_KEY_SPELLINGS.get(section, {}).items():
+                    spellings = (current, *older)
+                    if written not in spellings:
+                        continue
+                    stored = (base if base is not None else _read_base()).get(section)
+                    merged = {**stored, **body} if isinstance(stored, dict) else body
+                    real_bool = (section, current) in _RENAMED_KEYS_READ_AS_REAL_BOOL
+                    loaded = next(
+                        (s for s in spellings if _reader_uses(merged, s, real_bool)), None
+                    )
+                    if loaded is not None and loaded in body:
+                        return (section, loaded)
+                    # An unusable overlay value still replaces the base's at that key.
+                    return (section, written) if written in body else None
         cur: object = raw
         for i, part in enumerate(parts):
             if not isinstance(cur, dict) or part not in cur:
                 break
             cur = cur[part]
             if i == len(parts) - 1 or not isinstance(cur, dict):
-                found.add(parts[: i + 1])
-                break
-    return found
+                return parts[: i + 1]
+        return None
+
+    return {key for parts in leaf_paths if (key := shadowing_key(parts)) is not None}
 
 
 def _written_leaf_paths(key: str, value: object) -> list[tuple[str, ...]]:
@@ -1331,10 +1352,11 @@ def _written_leaves_overlay_decides(key: str, value: object) -> set[tuple[str, .
     """
     overlay = _read_overlay()
     depth = len(key.split("."))
-    not_in_effect = overlay_keys_not_in_effect(overlay, KiroCrewConfig, _read_base())
+    base = _read_base()
+    not_in_effect = overlay_keys_not_in_effect(overlay, KiroCrewConfig, base)
     return {
         path
-        for path in _overlay_shadowing_keys(_written_leaf_paths(key, value), overlay)
+        for path in _overlay_shadowing_keys(_written_leaf_paths(key, value), overlay, base)
         if not (_leaf_at(value, path[depth:]) == {} and isinstance(_leaf_at(overlay, path), dict))
         and not any(path[: len(root)] == root for root in not_in_effect)
     }
@@ -1363,11 +1385,17 @@ def _print_overlay_shadowed_keys(keys: list[str]) -> None:
     The overlay's value is not printed; ``config get`` shows what loads.
     """
     for key in keys:
+        section, _, spelling = key.partition(".")
+        command_key = key
+        for current, older in _RENAMED_KEY_SPELLINGS.get(section, {}).items():
+            if spelling in older:
+                command_key = f"{section}.{current}"
+                break
         print(
             f"⚠️  {key} is also set in config.local.json, which overrides config.json, "
             "so the value just saved does not apply until that key is removed there. "
-            f"`kirocrew config get {key}` shows the value that loads; "
-            f"`kirocrew config set --local {key} <value>` changes it.",
+            f"`kirocrew config get {command_key}` shows the value that loads; "
+            f"`kirocrew config set --local {command_key} <value>` changes it.",
             file=sys.stderr,
         )
 
@@ -1376,20 +1404,19 @@ def _print_restart_hint(
     moves: list[tuple[str, object, object]],
     base: bool = False,
 ) -> None:
-    """Say that a running gateway keeps the old value of the ``restart=True`` keys a set moved.
+    """Say what a running gateway restarts for the keys a set moved.
 
     *moves* holds one ``(key, before, after)`` per key the write replaced: one for a
-    keyed ``config set``, one per top-level key for a ``--file`` document. The config
-    watcher reloads such a key but no applier adopts it, so each leaf the
+    keyed ``config set``, one per top-level key for a ``--file`` document. A
+    ``restart=True`` key waits for a gateway restart and a key that restarts one part
+    alone restarts that part (``cli_config_restart_hint``), so each leaf the
     write set or dropped whose value moved and that the overlay does not shadow (a
     shadowed one never loads) is checked on its own, as ``config defaults --adopt``
     does per key. A leaf dropped from the overlay counts too: the base value it
     uncovers may differ. *base* marks a ``config.json`` write, whose leaves the
     overlay may shadow; each leaf, set or dropped, is checked against it on its own.
     """
-    # Imported here: the schema builds the full registry at import time, which
-    # the other config actions never need.
-    from kiro_crew.config.schema import requires_restart
+    from kiro_crew.cli_config_restart_hint import names_a_restart, restart_notice
 
     keys: list[str] = []
     for key, before, after in moves:
@@ -1405,14 +1432,10 @@ def _print_restart_hint(
             if _leaf_at(before, leaf[depth:]) == _leaf_at(after, leaf[depth:]):
                 continue
             dotted = _addressable_key(leaf)
-            if requires_restart(dotted) and dotted not in keys:
+            if names_a_restart(dotted) and dotted not in keys:
                 keys.append(dotted)
-    if keys:
-        print(
-            "Restart the gateway for a running instance to pick up: "
-            + ", ".join(keys)
-            + " (kirocrew restart)"
-        )
+    for line in restart_notice(keys):
+        print(line)
 
 
 def _loaded_at(key: str, overlay_value: object) -> object:

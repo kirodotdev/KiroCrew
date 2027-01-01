@@ -14,8 +14,9 @@ you changed.
 ## Commands
 
 ```bash
-npm run test              # test:website + test:electron (a jscpd pretest runs first)
-npm run test:website      # vitest run --coverage
+npx vitest run <files>    # the specs you name: what to run while you work
+npm run test              # CI's job: the full website suite + test:electron, jscpd first
+npm run test:website      # CI's job: vitest run --coverage over every spec
 npm run test:integration  # vitest run integration/   (the MSW suite only)
 npm run test:watch        # vitest, watch mode
 npm run test:electron     # the Electron node:test suite
@@ -26,6 +27,10 @@ npm run storybook         # component stories on http://127.0.0.1:6006 (loopback
 npm run build-storybook   # static build into storybook-static/ (gitignored)
 npx tsc -p tsconfig.app.json   # the real type check
 ```
+
+The full suite takes tens of CPU minutes and gigabytes of memory, so CI runs it. The
+[gate before you commit](../../AGENTS.md#the-gate-before-you-commit) runs the specs related
+to your diff, the type check, eslint and the bundle budgets.
 
 One trap worth knowing before you trust a green run:
 
@@ -203,10 +208,9 @@ runner the budgets were measured on, and uploads the JSON report as the
 Take new budgets from that report's per-run
 counts, not from a local run. Commits and renders depend on the host: a slower
 one batches more frames per commit and counts fewer, a faster one counts more.
-So the kirocrew-prepare-pr gate floor, which runs the benchmark when the diff
-touches the same inputs, passes `--fail-on dispatches,selectorCalls`. Those two
-follow the frames sent, so they mean the same on any host; commits and renders
-are printed as report only. A counter listed in a scenario's
+So the pre-push gate leaves the benchmark to CI. To compare two local runs, pass
+`--fail-on dispatches,selectorCalls`: those two follow the frames sent, so they mean the
+same on any host, and commits and renders are printed as report only. A counter listed in a scenario's
 `report` array varies between runs on the runner by more than the tolerance; it
 is printed but never fails the job. Today that is `s1x5` selector calls, which
 follow how the five streams' frames batch into dispatches, and `s2` dispatches and
@@ -550,7 +554,9 @@ one is a rule:
   than a second in 3 of 5 runs. The same for `PierreWorkspaceTree`'s `@pierre/trees`
   chunk. When the element you query sits behind a dynamic import, pass an explicit
   timeout (`{ timeout: 5000 }`) **and say which lazy boundary it is waiting for** in a
-  comment, so the next reader knows the wait is a chunk load and not a guess.
+  comment, so the next reader knows the wait is a chunk load and not a guess. Preload the chunk in
+  `beforeAll` too, and keep the timeout: see "A first `findBy` on a `React.lazy` chunk" in
+  [the testing spec](../../docs/system-specs/common/testing-conventions.md).
 - **Expensive engines built per test hit the 15s `testTimeout`.**
   `approvalOneShotDecisionRule.test.ts` constructed a new `ESLint` instance — which
   re-parses `eslint.config.js` and the whole plugin graph — inside `lint()`, for 17

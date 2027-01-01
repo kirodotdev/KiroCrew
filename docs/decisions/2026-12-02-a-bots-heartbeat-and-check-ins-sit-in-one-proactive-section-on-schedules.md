@@ -1,5 +1,6 @@
 # A Bot's Heartbeat and goal check-ins sit in one Proactive section on its Schedules tab
 
+Summary: On a Bot's Profile card, one **Proactive** section on the Schedules tab holds the Heartbeat, the three goal check-ins (with their switches and pickers) and the patrol row; the Goals tab has no Check-ins card or page; same storage and route, a check-in still needs a goal (supersedes the Goals-tab check-ins of the 2026-10-22 entry and the "On its own" header of the 2026-10-23 entry).
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-12-02
 Supersedes: 2026-10-22-heartbeat-is-a-schedules-tab-row-not-a-goals-check-in.md

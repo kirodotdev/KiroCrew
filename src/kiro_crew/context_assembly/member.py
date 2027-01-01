@@ -856,6 +856,7 @@ def build_v2_essentials(
         render_essentials,
     )
     from kiro_crew.memory import _DEFAULT_PREFERENCES, _DEFAULT_PROJECTS
+    from kiro_crew.steering_selection import message_paths
 
     owner, template = member_context_identity(member, member_is_id=member_is_id)
     template = member_template or template
@@ -968,8 +969,17 @@ def build_v2_essentials(
                 raise MemberEssentialContextError(
                     f"Essential source {source}: changed during preparation"
                 )
+            # A pointer wins over the other template's body, whose template lacked the longer
+            # name the message spells; a core body, such as a persona file, stays beside it.
+            guide = source.removesuffix("#selection")
+            if guide not in core_sources:
+                if source == guide and f"{guide}#selection" in sources:
+                    continue
+                if source != guide:
+                    sources.pop(guide, None)
             sources[source] = body
         documents = list(sources.items())
+    message_paths.cache_clear()  # every guide has read the message: keep none of it
     # A guide Claude Code loads itself from ``~/.claude/rules`` would reach
     # the member twice. A validation pass keeps it, as it keeps inheritance.
     if profile_overrides is None and include_project:
@@ -1132,7 +1142,7 @@ def build_v2_essentials(
     return envelope
 
 
-def operating_mode_block(agent_label: str, *, ledger: bool = False) -> str:
+def operating_mode_block(agent_label: str, *, ledger: bool = False, one_call: bool = True) -> str:
     """The ``[CREW MEMBER OPERATING MODE]`` block for a member's pinned DM session.
 
     The member is a CONTROLLER: its DM thread stays the identity/management loop
@@ -1147,7 +1157,8 @@ def operating_mode_block(agent_label: str, *, ledger: bool = False) -> str:
     the crewmate: only then is ``conductor.patrol`` appended, which teaches the
     record-create-bind-seed dispatch for tracked work and the gated
     ``watch="work-ledger"`` patrol with its renewal. Without it the worker report
-    is the patrol and no loop is armed.
+    is the patrol and no loop is armed. *one_call* is :func:`dispatches_in_one_call`
+    (:func:`ledger_rules_block`).
     """
     # The label is the crewmate's config key, a user-written payload: scrub it the
     # way build_member_section scrubs it for [MEMBER IDENTITY], so both blocks
@@ -1156,8 +1167,29 @@ def operating_mode_block(agent_label: str, *, ledger: bool = False) -> str:
         "conductor.operating_mode", agent_label=_markers._scrub_member_payload(agent_label)
     )
     if ledger:
-        block += ledger_rules_block("conductor.patrol")
+        block += ledger_rules_block("conductor.patrol", one_call=one_call)
     return block
+
+
+def dispatches_in_one_call(record: Any) -> bool:
+    """Whether Bot *record*'s chats are taught one ``work_dispatch`` call per item.
+
+    Only while its approval mode is ``trust`` (an unset mode opens in trust) after
+    the approval-modes policy's clamp, as the thread's seed applies it:
+    ``work_dispatch`` is in no Bot grant, so in any other mode each call waits for
+    an approval, while the four calls it replaces are pre-approved. Read when the
+    prompt renders, so a later change takes effect at the next session start or
+    compaction. shortcut: the Profile mode, not a chat's own later mode or one
+    turn's grant; a per-turn choice needs a per-turn prompt part.
+    """
+    from kiro_crew.approval_mode_policy import clamp_session_mode
+    from kiro_crew.config.sections_agent_fields import (
+        MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE,
+        coerce_member_approval_mode,
+    )
+
+    mode = coerce_member_approval_mode(getattr(record, "approval_mode", ""))
+    return clamp_session_mode(mode or MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE) == "trust"
 
 
 def operating_mode_part(
@@ -1189,11 +1221,16 @@ def operating_mode_part(
     crewmate = crewmate_for_session(cfg, session_key)
     if not ctx._member_dispatch_held(dispatch_mounted, cfg, crewmate):
         return ""
-    ledger = binding_has_ledger_tools(cfg.agents.get(crewmate))
-    return operating_mode_block(crewmate or agent_label, ledger=ledger)
+    record = cfg.agents.get(crewmate)
+    ledger = binding_has_ledger_tools(record)
+    return operating_mode_block(
+        crewmate or agent_label,
+        ledger=ledger,
+        one_call=ledger and dispatches_in_one_call(record),
+    )
 
 
-def ledger_rules_block(key: str) -> str:
+def ledger_rules_block(key: str, *, one_call: bool = True) -> str:
     """Crewmate piece *key* with each placeholder filled by the ledger-conductor rule
     of that name (``agent_parts/spec_prompts.py`` ``_LEDGER_CONDUCTOR_RULES``).
 
@@ -1201,13 +1238,16 @@ def ledger_rules_block(key: str) -> str:
     well, so a rule both conductors carry cannot drift between them. A placeholder
     that names no rule raises ``KeyError``, so a renamed rule fails at the first
     render rather than reaching a crewmate as a hole. The charter's own outer
-    spacing is stripped; the piece lays its rules out itself.
+    spacing is stripped; the piece lays its rules out itself. Without *one_call*
+    the ``dispatch_in_one_call`` rule gives way to ``conductor.four_calls``.
     """
     from kiro_crew import agent as agent_mod
     from kiro_crew import crewmate_prompts
 
-    rules = agent_mod._LEDGER_CONDUCTOR_RULES
-    return _fill(key, **{name: rules[name].strip() for name in crewmate_prompts.placeholders(key)})
+    rules = {name: text.strip() for name, text in agent_mod._LEDGER_CONDUCTOR_RULES.items()}
+    if not one_call:
+        rules["dispatch_in_one_call"] = _prompt("conductor.four_calls")
+    return _fill(key, **{name: rules[name] for name in crewmate_prompts.placeholders(key)})
 
 
 def resolve_turn_owner(

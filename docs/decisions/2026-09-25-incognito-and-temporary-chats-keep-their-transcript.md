@@ -1,5 +1,6 @@
 # Incognito and Temporary chats keep their transcript in History; the modes promise "learn nothing", not "leave no disk record"
 
+Summary: Incognito and Temporary chats keep their transcript in History; the modes promise "learn nothing", not "leave no disk record".
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-09-25
 

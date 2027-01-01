@@ -1,5 +1,6 @@
 ---
 title: Work ledger caps a goal's open items, and its item total becomes an advisory line
+summary: "Accepted 2026-10-12 by the maintainer (iamwhatever): a hard cap on open items per goal board. §3 shipped in [#19338](https://github.com/kirodotdev/KiroCrew/pull/19338) (`ca4f7989dd`). Amended 2026-11-13 by the repository owner (§7), reversing the earlier ruling that kept 6: the default `concurrency_cap` becomes `MAX_ITEMS_PER_CONDUCTOR` (32), the field stays for a bound the user sets, the refusal says wait for a seat, and `resource_status` decides each wave in both the Ultra Mode and Bot conductor rules. §7 shipped in [#36312](https://github.com/kirodotdev/KiroCrew/pull/36312) (`f7a4bd5aa3`); it relies on [rfc-work-ledger-resource-pressure.md](rfc-work-ledger-resource-pressure.md). Re-audited 2026-11-14 against `e51c773a0c`: `DEFAULT_GOAL_CONCURRENCY_CAP = MAX_ITEMS_PER_CONDUCTOR` in `src/kiro_crew/work_ledger_records.py`, checked in `_admit_create_locked` in `src/kiro_crew/work_ledger_writes.py`"
 status: implemented
 author: kirocrew agent session, directed by iamwhatever
 created: 2026-10-12

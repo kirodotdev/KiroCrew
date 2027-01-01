@@ -329,7 +329,7 @@ describe('the card\'s faces', () => {
     expect(link).toHaveTextContent(/^Allow screenshots in Settings$/)
     const to = new URL(link.getAttribute('href')!, 'http://x')
     expect(to.pathname).toBe('/settings/computer-use')
-    // The setup's own switch, never the page's "Attach screenshots" (`DesktopAgentCard.test.tsx`
+    // The setup's own switch, never the page's "Automatic screenshots in chats" (`DesktopAgentCard.test.tsx`
     // holds the anchor to that row, `useSettingHighlight.test.ts` waits for it to mount).
     expect(to.searchParams.get('highlight')).toBe(`key:${DESKTOP_AGENT_SCREENSHOTS_HIGHLIGHT_ANCHOR}`)
   })

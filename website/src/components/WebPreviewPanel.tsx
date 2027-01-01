@@ -40,7 +40,7 @@ export {
  * live preview of a dev server the user runs locally, in a sandboxed iframe.
  *
  * It opens ONLY the origins listed in `dashboard.browser_local_origins`
- * (Settings -> Browser -> Local preview). A loopback address outside the list is
+ * (Settings -> Browser -> More -> Local addresses). A loopback address outside the list is
  * answered with a one-click "Allow" that adds it; an outside URL is answered with
  * "Open this in your Chrome, or ask Kiro" — the agent's browser is the live card
  * in the chat (RFC browser-live-harness), and the agent never drives this tab.

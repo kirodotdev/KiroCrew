@@ -1,5 +1,6 @@
 ---
 title: Record each MCP server Kiro Crew withholds from a bot's worker session
+summary: "Accepted 2026-12-08 by bolichen97 on #48612. Nothing built; it changes no code. Answers [#48504](https://github.com/kirodotdev/KiroCrew/issues/48504). Verified at `c6372abb8e`: a bot's capability surfaces (`mate_capability_catalog.worker_has`, `dispatch_summary`) read only the worker spec, and the KAS projection's withhold decisions (`kas_agents_mcp_servers.py` registry, scope mute, closed `spec_gate`, insecure url; withdrawn worker stubs) reach the session MCP report nowhere. Proposes a `withheld` bucket in `McpSessionReport` written at each definite drop point after `begin_session`, read by the three surfaces through `session_unusable`, which also starts reading the host's `registry_dropped` and `disabled` states; Phase 1 KAS, Phase 2 Claude, Codex, Pi. Replaces the absence-reading approach of [#48505](https://github.com/kirodotdev/KiroCrew/pull/48505)."
 status: accepted
 author: buluoray
 created: 2026-12-07
