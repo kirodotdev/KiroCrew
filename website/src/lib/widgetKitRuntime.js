@@ -65,6 +65,17 @@
         n.setAttribute('stroke', t.line)
         n.setAttribute('stroke-opacity', '1')
       })
+      // Labels keep Plot's text colour for small-text contrast. Only default
+      // ticks are dimmed; explicit axis paint and plot styles belong to the caller.
+      if (typeof o.style !== 'string' && o.style.color === t.text) {
+        el.querySelectorAll('[aria-label$="-axis tick"]').forEach(function (n) {
+          var stroke = n.style.stroke || n.getAttribute('stroke')
+          if ((!stroke || /^(currentcolor|inherit)$/i.test(stroke)) && !n.style.color) {
+            if (n.style.stroke) n.style.stroke = t.dim
+            else n.setAttribute('stroke', t.dim)
+          }
+        })
+      }
     }
     draw()
     if (previous && previous.observer) previous.observer.disconnect()

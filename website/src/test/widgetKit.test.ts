@@ -83,6 +83,19 @@ describe('widget kit', () => {
     expect(selectors.filter(selector => !selector.startsWith('.kc'))).toEqual([])
   })
 
+  it('outlines nested neutral cards and inactive flow nodes on the base fill', () => {
+    const css = WIDGET_KIT_ASSETS.css
+    const rule = (selector: string) => css.split(`${selector} {`)[1].split('}')[0]
+    const card = rule('.kc :is(.card, .canvas) :where(.card:not(.framed, .ok, .warn, .danger, .accent))')
+    const node = rule('.kc :is(.card, .canvas) .flow > .node:not(.active)')
+    for (const edge of [card, node]) expect(edge.trim()).toBe('box-shadow: var(--ring);')
+    expect(rule('.kc .card')).toContain('background: var(--surface-1);')
+    expect(rule('.kc .flow > .node')).toContain('background: var(--surface-1);')
+    // Controls inside keep one fill and one label colour in every container.
+    expect(css).not.toMatch(/--control-|--surface-3/)
+    expect(rule('.kc .btn')).toContain('background: var(--surface-2); color: var(--text);')
+  })
+
   it('finds the root class as a whole word in any class attribute form', () => {
     expect(htmlUsesKit('<div class="kc">')).toBe(true)
     expect(htmlUsesKit('<div class="page kc wide">')).toBe(true)

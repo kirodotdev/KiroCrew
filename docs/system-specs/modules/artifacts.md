@@ -2804,7 +2804,12 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   `KC.chart`, `KC.bind`, `[data-tooltip]`, `[data-tabs]`, `[data-stepper]`) as a
   host script ahead of the fragment. Opt-in requires a case-sensitive `kc` class
   token on a parsed element, not text in a markup example. List rows use
-  `.list-row`, without overriding Tailwind display utilities. Tooltips support
+  `.list-row`, without overriding Tailwind display utilities. A neutral card
+  inside a card or canvas, and an inactive flow node there, keep the base fill
+  and show their edge with a 1px ring, so the controls inside keep their colours.
+  `KC.chart` keeps default axis labels in the plot text colour for small-text
+  contrast and dims only default tick strokes. Explicit axis paint and plot
+  colours remain the caller's. Tooltips support
   hover and keyboard focus inside the kit root. Tabs and steppers can occupy
   the root itself. The runtime sends nothing to the parent,
   stores nothing and fetches nothing; the frame's own height reporter sizes it.

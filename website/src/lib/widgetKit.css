@@ -28,7 +28,9 @@
     --ring: 0 0 0 1px var(--line-strong);
     --surface-1: color-mix(in oklab, var(--text) 4.5%, var(--bg));
     --surface-2: color-mix(in oklab, var(--text) 9%, var(--bg));
-    --dim: color-mix(in oklab, var(--text) 62%, var(--bg));
+    /* Secondary text: 3:1 or more on the page and both surfaces in every built-in
+     * palette, the bar the widgets lint holds (solarized dark is the tightest). */
+    --dim: color-mix(in oklab, var(--text) 77%, var(--bg));
     /* The unfilled part of a slider track: dark enough to read against a card. */
     --track: color-mix(in oklab, var(--text) 26%, var(--bg));
     /* Chart series: the accent, then hues rotated from it (follows any theme). */
@@ -58,6 +60,8 @@
   .kc .lead { font-size: 16px; color: var(--dim); }
   .kc .header { display: flex; flex-direction: column; gap: 6px; }
   .kc .eyebrow { font-size: var(--fs-xs); font-weight: 650; text-transform: uppercase; color: var(--accent); }
+  /* An id, hash or path keeps its case. */
+  .kc .eyebrow :is(.mono, code, kbd, samp) { text-transform: none; }
   .kc :is(small, .small) { font-size: var(--fs-sm); }
   .kc .muted { color: var(--dim); }
   .kc :is(.mono, code, kbd, pre) { font-family: var(--font-mono); }
@@ -85,6 +89,8 @@
 
   /* ---------- surfaces ---------- */
   .kc .card { background: var(--surface-1); color: var(--text); border-radius: var(--r-lg); padding: 18px 20px; min-width: 0; }
+  /* A neutral card inside a card or canvas keeps its fill and shows its edge. */
+  .kc :is(.card, .canvas) :where(.card:not(.framed, .ok, .warn, .danger, .accent)) { box-shadow: var(--ring); }
   .kc .card.framed { background: var(--card); color: var(--card-fg); box-shadow: var(--ring); }
   .kc .card.ok { background: var(--ok-subtle); }
   .kc .card.warn { background: var(--warn-subtle); }
@@ -165,6 +171,7 @@
   .kc .flow { display: flex; align-items: stretch; gap: var(--s2); flex-wrap: wrap; }
   .kc .flow > .node { flex: 1 1 110px; background: var(--surface-1); border-radius: var(--r); padding: var(--s3); text-align: center; font-size: var(--fs-sm); }
   .kc .flow > .node strong { display: block; font-size: var(--fs); }
+  .kc :is(.card, .canvas) .flow > .node:not(.active) { box-shadow: var(--ring); }
   .kc .flow > .node.active { background: var(--accent-subtle); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 45%, transparent); }
   .kc .flow > .arrow { align-self: center; color: var(--dim); flex: none; }
 
