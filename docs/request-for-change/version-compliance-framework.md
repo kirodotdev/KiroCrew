@@ -1,6 +1,7 @@
 ---
 title: Version Compliance Framework for Kiro Crew
 kind: framework
+summary: "Nothing. Framework doc, not an RFC; premise is pre-fork and stale"
 status: draft
 author: Kiro Crew contributors
 created: 2026-05-26

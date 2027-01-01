@@ -1,5 +1,6 @@
 ---
 title: Crewmate goals — a long-term goal, short-term tracking, and a daily reminder
+summary: "Shipped in [#19539](https://github.com/kirodotdev/KiroCrew/pull/19539) (`src/kiro_crew/member_goals.py`: the goal list, `goal_ids`, `member-records/member-goals/`; `dashboard/goal_reminder.py`) and [#22962](https://github.com/kirodotdev/KiroCrew/pull/22962) (printable reports). Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: buluoray
 created: 2026-10-12

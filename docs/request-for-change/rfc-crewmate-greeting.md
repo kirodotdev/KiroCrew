@@ -1,5 +1,6 @@
 ---
 title: Crewmate greeting on open — the warm resume card and the cold welcome
+summary: "Superseded by [rfc-delayed-task-brief.md](rfc-delayed-task-brief.md). Both branches shipped ([#17797](https://github.com/kirodotdev/KiroCrew/pull/17797), [#17822](https://github.com/kirodotdev/KiroCrew/pull/17822)) and neither is on main: the warm branch was replaced by the warm task brief (`components/chat/WarmBriefCard.tsx`), and [#23829](https://github.com/kirodotdev/KiroCrew/pull/23829) removed the cold Recap on the owner's decision; `useMateGreeting` and `COLD_AFTER_MS` are gone. Re-audited 2026-11-20 against `0c5d8bd5f3`."
 status: superseded
 author: iamwhatever
 created: 2026-10-07

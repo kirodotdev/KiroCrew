@@ -1,5 +1,6 @@
 ---
 title: Fork merge-back, bring a fork's results home as an edited summary card
+summary: "The backend is on main; the dashboard is not. Answers [#3816](https://github.com/kirodotdev/KiroCrew/issues/3816); acceptance requested from a maintainer. Verified at `3b076d02ff`: `dashboard/chat_merge_back.py` serves `POST /api/chat/slots/{slot}/merge-back/draft` and `POST /api/chat/slots/{slot}/merge-back` ([#17165](https://github.com/kirodotdev/KiroCrew/pull/17165)), delivered through `deliver_note` as an `inject` row carrying `meta.mergedFrom`, and a merged fork's reopen is pinned by `expected_created_at` ([#34274](https://github.com/kirodotdev/KiroCrew/pull/34274)); no dashboard surface calls the routes. The menu row, dialog and card are the open [#15957](https://github.com/kirodotdev/KiroCrew/pull/15957). Also proposes, in a later phase, a dot on a fork with messages its parent lacks and a reminder on closing or leaving it, counted by `plan_merge` with no model call; at `358c27f629` main has neither."
 status: draft
 author: unstablebrainiac
 created: 2026-11-23

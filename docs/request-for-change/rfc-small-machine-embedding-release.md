@@ -1,5 +1,6 @@
 ---
 title: Small machines release the embedding model sooner, and nothing waits for it
+summary: "Asked for 2026-11-13 and accepted 2026-11-14 by the repository owner in the conductor chat; implemented by [#37128](https://github.com/kirodotdev/KiroCrew/pull/37128) (`small_memory_host()` and the `\"auto\"` resolution in `src/kiro_crew/embeddings_settings.py`, `keep_warm()` in `embeddings_llama.py`, the warm-up at dashboard focus and send and at channel admission); the shipped behaviour is owned by `docs/system-specs/modules/memory-skills-hooks.md`. Before it, verified at `911bde870d`: `_DEFAULT_IDLE_EVICT_SECS = 3600.0` in `src/kiro_crew/embeddings_settings.py`, `embedding_idle_evict_secs` is an `int` field in `src/kiro_crew/config/memory_sections.py`, and nothing unloads the embedding model sooner on a small machine or loads it at channel admission."
 status: implemented
 author: kirocrew agent session, directed by the repository owner
 created: 2026-11-13

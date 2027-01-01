@@ -1,5 +1,6 @@
 ---
 title: A draft card before an agent sends a message for the person
+summary: "Nothing built; it changes no code. Acceptance requested from a maintainer. Verified at `1b60933075`: a call to a mail or message tool is approved with no card by session trust, YOLO, an `auto` cron, trusted patterns, the hook auto-approve list or an Always allow grant (`_decide_permission_request` in `dashboard/chat_turn/tool_approval.py`, `_resolve_permission` in `llm_helpers_parts/tool_approval.py`), `hooks.confirm_tools` still lets Trust and YOLO approve, and no approval card can edit a call's arguments. Proposes a draft card for the tools a list names by verified MCP identity (the send rows of `mcp_body_fields.DEFAULT_BODY_FIELDS`, plus owner rows). Every site that reads `mate_held_rules.held_for` holds such a call: a dashboard chat shows the card, and every other site refuses it in Phase 1. The transport floor (`permission_floor.refusal_for`) refuses an approval of one that carries no Send token. The person edits the text and presses Send or Cancel, and an edited Send rejects the call and lets one exact matching call through."
 status: draft
 author: jingchaodev
 created: 2026-11-18

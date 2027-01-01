@@ -1,5 +1,6 @@
 ---
 title: Zoom Level scales the whole page in a phone browser, through the viewport meta
+summary: "Maintainer bolichen97 approved it as a draft on [#53042](https://github.com/kirodotdev/KiroCrew/pull/53042#pullrequestreview-6381285368) and named the iPhone run of its Sign-off item 2 as the step before acceptance; that run passed on 2026-12-17. Acceptance is recorded by his approval of the PR that adds this row. Answers [#49712](https://github.com/kirodotdev/KiroCrew/issues/49712). Built by [#53041](https://github.com/kirodotdev/KiroCrew/pull/53041), not merged yet. Verified at `598dd756ac`: in a browser Settings > Display > Zoom Level is only a `Cmd/Ctrl +/-` hint (`pages/settings/DisplayPanel.tsx`, no `window.zoomAPI`), and page pinch zoom is off on purpose (`index.html` viewport meta)."
 status: in-progress
 author: buluoray
 created: 2026-12-14
