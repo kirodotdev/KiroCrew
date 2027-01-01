@@ -19,6 +19,7 @@ const {
   rotateLaunchLog,
   isPortInUse,
 } = require("../gateway-wait");
+const { SPAWN_MARKER } = require("../bundle-integrity");
 const os = require("node:os");
 
 // Synchronous fake clock + timer so poll loops resolve instantly and
@@ -707,17 +708,20 @@ const GIVE_UP_UNIDENTIFIED_HOLDER = "15:40:17 ERROR kiro_crew.dashboard.server: 
 const GIVE_UP_OTHER_PROGRAM = "15:40:17 ERROR kiro_crew.dashboard.server: Port 5476 still in use after 15s — it is held by another program, not a Kiro Crew gateway.\n"
   + "Free it, or start on another port: kirocrew gateway --port 5477  (or set KIROCREW_PORT=5477)";
 
+// A launch-log tail whose current attempt wrote `lines`.
+const thisAttempt = (lines) => `${SPAWN_MARKER}\n${lines}`;
+
 test("isPortInUse reads the gateway's give-up on a port a Kiro Crew gateway may hold", () => {
-  assert.strictEqual(isPortInUse(GIVE_UP_KIRO_CREW_HOLDER), true);
-  assert.strictEqual(isPortInUse(GIVE_UP_UNIDENTIFIED_HOLDER), true);
+  assert.strictEqual(isPortInUse(thisAttempt(GIVE_UP_KIRO_CREW_HOLDER)), true);
+  assert.strictEqual(isPortInUse(thisAttempt(GIVE_UP_UNIDENTIFIED_HOLDER)), true);
 });
 
 test("isPortInUse leaves another program's port, and the wait before a give-up, to the plain failure", () => {
-  // Force-stop never stops a program that is not Kiro Crew.
-  assert.strictEqual(isPortInUse(GIVE_UP_OTHER_PROGRAM), false);
+  // Force-stop never stops a port holder it cannot identify as Kiro Crew.
+  assert.strictEqual(isPortInUse(thisAttempt(GIVE_UP_OTHER_PROGRAM)), false);
   // The gateway may still bind after this notice.
   assert.strictEqual(
-    isPortInUse("15:40:02 WARNING kiro_crew.dashboard.server: Port 5476 in use — waiting up to 15s for the previous gateway to release it…"),
+    isPortInUse(thisAttempt("15:40:02 WARNING kiro_crew.dashboard.server: Port 5476 in use — waiting up to 15s for the previous gateway to release it…")),
     false,
   );
 });

@@ -401,13 +401,13 @@ _GATEWAY_WAIT_JS = Path(__file__).resolve().parents[1] / "website" / "electron" 
 
 
 def _desktop_port_conflict_pattern() -> re.Pattern[str]:
-    """The pattern the desktop app's ``isPortInUse`` tests the launch log with.
+    """The pattern the desktop app's ``isPortInUse`` finds the gateway's give-up with.
 
     It uses only syntax Python's ``re`` shares with JavaScript.
     """
     source = _GATEWAY_WAIT_JS.read_text(encoding="utf-8")
-    found = re.search(r"^const PORT_IN_USE_RE = /(.+)/([a-z]*);$", source, re.MULTILINE)
-    assert found, f"PORT_IN_USE_RE not found in {_GATEWAY_WAIT_JS}"
+    found = re.search(r"^const GATEWAY_PORT_GIVE_UP_RE = /(.+)/([a-z]*);$", source, re.MULTILINE)
+    assert found, f"GATEWAY_PORT_GIVE_UP_RE not found in {_GATEWAY_WAIT_JS}"
     return re.compile(found.group(1), re.IGNORECASE if "i" in found.group(2) else 0)
 
 
@@ -430,16 +430,20 @@ async def test_the_desktop_app_offers_force_stop_for_a_give_up_a_kiro_crew_gatew
 ) -> None:
     """The desktop app opens its Force-stop & Retry dialog when the launch log holds
     this give-up and a Kiro Crew gateway holds or may hold the port. Force-stop never
-    stops another program, and the gateway may still bind after a wait notice."""
+    stops a port holder it cannot identify as Kiro Crew, and the gateway may still bind
+    after a wait notice."""
     from kiro_crew.dashboard.server import _reserve_dashboard_port
 
+    # A positive delay and a two-attempt TIME_WAIT budget: on Windows the ladder
+    # stretches NO_HOLDER by dividing that budget by the delay.
     with (
         patch("kiro_crew.dashboard.server._bind_once", side_effect=_eaddrinuse()),
+        patch("kiro_crew.dashboard.server._TIME_WAIT_BUDGET_SECS", 0.002),
         caplog.at_level(logging.INFO, logger=_SERVER_LOG),
         pytest.raises(SystemExit),
     ):
         await _reserve_dashboard_port(
-            "127.0.0.1", 5476, retries=2, delay=0, reclaim=AsyncMock(return_value=outcome)
+            "127.0.0.1", 5476, retries=2, delay=0.001, reclaim=AsyncMock(return_value=outcome)
         )
 
     pattern = _desktop_port_conflict_pattern()
