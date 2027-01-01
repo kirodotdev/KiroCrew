@@ -1,5 +1,6 @@
 ---
 title: Edition editorial -- a pinned registry features its own apps on Discover
+summary: "Nothing on main. Proposes an `\"editorial\": true` flag on a build-pinned, owner-tier registry row, so the `editorial.json` in that registry's index clone lists featured sections ahead of the official ones on Discover ([#38128](https://github.com/kirodotdev/KiroCrew/issues/38128)); a reference implementation is held in [#38174](https://github.com/kirodotdev/KiroCrew/pull/38174)."
 status: draft
 author: iatpatelishan
 created: 2026-11-17
