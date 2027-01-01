@@ -306,3 +306,51 @@ def test_a_command_cron_child_gets_the_copy_when_the_sandbox_hides_npmrc(home, m
     assert result["status"] == "ok", result
     assert line("registry", MIRROR).strip() in result["output"]
     _no_token(result["output"])
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the script cron path under test is POSIX")
+@pytest.mark.parametrize("wrapped", [True, False])
+def test_a_script_cron_child_gets_the_copy_only_when_the_sandbox_hides_npmrc(
+    home, tmp_path, monkeypatch, wrapped: bool
+) -> None:
+    from kiro_crew import cron_script
+
+    crew = tmp_path / "crew"
+    (crew / "crons").mkdir(parents=True)
+    monkeypatch.setenv("KIROCREW_HOME", str(crew))
+    monkeypatch.setattr("kiro_crew.cron_script.config_dir", lambda: crew)
+    monkeypatch.setattr("kiro_crew.agent_scratch.config_dir", lambda: crew)
+    monkeypatch.delenv("npm_config_userconfig", raising=False)
+    monkeypatch.delenv("NPM_CONFIG_USERCONFIG", raising=False)
+    (home / ".npmrc").write_text(
+        f"registry={MIRROR}\n//x.example.test/:_authToken={TOKEN}\n", encoding="utf-8"
+    )
+    script = crew / "crons" / "npm_probe.py"
+    script.write_text("def run(ctx):\n    pass\n", encoding="utf-8")
+    # A changed argv stands for a sandbox that hides ~/.npmrc; an unchanged one hides nothing.
+    monkeypatch.setattr(
+        cron_script,
+        "wrap_argv",
+        lambda argv, **_kw: (["/usr/bin/env", *argv] if wrapped else list(argv), None),
+    )
+    seen: list[tuple[dict[str, str], str]] = []
+
+    def _record(argv, **kwargs):
+        # Read here: the runner removes a scratch dir no child got.
+        env = kwargs["env"]
+        copy = Path(env[USERCONFIG_ENV]) if USERCONFIG_ENV in env else None
+        seen.append((env, copy.read_text(encoding="utf-8") if copy else ""))
+        raise OSError("no child in this test")
+
+    monkeypatch.setattr(cron_script, "popen_limited", _record)
+    try:
+        cron_script.run_script_sandboxed(f"{script}:run", "npm-registry-script")
+    except OSError:
+        pass
+    assert len(seen) == 1
+    env, copy = seen[0]
+    if not wrapped:
+        assert USERCONFIG_ENV not in env
+        return
+    assert copy == line("registry", MIRROR)
+    _no_token(copy + repr(env))
