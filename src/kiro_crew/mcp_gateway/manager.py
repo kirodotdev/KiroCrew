@@ -809,9 +809,8 @@ class GatewayManager:
             logger.exception("mcp-gateway: initial spawn failed")
             return None
 
-        # Re-check after spawn: shutdown() may have been called while we
-        # were awaiting _spawn_once(). If so, terminate the freshly-spawned
-        # daemon to avoid orphaning it.
+        # Re-check after spawn: shutdown() may have been called while we were awaiting
+        # _spawn_once(). If so, terminate the freshly-spawned daemon to avoid orphaning it.
         if self._stopping:
             logger.info("mcp-gateway: stopping flag set after spawn — aborting start")
             await self._terminate_process(grace_secs=_SHUTDOWN_GRACE_SECS + copy_scope_stops_secs())
@@ -880,14 +879,12 @@ class GatewayManager:
             except (asyncio.CancelledError, Exception):
                 pass
             self._watchdog = None
-        # Ownership discipline: an adopted manager owns no daemon (_process
-        # is None) and no socket. It MUST NOT terminate a process it didn't
-        # spawn or unlink a socket a live foreign daemon (a sibling manager
-        # in this process, or a prior-gateway survivor) owns.
-        # _clear_stale_socket() is a connect-probe-then-unlink; in the
-        # documented false-stale window it would steal a live incumbent's
-        # socket — re-introducing the exact socket-theft class the flock
-        # guard eliminates. Only the owning (spawning) manager tears down.
+        # Ownership discipline: an adopted manager owns no daemon (_process is None) and no socket.
+        # It MUST NOT terminate a process it didn't spawn or unlink a socket a live foreign daemon
+        # (a sibling manager in this process, or a prior-gateway survivor) owns.
+        # _clear_stale_socket() is a connect-probe-then-unlink; in the documented false-stale window
+        # it would steal a live incumbent's socket — re-introducing the exact socket-theft class the
+        # flock guard eliminates. Only the owning (spawning) manager tears down.
         if self._adopted:
             return
         await self._terminate_process(grace_secs=_SHUTDOWN_GRACE_SECS + copy_scope_stops_secs())
@@ -1056,11 +1053,10 @@ class GatewayManager:
             )
             _regrant.note_spawned(str(self._spec.socket_path), self._process)
         finally:
-            # Subprocess inherits its own copy of the fd, so closing our
-            # parent handle is correct on both success and failure paths.
-            # try/finally guards the spawn-raises case (ENOENT, EACCES,
-            # MemoryError) that would otherwise leak ``log_fh`` until
-            # GC — a real risk under a watchdog respawn storm.
+            # Subprocess inherits its own copy of the fd, so closing our parent handle is correct on
+            # both success and failure paths. try/finally guards the spawn-raises case (ENOENT,
+            # EACCES, MemoryError) that would otherwise leak ``log_fh`` until GC — a real risk under
+            # a watchdog respawn storm.
             log_fh.close()
         # A freshly spawned daemon holds no agent bindings (they live only in its memory). Replay
         # them once it is serving, so a stub that reconnects before its session's next turn still
