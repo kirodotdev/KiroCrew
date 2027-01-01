@@ -89,11 +89,13 @@ def restore_main(args: argparse.Namespace) -> int:
 def _default_home() -> Path:
     """The default data home from the environment or platform default."""
     import os
+
     env_home = os.environ.get("KIRO_CREW_HOME")
     if env_home:
         return Path(env_home)
     # Fall back to platform default
     from kiro_crew.platform_compat import data_home
+
     return data_home()
 
 

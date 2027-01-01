@@ -302,9 +302,7 @@ def apply_file(
     out = rewrite(data) if rewrite is not None else data
     mode = EXECUTABLE_FILE_MODE if executable else OWNER_ONLY_FILE_MODE
     target = home.joinpath(*parts)
-    with open_pinned_descendant_dir(
-        home, parts[:-1], what="restore target", create=True
-    ) as pin:
+    with open_pinned_descendant_dir(home, parts[:-1], what="restore target", create=True) as pin:
         if pin is not None:
             # Pinned path (POSIX): write through the descriptor
             atomic_write(target, out, fsync=True, mode=mode, parent_dir_fd=pin, on_staged=on_staged)
