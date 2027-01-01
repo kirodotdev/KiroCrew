@@ -14,9 +14,10 @@ A small body is masked with them in the caller's thread, as before. A large one
   logged. A child that runs out of time fails the read instead: the scan that took
   it so long is not started again on the gateway's threads. A failure raises: the
   raw body is never returned.
-  shortcut: a child that can never start (no process slots, a broken interpreter)
-  brings back the old cost: every large body is then masked in the gateway, one at a
-  time, with a warning each time; add a back-off or an alarm if it is seen in use.
+  shortcut: a child that can never start (no process slots, a broken interpreter) or
+  that the host kills (out of memory) brings back the old cost: that body is then
+  masked in the gateway, one at a time, with a warning each time; add a back-off or
+  an alarm if it is seen in use.
 * waits for its turn on one thread of its own (:data:`_POOL`), so one large body is
   masked at a time and no default-executor worker spends CPU on it.
 
@@ -24,7 +25,12 @@ The cache key is the SHA-256 of the raw body plus the companion ``token`` prefix
 (the one platform value the passes read, ``redaction._token_param_exempt_prefixes``).
 The rule table is code, fixed for the life of the process, so it needs no key; the
 child reports the ``kiro_crew`` version it loaded instead, and another version than
-the gateway's is masked in the gateway. A call whose context changes the passes (an
+the gateway's is masked in the gateway.
+Limit: a source checkout keeps one version string, so when someone switches it to
+other code while the gateway runs, each new child masks with the rules now on disk,
+as every other new process does. A gateway restart ends it, and the kept text with it.
+
+A call whose context changes the passes (an
 owner-view scope, an output seam, a stream's look-behind, a suspended or as-written
 reading) does not use this path at all: it masks in its own thread as before.
 """
