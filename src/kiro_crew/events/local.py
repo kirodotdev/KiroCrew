@@ -28,7 +28,6 @@ from kiro_crew.events.api import (
     HEALTHS_ENDED,
     NOTE_MAX,
     PAGE_ROWS,
-    PORT_VERSION,
     ROWS_PER_MAKER,
     SOURCE_KINDS,
     TYPE_MATCH,
@@ -228,20 +227,11 @@ class LocalEvents:
             raw = db.execute("SELECT * FROM subscription WHERE id=?", (row_id,)).fetchone()
         return _row(raw)
 
-    def delete(self, *, id: str, to: str | None = None) -> bool:
-        """Delete row *id* and every send its outbox still holds; with *to*, only a row that
-        sends to *to*. Whether a row went."""
+    def delete(self, *, id: str) -> None:
+        """Delete row *id* and every send its outbox still holds."""
         with self._db() as db:
-            gone = db.execute(
-                "DELETE FROM subscription WHERE id=? AND (? IS NULL OR to_address=?)",
-                (id, to, to),
-            ).rowcount
-            if gone or to is None:
-                db.execute("DELETE FROM outbox WHERE row_id=?", (id,))
-        return bool(gone)
-
-    def version(self) -> int:
-        return PORT_VERSION
+            db.execute("DELETE FROM subscription WHERE id=?", (id,))
+            db.execute("DELETE FROM outbox WHERE row_id=?", (id,))
 
     # -- the outbox: what a row still sends, in order ---------------------
 

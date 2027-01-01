@@ -44,7 +44,6 @@ from kiro_crew.scheduling import idle as idle_timing
 from kiro_crew.scheduling import loops as loop_jobs
 from kiro_crew.scheduling import missed_minutes, pause_stops
 from kiro_crew.scheduling import pending as pending_rows
-from kiro_crew.scheduling import retried_puts
 
 if TYPE_CHECKING:
     from kiro_crew.cron import CronService
@@ -238,15 +237,6 @@ def time_rule(job: CronJob) -> list[Any]:
     """The job's time rule as plain values: what its signature covers."""
     sched = job.schedule
     return [sched.kind, sched.every_secs, sched.at_ts, sched.cron_expr, job.timezone]
-
-
-def _stored_rights(job: CronJob) -> wake_rights.Follows | None:
-    """The rights *job*'s stored grant gives, or None when no key can tell them. Blocking."""
-    if not wake_rights.key_readable():
-        return None
-    return wake_rights.grant_follows(
-        job.header, job.target_session_key, job.name, [job.message, time_rule(job)]
-    )
 
 
 def occurrence(job: CronJob, now: float) -> int:
@@ -1270,26 +1260,21 @@ class ChatWakes:
         lends: Callable[[], bool] = lambda: True,
         pause_began: float | None = None,
         agents_of: Callable[[str], tuple[str, ...]] | None = None,
-        job_id: str | None = None,
     ) -> dict[str, Any]:
         """Store a schedule for *chat*: ``{id, next}``. *when* holds one of ``at_ts``,
         ``every_secs`` (a quiet-time schedule, :mod:`.idle`) or ``cron_expr``, with
         ``timezone``. *lends* is asked once the grant is signed: a no, for a turn that lost
         the right *follows* meanwhile, stores the schedule with none. *pause_began* makes it a
-        kept pause (``dashboard.kept_pause``), one that began then. *agents_of* names the agents of the chat's session key, whose ``task`` profiles are asked and recorded. *job_id* is
-        an id the caller chose (:mod:`.api`): a schedule that has it already is answered when
-        it is this one (:mod:`.retried_puts`), else drawn. Raises ``api.Refused``, a
-        ``ValueError`` with words for the model, when the schedule is not valid."""
+        kept pause (``dashboard.kept_pause``), one that began then. *agents_of* names the agents of the chat's session key, whose ``task`` profiles are asked and recorded. Raises ``api.Refused``,
+        a ``ValueError`` with words for the model, when the schedule is not valid."""
         import sqlite3  # here: the tool listing imports this module and must not load it
 
         from kiro_crew import milestones
-        from kiro_crew.cron_service.schedule import compute_next_run_ts, pin_random_cron_fields
+        from kiro_crew.cron_service.schedule import compute_next_run_ts
         from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
         if self._stopping:
             raise Fault("unavailable")
-        if job_id is not None and not api.ID_RE.fullmatch(job_id):
-            raise api.Refused(api.BAD_ARGUMENTS, "id must be 8 lowercase hex characters.")
         key = await session_key_of(self._orch.dashboard_state, chat)
         if key is None:
             raise api.Refused(
@@ -1315,10 +1300,22 @@ class ChatWakes:
                 api.UNAVAILABLE, f"the store cannot take it now ({code}). Nothing was set."
             ) from exc
         cron = await self._engine_for_write()
-
-        def build() -> CronJob:
+        async with self._lock:
+            # stop() takes this lock: past this check the engine runs until the job is stored.
+            if self._stopping:
+                raise api.Refused(api.UNAVAILABLE, "Kiro Crew is stopping. Nothing was set.")
+            if len(self._jobs_of(chat)) >= WAKES_MAX:
+                raise api.Refused(
+                    api.TOO_MANY, f"This chat has {WAKES_MAX} schedules already. Cancel one first."
+                )
+            # A chat that schedules is back: an inbox of it removed as gone may come again.
+            # One the Receiver still finds gone (deleted while this call ran) gets none.
+            if not await self.reader.may_send(chat):
+                raise api.Refused(api.GONE, "This chat was deleted. Nothing was set.")
             at_ts = when.get("at_ts")
-            built = cron._build_job(
+            # Built, signed and saved in one write, so no runnable job is ever on disk
+            # without its grant (as ``add_job_async`` saves its own fields).
+            job = cron._build_job(
                 name,
                 safe,
                 at_ts=at_ts,
@@ -1331,47 +1328,11 @@ class ChatWakes:
                 # On its minute: a wake-up names the time it is due, with no jitter.
                 strict_schedule=True,
             )
-            if job_id is not None:
-                # The caller's id, and a random cron field picked for it as for a drawn one.
-                built.id = job_id
-                if when.get("cron_expr"):
-                    expr = pin_random_cron_fields(when["cron_expr"], job_id)
-                    built.schedule = replace(built.schedule, cron_expr=expr)
-            built.creator_agents = list(agents)
+            job.creator_agents = list(agents)
             if when.get("every_secs"):
                 # A quiet time keeps today's 15 s floor (NU-A31), not cron_add's 60 s one,
                 # which the builder applies. Only this store holds such a job.
-                built.schedule = replace(built.schedule, every_secs=int(when["every_secs"]))
-            return built
-
-        async with self._lock:
-            # stop() takes this lock: past this check the engine runs until the job is stored.
-            if self._stopping:
-                raise api.Refused(api.UNAVAILABLE, "Kiro Crew is stopping. Nothing was set.")
-            held = cron.get_job(job_id) if job_id is not None else None
-            if held is not None:
-                # A retry: before the count, so the twentieth schedule retried is not too many.
-                await retried_puts.check(
-                    chat.inbox,
-                    held,
-                    build(),
-                    # A turn that lost its right meanwhile asks for none, as a first put stores.
-                    follows=follows if lends() else False,
-                    rights_of=_stored_rights,
-                    pause_began=pause_began,
-                )
-                return {"id": held.id, "next": compute_next_run_ts(held)}
-            if len(self._jobs_of(chat)) >= WAKES_MAX:
-                raise api.Refused(
-                    api.TOO_MANY, f"This chat has {WAKES_MAX} schedules already. Cancel one first."
-                )
-            # A chat that schedules is back: an inbox of it removed as gone may come again.
-            # One the Receiver still finds gone (deleted while this call ran) gets none.
-            if not await self.reader.may_send(chat):
-                raise api.Refused(api.GONE, "This chat was deleted. Nothing was set.")
-            # Built, signed and saved in one write, so no runnable job is ever on disk
-            # without its grant (as ``add_job_async`` saves its own fields).
-            job = build()
+                job.schedule = replace(job.schedule, every_secs=int(when["every_secs"]))
             job.header = await asyncio.to_thread(
                 wake_rights.sign_grant, chat.inbox, name, [safe, time_rule(job)], follows=follows
             )

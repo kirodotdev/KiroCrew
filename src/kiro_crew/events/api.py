@@ -49,8 +49,6 @@ ROWS_PER_MAKER = {SOURCE_RESOURCE: 20, SOURCE_MCP: 20, SOURCE_WATCH: 1}
 PAGE_ROWS = 50
 #: The longest text kept for one row's note and health reason.
 NOTE_MAX = 500
-#: The version of :class:`EventPort`. Raised only when a call changes shape.
-PORT_VERSION = 1
 
 
 class Refused(Exception):
@@ -83,9 +81,8 @@ class EventPort(Protocol):
     def put(self, *, subscription: dict[str, Any]) -> dict[str, Any]:
         """Store one row; the same id replaces it. ``Refused`` past a limit."""
 
-    def delete(self, *, id: str, to: str) -> bool:
-        """Whether row *id* sent to *to* was there and is gone now, with every send its
-        outbox still held. A row of another address is left alone."""
+    def delete(self, *, id: str) -> None:
+        """End the row. Unknown ids are a no-op."""
 
     def get(self, id: str) -> dict[str, Any] | None:
         """Row *id*, or None."""
@@ -103,6 +100,3 @@ class EventPort(Protocol):
 
     def set_health(self, id: str, health: str, reason: str = "") -> bool:
         """Set row *id*'s health (one of :data:`HEALTHS`); False when the row is gone."""
-
-    def version(self) -> int:
-        """:data:`PORT_VERSION`."""
