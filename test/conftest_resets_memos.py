@@ -63,6 +63,7 @@ _CONTAINERS = (
     ("kiro_crew.execution_context_fabric", "_LOST_LOGGED"),
     ("kiro_crew.fabric_session_create", "_LEDGER_EXEMPT_USED"),
     ("kiro_crew.fabric_session_create", "_EDGE_WRITTEN"),
+    ("kiro_crew.metrics.schema_fabric", "_UNCHANGED"),
     ("kiro_crew.mcp_remote_session_fabric", "_SESSIONLESS"),
     ("kiro_crew.mcp_gateway.backend_record", "_TARGET"),
     ("kiro_crew.mcp_gateway.backend_record", "_WRITER"),

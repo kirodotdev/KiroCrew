@@ -183,7 +183,12 @@ worst case is one dropped export cycle rather than a corrupt shard.
   `kiro_crew.security` scrubbers (`redact_credentials`,
   `redact_exfiltration_urls` — both return `(cleaned, warnings)` tuples) are
   also consulted. Long non-suspicious strings are truncated to
-  `MAX_ATTR_VALUE_LEN` (128).
+  `MAX_ATTR_VALUE_LEN` (128). With Runtime Fabric on, a label made of letters,
+  digits, spaces and `_ . : -` that came back unchanged is remembered
+  (`schema_fabric._UNCHANGED`, at most 1,024; a full table starts over) and is not
+  asked about again: its answer depends on its text alone. A label `redact()`
+  changed is never remembered, and one with any other character is asked about at
+  every count: a link's answer follows the hosts the platform trusts at that moment.
 - **Cardinality**: metric names + attribute values must be low-cardinality
   constants; attribute count is capped at `MAX_ATTR_COUNT` (32). Instrument
   caches are keyed by name and never evicted.

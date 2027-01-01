@@ -23,6 +23,7 @@ import re
 from typing import Dict, Optional, Union
 
 from kiro_crew.credential_patterns import AWS_KEY_ID
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls, refuses
 
 # ---------------------------------------------------------------------------
@@ -226,6 +227,11 @@ def validate_attrs(
     """
     if len(attrs) > MAX_ATTR_COUNT:
         raise ValueError(f"Attribute count {len(attrs)} exceeds maximum {MAX_ATTR_COUNT}")
+
+    if runtime_fabric_on():
+        from kiro_crew.metrics.schema_fabric import clean_attrs  # noqa: PLC0415 -- on only
+
+        return clean_attrs(attrs)
 
     sanitized: Dict[str, Union[str, int, bool, float]] = {}
     for key, value in attrs.items():

@@ -1343,6 +1343,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "task_status_file.py",
         "transcribe.py",
         "metrics/schema.py",
+        "metrics/schema_fabric.py",
         # Egresses, but carries NO redactable content: the payload is a fixed
         # five-key allowlist built by beacon.payload() (random install id,
         # release, Python minor, distribution channel, first-run bit).
