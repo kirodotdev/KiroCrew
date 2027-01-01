@@ -16,6 +16,7 @@ from ai_review_workflows_helpers import (
     ATTACHMENT_SOURCE_LINE,
     EVIDENCE_STEP,
     FORK_ATTACHMENT_STEP,
+    ROOT,
     SNAPSHOT_SOURCE_FRAGMENT,
     UX_EVIDENCE_STEP,
     UX_LANES,
@@ -72,27 +73,42 @@ class TestUxLensZeroIsIdenticalInBothLanes:
             assert "is NOT a design decision and is itself a finding" in flat, name
 
 
-class TestUxErrorRuleAsksForTheNextStepFirst:
-    """Both UX lanes judge an error line by its first sentence: what to do next.
+class TestUxErrorRuleStartsWithWhatTheUserWasDoing:
+    """Both UX lanes ask an error line to start with what the user was trying to do.
 
-    A rule that asks for "what happened" first yields lines that spend their
-    opening on a cause the screen already shows, joined by ", so".
+    The order is rule 8 of "How to write UI text", and a line in another order
+    never blocks.
     """
 
     def test_both_lanes_carry_the_same_error_rule(self) -> None:
         for name in UX_LANES:
             flat = _flat(_workflow(name))
-            assert "Errors: what happened + what to do next" not in flat, name
-            assert "Its first sentence says what to do next" in flat, name
+            assert "Its first sentence says what to do next" not in flat, name
+            assert "It starts with what the user was trying to do" in flat, name
+            assert 'rule 8 of "How to write UI text"' in flat, name
+            assert "A line in another order is a note, never a BLOCK" in flat, name
             assert 'The "X, so Y" shape, a cause clause then ", so" and a result' in flat, name
             assert 'A prefix that carries nothing ("Action failed:", "Error:")' in flat, name
-            assert "Restating what the screen already shows" in flat, name
-            assert "When the reader can do nothing, one plain sentence says so" in flat, name
+            assert "Restating what the screen already shows" not in flat, name
+            assert "When the reader can do nothing, the line says what failed" in flat, name
             # The reason comes before the bullets: the lane weighs a case the
             # bullets do not name by it.
             assert "a person who sees an error is already annoyed" in flat, name
             assert "A state the person fixes by turning something on" in flat, name
             assert "website/src/i18n/noSoErrorCopy.test.ts" in flat, name
+
+
+class TestUiTextRuleNeverBlocks:
+    """The rule that checks UI text against the guide only suggests."""
+
+    def test_the_rule_is_a_suggestion(self) -> None:
+        text = (ROOT / "website" / "AUTOSDE.yaml").read_text(encoding="utf-8")
+        rules = {rule["id"]: rule for rule in yaml.safe_load(text)["custom-rules"]}
+        rule = rules["ui-text-follows-the-guide"]
+        assert rule["blocking"] is False
+        flat = _flat(rule["rule"])
+        assert "never BLOCKING" in flat
+        assert "ask UX" in flat
 
 
 class TestUxScopeGateSurvivesAWideDiff:

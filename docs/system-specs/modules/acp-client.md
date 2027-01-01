@@ -4689,31 +4689,72 @@ later. The host sends it when its governance read failed and it fail-closed
 MCP: it then lists no servers for the session. If by the checkpoint the host
 has named none of the required servers for this session in any status entry or
 MCP tag, startup terminates with `KasGovernanceOffError` instead of waiting out
-the budget. The chat shows its text (`_governance_off_message`) as is, so it is
-in plain words with no internal names, and it names the Kiro sign-in and the
-organization's MCP settings as what to check when sending again fails the same
-way; the gateway log names the session at info. A dashboard chat shows it only after a
-second start met the same: the read is the engine's own `GetProfile` call, made once per
-process, and in one session on a Mac 3 new chats got no answer to it while the next start
-did. The turn's session claim (`turn_admission._claim_session`) runs once more before
+the budget. Its text (`_governance_off_message`) is in plain words with no internal
+names, and it names the Kiro sign-in and the organization's MCP settings as what to
+check when sending again fails the same way; the gateway log names the session at info.
+The row carries the notice `mcp_settings_unread`, so the dashboard words it in the
+reader's language and, where it has a Resume button, ends on that button's word.
+A dashboard chat shows it only after a second start met the same: the read is the
+engine's own `GetProfile` call, made once per process, and in one session on a Mac 3 new
+chats got no answer to it while the next start did. The turn's session claim (`turn_admission._claim_session`) runs once more before
 anything was sent, unless a Stop was pressed or the process serves another session
 (`new_start_reads_again`): that process stays, and would not read again.
 
 Where all of the engine's first calls hang, the start does not wait them out
 (`acp/kas_hung_start.py`). The answer to Crew's one `getState`, sent right after
 `initialize`, waits for the call that names the signed-in user; it timed out in each of the
-3 slow starts seen on that Mac. With no answer after `HUNG_AFTER_SECS` (7s) while the first
-session is still starting, `unless_hung` marks the engine dead, the start's own cleanup
-ends the process, and `AcpProvider._start_kiro_runtime` runs the start once more, a resume
-as a resume. A process whose end is not confirmed gets no second one beside it here: the
-claim's second start above takes over. That
-second try, and the claim's own second start, wait as long as before (`agent_sdk/start_patience.py`), so
-a slow line still starts: at most those 7s and one process start later. The number sits
-between two times. The answer needs nine round trips and more, so on a slow line that works
+slow starts seen on that Mac. With no answer `HUNG_AFTER_SECS` (7s) after Crew asked (it reads the
+account's key first, which has the longer limit below), while the first session is still starting, `unless_hung` marks the engine dead and
+`AcpProvider._start_kiro_runtime` runs the start once more, a resume as a resume. A resume
+whose load failed first goes on as the new session with replay that it had become. Every try
+has a limit: a second try without one waited 22s in one new chat and over two minutes in
+another. A provider makes two tries; the chat's claim makes the third with
+`agent_sdk/start_tries.one_try`, so a turn itself gives up at most three engines, about a minute (two
+where a failed load went on as a new session, since the claim's start would load again), and
+then its error row says that Kiro gave no answer. That row carries the notice `kiro_no_answer`
+with the seconds it waited (`KasStartHung.no_answer_secs`), so the dashboard words it in the
+reader's language and, where the row has a Resume button, ends on that button's word. The last
+try of a question, a cron run and a sub-agent waits `LAST_HUNG_AFTER_SECS` (40s). It is the provider's second one, unless the claim
+starts once more (`one_try(False)`), and the claim's own. A start ahead of the message has the
+40s on its second try too, but only while no claim waits for it (`claim_waits`), looked at once a
+second: a question that comes gets the 7s back, so it does not wait that try out. A claim that
+starts a session of its own beside it is none (`start_tries.StartEnd` counts those that wait).
+When the start ahead fails or is refused, the question has what is left of its three engines
+(`engines_spent`): the last try, or two more where that start gave up a single engine. A start ahead of the message whose last engine got no answer does not
+count toward the failures that stop a slot's background starts ([config.md](config.md)). A claim's second try whose
+load failed has the 40s from then on: it goes on as the replay, after which the claim makes no
+start. The answer needs nine round trips and more, so on a slow line that works
 it comes late: measured 1.5s where a round trip takes 0.16s, 3.4 to 5.2s at 0.26s, 4.3s at
-0.36s and 6.1s at 0.56s. And the engine itself gives the call up after 10s. The gateway log
-names the reason at info. A process shared with other chats, a remote session, a start still in
-the start queue and a new session after a failed load are left alone. A `GetProfile` that hangs by itself keeps the wait described above.
+0.36s and 6.1s at 0.56s. The 7s are above those. A slower line still starts, on the last try: the
+engine ends a call to Kiro after 10s, but only that call, and its start goes on. The view is an
+error then, since the engine has no name for the user. With 1000ms of delay added to a line it
+came after 10.0s and the session after 15 to 21s; with no line at all the start can hang there.
+So an error after more than 7s does not stop the clock of a start under way
+(`AccountRead.refused`); one that leaves the start queue after it has its time again from there. A
+view, which comes only once the user has a name, stops the clock however late. So does the engine's answer to
+the session's request, or its first `_kiro/mcp/status`, which it sends after its account call and,
+where the answer waits for a server, before that (`session_answered`): connecting the servers and
+setting the agent have limits of their own.
+The gateway log names the reason at info. A process shared with other chats, a remote session and a start still in
+the start queue are left alone. A `GetProfile` that hangs by itself keeps the wait described above.
+
+The next engine does not wait for the exit of the one given up (`end_given_up`), here and
+after a failed governance read. A hung engine sits out its SIGTERM, which cost 5s. Its kill runs beside the next
+start with the whole ladder of `AcpRuntime.kill`, but `GIVEN_UP_EXIT_SECS` (1s) before the
+SIGKILL, since it ran no command and mounted no server. The process stays on the PID record until
+it is gone, a kill that is not confirmed is kept as the provider's unconfirmed close, and
+the gateway's `close_all` waits for the ends under way beside the sessions'
+own shutdown and in its time, and `kirocrew chat` before each prompt, which blocks its loop. Two starts do wait: a resume, before
+its `session/load`, for the engine that was to load the same conversation (with its end not
+confirmed, this provider does not load, and in a chat the claim's start takes over); and a Bot chat with
+app tools, whose record of app servers names one start at a time, for the whole kill as before.
+
+A claim that starts a session for longer than `slot_preparing.SLOW_START_SECS` (7s, above a
+healthy start) raises `session_starting` on the slot's row while the claim is past its spawn door
+(`past_spawn_door`), so not while it waits for another turn, an ending or the allocator's start
+permit. The chat's status line, a grid
+pane's and the Ask Kiro Crew panel's then read "Starting session" in place of "Thinking" or
+"Working", until the session is there or the start failed.
 
 If the host names a required
 server before then (a re-read turned MCP back on), the ordinary wait continues
@@ -7586,7 +7627,7 @@ Ergo row declares `supports_image: false` because its model card lists text as
 the only input modality, so a harness that can carry images cannot hand one to
 Ergo and have the provider reject the turn.
 
-**Only the user's own segment is upgraded** (`kiro_crew.prompt_segments`). A prompt is a `SegmentedPrompt`: a `str` whose value is the concatenation of `(source, text)` segments, where `user` is the turn's own text and `injected` is everything the assembly added (memory, lessons, a member's rules and notes, steering, replayed history, a ledger snapshot, a cron job's previous result, the blocks re-sent after a compaction). `build_prompt_blocks` builds extra blocks (an image today; a file, PDF or `resource_link` later goes through the same gate) only from text inside a `user` segment, and sends every `injected` segment as written: no path or rule in it is rewritten. The one edit made in every segment is the backslash before a typed `[image` marker, because an unescaped one reads to the model as a picture attached to this request. A plain `str` is one `user` segment, so a caller that has not moved to segments behaves as before. `ContextBuilder.build_message` returns the segmented prompt, with the measured user span as the `user` segment (or the whole turn part when the caller gave no range), so every channel that sends its result unchanged is covered; when nothing attributable was typed (an `@prompt` body or a quick-prompt expansion), the `user` segment runs from where the typed text stood to the end of the turn, so a prefixed envelope stays injected. The dashboard runner keeps `build_message`'s segments on the turn and re-applies them under its own prefixes, never sending a plain string once segments exist: if the sent tail no longer matches, the whole prompt is marked injected and nothing is upgraded. The subagent run keeps the builder's segments under its hook prefix with `prepend_injected`, marking only the added prefix injected (an empty prefix leaves the prompt object unchanged); initial sends and zero-activity resends reuse that segmented prompt. And the provider's essential-envelope dedup rewrites through `replace_in_injected`, which keeps the segments. A path written as literal text inside a `user` segment -- fenced or inline code, a 4-space-indented line, escaped `\![x](...)` markup -- attaches nothing (`image_refs.mask_literal_spans`, the view the replay scrubber reads too). A 4-space-indented line right after a list item's line, with no blank line, thematic break, fence, heading or quote between, is that item's content (a nested bullet or a continuation), not code, so its picture attaches as on a top-level bullet; the channel upload reader uses the same rule (`messaging.literal_markers.list_content_lines`). Each `user` segment is judged on its own: injected text that ends inside a fence it never closes (a cancelled turn's partial answer, a Slack thread root) cannot pair with the user's next fence line and turn the picture between them into code. A prompt the runtime writes itself is one `injected` segment, because it quotes model-written or hook-written text such as a stalled call's title: the timed-out continuation (`timed_out_call.build_timed_out_continuation`, which `stream_and_collect` and `continue_timed_out_calls` send unchanged), every prompt a sub-agent run sends after its assembled task (a stall nudge, a refused-turn resume, a Stop hook's reason, a continue), and a dashboard recovery turn whose queue entry holds runner-written text (`_turn_build_prompt`). A picture such a prompt names reaches the model as its path; a recovery that replays the person's own message is still theirs and attaches as before.
+**Only the user's own segment is upgraded** (`kiro_crew.prompt_segments`). A prompt is a `SegmentedPrompt`: a `str` whose value is the concatenation of `(source, text)` segments, where `user` is the turn's own text and `injected` is everything the assembly added (memory, lessons, a member's rules and notes, steering, replayed history, a ledger snapshot, a cron job's previous result, the blocks re-sent after a compaction). `build_prompt_blocks` builds extra blocks (an image today; a file, PDF or `resource_link` later goes through the same gate) only from text inside a `user` segment, and sends every `injected` segment as written: no path or rule in it is rewritten. The one edit made in every segment is the backslash before a typed `[image` marker, because an unescaped one reads to the model as a picture attached to this request. A plain `str` is one `user` segment, so a caller that has not moved to segments behaves as before. A third source, `user_text`, is the user's own words on a turn whose sender may not name a file of the host (a `deny_all_tools` channel turn, marked by `prompt_segments.text_only_except` right before the provider is called): no block is built from it, and a step that rewrites `injected` text does not touch it. `ContextBuilder.build_message` returns the segmented prompt, with the measured user span as the `user` segment (or the whole turn part when the caller gave no range), so every channel that sends its result unchanged is covered; when nothing attributable was typed (an `@prompt` body or a quick-prompt expansion), the `user` segment runs from where the typed text stood to the end of the turn, so a prefixed envelope stays injected. The dashboard runner keeps `build_message`'s segments on the turn and re-applies them under its own prefixes, never sending a plain string once segments exist: if the sent tail no longer matches, the whole prompt is marked injected and nothing is upgraded. The subagent run keeps the builder's segments under its hook prefix with `prepend_injected`, marking only the added prefix injected (an empty prefix leaves the prompt object unchanged); initial sends and zero-activity resends reuse that segmented prompt. And the provider's essential-envelope dedup rewrites through `replace_in_injected`, which keeps the segments. A path written as literal text inside a `user` segment -- fenced or inline code, a 4-space-indented line, escaped `\![x](...)` markup -- attaches nothing (`image_refs.mask_literal_spans`, the view the replay scrubber reads too). A 4-space-indented line right after a list item's line, with no blank line, thematic break, fence, heading or quote between, is that item's content (a nested bullet or a continuation), not code, so its picture attaches as on a top-level bullet; the channel upload reader uses the same rule (`messaging.literal_markers.list_content_lines`). Each `user` segment is judged on its own: injected text that ends inside a fence it never closes (a cancelled turn's partial answer, a Slack thread root) cannot pair with the user's next fence line and turn the picture between them into code. A prompt the runtime writes itself is one `injected` segment, because it quotes model-written or hook-written text such as a stalled call's title: the timed-out continuation (`timed_out_call.build_timed_out_continuation`, which `stream_and_collect` and `continue_timed_out_calls` send unchanged), every prompt a sub-agent run sends after its assembled task (a stall nudge, a refused-turn resume, a Stop hook's reason, a continue), and a dashboard recovery turn whose queue entry holds runner-written text (`_turn_build_prompt`). A picture such a prompt names reaches the model as its path; a recovery that replays the person's own message is still theirs and attaches as before.
 
 **A heartbeat prompt or workflow follow-up in a dashboard chat is injected throughout.** These are turns the gateway starts with its own words: a heartbeat prompt delivered with `deliver:prompt:dashboard:<slot>`, the follow-up after a chat-launched workflow finishes, and a regenerate of either. Each runs with `_text_injected`, and the runner sends its whole prompt as one `injected` segment (`chat_runner._segment_user_span`), so a picture its text names reaches the model as its path. Started at once, the turn takes the mark from its producer; queued, from the entry's `TEXT_INJECTED_META_KEY`, which the durable queue keeps across a restart (where the entry loses its kind), a recovery requeue of the turn carries, and an edit that changes the text drops, since the edited words are the person's. The drain keeps the mark on the row it writes, so a regenerate of a prompt a restart handed back, which drains as a user row, is injected too; a send cannot set the mark itself (`RESERVED_ROW_META_KEYS`). When Resume would send a marked turn's text again after a `memory_unavailable` end (`turn_failures._unsent_resend`), the record keeps the mark, so the resend goes out as injected context too. Such a turn sends no picture of its own, so a path in its text does not stop the recovery that restarts a session whose retained image the backend can no longer process, unless the harness ran the text as a command, which goes out the way that harness chooses.
 
@@ -7970,9 +8011,15 @@ grace before it prunes the descendants. Without the wait the prune retains the
 agent as a survivor and a sub-agent reset's survivor check force-kills it with
 the reason `graceful reset hung`. The root's number cannot be reissued while its
 group has a member, so the probe reads this runtime's group. The wait sends no
-signal, and a member still there when the grace ends is left to the survivor
-tracking. Pinned by
-`test_acp_runtime_kill.py::test_kill_waits_for_the_group_a_root_that_dies_at_once_leaves`.
+signal. A member still there when the grace ends gets its `SIGKILL` by this
+spawn's instance token, and the kill then waits up to `_KILL_REAP_TIMEOUT` until it
+is reaped: read at once it would still count as a survivor, and a resume would not
+load beside it. One that is still there then is a survivor, also when no scan had listed it as
+the engine's child, and gets its line in the PID record. So is one whose signal the kernel
+refused after the root was gone: the group is read once more for it. Pinned by
+`test_acp_runtime_kill.py::test_kill_waits_for_the_group_a_root_that_dies_at_once_leaves`,
+`test_kill_waits_until_a_member_it_ended_is_reaped` and
+`test_a_member_whose_signal_was_refused_is_no_confirmed_end`.
 
 **What no signal reached still reads EOF.** Once its signal ladder has run,
 whatever that reached, the POSIX kill releases the gateway's write end of the

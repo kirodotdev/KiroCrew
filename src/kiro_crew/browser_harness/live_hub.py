@@ -105,6 +105,10 @@ Publish = Callable[[str, Mapping[str, Any]], Awaitable[Any]]
 SendFrame = Callable[[bytes], Awaitable[Any]]
 
 
+def _never() -> bool:
+    return False
+
+
 def _set_event() -> asyncio.Event:
     ev = asyncio.Event()
     ev.set()
@@ -242,6 +246,11 @@ class LiveSession:
     #: (:meth:`LiveHub.hold_over`). A poll leaves it; the next claim or turn, or a
     #: hand-back whose words go to chat, clears it.
     hold_handed_back: bool = False
+    #: The hold (its ``parked_until``) that has started its follow-up turn, or whose
+    #: follow-up was called off, so a late poll starts none (``browser_continue``).
+    hold_settled: float = 0.0
+    #: The turn that starts in this chat by itself (``browser_continue._Owed``), or ``None``.
+    owed: Any = None
     #: A supervisor state (:meth:`LiveHub.set_state`) reported while the person held
     #: the browser, or ``""``. The card stays ``in_control`` until the hand-back,
     #: which publishes this instead of ``live``: only a lock release leaves
@@ -252,6 +261,19 @@ class LiveSession:
     handback_options: list[str] = field(default_factory=list)
     #: The pending quick ask (``browser_harness.quick_ask.QuickAsk``), or ``None``.
     ask: Any = None
+    #: What ran out before the person answered, ``{"id", "kind"}``, or ``None``: the card
+    #: offers to open it again (``dashboard/browser_continue.py``). ``kind`` is an ask's,
+    #: or the op of a step's own card. Set by :meth:`offer_again` alone, so the card, the
+    #: agent and the press agree. Dropped by the next ask and the next browser turn.
+    ask_lapsed: dict[str, str] | None = None
+    #: Whether the turn that browses takes its chat's own approval mode, as the turn that
+    #: goes on by itself would (``browser_continue._Source``). Asked as something runs out
+    #: and again before such a turn starts. Unknown is no.
+    goes_on: Callable[[], bool] = _never
+    #: How many hand-backs sent the person's words to chat (:data:`DELIVERED_CHAT`).
+    chat_words: int = 0
+    #: :attr:`chat_words` when the parked op's hold began.
+    hold_words: int = 0
     #: A scoped takeover's rect (x, y, w, h) in viewport CSS pixels: while set, card
     #: input outside it is dropped (:meth:`LiveHub.input_event`). Cleared on release.
     input_rect: tuple[float, float, float, float] | None = None
@@ -282,6 +304,10 @@ class LiveSession:
     #: The chat is a read-only app's own (``permissions.browserReadOnly``): the card
     #: offers no control that hands the tab to the person (the routes refuse them).
     read_only: bool = False
+
+    def offer_again(self, ask_id: str, kind: str) -> None:
+        """*kind* ran out: the card offers it again where the chat may go on by itself."""
+        self.ask_lapsed = {"id": ask_id, "kind": kind} if self.goes_on() else None
 
     @property
     def relay(self) -> Relay | None:
@@ -374,6 +400,7 @@ def live_event(sess: LiveSession) -> dict[str, Any]:
         # Only once something aimed: older readers see the fields they always had.
         **({"aim": dict(sess.aim)} if sess.aim is not None else {}),
         **({"read_only": True} if sess.read_only else {}),
+        **({"ask_lapsed": dict(sess.ask_lapsed)} if sess.ask_lapsed else {}),
     }
 
 
@@ -602,6 +629,9 @@ class LiveHub:
     def get(self, session_key: str) -> LiveSession | None:
         return self._sessions.get(session_key)
 
+    def sessions(self) -> list[LiveSession]:
+        return list(self._sessions.values())
+
     def first_ask_deadline_ms(self, after_ms: int) -> int | None:
         """The earliest ``expires_at`` (epoch ms) after *after_ms* of a bound ask with no outcome.
 
@@ -639,6 +669,7 @@ class LiveHub:
         sess.park_resumed = False
         sess.hold_handed_back = False
         sess.handback_options = []
+        sess.ask_lapsed = None
         # A state queued for the hand-back belongs to the turn that reported it.
         sess.queued_state = ""
         sess.started_at = self._clock()
@@ -914,6 +945,13 @@ class LiveHub:
         self._expire_stale_claim(sess)
         return sess.lock.held()
 
+    def handed_back(self, session_key: str) -> bool:
+        """Whether nobody holds the browser, for the turn that waits for the hand-back
+        (:attr:`LiveSession.owed`). Unlike :meth:`in_control` it ends no takeover whose card
+        is quiet: the person may be at work in the real window, which gives no sign here."""
+        sess = self._sessions.get(session_key)
+        return sess is None or not sess.lock.held()
+
     def _expire_stale_claim(self, sess: LiveSession) -> None:
         """Hand back a takeover that outlived its turn and whose card went quiet.
 
@@ -937,6 +975,7 @@ class LiveHub:
         if self._clock() - sess.seen_at < TAKEOVER_IDLE_S:
             return
         logger.info("browser live: handing back an idle takeover of %s", sess.session_key)
+        sess.owed = None  # nobody said that they are through, so nothing starts by itself
         stream = sess.stream
         if stream is None or not (sess.held or sess.input_fence.locked()):
             self._fold(sess)
@@ -1374,6 +1413,7 @@ class LiveHub:
                 if stream is not None:
                     await stream.set_takeover(False)
 
+            sess.chat_words += said
             await self._release_input(sess, held, stream, lambda: self._fold(sess), _quiet)
             return DELIVERED_CHAT if said else ""
         waiting = sess.parked and self._clock() < sess.parked_until
@@ -1384,6 +1424,7 @@ class LiveHub:
             delivered = DELIVERED_AGENT
         elif said:
             delivered = DELIVERED_CHAT
+            sess.chat_words += 1
         else:
             delivered = ""
         # Words sent to chat clear the flag: no call polling past the end runs behind them.
@@ -1417,6 +1458,7 @@ class LiveHub:
             # Every park is a hold of its own, a re-park after a hand-back too: the
             # shim restarts its own deadline when the op it re-posts is held again.
             sess.parked_until = self._clock() + HOLD_TIMEOUT_S
+            sess.hold_words = sess.chat_words
 
     def hold_over(self, session_key: str) -> bool:
         """The parked op's hold ended, and no hand-back inside it still stands.
@@ -1461,6 +1503,20 @@ class LiveHub:
             return
         sess.handback_options = options
         self._emit(sess)
+
+    def ask_ran_out(self, session_key: str, ask_id: str, kind: str) -> None:
+        """A step's own card got no answer in its time (:meth:`LiveSession.offer_again`)."""
+        sess = self._sessions.get(session_key)
+        if sess is not None:
+            sess.offer_again(ask_id, kind)
+            self._emit(sess)
+
+    def ask_dropped(self, session_key: str) -> None:
+        """The card offers nothing to open again any more."""
+        sess = self._sessions.get(session_key)
+        if sess is not None and sess.ask_lapsed is not None:
+            sess.ask_lapsed = None
+            self._emit(sess)
 
     async def ask_changed(self, session_key: str) -> None:
         """Publish the card's ``ask`` field after a quick ask was set, moved or ended."""
@@ -1659,6 +1715,7 @@ class LiveHub:
         if not sess.lock.held():
             self._fold(sess)
             return True
+        sess.owed = None  # closing the view is no hand-back
         stream = sess.stream
 
         async def _quiet() -> None:

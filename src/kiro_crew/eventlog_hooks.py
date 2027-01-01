@@ -378,7 +378,7 @@ def member_message_payload(role, content, meta, ts: float, *, sanitize) -> dict:
     text = TranscriptReadProjection._content_text(content)
     if not is_speech_row(role, text, meta):
         return payload
-    preview = speech_preview(text, sanitize)
+    preview = speech_preview(text, sanitize, role=role)
     if preview:
         payload["preview"] = preview
     return payload

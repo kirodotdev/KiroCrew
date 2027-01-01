@@ -150,7 +150,7 @@ that it exists.
 | Tool | Use it for |
 |---|---|
 | `computer_click(app, element_index)` | press a button, checkbox, menu item or link; select a row (`click_count: 2` opens it) |
-| `computer_type_text(app, element_index, text)` | type text into that element. `element_index` is **required** (see the note below). Spaces and newlines at the start and end are typed too. Where a newline could count as Enter (a field of one line, a terminal, any field on Windows) one at the start or end is left out, and the result says so. In a terminal, and in a terminal panel inside another app, a newline inside the text can run the line before it: type one line at a time there. For Enter, use `computer_press_key` with `"return"` |
+| `computer_type_text(app, element_index, text)` | type text into that element. `element_index` is **required** (see the note below). Spaces and newlines at the start and end are typed too. Where a newline could count as Enter (a field of one line, a terminal, any field on Windows) one at the start or end is left out, and the result says so. In a terminal, and in a terminal panel inside another app, a newline inside the text can run the line before it: type one line at a time there. For Enter, use `computer_press_key` with `"return"`; for a new line in a document on macOS type `"\n"`, since an open spelling suggestion can use up that key |
 | `computer_set_value(app, element_index, value)` | replace a field's whole contents in one step. Prefer it to typing whenever you mean the field's whole value: it sends no keys. Type instead into search boxes and autocompletes, which react to each key |
 | `computer_press_key(app, element_index, key)` | a key or chord — `"return"`, `"tab"`, `"escape"`, `"cmd+s"`, `"cmd+shift+a"`. Paste (`cmd+v`) is allowed, but you cannot see the clipboard — when you know the text, prefer `computer_type_text` with the literal text |
 | `computer_scroll(app, element_index, direction, pages?)` | scroll a scrollable area (`up`/`down`/`left`/`right`) |
@@ -202,8 +202,9 @@ Optional on both: `mouse_button` (`left`/`right`/`middle`), `click_count` (1-3 f
 single/double/triple), and `click_method`:
 
 - **`auto`** (the default) — element index → the accessibility press; coordinates →
-  an app-scoped mouse event. Correct almost always; do not override it without a
-  reason. `auto` will **never** pick the pointer-moving path, so leaving it alone is
+  a press of the button, link or other control there when your last state has it (the
+  result names it), else an app-scoped mouse event. Correct almost always; do not
+  override it without a reason. `auto` will **never** pick the pointer-moving path, so leaving it alone is
   always the pointer-safe choice.
 - **`app_post`** — send the click to the target app at that point *without moving the
   user's mouse*. This is what makes clicking a background window safe.
@@ -223,10 +224,12 @@ single/double/triple), and `click_method`:
   reached the app but nothing happened. That is the signature of an app whose
   renderer does its own hit-testing and so ignores a posted click while another
   window is in front — browser-based and iPad-ported apps behave this way (Chrome,
-  VS Code, Slack, Freeform, Office pages). It is the
+  VS Code, Slack, Freeform, Office pages). Also when an `auto` click says that no
+  control to press was found at the point, but not when it says that the control there changed:
+  read the window again first. It is the
   one method built on a private Apple API, so it can stop working on a future macOS —
   when it is unavailable the refusal says so and names `app_post`. Do not reach for it
-  first; reach for it when a covered window is the reason a click did nothing.
+  first; reach for it when a click at a point did nothing.
   It is a **left-button recipe only**: pairing it with `mouse_button: right` or
   `middle` is refused, and the refusal names `app_post` as the route for those,
   since that reaches the same application through a public API.
@@ -294,7 +297,7 @@ The ladder, in order. Go down one rung per failure; never repeat a rung:
 4. **Keyboard** — `computer_press_key`. Menus, dropdowns, date pickers and
    scrollbars are frequently keyboard-reachable when they are click-hostile
 5. **Coordinates** — `x`/`y` from the element's own position, not from the screenshot
-6. **`click_method: "sky_click"`** if the window is covered by another window
+6. **`click_method: "sky_click"`** if a click at a point changed nothing
 7. **Stop and tell the user what you tried.** Two sentences, naming the rungs. That
    is a better outcome than a twentieth call
 

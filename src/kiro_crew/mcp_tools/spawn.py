@@ -941,6 +941,19 @@ def _live_request_limit_lines(
     return host_status.request_limit_summary_lines(state if isinstance(state, dict) else None)
 
 
+def _live_pressure_recycle_lines(
+    fetch: Callable[[], dict[str, Any] | None] = _gateway_adaptive_payload,
+) -> list[str]:
+    """The idle session pressure recycle's line, from the gateway's ``/api/spawn/adaptive``."""
+    view = (fetch() or {}).get("pressure_recycle")
+    if not isinstance(view, dict) or not isinstance(view.get("recycled"), int):
+        return []
+    words = ("on" if view.get("enabled") else "off") + (
+        ", episode open" if view.get("enabled") and view.get("episode") else ""
+    )
+    return [f"  Idle session pressure recycle: {words}; {view['recycled']} recycled since start"]
+
+
 def _caller_runs_remotely() -> bool:
     """Whether the calling session is bound to a remote workspace; False if unknown.
 
@@ -983,6 +996,7 @@ def resource_status(name: str, args: dict[str, Any]) -> str:
             )
     if not have_limit:
         out.extend(_live_request_limit_lines(fetch))
+    out.extend(_live_pressure_recycle_lines(fetch))
     out.extend(session_memory_lines())
     # The posture reads a looser figure than the spawn gate and knows nothing of
     # ``agent.spawn_min_memory_gb``, so it can read AMPLE while every start waits.

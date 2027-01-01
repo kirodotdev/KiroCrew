@@ -343,6 +343,12 @@ export const isRecoveryInjection = (msg: ChatMessage): boolean =>
   msg.role === 'inject' &&
   (msg.meta as Record<string, unknown> | undefined)?.injectKind === 'recovery'
 
+/** A row that starts a new part of a cut turn: a `recovery`, or the same request sent
+ *  again (`user_replay`). The gateway ended the browser's record at the cut, so the
+ *  `browser` calls below such a row have a record of their own. */
+export const startsNewTurnPart = (msg: ChatMessage): boolean =>
+  isRecoveryInjection(msg) || (msg.role === 'inject' && msg.meta?.injectKind === 'user_replay')
+
 /** A row that reports on the turn above it rather than starting anything: an
  *  error card, or a system notice (`isSystemNoticeRow`: a compaction or
  *  session-reload status row, written under the assistant role). */

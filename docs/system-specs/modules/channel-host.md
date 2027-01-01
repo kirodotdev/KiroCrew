@@ -1947,7 +1947,35 @@ it keeps; the time lives in cron instead of the inbox store.
   (`chat_wakes.governance_refusal`): a repeating schedule is kept and its next fire under a
   looser policy goes through; a one-shot is parked, stays in `list` and fires no more, so the
   chat cancels it and sets it again. An event a fire sent before the policy changed still
-  comes once.
+  comes once. With `channel_servers.wake_policy_at_claim` on (off by default, read at start),
+  the fire still asks for the session key but sends unjudged, and the Receiver runs the same
+  check when it takes the wake, before anything reaches the chat, a closed one included
+  (`channel_host/wake_policy.py`); a loop job's wake (a plain nudge loop that
+  `channel_servers.loops_on_schedule` moved there included) and any other sender's event are not
+  judged. With no signing key the wake would go unsigned, which the claim cannot tell from
+  any other sender's, so the fire judges it, as with the switch off. The pending row says
+  whether every send of that occurrence was judged (`checked`): a resend that skipped the
+  check clears it and none sets it again, since any unjudged send may be the one still in
+  the inbox. A wake no row says was judged is judged at the claim whatever the switch says
+  now, the row read again from disk when this gateway has none, and the check still runs
+  the cron job's own gate when its schedule was cancelled while the wake waited. It is
+  judged at every take, by the policy of that moment; the check and
+  its audit rows run again only when the session, the policy or a profile
+  (`governance_answer_generation`) or the job changed since that wake's last answer, so a
+  wake a closed or paused chat holds leaves one set of rows. While the transcript cannot be
+  read it waits and is tried again with the reader's backoff, logged once. A refusal ends it with `chat_wakes.denial`,
+  owed before the ack, which `take_outcome` sets as a fire-time denial, also on a later fire
+  when it came after the fire's wait: a one-shot whose wake was not taken in time, and
+  whose row says a send of it went unjudged, stays due, so the next fire takes that end and
+  parks it (only its first wait leaves a run row, as with the switch off; a fire again of a
+  wake still waiting is a quiet run), and a repeating job's late refusal is written to its
+  record when no fire waits for that occurrence. That record is the job's, as for the engine's other
+  out-of-run denial (`report_changed_script_async`); the skipped run row stays as written.
+  A late refusal the job store cannot take (busy, or unreadable) keeps its end owed, and the same report again
+  writes it. A refused wake handed over again is dropped
+  unjudged once its end is reported, and held while that end is still owed. A refusal for a
+  deleted Bot's chat still removes the chat's schedules. An older build that takes such a
+  wake runs it unjudged.
 - **Once.** The event id is `sch_<job>_<occurrence>` (`schp_` for a kept pause): the one-shot's time or the cron
   minute. Its body is a pure function of that occurrence, so a send
   again after a crash is the same delivery (a `conflict` is logged and taken as stored). The
@@ -2084,6 +2112,32 @@ has few servers to subscribe to. It starts with MCP event subscriptions, so it i
 while `mcp_gateway.event_subscriptions.enabled` is. Known limit: rows are listed and cancelled
 by the session that made them; after a memory-store generation change the older rows still
 wake the Bot.
+
+**Held text** (`channel_host/held_text.py`). The inbox file is readable inside the sandbox
+(`sandbox_leaves.py`: `channel-host` is read-only, not hidden), so a sender whose text came
+through one chat's sign-in (a remote MCP server's event; webhooks next, #63219) keeps that
+text in a hidden store of its own and sends a fixed line plus a reference
+(`data.held = {kind, ref}`). An older build shows the fixed line, untrusted. One look of the
+reader (`Batcher._act`) reads every reference once, in one thread (`held_text.read_all`),
+after the already-ran check: a text rides on its row (`Row.held`), sizes the turn and is what
+the turn shows; `GONE` (a readable store has no such text for this address) leaves with no
+turn, `lost` told once, logged; `WAIT` (no store of the kind registered yet, or its read
+failed) is set aside like a wake whose subscription cannot be judged yet, never lost and
+never let go. The single-row hand-over passes the text in (`held_text.given`), so
+`WakeReceiver._receive` reads nothing again; called another way it reads once in a thread
+and answers `WAIT` with a `NotNow`. Every row signed for the chat that leaves the inbox
+tells `held_text.let_go` with its address (`WakeReceiver._settle`), so its store may remove
+that address's text; nothing removes one by age. A ref whose wake settles while its
+outbox entry is still owed (the inbox stored it, the outbox did not hear) stays, with no
+text, until that entry is gone, so its retried send keeps no text again, and
+each remote event a row stores carries its own hold flag, so its entry is sent held even when
+the store and its row marks are gone. A kind registered with `hands_over=True`
+hands its own rows over: the generic read does nothing for it, and its rows never share a
+turn (`Row.alone`). A reference is bound to its event: its ref is the event's own signed
+id, a schedule's wake or an event whose text is its setter's own names none, only an
+untrusted wake signed for the chat reads one (never a trusted one), and the store answers
+only for the inbox address its sender held it for. Tests: `test/test_remote_events_through_event.py` (the real reader),
+`test/test_remote_mcp_events_subscribe.py`.
 
 Known limits: a fire that waits when the gateway stops is filed `cancelled` by the engine,
 though its event still comes once after the start. Only this computer's cron engine is the

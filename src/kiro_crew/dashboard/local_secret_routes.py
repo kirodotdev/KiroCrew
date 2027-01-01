@@ -288,6 +288,13 @@ async def api_shutdown(request: web.Request) -> web.Response:
         restart = not user_stop and isinstance(body, dict) and body.get("restart") is True
         overnight = restart and isinstance(body, dict) and body.get("overnight") is True
     state = request.app.get("state")
+    # Its start is over, and nobody else asked it to stop (``note_app_quit``).
+    only_stop = (
+        getattr(state, "ready", False) is True
+        and getattr(state, "_chat_trust_restored", False) is True
+        and getattr(state, "_shutdown_accepted", False) is not True
+        and not shutdown_event.is_set()
+    )
     if state is not None:
         # At once, not with the event below: a restart about to exec reads it.
         state._shutdown_accepted = True
@@ -304,8 +311,11 @@ async def api_shutdown(request: web.Request) -> web.Response:
     )
     if user_stop:
         from kiro_crew import kept_grants
+        from kiro_crew.dashboard import chat_trust_restart
 
-        await asyncio.to_thread(kept_grants.mark_user_stop, "desktop")
+        mark = await asyncio.to_thread(kept_grants.mark_app_quit)
+        if only_stop:
+            await asyncio.to_thread(chat_trust_restart.note_app_quit, state, mark)
     info_past_default_gate(
         logger,
         "shutdown requested via /api/shutdown — triggering graceful stop: "

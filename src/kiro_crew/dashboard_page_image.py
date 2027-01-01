@@ -42,6 +42,9 @@ from collections.abc import Callable, Mapping
 from typing import Any, Final
 
 __all__ = [
+    "EXTENT_CUT",
+    "EXTENT_FIRST_SCREEN",
+    "EXTENT_WHOLE_PAGE",
     "MAX_IMAGE_BYTES",
     "MAX_READ_CHARS",
     "MAX_REPLY_BYTES",
@@ -65,6 +68,12 @@ MAX_REPLY_BYTES: Final[int] = 8 * 1024 * 1024
 
 #: The scale of the second picture, taken when the first is over :data:`MAX_IMAGE_BYTES`.
 SMALLER_SCALE: Final[float] = 0.5
+
+#: How much of the page a picture shows: the first screen only, the whole page, or the
+#: top of a page longer than a whole-page picture is drawn (it was cut there).
+EXTENT_FIRST_SCREEN: Final[str] = "first_screen"
+EXTENT_WHOLE_PAGE: Final[str] = "whole_page"
+EXTENT_CUT: Final[str] = "cut"
 
 #: The eight bytes every PNG file starts with.
 PNG_SIGNATURE: Final[bytes] = b"\x89PNG\r\n\x1a\n"
@@ -110,13 +119,15 @@ _MAX_ENCODED_CHARS: Final[int] = (MAX_IMAGE_BYTES + 2) // 3 * 4
 class PageImage:
     """A picture of the page, or why there is none.
 
-    ``png`` is empty exactly when ``reason`` is set.
+    ``png`` is empty exactly when ``reason`` is set. ``extent`` is how much of the page a
+    snapshot's picture shows (``EXTENT_*``), and empty for any other picture.
     """
 
     png: bytes = b""
     width: int = 0
     height: int = 0
     reason: str = ""
+    extent: str = ""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -150,23 +161,33 @@ def capture(
     call: Callable[[Mapping[str, Any]], Mapping[str, Any]],
     viewport: tuple[int, int],
     pixels: int = 1,
+    *,
+    first_scale: float = 1.0,
+    beyond_viewport: bool = False,
 ) -> PageImage:
-    """Take a PNG of the viewport, at full scale and if needed once more at half.
+    """Take a PNG of the viewport at *first_scale*, and if needed once more at half that.
 
-    *pixels* is how many device pixels the run draws for one CSS pixel of *viewport*.
+    With *beyond_viewport*, *viewport* is the area of the page to draw, from its top left,
+    which may be taller than the browser's viewport: the browser draws past its viewport
+    without resizing it, so the page is not laid out again at another height.
+
+    *pixels* is how many device pixels the run draws for one CSS pixel of *viewport*. A
+    viewport larger than the reply cap was sized for passes
+    ``dashboard_verify.reply_safe_scale`` as *first_scale*, so the picture is drawn
+    smaller instead of arriving too large to read.
 
     *call* sends ``Page.captureScreenshot`` with the parameters it is given and returns the
     reply's ``result``. The exceptions it raises are the caller's to answer: they say the
     browser went away or the run ran out of time, which only the caller can word.
     """
     width, height = viewport
-    for scale in (1.0, SMALLER_SCALE):
+    for scale in (first_scale, first_scale * SMALLER_SCALE):
         params: dict[str, Any] = {
             "format": "png",
             "fromSurface": True,
-            "captureBeyondViewport": False,
+            "captureBeyondViewport": beyond_viewport,
         }
-        if scale != 1.0:
+        if scale != 1.0 or beyond_viewport:
             params["clip"] = {"x": 0, "y": 0, "width": width, "height": height, "scale": scale}
         data = call(params).get("data")
         if not isinstance(data, str) or not data:

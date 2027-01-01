@@ -1540,6 +1540,7 @@ workspace-scoped by default (fail-closed via `_caller_workspace`/`_ws_bucket`,
   reconcile and waits for one already running): one stat per transcript, and a read and a new
   row only for the transcripts whose stamp moved. Another process's append, a new chat and a
   deleted one show on the next call (past the index's bounds, see `list_sessions_current()`).
+  A chat that was never used, with no title and no message, is left out (`_has_user_content`).
   `search_chat_history` takes its scan window from the
   same reconciled index (`_ScanListedLog`), so a repeat search builds no row for an unchanged
   transcript and opens only the ones it returns. This holds past `_METADATA_CACHE_MAX`

@@ -48,6 +48,7 @@ from kiro_crew.acp.client import _loggable_request_id
 from kiro_crew.acp.elicitation import is_elicitation_request
 from kiro_crew.acp.harness import NotificationAliases
 from kiro_crew.acp.kas_agent_config_error import METHOD_KAS_CUSTOM_AGENT_CONFIG_ERROR
+from kiro_crew.acp.kas_hung_start import session_answered
 from kiro_crew.acp.runtime_frame_accounting import (
     _DROP_NO_SESSION,
     _ROSTER_OVERFLOW_REJECT_REASON,
@@ -71,6 +72,7 @@ from kiro_crew.acp.transport_framing import (
 )
 from kiro_crew.acp.types import (
     METHOD_AGENT_SWITCHED,
+    METHOD_KAS_MCP_STATUS,
     METHOD_KAS_OPEN_EXTERNAL_URL,
     METHOD_REQUEST_PERMISSION,
     JsonRpcMessage,
@@ -817,6 +819,8 @@ async def _reader_loop(self: AcpRuntime) -> None:
             _progress = getattr(self, "mcp_connect_progress", None)
             if _progress is not None:
                 _progress.observe(msg)
+            if msg.is_method(METHOD_KAS_MCP_STATUS):
+                session_answered(self)
             if session_id:
                 # The session's MCP report follows the frame HERE, once, whoever
                 # reads it off the session's queue later and whether or not a

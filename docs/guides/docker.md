@@ -474,10 +474,44 @@ docker run -d --name kirocrew \
 
 In compose, the line is `- apparmor:kirocrew-docker`.
 
+If the container already runs, start it again in a way that keeps its data.
+
+**With compose:** change the `apparmor` line in your `compose.yaml` to
+`- apparmor:kirocrew-docker`. Then run `docker compose up -d` in that folder.
+
+**With `docker run`:** replace the container. The new one gets the volumes of the old
+one, which stays, stopped, as `kirocrew-old`. Add any other options you used. If your
+data is not in a volume, first copy it as in
+[Move a running container to Option A](#move-a-running-container-to-option-a).
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kirodotdev/KiroCrew/main/docker/seccomp/kirocrew-seccomp.json \
+  -o kirocrew-seccomp.json &&
+docker rename kirocrew kirocrew-old &&
+docker stop kirocrew-old &&
+docker run -d --name kirocrew \
+  --volumes-from kirocrew-old \
+  -p 127.0.0.1:5476:5476 \
+  --security-opt apparmor=kirocrew-docker \
+  --security-opt seccomp=kirocrew-seccomp.json \
+  ghcr.io/kirodotdev/kirocrew:stable
+```
+
+The old container keeps running until the download and the rename succeed. If the new
+one does not start, run `docker start kirocrew-old` to go back.
+
+In a Kubernetes Pod, load the profile on each node that can run the Pod. Then name it
+in the container's `securityContext`:
+
+```yaml
+appArmorProfile:
+  type: Localhost
+  localhostProfile: kirocrew-docker
+```
+
 Do not set the sysctl to `0` instead: that removes the restriction for every
-program on the host. `kirocrew doctor` inside the container names
-`kirocrew service install` for this case. That command is for an install on the
-host and does not help in a container.
+program on the host. `kirocrew service install` is for an install on the host
+and does not help in a container.
 
 #### Move a running container to Option A
 
@@ -543,6 +577,10 @@ spec:
         appArmorProfile:
           type: Unconfined
 ```
+
+On a node that restricts user namespaces, such as Ubuntu 23.10 or newer,
+`Unconfined` is not enough. Use the profile in
+[Hosts that restrict user namespaces](#hosts-that-restrict-user-namespaces).
 
 If your cluster also enforces `seccompProfile: RuntimeDefault`, that profile
 blocks `unshare`; load `kirocrew-seccomp.json` on the node and reference it

@@ -226,6 +226,7 @@ describe('a streaming session that failed', () => {
       'duplex_no_answer',
       'duplex_no_permission',
       'duplex_not_ready',
+      'duplex_too_many',
       'stt_aws_access_denied',
       'stt_consent_required',
       'stt_decode_failed',
