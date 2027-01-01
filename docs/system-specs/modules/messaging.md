@@ -5559,15 +5559,18 @@ a batch in `weixin/transport.py`; the checkpoint passes a batch only once each o
 messages reached an end and every earlier batch did too, so a turn still running at a
 crash comes back from iLink. Messages answered past the checkpoint are saved as
 16-hex-character id hashes and skipped when redelivered; restored ids stay saved until
-the replay drains. A steered message ends once its session is idle: the dispatcher
-returns the session key it steered into and the transport waits, with no timeout, on the
-session manager's shared `is_busy`. A shutdown refusal whose spool write failed
+the replay drains. A `/stop` or `/new` is never saved as answered: it acts on an
+earlier prompt, so when that prompt comes back after a crash the command comes back
+after it. A steered message ends once its session is idle: the dispatcher returns the
+session key it steered into and the transport waits, with no timeout, on the session
+manager's shared `is_busy`, through one poller per session that every follow-up steered
+there shares; a waiting follow-up keeps only its id. A shutdown refusal whose spool write failed
 (`TurnOutcome.spooled`) is dispatched again from its original text with backoff,
 authorization checked before each retry. Polling never pauses, so a `/stop` reaches a
 long turn; past `SYNC_ANSWERED_IDS_CAP` (500) answered ids behind a running turn the
-oldest are forgotten with a warning, which can cost a repeated reply after a restart but
-never a lost message. A poll error never drops the saved cursor; nothing resets a cursor
-iLink keeps rejecting, so the user guide's Troubleshooting names the file to delete.
+oldest are forgotten with a warning (restored ids first, with a warning of their own),
+which can cost a repeated reply after a restart but never a lost message. A poll error
+never drops the saved cursor.
 
 ## Telegram settings API
 

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import hashlib
 import logging
 import mimetypes
@@ -67,6 +68,7 @@ from kiro_crew.weixin.client import (
     WeixinClient,
     protocol_error_code,
 )
+from kiro_crew.weixin.commands import parse_command
 from kiro_crew.weixin.media_upload import MAX_IMAGE_BYTES, upload_file, upload_image
 from kiro_crew.weixin.renderer import WEIXIN_CHUNK_LIMIT, render_chunks
 
@@ -211,6 +213,9 @@ class WeixinTransport(MessagingTransport):
         # The turns the poll started: each runs on its own task so the next
         # getupdates (a /stop, another sender) goes out while a turn is live.
         self._dispatch_tasks: set[asyncio.Task[None]] = set()
+        # One idle waiter per session a message was steered into, shared by every
+        # follow-up steered there (see _wait_idle).
+        self._idle_waiters: dict[str, asyncio.Task[None]] = {}
         # The getupdates cursor resumes from the last run's checkpoint (loaded in
         # connect()), so a restart does not poll with an empty cursor and replay
         # answered messages. ``_sync_buf`` is the live cursor; the checkpoint is
@@ -561,7 +566,14 @@ class WeixinTransport(MessagingTransport):
             # Evicting one can only cost a duplicate reply if iLink resends it.
             excess = len(self._carry_answered) + len(live) - SYNC_ANSWERED_IDS_CAP
             if excess > 0 and self._carry_answered:
-                del self._carry_answered[: min(excess, len(self._carry_answered))]
+                evicted = min(excess, len(self._carry_answered))
+                del self._carry_answered[:evicted]
+                logger.warning(
+                    "weixin: answered ids exceed the %d cap; forgetting the oldest %d "
+                    "restored ids, which a restart may answer again",
+                    SYNC_ANSWERED_IDS_CAP,
+                    evicted,
+                )
             if len(live) > SYNC_ANSWERED_IDS_CAP:
                 # Polling never stops (a /stop must still reach a long turn), so
                 # past the cap the oldest of this run's ids are forgotten. The
@@ -830,6 +842,9 @@ class WeixinTransport(MessagingTransport):
         # Ingestion rewrites the message (temp paths in the text, attachments
         # cleared), so a retry starts again from the original.
         original = dataclasses.replace(msg, attachments=list(msg.attachments or []))
+        # /stop and /new act on an earlier prompt. Their ids are never saved as
+        # answered: if that prompt comes back after a crash, so do they, in order.
+        replays_with_prompt = parse_command(msg.text or "") in ("stop", "new")
         steered: str | bool | None = None
         delay = REFUSED_RETRY_FIRST_SECS
         attempt = 0
@@ -858,13 +873,16 @@ class WeixinTransport(MessagingTransport):
                 steered = None
                 msg_id = ""
                 break
+        # The bodies are not needed past the dispatch; a follow-up waiting on its
+        # turn keeps only its id.
+        del msg, original
         if batch is not None:
             if isinstance(steered, str) and steered:
                 await self._wait_idle(steered)
             me = asyncio.current_task()
             if me is not None:
                 batch.pending.discard(me)
-            if msg_id:
+            if msg_id and not replays_with_prompt:
                 batch.answered.append(_answered_key(msg_id))
             await self._commit_checkpoint()
 
@@ -877,6 +895,21 @@ class WeixinTransport(MessagingTransport):
         """
         if self._session_busy is None:
             return
+        # Every follow-up steered into one session shares one poller, so the
+        # timer work grows with running sessions, not with follow-ups.
+        waiter = self._idle_waiters.get(session_key)
+        if waiter is None or waiter.done():
+            waiter = asyncio.create_task(self._poll_idle(session_key))
+            self._idle_waiters[session_key] = waiter
+            waiter.add_done_callback(functools.partial(self._forget_idle_waiter, session_key))
+        await asyncio.shield(waiter)
+
+    def _forget_idle_waiter(self, session_key: str, waiter: "asyncio.Task[None]") -> None:
+        if self._idle_waiters.get(session_key) is waiter:
+            del self._idle_waiters[session_key]
+
+    async def _poll_idle(self, session_key: str) -> None:
+        assert self._session_busy is not None
         while self._session_busy(session_key):
             await asyncio.sleep(STEER_WAIT_POLL_SECS)
 
@@ -886,6 +919,9 @@ class WeixinTransport(MessagingTransport):
         if cancel:
             for task in tasks:
                 task.cancel()
+            # A shared idle waiter belongs to no one dispatch, so it ends here.
+            for waiter in list(self._idle_waiters.values()):
+                waiter.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 

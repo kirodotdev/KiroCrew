@@ -867,6 +867,76 @@ def test_at_the_id_cap_polling_continues_so_a_stop_can_reach_the_turn(
     assert "pausing polling" not in caplog.text
 
 
+def test_a_stop_behind_a_running_turn_comes_back_with_it_after_a_crash(
+    tmp_path, monkeypatch
+) -> None:
+    """A /stop acts on the earlier prompt, so it is never saved as answered.
+
+    Were it saved, a crash would bring the stopped prompt back and skip the /stop.
+    """
+    monkeypatch.setattr(
+        _ILink,
+        "script",
+        {
+            "": ([_msg(1, "slow job")], "c1"),
+            "c1": ([_msg(2, "/stop")], "c2"),
+            "c2": ([_msg(3, "what time is it", sender="userB")], "c3"),
+        },
+    )
+    _, turns1 = _life(str(tmp_path), monkeypatch, slow="slow job", saved=("", [_h("3")]))
+    assert turns1 == ["slow job", "/stop", "what time is it"]
+
+    _, turns2 = _life(str(tmp_path), monkeypatch, until=lambda t: len(t) >= 2)
+    assert turns2 == ["slow job", "/stop"]
+
+
+def test_follow_ups_steered_into_one_session_share_one_idle_poller(tmp_path, monkeypatch) -> None:
+    """Timer work grows with running sessions, not with the follow-ups steered into them."""
+    from test_weixin import _make
+
+    from kiro_crew.weixin import transport as transport_mod
+
+    monkeypatch.setattr(transport_mod, "STEER_WAIT_POLL_SECS", 0.01)
+    asked: list[str] = []
+    idle = threading.Event()
+
+    def busy(key: str) -> bool:
+        asked.append(key)
+        return not idle.is_set()
+
+    t, _, _ = _make(tmp_path, session_busy=busy)
+
+    async def run() -> None:
+        waits = [asyncio.create_task(t._wait_idle(_SHARED)) for _ in range(5)]
+        await async_wait_until(lambda: len(asked) >= 3, describe=lambda: asked)
+        assert len(t._idle_waiters) == 1
+        idle.set()
+        await asyncio.gather(*waits)
+
+    asyncio.run(run())
+    assert t._idle_waiters == {}
+
+
+def test_forgetting_restored_ids_at_the_cap_is_warned(tmp_path, monkeypatch, caplog) -> None:
+    from kiro_crew.weixin import transport as transport_mod
+
+    monkeypatch.setattr(transport_mod, "SYNC_ANSWERED_IDS_CAP", 3, raising=False)
+    client_mod.SyncCursorStore(str(tmp_path)).save("acct1", "", [_h("91"), _h("92"), _h("93")])
+    monkeypatch.setattr(
+        _ILink,
+        "script",
+        {
+            "": ([_msg(1, "slow job")], "c1"),
+            "c1": ([_msg(2, "two", sender="userB")], "c2"),
+        },
+    )
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.weixin.transport"):
+        _life(
+            str(tmp_path), monkeypatch, slow="slow job", saved=("", [_h("92"), _h("93"), _h("2")])
+        )
+    assert "forgetting the oldest 1 restored ids" in caplog.text
+
+
 def test_a_refused_dispatch_is_not_retried_after_access_is_revoked(tmp_path, monkeypatch) -> None:
     """The retry rechecks authorization: a sender revoked while it waited is not dispatched."""
     from kiro_crew.weixin import transport as transport_mod
