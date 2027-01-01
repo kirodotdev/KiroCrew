@@ -19,7 +19,8 @@ from kiro_crew.poll_clock_fabric import next_look
 
 #: The pause between two readings of the daemon's state, and how many in a row must read
 #: stopped. A count, not a time: a gateway that was itself paused or starved between two
-#: readings has not seen the daemon stopped for that long.
+#: readings has not seen the daemon stopped for that long. Once one says stopped, the next
+#: ones wait for no clock, so a daemon that is paused for less than 15 s is never found dead.
 _CHECK_SECS = 5.0
 _READINGS = 4
 
@@ -36,8 +37,8 @@ async def wait_watching(self: Any, secs: float) -> str:
     pid = getattr(self._process, "pid", None)
     seen = 0
     while True:
-        secs = _CHECK_SECS if seen else max(0.0, min(_CHECK_SECS, end - clock()))
-        await asyncio.sleep(next_look(secs))
+        secs = _CHECK_SECS if seen else next_look(max(0.0, min(_CHECK_SECS, end - clock())))
+        await asyncio.sleep(secs)
         seen = seen + 1 if await asyncio.to_thread(process_is_stopped, pid) else 0
         if seen >= _READINGS:
             silent = await self._ping_payload() is None

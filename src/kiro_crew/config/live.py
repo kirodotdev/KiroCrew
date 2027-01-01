@@ -939,7 +939,7 @@ class ConfigWatch:
         await asyncio.to_thread(config_history_writes.keep_loaded_config, *booted, at_start=True)
         while True:
             try:
-                if runtime_fabric_on():
+                if runtime_fabric_on() and not self._unread_ticks:  # those looks are counted
                     from kiro_crew.poll_clock_fabric import next_look  # noqa: PLC0415 -- on only
 
                     secs = next_look(self._interval, self._wake)

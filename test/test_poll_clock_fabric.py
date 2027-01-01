@@ -1,4 +1,4 @@
-"""While nobody uses the gateway, its seven short polls look together, once in 5 seconds.
+"""While nobody uses the gateway, its five short polls look together, once in 5 seconds.
 
 The real loops run on a clock of the test's own, so an hour of rest takes no time, and each
 look is replaced by a note of its instant. Whatever a person could notice stays as soon as it
@@ -31,12 +31,10 @@ from kiro_crew import (
     poll_clock_fabric,
     shutdown_event,
 )
-from kiro_crew.adaptive.controller import AdaptiveController
 from kiro_crew.agent_budget import AGENT_BUDGET
 from kiro_crew.config import live
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import chat_yolo, server
-from kiro_crew.dashboard.handlers import config_pending
 from kiro_crew.dashboard.state_parts.dashboard_services import _new_dashboard_persistence
 from kiro_crew.mcp_gateway import manager, manager_http_regrant, manager_stopped_fabric
 from kiro_crew.metrics.http_metrics import make_route_latency_middleware
@@ -44,15 +42,13 @@ from kiro_crew.testing.wait import finished
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
-#: The seven loops, and how long each waits between two looks in a gateway at work.
+#: The five loops, and how long each waits between two looks in a gateway at work.
 PACE = {
     "config": 2.0,
     "yolo": 2.0,
-    "heartbeat": 5.0,
     "flush": 5.0,
     "index": 5.0,
     "daemon": 5.0,
-    "controller": 5.0,
 }
 #: When a test's gateway starts them: between two ticks.
 STARTED = 0.75
@@ -71,14 +67,13 @@ async def _until(loop: VirtualLoop, when: float) -> None:
 
 
 class _Gateway:
-    """One gateway's seven loops, and when each of them looked."""
+    """One gateway's five loops, and when each of them looked."""
 
     def __init__(self, loop: VirtualLoop, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         self.loop = loop
         self.looks: dict[str, list[float]] = {name: [] for name in PACE}
         self.pings: list[float] = []
         self.state = _rested_state()
-        self.cfg = KiroCrewConfig()
         self.watch = live.ConfigWatch()
         self.flush: asyncio.Task[None] | None = None
         self._tasks: list[asyncio.Task[Any]] = []
@@ -96,19 +91,10 @@ class _Gateway:
     async def start(self) -> None:
         patch = self._monkeypatch.setattr
         patch(self.watch, "_cycle", AsyncMock(side_effect=self._looks("config")))
-        await self.watch.start(self.cfg)
+        await self.watch.start(KiroCrewConfig())
 
         patch(chat_yolo, "sweep", self._looks("yolo"))
         self._spawn(chat_yolo.watch())
-
-        patch(config_pending, "sync_pending_notes", AsyncMock())
-        self.state.resource_pressure_notifier.maybe_sample = AsyncMock()
-        watchdog = MagicMock()
-        watchdog.claim_lag_enrichment.return_value = False
-        watchdog.take_reasons_pending.return_value = False
-        watchdog.beat.side_effect = self._looks("heartbeat")
-        trimmer = MagicMock(maybe_trim=AsyncMock(return_value=0))
-        self._tasks.append(server._start_loop_heartbeat(self.state, watchdog, trimmer))
 
         owner = SimpleNamespace(
             _FLUSH_INTERVAL=5, _slots={}, _flush_dirty_slots=self._looks("flush")
@@ -125,10 +111,6 @@ class _Gateway:
 
         patch(manager_stopped_fabric, "process_is_stopped", self._looks("daemon", False))
         self._spawn(self._ping_the_daemon())
-
-        controller = AdaptiveController(MagicMock(), cfg=self.cfg, clock=self.loop.time)
-        patch(controller, "tick", AsyncMock(side_effect=self._looks("controller")))
-        self._spawn(controller.run())
 
     async def _ping_the_daemon(self) -> None:
         daemon = manager.GatewayManager(manager.GatewaySpec(socket_path=self._tmp_path / "gw"))
@@ -193,7 +175,7 @@ def _at_pace(secs: float, end: float = HOUR + 2.5) -> list[float]:
 # ── at rest ──────────────────────────────────────────────────────────────────
 
 
-def test_at_rest_the_seven_loops_wake_the_gateway_once_in_five_seconds(run) -> None:
+def test_at_rest_the_five_loops_wake_the_gateway_once_in_five_seconds(run) -> None:
     gateway = run(_an_hour)
     assert gateway.loop.wakes == [STARTED, *TICKS, HOUR + 2.5]
     assert gateway.looks == dict.fromkeys(PACE, TICKS)
@@ -331,6 +313,35 @@ def test_a_configuration_file_edited_at_rest_is_applied_at_the_next_tick(cfg_fil
     assert applied == [(HOUR + 5.0, "model-b")]
 
 
+def test_a_configuration_file_nobody_can_read_is_reported_at_the_pace_of_work(
+    cfg_file, monkeypatch
+) -> None:
+    """Sixteen looks that cannot read it report it, and only then the loop is back on the clock."""
+    told: list[tuple[float, tuple[str, ...]]] = []
+    read_text = Path.read_text
+
+    def unreadable(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path == cfg_file:
+            raise PermissionError(13, "Permission denied", str(path))
+        return read_text(path, *args, **kwargs)
+
+    async def main(loop: VirtualLoop) -> list[float]:
+        poll_clock_fabric.watch(_rested_state())
+        watch = live.ConfigWatch()
+        watch.tear_reporter = lambda tear, _booted_torn: tear and told.append((loop.now, tear))
+        await watch.start()
+        await _until(loop, HOUR + 1.25)
+        write_config(cfg_file, {"agent": {"model": "model-b"}})
+        monkeypatch.setattr(Path, "read_text", unreadable)
+        await _until(loop, HOUR + 51.0)
+        await watch.stop()
+        return loop.wakes
+
+    wakes = run_in_virtual_time(main)
+    assert told == [(HOUR + 5.0 + 15 * 2.0, (f"{cfg_file} could not be read.",))]
+    assert [at - HOUR for at in wakes if at > HOUR + 35.0] == [40.0, 45.0, 50.0, 51.0]
+
+
 def test_a_chat_with_a_grant_is_swept_at_the_pace_of_work(run, monkeypatch) -> None:
     def grant(_gateway: _Gateway) -> None:
         monkeypatch.setitem(chat_yolo._store.grants, "dashboard:a", object())
@@ -338,17 +349,6 @@ def test_a_chat_with_a_grant_is_swept_at_the_pace_of_work(run, monkeypatch) -> N
     looks = run(_an_hour, begin=grant).looks
     assert looks["yolo"] == _at_pace(2.0)
     assert looks["config"] == TICKS
-
-
-def test_a_controller_told_to_look_more_often_does_so_at_rest(run) -> None:
-    """It decides whether the host is short of memory, and a worker that waits takes some, too."""
-
-    def every_two_seconds(gateway: _Gateway) -> None:
-        gateway.cfg.agent.controller_sample_secs = 2
-
-    looks = run(_an_hour, begin=every_two_seconds).looks
-    assert looks["controller"] == _at_pace(2.0)
-    assert looks["heartbeat"] == TICKS
 
 
 def test_a_stopped_daemon_is_found_at_rest_as_early_as_at_work(tmp_path, monkeypatch) -> None:
@@ -365,6 +365,33 @@ def test_a_stopped_daemon_is_found_at_rest_as_early_as_at_work(tmp_path, monkeyp
 
     found, why = run_in_virtual_time(main)
     assert found == HOUR + 4 * 5.0 and "stopped" in why
+
+
+@pytest.mark.parametrize("rest_begins", [4.85, 4.9, 9.9])
+def test_a_daemon_paused_for_less_than_15_s_is_kept_though_the_rest_begins(
+    rest_begins: float, tmp_path, monkeypatch
+) -> None:
+    """Four readings that say stopped are 15 s, also where the first ones are off the clock."""
+
+    async def main(loop: VirtualLoop) -> list[str]:
+        state = _rested_state()
+        state._ws_clients.append(object())
+        poll_clock_fabric.watch(state)
+        monkeypatch.setattr(
+            manager_stopped_fabric,
+            "process_is_stopped",
+            lambda _pid: HOUR + 4.8 < loop.now < HOUR + 18.8,
+        )
+        daemon = manager.GatewayManager(manager.GatewaySpec(socket_path=tmp_path / "gw"))
+        monkeypatch.setattr(daemon, "_ping_payload", AsyncMock(return_value=None))
+        loop.call_at(HOUR + rest_begins, state._ws_clients.clear)
+        await _until(loop, 4.875)
+        found = []
+        while loop.now < HOUR + 60.0:
+            found.append(await manager_http_regrant.wait_between_pings(daemon, 30.0))
+        return found
+
+    assert set(run_in_virtual_time(main)) == {""}
 
 
 def test_a_scheduled_job_runs_on_time_after_an_hour_of_rest(tmp_path, monkeypatch) -> None:
@@ -463,8 +490,12 @@ def test_a_pause_at_rest_ends_on_a_tick(now: float, secs: float, waits: float) -
     assert run_in_virtual_time(main) == waits
 
 
-def test_only_the_seven_loops_wait_for_the_clock() -> None:
-    """A watch, a loop that is due, a developer-mode app and a terminal keep their own timers."""
+def test_only_the_five_loops_wait_for_the_clock() -> None:
+    """A watch, a loop that is due, a developer-mode app and a terminal keep their own timers.
+
+    So do the loop heartbeat and the adaptive controller: a reading of the host's memory counts
+    once a full 5 s have passed since the last one, and two ticks can lie closer together.
+    """
     package = Path(kiro_crew.__file__).parent
     waiting = {
         path.relative_to(package).as_posix()
@@ -473,11 +504,9 @@ def test_only_the_seven_loops_wait_for_the_clock() -> None:
     }
     assert waiting == {
         "poll_clock_fabric.py",
-        "adaptive/controller.py",
         "config/live.py",
         "dashboard/chat_yolo.py",
         "dashboard/dashboard_persistence.py",
-        "dashboard/server_runtime/heartbeat.py",
         "dashboard/server_runtime/maintenance.py",
         "mcp_gateway/manager_stopped_fabric.py",
     }

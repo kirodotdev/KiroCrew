@@ -5348,20 +5348,23 @@ specified compatibility change.
   call at the end of the file and to `_BASE_OWNERS` in
   `test/dashboard_server_composition_contract_helpers.py`.
 
-  **One clock for the short polls** (runtime fabric on, `poll_clock_fabric.py`): seven loops
+  **One clock for the short polls** (runtime fabric on, `poll_clock_fabric.py`): five loops
   look at something every 2 or 5 seconds for as long as the gateway lives: the configuration
-  watch, the per-chat YOLO sweep, the loop heartbeat, the save of changed chats, the search
-  index's supervisor, the watch for a stopped tool daemon and the adaptive controller. While
-  the gateway rests they look together, once in 5 seconds, and one pool worker takes their
-  calls one after another (`enqueue_only_pool_fabric._Round`). It rests while no agent turn
-  holds a claim, no page or other client is connected, no channel's member works and no
-  request came for 5 seconds. Only a pause shorter than 5 seconds gets longer by this, and
-  never longer than that: an edit of a configuration file is applied up to 3 seconds later
-  than at work, or at once when a request or a turn ends the rest. A YOLO grant keeps its
-  sweep at 2 seconds, and a `controller_sample_secs` below 5 keeps the controller's pace.
-  Scheduled jobs, watches, loops, terminals and developer-mode apps wait for no clock but
-  their own. A new loop that looks every 5 seconds or more often asks `next_look` for its
-  pause, and its name goes on the list in `test/test_poll_clock_fabric.py`.
+  watch, the per-chat YOLO sweep, the save of changed chats, the search index's supervisor
+  and the watch for a stopped tool daemon. While the gateway rests they look together, once
+  in 5 seconds, and one pool worker takes their calls one after another
+  (`enqueue_only_pool_fabric._Round`). It rests while no agent turn holds a claim, no page or
+  other client is connected, no channel's member works and no request came for 5 seconds.
+  Only a pause shorter than 5 seconds gets longer by this, and never longer than that: an
+  edit of a configuration file is applied up to 3 seconds later than at work, or at once when
+  a request or a turn ends the rest. A YOLO grant keeps its sweep at 2 seconds. Scheduled
+  jobs, watches, loops, terminals and developer-mode apps wait for no clock but their own.
+  Neither does a loop whose looks stand for a time, because two ticks can lie a few
+  milliseconds closer than 5 seconds: the loop heartbeat and the adaptive controller judge
+  the host's memory in steps of 5 and 30 seconds, and the watches of the configuration and of
+  the daemon leave the clock while they count looks. Any other new loop that looks every 5
+  seconds or more often asks `next_look` for its pause, and its name goes on the list in
+  `test/test_poll_clock_fabric.py`.
 
 ### Security
 

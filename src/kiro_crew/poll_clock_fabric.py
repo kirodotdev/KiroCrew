@@ -1,8 +1,8 @@
 """One clock for the gateway's short polls while nobody uses it (``runtime_fabric`` on).
 
-Seven loops look at something every 2 or 5 seconds for as long as the gateway lives: the
+Five loops look at something every 2 or 5 seconds for as long as the gateway lives: the
 configuration files, the chats to save, the tool daemon and so on. Each on its own timer,
-and most looks in a worker thread of their own, they wake the process many times a second
+and most looks in a worker thread of their own, they wake the process several times a second
 when nobody is there. While the gateway rests they look at the same instants, the multiples
 of :data:`TICK_SECS` on the event loop's clock, and the default pool runs their looks one
 after another on one worker (``enqueue_only_pool_fabric``).
@@ -13,6 +13,11 @@ keeps its own pace. At rest only a pause shorter than :data:`TICK_SECS` gets lon
 longer than that: the two loops that look every 2 s, and the restart of an index writer that
 crashed. Nobody is there to miss it, and the one look a person could notice, at the
 configuration files, is taken at once when the rest ends.
+
+A loop whose looks stand for a time keeps its own pace, because two ticks can lie a few
+milliseconds closer than :data:`TICK_SECS` and the first pause of a rest is often cut short.
+So do the loop heartbeat and the adaptive controller, which judge the host's memory, and any
+loop that counts its looks, for as long as it counts.
 """
 
 from __future__ import annotations
@@ -24,7 +29,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
 
-#: The pause between two ticks: the pace of five of the seven loops.
+#: The pause between two ticks: the pace of three of the five loops.
 TICK_SECS = 5.0
 #: A timer may fire this much before its time (a Windows clock steps by 16 ms): a loop that
 #: wakes just ahead of a tick has had that tick, and a wait this short is over.
