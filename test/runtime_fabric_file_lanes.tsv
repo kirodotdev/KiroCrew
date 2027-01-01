@@ -353,6 +353,7 @@ src/kiro_crew/messaging/channel_fair_admission.py	L8b
 src/kiro_crew/messaging/dispatch.py	L8b
 src/kiro_crew/messaging/dispatch_recovery.py	L8b
 src/kiro_crew/messaging/driver.py	L8b
+src/kiro_crew/messaging/identity.py	L9
 src/kiro_crew/messaging/link.py	L7a
 src/kiro_crew/metrics/chat_runtime_share.py	L1
 src/kiro_crew/metrics/inventory_gauges.py	L1
