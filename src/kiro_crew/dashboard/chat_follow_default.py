@@ -601,7 +601,8 @@ async def _clear(
     try:
         seen, _readable = await asyncio.to_thread(conversation_log.get_metadata_status, kept.stem)
         seen = seen or {}
-        [target] = await asyncio.to_thread(_follow_targets, [_line_candidate(seen, kept.stem)])
+        candidate = _line_candidate(seen, kept.stem)
+        [target] = await asyncio.to_thread(_follow_targets, [candidate])
         if target == kept.model or target != kept.target:
             return SKIPPED
         written = await asyncio.to_thread(
@@ -610,8 +611,7 @@ async def _clear(
             {"model": target},
             lambda meta: _line_model(meta, kept.pinned) == kept.model
             and _line_follows(meta, kept.pinned)
-            and meta.get("agent") == seen.get("agent")
-            and meta.get("agent_kind") == seen.get("agent_kind")
+            and _line_candidate(meta, kept.stem) == candidate
             and not _archive_pending(close, _shown_close(meta)),
             require_existing=True,
             require_write=True,
