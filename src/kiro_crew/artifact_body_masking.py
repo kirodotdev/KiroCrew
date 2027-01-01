@@ -10,22 +10,23 @@ A small body is masked with them in the caller's thread, as before. A large one
   A caller that gives up does not stop the pass for the others: nothing cancels it.
 * is masked in a child process (:mod:`kiro_crew.artifact_mask_child`), whose own GIL
   leaves the event loop and every other thread of the gateway free. If the child
-  fails, the same pass runs in the gateway, logged. A failure there raises: the raw
-  body is never returned. A child that can never start (no process slots, a broken
-  interpreter) brings back the old cost: every large body is then masked in the
-  gateway, one at a time, with a warning each time.
-  shortcut: no back-off or alarm beyond that warning; add one if it is seen in use.
+  fails or loaded another ``kiro_crew`` version, the same pass runs in the gateway,
+  logged. A child that runs out of time fails the read instead: the scan that took
+  it so long is not started again on the gateway's threads. A failure raises: the
+  raw body is never returned.
+  shortcut: a child that can never start (no process slots, a broken interpreter)
+  brings back the old cost: every large body is then masked in the gateway, one at a
+  time, with a warning each time; add a back-off or an alarm if it is seen in use.
 * waits for its turn on one thread of its own (:data:`_POOL`), so one large body is
   masked at a time and no default-executor worker spends CPU on it.
 
 The cache key is the SHA-256 of the raw body plus the companion ``token`` prefix set
 (the one platform value the passes read, ``redaction._token_param_exempt_prefixes``).
 The rule table is code, fixed for the life of the process, so it needs no key; the
-gateway checks instead that every module the child loaded has the content it had when
-the gateway started (``artifact_mask_child._runs_other_code``), because an install can
-change under a running gateway. A call whose context changes the passes (an owner-view scope,
-an output seam, a stream's look-behind, a suspended or as-written reading) does not
-use this path at all: it masks in its own thread as before.
+child reports the ``kiro_crew`` version it loaded instead, and another version than
+the gateway's is masked in the gateway. A call whose context changes the passes (an
+owner-view scope, an output seam, a stream's look-behind, a suspended or as-written
+reading) does not use this path at all: it masks in its own thread as before.
 """
 
 from __future__ import annotations
@@ -71,9 +72,15 @@ def _plain_scope() -> bool:
 
 
 def _mask_large(text: str, prefixes: tuple[str, ...]) -> str:
-    """Runs on :data:`_POOL`: the child first, the same passes here if it fails."""
+    """Runs on :data:`_POOL`: the child first, the same passes here if it fails.
+
+    A child that timed out raises :class:`~kiro_crew.artifact_mask_child.ChildMaskTimedOut`
+    to every caller: the read fails, and nothing is kept, so a later read tries again.
+    """
     try:
         return artifact_mask_child.mask_in_child(text, prefixes)
+    except artifact_mask_child.ChildMaskTimedOut:
+        raise
     except artifact_mask_child.ChildMaskFailed as exc:
         logger.warning(
             "artifact body of %d characters: the masking child failed (%s); "
