@@ -1,0 +1,234 @@
+"""Runtime Fabric: known slow spots of Crew's own engine, replaced while Node loads it.
+
+The engine is one minified file. :data:`EDITS` lists its spots that repeat work they
+have done already, each with the text that takes its place. :func:`apply` starts the
+engine with a ``--require`` preload that puts those texts in place in memory; the
+installed file is not touched.
+
+A spot is found by its exact text. A row is in force only when its *find* and every
+one of its *needs* are in the file exactly once, so a release that wrote a spot anew
+runs it as shipped: slower, never wrong. No text may hold a name the engine's build
+gives anew in every release (the short names of its top-level functions and classes),
+or the row would fall out with the next release for no reason.
+
+The preload writes one line to the engine's stderr, which the gateway logs: the rows in
+force and the rows whose texts it did not find. ``kirocrew doctor`` prints the same from
+the file on disk, and so does, with the texts themselves::
+
+    python -m kiro_crew.acp.kas_engine_edits_fabric [acp-server.js]
+
+Like the key preload (:mod:`kiro_crew.acp.kas_key_preload`) the file lives under the data
+home's ``engines``, which a sandboxed agent can read and not write.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sys
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from kiro_crew.acp.kas_key_preload import preload_dir, with_preload, write_preload
+
+__all__ = ["EDITS", "PRELOAD", "PRELOAD_NAME", "EngineEdit", "apply", "doctor_line", "main"]
+
+logger = logging.getLogger(__name__)
+
+PRELOAD_NAME = "engine-edits.cjs"
+
+
+@dataclass(frozen=True)
+class EngineEdit:
+    """One spot: *put* takes the place of *find*. *needs* are the other texts of the
+    engine that make *put* mean the same as *find*."""
+
+    name: str
+    find: str
+    put: str
+    needs: tuple[str, ...] = ()
+
+
+EDITS = (
+    # Each request adds the history's messages to a context one by one, and each step copies
+    # every message it holds. The engine's own `withMessages` takes the whole list in one
+    # step. Same result: a step keeps the first entry of each attached file, and copying a
+    # message a second time changes nothing.
+    EngineEdit(
+        "history-in-one-pass",
+        find="e.reduce((r,i)=>r.withNewMessage(i),",
+        put="__kiroCrew.withAll(e,",
+        needs=(
+            '(this,"ModelContext")}messages=[];constructor(e=[]){this.messages=e}'
+            "static empty(){return new t}"
+            "withNewMessage(e){return new t([...this.messages,e]).removeDuplicateFiles()}",
+            "withMessages(e){return new t([...e]).removeDuplicateFiles()}",
+            "removeDuplicateFiles(){let e=new Set,n=this.messages.map(r=>{"
+            'let i=r.entries.filter(o=>{if(o.type==="document"&&o.document.type==="file"){'
+            "if(e.has(o.document.path))return!1;e.add(o.document.path)}return!0});return new ",
+            "(r.role,i,{messageId:r.messageId,forcedRole:r.forcedRole,"
+            "userAuthored:r.userAuthored})});return new t(n)}",
+            '(this,"ContextChatMessage")}role;entries;messageId;forcedRole;userAuthored;'
+            'constructor(e,n,r,i=!1){let o=typeof r=="object"?r:{messageId:r,forcedRole:i};'
+            "this.role=e,this.entries=n,this.messageId=o.messageId||",
+        ),
+    ),
+    # Each request indexes the description of every tool for a text search, and the engine
+    # finds its tools by id.
+    EngineEdit(
+        "tool-index-on-first-use",
+        find="buildIndex(e){let n=e??this.entries.map(",
+        put='buildIndex(e){__kiroCrew.onFirstRead(this,"engine",()=>this.buildIndexNow(e))}'
+        "buildIndexNow(e){let n=e??this.entries.map(",
+        needs=(
+            "(r.serverName,r.toolName,r.description));this.engine=new ",
+            "),this.engine.buildFromDocuments(n.map((r,i)=>({text:r,payload:i})))}"
+            "search(e,n=5){return this.engine.search(e,n).map(",
+        ),
+    ),
+)
+
+_PRELOAD = """'use strict';
+// Written by Kiro Crew. While Node loads the engine, every text of EDITS that is in its file
+// exactly once, with all its row needs, is replaced in memory. The file itself stays as it is.
+const { realpathSync } = require('node:fs');
+const { registerHooks } = require('node:module');
+const { pathToFileURL } = require('node:url');
+const { isMainThread } = require('node:worker_threads');
+
+// A thread the engine starts runs this file too, and the engine is not what it loads.
+if (!isMainThread) return;
+
+const EDITS = __EDITS__;
+
+// What the replaced texts call.
+Object.defineProperty(globalThis, '__kiroCrew', { value: {
+  withAll(messages, context) { return context.withMessages([...context.messages, ...messages]); },
+
+  // make() sets owner[name], and runs when owner[name] is first read.
+  onFirstRead(owner, name, make) {
+    const held = { configurable: true, enumerable: true };
+    Object.defineProperty(owner, name, {
+      ...held,
+      get() { make(); return owner[name]; },
+      set(value) { Object.defineProperty(owner, name, { ...held, writable: true, value }); },
+    });
+  },
+} });
+
+function say(level, facts) {
+  process.stderr.write(`[${level}] kirocrew.engine.edits ${JSON.stringify(facts)}\\n`);
+}
+
+function edited(source) {
+  const text = Buffer.isBuffer(source) ? source : Buffer.from(source);
+  const only = (part) => {
+    const at = text.indexOf(part);
+    return at !== -1 && text.indexOf(part, at + 1) === -1 ? at : -1;
+  };
+  const inForce = [], notFound = [], cuts = [];
+  for (const { name, find, put, needs } of EDITS) {
+    const at = only(find);
+    if (at === -1 || needs.some((part) => only(part) === -1)) { notFound.push(name); continue; }
+    inForce.push(name);
+    cuts.push({ at, end: at + Buffer.byteLength(find), put });
+  }
+  cuts.sort((a, b) => a.at - b.at);
+  const parts = [];
+  let from = 0;
+  for (const { at, end, put } of cuts) {
+    parts.push(text.subarray(from, at), Buffer.from(put));
+    from = end;
+  }
+  parts.push(text.subarray(from));
+  say('INFO', { inForce, notFound });
+  return Buffer.concat(parts);
+}
+
+try {
+  const engine = pathToFileURL(realpathSync(process.argv[1])).href;
+  // Another URL, so Node's compile cache keeps the changed text beside the shipped one.
+  const changed = `${engine}?kirocrew`;
+  const hooks = registerHooks({
+    resolve(name, context, next) {
+      const found = next(name, context);
+      return found.url === engine ? { ...found, url: changed } : found;
+    },
+    load(url, context, next) {
+      const loaded = next(url, context);
+      if (url !== changed) return loaded;
+      hooks.deregister();
+      try {
+        return { ...loaded, source: edited(loaded.source) };
+      } catch (error) {
+        say('WARN', { asShipped: String(error) });
+        return loaded;
+      }
+    },
+  });
+} catch (error) {
+  say('WARN', { asShipped: String(error) });
+}
+"""
+
+PRELOAD = _PRELOAD.replace("__EDITS__", json.dumps([asdict(edit) for edit in EDITS], indent=1))
+
+
+def apply(argv: list[str]) -> list[str]:
+    """*argv* with the preload, or *argv* as it is when the preload cannot be written.
+
+    Blocking (file IO).
+    """
+    path = preload_dir() / PRELOAD_NAME
+    try:
+        return with_preload(argv, write_preload(path, PRELOAD))
+    except OSError as exc:
+        logger.warning("KAS engine runs as shipped: cannot write %s: %s", path, exc)
+        return argv
+
+
+def _counts(text: bytes, edit: EngineEdit) -> dict[str, int]:
+    """Each text of *edit* and how often *text* holds it: a row is in force when all are 1."""
+    return {part: text.count(part.encode("utf-8")) for part in (edit.find, *edit.needs)}
+
+
+def doctor_line(server: Path) -> str:
+    """Which rows fit the engine file *server*, as ``kirocrew doctor`` prints it."""
+    try:
+        text = server.read_bytes()
+    except OSError as exc:
+        return f"⚠️  cannot read the engine: {exc}"
+    missing = [edit.name for edit in EDITS if set(_counts(text, edit).values()) != {1}]
+    fits = f"{len(EDITS) - len(missing)} of {len(EDITS)} Runtime Fabric changes fit this engine"
+    if not missing:
+        return f"✅ {fits}"
+    return f"⚠️  {fits}; it runs as shipped for: {', '.join(missing)}"
+
+
+def main(args: list[str]) -> int:
+    """Print each row and whether it fits the engine file in *args* (the installed engine
+    when empty), with the count of every text that is not there exactly once. 0 when all fit."""
+    if args:
+        server = Path(args[0])
+    else:
+        from kiro_crew.acp.kas_bundle import installed_bundle
+
+        bundle = installed_bundle()
+        if bundle is None:
+            print("no engine is installed; name an acp-server.js, or run: kirocrew kas install")
+            return 2
+        server = bundle.acp_server
+    text = server.read_bytes()
+    print(server)
+    missing = 0
+    for edit in EDITS:
+        off = {part: count for part, count in _counts(text, edit).items() if count != 1}
+        missing += bool(off)
+        print(f"  {'left out' if off else 'in force'}  {edit.name}")
+        for part, count in off.items():
+            print(f"      found {count} times: {part}")
+    return 1 if missing else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

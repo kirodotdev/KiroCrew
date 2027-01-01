@@ -288,6 +288,7 @@ names its responsibility, bound in the class under that owner's header.
 | `acp/runtime_mode_activation.py` | putting a started session on its agent: the bracketed `session/set_mode` with its skill-view aliases and the one-at-a-time projection generation, the spawn-agent checks, and the model an agent switch selected |
 | `acp/runtime_wire.py` | JSON-RPC over the child's stdin: requests, notifications, responses and errors under the one write lock and the no-progress bound, the answer futures, and the awaited control-plane request (`_send_and_await`) |
 | `acp/engine_stuck_fabric.py` | Runtime Fabric only: watches the engine while a request or a cancelled prompt is unanswered, and ends one that is stopped or silent to everybody ([runtime-ownership.md](runtime-ownership.md), *A stuck engine*) |
+| `acp/kas_engine_edits_fabric.py` | Runtime Fabric only: replaces known slow spots of Crew's own engine while Node loads it (*Engine changes in memory*, below) |
 | `acp/runtime_liveness.py` | whether the runtime is alive, busy, dead or due to recycle: the exit watch, the stderr drain and its latches, death attribution and its summary, reap tracking, session occupancy and the age and RSS staleness checks |
 | `acp/runtime_host_requests.py` | requests the agent sends this host that no session turn answers: permission requests for unregistered sessions (bounded off-loop answers and their audit), the host credential callback, MCP sign-in and re-attempt, the consent URL, the engine's MCP secret store (`_kiro/secret/*`), and ownerless requests |
 | `acp/runtime_frame_accounting.py` | what the reader drops or truncates, counted instead of logged per frame: the backend subagent roster and its overflow episodes, whether a roster child's frames reach a session (`routes_roster_children_to`) and how many frames naming a session reached none (`unrouted_child_frames`), and the unroutable-frame drop summaries |
@@ -8929,6 +8930,41 @@ install probe and spec `permissions` gate (`backend_install._kas_bundle_route`)
 and a `?backend=kas` model list (`crewmate_harness.models_route`) answer the
 engine for KAS whatever the default backend is. Pinned by
 `test_kas_bundle_route_predicate.py`.
+
+**Engine changes in memory (Runtime Fabric only).** The engine is one minified file, and
+some of its code repeats work it has done already. With the switch on, `_bundle_spawn_plan`
+gives the engine one more `--require` preload, `engines/node-preload/engine-edits.cjs`
+(`acp/kas_engine_edits_fabric.py`). It hooks Node's module loader (`module.registerHooks`)
+and replaces those spots in the text of `acp-server.js` while Node loads it. The installed
+file stays as it is, so a read-only install, the version's sha256 and the size in its
+install record are not concerned. Each row of `EDITS` is one change:
+
+| Row | As shipped | Changed |
+|---|---|---|
+| `history-in-one-pass` | every model request adds the chat's messages to an empty context one by one and copies all of them again at each step | the engine's own `withMessages` takes the whole list in one step |
+| `tool-index-on-first-use` | every model request indexes the description of every tool for a text search, while the engine finds its tools by id | the index is built when something first reads it |
+
+A row holds the exact text it replaces and the other texts that make the change mean the
+same. It is in force only when the file has each of them exactly once. Otherwise that row
+alone is left out and the engine runs the spot as shipped, as it runs the whole file when
+Node has no `registerHooks` or the preload cannot be written. So a new engine version can be
+slower and cannot break on this. Looking for a text takes about 3 ms of every engine start,
+because the whole file is read for it. The changed module's URL is the file's plus
+`?kirocrew`: Node's compile cache keeps both texts side by side, and the prewarm, which is
+given the same argv, compiles the changed one. The engine's worker threads run as shipped.
+
+The preload writes one line to the engine's stderr, which the gateway logs:
+`kirocrew.engine.edits` with the rows in force and the rows it did not find. The `edits:` row
+of `kirocrew doctor` says the same from the installed file.
+
+Whoever moves the engine version runs one command on the new file:
+`python -m kiro_crew.acp.kas_engine_edits_fabric <acp-server.js>` (with no argument, on the
+installed engine). It lists every row as in force or left out, with each text that is not
+there exactly once. For a row that is left out, read the new code, then cut its texts anew or
+delete the row when the engine no longer repeats that work. A text must hold no short name of
+a top-level function or class, because the engine's build gives those anew in every release.
+`test_kas_real_engine.py` asks the same of the pinned engine, so the pin's own pull request
+shows a row that fell out. Pinned by `test_kas_engine_edits_fabric.py`.
 
 **Where nothing runs kiro-cli, no reader spawns an installed one.**
 `crewmate_harness.kiro_cli_outside_installation(config=None)` is true when no

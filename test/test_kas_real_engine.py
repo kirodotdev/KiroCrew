@@ -250,6 +250,18 @@ def test_the_system_block_holds():
 
 
 @pytest.mark.real_adapter
+def test_every_runtime_fabric_change_fits_the_engine():
+    """A pin whose engine wrote one of the spots anew lands here by name: cut that row's texts
+    from the new file, or delete the row."""
+    from kiro_crew.acp import kas_engine_edits_fabric
+
+    root = os.environ.get(engine_root.ENGINE_ROOT_ENV, "")
+    engine = engine_root.installed(Path(root).resolve()) if root else None
+    require_real_adapter(engine, what="the pinned KAS engine", install="see this file's docstring")
+    assert kas_engine_edits_fabric.main([str(engine.acp_server)]) == 0
+
+
+@pytest.mark.real_adapter
 def test_a_stdio_server_gets_its_env_value_and_no_file_keeps_it(tmp_path_factory):
     """Scenario c: the user's stdio server runs with its ``env``; the raw value is in no
     session file or log the engine writes, and in no request to the fake."""
