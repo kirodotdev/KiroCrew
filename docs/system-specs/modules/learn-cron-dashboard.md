@@ -4483,10 +4483,12 @@ The owners, lowest layer first:
   response hook `_register_mcp_routes` adds only with the fabric on); a read and a
   refused request note nothing. A drag in the sidebar names its chats in the body, and the
   revision of its order covers it. A sliced pass that an inline pass overtook never sends
-  the rows it built: it builds again and sends once. So no frame carries a row older
-  than one an earlier frame carried. Its failure is logged, as a trailing
-  flush's is, because the push that started it has returned. Off the serving loop,
-  before any pass was timed, and on a loop that refuses a task, the pass runs inline.
+  the rows it built: it builds again and sends once. A page that opens or reads the list
+  again during a pass can still get one older list after that, for a change that nothing
+  above notes (an agent's own row); the next list corrects it. A sliced pass's failure is
+  logged, as a trailing flush's is, because the push that started it has returned. Off the
+  serving loop, before any pass was timed, and on a loop that refuses a task, the pass runs
+  inline.
   One that ends inside a `suspend_slots_push` block sends nothing: the block's exit
   sends the list, once the slot it sets up is whole or gone.
   A sliced pass also waits, before its first row and at each slice boundary, while a
