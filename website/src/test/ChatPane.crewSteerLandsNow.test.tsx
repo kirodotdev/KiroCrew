@@ -16,6 +16,9 @@ import type { ChatMessage } from '../types'
 import * as transport from '../chat-core/transport/sendTurn'
 import { browserLiveStore } from '../hooks/useBrowserLive'
 
+// The app loads the error card on first use (lazyErrorCard.tsx); these specs read the loaded card.
+vi.mock('../pages/chat/lazyErrorCard', async () => ({ ErrorCard: (await import('../pages/chat/ErrorCard')).ErrorCard }))
+
 // The real pane/composer/serializer/reducers; only network and unrelated rich
 // content are mocked. A deferred receipt lets each test observe the send itself.
 vi.mock('react-virtuoso', () => ({

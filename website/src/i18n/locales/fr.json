@@ -153,7 +153,8 @@
     "worker_reopen_failed": "Impossible de rouvrir cette session. Réessaie.",
     "crew_approval_waiting": "Membres de l’équipe en attente d’une décision sur un outil : {{count}}",
     "crew_approval_on_card": "Décide sur la carte d'approbation de {{name}}.",
-    "open_approval_card": "Ouvrir la carte d'approbation"
+    "open_approval_card": "Ouvrir la carte d'approbation",
+    "crew_panel_load_failed": "Impossible de charger le panneau Crew. Vérifie la connexion à la passerelle, puis réessaie."
   },
   "terminalTab": {
     "rename": "Renommer",
@@ -10544,7 +10545,8 @@
         "host_sandbox_teammate_named": "L’ordinateur de cette Crew ne peut pas lancer de chats pour l’instant. Demande à {{owner}} (propriétaire de la Crew) de vérifier.",
         "repeated_in_a_row_many": "S'est produit {{count}} fois de suite, la dernière le {{time}}",
         "repeated_in_a_row_one": "S'est produit {{count}} fois de suite, la dernière le {{time}}",
-        "repeated_in_a_row_other": "S'est produit {{count}} fois de suite, la dernière le {{time}}"
+        "repeated_in_a_row_other": "S'est produit {{count}} fois de suite, la dernière le {{time}}",
+        "load_failed": "Impossible de charger les détails de cette erreur. Vérifie la connexion à la passerelle, puis réessaie."
       },
       "folderPanel": {
         "back": "Retour",
@@ -11325,6 +11327,8 @@
         "webhook_message_waiting": "Un message de webhook attend, car les réglages des webhooks sont illisibles. Il sera exécuté dès qu'ils seront de nouveau lisibles."
       },
       "turnBlock": {
+        "browser_card_load_failed": "Impossible de charger la carte du navigateur en direct. Vérifie la connexion à la passerelle, puis réessaie.",
+        "desktop_card_load_failed": "Impossible de charger la carte du bureau en direct. Vérifie la connexion à la passerelle, puis réessaie.",
         "earlier_step_many": "{{count}} étapes précédentes",
         "earlier_step_one": "{{count}} étape précédente",
         "earlier_step_other": "{{count}} étapes précédentes",

@@ -144,7 +144,8 @@
     "worker_reopen_failed": "Could not reopen that session. Try again.",
     "crew_approval_waiting": "Crew members waiting for a tool decision: {{count}}",
     "crew_approval_on_card": "Decide it on the approval card in {{name}}.",
-    "open_approval_card": "Open the approval card"
+    "open_approval_card": "Open the approval card",
+    "crew_panel_load_failed": "The Crew panel couldn't load. Check the connection to the gateway, then try again."
   },
   "terminalTab": {
     "rename": "Rename",
@@ -6920,6 +6921,8 @@
         "state_queued": "Queued"
       },
       "turnBlock": {
+        "browser_card_load_failed": "The live browser card couldn't load. Check the connection to the gateway, then try again.",
+        "desktop_card_load_failed": "The live desktop card couldn't load. Check the connection to the gateway, then try again.",
         "earlier_step_one": "{{count}} earlier step",
         "earlier_step_other": "{{count}} earlier steps",
         "folded_message_one": "{{count}} message",
@@ -7070,7 +7073,8 @@
         "repair_images_retry_hint": "The repair did not finish. Press “Repair images and resume” to try again. Your one repair is still unused.",
         "hidden_scratch_folder": "This chat's folder was a temporary folder from an earlier run and can't be opened anymore. The chat now works in the default folder.",
         "repeated_in_a_row_one": "Happened {{count}} time in a row, most recently {{time}}",
-        "repeated_in_a_row_other": "Happened {{count}} times in a row, most recently {{time}}"
+        "repeated_in_a_row_other": "Happened {{count}} times in a row, most recently {{time}}",
+        "load_failed": "This error's details couldn't load. Check the connection to the gateway, then try again."
       },
       "crewLog": {
         "tab_load_failed": "The crew log couldn't load. Check the connection to the gateway, then try again.",
