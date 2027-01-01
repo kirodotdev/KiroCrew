@@ -7038,6 +7038,21 @@ flight. The rules below apply while it is on.
   the hold row, the wait watch and the wait expiry for the turn's own task only. A task
   that the turn starts, such as a tool-risk check, copies the turn's context but waits
   as it would with no binding, with no row and no expiry.
+- **Priority with Runtime Fabric on.** One rule names a turn's priority
+  (`request_limit_level_fabric.level_for`): a person's message is interactive on every
+  channel, a turn of a dispatched worker is background, every other turn is normal. A
+  worker is a chat bound to an item of a conductor's work ledger that has no ledger of its
+  own (`turn_class.classify`). So workers, however many, wait behind people, jobs, a
+  conductor's wakes and the sub-agents of a person's chat, and go on whenever none of those
+  waits. The session claim applies the rule (`claims_fabric._budget_claim`), because every
+  turn on every channel makes one and its start class says whether a person waits for it. A
+  dashboard turn asks again right before its prompt (`_bind_request_limit`), because only
+  the chat's rows show a decision card's answer, which is a person's too, and the message
+  that a turn goes on with after an interruption. That turn has the message's priority,
+  each chat for itself when one press of Resume all goes on with many. A sub-agent's run
+  has the priority of the chat it works for: background under a worker, unless a person
+  asked for it there, and normal anywhere else. The level holds for the turn's own task,
+  until that task claims a session for its next turn.
 - **Switch read.** The gate reads `agent.request_limit_gate` and
   `agent.request_limit_wait_secs` from the config watcher's snapshot
   (`config.live.snapshot`), an attribute read with no file access on the event loop.

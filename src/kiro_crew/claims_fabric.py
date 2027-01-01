@@ -19,7 +19,7 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
-from kiro_crew import cpu_lane, cron_wake_fabric, start_pause
+from kiro_crew import cpu_lane, cron_wake_fabric, request_limit_level_fabric, start_pause
 from kiro_crew.agent_budget import AGENT_BUDGET, PRIORITY_PERSON, OwnEngine, priority_of
 from kiro_crew.chat_sandbox_floor import ChatBelowSandboxFloor, refuse_below_floor
 from kiro_crew.fabric_engine_capacity import ANYONE, ThrottleKey
@@ -197,6 +197,7 @@ async def _budget_claim(
         with cron_wake_fabric.waiting():
             await start_pause.wait_clear(start_priority)
     priority = priority_of(start_priority)
+    own_class: int | None = None
     share = None
     lean = 0.0
     own_engine: OwnEngine = False
@@ -234,6 +235,9 @@ async def _budget_claim(
             own_engine=own_engine,
             throttle=who,
         )
+    if task is not None and not _TAKEN.get(task):  # a claim inside a turn keeps its level
+        person = priority == PRIORITY_PERSON
+        request_limit_level_fabric.claimed(task, person, (own_class, share))
     _took(task, budget_key, 1)
     cpu_lane.set_priority(lane_priority)  # the start's builds wait in line at its priority
     token = None

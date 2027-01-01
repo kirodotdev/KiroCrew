@@ -156,13 +156,19 @@ def _channel_marks(turn: Any) -> dict[str, Any]:
     return marks
 
 
+def opener(messages: list[dict]) -> dict:
+    """The row that opened the turn the transcript ends on, past the Resumes and replays
+    that went on with it; empty when the window lacks it."""
+    for row in reversed(messages):
+        if _turn_row(row) == "open" and _meta(row).get("injectKind") not in _CONTINUES:
+            return row
+    return {}
+
+
 def channel_opened(slot: Any) -> bool:
     """Whether a channel's message opened the turn *slot*'s transcript ends on, for a
     resume with no pending row (a bound worker's); False when the window lacks it."""
-    for row in reversed(slot.messages):
-        if _turn_row(row) == "open" and _meta(row).get("injectKind") not in _CONTINUES:
-            return _meta(row).get(CHANNEL_ORIGIN_META_KEY) is True
-    return False
+    return _meta(opener(slot.messages)).get(CHANNEL_ORIGIN_META_KEY) is True
 
 
 @contextlib.contextmanager

@@ -195,11 +195,17 @@ def _bind_request_limit(turn: _ChatTurn) -> _RequestLimitBinding:
     re-send of a ladder that the gate paced waits for no more than the rest of the
     ladder's wait (:func:`_wait_expiry`).
     """
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
     level = (
         request_limit_gate.PRIORITY_INTERACTIVE
         if turn._directive_user_origin
         else request_limit_gate.PRIORITY_NORMAL
     )
+    if runtime_fabric_on():
+        from kiro_crew.request_limit_level_fabric import turn_level  # noqa: PLC0415 -- on only
+
+        level = turn_level(turn)
     binding = _RequestLimitBinding(turn)
 
     def _held(expected_secs: float) -> None:

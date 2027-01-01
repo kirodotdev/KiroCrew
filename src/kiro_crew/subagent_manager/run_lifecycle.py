@@ -554,10 +554,12 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
         if runtime_fabric_on():
             import contextlib  # noqa: PLC0415 -- on only
 
+            from kiro_crew.request_limit_level_fabric import run_level  # noqa: PLC0415 -- on only
             from kiro_crew.subagent_manager.admission.start_backend import (  # noqa: PLC0415
                 run_held,
             )
 
+            _request_limit_gate.set_task_priority(await run_level(info))
             queue_hold = contextlib.AsyncExitStack()
             await queue_hold.enter_async_context(
                 run_held(self._manager, info, session_key, parent_key)
