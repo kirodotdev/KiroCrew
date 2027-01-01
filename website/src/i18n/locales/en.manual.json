@@ -2435,7 +2435,6 @@
       "unlink_stale": "The {{label}} connection changed while this menu was open. Nothing was unlinked; the row was refreshed.",
       "held_elsewhere": "{{label}} is in use by another session.",
       "conductor_needs_owner_dm": "A Conductor chat cannot connect to {{label}}. Linked there, it could not start or manage its workers. Connect it to Slack · Direct Message instead.",
-      "conductor_needs_owner_dm_setup": "A Conductor chat cannot connect to {{label}}. Linked there, it could not start or manage its workers. Set up Slack · Direct Message first, then try again.",
       "conductor_unlink_first": "Unlink {{label}} from this chat first, then connect {{target}}.",
       "conductor_origin_no_unlink": "This Conductor chat started in {{label}}. Start a new dashboard Conductor chat to connect {{target}}.",
       "conductor_target_not_owner_dm": "This Conductor chat cannot connect to {{target}} because it is not your Slack DM. Start a new dashboard Conductor chat and choose Slack · Direct Message there.",

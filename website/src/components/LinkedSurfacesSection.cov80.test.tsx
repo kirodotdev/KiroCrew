@@ -500,29 +500,12 @@ describe('LinkedSurfacesSection', () => {
       ]))
     })
 
-    it('a Conductor refused a slack channel with no Slack DM target is told to set one up', async () => {
-      slackLink.mockRejectedValue(
-        new ApiError(409, 'conflict', JSON.stringify({ code: 'conductor_needs_owner_dm' })),
-      )
-      channelTargets.mockResolvedValue([
-        target({ channel_type: 'slack', target_id: 'C-eng', label: 'zzq-slack-eng' }),
-      ] as never)
-      const { store } = mount()
-      fireEvent.click(await screen.findByText(L('connect_to', { label: 'zzq-slack-eng' })))
-      await waitFor(() => expect(notifications(store)).toEqual([
-        `error:${L('conductor_needs_owner_dm_setup', { label: 'zzq-slack-eng' })}`,
-      ]))
-      expect(notifications(store)[0]).not.toContain('instead')
-      expect(slotOf(store).slack_linked).toBeUndefined()
-    })
-
     it('a Conductor refused a slack channel is told to choose the Slack DM', async () => {
       slackLink.mockRejectedValue(
         new ApiError(409, 'conflict', JSON.stringify({ code: 'conductor_needs_owner_dm' })),
       )
       channelTargets.mockResolvedValue([
         target({ channel_type: 'slack', target_id: 'C-eng', label: 'zzq-slack-eng' }),
-        target({ channel_type: 'slack', target_id: 'dm', label: 'zzq-slack-owner-dm' }),
       ] as never)
       const { store } = mount()
       fireEvent.click(await screen.findByText(L('connect_to', { label: 'zzq-slack-eng' })))

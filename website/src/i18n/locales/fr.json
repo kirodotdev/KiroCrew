@@ -4136,7 +4136,6 @@
       "unlink_stale": "La connexion {{label}} a changé pendant que ce menu était ouvert. Rien n’a été dissocié. La ligne a été actualisée.",
       "held_elsewhere": "{{label}} est utilisé par une autre session.",
       "conductor_needs_owner_dm": "Un chat Conductor ne peut pas se connecter à {{label}}. Lié à cet endroit, il ne pourrait ni lancer ni gérer ses workers. Connecte-le plutôt à Slack · Direct Message.",
-      "conductor_needs_owner_dm_setup": "Un chat Conductor ne peut pas se connecter à {{label}}. Lié à cet endroit, il ne pourrait ni lancer ni gérer ses workers. Configure d’abord Slack · Direct Message, puis réessaie.",
       "conductor_unlink_first": "Dissocie d'abord {{label}} de ce chat, puis connecte {{target}}.",
       "conductor_origin_no_unlink": "Ce chat Conductor a démarré dans {{label}}. Lance un nouveau chat Conductor dans le tableau de bord pour connecter {{target}}.",
       "conductor_target_not_owner_dm": "Ce chat Conductor ne peut pas se connecter à {{target}} parce que ce n’est pas ton DM Slack. Démarre un nouveau chat Conductor dans le tableau de bord et choisis Slack · Direct Message.",

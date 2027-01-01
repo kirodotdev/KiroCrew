@@ -505,12 +505,8 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
       if (conductorUnattended) {
         reason = i18nT('components.linkedSurfacesSection.conductor_unattended')
       }
-      // Point at the Direct Message row only when this menu has one to choose.
-      const hasOwnerDm = !!targets?.some(t => t.channel_type === 'slack' && t.target_id === 'dm')
       failRow(failureKey, conductorRefused
-        ? i18nT(hasOwnerDm
-          ? 'components.linkedSurfacesSection.conductor_needs_owner_dm'
-          : 'components.linkedSurfacesSection.conductor_needs_owner_dm_setup', { label })
+        ? i18nT('components.linkedSurfacesSection.conductor_needs_owner_dm', { label })
         : i18nT('components.linkedSurfacesSection.connect_failed', { label, reason }))
     },
   })

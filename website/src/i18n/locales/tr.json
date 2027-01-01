@@ -5193,7 +5193,6 @@
       "feishu_add_open_id_why": "O zamana kadar Feishu'da, DM'lerde veya gruplarda gönderdiğiniz mesajlar yok sayılır.",
       "held_elsewhere": "{{label}} başka bir oturum tarafından kullanılıyor.",
       "conductor_needs_owner_dm": "Bir Conductor sohbeti {{label}} hedefine bağlanamaz. Oraya bağlanırsa çalışanlarını başlatamaz ve yönetemez. Bunun yerine Slack · Direct Message hedefine bağlayın.",
-      "conductor_needs_owner_dm_setup": "Bir Conductor sohbeti {{label}} hedefine bağlanamaz. Oraya bağlanırsa çalışanlarını başlatamaz ve yönetemez. Önce Slack · Direct Message hedefini ayarlayın, sonra tekrar deneyin.",
       "conductor_unlink_first": "Önce {{label}} bağlantısını bu sohbetten kaldırın, sonra {{target}} hedefine bağlanın.",
       "conductor_origin_no_unlink": "Bu Conductor sohbeti {{label}} içinde başladı. {{target}} hedefine bağlanmak için panelde yeni bir Conductor sohbeti başlatın.",
       "conductor_target_not_owner_dm": "Bu Conductor sohbeti, {{target}} Slack DM'niz olmadığı için bağlanamaz. Panelde yeni bir Conductor sohbeti başlatın ve orada Slack · Direct Message seçin.",

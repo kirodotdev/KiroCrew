@@ -3978,7 +3978,6 @@
       "unlink_stale": "이 메뉴가 열려 있는 동안 {{label}} 연결이 변경되었습니다. 아무것도 해제되지 않았습니다. 행이 새로 고쳐졌습니다.",
       "held_elsewhere": "{{label}}은(는) 다른 세션에서 사용 중입니다.",
       "conductor_needs_owner_dm": "Conductor 채팅은 {{label}}에 연결할 수 없습니다. 그곳에 연결되면 작업자를 시작하거나 관리할 수 없습니다. 대신 Slack · Direct Message에 연결하세요.",
-      "conductor_needs_owner_dm_setup": "Conductor 채팅은 {{label}}에 연결할 수 없습니다. 그곳에 연결되면 작업자를 시작하거나 관리할 수 없습니다. 먼저 Slack · Direct Message를 설정한 다음 다시 시도하세요.",
       "conductor_unlink_first": "먼저 이 채팅에서 {{label}} 연결을 해제한 다음 {{target}}에 연결하세요.",
       "conductor_origin_no_unlink": "이 Conductor 채팅은 {{label}}에서 시작되었습니다. {{target}}에 연결하려면 대시보드에서 새 Conductor 채팅을 시작하세요.",
       "conductor_target_not_owner_dm": "이 Conductor 채팅은 {{target}}이(가) Slack DM이 아니므로 연결할 수 없습니다. 대시보드에서 새 Conductor 채팅을 시작하고 그곳에서 Slack · Direct Message를 선택하세요.",

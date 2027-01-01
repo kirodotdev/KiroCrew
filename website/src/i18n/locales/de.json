@@ -4057,7 +4057,6 @@
       "unlink_stale": "Die Verbindung zu {{label}} hat sich geändert, während dieses Menü offen war. Es wurde nichts aufgehoben; die Zeile wurde aktualisiert.",
       "held_elsewhere": "{{label}} wird von einer anderen Sitzung verwendet.",
       "conductor_needs_owner_dm": "Ein Conductor-Chat kann sich nicht mit {{label}} verbinden. Dort verknüpft, könnte er seine Worker nicht starten oder verwalten. Verbinde ihn stattdessen mit Slack · Direct Message.",
-      "conductor_needs_owner_dm_setup": "Ein Conductor-Chat kann sich nicht mit {{label}} verbinden. Dort verknüpft, könnte er seine Worker nicht starten oder verwalten. Richte zuerst Slack · Direct Message ein und versuche es dann erneut.",
       "conductor_unlink_first": "Hebe zuerst die Verknüpfung von {{label}} mit diesem Chat auf, dann verbinde {{target}}.",
       "conductor_origin_no_unlink": "Dieser Conductor-Chat wurde in {{label}} gestartet. Starte einen neuen Conductor-Chat im Dashboard, um {{target}} zu verbinden.",
       "conductor_target_not_owner_dm": "Dieser Conductor-Chat kann sich nicht mit {{target}} verbinden, weil dies nicht deine Slack-DM ist. Starte einen neuen Conductor-Chat im Dashboard und wähle dort Slack · Direct Message.",
