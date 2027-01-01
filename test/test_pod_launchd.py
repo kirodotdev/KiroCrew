@@ -9,15 +9,16 @@ coverage at all.
 
 from __future__ import annotations
 
+import errno
 import plistlib
 import subprocess
 
 import pytest
 
 from kiro_crew import gateway_lock, platform_compat
-from kiro_crew.pod import launchd
+from kiro_crew.pod import home_liveness, launchd
 from kiro_crew.pod import runtime as rt
-from kiro_crew.pod import runtime_lifecycle
+from kiro_crew.pod import runtime_home, runtime_lifecycle
 from kiro_crew.pod.config import PodConfig
 from kiro_crew.testing.clock import ManualClock
 
@@ -300,22 +301,392 @@ def test_orphan_homes_skips_a_pod_with_an_installed_plist(cfg, monkeypatch):
     assert rt.orphan_homes(cfg) == ["orphan"]
 
 
-def test_a_home_a_gateway_started_by_hand_serves_is_still_reclaimed_on_macos(cfg, monkeypatch):
-    """Pins the gap macOS keeps for now: neither its listing nor its teardown probes
-    the HOME's ``gateway.lock``, so a held HOME with no plist is listed and deleted.
-    The probe window after ``launchd.stop`` needs a run on a real Mac; that fix flips
-    both assertions."""
+def _macos_teardown(monkeypatch) -> None:
+    """The macOS branch with launchd confirming every unload."""
     monkeypatch.setattr(rt, "IS_MACOS", True)
+    monkeypatch.setattr(rt, "IS_WINDOWS", False)
     monkeypatch.setattr(rt, "active_names", lambda c: set())
     monkeypatch.setattr(rt.launchd, "stop", lambda c, n: _cp(returncode=0))
+
+
+def _pod_home_with_state(cfg):
+    home = cfg.home_dir("served")
+    home.mkdir(parents=True)
+    (home / "state.json").write_text("{}")
+    return home
+
+
+def test_orphan_homes_skips_a_home_a_gateway_still_serves_on_macos(cfg, monkeypatch):
+    """A gateway started by hand has no plist or label, so only its lock shows it."""
+    _macos_teardown(monkeypatch)
+    cfg.home_dir("orphan").mkdir(parents=True)
+    with gateway_lock.GatewayLock(_pod_home_with_state(cfg)):
+        assert rt.orphan_homes(cfg) == ["orphan"]
+    assert rt.orphan_homes(cfg) == ["orphan", "served"]
+
+
+_renames_a_locked_home = pytest.mark.skipif(
+    platform_compat.IS_WINDOWS,
+    reason="Windows cannot rename a directory whose lock file is open; no macOS pod runs there",
+)
+
+
+@_renames_a_locked_home
+def test_stop_pod_keeps_a_home_a_gateway_still_serves_on_macos(cfg, monkeypatch):
+    _macos_teardown(monkeypatch)
     ManualClock().install(monkeypatch, runtime_lifecycle)
-    reaped: list[str] = []
-    monkeypatch.setattr(rt, "cleanup_home", lambda c, n: reaped.append(n))
-    cfg.home_dir("served").mkdir(parents=True)
-    with gateway_lock.GatewayLock(cfg.home_dir("served")):
-        assert rt.orphan_homes(cfg) == ["served"]
-        rt.stop_pod(cfg, "served")
-    assert reaped
+    home = _pod_home_with_state(cfg)
+    with gateway_lock.GatewayLock(home):
+        cp = rt.stop_pod(cfg, "served")
+        assert cp.returncode == 1
+        assert "gateway.lock" in cp.stderr and "NOT deleted" in cp.stderr
+        assert rt.HOME_IN_USE_MARKER in cp.stdout
+        assert (home / "state.json").exists()
+    assert rt.stop_pod(cfg, "served").returncode == 0
+    assert not home.exists()
+
+
+def test_stop_pod_keeps_a_home_whose_lock_cannot_be_probed_on_macos(cfg, monkeypatch):
+    """A probe that cannot answer is not "nobody": the HOME stays and is not listed."""
+    _macos_teardown(monkeypatch)
+    ManualClock().install(monkeypatch, runtime_lifecycle)
+    home = _pod_home_with_state(cfg)
+
+    def cannot_tell(probed):
+        raise gateway_lock.LockProbeError(probed / "gateway.lock", OSError("probe failed"))
+
+    monkeypatch.setattr(gateway_lock, "lock_holder", cannot_tell)
+    assert rt.orphan_homes(cfg) == []
+    cp = rt.stop_pod(cfg, "served")
+    assert cp.returncode == 1
+    assert "cannot be determined" in cp.stderr
+    assert (home / "state.json").exists()
+
+
+class _HookClock(ManualClock):
+    """A clock whose first wait runs *hook*."""
+
+    def __init__(self, hook) -> None:
+        super().__init__()
+        self._hook = hook
+
+    def sleep(self, seconds: float) -> None:
+        super().sleep(seconds)
+        hook, self._hook = self._hook, None
+        if hook is not None:
+            hook()
+
+
+@_renames_a_locked_home
+def test_stop_pod_waits_out_a_lock_its_own_gateway_is_still_releasing_on_macos(cfg, monkeypatch):
+    """A child can hold the lock a beat after `bootout`; an ordinary down still succeeds."""
+    _macos_teardown(monkeypatch)
+    home = _pod_home_with_state(cfg)
+    lock = gateway_lock.GatewayLock(home)
+    lock.acquire()
+    _HookClock(lock.release).install(monkeypatch, runtime_lifecycle)
+    assert rt.stop_pod(cfg, "served").returncode == 0
+    assert not home.exists()
+
+
+@_renames_a_locked_home
+def test_stop_pod_keeps_a_home_a_gateway_takes_between_two_sweeps_on_macos(cfg, monkeypatch):
+    """The sweeps run for 3 s, so each asks again before it deletes."""
+    _macos_teardown(monkeypatch)
+    home = cfg.home_dir("served")
+    home.mkdir(parents=True)
+    lock = gateway_lock.GatewayLock(home)
+
+    def start_by_hand():
+        home.mkdir(parents=True, exist_ok=True)
+        lock.acquire()
+
+    _HookClock(start_by_hand).install(monkeypatch, runtime_lifecycle)
+    try:
+        cp = rt.stop_pod(cfg, "served")
+        assert cp.returncode == 1
+        assert rt.HOME_IN_USE_MARKER in cp.stdout
+        assert home.exists()
+    finally:
+        lock.release()
+
+
+@_renames_a_locked_home
+def test_stop_pod_keeps_a_home_a_gateway_takes_right_after_the_look_on_macos(cfg, monkeypatch):
+    """The look and the delete are two steps, and starting a gateway by hand takes no
+    pod mutex, so the delete takes the HOME's lock itself."""
+    _macos_teardown(monkeypatch)
+    ManualClock().install(monkeypatch, runtime_lifecycle)
+    home = _pod_home_with_state(cfg)
+    lock = gateway_lock.GatewayLock(home)
+    real_look = home_liveness.reclaim_blocker
+    looks: list[str | None] = []
+
+    def look_then_start_by_hand(h, links):
+        looks.append(real_look(h, links))
+        if len(looks) == 1:
+            lock.acquire()
+        return looks[-1]
+
+    monkeypatch.setattr(home_liveness, "reclaim_blocker", look_then_start_by_hand)
+    try:
+        cp = rt.stop_pod(cfg, "served")
+    finally:
+        lock.release()
+    assert looks[0] is None
+    assert cp.returncode == 1
+    assert rt.HOME_IN_USE_MARKER in cp.stdout
+    assert (home / "state.json").exists()
+
+
+@_renames_a_locked_home
+def test_cleanup_never_deletes_a_home_made_during_the_delete_on_macos(cfg, monkeypatch):
+    """Only the tree renamed under the lock is deleted, also on a retry."""
+    _macos_teardown(monkeypatch)
+    home = _pod_home_with_state(cfg)
+    real_rmtree = platform_compat.rmtree_force
+    deleted: list[str] = []
+
+    def start_by_hand_then_delete(path, **kwargs):
+        deleted.append(path.name)
+        if len(deleted) == 1:
+            home.mkdir()
+            (home / "new.json").write_text("{}")
+            return
+        real_rmtree(path, **kwargs)
+
+    monkeypatch.setattr(platform_compat, "rmtree_force", start_by_hand_then_delete)
+    ManualClock().install(monkeypatch, runtime_home)
+    assert rt.cleanup_home(cfg, "served") == 0
+    assert len(deleted) == 2 and len(set(deleted)) == 1
+    assert deleted[0].startswith("served.reclaim-")
+    assert [p.name for p in cfg.pod_root.iterdir()] == ["served"]
+    assert [p.name for p in home.iterdir()] == ["new.json"]
+
+
+@_renames_a_locked_home
+def test_no_gateway_starts_on_the_renamed_tree_during_the_delete_on_macos(cfg, monkeypatch):
+    """The renamed tree is listed like a pod HOME, so the delete keeps its lock."""
+    _macos_teardown(monkeypatch)
+    _pod_home_with_state(cfg)
+    real_rmtree = platform_compat.rmtree_force
+    refused: list[str] = []
+
+    def start_by_hand_then_delete(path, **kwargs):
+        with pytest.raises(gateway_lock.GatewayLockError):
+            gateway_lock.GatewayLock(path).acquire()
+        refused.append(path.name)
+        real_rmtree(path, **kwargs)
+
+    monkeypatch.setattr(platform_compat, "rmtree_force", start_by_hand_then_delete)
+    assert rt.cleanup_home(cfg, "served") == 0
+    assert len(refused) == 1
+
+
+@_renames_a_locked_home
+def test_stop_pod_reports_a_tree_left_under_another_name_on_macos(cfg, monkeypatch):
+    """A child writes the HOME back while the old tree cannot be deleted. Later sweeps
+    would clear the child's HOME and call the stop clean."""
+    _macos_teardown(monkeypatch)
+    ManualClock().install(monkeypatch, runtime_lifecycle)
+    home = _pod_home_with_state(cfg)
+
+    def child_writes_back(path, **kwargs):
+        home.mkdir(exist_ok=True)
+        (home / "settings.json").write_text("{}")
+
+    monkeypatch.setattr(platform_compat, "rmtree_force", child_writes_back)
+    ManualClock().install(monkeypatch, runtime_home)
+    cp = rt.stop_pod(cfg, "served")
+    assert cp.returncode == 1
+    assert "under another name" in cp.stderr
+    (left,) = set(rt.orphan_homes(cfg)) - {"served"}
+    assert (cfg.home_dir(left) / "state.json").exists()
+
+
+_needs_mode_enforcement = pytest.mark.skipif(
+    platform_compat.effective_uid() == 0, reason="root can write read-only files and directories"
+)
+
+
+@_needs_mode_enforcement
+@_renames_a_locked_home
+def test_stop_pod_reclaims_a_home_whose_lock_file_is_read_only_on_macos(cfg, monkeypatch):
+    _macos_teardown(monkeypatch)
+    ManualClock().install(monkeypatch, runtime_lifecycle)
+    home = _pod_home_with_state(cfg)
+    (home / "gateway.lock").touch()
+    (home / "gateway.lock").chmod(0o400)
+    assert rt.stop_pod(cfg, "served").returncode == 0
+    assert not home.exists()
+
+
+@_needs_mode_enforcement
+@_renames_a_locked_home
+def test_reclaim_removes_an_empty_read_only_home(cfg, monkeypatch):
+    _macos_teardown(monkeypatch)
+    home = cfg.home_dir("served")
+    home.mkdir(parents=True)
+    home.chmod(0o555)
+    try:
+        assert rt.cleanup_home(cfg, "served") == 0
+        assert not home.exists()
+    finally:
+        if home.exists():
+            home.chmod(0o700)
+
+
+@_renames_a_locked_home
+def test_reclaim_removes_an_unused_home_without_directory_lock_support(cfg, monkeypatch):
+    _macos_teardown(monkeypatch)
+    home = _pod_home_with_state(cfg)
+
+    def unsupported(fd, *, exclusive):
+        raise OSError(errno.ENOTSUP, "directory locks unsupported")
+
+    monkeypatch.setattr(platform_compat, "try_acquire_lock_or_raise", unsupported)
+    assert rt.cleanup_home(cfg, "served") == 0
+    assert not home.exists()
+
+
+@_renames_a_locked_home
+def test_reclaim_keeps_a_home_whose_directory_lock_cannot_be_measured(cfg, monkeypatch):
+    _macos_teardown(monkeypatch)
+    home = _pod_home_with_state(cfg)
+
+    def unknown(fd, *, exclusive):
+        raise OSError(errno.ENOLCK, "no locks available")
+
+    monkeypatch.setattr(platform_compat, "try_acquire_lock_or_raise", unknown)
+    assert rt.cleanup_home(cfg, "served") == 1
+    assert (home / "state.json").is_file()
+
+
+@_renames_a_locked_home
+def test_failed_reclaim_preserves_an_empty_replacement_home(cfg, monkeypatch):
+    _macos_teardown(monkeypatch)
+    ManualClock().install(monkeypatch, runtime_home)
+    home = _pod_home_with_state(cfg)
+    monkeypatch.setattr(
+        platform_compat, "rmtree_force", lambda path, **kwargs: home.mkdir(exist_ok=True)
+    )
+    assert rt.cleanup_home(cfg, "served") == runtime_home.HOME_STRANDED
+    assert list(home.iterdir()) == []
+    (aside,) = cfg.pod_root.glob("served.reclaim-*")
+    assert (aside / "state.json").is_file()
+
+
+@_renames_a_locked_home
+def test_failed_reclaim_preserves_an_empty_home_created_at_restore(cfg, monkeypatch):
+    _macos_teardown(monkeypatch)
+    ManualClock().install(monkeypatch, runtime_home)
+    home = _pod_home_with_state(cfg)
+    rename = platform_compat.rename_noreplace
+
+    def claim_then_rename(src, dst, **kwargs):
+        dst.mkdir()
+        rename(src, dst, **kwargs)
+
+    monkeypatch.setattr(platform_compat, "rmtree_force", lambda path, **kwargs: None)
+    monkeypatch.setattr(platform_compat, "rename_noreplace", claim_then_rename)
+    assert rt.cleanup_home(cfg, "served") == runtime_home.HOME_STRANDED
+    assert list(home.iterdir()) == []
+    (aside,) = cfg.pod_root.glob("served.reclaim-*")
+    assert (aside / "state.json").is_file()
+
+
+@_needs_mode_enforcement
+@_renames_a_locked_home
+def test_reclaim_removes_a_home_with_a_read_only_hard_linked_lock_on_macos(
+    cfg, monkeypatch, tmp_path
+):
+    """The mode belongs to the file, so changing it would change the backup too."""
+    _macos_teardown(monkeypatch)
+    home = _pod_home_with_state(cfg)
+    (home / "gateway.lock").touch()
+    backup = tmp_path / "backup.lock"
+    backup.hardlink_to(home / "gateway.lock")
+    backup.chmod(0o400)
+    assert rt.cleanup_home(cfg, "served") == 0
+    assert not home.exists()
+    assert backup.stat().st_mode & 0o777 == 0o400
+
+
+@_renames_a_locked_home
+def test_what_an_interrupted_delete_leaves_is_listed_and_reclaimed_on_macos(cfg, monkeypatch):
+    _macos_teardown(monkeypatch)
+    ManualClock().install(monkeypatch, runtime_lifecycle)
+    long_name = "a" * 61
+    (cfg.home_dir(long_name) / "sessions").mkdir(parents=True)
+
+    def interrupted(path, **kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(platform_compat, "rmtree_force", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            rt.stop_pod(cfg, long_name)
+    (left,) = rt.orphan_homes(cfg)
+    assert left != long_name
+    assert rt.stop_pod(cfg, left).returncode == 0
+    assert list(cfg.pod_root.iterdir()) == []
+
+
+@_renames_a_locked_home
+def test_cleanup_gives_an_undeletable_home_its_name_back_on_macos(cfg, monkeypatch):
+    """Its owner looks for it, and retries, under the pod's own name."""
+    _macos_teardown(monkeypatch)
+    home = _pod_home_with_state(cfg)
+    monkeypatch.setattr(platform_compat, "rmtree_force", lambda path, **kwargs: None)
+    ManualClock().install(monkeypatch, runtime_home)
+    assert rt.cleanup_home(cfg, "served") == 1
+    assert (home / "state.json").exists()
+    assert [p.name for p in cfg.pod_root.iterdir()] == ["served"]
+
+
+@_needs_mode_enforcement
+@_renames_a_locked_home
+def test_failed_reclaim_gives_the_name_back_in_a_pod_root_it_cannot_list(cfg, monkeypatch):
+    _macos_teardown(monkeypatch)
+    ManualClock().install(monkeypatch, runtime_home)
+    home = _pod_home_with_state(cfg)
+    monkeypatch.setattr(platform_compat, "rmtree_force", lambda path, **kwargs: None)
+    cfg.pod_root.chmod(0o300)
+    try:
+        assert rt.cleanup_home(cfg, "served") == 1
+        assert (home / "state.json").is_file()
+    finally:
+        cfg.pod_root.chmod(0o700)
+
+
+def test_stop_pod_hands_over_a_name_claimed_as_the_old_lock_clears_on_macos(cfg, monkeypatch):
+    """The new pod has written its plist but not yet taken the lock: the HOME is its own."""
+    _macos_teardown(monkeypatch)
+    home = _pod_home_with_state(cfg)
+    lock = gateway_lock.GatewayLock(home)
+    lock.acquire()
+
+    def claim_then_release():
+        launchd.write_plist(cfg, "served")
+        lock.release()
+
+    _HookClock(claim_then_release).install(monkeypatch, runtime_lifecycle)
+    cp = rt.stop_pod(cfg, "served")
+    assert cp.returncode == 0
+    assert rt.RECLAIMED_MARKER in cp.stdout
+    assert (home / "state.json").exists()
+
+
+def test_stop_pod_hands_over_a_name_claimed_while_its_lock_is_held_on_macos(cfg, monkeypatch):
+    """A lock held by the new pod that claimed the name is the hand-over, not a refusal."""
+    _macos_teardown(monkeypatch)
+    home = _pod_home_with_state(cfg)
+    _HookClock(lambda: launchd.write_plist(cfg, "served")).install(monkeypatch, runtime_lifecycle)
+    with gateway_lock.GatewayLock(home):
+        cp = rt.stop_pod(cfg, "served")
+    assert cp.returncode == 0
+    assert rt.RECLAIMED_MARKER in cp.stdout
+    assert home.exists()
 
 
 # dispatch: the runtime must route to launchd on darwin and nowhere else

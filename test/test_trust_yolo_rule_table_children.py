@@ -9,6 +9,7 @@ job fires through the gateway's real callback with a scripted provider.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import os
@@ -142,6 +143,8 @@ class Run:
     cards: list[dict[str, Any]] = field(default_factory=list)
     #: The deny-rule keys the last call's approval carried to the transport.
     waived: frozenset[str] = frozenset()
+    #: Builds the policy again, as an agent switch does.
+    rebuilt: Callable[[], Any] | None = None
 
     async def call(
         self, event: LLMEvent, answer: str | Callable[[], str] | None = "rejected"
@@ -192,6 +195,7 @@ def run_under(tmp_path, monkeypatch):
         gate: Callable[..., Any] = deny_rules_verdict,
         in_step: bool = False,
         slack: Any = None,
+        forwarded: bool = False,
     ) -> Run:
         state, _client = _make_state(tmp_path)
         slot = None
@@ -214,7 +218,7 @@ def run_under(tmp_path, monkeypatch):
         manager.spawn_dashboard_state = state
         parent = STEP if in_step else root
         info = SubagentInfo(id="a1", task="t", parent_session_key=parent)
-        info._deny_follows_chat_mode = follows
+        info._deny_follows_chat_mode, info._jobs_own = follows, root == CRON and follows
         # What the parent session stores for its sub-agents while it is on Trust; a
         # workflow's step stores nothing.
         inherited = "auto" if mode == "trust" and not in_step else ""
@@ -222,12 +226,15 @@ def run_under(tmp_path, monkeypatch):
         port.launches.bind("run-1", RunLaunch(state, root, follows), AsyncMock())
         state.workflow_service = SimpleNamespace(_session_port=port)
         info._approval_lineage = ((root, 0),) if inherited else None
+        if forwarded:  # the spawn named "auto" itself, which has no lineage
+            info.approval_mode, info._approval_lineage = "auto", ()
         manager._agents["a1"] = info
         state.subagents = manager
         log: list[Any] = []
         sel = MagicMock()
         sel.log_tool_invocation.side_effect = lambda **row: log.append(("row", row))
-        policy = manager._run_events._permission_policy(
+        rebuilt = functools.partial(
+            manager._run_events._permission_policy,
             info,
             spec=TurnSpecHooks([], None, False, False),
             parent_policy=inherited,
@@ -237,7 +244,7 @@ def run_under(tmp_path, monkeypatch):
             log=logging.getLogger("kiro_crew.subagent"),
         )
         monkeypatch.setattr("kiro_crew.slack.handler.get_dashboard_state", lambda: state)
-        return Run(state, policy, info, slot, log)
+        return Run(state, rebuilt(), info, slot, log, rebuilt=rebuilt)
 
     return _build
 
@@ -301,6 +308,26 @@ def test_a_slack_reply_under_a_job_takes_no_yolo_the_gateway_was_launched_with(
     assert answering_mode.of_session(state, CRON).mode == reply
     run_mode.begin(CRON, lambda: "")  # the job's own turn
     assert answering_mode.of_session(state, CRON).mode == "yolo"
+
+
+@pytest.mark.parametrize(
+    "app, steered, forwarded",
+    [("", False, False), ("", True, False), ("", False, True), ("", True, True)]
+    + [("made-up", False, True), ("made-up", True, True)],
+)
+@pytest.mark.asyncio
+async def test_a_job_switched_off_trust_ends_the_auto_its_run_holds(
+    run_under, app, steered, forwarded
+):
+    run = run_under(CRON, "trust", forwarded=forwarded)
+    run.info.app = app
+    if steered:  # by a turn that does not follow the job, and then its agent switches
+        run.info._deny_follows_chat_mode = False
+        assert run.rebuilt is not None
+        run.policy = run.rebuilt()
+    assert (await run.call(shell(1, "ls", **_ROUTED))).approved and run.cards == []
+    run_mode.begin(CRON, lambda: "")
+    assert not (await run.call(shell(2, "ls", **_ROUTED))).approved and len(run.cards) == 1
 
 
 @pytest.mark.asyncio
@@ -897,6 +924,7 @@ def fire():
         async with _cron_message_cb(orch) as on_job:
             orch.ctx_builder.hooks = manager_with_builtins_on() if deny_rules else HookManager()
             orch.cron_svc.get_job = {job.id: job}.get
+            orch.cron_svc.get_job_async = AsyncMock(return_value=job)
             with patch.object(gw, "_cron_stream_with_posttoken_resume", _REAL_TURN):
                 await finished(on_job(job), "the cron run ending")
         for telling in list(cron_deny_allow._TELLING):

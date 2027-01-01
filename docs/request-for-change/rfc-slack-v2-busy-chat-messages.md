@@ -236,7 +236,7 @@ and how many messages it holds. It never changes a mark.
 | Two messages read back after a server restart, then one live | Two turns: untrusted, then Trust | The same |
 | A reaction or button press between two live messages | Three turns; the press is untrusted, as today | The same |
 | Any, under the `--approval yolo` launch flag | One turn, untrusted | One turn, untrusted |
-| Any, on the Rust build or off Linux (no message proven live) | One turn, untrusted | One turn, untrusted |
+| Any, on the Rust build (no message proven live) | One turn, untrusted | One turn, untrusted |
 
 For Bot (i) the owner's position holds in full: in normal running every waiting message has the same
 mark, and all of them go in one turn. The cut shows only where the record itself draws a line.

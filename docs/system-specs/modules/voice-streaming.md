@@ -487,6 +487,18 @@ played (`noteAudible`, which every playback path notes, read through `linesSince
 an utterance whose words are mostly lines that played is the reply's own sound, and a
 line still queued is not.
 
+A line is kept with the time the loudspeaker plays it, since the microphone hears it
+then, and a wireless one can play it more than half a second after the player.
+Until then it is like a line still queued: words said over the reply are not compared
+with it.
+`VoicePcmPlayer.latency` is that delay, the `outputLatency` and `baseLatency` of its
+audio context. It counts for the media element and the webview's own speech too, which
+sound in the same device. Those two can have waited for the loudspeaker when they say
+that a line ended, as Chromium's element does, so it ends then, and a reply with it: the
+answer to a question can begin at once. It is surely over (`ReadLine.over`) only after the
+delay. A browser that does not know the delay says 0 or has no such property (Safari
+before 18.4): the times are then the player's, and `over` is null.
+
 Beside the lines, `spokenLines.ts` keeps the reply ledger: whether the current
 reply was heard to its end, per reply rather than per stretch of audio, because a
 reply plays as several stretches with gaps between them. `noteSpoken` adds a line to

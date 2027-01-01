@@ -289,6 +289,44 @@ async def test_nested_config_listings_past_the_panel_cap_refuse_as_unreadable(
         ]
 
 
+@pytest.mark.parametrize("mode", ["160000", "100644"], ids=["gitlinks", "files"])
+def test_an_index_listing_counts_only_its_gitlinks_against_the_cap(
+    tmp_path: Path, monkeypatch, mode: str
+) -> None:
+    """Past the panel's cap in gitlinks the walk is unreadable; in files it is a big repo."""
+    cap = files_mod._GIT_PANEL_STDOUT_CAP
+    sup, _marker = _superproject(tmp_path)
+    folder = "/".join(["d" * 200] * 15)
+    entries = cap // 3000 + 50
+    subprocess.run(
+        ["git", "update-index", "--index-info"],
+        cwd=str(sup),
+        input="".join(f"{mode} {'1' * 40}\t{folder}/{i:08d}\n" for i in range(entries)).encode(),
+        check=True,
+        capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    kept: list[int] = []
+    real_run = files_mod._run_git_bounded
+
+    def _spy(args: list[str], *rest, **kwargs):
+        rc, text, truncated = real_run(args, *rest, **kwargs)
+        if args[1:2] == ["ls-files"]:
+            kept.append(len(text))
+        return rc, text, truncated
+
+    monkeypatch.setattr(files_mod, "_run_git_bounded", _spy)
+
+    cause = files_mod._repo_filter_refusal_cause(["git"], str(sup), dict(os.environ))
+
+    if mode == "160000":
+        # Cut at the budget left, never read whole.
+        assert cause == "unreadable" and cap - 1000 < kept[0] <= cap
+    else:
+        # The one real gitlink, ``sub``, and then its own listing, which has none.
+        assert cause == "" and kept == [len(f"160000 {'1' * 40} 0\tsub\0"), 0]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("declares_filter", [False, True], ids=["clean", "filter"])
 async def test_a_repository_trusted_through_safe_directory_is_walked_as_before(

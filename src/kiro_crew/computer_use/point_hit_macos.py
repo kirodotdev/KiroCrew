@@ -24,10 +24,12 @@ from typing import Iterator
 from kiro_crew.computer_use import macos_ffi, point_click, snapshot_macos
 from kiro_crew.computer_use.point_click import PointHit
 from kiro_crew.computer_use.types import (
+    AX_DESCRIPTION,
     AX_ENABLED,
     AX_PRESS_ACTION,
     AX_ROLE,
     AX_SUBROLE,
+    AX_VALUE,
     ELIDABLE_ROLES,
     AppRef,
     ElementRec,
@@ -115,11 +117,26 @@ def hit(
         )
 
 
+def nothing_at(app: AppRef, point: "tuple[float, float]") -> bool:
+    """Whether *app* says that neither a control nor a password field is at the screen *point*.
+
+    A part of a page that lists a press is no control. ``False`` also when the app does not say: no
+    element of this window, no answer in time, a climb that did not come to its end, since a
+    control can be further up.
+    """
+    passed: "list[tuple[object, str, str]]" = []
+    with _control_at(app, point, passed) as (element, _role):
+        end = passed[-1][1] if passed else ""
+        if element is not None or end in ("", _SECURE) or end in CONTENT_ROLES:
+            return False
+        return not macos_ffi.ax_read_timed_out()
+
+
 def _texts(element: object, role: str) -> "list[str]":
     """*element*'s title, value and description. A walk keeps one of the last two alone, and a
     button that shows a sign can say what it does in the other."""
     title = snapshot_macos._title(element, role, secure=False)
-    more = (macos_ffi.ax_str(element, name) for name in snapshot_macos._VALUE_ATTRIBUTES)
+    more = (macos_ffi.ax_str(element, name) for name in (AX_VALUE, AX_DESCRIPTION))
     return [text for text in (title, *more) if text]
 
 
@@ -183,4 +200,12 @@ def _control_at(
             macos_ffi.release_all(held)
 
 
-__all__ = ["CONTENT_ROLES", "MAX_LEVELS", "NO_CONTROL", "POINT_CLICK_ROLES", "confirm", "hit"]
+__all__ = [
+    "CONTENT_ROLES",
+    "MAX_LEVELS",
+    "NO_CONTROL",
+    "POINT_CLICK_ROLES",
+    "confirm",
+    "hit",
+    "nothing_at",
+]

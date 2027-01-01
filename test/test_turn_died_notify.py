@@ -54,12 +54,13 @@ from kiro_crew.acp.types import (
     EVENT_TOOL_RESULT,
     STOP_REASON_END_TURN,
     STOP_REASON_MAX_TURN_REQUESTS,
+    STOP_REASON_REFUSAL,
     AcpEvent,
 )
 from kiro_crew.agent_sdk import host_auth
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKEND_KAS
 from kiro_crew.constants import CHAT_TURN_TIMEOUT
-from kiro_crew.dashboard import turn_dispatch
+from kiro_crew.dashboard import session_control, turn_dispatch
 from kiro_crew.dashboard.chat_utils_injected_rows import AUTH_REQUIRED_KIND, KIRO_CLI_SIGN_IN_KIND
 from kiro_crew.dashboard.turn_dispatch import TURN_TIMEOUT_KIND
 from kiro_crew.hooks import HOOK_EVENT_STOP
@@ -510,6 +511,16 @@ def _refused_model() -> AcpError:
     return err
 
 
+def _gain_a_constraint(monkeypatch: pytest.MonkeyPatch) -> None:
+    """From here on the chat reads as mirrored, as when a thread is linked to it."""
+    snapshot = session_control.containment_snapshot
+    monkeypatch.setattr(
+        session_control,
+        "containment_snapshot",
+        lambda *args, **kwargs: {**snapshot(*args, **kwargs), "mirrored": True},
+    )
+
+
 def _retry_spent(ctx: TurnContext) -> None:
     ctx.slot._session_not_found_retry_used = True
 
@@ -559,6 +570,105 @@ class TestTheGiveUpsThatWaitOnThePerson:
             assert [row["role"] for row in record.window].count("error") == 1
             assert record.successors == ()
             assert _ids(notes) == ([] if taken_back else ["chat_stopped_error"])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("text", [None, "I cannot help with that."])
+    @pytest.mark.parametrize("taken_back", ["", "stop", "close"])
+    async def test_a_refusal_rings_unless_the_person_took_the_chat_back(
+        self, monkeypatch, taken_back: str, text: str | None
+    ) -> None:
+        close_crew_log = cr._turn_close_crew_log
+
+        async def _cleanup(turn: Any) -> None:
+            if taken_back == "stop":
+                turn.slot._stop_generation += 1
+            elif taken_back == "close":
+                turn.state._slots.pop(turn.slot.key)
+            await close_crew_log(turn)
+
+        monkeypatch.setattr(cr, "_turn_close_crew_log", _cleanup)
+        said = [AcpEvent(kind=EVENT_TEXT_CHUNK, text=text)] if text else []
+        refused = AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_REFUSAL)
+        record, notes = await _notes_of(*said, refused)
+        assert [row["role"] for row in record.window].count("error") == 1
+        assert _ids(notes) == ([] if taken_back else ["chat_stopped_refused"])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("taken_back", ["", "stop", "close"])
+    async def test_a_retry_the_queue_drops_rings(self, monkeypatch, taken_back: str) -> None:
+        # The chat gets an outbound mirror after the retry was queued, so the hand-off
+        # drops the retry and the chat waits on the person.
+        close_crew_log = cr._turn_close_crew_log
+
+        async def _cleanup(turn: Any) -> None:
+            _gain_a_constraint(monkeypatch)
+            if taken_back == "stop":
+                turn.slot._stop_generation += 1
+            elif taken_back == "close":
+                turn.state._slots.pop(turn.slot.key)
+            await close_crew_log(turn)
+
+        monkeypatch.setattr(cr, "_turn_close_crew_log", _cleanup)
+        record, notes = await _notes_of(Raise(_lost_session()))
+        assert record.successors == ()
+        assert _ids(notes) == ([] if taken_back else ["chat_stopped_error"])
+
+    @pytest.mark.asyncio
+    async def test_a_stop_pressed_during_the_hand_off_silences_a_dropped_retry(
+        self, monkeypatch
+    ) -> None:
+        close_crew_log, hand_off = cr._turn_close_crew_log, cr._hand_off_queue
+
+        async def _cleanup(turn: Any) -> None:
+            _gain_a_constraint(monkeypatch)
+            await close_crew_log(turn)
+
+        async def _stop_during(state: Any, slot: Any, **kwargs: Any) -> None:
+            await hand_off(state, slot, **kwargs)
+            slot._stop_generation += 1
+
+        monkeypatch.setattr(cr, "_turn_close_crew_log", _cleanup)
+        monkeypatch.setattr(cr, "_hand_off_queue", _stop_during)
+        record, notes = await _notes_of(Raise(_lost_session()))
+        assert record.successors == ()
+        assert notes == []
+
+    @pytest.mark.asyncio
+    async def test_a_retry_dropped_because_the_chat_was_rebound_rings(self, monkeypatch) -> None:
+        close_crew_log = cr._turn_close_crew_log
+
+        async def _cleanup(turn: Any) -> None:
+            # Linked when the retry was queued too, so only the session it names changed.
+            entry = turn._queued_recovery[0]
+            entry["meta"][session_control.QUEUED_CONTAINMENT_META_KEY]["linked"] = True
+            turn.slot.linked_session_key = "slack:1785370133.085471"
+            await close_crew_log(turn)
+
+        monkeypatch.setattr(cr, "_turn_close_crew_log", _cleanup)
+        record, notes = await _notes_of(Raise(_lost_session()))
+        assert record.successors == ()
+        assert not any(
+            (row.get("meta") or {}).get("notice") == "queued_message_dropped"
+            for row in record.window
+        )
+        assert _ids(notes) == ["chat_stopped_error"]
+
+    @pytest.mark.asyncio
+    async def test_a_dropped_retry_is_quiet_when_another_message_runs(self, monkeypatch) -> None:
+        close_crew_log = cr._turn_close_crew_log
+
+        async def _cleanup(turn: Any) -> None:
+            _gain_a_constraint(monkeypatch)
+            # Queued under the new constraint, so the hand-off runs it.
+            meta = session_control.containment_meta(turn.state, turn.slot)
+            meta[session_control.QUEUED_CONTAINMENT_META_KEY]["mirrored"] = True
+            turn.slot.queue_append("and then this", meta=meta)
+            await close_crew_log(turn)
+
+        monkeypatch.setattr(cr, "_turn_close_crew_log", _cleanup)
+        record, notes = await _notes_of(Raise(_lost_session()))
+        assert [call.args[0] for call in record.successors] == ["and then this"]
+        assert notes == []
 
     @pytest.mark.asyncio
     async def test_a_session_lost_once_is_retried_and_stays_quiet(self) -> None:
@@ -657,6 +767,28 @@ class TestAStepLimitStopRingsTheBell:
         assert self._carded(record)
         assert any("Keep going." in str(arg) for call in record.successors for arg in call.args)
         assert notes == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("finished", [False, True])
+    async def test_a_dropped_stop_hook_continuation_rings_only_a_retracted_note(
+        self, monkeypatch, finished: bool
+    ) -> None:
+        # A turn that finished did not stop with an error; the chat says what was dropped.
+        close_crew_log = cr._turn_close_crew_log
+
+        async def _cleanup(turn: Any) -> None:
+            _gain_a_constraint(monkeypatch)
+            await close_crew_log(turn)
+
+        monkeypatch.setattr(cr, "_turn_close_crew_log", _cleanup)
+        record, notes = await self._turn(
+            STOP_REASON_END_TURN if finished else STOP_REASON_MAX_TURN_REQUESTS,
+            hook_stdout='{"decision": "block", "reason": "Keep going."}',
+        )
+        assert self._carded(record) is not finished
+        assert record.successors == ()
+        want = [] if finished else [{"id": "chat_stopped_step_limit"}]
+        assert [note["i18n"] for note in notes] == want
 
     @pytest.mark.asyncio
     async def test_a_message_queued_behind_the_turn_still_rings(self) -> None:

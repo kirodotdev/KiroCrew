@@ -705,6 +705,9 @@ def list_servers() -> list[McpServerInfo]:
             row.disabled_reason = "invalid"
 
     # 4. Merge cached probe results
+    from kiro_crew.dashboard.connect_card_raise import any_marked  # circular: reaches this module
+
+    marked = any_marked()
     for s in servers.values():
         # The identity is computed from the row just built out of CURRENT config,
         # so an entry probed under an edited command, url or env is not served, and
@@ -749,6 +752,18 @@ def list_servers() -> list[McpServerInfo]:
                 s.auth_crew_held = True
                 s.auth_grant_present = crew_oauth.holds_grant(key)
                 s.auth_grant_refused = crew_grant_refused(key, s.auth_grant_present)
+        if marked and s.url and not s.auth_crew_held:
+            # No probe told of it, such as for a quarantined row after a restart. The
+            # refusal is Crew's own record, so it needs none.
+            from kiro_crew.connections import crew_oauth
+            from kiro_crew.connections.oauth_clients import provider_for_server
+
+            entry = crew_oauth.discovered_entry(
+                s.url, s.headers, s.declared_type, runs_helper=s.runs_headers_helper
+            )
+            key = crew_oauth.routed_slug(s.name, entry, provider_for_server)
+            if key and crew_grant_refused(key, crew_oauth.holds_grant(key)):
+                s.auth_crew_held = s.auth_grant_present = s.auth_grant_refused = True
         # A registry pointer never has a probe result of its own, so without this
         # it reads "unknown" until the first probe pass -- the same row the probe
         # reports, stated without waiting for one. See ``probe_server``.

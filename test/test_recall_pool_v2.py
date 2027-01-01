@@ -915,6 +915,165 @@ class TestRouteDeadline:
             pool.close()
 
 
+_ECHO_EMBED = """
+if job.get("kind") == "warm_v2":
+    send({"op": "result", "id": job["id"], "ok": True})
+else:
+    send({"op": "embed", "text": job["args"]["query"], "priority": 0, "query": True})
+    reply = json.loads(sys.stdin.readline())
+    send({"op": "result", "id": job["id"], "ok": True, "result": {"vector": reply.get("vector")}})
+"""
+
+
+class TestEmbedBeforeSeat:
+    """A recall embeds its query before it waits for a child, on the call's deadline.
+    The managed embedder's cache then answers the child's request for that query."""
+
+    def _tier(self, monkeypatch, *, managed: bool = True):
+        tier, calls = _gateway_tier()
+        tier.embed_fn = object()  # an embedder the gateway has; never called here
+        if managed:
+            monkeypatch.setattr(rp2, "_managed", lambda _tier: True, raising=False)
+        return tier, calls
+
+    def _embeds(self, tier, during=None) -> list[tuple[str, bool]]:
+        asked: list[tuple[str, bool]] = []
+
+        def try_embed(text, priority=0, *, query=False):
+            asked.append((text, query))
+            if during is not None:
+                during()
+            return [0.5] * _DIM
+
+        tier._try_embed = try_embed
+        return asked
+
+    def _clock(self, monkeypatch) -> list[float]:
+        import time
+
+        from kiro_crew.embeddings_settings import EmbeddingWork
+
+        clock = [time.monotonic()]
+        monkeypatch.setattr(
+            rp2, "time", SimpleNamespace(**{**vars(time), "monotonic": lambda: clock[0]})
+        )
+        # in_child's left() reads the clock above and EmbeddingWork.expired() reads its
+        # own: one clock for both, so a descheduled worker cannot expire the work.
+        monkeypatch.setattr(
+            EmbeddingWork,
+            "expired",
+            lambda work: work.cancelled.is_set() or clock[0] >= work.deadline,
+        )
+        return clock
+
+    def _under(self, tier, work):
+        from kiro_crew.embeddings_settings import embedding_work
+
+        previous = embedding_work.get()
+        embedding_work.set(work)
+        try:
+            return rp2.in_child(
+                tier, "member-stub", "q", cap=3000, project_dir=None, keep=None, conversation_id=""
+            )
+        finally:
+            embedding_work.set(previous)
+
+    def _warm(self, pool) -> None:
+        pool.grow(1)
+        assert _until(lambda: pool.counts()["idle"] == 1)
+
+    def test_the_query_is_embedded_before_the_seat(self, tmp_path, monkeypatch) -> None:
+        pool = _stub_pool(tmp_path, monkeypatch, _ECHO_EMBED)
+        tier, calls = self._tier(monkeypatch)
+        asked = self._embeds(tier)
+        order: list[str] = []
+        acquire = pool.acquire
+        monkeypatch.setattr(
+            pool, "acquire", lambda wait: order.append(f"seat {len(asked)}") or acquire(wait)
+        )
+        try:
+            self._warm(pool)
+            assert _call(tier) == {"vector": [0.5] * _DIM}
+            assert order == ["seat 1"], "the embed came before the seat"
+            # The second is the child's request: the managed embedder's cache answers it.
+            assert asked == [("q", True), ("q", True)]
+            assert calls == []
+        finally:
+            pool.close()
+
+    def test_a_store_with_its_own_embed_function_embeds_only_in_the_child(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        pool = _stub_pool(tmp_path, monkeypatch, _ECHO_EMBED)
+        tier, _calls = self._tier(monkeypatch, managed=False)
+        asked = self._embeds(tier)
+        order: list[str] = []
+        acquire = pool.acquire
+        monkeypatch.setattr(
+            pool, "acquire", lambda wait: order.append(f"seat {len(asked)}") or acquire(wait)
+        )
+        try:
+            self._warm(pool)
+            assert _call(tier) == {"vector": [0.5] * _DIM}
+            assert order == ["seat 0"] and asked == [("q", True)], "no cache would keep it"
+        finally:
+            pool.close()
+
+    def test_a_pool_with_no_child_embeds_nothing_here(self, tmp_path, monkeypatch) -> None:
+        pool = _stub_pool(tmp_path, monkeypatch, _ECHO_EMBED)
+        tier, calls = self._tier(monkeypatch)
+        asked = self._embeds(tier)
+        try:
+            assert _call(tier) == {"from": "gateway"}
+            assert asked == [] and calls == ["q"]
+        finally:
+            pool.close()
+
+    def test_the_wait_for_a_seat_is_what_the_embed_left(self, tmp_path, monkeypatch) -> None:
+        from kiro_crew.embeddings_settings import EmbeddingWork
+
+        pool = _stub_pool(tmp_path, monkeypatch, _ECHO_EMBED)
+        tier, _calls = self._tier(monkeypatch)
+        try:
+            self._warm(pool)
+            clock = self._clock(monkeypatch)
+            self._embeds(tier, during=lambda: clock.__setitem__(0, clock[0] + 2.0))
+            waits: list[float] = []
+            monkeypatch.setattr(pool, "acquire", lambda wait: waits.append(wait) or None)
+            work = EmbeddingWork(clock[0] + 3.5)
+            assert self._under(tier, work) is None
+            assert waits == [pytest.approx(3.5 - 2.0 - rp2.MIN_JOB_SECS)]
+        finally:
+            pool.close()
+
+    @pytest.mark.parametrize("how", ["late", "cancelled"])
+    def test_an_embed_that_used_the_time_takes_no_seat(self, tmp_path, monkeypatch, how) -> None:
+        from kiro_crew.embeddings_settings import EmbeddingWork
+
+        pool = _stub_pool(tmp_path, monkeypatch, _ECHO_EMBED)
+        tier, _calls = self._tier(monkeypatch)
+        try:
+            self._warm(pool)
+            clock = self._clock(monkeypatch)
+            work = EmbeddingWork(clock[0] + 3.5)
+
+            def spend() -> None:
+                if how == "late":
+                    clock[0] += 3.5 - rp2.MIN_JOB_SECS / 2
+                else:
+                    work.cancelled.set()
+
+            asked = self._embeds(tier, during=spend)
+            seats: list[float] = []
+            monkeypatch.setattr(pool, "acquire", lambda wait: seats.append(wait) or None)
+            recalls = list(pool._recalls)
+            assert self._under(tier, work) is None
+            assert len(asked) == 1 and seats == [] and list(pool._recalls) == recalls
+            assert pool.counts() == {"idle": 1, "busy": 0, "starting": 0, "waiting": 0}
+        finally:
+            pool.close()
+
+
 class TestFollowerCatchUp:
     def test_changes_the_owner_trimmed_before_a_follower_saw_them_rebuild(self, alice) -> None:
         from kiro_crew.memory_index import store_index

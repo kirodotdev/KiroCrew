@@ -110,6 +110,13 @@ export class VoicePcmPlayer {
     void this.context?.resume().catch(() => {})
   }
 
+  /** How many ms after the player the loudspeaker is heard, half a second or more with some wireless
+   *  ones, or null: a browser that does not know says 0 or nothing. */
+  latency(): number | null {
+    const { baseLatency = 0, outputLatency = 0 }: Partial<AudioContext> = this.context ?? {}
+    return outputLatency > 0 ? (baseLatency + outputLatency) * 1000 : null
+  }
+
   private settle(): void {
     if (this.pending === 0 && this.sources.size === 0) this.onPlaying(false)
   }

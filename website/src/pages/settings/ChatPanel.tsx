@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useEffect } from 'react'
+import { useState, useCallback, useRef, useEffect, type KeyboardEvent } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Trans } from 'react-i18next'
 import { SettingsCard, SettingsGroupHeader, SettingsSection, SettingsToggle, SettingsSelect, SettingsInput, SettingsButtonGroup, SettingsMultiSelect, SettingsStepper, SettingsLearnMore } from '../../components/settings'
@@ -7,6 +7,7 @@ import { Btn } from '../../components/ui'
 import { MessageSquare, PenLine, Layers, Star, PanelRight, Bot, UserRound, Sparkles, SlidersHorizontal } from 'lucide-react'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
 import { useIsMobile } from '../../hooks/useIsMobile'
+import { useImeGuard } from '../../hooks/useImeGuard'
 import { useCrewMode } from '../../hooks/usePreviewFlag'
 import { FOLLOWUP_START_SENDS_KEY } from '../chat/followupStartSends'
 import { loadChatConfig, saveChatConfig, MIN_MESSAGE_FONT_SIZE, MAX_MESSAGE_FONT_SIZE, type ChatConfig, type ContentWidth, type DashboardConfig, type MemoryMode, type SendMode } from '../chat/ChatSettings'
@@ -309,6 +310,8 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
     setLocalBudget(String(mcQ.data.agent?.soft_stop_budget_secs ?? SOFT_STOP_DEFAULT))
   }
 
+  // As the turn time limit: a blur without an edit saves nothing.
+  const budgetEditedRef = useRef(false)
   const budgetMut = useMutation({
     mutationFn: (n: number) => api.patchConfig('agent.soft_stop_budget_secs', n),
     // The failure banner is scoped to this row's path, so a retry clears it.
@@ -316,9 +319,12 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['kirocrewConfig'] }),
     // A failed save keeps the typed number on screen beside the failure, so it
     // can be retried rather than retyped. budgetSeeded stays true, so the
-    // render-phase seed does not overwrite it on a later refetch.
-    onError: () => {
+    // render-phase seed does not overwrite it on a later refetch. Still marked
+    // edited, so the next blur retries it.
+    onError: (_err, n) => {
       setPathSaveError('agent.soft_stop_budget_secs', i18nT('pages.settings.chatPanel.failed_to_save_soft_stop_budget'))
+      budgetEditedRef.current = true
+      setLocalBudget(String(n))
     },
   })
 
@@ -328,7 +334,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
   } = useChatPanelFallbackModels({ overlay, mcCfg, optimisticConfigOpts })
 
   const {
-    localKeepChars, setLocalKeepChars, keepCharsMut, localTurnLimit, setLocalTurnLimit,
+    localKeepChars, setLocalKeepChars, keepCharsEditedRef, keepCharsMut, localTurnLimit, setLocalTurnLimit,
     turnLimitEditedRef, turnLimitMut, localFolderRoot, setLocalFolderRoot, folderRootError,
     setFolderRootError, folderRootSaved, setFolderRootSaved, folderRootErrorId,
     folderRootEditedRef, folderRootIme, folderRootMut, commitFolderRoot, localWaitSecs,
@@ -336,6 +342,12 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
     keepModeMut, compactSelect, pickCompact, localCompactPct, editCompactPct, commitCompactPct,
     compactClampNotice, compactPctMut,
   } = useChatPanelTypedFields({ qc, setSaveError, setPathSaveError, clearOwnPathError, dashQ, mcQ })
+  // Leaving one of these number fields is what saves it, so Enter leaves it,
+  // unless an IME is using that Enter to commit its digits.
+  const ime = useImeGuard()
+  const leaveOnEnter = (e: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && ime.claimEnter(e)) e.currentTarget.blur()
+  }
   const {
     idleCompactionOn, idleToggleMut, localIdleMinPct, editIdleMinPct, commitIdleMinPct,
     idleMinClampNotice, idleMinPctMut,
@@ -889,7 +901,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
               turnLimitEditedRef.current = true
               setLocalTurnLimit(v)
             }}
-            onBlur={() => {
+            {...ime.bindComposition<HTMLInputElement | HTMLTextAreaElement>({ onBlur: () => {
               if (!turnLimitEditedRef.current) return
               turnLimitEditedRef.current = false
               const saved = mcCfg?.agent?.chat_turn_timeout_secs ?? TURN_LIMIT_DEFAULT
@@ -900,7 +912,8 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
               }
               if (n === saved) return
               turnLimitMut.mutate(n)
-            }}
+            } })}
+            onKeyDown={leaveOnEnter}
             disabled={!mcQ.isSuccess || turnLimitMut.isPending}
             configKey="agent.chat_turn_timeout_secs"
           />
@@ -1003,7 +1016,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
               setLocalWaitSecs(v)
               setWaitClampNotice('')
             }}
-            onBlur={() => {
+            {...ime.bindComposition<HTMLInputElement | HTMLTextAreaElement>({ onBlur: () => {
               if (!waitSecsEditedRef.current) return
               waitSecsEditedRef.current = false
               const saved = mcCfg?.session?.compact_wait_secs ?? 0
@@ -1014,7 +1027,8 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
               }
               if (n === saved) return
               waitSecsMut.mutate(n)
-            }}
+            } })}
+            onKeyDown={leaveOnEnter}
             // Locked while a save is in flight: its result rewrites the field
             // (the clamped value), which must never land on a newer draft.
             disabled={!mcQ.isSuccess || waitSecsMut.isPending}
@@ -1043,8 +1057,13 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
             min={COMPLETION_KEEP_CHARS_MIN}
             max={COMPLETION_KEEP_CHARS_MAX}
             step={500}
-            onChange={setLocalKeepChars}
-            onBlur={() => {
+            onChange={v => {
+              keepCharsEditedRef.current = true
+              setLocalKeepChars(v)
+            }}
+            {...ime.bindComposition<HTMLInputElement | HTMLTextAreaElement>({ onBlur: () => {
+              if (!keepCharsEditedRef.current) return
+              keepCharsEditedRef.current = false
               const n = parseWholeNumber(localKeepChars)
               if (
                 n === null ||
@@ -1057,8 +1076,9 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
                 return
               }
               keepCharsMut.mutate(n)
-            }}
-            disabled={!mcQ.isSuccess}
+            } })}
+            onKeyDown={leaveOnEnter}
+            disabled={!mcQ.isSuccess || keepCharsMut.isPending}
           />
         </SettingsCard>
       </div>
@@ -1120,16 +1140,22 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
             min={SOFT_STOP_MIN}
             max={SOFT_STOP_MAX}
             step={0.5}
-            onChange={setLocalBudget}
-            onBlur={() => {
+            onChange={v => {
+              budgetEditedRef.current = true
+              setLocalBudget(v)
+            }}
+            {...ime.bindComposition<HTMLInputElement | HTMLTextAreaElement>({ onBlur: () => {
+              if (!budgetEditedRef.current) return
+              budgetEditedRef.current = false
               const n = parseFloat(localBudget)
               if (isNaN(n) || n < SOFT_STOP_MIN || n > SOFT_STOP_MAX) {
                 setLocalBudget(String(mcCfg?.agent?.soft_stop_budget_secs ?? SOFT_STOP_DEFAULT))
                 return
               }
               budgetMut.mutate(n)
-            }}
-            disabled={!mcQ.isSuccess}
+            } })}
+            onKeyDown={leaveOnEnter}
+            disabled={!mcQ.isSuccess || budgetMut.isPending}
           />
         </SettingsCard>
           )

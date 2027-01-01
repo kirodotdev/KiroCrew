@@ -813,9 +813,15 @@ class _Patched:
 
 class TestRoute:
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("proves_live", [True, False])
-    async def test_read_reports_whether_the_host_proves_messages_live(self, proves_live):
-        with _Patched(), patch("kiro_crew.channel_host.host._HANDS_SECRET", proves_live):
+    @pytest.mark.parametrize(
+        ("system", "proves_live"),
+        [("linux", True), ("darwin", True), ("win32", True), ("freebsd14", False)],
+    )
+    async def test_read_reports_whether_the_host_proves_messages_live(self, system, proves_live):
+        """The answer both Trust notes on screen wait for: yes on each system whose
+        servers get a channel to prove a message on, with no list of its own."""
+        named = SimpleNamespace(platform=system)
+        with _Patched(), patch("kiro_crew.channel_host.proof_channel.sys", named):
             async with TestClient(TestServer(_app())) as client:
                 response = await client.get(f"/api/members/{MOMO}/channels?member={MOMO}")
                 assert response.status == 200

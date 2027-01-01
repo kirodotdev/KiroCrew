@@ -1357,54 +1357,64 @@ replaces "The event does not say what the turn used" in item 4 above.
 these fields. Waiting for a maintainer's acceptance; until then every sentence here is a proposal. It
 adds to "What a wake used" and changes none of its sentences.
 
-1. In the answer of `GET /v1/crew/owner/bots/{slug}/goals`, `spend` gets `wakes`, `wakes_omitted` and
-   `no_wake_credits`. `wakes` has one row for each wake of `POST /v1/crew/owner/bots/{slug}/wake` that
-   made a work item, from its first item on. `wake_ref` is the first ref in that turn's `turn_refs`; a
-   program that sent another of them looks there for it. Wakes with the same first ref share one row,
-   so a program that wants one row for one wake sends a new ref each time. The three fields are not
-   there while `spend` is null or its `status` is `pending`, or when the gateway could not read what
-   runs now. The program then reads again later.
-2. `credits` is the sum of what the engine reported for the workers on the wake's items: their turns,
-   the sub-agents they started, and the gateway's own model calls for them, such as a title. Each is
-   counted once, for the item its worker was last bound to when it ended. The wake's own turn is not in
-   it; that is `usage` on `bot.turn.completed`. The two can be added without counting anything twice.
-   `credits` is left out, not 0, when nothing was reported.
-3. `unreported` counts the turns and runs that ended without a credit figure. The sum is a lower
-   bound, also when `unreported` is 0. Examples of what is not counted: a sub-agent that another
-   sub-agent started, the agents of a workflow, a sub-agent of the Bot itself, a worker on another
-   machine, a worker that the Bot did not bind to a work item and what a worker used before it was
-   bound, a turn that a restart cut, and a figure that the gateway could not copy.
+1. In the answer of `GET /v1/crew/owner/bots/{slug}/goals`, `spend` gets `wakes`, `wakes_omitted`
+   and `no_wake_credits`. `wakes` has one row for each wake of
+   `POST /v1/crew/owner/bots/{slug}/wake` that has a work item (item 4), from its first item on and
+   until the gateway drops it (item 8). `wake_ref` is the first ref in that turn's `turn_refs`; a
+   program that sent another of them looks there for it. Wakes of one caller with the same first ref
+   share one row. Only the machine owner can start such a wake; if a remote owner credential is
+   allowed to later, its wakes never share a row with the owner's. A new ref each time keeps two
+   turns apart; refs that start one turn share the row of the first, and a program counts that row
+   once. The three fields are not there while `spend` is null or its `status` is `pending`, or when
+   the gateway could not read what runs now. The program then reads again later.
+2. `credits` is the sum of what the engine reported for the workers on the wake's items: their
+   turns, the sub-agents they started, and the gateway's own model calls for them, such as a title.
+   Each is counted once, for the item its worker was last bound to when it ended. The wake's own
+   turn is not in it; that is `usage` on `bot.turn.completed`. The two can be added without counting
+   anything twice. `credits` is left out, not 0, when nothing was reported.
+3. `unreported` counts the turns, runs and calls of item 2 that ended without a credit figure. The
+   sum is a lower bound, also when `unreported` is 0. Examples of what is not counted: a sub-agent
+   that another sub-agent started, the agents of a workflow, a sub-agent of the Bot itself, a worker
+   on another machine, a worker that the Bot did not bind to a work item and what a worker used
+   before it was bound, a turn that a restart cut, and a figure that the gateway could not copy.
 4. A work item belongs to a wake when the Bot creates it in the wake's own turn, or in a turn that
    was started only by reports from workers of that wake. A turn of the patrol that watches the
-   Bot's work board counts as such a turn when every open item on the board belongs to that wake. A
-   continuation counts as the turn it continues. An item that a worker creates belongs to the wake
-   of that worker. The spending of a bound worker whose item belongs to no wake, or to an app's
-   wake, is in `no_wake_credits`, which is left out when nothing was reported.
+   Bot's work board counts as such a turn when, at its first change to the board, every open item
+   there belongs to that wake; one that had to wait in the queue does not count. A continuation
+   counts as the turn it continues. When the gateway cannot tell the wake, the item belongs to none.
+   An item that a worker creates belongs to the wake of that worker. The spending of a bound worker
+   whose item belongs to no wake, or to an app's wake, is in `no_wake_credits`, which is left out
+   when nothing was reported.
 5. `open_items` counts the wake's items on the Bot's own board that are not closed. `running` says
-   whether, now, one of its workers on this machine is at work or will go on by itself (a sub-agent, a
-   workflow, a background job, a monitor or a loop of that worker counts), or a turn of the Bot for
-   this wake runs. `open_items` 0 and `running` false, after the event of every wake with this ref,
-   say that the gateway sees nothing of it going on. They do not prove the end. The gateway does not
-   see an item that is open on a worker's own board while nobody works on it, a worker on another
-   machine, a worker with no work item, or what the Bot's own chat left running. The Bot can open more
-   work later, and a person can write to a worker. A turn or a run is counted when it ends, and its
-   figure can come a moment later.
+   whether, now, one of its workers on this machine is at work or has a sub-agent, a workflow, a
+   background job, a monitor or a loop with a limit that still goes on, or a turn of the Bot for
+   this wake runs. It is also true when the gateway cannot tell whether a worker is at work.
+   `open_items` 0 and `running` false, after the event of every wake with this ref, say that the
+   gateway sees nothing of it going on. They do not prove the end. They do not show an item that is
+   open on a worker's own board while nobody works on it, a worker on another machine, a worker with
+   no work item, a worker that waits for a usage limit to reset, for a resource it subscribed to or
+   for the next round of a loop that has no limit, a report that the Bot has not read yet, or what
+   the Bot's own chat left running. The Bot can open more work later, and a person can write to a
+   worker. A turn or a run is counted when it ends, and its figure can come a moment later.
 6. No turn of the Bot after the wake's own turn and its continuations is in either figure. That is
    so for the turns in which it reads its workers' reports, and for the patrol's turns.
 7. This is a reading, not a spend cap. Nothing stops when a number is reached.
-8. The gateway keeps the 200 refs that had work last. A ref with an open item is never dropped, so
-   there can be more than 200. Each drop adds one to `wakes_omitted`, which never goes down. The
-   credits of a dropped ref, with any that come later, are in `no_wake_credits`. A dropped ref that
-   gets a new item starts a new row from nothing, and what comes after that is in the new row. 200 is
-   a proposal with no measured data behind it. An item from before this amendment is built belongs to
-   no wake.
+8. The gateway keeps the 200 refs that had work last. A ref whose `open_items` is not 0 is never
+   dropped, so there can be more than 200. Each drop adds one to `wakes_omitted`; a ref that is
+   dropped twice counts twice. The list of a Bot's workers on the dashboard has a field of the same
+   name with another meaning: the ended wakes of `POST /v1/crew/bots/{bot_id}/wake` that the list no
+   longer keeps. The credits of a dropped ref, with any that come later, are in `no_wake_credits`;
+   its `unreported` is not kept. A dropped ref that gets a new item starts a new row from nothing,
+   and what comes after that is in the new row. 200 is a proposal with no measured data behind it.
+   An item from before this amendment is built belongs to no wake, and spending from before then can
+   be missing from `no_wake_credits`.
 9. `wakes` and `no_wake_credits` need not add up to `spend.credits`. That total lets a closed task's
    figure go when its board has more than 40 tasks; these figures keep it. `partial` is about that
    total alone.
 10. The machine owner gets these fields, and so does a remote owner credential with `owner:read`,
-    which then also sees the owner's wake refs. `GET /api/members/{slug}/goals` is the same handler: it
-    gives the machine owner the same fields and leaves them out for a Shared Crew teammate. An app
-    does not get them.
+    which then also sees the owner's wake refs. `GET /api/members/{slug}/goals` is the same handler:
+    it gives the machine owner the same fields and leaves them out for a Shared Crew teammate. An
+    app does not get them.
 
 **Candidates for more wrappers.** The route inventory assigns 96 existing routes (distinct method
 and path) to the Owner tier: conversations, approvals, events, models, Bots, memory, schedules,

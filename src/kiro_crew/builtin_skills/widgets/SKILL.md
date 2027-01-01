@@ -1,7 +1,7 @@
 ---
 name: widgets
 description: "Load when emitting an `<mcwidget>`: render HTML inline as a visual answer with the host's widget kit (a `kc` root: styled parts, charts, steppers, icons) in the dashboard theme, then lint it."
-triggers: mcwidget, widget iframe, chart, visual, dashboard, render widget, widget kit
+triggers: mcwidget, widget iframe, chart of, chart this, chart it, chart the data, make a chart, create a chart, draw a chart, show a chart, generate a chart, plot chart, bar chart, line chart, pie chart, make it visual, visual explainer, dashboard widget, render widget, widget kit
 ---
 
 # Visual answers (`<mcwidget>`)

@@ -50,6 +50,7 @@ from kiro_crew.cron_script_child_env import (
     _record_cron_scratch_owner,
     _resolve_dial_port,
     _secret_file_dir,
+    retract_script_session_token,
 )
 from kiro_crew.cron_script_grants import (
     GRANT_REAPPROVAL_ERRORS,
@@ -536,7 +537,6 @@ def run_script_sandboxed(
     internal_secret = _child_internal_secret(internal_secret_provider, dial_port)
     secret_dir = _secret_file_dir()  # secret file for ScriptContext (scrubbed from env)
     secret_fd, secret_path = tempfile.mkstemp(prefix="kirocrew_secret_", dir=secret_dir)
-    from kiro_crew.session_token_sig import retract_session_token
 
     script_session_token = ""
     # Per-run temp dir; ``cron_scratch_used`` turns True once a child
@@ -923,9 +923,9 @@ def run_script_sandboxed(
         # exception the scheduler cannot attribute to this job.
         return {"status": "error", "error": f"{_SANDBOX_UNAVAILABLE_PREFIX}{exc}"}
     finally:
+        retract_script_session_token(script_session_token)
         if refused_mark is not None:
             os.close(refused_mark)
-        retract_session_token(script_session_token)
         Path(launcher_path).unlink(missing_ok=True)
         Path(secret_path).unlink(missing_ok=True)
         for private_dir in filter(None, (secret_dir, pinned_dir)):
@@ -1622,10 +1622,13 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
     from kiro_crew.cron_script_child_env import (  # noqa: F401
         _CRON_ENV_DENY,
         _GRANTED_ENV_KEYS,
+        _LIVE_SCRIPT_KEYS,
+        _SCRIPT_KEYS_LOCK,
         CHILD_PERSISTENCE_EXIT_CODE,
         CHILD_PERSISTENCE_PREFIX,
         _resolve_internal_secret,
         child_persistence_preflight,
+        live_script_key,
     )
     from kiro_crew.cron_script_context import (  # noqa: F401
         _ACCOUNT_RESOURCE_RE,

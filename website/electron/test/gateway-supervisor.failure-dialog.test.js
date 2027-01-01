@@ -1212,6 +1212,65 @@ ModuleNotFoundError: No module named 'ssl'
   assert.strictEqual(spawnCalls.length, 1, "no automatic respawn");
 });
 
+// What the gateway writes when another Kiro Crew gateway keeps its port
+// (listener.py `_log_port_still_in_use`), just before it exits 1.
+const GIVE_UP = `15:40:17 ERROR kiro_crew.dashboard.server: Port 5476 still in use after 15s — another Kiro Crew gateway holds it.
+Stop it with: kirocrew stop
+Or start on another port: kirocrew gateway --port 5477  (or set KIROCREW_PORT=5477)
+`;
+
+// The failure dialog a spawned gateway child gets when it exits 1 with
+// `launchLog` in the launch log.
+async function failureDialogFor(launchLog) {
+  const fsMod = extractingBundleFs(bundleFiles(), { launchLog });
+  const { windows, FakeBrowserWindow } = fakeDialogWindows();
+  let spawnCalls = [];
+  const window = {
+    isDestroyed: () => spawnCalls.length > 1,
+    show() {},
+    focus() {},
+    isMinimized: () => false,
+    restore() {},
+    webContents: { isDestroyed: () => false, loadFile() {}, send() {} },
+  };
+  const built = harness({
+    fsMod,
+    timers: fakeTimers(),
+    BrowserWindow: FakeBrowserWindow,
+    mainWindow: window,
+    app: { show() {} },
+  });
+  ({ spawnCalls } = built);
+  assert.strictEqual(await built.supervisor.start(), true);
+  spawnCalls[0].child.exitCode = 1;
+  spawnCalls[0].child.emit("exit", 1, null);
+  const connected = built.supervisor.connect(window);
+  await flush();
+  assert.strictEqual(windows.length, 1, "the failure dialog opened");
+  const html = decodeURIComponent(windows[0].loaded[0]);
+  windows[0].click("quit");
+  await connected;
+  return html;
+}
+
+test("a gateway that gives up on a port another Kiro Crew gateway holds gets Force-stop & Retry", async () => {
+  const html = await failureDialogFor(`${SPAWN_MARKER}\n${GIVE_UP}`);
+  assert.match(html, /<div class="title">[^<]*port 5476 already in use/);
+  assert.match(html, /act\('force-retry'\)/, "Force-stop & Retry is offered");
+});
+
+test("a give-up left by an earlier attempt does not turn this attempt's failure into a port conflict", async () => {
+  const html = await failureDialogFor(`${SPAWN_MARKER}
+${GIVE_UP}gateway child exited code=1 signal=null
+${SPAWN_MARKER}
+Traceback (most recent call last):
+  File "/opt/kirocrew/lib/kiro_crew/cli.py", line 1, in main
+PermissionError: [Errno 13] Permission denied: '/data/kirocrew/config.json'
+`);
+  assert.match(html, /<div class="title">[^<]*gateway failed to start/);
+  assert.doesNotMatch(html, /act\('force-retry'\)/, "no Force-stop for a failure the port did not cause");
+});
+
 test("installing dialog stops probing once an update install is dispatched", async () => {
   const { supervisor, dialog, timers, files, spawnCalls } = await installingDialogHarness({
     missing: ["zoneinfo"],

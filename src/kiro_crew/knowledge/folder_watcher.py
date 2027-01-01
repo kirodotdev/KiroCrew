@@ -951,6 +951,9 @@ class FolderWatcher:
         """
         supported = FileReader.SUPPORTED
         results = []
+        # Files left out because their path is not valid UTF-8; named once, after the walk.
+        unbound = 0
+        first_unbound = ""
         skip_dirs = HARD_SKIP_DIRS | extra_skip_dirs
         # Root-level rules only, re-read each sweep so editing the file takes effect
         # without touching the source's properties.
@@ -1044,6 +1047,15 @@ class FolderWatcher:
                     continue
                 if min_size and st.st_size < min_size:
                     continue
+                # A path is bound to SQLite as UTF-8 text. One that is not valid UTF-8 (a
+                # name the listing hands over with a lone surrogate) fails that write, and
+                # the scan with it, so the file is left out.
+                try:
+                    full_path.encode("utf-8")
+                except UnicodeEncodeError:
+                    first_unbound = first_unbound or full_path
+                    unbound += 1
+                    continue
                 # Last, so a file reported here is one every other rule would take.
                 if pattern_hit:
                     if pattern_ignored is not None:
@@ -1053,6 +1065,14 @@ class FolderWatcher:
                 if screened_out is not None:
                     screened_out.add(resolved)
 
+        if unbound:
+            # ascii(): a lone surrogate breaks the handler that writes the record, and a
+            # newline in a hand-made name would start a second log line.
+            logger.warning(
+                "Knowledge folder walk left out %d file(s) whose path is not valid UTF-8 (first: %s)",
+                unbound,
+                ascii(first_unbound),
+            )
         return results
 
     def _load_state(self, source_id: str) -> dict[str, dict]:

@@ -710,7 +710,8 @@ def describe_record(rec: ElementRec) -> str:
         label += f"/{clip_alone(rec.subrole, ROLE_LIMIT)}"
     if rec.secure:
         return f"{label} {SECURE_PLACEHOLDER}"
-    if title := rec.title.strip() or (rec.value if rec.described else ""):
+    title = rec.title.strip() or (rec.value if rec.described else "")
+    if title := rec.value if rec.iconic else title:
         return f'{label} "{clip_alone(title, DESCRIBE_TITLE_LIMIT)}"'
     return label
 

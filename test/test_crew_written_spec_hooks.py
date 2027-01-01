@@ -272,3 +272,27 @@ def test_a_write_of_no_hooks_or_an_unsealed_host_records_nothing(agents, monkeyp
     monkeypatch.setattr(sandbox_wrap_mod, "sealed_since", lambda: None)
     _atomic_json_write(agents / "loose.json", {"name": "loose", "hooks": _HOOKS})
     assert not ledger._ledger_path().exists()
+
+
+_MINE = {"command": "/hooks/mine.sh"}
+
+
+def test_the_first_template_copy_marks_only_the_hooks_a_spec_already_held(agents):
+    """With no record yet, which hooks of a spec Crew wrote were copied in is unknown, so
+    all of them stay host hooks; one the owner adds after that is the owner's."""
+    from kiro_crew.shell_audit_record import _bundled_audit_entries
+
+    hooks: dict = {}
+    for key, index, entry in _bundled_audit_entries():
+        slot = hooks.setdefault(key, [])
+        slot += [{"command": "true"}] * (index - len(slot)) + [entry]
+    hooks.setdefault("preToolUse", []).append(_HOOKS["preToolUse"][0])
+    mine = agents / "mine.json"
+    _owner_saves(mine, {"name": "mine", "hooks": hooks})
+    _crew_copy(agents)
+    assert ledger.spec_digests(_HOOKS) <= ledger.recorded_host_imports(mine.name, hooks)
+    hooks["preToolUse"].append(_MINE)
+    _owner_saves(mine, {"name": "mine", "hooks": hooks})
+    recorded = ledger.recorded_host_imports(mine.name, hooks)
+    assert ledger.spec_digests(_HOOKS) <= recorded
+    assert not ledger.spec_digests({"preToolUse": [_MINE]}) & recorded

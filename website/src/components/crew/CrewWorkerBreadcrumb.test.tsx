@@ -67,6 +67,21 @@ describe('CrewWorkerBreadcrumb on a phone', () => {
     expect(screen.getAllByRole('button')).toHaveLength(1)
   })
 
+  it('draws the session menu right after the worker name, before its status', () => {
+    const store = createTestStore({ dashboard: { slots: [{ key: 'root', title: 'New Teammate Welcome Kit', crew_mode_root: true }] } } as never)
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <MemoryRouter><QueryClientProvider client={qc}><Provider store={store}>
+        <CrewWorkerBreadcrumb root="root" worker={{ key: 'w1', title: 'First-week checklist', running: false }} menu={<span data-testid="worker-menu" />} />
+      </Provider></QueryClientProvider></MemoryRouter>,
+    )
+    const name = screen.getByTestId('crew-breadcrumb-worker')
+    const menu = screen.getByTestId('worker-menu')
+    const status = screen.getByTestId('crew-status')
+    expect(name.compareDocumentPosition(menu) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(menu.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
   it('keeps the root readable and names both', () => {
     renderCrumb()
     const rootCrumb = screen.getByTestId('crew-breadcrumb-root')

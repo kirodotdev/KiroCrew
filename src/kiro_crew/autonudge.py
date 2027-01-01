@@ -1233,17 +1233,22 @@ class AutoNudgeService:
                 break
         return found
 
-    def get_by_slot(self, slot_key: str) -> NudgeLoop | None:
+    def get_by_slot(self, slot_key: str, *, events: bool = False) -> NudgeLoop | None:
+        """The loop holding *slot_key*'s place. With *events*, else a watch on MCP events
+        there too (``event_bridge``), which holds no place: only its own readers ask."""
         found = _schedule_bridge.own_by_slot(self, slot_key)
         for bridge in self._bridges if found is None else ():
-            found = bridge.by_slot(slot_key)
+            if events or _schedule_bridge.holds_slot(bridge):
+                found = bridge.by_slot(slot_key)
             if found is not None:
                 break
         return found
 
-    def list_all(self) -> list[NudgeLoop]:
+    def list_all(self, *, events: bool = False) -> list[NudgeLoop]:
+        """Every loop, and with *events* the watches on MCP events too."""
         own = [loop for loop in self._loops.values() if _schedule_bridge.shown(self, loop)]
-        return [*own, *(v for bridge in self._bridges for v in bridge.views())]
+        bridges = [b for b in self._bridges if events or _schedule_bridge.holds_slot(b)]
+        return [*own, *(v for bridge in bridges for v in bridge.views())]
 
     def pending_wake_briefs(self, loop_id: str) -> str:
         """The wake text owed to *loop_id*'s next delivered cycle, or ``""``.

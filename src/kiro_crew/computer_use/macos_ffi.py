@@ -86,7 +86,7 @@ from typing import TYPE_CHECKING, Callable, Iterator, Sequence, TypeVar
 
 from kiro_crew import platform_compat  # noqa: F401
 from kiro_crew import _facade_mirror
-from kiro_crew.computer_use import hid_witness
+from kiro_crew.computer_use import backend, hid_witness
 from kiro_crew.computer_use import keymap as _keymap
 from kiro_crew.computer_use.macos_ffi_bind import (
     CLICK_PAIR_DELAY_SECS,
@@ -110,6 +110,7 @@ from kiro_crew.computer_use.types import (  # noqa: F401
     AX_PARENT,
     AX_POSITION,
     AX_SIZE,
+    ERR_PARTLY_SENT,
     MOUSE_BUTTON_LEFT,
     MOUSE_BUTTON_MIDDLE,
     MOUSE_BUTTON_RIGHT,
@@ -191,12 +192,6 @@ class _ReleaseNotPosted(ComputerUseError):
         self.detail = detail
 
 
-class _PressRefused(ComputerUseError):
-    """A press that the call may not send any more, with none out."""
-
-
-#: After why a further press was not sent. What went out before it stays.
-_PARTLY_SENT = " A part of the click was already sent."
 #: Every button's down and up event types, for what a mouse plan step does to the
 #: button the gesture holds (:func:`_mouse_presses`).
 _MOUSE_DOWN_TYPES = frozenset(codes[1] for codes in MOUSE_EVENT_TYPES.values())
@@ -273,7 +268,10 @@ def _post_built(
     :class:`_ReleaseNotPosted`, whose reason names the held *control*.
 
     Right before each press a call that has the question is asked whether it may still go to its
-    point (``served_call.ServedCall.press``): a no raises :class:`_PressRefused`, with no press out.
+    point (``served_call.ServedCall.press``): a no stops the gesture there, with no press out.
+
+    What stops a gesture with nothing sent is raised as it is. Once an event went out it is
+    a :class:`PartialPointerGesture`, which says so, whatever stopped the gesture.
     """
     from kiro_crew.computer_use import served_call
 
@@ -283,9 +281,16 @@ def _post_built(
     finished = False
     try:
         for step, event in body:
-            if asked and presses(step) and (why := asked()):
-                raise _PressRefused(why if event is body[0][1] else why + _PARTLY_SENT)
-            deliver(step, event)
+            try:
+                if asked and presses(step) and (why := asked()):
+                    raise ComputerUseError(why)
+                deliver(step, event)
+            except Exception as exc:
+                if event is body[0][1]:
+                    raise
+                why = backend.failure_words(gesture, exc).rstrip(".")
+                text = ERR_PARTLY_SENT.format(why=why, gesture=gesture)
+                raise PartialPointerGesture(text, pointer_moved=False) from exc
             pressed = presses(step)
             if pressed is not None:
                 held = pressed
@@ -316,12 +321,11 @@ def _post_moving(
 ) -> None:
     """:func:`_post_built` for a gesture that moves the operator's real pointer.
 
-    The one refusal :func:`_post_built` raises, a release not posted, comes after the
-    warp and after its press went out to the system-wide tap, so the pointer has
-    moved. It is raised as a :class:`PartialPointerGesture` with ``pointer_moved``
-    set, so the service's refusal says so, as a Windows one does. Nothing puts the
-    pointer back. Its reason asks for the button to be pressed and released, because
-    the press reached the user's own mouse, not one app.
+    What :func:`_post_built` raises once an event went out comes after the warp, so the
+    pointer has moved. It is raised as a :class:`PartialPointerGesture` with
+    ``pointer_moved`` set, so the service's refusal says so, as a Windows one does.
+    Nothing puts the pointer back. For a release not posted the reason asks for the button
+    to be pressed and released, because the press reached the user's own mouse, not one app.
     """
     try:
         _post_built(built, deliver, presses=presses, pause=pause, control=control, gesture=gesture)
@@ -330,6 +334,9 @@ def _post_moving(
             control=exc.control, gesture=exc.gesture, detail=exc.detail
         )
         raise PartialPointerGesture(reason, pointer_moved=True) from exc
+    except PartialPointerGesture as exc:
+        exc.pointer_moved = True
+        raise
 
 
 def _pause_after(pause: "float | Callable[[_S], float]", step: _S) -> None:
@@ -862,8 +869,9 @@ def post_mouse_global(
                 control=f"{button} mouse button",
                 gesture="click",
             )
-        except _PressRefused as exc:
-            raise PartialPointerGesture(str(exc), pointer_moved=True) from exc
+        except Exception as exc:  # before the first press too: the warp is done by then
+            why = backend.failure_words("click", exc)
+            raise PartialPointerGesture(why, pointer_moved=True) from exc
 
 
 def mouse_button_down() -> bool:

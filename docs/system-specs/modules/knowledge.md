@@ -305,6 +305,7 @@ Base metadata always carries `format`, `title` (file stem), `file_size`, `extens
 - **Extension filter**: keeps a file only if its lower-cased suffix is in `FileReader.SUPPORTED` **or** equals `.canvas` (Obsidian canvas files).
 - **Sensitive-path guard**: resolves each candidate (`Path.resolve()`) and skips it if `is_sensitive_path()` matches.
 - Returns `[(full_path, mtime)]`.
+- **Path encoding guard**: a returned path always encodes as UTF-8. A file whose path does not (a name the listing hands over with a lone surrogate) is left out, because the per-file state row binds the path as text and that one write would fail the whole scan. One WARNING per walk (each scan's, and the one that counts a folder's files when it is added) gives the count of such files and the first path, escaped with `ascii()`.
 
 **Scan bookkeeping (`_do_scan`)**:
 - **Embedding attendance is call-scoped.** Scheduled `KnowledgeWatcher` folder and

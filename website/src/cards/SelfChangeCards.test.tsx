@@ -203,7 +203,7 @@ describe('the app and skill cards', () => {
     // The box says it once, as the box the press waits on.
     expect(box.textContent).toBe(ack)
     expect(screen.getByTestId('change-card-widen-ack').getAttribute('aria-label')).toBe(ack)
-    expect(box.textContent).not.toContain(L('risk_widen_trust_app', { name: 'radar' }))
+    expect(box.textContent).not.toContain(L('risk_trust_app', { name: 'radar' }))
     expect(box.textContent).not.toContain(L('risk_widen_ack'))
     const rows = screen.getByTestId('change-card-rows').textContent ?? ''
     expect(rows).toContain(L('field_app_trust'))
@@ -232,7 +232,32 @@ describe('the app and skill cards', () => {
     expect(command.textContent).toBe('notes: notes-mcp --stdio')
   })
 
-  it('an update that moves a trust grant keeps its warning and the shared consent box', () => {
+  it.each([
+    ['a repository', [{ field: 'app_trust', label: 'Code from', after: 'https://example.com/radar' }]],
+    ['no repository (a local app)', []],
+  ])('a trust card with %s says what the press does and does not do, and its box what the code reaches', (_, rows) => {
+    mount(card({
+      kind: 'trust.app', status: 'pending', risk: 'widen', title: 'Trust app radar', params: { name: 'radar' },
+      changes: [{ label: 'radar', before: 'not trusted', after: 'trusted' }, ...rows],
+      plan: { apply: [{ method: 'POST', path: '/api/security/trusted-apps/radar', body: null }], undo: null },
+    }))
+    const ack = "Let radar's code reach my files, saved credentials and the internet"
+    const box = screen.getByTestId('change-card-risk').textContent ?? ''
+    expect(box).toBe("This lets radar run its own code on the computer that runs Kiro Crew. It doesn't install radar or turn it on." + ack)
+    expect(screen.getByTestId('change-card-widen-ack').getAttribute('aria-label')).toBe(ack)
+    // Never the generic lines.
+    expect(box).not.toContain(L('risk_widen'))
+    expect(box).not.toContain(L('risk_widen_ack'))
+    expect(screen.getAllByTestId('change-card-after').map(el => el.textContent)).toEqual(['trusted', ...rows.map(row => row.after)])
+  })
+
+  it('names what the code reaches in the words the trust prompt uses', () => {
+    const reach = /files, saved credentials and the internet/
+    expect(L('risk_trust_app_ack', { name: 'radar' })).toMatch(reach)
+    expect(i18nT('components.appstore.trustAppModal.capability_python')).toMatch(reach)
+  })
+
+  it('an update that moves a trust grant says what it then trusts, and its box what the code reaches', () => {
     mount(card({
       kind: 'app.update', status: 'pending', risk: 'widen', params: { name: 'radar' },
       changes: [
@@ -242,8 +267,8 @@ describe('the app and skill cards', () => {
       plan: { apply: [{ method: 'POST', path: '/api/apps/radar/update', body: {} }], undo: null },
     }))
     const box = screen.getByTestId('change-card-risk').textContent ?? ''
-    expect(box).toContain(L('risk_widen_trust_app', { name: 'radar' }))
-    expect(box).toContain(L('risk_widen_ack'))
+    expect(box).toBe(L('risk_trust_app_update', { name: 'radar' }) + L('risk_trust_app_ack', { name: 'radar' }))
+    expect(box).not.toContain(L('risk_trust_app', { name: 'radar' }))
   })
 
   it('pending: what a card cannot take back reads in the warning box, not as a quiet line', () => {
@@ -276,11 +301,21 @@ describe('the app and skill cards', () => {
 })
 
 describe('an undone card', () => {
-  it('an undone install reads as undone, never as the app restored', () => {
-    mount(card({ kind: 'app.install', status: 'undone', params: { name: 'radar' }, plan: { apply: [], undo: null } }))
+  it.each([
+    ['app.install', { name: 'radar' }, []],
+    ['plugin.import', { name: 'radar-plugin' }, [{ field: 'app_name', label: 'App', after: 'radar' }]],
+  ])('an undone %s says the app is uninstalled again', (kind, params, changes) => {
+    mount(card({ kind: kind as Card['kind'], status: 'undone', params, changes, plan: { apply: [], undo: null } }))
     const line = screen.getByTestId('change-card-result').textContent ?? ''
-    expect(line).toContain('Undone: Install app radar')
-    expect(line).not.toContain('Restored')
+    expect(line).toContain('App uninstalled: radar')
+    expect(line).not.toContain('Undone')
+  })
+
+  it('an undone uninstall still reads as undone, never as the app uninstalled', () => {
+    mount(card({ kind: 'app.uninstall', status: 'undone', params: { name: 'radar' }, plan: { apply: [], undo: null } }))
+    const line = screen.getByTestId('change-card-result').textContent ?? ''
+    expect(line).toContain('Undone: Uninstall app radar')
+    expect(line).not.toContain('App uninstalled')
   })
 
   it('records an undone app card as undone once the store no longer holds it', () => {

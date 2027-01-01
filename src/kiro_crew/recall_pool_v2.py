@@ -694,6 +694,13 @@ def _space_stale(tier: Any) -> bool:
         return True
 
 
+def _managed(tier: Any) -> bool:
+    """The store embeds with the gateway's managed embedder, whose cache keeps a vector."""
+    from kiro_crew import embeddings
+
+    return tier.embed_fn is not None and tier.embed_fn is embeddings.make_sync_embed_fn()
+
+
 def _restate_operating_point(tier: Any, result: dict) -> None:
     """Describe the gateway's embedder in ``retrieval.operating_point``.
 
@@ -746,9 +753,10 @@ def in_child(
     context, which :func:`answer` sets to the attempt's (it computes no deadline of
     its own). A job, once sent, runs to its end however late: the caller stops
     waiting at that deadline, and this thread still reads the child's last frame,
-    so no healthy child is stopped for the caller's lack of time.
+    so no healthy child is stopped for the caller's lack of time. The query embed,
+    made before the wait for a child, spends the same deadline.
     """
-    from kiro_crew.embeddings import embedding_work
+    from kiro_crew.embeddings import PRIORITY_INTERACTIVE, embedding_work
 
     attempt = embedding_work.get()
 
@@ -761,6 +769,16 @@ def in_child(
     pool = pool_for(tier, store_name)
     if pool is None or _space_stale(tier):
         return None
+    live = pool.counts()
+    if query.strip() and cap > 0 and _managed(tier) and live["idle"] + live["busy"]:
+        # Embed before taking a seat, so a child is held for its search only. The
+        # vector stays in the managed embedder's cache, which answers the child's
+        # request for the same query. A pool with no child sends the call to the
+        # gateway, which embeds it there, so none is made here.
+        tier._try_embed(query, PRIORITY_INTERACTIVE, query=True)
+        if left() < MIN_JOB_SECS or (attempt is not None and attempt.expired()):
+            return None  # the embed took the time: no seat is taken
+
     child = pool.acquire(max(0.0, min(WAIT_FOR_CHILD_SECS, left() - MIN_JOB_SECS)))
     if child is None:
         return None

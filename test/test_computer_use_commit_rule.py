@@ -19,6 +19,9 @@ from kiro_crew.computer_use import index as cu_index
 from kiro_crew.computer_use import what_changed
 from kiro_crew.computer_use.types import (
     AX_PICK_ACTION,
+    PLATFORM_LINUX,
+    PLATFORM_MACOS,
+    PLATFORM_WINDOWS,
     AppRef,
     ElementRec,
     Snapshot,
@@ -314,23 +317,155 @@ def test_an_ok_agrees_to_what_its_dialog_is_called():
     assert not _commits(element_index=3) and not _commits("computer_press_key", key="Return")
 
 
-def test_a_number_field_takes_its_backspace_for_a_digit():
+def test_a_number_field_takes_its_delete_for_a_digit():
     count = ElementRec(index=2, role="spinbutton", title="Quantity", focused=True)
     _read(replace(count, traits=("editable",)))
-    assert not _commits("computer_press_key", key="Backspace")
+    assert not _commits("computer_press_key", key="Delete")
     _read(count)
-    assert _commits("computer_press_key", key="Backspace")
+    assert _commits("computer_press_key", key="Delete")
 
 
 @pytest.mark.parametrize(
     ("program", "sends", "deletes"),
     [("OUTLOOK.EXE", True, True), ("explorer.exe", False, True), ("notepad.exe", False, False)],
 )
-def test_alt_and_s_sends_in_outlook_and_ctrl_and_d_deletes(program, sends, deletes):
+def test_alt_and_s_sends_in_outlook_and_ctrl_and_d_deletes(program, sends, deletes, monkeypatch):
     """In Explorer Ctrl+D deletes the file that is picked."""
+    _on(monkeypatch, PLATFORM_WINDOWS)
     _read(ElementRec(index=2, role="Document", focused=True, traits=("editable",)), bundle=program)
     assert _commits("computer_press_key", key="alt+s") is sends
+    assert _commits("computer_press_key", key="ctrl+return") is sends
     assert _commits("computer_press_key", key="ctrl+d") is deletes
+    assert not _commits("computer_press_key", key="win+d"), "it shows the desktop"
+
+
+@pytest.mark.parametrize(
+    ("app", "key", "sends"),
+    [
+        ("com.apple.mail", "cmd+shift+d", True),
+        ("com.mimestream.Mimestream", "cmd+shift+d", True),
+        ("com.microsoft.Outlook", "cmd+return", True),
+        ("com.google.Chrome", "cmd+shift+d", False),
+        ("com.microsoft.VSCode", "cmd+return", False),
+    ],
+)
+def test_a_mail_app_sends_by_a_shortcut_that_is_another_one_elsewhere(app, key, sends):
+    text = ElementRec(index=2, role="AXTextArea", title="Notes", focused=True, depth=1)
+    _read(text, bundle=app)
+    assert _commits("computer_press_key", key=key) is sends
+    # Its Send can be in the toolbar.
+    bar = ElementRec(index=3, role="AXToolbar", depth=1)
+    _read(text, bar, _button(4, "Send", depth=2), bundle=app)
+    assert _commits("computer_press_key", key=key)
+
+
+def _list(
+    role: str, *, focused: bool, row: str = "AXRow", entry: bool = False, **more
+) -> "list[ElementRec]":
+    """A list with one entry. With *entry* that one has the focus."""
+    return [
+        ElementRec(index=2, role=role, title="Files", focused=focused, depth=1),
+        ElementRec(index=3, role=row, title="Report.docx", depth=2, focused=entry, **more),
+        ElementRec(index=4, role="AXStaticText", title="Report.docx", depth=3),
+    ]
+
+
+#: What can have the focus in a window of a Mac, and is no text.
+_NO_TEXTS = {
+    "the open photo": [ElementRec(1, "AXImage", title="Sunset", focused=True)],
+    "the grid of the photos": [ElementRec(1, "AXGroup", title="Library", focused=True)],
+    "the open message": [ElementRec(1, "AXWebArea", title="Re: Invoice", focused=True)],
+    "a list with one picked": _list("AXTable", focused=True, traits=("selected",)),
+    "a list with none picked": _list("AXOutline", focused=True),
+    "an entry": _list("AXTable", focused=False, entry=True),
+    "not known": _list("AXTable", focused=False, traits=("selected",)),
+}
+
+
+@pytest.mark.parametrize("held", ["", "cmd+"])
+@pytest.mark.parametrize("bundle", ["com.apple.Photos", "com.apple.mail", "com.apple.finder", ""])
+@pytest.mark.parametrize("focus", [*_NO_TEXTS, "a search field", "a text"])
+def test_backspace_and_delete_are_one_key_on_a_mac(focus, bundle, held):
+    """It deletes what is picked or open. In a text it takes back what is written."""
+    field = ElementRec(1, "AXTextField", title="Search", value="abc", focused=True)
+    texts = {"a search field": [field], "a text": [replace(field, role="AXTextArea", title="")]}
+    _read(*({**_NO_TEXTS, **texts}[focus]), _button(9, "New"), bundle=bundle)
+    asks = {key: _commits("computer_press_key", key=held + key) for key in ("backspace", "delete")}
+    assert asks == dict.fromkeys(asks, focus in _NO_TEXTS)
+
+
+@pytest.mark.parametrize("system", [PLATFORM_MACOS, PLATFORM_WINDOWS, PLATFORM_LINUX])
+def test_backspace_in_a_window_that_was_not_read_is_delete_on_a_mac_alone(system, monkeypatch):
+    _on(monkeypatch, system)
+    for held in ("", "cmd+"):
+        call = {"app": "com.apple.Photos", "key": f"{held}delete"}
+        assert commit_rule.commits("s", "computer_press_key", call)
+        asks = commit_rule.commits("s", "computer_press_key", {**call, "key": f"{held}backspace"})
+        assert asks is (system == PLATFORM_MACOS)
+
+
+@pytest.mark.parametrize(
+    "records",
+    [
+        _list("List", focused=True, row="ListItem", traits=("selected",)),
+        _list("list", focused=False, row="listitem", entry=True),
+        [ElementRec(1, "Document", title="News", focused=True)],
+    ],
+    ids=["windows", "linux", "a page"],
+)
+def test_backspace_goes_back_on_another_system_and_delete_says_what_it_does(records):
+    _read(*records, ElementRec(9, "Button", title="New"))
+    for key in ("backspace", "ctrl+backspace"):
+        assert not _commits("computer_press_key", key=key)
+    for key in ("delete", "forwarddelete", "shift+delete"):
+        assert _commits("computer_press_key", key=key)
+
+
+@pytest.mark.parametrize(
+    ("system", "asks"), [(PLATFORM_WINDOWS, False), (PLATFORM_LINUX, False), (PLATFORM_MACOS, True)]
+)
+def test_the_logo_key_is_the_command_key_of_a_mac_alone(system, asks, monkeypatch):
+    """Elsewhere its shortcuts are the system's own, also in a window that nobody read."""
+    _on(monkeypatch, system)
+    for app in ("explorer.exe", "Shop"):
+        if app == "Shop":
+            row = ElementRec(index=2, role="ListItem", title="Report.docx", focused=True)
+            _read(row, bundle="explorer.exe")
+        for key in ("q", "d"):
+            call = {"app": app, "key": f"win+{key}"}
+            assert commit_rule.commits("s", "computer_press_key", call) is asks
+            assert commit_rule.commits("s", "computer_press_key", {**call, "key": f"ctrl+{key}"})
+
+
+@pytest.mark.parametrize("key", ["backspace", "delete"])
+@pytest.mark.parametrize("field", ["the search field", "the new name of a file"])
+@pytest.mark.parametrize(
+    ("app", "held"),
+    [
+        ("com.apple.finder", ("cmd+option", "cmd+shift", "cmd+option+shift")),
+        ("com.apple.mail", ("cmd+shift",)),
+        ("com.microsoft.Outlook", ("cmd+shift",)),
+        ("com.apple.Photos", ("cmd+shift",)),
+        ("com.apple.Notes", ()),
+    ],
+)
+def test_a_menu_command_that_deletes_for_good_asks_in_a_text_too(app, held, field, key):
+    """A Mac carries it out whatever has the focus. Command+Backspace alone is the text's own."""
+    title, value = ("Search", "") if field == "the search field" else ("", "Report.docx")
+    text = ElementRec(index=3, role="AXTextField", title=title, value=value, focused=True)
+    _read(_button(2, "Back"), text, bundle=app)
+    for keys in ("cmd", "cmd+option", "cmd+shift", "cmd+option+shift"):
+        assert _commits("computer_press_key", key=f"{keys}+{key}") is (keys in held), keys
+    assert not _commits("computer_press_key", key=key)
+
+
+@pytest.mark.parametrize(("name", "asks"), [("Rename", False), ("Delete", True)])
+def test_return_takes_the_item_of_an_open_menu(name, asks):
+    """On a Mac it presses the window's own button from anything else."""
+    menu = ElementRec(index=2, role="AXMenu", depth=1)
+    item = ElementRec(index=3, role="AXMenuItem", title=name, focused=True, depth=2, actions=PRESS)
+    _read(_button(1, "Send"), menu, item)
+    assert _commits("computer_press_key", key="Return") is asks
 
 
 def test_a_click_at_a_point_is_one_on_what_is_drawn_there():
@@ -446,16 +581,24 @@ def test_return_in_a_field_that_sends(monkeypatch, records, bundle, commits):
         assert not _commits("computer_press_key", key="a", **number)
 
 
-def test_a_key_on_a_button_presses_it_and_an_unknown_focus_counts():
+def test_a_key_on_a_button_presses_it():
     _read(_button(4, "Send", focused=True), _button(5, "Preview"))
     assert _commits("computer_press_key", key="space")
     assert not _commits("computer_press_key", key="space", element_index=5)
     # Windows lists no action for a button with only a legacy one.
     _read(ElementRec(index=4, role="Button", title="Send", focused=True))
     assert _commits("computer_press_key", key="space")
-    _read(_button(4, "Preview"))
+
+
+def test_a_key_with_the_focus_not_known_asks_where_something_tells_of_an_act():
+    """Nobody knows what it goes to. Return can press the window's own button, or send."""
+    for name, asks in (("Preview", False), ("", False), ("Send", True), ("Delete", True)):
+        _read(_button(4, name))
+        assert _commits("computer_press_key", key="Return") is asks
+        assert not _commits("computer_press_key", key="space")
+        assert _commits("computer_press_key", key="Delete"), "the key says what it does"
+    _read(_button(4, "Preview"), bundle=CHAT)
     assert _commits("computer_press_key", key="Return")
-    assert not _commits("computer_press_key", key="Tab")
 
 
 @pytest.mark.parametrize("role", ["AXWebArea", "webarea", "Document", "List", "AXTable", "Group"])
@@ -485,18 +628,73 @@ def test_space_on_a_link_of_a_page_scrolls_and_return_follows_it(page, role):
 
 
 @pytest.mark.parametrize("role", ["AXTextArea", "Edit"])
-def test_return_in_a_text_of_several_lines_asks_beside_a_send_also_one_switched_off(role):
-    """It can be on by the time of the key, as when an upload has ended."""
+def test_a_key_in_a_text_asks_beside_a_send_but_not_beside_one_switched_off(role, monkeypatch):
+    """No key presses that one. A click on it is a press of a Send all the same."""
+    _on(monkeypatch, PLATFORM_WINDOWS if role == "Edit" else PLATFORM_MACOS)
     text = ElementRec(index=2, role=role, title="Note", focused=True, traits=("editable",))
     for on in (True, False):
         _read(text, replace(_button(3, "Send"), enabled=on))
+        for key in ("Return", "ctrl+Return", "ctrl+shift+d"):
+            assert _commits("computer_press_key", key=key) is on
+        assert _commits(element_index=3)
+        # What is typed before a line break can switch it on.
+        assert _commits("computer_type_text", text="see\nyou")
+
+
+@pytest.mark.parametrize("name", ["Pay now", "Delete project"])
+def test_return_in_a_field_asks_nobody_beside_a_button_switched_off(name):
+    field = ElementRec(index=2, role="AXTextField", title="Name", focused=True)
+    for on in (True, False):
+        _read(field, replace(_button(3, name), enabled=on))
+        assert _commits("computer_press_key", key="Return") is on
+
+
+@pytest.mark.parametrize(
+    ("says", "asks"),
+    [
+        ("Delete item", False),
+        ("Delete post", False),
+        ("Show payment form", False),
+        ("Tap to send", False),
+        ("Send", True),
+        ("Comment", True),
+        ("Send this message to everyone", True),
+    ],
+)
+@pytest.mark.parametrize("answer", ["Preview", "Done"])
+def test_return_in_a_field_takes_a_button_with_a_sign_only_for_a_send(says, asks, answer):
+    """It can send what is written. Of the rest only the button itself tells, by its number."""
+    field = ElementRec(index=2, role="AXTextField", title="Name", focused=True)
+    sign = _button(3, "\u27a4", value=says, described=True, beside_sign=True)
+    _read(field, sign, _button(4, answer))
+    for tool, more in (
+        ("computer_press_key", {"key": "Return"}),
+        ("computer_press_key", {"key": "Return", "element_index": 2}),
+        ("computer_perform_action", {"action": "AXConfirm", "element_index": 2}),
+    ):
+        assert _commits(tool, **more) is asks, (tool, more)
+    assert not _commits(element_index=4)
+    assert _commits("computer_press_key", key="ctrl+Return")
+    # A page that has the focus is known as well.
+    _read(replace(field, role="AXWebArea"), sign, _button(4, answer))
+    assert _commits("computer_press_key", key="Return") is asks
+    # Nobody knows what it goes to, so an act anywhere in three words counts.
+    unnamed = replace(field, role="AXButton", title="")
+    for focus in (replace(field, focused=False), unnamed, replace(field, unread=True)):
+        _read(focus, sign, _button(4, answer))
         assert _commits("computer_press_key", key="Return")
 
 
 @pytest.mark.parametrize("role", ["AXButton", "Button", "SplitButton", "Hyperlink", "MenuItem"])
-def test_a_button_with_the_focus_and_no_name_can_be_any(role):
-    _read(ElementRec(index=2, role=role, focused=True), _button(3, "Preview"))
-    assert _commits("computer_press_key", key="space")
+def test_a_key_on_a_button_with_no_name_is_a_click_on_it(role):
+    nameless = ElementRec(index=2, role=role, focused=True)
+    for beside in ("Preview", "Send"):
+        _read(nameless, _button(3, beside))
+        assert not _commits(element_index=2)
+        assert not _commits("computer_press_key", key="space")
+        # But on a Mac Return presses the window's own button.
+        own = role == "AXButton" and beside == "Send"
+        assert _commits("computer_press_key", key="Return") is own
 
 
 @pytest.mark.parametrize(("role", "action"), [("AXTextField", "AXConfirm"), ("textfield", "press")])
@@ -544,8 +742,12 @@ def test_what_a_linux_field_gives_as_its_name_is_what_is_written_in_it(unread):
     assert _commits("computer_press_key", key="Return")
     _read(_field(2, "Search", value=text, focused=True), bundle="slack")
     assert not _commits("computer_press_key", key="Return")
-    # With a text that could not be read, nobody knows which of the two its name is.
-    _read(_field(2, "Message", unread=unread, focused=True))
+    # With a text that could not be read, nobody knows which of the two its name is. What stands
+    # beside it tells all the same.
+    message = _field(2, "Message", unread=unread, focused=True)
+    _read(message)
+    assert _commits("computer_press_key", key="Return") is not unread
+    _read(message, _button(3, "Send"))
     assert _commits("computer_press_key", key="Return")
     assert not _commits("computer_press_key", key="space")
 
@@ -624,10 +826,14 @@ def test_a_line_break_with_the_focus_not_known_asks_as_return_does(monkeypatch):
     _on(monkeypatch, "windows")
     text = "see\nyou"
     for number in ({}, {"element_index": 2}):
-        assert _commits("computer_type_text", text=text, **number)
-    _read(_field(2, "Title"), _button(3, "Preview"))
-    assert _commits("computer_type_text", text=text)
-    assert not _commits("computer_type_text", text=text, element_index=2)
+        # Of a window that nobody read the app's name is known.
+        for app, asks in (("Shop", False), ("Slack", True), ("slack.exe", True), (CHAT, True)):
+            assert _commits("computer_type_text", app=app, text=text, **number) is asks
+            assert _commits("computer_press_key", app=app, key="Return", **number) is asks
+    for name, asks in (("Preview", False), ("Send", True)):
+        _read(_field(2, "Title"), _button(3, name))
+        assert _commits("computer_type_text", text=text) is asks
+        assert _commits("computer_type_text", text=text, element_index=2) is asks
 
 
 def test_return_is_judged_by_the_button_it_presses():
@@ -690,9 +896,31 @@ def test_an_editable_document_of_windows_is_a_field():
     assert not _commits("computer_press_key", key="Backspace")
 
 
+def test_a_shortcut_that_sends_reaches_the_toolbar_from_a_field_of_one_line():
+    """Return there presses the window's own button, which is in no toolbar."""
+    field = ElementRec(index=2, role="AXTextField", title="Subject", focused=True)
+    _read(field, ElementRec(index=3, role="AXToolbar"), _button(4, "Send", depth=1))
+    for key, asks in (("Return", False), ("cmd+Return", True), ("cmd+shift+d", True)):
+        assert _commits("computer_press_key", key=key) is asks
+
+
 def test_a_shortcut_that_sends_does_so_from_any_button():
-    _read(_button(4, "Bold"))
+    _read(_button(4, "Bold"), _button(5, "Send"))
     assert _commits("computer_press_key", key="ctrl+enter", element_index=4)
+    _read(_button(4, "Bold"), _button(5, "Italic"))
+    assert not _commits("computer_press_key", key="ctrl+enter", element_index=4)
+
+
+@pytest.mark.parametrize("key", ["ctrl+enter", "cmd+shift+d"])
+def test_such_a_shortcut_asks_nobody_where_nothing_tells_of_a_send(key):
+    """A button with no name can send, and so can one that nobody read. A click on it goes too."""
+    text = ElementRec(index=2, role="AXTextArea", title="Notes", focused=True, depth=1)
+    for more in ({}, {"truncated": True}, {"depth_truncated": True}):
+        _read(text, _button(4, "", depth=1), **more)
+        assert not _commits("computer_press_key", key=key)
+        assert not _commits(element_index=4)
+        _read(text, _button(4, "", depth=1), _button(5, "Send", depth=1), **more)
+        assert _commits("computer_press_key", key=key)
 
 
 def _turn(monkeypatch, name: str, grant: tuple[str, ...] = (), on: bool = True, **more):

@@ -26,7 +26,9 @@ which:
   signalling it; elsewhere it stops nothing, because the pinned terminator signals
   nothing there;
 * writes one log line, and hands the owning chat's notice and, for a stop, the
-  ledger summary to ``SessionManager.on_memory_guard_stop``.
+  ledger summary to ``SessionManager.on_memory_guard_stop``; after a stop of a tree
+  one session's own runtime ran, it has that session's model told that no person
+  stopped it (``SessionManager.memory_guard_tell_model``).
 
 The next pass runs on the next notifier sample and only while the trigger holds,
 so one tree is stopped per pass and memory is re-read in between.
@@ -816,6 +818,28 @@ def owners(
     return candidate_sharers
 
 
+def model_owner(
+    candidate: Candidate,
+    tenants: dict[int, list[str]],
+    acp_ids: dict[str, str],
+    claims: frozenset[str],
+) -> str | None:
+    """The session whose model started *candidate*, or None when Crew's records name none.
+
+    The chat a notice goes to is not proof of that (:func:`owners` may pick it by the
+    root's own environment), so this asks the gateway's records: the runtime holds one
+    session, no sub-agent claims it (*claims*, ``RUNTIME_TENANCY.tenant_keys_on_pid``:
+    a sub-agent sharing a runtime is recorded only there), and the root's
+    ``KIRO_SESSION_ID`` is that session's ACP id. A sub-agent's job that outlived its
+    claim still names the sub-agent's session there, so it names no owner.
+    """
+    held = tenants.get(candidate.runtime_pid, [])
+    if len(held) != 1 or claims:
+        return None
+    acp_id = acp_ids.get(held[0])
+    return held[0] if acp_id and candidate.acp_session == acp_id else None
+
+
 def remember(
     state: MemoryGuardState,
     candidates: list[Candidate],
@@ -1194,3 +1218,11 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
     reported = stopped and chosen.runtime_pid not in inputs.unheld
     summary = ledger_summary(chosen, status, trigger, rate) if reported else None
     callback(sharers[0], notice, summary)
+    tell_model = getattr(manager, "memory_guard_tell_model", None)
+    if reported and tell_model is not None:
+        from kiro_crew.runtime_ownership import RUNTIME_TENANCY
+
+        claims = RUNTIME_TENANCY.tenant_keys_on_pid(chosen.runtime_pid)
+        owner = model_owner(chosen, tenants, acp_ids, claims)
+        if owner is not None:
+            tell_model(owner, acp_ids[owner], notice)

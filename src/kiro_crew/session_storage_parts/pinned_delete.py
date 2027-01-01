@@ -418,7 +418,7 @@ def _rename_back(staging: Path, batch: Path) -> None:
         )
 
 
-def _sweep_staged(target: Path) -> None:
+def _sweep_staged(target: Path, *, last: str = MANIFEST_NAME) -> None:
     """Remove *target* and everything under it, anchored to pinned directories.
 
     The coarse removal, for platforms with no ``openat``. A path-based walker screens a
@@ -432,7 +432,8 @@ def _sweep_staged(target: Path) -> None:
     Each entry that will not go - a locked file, the normal Windows failure - is logged
     and the sweep continues. The batch's own manifest goes last, and only once
     everything else went: a batch that keeps a survivor keeps its manifest, so
-    ``list_trash`` still shows it. Raises ``OSError`` when *target* itself is not
+    ``list_trash`` still shows it. A tree without a manifest passes ``last=""``: there
+    the name may be a session's folder. Raises ``OSError`` when *target* itself is not
     removed, so the caller decides what a survivor means.
     """
 
@@ -465,10 +466,10 @@ def _sweep_staged(target: Path) -> None:
     # other name, so it is swept as the directory it is; a link or junction is still refused.
     with platform_compat.pinned_directory(target.parent, links_only=True) as parent:
         with parent.child(target.name) as root:
-            if not _empty(root, keep=MANIFEST_NAME):
+            if not _empty(root, keep=last):
                 raise OSError(errno.ENOTEMPTY, "entries survived the sweep", str(target))
-            if MANIFEST_NAME in root.names():
-                root.unlink(MANIFEST_NAME)
+            if last in root.names():
+                root.unlink(last)
         parent.rmdir(target.name)
 
 

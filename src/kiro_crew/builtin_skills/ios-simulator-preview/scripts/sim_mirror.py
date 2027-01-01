@@ -13,6 +13,8 @@ does, adapted for KiroCrew:
     never appears in any argv), else npx gets the public registry as an
     explicit --registry (an authenticated internal registry 401s on it),
   * scoped cleanup only (per-UDID pidfiles + `serve-sim --kill <udid>`),
+  * keeps npm's own log lines out of the mirror log (--loglevel=error) and
+    reads the preview address only from serve-sim's start line,
   * refuses non-loopback mirror URLs.
 
 Commands:
@@ -116,13 +118,19 @@ def npx() -> list[str]:
     Every caller runs it with cwd=Path.home(), so a project's .npmrc cannot
     choose where serve-sim comes from. The person's own registry is used from
     their config, never named in argv; only the public fallback is named.
+    ``--loglevel=error`` beats any level the person set, so npm's own fetch
+    lines never reach the mirror log.
     """
+    quiet = ["npx", "--yes", "--loglevel=error"]
     if _own_registry_serving_serve_sim():
-        return ["npx", "--yes", f"serve-sim@{SERVE_SIM_VERSION}"]
-    return ["npx", "--yes", f"--registry={PUBLIC_REGISTRY}", f"serve-sim@{SERVE_SIM_VERSION}"]
+        return quiet + [f"serve-sim@{SERVE_SIM_VERSION}"]
+    return quiet + [f"--registry={PUBLIC_REGISTRY}", f"serve-sim@{SERVE_SIM_VERSION}"]
 
 
-URL_RE = re.compile(r"https?://[^\s\"'<>]+")
+# serve-sim's own start lines (`  - Local:   http://localhost:3100`, and `Network:`
+# when it binds a LAN address). Only these name the preview; any other URL in the
+# log (an npm fetch, a package page) is not the simulator's address.
+START_LINE_RE = re.compile(r"^\s*-\s*(?:Local|Network):\s+(https?://[^\s\"'<>]+)", re.MULTILINE)
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "[::1]", "::1"}
 # simctl UDIDs are canonical uppercase UUIDs. Anything else is rejected BEFORE
 # it reaches a path join or a signal: `--device /tmp/svc` would otherwise make
@@ -266,14 +274,18 @@ def ensure_booted(udid: str) -> None:
 
 
 def mirror_url_from_log(log: Path) -> tuple[str | None, str | None]:
-    """(loopback_url, warning). Non-loopback hits produce a warning, never a URL."""
+    """(loopback_url, warning) from serve-sim's start lines only.
+
+    A non-loopback start line produces a warning naming its host, never a URL.
+    """
     text = log.read_text(errors="ignore") if log.exists() else ""
     warning = None
-    for m in URL_RE.finditer(text):
-        host = (urlparse(m.group(0)).hostname or "").lower()
+    for m in START_LINE_RE.finditer(text):
+        url = m.group(1).rstrip(".,")
+        host = (urlparse(url).hostname or "").lower()
         if host in LOOPBACK_HOSTS:
-            return m.group(0).rstrip(".,"), None
-        if host and "registry" not in m.group(0):
+            return url, None
+        if host:
             warning = f"serve-sim printed a non-loopback URL (host {host}) — not using it"
     return None, warning
 

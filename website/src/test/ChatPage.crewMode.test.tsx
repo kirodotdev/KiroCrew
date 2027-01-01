@@ -272,8 +272,10 @@ describe('Conductor mode on ChatPage', () => {
     expect(crumb).toHaveTextContent('Sample goal')
     expect(crumb).toHaveTextContent('Worker B')
     expect(screen.getByTestId('crew-steer-composer')).toBeInTheDocument()
-    // The root crumb is the header's only control; there is no Back button beside it.
-    expect(within(crumb).getAllByRole('button')).toEqual([within(crumb).getByRole('button', { name: 'Back to Sample goal' })])
+    // The root crumb is the header's only navigation control; there is no Back button beside it.
+    // The session menu trigger after the worker's name is the one other button.
+    expect(within(crumb).getAllByRole('button').filter(b => b.getAttribute('aria-haspopup') !== 'menu')).toEqual([within(crumb).getByRole('button', { name: 'Back to Sample goal' })])
+    expect(within(crumb).getByRole('button', { name: 'Session options' })).toBeInTheDocument()
     expect(screen.queryByTestId('crew-back-to-conductor')).toBeNull()
     expect(screen.queryByText(/Back to conductor/)).toBeNull()
     await act(async () => { fireEvent.click(within(crumb).getByRole('button', { name: 'Back to Sample goal' })) })

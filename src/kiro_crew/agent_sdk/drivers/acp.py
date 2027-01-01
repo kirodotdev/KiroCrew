@@ -1356,16 +1356,16 @@ def codex_adapter_resolves() -> bool:
 
 
 def host_codex_resolves() -> bool:
-    """Whether the host's own ``codex`` CLI resolves, through the spawn's resolver.
+    """Whether the host has a ``codex`` CLI, through the spawn's own lookup.
 
     For the install row only, which names it when the adapter is what is missing.
     It says nothing about which Codex a session runs: the spawn decides that against
     the adapter's bundled version (``acp/harness/codex.py``). Blocking (one bounded
     ``mise`` call and a PATH walk).
     """
-    from kiro_crew.acp.harness.codex import _resolve_host_codex
+    from kiro_crew.acp.harness.codex import _find_host_codex
 
-    return bool(_resolve_host_codex())
+    return bool(_find_host_codex())
 
 
 def codex_adapter_disk_install() -> tuple[str, str]:
@@ -1624,20 +1624,21 @@ def pi_components_resolve() -> tuple[bool, bool]:
     return bool(adapter_argv), bool(pi_bin)
 
 
-def pi_too_old() -> tuple[str, str]:
-    """``(found, floor)`` for a pi on disk that the launch would refuse, else two ``""``.
+def pi_too_old(adapter: bool = True) -> tuple[str, str, str, str]:
+    """``(found, floor, command, steps)`` for a pi the launch would refuse, else four ``""``.
 
-    The launch's own floor and manifest read; an unreadable release passes. Blocking.
+    The launch's own floor, manifest read and message; an unreadable release passes. Blocking.
     """
-    from kiro_crew.acp.client import _pi_installed_version, _resolve_pi_bin
+    from kiro_crew.acp import client as _client
     from kiro_crew.acp.harness.pi import pi_min_version
 
-    floor = pi_min_version()
-    pi_bin, _searched = _resolve_pi_bin()
-    installed = _pi_installed_version(pi_bin) if pi_bin else None
-    if installed is None or installed[0] >= floor:
-        return "", ""
-    return ".".join(map(str, installed[0])), ".".join(map(str, floor))
+    pi_bin, _searched = _client._resolve_pi_bin()
+    installed = _client._pi_installed_version(pi_bin) if pi_bin else None
+    if not pi_bin or installed is None or installed[0] >= pi_min_version():
+        return "", "", "", ""
+    steps = _client._pi_version_issue(pi_bin, adapter=adapter)
+    fix = ("", steps) if installed[1] != _client.PI_NPM_PKG else (_client.PI_INSTALL_COMMAND, "")
+    return ".".join(map(str, installed[0])), ".".join(map(str, pi_min_version())), *fix
 
 
 def pi_cached_negative() -> bool:

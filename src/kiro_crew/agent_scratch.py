@@ -183,12 +183,16 @@ _STRIPPED_TREES: dict[str, tuple[tuple[int, int, int, int], float]] = {}
 #: it again at that level: about once a day while the tree is held, not on every
 #: hourly sweep (the sweeps between log it at DEBUG).
 _KEPT_REWARN_SECONDS = 24 * 3600.0
+#: How long a dead tree waits, with no write, while a live process that cannot be
+#: inspected may use it: as long as a tree with no owner record exists in all, in the
+#: root and then the quarantine. The tree is not moved, so that process keeps its paths.
+_HIDDEN_USER_IDLE_SECONDS = _UNOWNED_IDLE_SECONDS + QUARANTINE_TTL_SECONDS
 #: Each tree the sweep keeps for a live user it does not own: that user's pid,
-#: its start id (so a recycled pid reads as a new user) and the sweep time of its
-#: last WARNING (:func:`_log_kept`). Dropped when a sweep finds no live user of
+#: its start id (so a recycled pid reads as a new user), the sweep time of its
+#: last WARNING and whether its use was seen (:func:`_log_kept`). Dropped when a sweep finds no live user of
 #: the tree, and at the end of each full sweep once the tree is gone or the pid
 #: has exited (:func:`_forget_kept`).
-_KEPT_WARNED: dict[str, tuple[int, str | None, float]] = {}
+_KEPT_WARNED: dict[str, tuple[int, str | None, float, bool]] = {}
 #: A name :func:`allocate_scratch` gives (eight hex characters) or gave in older
 #: releases (``<label>-<8 hex>``). Only such an ownerless tree is the sweep's to move.
 #: In the older form the token must hold a letter, so a dated folder
@@ -1125,26 +1129,6 @@ def _tree_newest_mtime(root: Path, fallback: float) -> float:
     return newest
 
 
-def _restore_owner_after_partial_delete(child: Path, pids: tuple[int, ...]) -> None:
-    """Put the owner marker back over a tree the sweep could not fully remove.
-
-    ``rmtree`` reaches the marker long before a file it cannot delete (a name
-    that sorts first, beside a file still held open), so a partial delete leaves
-    a tree with no marker -- and an ownerless tree waits
-    :data:`_UNOWNED_IDLE_SECONDS` for the quarantine, so the leftover would stay
-    on disk that long. Writing back the same dead pids restores exactly the
-    evidence the sweep already judged. The rewrite and the deletions refresh the
-    tree's mtime, so the retry comes once the grace window has passed again.
-    Best effort: a failure here is logged, never raised.
-    """
-    logger.warning("agent-scratch: could not fully remove %r; will retry", child.name)
-    try:
-        if os.path.lexists(child):
-            _write_owner_marker(child, pids)
-    except (OSError, ScratchBoundaryError):
-        logger.warning("agent-scratch: could not restore the owner of %r", child.name)
-
-
 def quarantine_dir() -> Path:
     """Where the sweep moves a dead, idle tree whose work it could not save on its own."""
     return scratch_root() / QUARANTINE_DIRNAME
@@ -1581,11 +1565,13 @@ def _expire_quarantine(now: float, cap: int | None = None) -> int:
     been idle that long. Only a write defers the delete: reading or copying
     files out of a tree leaves its mtimes alone, so the way to keep a tree
     past its date is to move it out of the quarantine. Anything else in the
-    quarantine is left for a human. A partial delete is retried on a later
-    sweep.
+    quarantine is left for a human. A partial delete is retried a day later, or
+    sooner once the tree changes (:mod:`kiro_crew.agent_scratch_sweep_memo`).
 
     Returns the number of trees deleted.
     """
+    from kiro_crew import agent_scratch_sweep_memo as sweep_memo  # imports this module
+
     if cap is None:
         cap = _rescue_cap()  # `agent.scratch_rescue_cap_gb`, read live
     holding = quarantine_dir()
@@ -1612,15 +1598,11 @@ def _expire_quarantine(now: float, cap: int | None = None) -> int:
             young.add(str(path))
             _strip_unless_unchanged(path, now)
             continue
-        if now - _tree_newest_mtime(path, fallback=now) < _UNOWNED_GRACE_SECONDS:
+        if now - sweep_memo.expired_newest(path, now) < _UNOWNED_GRACE_SECONDS:
             continue
         failed: list[str] = []
         if not platform_compat.rmtree_force(path, failures=failed):
-            logger.warning(
-                "agent-scratch: could not remove %d entries under %s; will retry",
-                len(failed),
-                path,
-            )
+            sweep_memo.refused_expired(path, now, len(failed))
             continue
         logger.warning("agent-scratch: deleted %s, whose quarantine expired", path)
         expired += 1
@@ -1659,8 +1641,10 @@ def _convert_quarantined(path: Path, name: str, now: float, cap: int) -> bool:
     return True
 
 
-def _log_kept(name: str, user: int, owned: bool, now: float) -> None:
+def _log_kept(name: str, user: int, owned: bool, now: float, *, seen: bool = True) -> None:
     """Log that the sweep keeps tree *name* because live pid *user* still uses it.
+
+    Not *seen*: the pid only may use it, because what it uses cannot be read.
 
     A WARNING the first time the sweep keeps it for *user*, and again once
     :data:`_KEPT_REWARN_SECONDS` have passed; DEBUG on the hourly sweeps
@@ -1675,20 +1659,21 @@ def _log_kept(name: str, user: int, owned: bool, now: float) -> None:
         and last[:2] == (user, started)
         and 0 <= now - last[2] < _KEPT_REWARN_SECONDS
     )
-    if not quiet:
-        _KEPT_WARNED[name] = (user, started, now)
+    warned_at = last[2] if quiet and last is not None else now
+    _KEPT_WARNED[name] = (user, started, warned_at, seen)
     logger.log(
         logging.DEBUG if quiet else logging.WARNING,
-        "agent-scratch: keeping %r: %s, but live pid %d still uses it",
+        "agent-scratch: keeping %r: %s, but live pid %d %s",
         name,
         "its owners are dead" if owned else "it has no owner record",
         user,
+        "still uses it" if seen else "cannot be inspected and may still use it",
     )
 
 
 def _forget_kept(listed: set[str]) -> None:
     """Drop each :data:`_KEPT_WARNED` entry whose tree is not in *listed* or whose pid exited."""
-    for name, (user, _, _) in list(_KEPT_WARNED.items()):
+    for name, (user, *_) in list(_KEPT_WARNED.items()):
         if name not in listed or not platform_compat.pid_exists(user):
             _KEPT_WARNED.pop(name, None)
 
@@ -1720,6 +1705,10 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
       ``TMPDIR``. Each such tree logs a WARNING naming it and the pid on the
       first sweep that keeps it for that pid, then about once a day while it
       stays kept, and DEBUG on the sweeps between (:func:`_log_kept`).
+    * A dead owner over a live process that cannot be inspected and can have been
+      started in the tree (:func:`agent_scratch_hidden.possible_user`) has no
+      liveness to read either way. It is kept and logged the same way until
+      :data:`_HIDDEN_USER_IDLE_SECONDS` with no write.
     * A dir with NO owner record is never deleted in place unless its git work
       was saved first (the repository case below). Allocation writes
       a provisional owner atomically-with-creation and fails otherwise, so an
@@ -1751,6 +1740,8 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
     a tree moved into the quarantine is not counted. *only* names one direct child to
     judge alone, with no owned-dir idle wait and no quarantine expiry (a Codex kill).
     """
+    from kiro_crew import agent_scratch_hidden  # only the sweep needs it; reads the boot time
+
     root = scratch_root()
     if platform_compat.is_link_or_junction(root):
         # "name-composed: cannot escape the root" holds only while the root is
@@ -1773,11 +1764,12 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
     cap: int | None = None  # read once, when the first tree with a repository needs it
     removed = 0
     users: dict[str, int] | None = None
+    hidden: list[tuple[int, float | None]] = []  # live, but not readable
     grace = 0.0 if only else _UNOWNED_GRACE_SECONDS  # an owned dir's idle wait
-    # Trees a chat's binding still names (read once, when an owned tree first needs it):
-    # a resume rejoins one, so its dead owner keeps it for the unowned idle wait.
-    bound: frozenset[str] | None = frozenset()
-    bound_read = False
+    from kiro_crew import agent_scratch_sweep_memo as sweep_memo  # imports this module
+
+    # This sweep's holds, and what earlier ones read; a memo hit only ever keeps a tree.
+    wake = sweep_memo.Wake(root, entries, reference, grace, only)
     for entry in entries:
         if entry.name == QUARANTINE_DIRNAME:
             continue  # the sweep's own holding area: expired below, never swept
@@ -1795,7 +1787,7 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
         except (OSError, ValueError, ScratchBoundaryError):
             pass  # no owner to ask here: the tree is judged after the walk
         try:
-            idle = reference - _tree_newest_mtime(child, fallback=reference)
+            idle = reference - wake.newest(child)
         except OSError:
             continue
         if idle < grace:
@@ -1823,15 +1815,7 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
             # Garbled, oversized or linked: never delete on evidence the
             # subject controls.
             continue
-        quiet_for = _UNOWNED_IDLE_SECONDS if not pids else grace
-        if pids and only is None:  # a Codex kill's private state is no chat's tree
-            if not bound_read:
-                from kiro_crew import agent_scratch_trees  # imports this module
-
-                bound, bound_read = agent_scratch_trees.bound_tree_names(), True
-            if bound is None or entry.name in bound:
-                # An unreadable index may name any tree: each waits the longer time.
-                quiet_for = _UNOWNED_IDLE_SECONDS
+        quiet_for = wake.hold(entry.name, pids)
         if idle < quiet_for:
             continue
         if any(_pgroup_alive(pid) for pid in pids):
@@ -1840,11 +1824,21 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
             continue
         if users is None:
             # One process-table read per sweep, once some tree is otherwise reclaimable.
-            users = agent_scratch_users.scratch_users(root, SCRATCH_ENV_KEYS)
+            users = agent_scratch_users.scratch_users(root, SCRATCH_ENV_KEYS, hidden)
         user = users.get(entry.name)
         if user is not None:
             _log_kept(entry.name, user, bool(pids), reference)
             continue
+        # Not for a tree with no owner record, which has a long wait of its own, nor for a
+        # Codex kill, which has just seen its whole process tree end.
+        suspect = None
+        if pids and only is None:
+            suspect = agent_scratch_hidden.possible_user(hidden, child)
+        if suspect is not None:
+            quiet_for = _HIDDEN_USER_IDLE_SECONDS
+            if idle < quiet_for:
+                _log_kept(entry.name, suspect, bool(pids), reference, seen=False)
+                continue
         _KEPT_WARNED.pop(entry.name, None)  # no live user now: a later one is named afresh
         # Walked, and its work saved, before the lock (a large checkout lists
         # slowly, and git takes longer); a spawn that marks the tree active
@@ -1879,13 +1873,19 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
             why = "it has no owner record" if not pids else "it holds a git repository"
             if plan is not None:
                 outcome = _rescue().finish(
-                    child, plan, entry.name, reference, rescue_dir(), repair=False
+                    child,
+                    plan,
+                    entry.name,
+                    reference,
+                    rescue_dir(),
+                    repair=False,
+                    failures=wake.quiet(child),
                 )
                 if outcome == "deleted":
                     removed += 1
                 elif outcome == "partial":
                     if pids:
-                        _restore_owner_after_partial_delete(child, pids)
+                        wake.refused(child, pids)
                 else:
                     moved = _quarantine(child, reference, why)
                     if moved is not None:
@@ -1896,8 +1896,8 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
                 if moved is not None and holds_git:
                     _UNSAVEABLE.add(moved.name)
                 continue
-            if not platform_compat.rmtree_force(child):
-                _restore_owner_after_partial_delete(child, pids)
+            if not platform_compat.rmtree_force(child, failures=wake.quiet(child)):
+                wake.refused(child, pids)
                 continue
         removed += 1
     if only is not None:

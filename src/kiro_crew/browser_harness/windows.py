@@ -54,29 +54,39 @@ OWNER_PREFIX = "kc-"
 _OWNER_HASH_CHARS = 20
 
 #: The default ``browser.windows.max_open`` falls back on when the setting cannot be read.
-DEFAULT_MAX_OPEN = 4
+DEFAULT_MAX_OPEN = 12
+#: How many windows are let in also while memory is short, where the cap is the number above.
+SHORT_MAX_OPEN = 4
 #: How often an op past the cap looks again for a window that can make room.
 ROOM_LOOK_S = 2.0
 #: What an op answers when its own chat's earlier op holds the window past the wait.
 BUSY_TEXT = "an earlier browser step of this chat is still running in its window"
 
 
-def full_text(n: int, *, on_screen: bool) -> str:
-    """What an op that got no window answers, with *n* open. It names no other chat, since
-    the model of the one that asked reads it."""
-    text = f"{n} chat windows are open, the most that browser.windows.max_open allows"
+def full_text(n: int, *, short: bool, on_screen: bool) -> str:
+    """What an op that got no window answers, with *n* open: for the cap, or for *short*
+    memory. It names no other chat, since the model of the one that asked reads it."""
+    text = f"{n} chat windows are open"
+    if short:
+        text += " and this computer is short of memory, so no other one is added"
+    else:
+        text += ", the most that browser.windows.max_open allows"
     if on_screen:
         text += (
             f". All {n} are on the user's own screen and are in use, had a step in the last 15 "
             "minutes or may hold something that was not sent yet, so none was closed. Tell the "
-            "user: closing one of them, or its chat, frees a place at once"
+            "user: closing a chat that is done browsing, or every window of it, can free a place"
         )
     else:
         text += (
             f". All {n} are in use or may hold something that was not sent yet, so none was "
-            "closed. Tell the user: sending it can free a place, and closing one of those "
-            "chats does"
+            "closed. Tell the user: sending it can free a place, and so can closing one of those "
+            "chats"
         )
+    if short:
+        text += f". There is room as soon as fewer than {SHORT_MAX_OPEN} are left"
+        if n < DEFAULT_MAX_OPEN:
+            return text + " or memory comes free"
     from kiro_crew.config.sections_browser import WINDOWS_MAX_OPEN_CAP
 
     if n >= WINDOWS_MAX_OPEN_CAP:
@@ -185,12 +195,14 @@ async def admit(
     max_open: int,
     current: Callable[[], Any] | None = None,
     make_room: Callable[[], Awaitable[bool]] | None = None,
+    most: Callable[[], Awaitable[int]] | None = None,
 ) -> int | None:
     """Count *key*'s window as open on *relay*; ``None`` once it is, else the cap.
 
     *current* reads the browser up now; when given, it replaces *relay* on every
     pass, so an op that waited across a browser restart judges the windows against
-    the new browser and never drops the windows recorded on it.
+    the new browser and never drops the windows recorded on it. *most*, when given, is
+    asked on every pass too, and replaces *max_open*.
 
     A window already open is admitted at once. For a new one past *max_open*,
     *make_room* closes another one, and answers whether it did; while it cannot, the op
@@ -202,6 +214,8 @@ async def admit(
     """
     loop = asyncio.get_running_loop()
     while True:
+        if most is not None:
+            max_open = await most()
         if current is not None:
             relay = current()
         for w in _OPEN.values():

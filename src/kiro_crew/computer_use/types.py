@@ -18,6 +18,7 @@ beside the dataclasses means a caller needs exactly one import.
 from __future__ import annotations
 
 import itertools
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
@@ -774,8 +775,9 @@ ERR_POINT_NOT_OWNED = (
     "whatever application is there. Use click_method 'app_post' (or 'accessibility' "
     "with an element_index), which deliver to '{app}' directly."
 )
-#: After why the next click of the real pointer was not sent. What went out before it stays.
+#: After why a click or a drag stopped, when a part of it had gone out. That part stays.
 ERR_CLICKS_SENT = "{why}. {sent} of {count} clicks had gone out by then."
+ERR_PARTLY_SENT = "{why}. A part of the {gesture} was already sent."
 ERR_UNKNOWN_MOUSE_BUTTON = "unknown mouse_button '{button}'."
 #: An unknown drag ``path``. Refused rather than defaulted to straight, for the same
 #: reason an unknown mouse button is refused: a substituted shape draws a DIFFERENT
@@ -964,11 +966,11 @@ class ComputerUseUnsupported(ComputerUseError):
 
 
 class PartialPointerGesture(ComputerUseUnsupported):
-    """A real-pointer gesture the system accepted only part of.
+    """A pointer gesture of which only a part went out, which the message says.
 
-    ``pointer_moved`` says whether the part that did land moved the operator's real
-    pointer. The driver reports it as ``DriverResult.moved_pointer``, so the refusal
-    still tells the model the pointer stays where that part left it.
+    ``pointer_moved`` says whether that part moved the operator's real pointer. The
+    driver reports it as ``DriverResult.moved_pointer``, so the refusal still tells the
+    model the pointer stays where that part left it.
     """
 
     def __init__(self, message: str, *, pointer_moved: bool) -> None:
@@ -1202,6 +1204,20 @@ class LaunchIdentity:
         )
 
 
+def is_word(text: str) -> bool:
+    """Whether *text* can say what a control does. An arrow, a number, an "X" or a "[X]" does not;
+    one letter of Chinese, a wide one, does. Only its letters count, and the vowel signs that
+    Hindi, for one, writes after them."""
+    letters = [one for one in text if one.isalpha() or unicodedata.category(one) == "Mc"]
+    return len(letters) > 1 or any(unicodedata.east_asian_width(one) == "W" for one in letters)
+
+
+def is_sign(role: str, text: str) -> bool:
+    """Whether *text* is no word for what a Mac's button, by its *role*, does. Blanks alone are
+    none: a button that has them is read as anything else is."""
+    return role == "AXButton" and not is_word(text) and not text.isspace()
+
+
 #: The elements that a press turns on or off.
 TOGGLE_ROLES: frozenset[str] = frozenset({"AXCheckBox", "AXRadioButton"})
 TOGGLE_SUBROLES: frozenset[str] = frozenset({"AXSwitch", "AXToggle"})
@@ -1254,6 +1270,8 @@ class ElementRec:
     #: macOS: :attr:`value` is the element's description, which it has instead of a value. No
     #: tool's text shows this.
     described: bool = False
+    #: macOS: a button shows only a sign, as "\u27a4" or "1", and :attr:`value` is the text beside it.
+    beside_sign: bool = False
     #: Linux: the title can be what a person typed, since some fields give their text as their
     #: name. So it is for a field whose text did not answer, or whose name changed while the
     #: two were read, and for what says that it can be edited and offers no text to edit.
@@ -1275,6 +1293,12 @@ class ElementRec:
         """Compact role for rendering: ``AXButton`` -> ``button``."""
         role = self.role[2:] if self.role.startswith("AX") else self.role
         return role.lower() if role else "?"
+
+    @property
+    def iconic(self) -> bool:
+        """macOS: the title of a button does not say what it does, and its :attr:`value` does: its
+        description, or a word that it shows."""
+        return is_sign(self.role, self.title) and is_word(self.value)
 
     @property
     def toggles(self) -> bool:

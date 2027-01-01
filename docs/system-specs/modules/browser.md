@@ -1213,7 +1213,10 @@ A window is keyed by the chat's hub key: continuing the chat reuses it, a new ch
   context or window no chat asked for. Every agent tab opens in a window of its own:
   CDP cannot add a tab to a chosen window, and a tab in the last-focused window
   could land in another chat's or the person's.
-- **The cap.** `browser.windows.max_open` (default 4) windows may be open at once.
+- **The cap.** `browser.windows.max_open` (default 12) windows may be open at once: a far
+  bound, since memory is what has to be held, and that is looked at by itself (below). On a
+  measured Linux run 12 idle windows with an ordinary page each and their browser took 2.2 GB, and
+  4 took 1.1 GB.
   `browser_windows.enter` admits the chat's window (`windows.admit`) and takes its
   lock, under one deadline from arrival, `LOCK_WAIT_S`. Past the cap it closes one
   window that nobody needs (`browser_windows.make_room`, below) and goes on at once;
@@ -1239,16 +1242,16 @@ A window is keyed by the chat's hub key: continuing the chat reuses it, a new ch
   window in use or held by the person and re-arms). The first two go through `make_room`, which
   closes one window, the longest unused first in each step:
 
-  0. one whose tabs are all gone: the person closed it (on a screen the chat's own browser context
-     stays then, since a tab the person opened themselves can be in it);
+  0. one whose tabs are all gone: the person closed it;
   1. one with no note: nothing went into it since its page came;
   2. only when each has a note: one whose pages show nothing now that was put in and not sent.
 
   In a browser on a screen (not `CdpRelay.headless`: the person's own Chrome, or Kiro's with a
   window) the person can be at the window itself, and no note tells of it. So there both steps take
   only a window that had no op for `ACTIVE_S` (15 minutes), and both look at its pages. A new tab
-  that the person opened there is not the chat's and stays (`keep_context`). Neither step takes a
-  window
+  that the person opened there is not the chat's and stays (`keep_others`). Where a chat browses in
+  a browser context of its own, that context goes with the window, unless it holds such a tab or
+  nobody can say (`_holds_other_tab`, one `Target.getTargets`). Neither step takes a window
 
   - that is in use (`_in_use`): an op holds or awaits it, the person holds it (however quiet their
     card: this look ends no takeover), an ask or a step's card waits (`LiveSession.cards`), its
@@ -1287,7 +1290,16 @@ A window is keyed by the chat's hub key: continuing the chat reuses it, a new ch
   Memory is short when the macOS kernel reports pressure of WARN or worse, or elsewhere when
   the resource posture is critical (`_memory_short`). The open windows that have no idle time of
   the owner's (one set later counts from the window's last op) ask every `MEMORY_LOOK_S` (60 s), and
-  at most one window a minute closes for it, none used in the last `ACTIVE_S`. A
+  at most one window a minute closes for it, none used in the last `ACTIVE_S`. A new window asks
+  too where `max_open` is 12, whoever wrote it: while memory is short, one from the fifth on
+  (`SHORT_MAX_OPEN` is 4) comes only in the place of one that `make_room` closed for it, and else
+  the answer says that memory is in the way. So a chat that ends makes room for another one only
+  when fewer than 4 windows are left or memory comes free. A chat whose every window the person
+  closed on their own screen (one that ran `tabs new` has more than one) gives its place to the
+  next chat that asks, or its worker goes for the memory first. An op that waits asks on every
+  look (`most` of `windows.admit`, every `ROOM_LOOK_S`), so memory that gets short meanwhile, or a
+  browser that starts again, holds it to four too, and memory that comes back lets it in. The
+  search for a window to close asks before each page. A
   successful media request from a player page counts as use (`windows.touch`); the
   app media watch's own reads do not, and the idle close asks first whether any tab the chat owns
   plays media a person can hear (`browser_windows._playing`, any chat, app or not:
@@ -2167,7 +2179,8 @@ same-origin`.
 anything leaves the process: `capabilities.browse` governance (a denial refuses
 outright; there is no other browser) and the navigate gate (public http(s) only,
 plus the exact `host:port` entries of `dashboard.browser_local_origins`,
-never the gateway's port; applied to `navigate`, to `http_get`'s URL and to the
+never the gateway's port; an address the owner may have named in the chat is left to the
+gateway; applied to `navigate`, to `http_get`'s URL and to the
 URL a new tab opens with). It then posts `{session_key, op, args}` to `POST /api/browser/op` (strict,
 internal-secret only) and renders the gateway's answer. It holds no state.
 
@@ -2957,6 +2970,8 @@ What counts (`url_gate.named_origins`): `localhost`, `127.0.0.1`, `[::1]` or an 
 address in canonical dotted-quad, in one of three forms on one line: with its port, as
 `localhost:5173` (also with the full-width colon), a whole URL, or a port after the host, which is
 how speech is written down: `localhost 5173` with 4 or 5 digits, `localhost port 80` with 2 to 5. A
+URL that ends at its host without a port keeps its default unless a port word follows in the same
+sentence (`http://localhost port 5173`). A port word without a valid port names nothing. A
 number said so has to end there, at a space, a sentence's mark or a letter of a script without
 spaces, so `localhost 80%` is a load and no port. A host without a port names nothing, and the agent
 asks for it. Host and port are read whole, from one space to the next, by the parser the listed
@@ -2984,8 +2999,10 @@ characters. What the page adds to a message (collapsed pastes, quotes, reference
 files) is not in it. The chat's send route is the one reader. It takes the field from the owner's own
 dashboard request alone, not from a pane relayed from another machine, and keeps what it names once
 the send is accepted for a turn of its own (`send_race.commit_request`): a refused send, the repeat of
-an old one and words into a running turn name nothing. Nor does a message sent to steer (Steer, or
-Auto) that ends in a turn of its own: the page cannot tell before. So that the agent does not ask in a circle, the
+an old one and words into a running turn name nothing. A message sent with `steer` while no turn
+runs (only sub-agents work) carries the field too, and the gateway keeps what it names only when the
+message gets a turn of its own. One steered while the page shows a running turn carries none, so when
+that turn ends first the agent asks. So that the agent does not ask in a circle, the
 refusal has it end its turn with the question: the answer is a new turn then. So a channel, an app, a teammate, a scheduled job, another agent and a model have no way in.
 The field is no new authority: the same session may write the list below. A chat keeps the 32 named
 last, in memory (`_ChatSlot._named_origins`), each with the session key that the chat had then
@@ -3226,10 +3243,10 @@ The config section is `browser`: `choice`, `isolation`, `report_changes`, `task_
 `run.max_repeats` / `run.max_minutes` (0, the default, sets no limit; past a limit the
 chat's next op is refused `run_budget`, and a takeover or a new chat counts again from
 zero; the minutes run from the run's first op on a monotonic clock), and
-`windows.max_open` (default 4, 1 to 16) / `windows.idle_minutes` (unset by default: the
+`windows.max_open` (default 12, 1 to 16) / `windows.idle_minutes` (unset by default: the
 window stays with its chat; else 1 to 1440, and 0 reads as unset), read fresh at each op (Chat
 windows). Unset is saved as `null`, which a build before it reads as its own 15 minutes; a stored
-15 of such a build is adopted once ([config](config.md), superseded defaults).
+15 or 4 of such a build is adopted once ([config](config.md), superseded defaults).
 `dashboard.browser_local_origins` stays where it is.
 
 #### Retired keys
@@ -3335,7 +3352,7 @@ modifies it, and the row is silent when the directory is absent.
 | The daemon's socket leaves the hidden leaf | a data home too deep for the AF_UNIX path limit is refused, never relocated to system temp |
 | Another chat drives the tab a person has taken over | every op binds to the calling session's own tab in its own window, with its own daemon owner (the daemon refuses one owner's helpers on another's tab, `tab-taken`), under that window's lock; a takeover fences that session's tab, and a tab another session owns is never streamed to this session's card |
 | One chat drives or reads another chat's window, a cron job's included | a chat's ops see only its own tabs (`agent_targets`); `tabs switch`/`close`, `js target_id` and a `cdp` `targetId` refuse any other tab (`not_agent_tab`), and a `cdp` `browserContextId` refuses any other chat's browser context the same way; each window's worker is its own daemon owner, so the daemon refuses a switch, attach or close on another owner's tab too; the one widening is read-only: a parent's `tabs list` names its running sub-agents' tabs under `reporting` |
-| Windows pile up and leak memory | at most `browser.windows.max_open` are open (an op past it closes one that nobody needs, else waits `LOCK_WAIT_S`, then `browser_busy`); a window closes when its chat ends, while memory is short, and after `browser.windows.idle_minutes` with no op where the owner set it (stream, tabs, per-chat context, worker, slot); a window on a browser that went away no longer counts |
+| Windows pile up and leak memory | at most `browser.windows.max_open` are open (an op past it closes one that nobody needs, else waits `LOCK_WAIT_S`, then `browser_busy`), and with the default no more than 4 are added while memory is short; a window closes when its chat ends, while memory is short, and after `browser.windows.idle_minutes` with no op where the owner set it (stream, tabs, per-chat context, worker, slot); a window on a browser that went away no longer counts |
 | A takeover lands inside an agent op | the claim and the op route share a per-session fence: the claim cancels the op in flight and is confirmed only once the route has left it |
 | An agent-written `pip/` or `venv/` package in the gateway's cwd runs on Install or the startup auto-install | the venv and pip spawns run `python -I` with `PYTHON*`/`PIP_*` scrubbed (`PIP_CONFIG_FILE` the null device; the first pip attempt adds only whichever of the five index keys the user's pip settings set) and the prefix as cwd; the `pip config list` read that finds those keys runs `-I` with `PYTHON*` scrubbed, so a package in the cwd cannot shadow pip there either |
 | An agent writes a pip config file the owner's pip reads | **Accepted residual, both in-app installers (the browser harness and the Feishu SDK).** A sandboxed agent can write a pip config file (pip's user files `~/.config/pip/pip.conf`, `~/.pip/pip.conf`, macOS `~/Library/Application Support/pip/pip.conf`, Windows `%APPDATA%\pip\pip.ini`, and an unsealed site file `<interpreter prefix>/pip.conf`; pip also reads global files such as `/etc/pip.conf`) and so choose, for the first attempt of an install that runs as the owner outside the sandbox (the startup auto-install too), the index host, extra indexes, `trusted-host`, the CA bundle and the client-certificate path. It cannot change what is installed or run: every file is checked against the shipped hash lock, that attempt installs wheels only, and the fallback is the run with no settings. For the harness installer it can make the first attempt fail (one wasted attempt) or stall it until the 15-minute timeout (then the fallback: a delay, never a failure the run with no settings would not also have; on a network that reaches only the user's mirror, a config pointed elsewhere leaves only that run, which cannot reach pypi.org); point `cert`/`client-cert` at owner files, which the owner's pip loads without printing; with a `client-cert`, make the owner's pip authenticate as the owner (mutual TLS) to a host and URL path the agent picks, for the GET requests pip makes for index pages and files, which the hash lock does not limit (this matters where the agent cannot read that certificate itself, such as a folder the sandbox hides); and with a `file://` index whose link is named like a locked wheel, make the owner's pip hash a file the agent cannot read and print that sha256 in pip's hash-mismatch line ("Got <sha256>"), which reaches the gateway log for both installers (never the harness's install error). The OS sandbox does not fence network egress, so the index host is not a new egress path. The Feishu SDK installer differs in one way: `sdk_extras._lay_down` falls back only on a download failure and not after its 10-minute timeout, so the same settings can make its install fail outright (a hash mismatch, a stall); the harness installer reading the same settings does not change that. [Agents ask before changing gateway-trusted files](../../decisions/2026-11-20-agents-ask-before-changing-gateway-trusted-files.md) covers other files the gateway launches from or trusts; this residual does not supersede it, for the reasons [the decision](../../decisions/2026-11-24-the-browser-harness-installer-tries-the-users-pip-index-first.md) gives |

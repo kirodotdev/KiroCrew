@@ -307,8 +307,9 @@ Then:
 - `auto` resolves as before (`policy.resolve_click_method`): `accessibility` with an element,
   `app_post` with a point. It never resolves to `sky_click` or `global`. *As built:* on macOS a single
   left click at a point presses the control there when the last state has it, as on Windows, and
-  is posted only where there is none, since browsers ignore a posted click ("The click methods" in
-  the module spec). `sky_click` and `global` are still used by name only.
+  where nothing is to press there it goes on to `sky_click` by itself, since many apps ignore a
+  posted click ([decision](../decisions/2026-12-31-the-default-click-may-use-sky-click-as-its-second-step.md),
+  "The click methods" in the module spec). `global` is still used by name only.
 - On Windows, `app_post` and `auto` with a point stay refused (`_REFUSE_AUTO_POINT`) until a
   separate point-to-control fix resolves them. Posted Windows clicks stay out of scope.
 - Nothing retries onto `global` or onto a route that takes focus.

@@ -235,13 +235,59 @@ class TestLauncherInvariants:
         spec.loader.exec_module(module)
         log = tmp_path / "mirror.log"
         log.write_text(
-            "npm warn GET https://npm.fury.example.test/AbC123tokenXyZ789/serve-sim.tgz\n",
+            "  - Network: http://lan.example.test:3100/AbC123tokenXyZ789\n",
             encoding="utf-8",
         )
         url, warning = module.mirror_url_from_log(log)
         assert url is None
-        assert warning and "npm.fury.example.test" in warning
+        assert warning and "lan.example.test" in warning
         assert "AbC123tokenXyZ789" not in warning
+
+    def test_only_serve_sims_start_line_names_the_preview(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A loopback npm fetch line before the start line is not the preview."""
+        module = self._load_launcher(tmp_path, monkeypatch)
+        log = tmp_path / "mirror.log"
+        log.write_text(
+            "npm http fetch GET 200 http://127.0.0.1:4873/serve-sim 12ms\n"
+            "Starting simulator stream...\n"
+            "\n"
+            "  - Local:   http://localhost:3100\n"
+            "  - Network: \x1b[2muse --host 0.0.0.0 to expose on the LAN\x1b[0m\n",
+            encoding="utf-8",
+        )
+        assert module.mirror_url_from_log(log) == ("http://localhost:3100", None)
+        log.write_text("npm http fetch GET 200 http://127.0.0.1:4873/serve-sim\n", encoding="utf-8")
+        assert module.mirror_url_from_log(log) == (None, None)
+
+    def test_the_persons_npm_loglevel_does_not_reach_npx(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """npx is launched with npm's own --loglevel=error, set before the package.
+
+        A loglevel=http in the person's env or config would otherwise put npm's
+        fetch lines in the log; the flag is what overrides it.
+        """
+        import subprocess
+        import types
+
+        module = self._load_launcher(tmp_path, monkeypatch)
+        monkeypatch.setenv("npm_config_loglevel", "http")
+
+        def run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess:
+            out = "https://registry.npmjs.org/\n" if argv[1] == "config" else ""
+            return subprocess.CompletedProcess(argv, 0, out, "")
+
+        monkeypatch.setattr(
+            module,
+            "subprocess",
+            types.SimpleNamespace(run=run, TimeoutExpired=subprocess.TimeoutExpired),
+        )
+        argv = module.npx()
+        package = argv.index("serve-sim@0.1.45")
+        # A flag before the package is npm's own, and it beats the env and config.
+        assert "--loglevel=error" in argv[:package]
 
     def test_selects_device_type_from_runtime_supported_list(self, launcher: str) -> None:
         """The global devicetypes list contains hardware an older runtime

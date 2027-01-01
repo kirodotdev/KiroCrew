@@ -17,6 +17,7 @@ from collections.abc import Callable
 from typing import Any
 
 from kiro_crew import mcp_core
+from kiro_crew.mcp_caller import current_tool_call_id
 from kiro_crew.mcp_tools.catalog.resources import schemas  # noqa: F401
 
 #: Refusal code for a caller whose identity could not be verified strictly.
@@ -59,6 +60,8 @@ def resource_subscribe(name: str, args: dict[str, Any]) -> str:
     # non-boolean; only an omitted key keeps a resubscribe's saved choice.
     if "steer" in args:
         payload["steer"] = args["steer"]
+    # The harness id this call came under: only it can take a claude call's open frame.
+    payload["tool_call_id"] = current_tool_call_id()
     d = mcp_core._post(
         "/api/resource-subscriptions", payload, session_key=sk, timeout=_SUBSCRIBE_TIMEOUT_S
     )

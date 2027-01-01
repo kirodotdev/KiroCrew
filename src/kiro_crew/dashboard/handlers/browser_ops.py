@@ -1404,6 +1404,7 @@ async def run_browser_op(
         browser_host_trust.take_host_approval(key, op, args)  # this call ends here
         _audit(request, "error", str(refused["code"]))
         return refused, 200
+    await browser_card_ask.refresh_job_mode(state, session_key, op, approval)
     site = (state, session_key, op, args, request, ctx.upload_frame)
     granted_host = "" if approval else browser_card_ask.site_grant_host(*site)
     ctx.approved_host = granted_host if op in ("upload", "js") else ""

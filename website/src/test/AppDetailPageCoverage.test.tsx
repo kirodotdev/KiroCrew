@@ -1776,16 +1776,16 @@ describe('AppDetailPage — uncovered surfaces', () => {
     expect(screen.getByText('Explains a balance sheet')).toBeInTheDocument()
 
     expect(screen.getByText('Permissions')).toBeInTheDocument()
-    expect(screen.getByText('API Access')).toBeInTheDocument()
+    expect(screen.getByText('Use parts of Kiro Crew')).toBeInTheDocument()
     expect(screen.getByText('GET /api/ledger')).toBeInTheDocument()
-    expect(screen.getByText('WebSocket Events')).toBeInTheDocument()
+    expect(screen.getByText('Get and send live updates')).toBeInTheDocument()
     expect(screen.getByText('ledger.updated')).toBeInTheDocument()
-    expect(screen.getByText('MCP Tools')).toBeInTheDocument()
+    expect(screen.getByText('Let its agents use Kiro Crew tools')).toBeInTheDocument()
     expect(screen.getByText('ledger_query')).toBeInTheDocument()
     expect(screen.getByText('Keep data of its own')).toBeInTheDocument()
     expect(screen.getByText('Run on a schedule')).toBeInTheDocument()
     expect(screen.getByText('Use the network')).toBeInTheDocument()
-    expect(screen.getByText(/Memory:/)).toBeInTheDocument()
+    expect(screen.getByText('Use memory: read')).toBeInTheDocument()
     expect(screen.getByText(/Can send messages and choose response options in your chats/)).toBeInTheDocument()
     expect(screen.getByText('Chat approval modes it can set')).toBeInTheDocument()
     // Each mode carries the picker's gloss, so "Trust" here cannot be read as
@@ -1933,11 +1933,11 @@ describe('AppDetailPage — memory permission row', () => {
   })
 
   it.each([
-    ['app-scoped', 'Memory: app-scoped'],
-    ['shared', 'Memory: shared'],
-    [true, 'Memory: yes'],
-    ['True', 'Memory: yes'],
-    ['read', 'Memory: read'],
+    ['app-scoped', 'Keep memories of its own'],
+    ['shared', 'Use the memory your chats share'],
+    [true, 'Use memory'],
+    ['True', 'Use memory'],
+    ['read', 'Use memory: read'],
   ] as const)('words memory %s as one sentence', async (memory, text) => {
     getApp.mockResolvedValue(withMemory(memory))
     renderDetail()
@@ -1952,7 +1952,7 @@ describe('AppDetailPage — memory permission row', () => {
     renderDetail()
     await loaded()
 
-    expect(screen.getByText('Gedächtnis: nur für diese App')).toBeInTheDocument()
+    expect(screen.getByText('Eigene Erinnerungen speichern')).toBeInTheDocument()
     expect(screen.queryByText(/app-scoped/)).toBeNull()
   })
 })

@@ -35,9 +35,11 @@ export interface CardKindSpec {
   /** The kind's own `code_exec` warning, when the generic one misstates when or where code runs. */
   riskNote?: (card?: Card) => ReactNode
   /** The consent box's own words, when they can say what the press lets run; the box
-   *  then stands alone in the warning, which would only repeat it. `null`: the shared
-   *  warning and box. */
+   *  then stands alone in the warning, which would only repeat it, unless the kind has
+   *  a `widenNote`. `null`: the shared warning and box. */
   widenAck?: (card: Card) => string | null
+  /** The kind's own widen warning, read above the box: what the box does not say. */
+  widenNote?: (card: Card) => string
   /** A page the finished card links to, where the change it made is managed. */
   resultLink?: { to: string | ((card: Card) => string); label: () => string }
   Body: ComponentType<KindBodyProps>
@@ -65,6 +67,12 @@ function rowAfter(card: Pick<Card, 'changes'>, field: string): string {
 function trustAck(card: Card): string | null {
   const name = card.changes.some(c => c.field === 'app_trust') ? selfChangeName(card) : ''
   return name ? i18nT('components.changeCards.risk_widen_ack_run_code', { name }) : null
+}
+
+/** The consent box of a card that trusts an app already there: what its code reaches,
+ *  in the trust prompt's words. */
+function trustReachAck(card: Card): string {
+  return i18nT('components.changeCards.risk_trust_app_ack', { name: selfChangeName(card) })
 }
 
 /** An installed app's own App Store page, or the App Store when the name is unknown. */
@@ -293,6 +301,8 @@ export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
     icon: ShieldCheck, label: () => i18nT('components.changeCards.kind_trust_app'),
     resultLink: TRUSTED_APPS_LINK,
     primary: () => i18nT('components.changeCards.primary_trust_app'), Body: NoBody,
+    widenAck: trustReachAck,
+    widenNote: card => i18nT('components.changeCards.risk_trust_app', { name: selfChangeName(card) }),
   },
   denied_command: {
     icon: ShieldOff, label: () => i18nT('components.changeCards.kind_denied_command'),
@@ -340,6 +350,9 @@ export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
   'app.update': {
     icon: AppWindow, label: () => i18nT('components.changeCards.kind_app'),
     primary: () => i18nT('components.changeCards.primary_app_update'),
+    // Widens only when it moves a local folder's trust to the repository.
+    widenAck: trustReachAck,
+    widenNote: card => i18nT('components.changeCards.risk_trust_app_update', { name: selfChangeName(card) }),
     resultLink: APP_LINK, Body: AppToolsBody,
   },
   'app.uninstall': {

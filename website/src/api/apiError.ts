@@ -36,12 +36,16 @@ export class ApiError extends Error {
    * retrying reaches the gateway at all. Distinct from `authRequired`, which the
    * gateway's own 403 also sets and whose silent refresh recovers on retry. */
   readonly edgeChallenge: boolean
+  /** The code an owner gate repeats in its `X-Crew-Refusal` header, or `''`. It
+   * survives a body the deadline cut, and no proxy page carries it. */
+  readonly refusal: string
   constructor(
     status: number,
     message: string,
     body = '',
     authRequired = false,
     edgeChallenge = false,
+    refusal = '',
   ) {
     super(message)
     this.name = 'ApiError'
@@ -49,8 +53,12 @@ export class ApiError extends Error {
     this.body = body
     this.authRequired = authRequired
     this.edgeChallenge = edgeChallenge
+    this.refusal = refusal
   }
 }
+
+/** The code an owner gate's refusal names in its header (`handlers/_shared_access.py`), or `''`. */
+export const refusalHeader = (r: Response): string => r.headers?.get?.('x-crew-refusal') ?? ''
 
 /**
  * True for a rejection that means "the resource is absent" (HTTP 404), as
@@ -487,6 +495,7 @@ export async function toApiError(r: Response): Promise<ApiError> {
     body,
     gatewayAuth || edgeChallenge,
     edgeChallenge,
+    refusalHeader(r),
   )
 }
 

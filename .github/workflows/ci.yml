@@ -3775,6 +3775,7 @@ jobs:
             test/test_pinned_order_real_sandbox.py \
             test/test_update_approval_real_sandbox.py \
             test/test_channel_host_state_real_sandbox.py \
+            test/test_channel_host_proof_real_sandbox.py \
             test/test_deployed_hosts_real_sandbox.py \
             test/test_md_notebook_real_sandbox.py \
             test/test_app_backend_secret_files_real_sandbox.py \
@@ -3782,6 +3783,7 @@ jobs:
             test/test_app_backend_spawns_real_sandbox_secret_files.py \
             test/test_sandbox_hidden_leaf_parent_pins.py \
             test/test_app_credential_mask_dirs.py \
+            test/test_app_update_keeps_data_in_place.py \
             test/test_session_record_directory_sealed.py \
             test/test_member_records_real_sandbox.py \
             test/test_seal_parent_pin_real_sandbox.py \
@@ -4409,7 +4411,7 @@ jobs:
       # the version range is the one setup.cfg declares and Coverage Gate
       # installs.
       - name: Install coverage
-        run: uv pip install --system coverage==7.10.6 'defusedxml>=0.7,<1'
+        run: uv pip install --system coverage==7.18.0 'defusedxml>=0.7,<1'
 
       - name: Download shard coverage data
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -5354,6 +5356,8 @@ jobs:
   # gateway-stop.test.js holds the Windows-only check that a SIGTERM-ignoring
   # gateway child is gone once stopGatewayGracefully resolves; no other job
   # runs that case.
+  # wedge-tree-kill.test.js ends a real gateway and its child through the quit
+  # stop; it needs only the stdlib.
   # pyspy-dump.test.js pins the Windows branch of the py-spy lookup (bare PATH
   # name, no folder probed); it needs only the stdlib.
   electron-test-windows:
@@ -5377,7 +5381,7 @@ jobs:
 
       - name: Windows port-identity tests
         working-directory: website/electron
-        run: node --test test/windows-port.test.js test/windows-port-junction.test.js test/windows-port-real-junction.test.js test/find-bin-real-ssh.test.js test/managed-exec-real-tree.test.js test/gateway-stop.test.js test/pyspy-dump.test.js
+        run: node --test test/windows-port.test.js test/windows-port-junction.test.js test/windows-port-real-junction.test.js test/find-bin-real-ssh.test.js test/managed-exec-real-tree.test.js test/gateway-stop.test.js test/wedge-tree-kill.test.js test/pyspy-dump.test.js
 
   frontend-test:
     name: Frontend Tests

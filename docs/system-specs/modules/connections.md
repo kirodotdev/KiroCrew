@@ -763,8 +763,8 @@ tokens the engine could not refresh (the report table above); one whose sign-in 
 (`authCrewHeld`) does not, unless Crew's proxy found the provider refusing that grant
 (`authGrantRefused`, [mcp](../../architecture/mcp.md)): that row reads Sign in needed and
 offers Sign in again, whose fresh pair replaces the refused one, also when the server answered
-the anonymous handshake (Online), or answered it and then refused the anonymous `tools/list`
-with HTTP 401 (Error). The provider's card under Settings → Connections reads the same record: a refused Crew-held
+the anonymous handshake (Online), or failed the anonymous check for any reason (Error), and
+also with `connections_ui` off. The provider's card under Settings → Connections reads the same record: a refused Crew-held
 grant is Needs attention with Reconnect, never Connected (`connectionStateFor`), whether the
 proxy or an app's Connection call found it refused. Recording a refusal
 (`connect_card_raise.mark_dead_grant`), and a renewal, sign-in or Disconnect that ends one
@@ -1852,7 +1852,8 @@ nothing and does not redraw it. A refused `initialize` or `tools/list` raises no
 The refusal text gains "A Connect card is shown to the user." only when a card is in
 the chat. While the stored revision is the dead one, the card reads `needs_auth` and
 offers "Reconnect <slug>" instead of refusing `no_change`; a new sign-in writes a new
-revision. The record is in gateway memory: a restart forgets it until the next refusal.
+revision. The record is saved under `connections/refused-grants/` in the data home, one empty file
+per refused revision, so a restart keeps it.
 
 A row whose sign-in Crew holds (`dashboard.feature_previews.crew_oauth` while chats run
 on a bridged harness, `ACP_BACKENDS_CREW_OAUTH_BRIDGE`) carries
@@ -2196,6 +2197,20 @@ consent (`crew_oauth_dcr.own_listener`); without one the shared 48100 port or th
 gateway route above serves it, and any other redirect is refused. The consent
 link passes the banner gate because the sign-in records exactly the
 `authorization_endpoint` its discovery found (`record_discovered_oauth_endpoint`).
+A registry card's sign-in also asks for the scopes its own `mcp.json` entry names
+(`crew_oauth_entry.entry_scopes`: same slug and endpoint, the endpoint from the next
+file when Kiro Crew's own entry names none), exactly those plus the provider's
+`extra_scopes` and a listed `offline_access`. An entry that names none, holds the card's
+`recommended_scopes`, or holds the old Atlassian list its endpoint refuses
+(`_RETIRED_CARD_SCOPES`) asks for what the card asks for. A DCR client registered for
+other scopes is not reused: a new one is staged, and the working client and pair stay
+until its sign-in succeeds. A server that refuses the new registration ends the
+attempt, unless nothing says which scopes the old client has (one registered for no
+entry list records none): that client is then asked once more. A config file that
+cannot be read and outranks the entry ends the attempt only when it may hold the entry that counts: it has an entry for
+the server or does not open (`_damaged_entry`), or it is cut short and the agent config
+chats last got asks for something else. The row then names the file
+(`config_unreadable`, `config_file`); any other damaged file changes nothing.
 After the first grant, live providers that apply an MCP change at their next turn
 are marked so they re-project with the bridge.
 

@@ -276,8 +276,9 @@ _BASE_SERVICE_MEMBERS: dict[str, tuple[str, str]] = {
     # which is how several worker reports arriving together share one conductor turn.
     "fire_now": ("method+async", "db9a43f4541c"),
     "get_by_id": ("method", "c7cdaf3c2920"),
-    "get_by_slot": ("method", "1a9a46af4d72"),
-    "list_all": ("method", "6672df12a725"),
+    # ``events`` adds the watches on MCP events, which hold no place (``event_bridge``).
+    "get_by_slot": ("method", "f177e9e366c8"),
+    "list_all": ("method", "2bb27628344a"),
     "load_for_maintenance": ("class+async", "63a85476ed4b"),
     "maintenance_service": ("class+acm", "f67271c49616"),
     "mark_monitor_action_in_flight": ("method+async", "c576214c1411"),
@@ -1249,6 +1250,7 @@ _OWNER_ORDER = (
     "boot_pacer",
     "model",
     "schedule_bridge",
+    "event_bridge",
     "memory_hold",
     "subject",
     "store",
