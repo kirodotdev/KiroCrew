@@ -959,9 +959,18 @@ them late.
   that is not usable JSON is moved to `subscriptions.json.corrupt-<utc>` first,
   and a read that fails leaves the file alone and the subscribe raises
   `PushStoreUnreadable`.
-- **Routes.** Owner only: `GET /api/notifications/push/vapid-public-key`,
+- **Routes.** `GET /api/notifications/push/vapid-public-key`,
   `POST /api/notifications/push/subscribe` (HTTPS endpoint, vetted by
   `link_unfurl.vet_unfurl_url`) and `POST /api/notifications/push/unsubscribe`.
+  The machine owner uses all three. A Shared Crew teammate (an SSM guest, a relay
+  teammate, a Tailscale collaborator) reads the key and unsubscribes, and is
+  refused the subscribe with 403 `owner_only`: the store names no subscriber, so
+  no revoke could find a row a teammate stored (the `web_push.subscribe` row,
+  [shared-crew § What a teammate may do](shared-crew.md#what-a-teammate-may-do)).
+  An app token and a messaging allow-list link's session are refused all three
+  with 403 `dashboard_user_required`. `test/test_web_push_teammate_gate.py` holds
+  each of these, and `test/test_web_push_teammate_gate_ssm.py` holds the SSM
+  guest, the owner and a revoked invite through the shipped token auth.
 - **Client.** `usePushSubscription` and `NotificationsPushSection.tsx` drive the
   Settings toggle. A subscription only works with the VAPID key it was made with,
   and after a new keypair every push to it fails with 401 or 403, which removes
@@ -971,7 +980,13 @@ them late.
   toggle stays on. A gateway key that is not a 65-byte uncompressed P-256 point,
   or that Web Crypto finds is not on the curve, counts as missing. Turning the
   toggle on subscribes again on the current key, registers the result and then
-  asks the gateway to remove the old endpoint.
+  asks the gateway to remove the old endpoint. For a Shared Crew teammate the
+  toggle is held while it is off (`useOwnerOnlyAction('web_push.subscribe')`,
+  under the owner-only notice), so no permission prompt leads to a refusal; a
+  toggle that is on is not held, and turning it off works as for the owner.
+  On an iOS Safari tab, where the page draws the install hint and no toggle, a
+  teammate whose turn-on is held reads the owner-only notice in place of that
+  hint (`website/src/test/NotificationsPushSection.ownerOnly.test.tsx`).
   `test/test_web_push.py`, `test/test_notification_push_routes.py`
   and `website/src/test/notificationSharedTag.test.ts` cover the contract.
 

@@ -359,6 +359,9 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "no second copy is opened: the refusal names that window and carries "
                 "its element tree to act on. A cold start can take ten seconds; the "
                 "result says how long it took, so do NOT call this twice for one app. "
+                "An app that is open already stays where it is: on macOS, when the user "
+                "asked to open or see it, bring it to the front with 'AXRaise' on its "
+                f"window ({TOOL_PERFORM_ACTION}). "
                 "The app can still come forward as it opens, so it may cover the "
                 "user's own window."
             ),
@@ -700,7 +703,10 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "for the actions the element advertises in its "
                 f"{TOOL_GET_STATE} line (e.g. 'AXIncrement' on a stepper), and on "
                 "macOS for 'AXShowMenu' (open a context menu) or "
-                "'AXScrollToVisible', which lines do not list. Prefer "
+                "'AXScrollToVisible', which lines do not list. On macOS "
+                "'AXRaise' on a window brings it and its app to the front, and the "
+                "user's keyboard focus with it: only when the user asked to open or "
+                "see that app. Use it for that, not a terminal command such as 'open -a'. Prefer "
                 f"{TOOL_CLICK} for a plain press."
             ),
             "inputSchema": {

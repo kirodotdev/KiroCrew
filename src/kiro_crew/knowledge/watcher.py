@@ -265,7 +265,7 @@ class KnowledgeWatcher:
                         if charged:
                             await self._stamp_attempt(source["id"])
                     if stats.get("error"):
-                        logger.warning("Folder scan error for %s: %s", source["uri"], stats["error"])
+                        logger.warning("Folder scan error for %r: %r", source["uri"], stats["error"])
                     elif any(stats.get(k, 0) for k in ("new", "changed", "deleted")):
                         logger.info(
                             "Folder scan %s: +%d ~%d -%d",
