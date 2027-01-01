@@ -2147,6 +2147,98 @@ Tests: `test/test_schedule_wakes.py`, `test/test_wake_batch.py`, `test/test_bot_
 `test/test_service_boundaries.py`, and on a real gateway with a
 restart before the time `test/e2e/test_schedule_wakes_gateway.py`.
 
+### A conductor patrol wake handed over in process (`channel_host/patrol_wake.py`)
+
+This is step 6H of #59689: the conductor patrol can run on the Event side. A patrol wake never
+goes through the inbox above. An older build's Receiver would start an untrusted turn for an event it
+cannot verify, so the wake waits only in the Event runner's own outbox. The runner hands it over in
+process with `patrol_wake.hand`, which delivers it through the patrol's own turn starter,
+`GatewayOrchestrator._fire_dashboard_nudge(loop, briefs=...)`. So the turn is today's: the same
+`nudge` row, text, cycle header, crew/member admission (`_dashboard_mode_admits`), and steer into a
+running turn (`_steer_work_ledger_wake`).
+
+Around the fire, `hand` checks, in order:
+1. The loop is active, is the default patrol of the wake's own dashboard board, watches that board's
+   own ledger (`monitor.target`), and still carries the fixed payload
+   (`conductor_patrol.is_fixed_patrol_payload`). A channel-bound patrol is refused: the dashboard fire
+   removes a loop it cannot restore a tab for. The decision is SEL-recorded as `monitor_fire`:
+   `denied` on a refusal, `allowed` before the fire. The row holds ids and a fixed reason only.
+2. The loop is not held on an unanswered approval, and the service has not closed admission for
+   shutdown. Either keeps the wake for later.
+3. The row has not moved since the charge. The wake carries the row's `cycle_count`,
+   `last_fire_ts` and `monitor.gate_fallbacks`.
+4. The turn has not already run (`patrol_wake.evidence`). It looks first at the slot's rows already
+   in memory (`loaded_messages`, never a window load), its queue and its registered automation
+   steers, then at the saved history and the saved queue as a restart restores it
+   (`sanitize_restored_queue`).
+   - A `nudge` row naming the loop and cycle counts when it was written at or after the charge (a
+     cycle number repeats after a count reset) and the model took it: an idle fire's row, or a steer
+     `consumed`.
+   - A runnable queue entry of the wake's requeued steer counts by itself.
+   - Only the saved chat settles a charge. What only the slot's memory shows (a row not yet saved, a
+     live requeue, a steer the running turn holds) keeps it pending, neither sent again nor settled.
+   - A history that cannot be read, with no mark, sends again. A queue that cannot be read counts as
+     empty.
+
+**The sent mark.** The sender keeps a durable mark per charge (`patrol_wake.SentMark`), and `hand`
+takes it as an argument. The mark is written at the turn's last gate before the model (the completion
+hook's authorization, before `begin_turn`) and before a steer starts:
+1. The mark is written and waited for.
+2. Then checks 1 to 3 run again, since a stop can land during the write.
+
+A write that fails starts nothing and keeps the charge. A check that refuses after the write clears
+the mark. So does a turn refused after the gate (the gateway closing, a Stop pressed while it
+prepared, any return before the model) and a steer the turn did not take, while this process lives.
+The steer asks the same live check after its own waits, right before it sends (`Origin.still_may`,
+passed to `steer_into_running_turn`).
+
+The gate guards every route by which a handed wake reaches the model: idle, idle with a final turn
+owed (`terminal_pending`), steer, and requeued steer. On each route:
+- the mark lands first;
+- the live check runs last;
+- a refusal clears the mark;
+- a failed or raising write sends nothing. The row's answer then wins (ended, stale, held), else the
+  charge is kept.
+
+A floor on a busy conductor, and a chat still restoring, never reach the gate and write no mark.
+
+A charge with a mark is not sent again, with one exception below. When a start finds a mark and no
+saved row or runnable queue entry for it (a kill between the mark and the row), `hand` answers
+`marked_unseen`. The sender then settles the charge and reads the current board once, at once, which
+charges anything still unanswered afresh with its own briefs.
+
+Known limits:
+- **The one exception to "not sent again".** A late steer acknowledgment can make the same briefs
+  arrive a second time. This happens when a loss-prone client takes an automation steer but misses its
+  acknowledgment deadline: the steer answers unavailable and the mark is cleared, though the model may
+  have the text.
+- **A cancel during the steer's retraction wait** leaves a mark on a wake not sent. The next
+  hand-over answers `marked_unseen`, and the board read covers it.
+
+With `briefs` given, the fire answers the typed `MonitorDispatchResult`. An idle turn counts as
+dispatched only once it started. Its row is written at acceptance, as an owed final turn's is
+(`waits_for_start`), marked as the starting wake and bound as the turn's opener. Without `briefs`, the
+fire is unchanged.
+
+The fire's answer maps to an outcome:
+- started → delivered, but only after the chat is saved (`save_slot_off_loop`) and the saved chat
+  shows the turn ran;
+- started but not yet on disk (a save that did not land, a steer the model has not taken, a live
+  requeue) → pending: its memory and its mark keep it from being sent again;
+- busy, paused, held behind the background cap, never started, or a chat still restoring
+  (`ChatStillLoading`) → kept, with any mark cleared;
+- unavailable → the row is read again: ended when the loop stopped (the fire's own guards
+  included), kept or stale when a check at the last gate held it, and refused, not retried, when it
+  is live.
+
+Known limit: a requeued steer's queue entry names its loop and cycle, not its charge. After a count
+reset, an older run's entry still waiting in the queue can stand in for a new charge. It still drains,
+and its text points the conductor at `work_ledger_read`.
+
+The wake itself (`PatrolWake`, `Fingerprint`) is plain data in `events/patrol_wake_record.py`, so the
+Event side can keep it without importing the gateway's side. Nothing in this build hands a wake over
+yet. Tests: `test/test_patrol_wake.py`.
+
 ## Tool approvals
 
 A channel server bot's tool prompts are answered in the dashboard, as any
