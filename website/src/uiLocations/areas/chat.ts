@@ -8,7 +8,8 @@ export const LOCATIONS = {
   'chat.sessions-sidebar-toggle': {
     kind: 'toggle',
     label: { from: 'attr', attr: 'aria-label', key: 'pages.chatPage.show_sessions_sidebar' },
-    aliasKeys: ['pages.chatPage.show_sessions'],
+    // Open, the button reads its hide name; the fold-held rail toggle can share it, so it is named here too.
+    aliasKeys: ['pages.chatPage.show_sessions', 'pages.chatPage.hide_sessions_sidebar'],
     placements: [{
       surface: 'chat', parent: 'page.chat', entry: 'toolbar',
       requires: [

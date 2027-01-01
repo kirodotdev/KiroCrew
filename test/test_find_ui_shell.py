@@ -103,6 +103,9 @@ def test_novice_phrasing_finds_the_control(query: str, lang: str, target: str) -
         ("专注模式", "zh-CN", "shell.focus-mode"),
         # The rail toggle's name beside a fold, while the sessions list can close.
         ("Hide sessions list to widen menu", "en", "shell.nav-toggle"),
+        # Its compact-rail name is also the sessions toggle's own: the sessions toggle keeps it.
+        ("hide the sessions sidebar", "en", "chat.sessions-sidebar-toggle"),
+        ("Hide sessions sidebar", "en", "chat.sessions-sidebar-toggle"),
     ],
 )
 def test_the_clear_phrasings_rank_the_control_first(query: str, lang: str, top: str) -> None:
