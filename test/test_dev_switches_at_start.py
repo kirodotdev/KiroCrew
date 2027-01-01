@@ -16,6 +16,7 @@ RESTART_OFF = {
     "channel_servers.wake_policy_at_claim": False,
     "channel_servers.webhook_wake_inbox": False,
     "channel_servers.missed_minute_at_start": False,
+    "channel_servers.patrol_wake_outbox": False,
 }
 
 

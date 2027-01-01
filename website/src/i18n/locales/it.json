@@ -18174,6 +18174,8 @@
         "wake_policy_at_claim_effect": "Attivo, quello non più consentito non viene mai eseguito.",
         "missed_minute_at_start": "Invia un messaggio ricorrente perso mentre {{productName}} era fermo",
         "missed_minute_at_start_effect": "Attivo, uno previsto nei 10 minuti prima dell'avvio di {{productName}} arriva una volta, in ritardo. Disattivo, viene saltato.",
+        "patrol_wake_outbox": "Reinvia i rapporti di lavoro interrotti da un riavvio di {{productName}}",
+        "patrol_wake_outbox_effect": "Attivo, le chat della dashboard che affidano lavoro tengono i loro rapporti dopo un riavvio. Slack e Discord no.",
         "failed_to_confirm": "Impossibile confermare che «{{name}}» sia stato salvato.",
         "lts_unavailable": "Non in questa edizione: questa edizione non lo esegue.",
         "lts_saved_on": "Non in questa edizione: questa edizione non lo esegue. È ancora salvato come attivo; Disattiva cancella quel valore salvato.",
