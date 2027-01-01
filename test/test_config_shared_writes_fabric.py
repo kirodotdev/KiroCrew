@@ -251,6 +251,22 @@ def test_an_object_nobody_keeps_refuses_writes_too(home):
     assert first is not _load()
 
 
+def test_no_load_answers_an_object_before_its_guard_is_on(home, monkeypatch):
+    """Guarding puts new lists and tables in. Who met the object earlier holds the plain
+    ones, and a write into those is reported to nobody."""
+    guard = shared_config_fabric._read_only
+    guarded: list[bool] = []
+
+    def guarding(value: Any) -> Any:
+        kept = shared_config_fabric._kept
+        guarded.append(kept is None or isinstance(kept.config, shared_config_fabric._Shared))
+        return guard(value)
+
+    monkeypatch.setattr(shared_config_fabric, "_read_only", guarding)
+    _shared()
+    assert guarded and all(guarded)
+
+
 def test_a_write_through_the_standard_library_names_its_caller(home):
     shared = _shared()
     roots = shared.agent.subagent_cwd_allowed_roots
@@ -461,6 +477,7 @@ def test_readers_see_an_ordinary_configuration(home):
     assert repr(shared.agent) == repr(plain.agent)
     assert isinstance(shared, KiroCrewConfig) and isinstance(shared.agent, AgentConfig)
     assert shared.agent.__class__ is AgentConfig
+    assert type(shared.agents["default"]) is type(shared.agents["helper"])
     for merged in (False, True):
         assert json.dumps(shared.to_dict(live=merged)) == json.dumps(plain.to_dict(live=merged))
     assert sorted(shared.agents) == sorted(plain.agents)
