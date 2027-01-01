@@ -241,10 +241,8 @@ once (`PROBE_METHOD`), and has two verdicts:
   read again right before the signal, and the frozen parent keeps the pid from being used
   again. On Windows the tree is suspended and the runtime's own drain ends it. An ordinary
   shutdown keeps its grace and its order.
-- **The retried turn is told.** Its prompt adds that a command without a result was stopped
-  partway (`runtime_recovery_fabric.recovery_text`), to check which steps took effect before a rerun,
-  and to ask first where the person wanted one run or a second could do harm. An incognito
-  chat's too: its death withholds the reason, except this one (`name_stuck`).
+- **The retried turn is told** what became of its commands, as after every engine's death
+  ("What a turn is told of its commands"). An incognito chat's too.
 - **Every way back to an engine is covered by the ask it makes**: a return after an
   unconfirmed close, the sticky placement, a new chat, a warm spare, a wake from
   hibernation, a watchdog's reset, and an MCP change that reloads the session each send it a
@@ -1315,8 +1313,9 @@ listener with `(runtime, death)` after each `announce`, once the record is store
 Its one consumer is the dashboard's Kiro Workflows reconnect
 (`dashboard/kas_workflow_triggers`), which acts on a crash (`expected` False)
 only, because a workflow run lives in its chat's process and can lose it while
-no turn is in flight on it, so no tenant's poisoned queue would report it. A
-listener runs inside the death path: it schedules its
+no turn is in flight on it, so no tenant's poisoned queue would report it. With
+Runtime Fabric on another one keeps the commands a death cuts ("What a turn is told of
+its commands"). A listener runs inside the death path: it schedules its
 work and returns, and never awaits there. One that raises is logged and skipped,
 and the record stays readable. `subscribe` returns the unsubscribe.
 
@@ -1461,6 +1460,40 @@ spawned and orphaned between two reads is still missed. Linux only, as the vouch
 by `test_acp_runtime_tool_commands.py` (#61186). The chat's automatic retry is queued
 before this wait, and a Stop pressed during it cancels the retry
 ([error-handling](../common/error-handling.md)).
+
+### What a turn is told of its commands
+
+The model sees a command without a result and cannot tell what became of it. Told only
+to check the current state before it repeats a step, it ran 24 of 67 such commands again,
+also where the person wanted one run; told that the command was stopped partway and to ask
+first, none of 68. So with Runtime Fabric on, the prompt that goes on with a turn an
+engine's death cut, and the one that resumes a worker after a gateway restart or such a
+death, ends with what Kiro Crew knows of the shell commands the turn had open
+(`dashboard.cut_commands_fabric.with_commands`), whether the engine died, was stuck or was
+ended by Kiro Crew.
+
+- **Stopped partway** is said when each open command ran as its engine's death was announced
+  and no process of one is left as the prompt is built. Its later steps *may* never have
+  run: after a crash its processes are signalled one at a time, and a busy gateway lets a
+  shell reach its next step in between.
+- **May still be running, may have been stopped, may have finished** is said of any other:
+  one that outlived its engine, one that had finished by itself, one too young to be in the
+  record, and every one after a gateway restart or on macOS and Windows, where no command
+  is recorded.
+
+Both say to find out which steps took effect, and not to run the command again but to ask
+where the person wanted one run or a second could do harm. A call is open while it has no
+result, its card was not refused and no card of it waits; with none open the prompt is
+main's.
+
+The commands are the record above, read as the death is announced and before it is emptied
+(`agent_sdk.cut_commands_fabric.note_death`). Each names its chat in its environment
+(`KIRO_SESSION_ID`), and one older than the chat's oldest open call is a job an earlier call
+left. The chat keeps them until the call has a result (`note_cut_commands`), so after several
+deaths the last prompt still tells of a command the first one cut. The text stands in that
+prompt alone, as the gateway's own words: the turn's message and its row keep main's, and a
+retry looks again. A command that finishes by itself between the announcement and its signal
+is told as stopped. Pinned by `test_cut_commands_fabric.py`.
 
 ## Reconciliation: the kernel against the registry
 

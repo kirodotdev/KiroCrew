@@ -329,6 +329,10 @@ async def _on_process_died(turn: _ChatTurn, exc) -> None:
     # single-tenant runtime, which is every runtime at cap 1 with no
     # sub-agent on it, takes the first branch.
     _own_fault = runtime_death.caused_by_this_session(client)
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import cut_commands_fabric  # noqa: PLC0415 -- on only
+
+        cut_commands_fabric.note_cut_commands(slot, client)
     # A Stop that already resolved to idle is invisible to the suppress
     # check, and the record `_queue_recovery` arms sees only a later Stop, so
     # only this gate can see it (the same pairing as _on_acp_session_not_found).
@@ -391,10 +395,6 @@ async def _on_process_died(turn: _ChatTurn, exc) -> None:
             # would run its tools twice. Resume from restored state instead.
             ambiguous_delivery=getattr(exc, "ambiguous_delivery", False),
         )
-        if runtime_fabric_on():
-            from kiro_crew import runtime_recovery_fabric  # noqa: PLC0415
-
-            _requeue_text = runtime_recovery_fabric.recovery_text(client, _requeue_text)
         _queue_recovery(
             turn,
             0,

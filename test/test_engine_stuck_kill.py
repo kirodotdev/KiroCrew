@@ -20,7 +20,7 @@ import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Iterator
+from typing import Iterator
 
 import pytest
 from test_engine_stuck_fabric import (  # noqa: F401  (fixtures)
@@ -40,9 +40,11 @@ from kiro_crew import (
     platform_compat_tree_end,
     runtime_death,
 )
-from kiro_crew import runtime_recovery_fabric as recovery
+from kiro_crew.acp import tool_commands
 from kiro_crew.acp.client import _capture_child_records, _get_child_pids, _kill_escaped_children
-from kiro_crew.dashboard import chat_utils
+from kiro_crew.acp.liveness import InFlightToolTracker, ToolCallState
+from kiro_crew.agent_sdk.cut_commands_fabric import at_death, note_death
+from kiro_crew.dashboard.cut_commands_fabric import _any_left
 from kiro_crew.testing.wait import async_wait_until, finished
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX shells and signals")
@@ -237,15 +239,27 @@ async def test_a_windows_tree_is_suspended_whole(engine, tmp_path):  # noqa: F81
                 os.kill(pid, signal.SIGTERM)
 
 
-def test_the_retried_turn_is_told_its_commands_were_cut(runtime_fabric_on, monkeypatch):
-    deaths: dict[Any, Any] = {}
-    monkeypatch.setattr(runtime_death, "death_of", deaths.get)
-    deaths["stuck"] = SimpleNamespace(reason=f"{recovery.STUCK_REASON}its process is stopped")
-    deaths["crash"] = SimpleNamespace(reason="process exited (rc=1)")
-    plain = chat_utils._CONN_RECOVER_MSG
-    told = recovery.recovery_text("stuck", plain)
-    assert "stopped partway" in told and told.startswith(plain)
-    # Recognised wherever the plain one is: its row, its restored turn, its replays.
-    assert told in chat_utils._SYNTHETIC_RECOVERY_MSGS
-    assert recovery.recovery_text("crash", plain) == plain
-    assert recovery.recovery_text("stuck", "the person's words") == "the person's words"
+@pytest.mark.skipif(sys.platform != "linux", reason="an engine's commands are recorded there")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recorded", [True, False], ids=["persistent", "incognito"])
+async def test_every_chat_can_be_told_which_command_was_cut(
+    engine, lease_table, monkeypatch, recorded  # noqa: F811
+):
+    """A chat that keeps no record of its turns too: what names the command is its process."""
+    monkeypatch.setenv("KIRO_SESSION_ID", "sid-a")
+    runtime_death.subscribe(note_death)
+    rt = await engine(prelude=_starter("own session", "sleep 300; echo end"))
+    rt.recording_allowed = recorded
+    await async_wait_until(lambda: _sleeping(rt.pid) == 1)
+    await tool_commands._capture(rt)
+    [command] = rt._tool_commands
+    calls = InFlightToolTracker()
+    now = platform_compat.boottime_now()
+    calls.dispatch("call-1", ToolCallState(is_shell=True, dispatch_boot_ts=now))
+    calls.dispatch("read-1", ToolCallState(is_shell=False, dispatch_boot_ts=now))
+    chat = SimpleNamespace(_runtime=rt, _session_id="sid-a", _tool_tracker=calls)
+    os.kill(rt.pid, signal.SIGSTOP)
+    await _prompt(rt, "sid-a")
+    await _dead(rt)
+    assert at_death(SimpleNamespace(_handle=chat)) == (["call-1"], [command])
+    await async_wait_until(lambda: not _any_left({command}), off_loop=True)
