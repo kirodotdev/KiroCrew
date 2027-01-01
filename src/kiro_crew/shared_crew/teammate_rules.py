@@ -247,6 +247,8 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
             "channel_servers.wake_policy_at_claim",
             # Whether other programs' messages wait on disk and run unattended later.
             "channel_servers.webhook_wake_inbox",
+            # Whether a schedule missed just before a start still wakes its chat, late.
+            "channel_servers.missed_minute_at_start",
         ),
     ),
     OwnerRule(

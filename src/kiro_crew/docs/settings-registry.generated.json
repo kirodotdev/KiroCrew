@@ -2381,6 +2381,15 @@
       "guidable": true
     },
     {
+      "id": "developer.send-a-recurring-message-missed-while-kiro-crew-was-stopped",
+      "label": "Send a recurring message missed while Kiro Crew was stopped",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.missed_minute_at_start",
+      "configKey": "channel_servers.missed_minute_at_start",
+      "searchWords": "missed minute at start, missed wake-up after restart, catch up missed schedule, late cron wake",
+      "guidable": true
+    },
+    {
       "id": "developer.send-pending-approvals-to-chat-apps",
       "label": "Send pending approvals to chat apps",
       "tab": "developer",

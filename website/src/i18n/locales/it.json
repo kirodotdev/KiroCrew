@@ -18199,6 +18199,8 @@
         "loops_on_schedule_effect": "Disattivarlo cambia solo quelli nuovi.",
         "wake_policy_at_claim": "Ricontrolla i messaggi programmati in attesa",
         "wake_policy_at_claim_effect": "Attivo, quello non più consentito non viene mai eseguito.",
+        "missed_minute_at_start": "Invia un messaggio ricorrente perso mentre {{productName}} era fermo",
+        "missed_minute_at_start_effect": "Attivo, uno previsto nei 10 minuti prima dell'avvio di {{productName}} arriva una volta, in ritardo. Disattivo, viene saltato.",
         "failed_to_confirm": "Impossibile confermare che «{{name}}» sia stato salvato.",
         "lts_unavailable": "Non in questa edizione: questa edizione non lo esegue.",
         "lts_saved_on": "Non in questa edizione: questa edizione non lo esegue. È ancora salvato come attivo; Disattiva cancella quel valore salvato.",

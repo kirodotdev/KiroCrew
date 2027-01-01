@@ -21249,6 +21249,8 @@
         "loops_on_schedule_effect": "Kapatmak yalnızca yenilerini değiştirir.",
         "wake_policy_at_claim": "Bekleyen zamanlanmış mesajları yeniden denetle",
         "wake_policy_at_claim_effect": "Açıkken, artık izin verilmeyen bir ileti asla çalışmaz.",
+        "missed_minute_at_start": "{{productName}} durdurulmuşken kaçırılan tekrarlanan mesajı gönder",
+        "missed_minute_at_start_effect": "Açıkken, {{productName}} başlamadan önceki 10 dakikada zamanı gelen bir kez, geç gelir. Kapalıyken atlanır.",
         "failed_to_confirm": "“{{name}}” kaydının yapılıp yapılmadığı doğrulanamadı.",
         "lts_unavailable": "Bu sürümde yok: bu sürüm bunu çalıştırmaz.",
         "lts_saved_on": "Bu sürümde yok: bu sürüm bunu çalıştırmaz. Yine de açık olarak kaydedilmiş durumda; Kapat bu kayıtlı değeri siler.",

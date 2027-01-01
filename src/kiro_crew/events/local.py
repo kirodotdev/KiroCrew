@@ -360,6 +360,17 @@ class LocalEvents:
         kept = rows[:PAGE_ROWS]
         return {"rows": kept, "next": kept[-1]["id"] if len(rows) > PAGE_ROWS else None}
 
+    def live(self, *, owner: str, to: str, kind: str) -> list[dict[str, Any]]:
+        """*owner*'s rows of source *kind* sending to *to* that have not ended."""
+        with self._db() as db:
+            raws = db.execute(
+                f"""SELECT * FROM subscription WHERE made_by=? AND to_address=?
+                    AND source_key LIKE ? AND health NOT IN ({",".join("?" * len(HEALTHS_ENDED))})
+                    ORDER BY id""",
+                (owner, to, f"{kind}:%", *HEALTHS_ENDED),
+            ).fetchall()
+        return [_row(raw) for raw in raws]
+
     def rows(self, source: str) -> list[dict[str, Any]]:
         """Every row of *source* (``kind:server``), oldest first."""
         with self._db() as db:
