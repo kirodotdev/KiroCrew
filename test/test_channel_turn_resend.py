@@ -27,10 +27,13 @@ from channel_turn_fakes import (
 )
 from channel_turns_helpers import _answer, _asker, _turns
 from test_kas_unanswered_prompt_rewind import _REVERT, _REVERTED, _THROTTLE, _make, _row_assigned
+from test_timed_out_continuation import _stall
 
 from kiro_crew import llm_helpers as be
 from kiro_crew.acp.client import AcpError
+from kiro_crew.acp.held_elsewhere_fabric import SessionHeldElsewhere
 from kiro_crew.acp.types import METHOD_PROMPT, STOP_REASON_CANCELLED, STOP_REASON_COMPACTION_FAILED
+from kiro_crew.agent_sdk.drivers.acp_vocab import is_user_worded_failure
 from kiro_crew.dashboard import transient_resume
 from kiro_crew.messaging import dispatch as D
 from kiro_crew.messaging import dispatch_recovery, driver_fabric
@@ -214,6 +217,47 @@ def test_no_resend_when_the_backend_did_not_drop_the_prompt(waits, drop) -> None
     with pytest.raises(AcpError) as raised:
         _drive(provider, still_due=lambda: True)
     assert raised.value is exc and len(provider.gates) == 1 and waits == []
+
+
+class _Held(_Kas):
+    """The engine while another program holds the session: it refuses a send before it
+    stores the prompt, so it has none to drop."""
+
+    def __init__(self, refusals: int) -> None:
+        super().__init__(drop=False)
+        self.refusals = refusals
+
+    async def stream(self, message: str, **kw: Any) -> Any:
+        if len(self.gates) < self.refusals:
+            self.gates.append("refused")
+            raise SessionHeldElsewhere("sess-1", " (node, pid 4242)", {"code": -32000})
+        async for event in super().stream(message, **kw):
+            yield event
+
+
+def test_a_session_another_program_holds_is_sent_again_with_nothing_to_drop(waits) -> None:
+    kas = _Held(refusals=2)
+    assert _drive(kas, still_due=lambda: True) == "ok"
+    assert kas.history == ["hello"]
+    assert waits == [("transient_retry_delay", 1), ("transient_retry_delay", 2)]
+
+
+def test_a_program_that_keeps_the_session_is_named_when_the_budget_is_spent(waits) -> None:
+    kas = _Held(refusals=be.TRANSIENT_RETRIES + 5)
+    with pytest.raises(SessionHeldElsewhere, match=r"another program \(node, pid 4242\)") as raised:
+        _drive(kas, still_due=lambda: True)
+    assert is_user_worded_failure(raised.value)  # the channel shows these words
+    assert len(kas.gates) == be.TRANSIENT_RETRIES + 1 and kas.history == []
+
+
+def test_a_session_lost_within_the_turn_does_not_start_the_message_again(waits) -> None:
+    """After a timed-out call the turn goes on with a prompt of its own. The engine ran the
+    message by then, whoever holds the session now."""
+    exc = SessionHeldElsewhere("sess-1", " (node, pid 4242)", {"code": -32000})
+    kas = _Kas([tool_call(), _stall()], [exc])
+    with pytest.raises(SessionHeldElsewhere) as raised:
+        _drive(kas, still_due=lambda: True, approval_mode="auto")
+    assert raised.value is exc and kas.history.count("hello") == 1 and waits == []
 
 
 def test_a_provider_without_the_seams_raises_as_today(waits) -> None:

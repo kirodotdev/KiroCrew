@@ -917,6 +917,8 @@ async def _dispatch_events(
                         _bare = codex_bare_turn_failure(_error)
                         self._codex_bare_failure = _bare
                         _error = _bare or _error
+                    if fabric:
+                        await fabric.held_elsewhere(_error)
                     # Under Crew's sign-in one is checked before it reads as signed out.
                     await raise_prompt_error(
                         self._runtime,

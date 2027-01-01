@@ -827,7 +827,7 @@ def test_a_stop_during_the_throttle_hold_drops_the_held_retry(monkeypatch) -> No
         def on_stop(stopped: bool) -> bool:
             if not (stopped or chat_runner._stop_pressed(turn)):
                 return False
-            chat_recovery_fabric.end_dropped_transient_replay(slot, True)
+            chat_recovery_fabric.end_dropped_transient_replay(slot, RuntimeError("throttled"))
             return True
 
         assert await wr.hold_instead_of_sleep(turn, 5.0, on_stop=on_stop)

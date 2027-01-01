@@ -10783,6 +10783,7 @@
         "engine_wait_model_load": "{{model}} は混み合っています。再試行しています。",
         "engine_wait_model_load_unnamed": "選択したモデルは混み合っています。再試行しています。",
         "engine_wait_gateway": "組織のゲートウェイがリクエストを制限しています。再試行しています。",
+        "session_held_elsewhere": "このチャットは別のプログラムで開いています{{holder}}。そちらで閉じると、メッセージが送信されます。",
         "crew_name_undispatchable": "このスレッドのクルー名は使用できません。Bot の名前を変更するか、作り直してください。",
         "code_channel_worktree_not_ready": "このコードチャンネルの worktree はまだ準備できていません。少し待ってからメッセージをもう一度送信してください。",
         "remote_crew_read_only": "このチャットはリモートのクルーで実行されたため、現在は読み取り専用です。続けるにはクルー自身のセッションを開いてください。",

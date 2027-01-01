@@ -1158,8 +1158,8 @@ refused commit with none
 A stalled stdin write marks a shared runtime dead with its process unreaped. So
 does the verdict on a stuck engine.
 `RuntimeOwnership._drop_dead` forgets the entry, so no last release hands it back,
-and the live engine kept owning its sessions: the next engine asked to load one
-refused it ("This session is loaded in another program"). So the drop starts a reap
+and the live engine kept owning its sessions: the next engine that loaded one
+refused its prompts ("This session is loaded in another program"). So the drop starts a reap
 (`_reap_dead`): `runtime.kill` through the kill gate, asked again each second while a
 tenant refuses it, for at most `REAP_BOUND_SECS` (15 s). Every session key that was on
 the runtime waits for that reap, and for each other one when two of its runtimes died

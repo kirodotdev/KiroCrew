@@ -286,6 +286,11 @@ GATEWAY_NOTICE_ENGINE_WAIT_MODEL_LOAD = "engine_wait_model_load"
 GATEWAY_NOTICE_ENGINE_WAIT_MODEL_LOAD_UNNAMED = "engine_wait_model_load_unnamed"
 GATEWAY_NOTICE_ENGINE_WAIT_GATEWAY = "engine_wait_gateway"
 
+# A chat whose session another program runs, while its message waits
+# (``chat_recovery_fabric``, runtime fabric on). ``notice_args["holder"]`` is that program's
+# name and pid in brackets with a space before them, or empty.
+GATEWAY_NOTICE_SESSION_HELD_ELSEWHERE = "session_held_elsewhere"
+
 # A harness behind the Windows harness mask asks to run something that can write, once
 # per chat (``harness_notice_rows.note_write_limit``). ``notice_args["harness"]`` is
 # the harness's name.

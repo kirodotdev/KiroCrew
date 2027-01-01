@@ -584,6 +584,10 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
                 if _stop_pressed(turn)
                 else transient_resume.ended_on_transient(turn, exc, _unentitled_meta)
             )
+            if getattr(exc, "held_elsewhere", False) is True:
+                # The engine took nothing of the message, so Resume sends it again.
+                _unsent = _unsent_resend(turn, refused=True)
+                slot._unsent_resends = None if _unsent is None else (_err_row, *_unsent)
         # Record a STRUCTURAL terminal outcome for this slot's last turn,
         # but ONLY for a self-driven nudge fire (``_directive_self_wake``).
         # A malformed-request rejection is deterministic in the payload's

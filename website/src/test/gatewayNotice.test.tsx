@@ -538,6 +538,14 @@ describe('the recovery, cancelled-replay, end-of-turn and admission rows', () =>
     ] as const) {
       expect(resolveGatewayNotice(row('notice', token, args), [], 0)).toEqual({ card: 'notice', text, tone: 'warn' })
     }
+    // A message that waits for another program to let the chat go, named when the engine knows it.
+    for (const [holder, program] of [[' (node, pid 4242)', 'another program (node, pid 4242)'], ['', 'another program']] as const) {
+      expect(resolveGatewayNotice(row('notice', 'session_held_elsewhere', { holder }), [], 0)).toEqual({
+        card: 'notice',
+        text: `This chat is open in ${program}. Your message is sent when it closes there.`,
+        tone: 'warn',
+      })
+    }
     // The background task the memory guard stopped, its size in the reader's own digits.
     expect(
       resolveGatewayNotice(row('notice', 'background_job_memory_stopped', { description: 'build', mb: 1024 }), [], 0),

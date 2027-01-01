@@ -9,6 +9,8 @@ and this module is never loaded.
   in a row, and a consult that may act reads fresh, never a shared scan.
 - A turn a request opened on a ``requests_only`` queue ends on a quiet poll (row 4.93).
 - The model writing a call's input makes the turn not parkable (row 4.94).
+- A prompt refused because another engine process holds the session is an error of its
+  own (``held_elsewhere_fabric``).
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.acp import held_elsewhere_fabric
 from kiro_crew.acp.liveness import (
     EVIDENCE_SHELL_CHILD_UNMATCHED,
     VERDICT_WORKING,
@@ -132,3 +135,7 @@ class DispatchFabric:
         """kiro-cli's preview of this session's own call: the model is running."""
         if getattr(self._handle, "_park_state", False) and update_kind == MODEL_WRITING_UPDATE:
             note_park_state(self._handle, parkable=False)
+
+    async def held_elsewhere(self, error: Any) -> None:
+        """The prompt's answer, read for a session that another engine process holds."""
+        await held_elsewhere_fabric.raise_if_held(self._handle, error)

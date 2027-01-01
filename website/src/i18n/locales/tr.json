@@ -11798,6 +11798,7 @@
         "send_excerpt": "Metin: “{{excerpt}}”",
         "session_busy_give_up": "Oturum meşgul — lütfen yeniden deneyin.",
         "session_busy_retrying": "Oturum meşgul — yeniden deneniyor…",
+        "session_held_elsewhere": "Bu sohbet başka bir programda açık{{holder}}. Orada kapandığında mesajınız gönderilecek.",
         "session_reconnect_cancelled": "Oturuma yeniden bağlanma iptal edildi — hiçbir şey çalıştırılmadı.",
         "session_reconnect_give_up": "Bu sohbetin oturumuna yeniden bağlanılamadı. Mesajınızı yeniden gönderin veya sorun sürerse yeni bir sohbet başlatın.",
         "session_reconnecting": "Ajan bu sohbetin oturumunu kaybetti — yeniden bağlanılıyor…",

@@ -5152,7 +5152,9 @@ stopped before its answer, times out or whose answer is dropped over the frame l
 kept to its end and closed the same way (`acp/abandoned_load_fabric.py`): the next load of
 that id on the engine waits for the close. When the engine confirms neither close, the
 chat's next start goes back there, unless it ends as stuck first. No first prompt is sent
-on these paths. Harnesses without this opt-in retain their existing initialization drain.
+on these paths. What a chat does when another process holds its session all the same is in
+[error-handling](../common/error-handling.md#a-session-another-program-holds).
+Harnesses without this opt-in retain their existing initialization drain.
 
 ### Crew's own servers under an MCP registry (`kas_registry_loopback.py`)
 

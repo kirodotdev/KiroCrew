@@ -1,8 +1,9 @@
 """The Runtime Fabric's pre-output re-send (``TurnDriver``). Loads only on.
 
 A channel turn opts in by passing ``still_due`` (``dispatch_recovery.turn_still_due``,
-``None`` with the fabric off). Then a throttle or a 5xx before any output is re-sent
-after a wait, while the turn is still due (messaging.md, "Re-send").
+``None`` with the fabric off). Then a throttle or a 5xx before any output, or a session
+another engine process holds, is re-sent after a wait, while the turn is still due
+(messaging.md, "Re-send").
 """
 
 from __future__ import annotations
@@ -62,7 +63,8 @@ async def drop_failed_prompt(provider: Any, exc: BaseException, key: str) -> boo
 
 
 async def resend_events(driver: Any, message: str) -> AsyncIterator[Any]:
-    """*driver*'s prompt events, a throttle or 5xx before output re-sent while due."""
+    """*driver*'s prompt events, a throttle, a 5xx or a held session before output re-sent
+    while due."""
     # Bound here, not at module scope, for the reason ``TurnDriver._drive`` gives: each
     # of these imports ``kiro_crew.acp``, which imports this package while it initialises.
     from kiro_crew import llm_helpers as be
@@ -99,9 +101,12 @@ async def resend_events(driver: Any, message: str) -> AsyncIterator[Any]:
             return
         except Exception as exc:
             cause = "" if emitted else be.acp_error_resume_cause(exc)
-            if not cause or resends >= be.TRANSIENT_RETRIES:
+            # Another process holds the session: the engine took nothing, so it has none to drop.
+            held = not emitted and getattr(exc, "held_elsewhere", False) is True
+            if not (cause or held) or resends >= be.TRANSIENT_RETRIES:
                 raise
-            if not await drop_failed_prompt(driver.provider, exc, driver.audit_session_key):
+            key = driver.audit_session_key
+            if cause and not await drop_failed_prompt(driver.provider, exc, key):
                 raise
             resends += 1
             curve = be.throttle_retry_delay if cause == "throttle" else be.transient_retry_delay

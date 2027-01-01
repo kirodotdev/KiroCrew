@@ -6,7 +6,8 @@ modules when the runner composes.
 The agent budget and the learned throttle cap hear every throttle a chat turn
 surfaces, and a dispatched worker waits out its backoff outside the turn; with the
 switch off main's ``_shared_dependency_delay`` reports to the adaptive controller
-only and the turn sleeps.
+only and the turn sleeps. A chat whose session another program runs says so while its
+message waits.
 """
 
 from __future__ import annotations
@@ -143,9 +144,49 @@ def turn_throttled_after_output(turn: Any, exc: BaseException) -> None:
     report_throttle_after_output(exc, slot_key=turn.session_key, account=turn_account(turn))
 
 
-async def hold_retry(turn: Any, delay: float, throttled: bool) -> bool:
-    """Hold the retry queued after this turn for *delay*, outside the turn: the turn ends
-    now, handing back its session lease and agent-budget place
+def waits_for_holder(turn: Any, exc: Any, retry: bool) -> bool:
+    """Whether the ladder sends *turn*'s message again; *retry* is its own answer. Another
+    program runs the session (``acp.held_elsewhere_fabric``), so the engine took nothing of it.
+
+    Past the wait the error card is the turn's last word: no other model ends that program's
+    hold, and it says nothing against the conversation. A nested prompt queues no retry.
+    """
+    if turn._agent_spawn_context_sent:
+        # Only a session's first prompt carries the start hooks' output.
+        turn.state.sessions.mark_agent_spawn_context_owed(turn.session_key)
+    if retry and turn._prompt_depth == 0:
+        return True
+    exc.transient = False
+    return False
+
+
+def note_holder(slot: Any, exc: Any) -> None:
+    """One row names the program that runs the session, for as long as the message waits.
+
+    The first refusal writes none: an engine of this gateway has let the session go by then,
+    and takes the next send.
+    """
+    from kiro_crew.dashboard import gateway_notice as gn
+    from kiro_crew.dashboard.chat_utils import TRANSIENT_RETRY_KIND
+    from kiro_crew.security import redact
+
+    if slot._transient_5xx_retries != 2:
+        return
+    holder = redact(exc.holder)
+    slot.append(
+        "notice",
+        f"This chat is open in another program{holder}. Your message is sent when it closes there.",
+        "msg msg-info",
+        meta={
+            "kind": TRANSIENT_RETRY_KIND,
+            **gn.gateway_notice_meta(gn.GATEWAY_NOTICE_SESSION_HELD_ELSEWHERE, holder=holder),
+        },
+    )
+
+
+async def hold_retry(turn: Any, delay: float, exc: BaseException) -> bool:
+    """Hold the retry *exc* queues after this turn for *delay*, outside the turn: the turn
+    ends now, handing back its session lease and agent-budget place
     (``dashboard/worker_recovery.py``). False when this turn is not one to hold; the
     caller then sleeps in the turn, as main."""
     from kiro_crew.dashboard import chat_runner, worker_recovery
@@ -157,19 +198,21 @@ async def hold_retry(turn: Any, delay: float, throttled: bool) -> bool:
             stopped or chat_runner._should_suppress_requeue(slot) or chat_runner._stop_pressed(turn)
         ):
             return False
-        end_dropped_transient_replay(slot, throttled)
+        end_dropped_transient_replay(slot, exc)
         return True
 
     return await worker_recovery.hold_instead_of_sleep(turn, delay, on_stop=_stopped_while_held)
 
 
-def end_dropped_transient_replay(slot: Any, throttled: bool) -> None:
+def end_dropped_transient_replay(slot: Any, exc: BaseException) -> None:
     """A Stop dropped a held retry's re-send: the ladder's last row and the per-turn
     budget refresh, as the in-turn Stop arm of ``_on_acp_transient_retry`` writes them."""
     from kiro_crew.dashboard import chat_runner
+    from kiro_crew.llm_helpers import acp_error_is_throttle
 
-    # The runner binds every owner name at compose time; mypy sees only its imports.
-    getattr(chat_runner, "_append_transient_give_up")(slot, throttled)
+    if getattr(exc, "held_elsewhere", False) is not True:
+        # The runner binds every owner name at compose time; mypy sees only its imports.
+        getattr(chat_runner, "_append_transient_give_up")(slot, acp_error_is_throttle(exc))
     slot._transient_5xx_retries = 0
     slot._turn_retries = {}
     slot._infra_retries = 0

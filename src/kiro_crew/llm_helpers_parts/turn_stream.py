@@ -1152,6 +1152,8 @@ async def stream_and_collect(
                 and acp_error_is_transient(exc)
                 and transient_attempts >= transient_retries
                 and getattr(exc, "user_rate_limit", False) is not True
+                # Nor does a swap end another program's hold on the session.
+                and not (runtime_fabric_on() and getattr(exc, "held_elsewhere", False) is True)
             ):
                 if _fb_state.should_retry_active():
                     # Final attempt on the current candidate — the shared

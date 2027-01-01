@@ -921,7 +921,10 @@ every send of the turn, re-sends included, as it does on the base.
   predicate `transient_resume.ended_on_transient` reads, and answers `throttle` or
   `server_error`. A usage limit, a dropped connection, a sign-out or any non-transient
   error is raised as it came. A content refusal is a stop reason, not an error, so it
-  never reaches the predicate.
+  never reaches the predicate. A session that another engine process holds
+  (`held_elsewhere`,
+  [error-handling](../common/error-handling.md#a-session-another-program-holds)) is
+  re-sent too.
 - **Before output only.** After anything the person saw (a text chunk, a thought, a
   tool call, a permission request or a folded steer: the provider events behind
   `dispatch._EMITTED_KINDS`, plus a thought), nothing is re-sent.
@@ -933,11 +936,13 @@ every send of the turn, re-sends included, as it does on the base.
   anything but True, or raises, the error is raised as it came, with no re-send. Only
   KAS through the session provider can rewind. On a dedicated `AcpClient` or another
   harness there is no re-send; the throttle still teaches the learned cap first, as
-  each sibling caller's throttle does (`driver_fabric.drop_failed_prompt`).
+  each sibling caller's throttle does (`driver_fabric.drop_failed_prompt`). A prompt
+  refused because another process holds the session was never stored, so nothing is
+  rewound before it goes again.
 - **A guest's own words stay text.** Every send, the re-sent ones included, goes through
   `prompt_segments.text_only_except` with the driver's `staged_paths`.
 - **Waits and count.** It waits `throttle_retry_delay(n)` for a throttle and
-  `transient_retry_delay(n)` for a 5xx, the curves `stream_and_collect` uses, in slices
+  `transient_retry_delay(n)` for the others, the curves `stream_and_collect` uses, in slices
   of at most 1 s (`driver_fabric.wait_while_due`) that read the due rule between
   them, so a Stop, a `/new` or a shutdown ends the wait within a second. It
   re-sends at most `TRANSIENT_RETRIES` times and then raises the last error, so each

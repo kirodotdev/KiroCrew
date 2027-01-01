@@ -142,6 +142,7 @@ const NOTICE_FAMILIES = {
   engine_wait_model_load: { role: 'notice', card: 'notice', tone: 'warn' },
   engine_wait_model_load_unnamed: { role: 'notice', card: 'notice', tone: 'warn' },
   engine_wait_gateway: { role: 'notice', card: 'notice', tone: 'warn' },
+  session_held_elsewhere: { role: 'notice', card: 'notice', tone: 'warn' },
   workflow_no_reply: { role: 'notice', card: 'notice', tone: 'info' },
   crew_name_undispatchable: { role: 'error', card: 'error' },
   code_channel_worktree_not_ready: { role: 'error', card: 'error' },
@@ -292,6 +293,7 @@ const COPY_KEY = {
   engine_wait_model_load: 'pages.chat.gatewayNotice.engine_wait_model_load',
   engine_wait_model_load_unnamed: 'pages.chat.gatewayNotice.engine_wait_model_load_unnamed',
   engine_wait_gateway: 'pages.chat.gatewayNotice.engine_wait_gateway',
+  session_held_elsewhere: 'pages.chat.gatewayNotice.session_held_elsewhere',
   workflow_no_reply: 'pages.chat.gatewayNotice.workflow_no_reply',
   crew_name_undispatchable: 'pages.chat.gatewayNotice.crew_name_undispatchable',
   code_channel_worktree_not_ready: 'pages.chat.gatewayNotice.code_channel_worktree_not_ready',
@@ -588,6 +590,7 @@ const LEGACY: readonly Legacy[] = [
     token: 'shared_runtime_restarting',
   },
   { re: /^⟳ The agent process this chat shares restarted — retrying…$/u, token: 'shared_runtime_retrying' },
+  { re: /^This chat is open in another program(?<holder>.*)\. Your message is sent when it closes there\.$/u, token: 'session_held_elsewhere' },
   { re: /^ℹ\uFE0F? The model returned nothing this turn\. Just send your message again to continue\.$/u, token: 'empty_turn_give_up' },
   {
     re: /^ℹ\uFE0F? The model returned nothing this turn \(automatic recovery was attempted\)\. Just send your message again to continue\.$/u,

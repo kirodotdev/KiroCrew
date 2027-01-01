@@ -225,6 +225,29 @@ usage limit, unentitled model, failed start, content refusal) and every other
 dead-turn note keep today's card and bell. A messaging-channel thread is not resumed
 this way.
 
+## A session another program holds
+
+KAS lets one process at a time write a session. It loads a session that another process
+holds, then refuses its prompts with `data.errorType` `SessionHeldElsewhereError`, before
+it stores the message or asks a model. So the same message can be sent again and runs
+once. With the runtime fabric on, `acp/held_elsewhere_fabric.py` is the one place that
+reads this answer, and it raises `SessionHeldElsewhere`. Off, the engine's sentence ends
+the turn.
+
+When the named process is another engine of this gateway and no turn runs there, the
+session is closed on that engine and the next send is taken. A dashboard chat waits for any
+other holder as it waits for a lost connection (`CONNECTION_RECOVERY_WINDOW_SECS`): it
+sends the message again on the same live session, which reads the newer transcript by
+itself, so nothing is loaded again. A hold ends when its process closes the session or
+ends, or 135 s after that process last renewed it, which is inside the window. One
+`session_held_elsewhere` notice row names the program when the second send is refused too.
+When the window is over, the error card names it, and Resume sends a typed message again.
+Neither the chat nor a run nobody watches changes the model or starts a new conversation
+for this error, because the other program would still hold the session. That run
+(`stream_and_collect`) and a channel turn ([messaging](../modules/messaging.md)) send the
+message again only within their own short budgets, then fail with the text that names the
+program.
+
 ## Backend Error Classification
 
 `acp/transport_errors.py` (re-exported by `acp/client.py`) rewrites raw JSON-RPC

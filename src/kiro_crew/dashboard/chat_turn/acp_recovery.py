@@ -1143,7 +1143,11 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
             )
         else:
             _notice, _notice_text = TRANSIENT_NOTICE_RETRYING, TRANSIENT_RETRYING_TEXT
-        if not (
+        # Another program runs the session: a row that names it, not one about the connection.
+        _elsewhere = runtime_fabric_on() and getattr(exc, "held_elsewhere", False) is True
+        if _elsewhere:
+            chat_recovery_fabric.note_holder(slot, exc)
+        elif not (
             _keeps_pending_row(exc, _in_recovery_window)
             and _pending_notice_tail(slot, _notice) is not None
         ):
@@ -1157,9 +1161,7 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
                 },
             )
         # A dispatched worker waits OUTSIDE the turn (``chat_recovery_fabric``, on only).
-        if not runtime_fabric_on() or not await chat_recovery_fabric.hold_retry(
-            turn, _delay, _throttled
-        ):
+        if not runtime_fabric_on() or not await chat_recovery_fabric.hold_retry(turn, _delay, exc):
             with retry_wait(slot, _delay):
                 await _recovery_delay(_delay)
         # The rewind awaits a KAS answer, so it runs BEFORE the Stop
@@ -1204,7 +1206,8 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
                 slot.key,
                 _delay,
             )
-            _append_transient_give_up(slot, _throttled)
+            if not _elsewhere:
+                _append_transient_give_up(slot, _throttled)
             # A NO-REQUEUE exit ENDS the turn, so this arm owes the same
             # per-turn budget refresh as `_on_acp_error_card` and the landed arm in
             # _turn_persist_and_settle — the refresh the requeue chain would otherwise have reached.
@@ -1410,6 +1413,11 @@ async def _pre_token_transient_step(turn: _ChatTurn, exc: BaseException) -> bool
         retry = slot._transient_5xx_retries < TRANSIENT_RETRIES or connection_recovery_open(
             exc, slot._transient_ladder_started
         )
+    if runtime_fabric_on() and getattr(exc, "held_elsewhere", False) is True:
+        from kiro_crew.dashboard import chat_recovery_fabric  # noqa: PLC0415 -- on only
+
+        if not chat_recovery_fabric.waits_for_holder(turn, exc, retry):
+            return False
     if retry:
         await _on_acp_transient_retry(turn, exc)
         return True
