@@ -1009,4 +1009,11 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "URL and credential redactors before it is stored in the outbox and sent to the "
         "chat's inbox.",
     ),
+    (
+        "Pull-request watch edits",
+        "events/watch_controls.py",
+        "A message or wake instructions edited on a watch on MCP events (the popover, "
+        "monitor_update) pass the URL and credential redactors before they are stored on the "
+        "row and sent with its wakes, as the arm redacts them.",
+    ),
 )

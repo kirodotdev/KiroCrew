@@ -129,6 +129,59 @@ async def test_the_observer_tells_the_user_a_loop_is_held() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_started_service_joins_a_source_of_watches_bound_before_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Event source may bind before the service starts: the wiring hands the started
+    service to ``mcp_watch_turns.service_started``, after ``start()``."""
+    from kiro_crew.dashboard import mcp_watch_turns
+
+    order: list[str] = []
+    joined = AsyncMock(side_effect=lambda svc: order.append("joined"))
+    monkeypatch.setattr(mcp_watch_turns, "service_started", joined)
+    orch = _orchestrator()
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(patch("kiro_crew.slack.gateway.autonudge_enabled", return_value=True))
+        service_cls = stack.enter_context(patch("kiro_crew.slack.gateway.AutoNudgeService"))
+        stack.enter_context(patch("kiro_crew.monitoring.controller.MonitorController"))
+        service = MagicMock()
+        service.start = AsyncMock(side_effect=lambda: order.append("started"))
+        service.list_all.return_value = []
+        service_cls.return_value = service
+        await orch._init_autonudge()
+    joined.assert_awaited_once_with(service)
+    assert order == ["started", "joined"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event_watch", [False, True])
+async def test_a_watch_on_mcp_events_is_not_told_stopped_by_the_observer(
+    monkeypatch: pytest.MonkeyPatch, event_watch: bool
+) -> None:
+    """A structured monitor's end is told once: by the observer for the service's own,
+    by the Event source's ``stop_notice`` for a watch on MCP events."""
+    import asyncio
+
+    from kiro_crew.autonudge_service import event_bridge
+    from kiro_crew.monitoring.models import MonitorOutcome
+
+    # The wiring runs on the gateway module's globals.
+    monkeypatch.setattr(gw, "is_structured_monitor_loop", lambda _loop: True)
+    monkeypatch.setattr(event_bridge, "is_watch", lambda _svc, loop_id: event_watch)
+    orch = _orchestrator()
+    orch._notify_nudge_expired = MagicMock(return_value=False)
+    wired = await _wire(orch)
+    loop = _loop("chat-1", id="evs_1")
+    loop.active = False
+    loop.monitor = SimpleNamespace(outcome=MonitorOutcome.SUCCESS, stopped_at=1.0)
+
+    wired.observer("updated", loop)
+    await asyncio.gather(*list(orch._background_tasks))
+
+    assert orch._notify_nudge_expired.call_count == (0 if event_watch else 1)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "event, active, stalled, settled",
     [

@@ -22,6 +22,7 @@ _KEYS = (
     "channel_servers.webhook_inbox",
     "channel_servers.loops_on_schedule",
     "channel_servers.wake_policy_at_claim",
+    "channel_servers.webhook_wake_inbox",
 )
 
 
@@ -40,6 +41,7 @@ def _save(home: Path) -> None:
     data = json.loads(path.read_text(encoding="utf-8"))
     servers = data.setdefault("channel_servers", {})
     servers["webhook_inbox"] = True
+    servers["webhook_wake_inbox"] = True
     servers["wakes"] = {"path": "schedule-wakes.db", "account": "crew"}
     path.write_text(json.dumps(data), encoding="utf-8")
 
@@ -63,5 +65,6 @@ async def test_status_reports_the_switches_and_the_inbox_the_boot_started_with(
         assert about["dev_switches_at_start"] == {
             **{key: False for key in _KEYS},
             "channel_servers.webhook_inbox": True,
+            "channel_servers.webhook_wake_inbox": True,
         }
         assert about["dev_switches_wake_inbox"] is True

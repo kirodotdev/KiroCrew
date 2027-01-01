@@ -516,6 +516,11 @@ async def _start_channel_transports(
         from kiro_crew.dashboard.webhook_inbox import start_webhook_inbox
 
         await start_webhook_inbox(self)
+    # Webhook messages through the chat's wake inbox (``channel_servers.webhook_wake_inbox``,
+    # off by default). Its reader side also starts while a message kept before waits.
+    from kiro_crew.dashboard import webhook_wake_inbox_boot
+
+    await webhook_wake_inbox_boot.start(self, self._cfg)
     # Tell the sender of whatever the SHUTDOWN GATE refused on the way down
     # that it was never processed. Ordered AFTER the transports
     # because the notice is sent through the channel that received the

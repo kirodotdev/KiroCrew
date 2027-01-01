@@ -1,9 +1,10 @@
 /**
- * A manifest `permissions` family in the words the app's page and the trust prompt
- * already use for it, so every place that names one grant names it the same way:
- * an update's new permissions (`AddedPermissions`) and an app card's grant rows
- * (`cards/AppToolsBody`). `null` for a family no page has words for; the caller then
- * shows its manifest name.
+ * The one title of each manifest `permissions` family: what it lets the app do, in
+ * everyday words, never its manifest name. Every place that titles a grant reads it
+ * here: an app card's grant rows (`cards/AppToolsBody`), the app's page
+ * (`pages/AppDetailContent`), the trust prompt (`TrustAppModal`) and an update's new
+ * permissions (`AddedPermissions`). `null` for a family with no title; the caller then
+ * shows its sentence (`permissionDescriptions`), or its manifest name.
  */
 import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
@@ -17,8 +18,8 @@ function entries(value: unknown): string[] {
 
 export function permissionTitle(family: string, value: unknown): string | null {
   switch (family) {
-    case 'api': return i18nT('pages.appDetailPage.api_access')
-    case 'events': return i18nT('pages.appDetailPage.websocket_events')
+    case 'api': return i18nT('components.appstore.permissionTitles.api')
+    case 'events': return i18nT('components.appstore.permissionTitles.events')
     case 'chatLaunch': return i18nT('components.appstore.trustAppModal.chat_launch_heading')
     case 'chatSlots': return i18nT('components.appstore.trustAppModal.chat_slots_heading')
     case 'hiddenSessions': return i18nT('components.appstore.trustAppModal.hidden_sessions_heading')
@@ -27,7 +28,7 @@ export function permissionTitle(family: string, value: unknown): string | null {
     case 'mcpInventory': return i18nT('components.appstore.trustAppModal.mcp_inventory_heading')
     case 'mcpTools':
       return entries(value).length > 0
-        ? i18nT('pages.appDetailPage.mcp_tools')
+        ? i18nT('components.appstore.permissionTitles.mcp_tools')
         : i18nT('components.appstore.updateAsk.mcp_tools_all')
     case 'spawn': return i18nT('components.appstore.updateAsk.spawn')
     case 'jobs': return i18nT('components.appstore.updateAsk.jobs')

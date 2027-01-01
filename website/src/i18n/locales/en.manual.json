@@ -1402,6 +1402,15 @@
         "connection_calls": "It can call the Connection tools it lists with your sign-in for that Connection.",
         "browser": "It can view, read or use the browser tabs of its own chats, as it lists.",
         "host_data": "It can read or change records {{productName}} keeps for you, such as your AWS profiles, as it lists."
+      },
+      "permissionTitles": {
+        "api": "Use parts of {{productName}}",
+        "events": "Get and send live updates",
+        "mcp_tools": "Let its agents use {{productName}} tools",
+        "memory_own": "Keep memories of its own",
+        "memory_shared": "Use the memory your chats share",
+        "memory_yes": "Use memory",
+        "memory_value": "Use memory: {{value}}"
       }
     },
     "artifactBody": {
@@ -4716,7 +4725,7 @@
       "field_workflow_command": "Command",
       "field_workflow_source": "Script",
       "field_workflow_diff": "Changes to the script",
-      "risk_workflow": "The script runs on this machine each time you or an agent start this workflow.",
+      "risk_workflow": "The script runs on the computer that runs {{productName}} each time you or an agent start this workflow.",
       "press_workflow_save": "Saved workflows can't be removed from the library.",
       "press_workflow_update": "Earlier revisions stay saved in the library. This card can't restore them.",
       "diff_gap": "Unchanged lines hidden · showing lines {{start}}–{{end}}",
@@ -4736,7 +4745,9 @@
       "file_added": "added",
       "file_added_runs_code": "added, runs code",
       "skill_more_files": "More files: {{formatted}}",
-      "risk_widen_trust_app": "{{name}} will be trusted to run code on the computer that runs {{productName}}.",
+      "risk_trust_app": "This lets {{name}} run its own code on the computer that runs {{productName}}. It doesn't install {{name}} or turn it on.",
+      "risk_trust_app_update": "You trust {{name}} only from a local folder. This update trusts the code from its repository instead.",
+      "risk_trust_app_ack": "Let {{name}}'s code reach my files, saved credentials and the internet",
       "undo_unavailable_skill_files": "Can't be undone: a removed skill's files are not kept.",
       "undo_unavailable_no_earlier_version": "Can't be undone: no earlier version is kept.",
       "undo_unavailable_other_version": "Can't be undone: the registry now offers another version.",
@@ -9989,6 +10000,11 @@
         "needs_setup": "Setup needed: it cannot work until a one-time setup is done. <docs>Show me how</docs>",
         "webhook_inbox": "Messages from other programs wait safely for a busy chat",
         "webhook_inbox_effect": "Off, a restart loses those waiting messages.",
+        "webhook_wake_inbox": "Keep waiting messages with the chat's scheduled wake-ups",
+        "webhook_wake_inbox_effect": "On, waiting messages wait with the chat's scheduled wake-ups.",
+        "needs_webhook_inbox": "Needs “Messages from other programs wait safely for a busy chat” on: it is a choice under that switch.",
+        "needs_webhook_inbox_saved_on": "Saved on, but off until “Messages from other programs wait safely for a busy chat” is on.",
+        "webhook_wake_inbox_not_local": "Not with this chat inbox: it works only with one on this computer.",
         "loops_on_schedule": "Keep a chat's Loop check-ins running through a restart",
         "loops_on_schedule_effect": "Turning it off changes new ones only.",
         "wake_policy_at_claim": "Recheck scheduled messages that wait",

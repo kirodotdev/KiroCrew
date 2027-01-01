@@ -55,7 +55,7 @@ describe('AppToolsBody', () => {
     render(<AppToolsBody card={card(ROWS)} disabled={false} />)
     expect(screen.getByTestId('app-card-install-grants').textContent).toContain('Installing also allows')
     expect(within(screen.getByTestId('app-card-install-grant-list')).getByRole('listitem').textContent)
-      .toBe("API AccessIt can call Kiro Crew's API at the paths it lists./api/status")
+      .toBe("Use parts of Kiro CrewIt can call Kiro Crew's API at the paths it lists./api/status")
   })
 
   it('names each grant as the app page does and says what it lets the app do', () => {
@@ -69,9 +69,9 @@ describe('AppToolsBody', () => {
     render(<AppToolsBody card={card(rows)} disabled={false} />)
     const items = within(screen.getByTestId('app-card-install-grant-list')).getAllByRole('listitem')
     expect(items.map(li => li.textContent)).toEqual([
-      'WebSocket EventsIt gets live updates from Kiro Crew of the kinds it names, such as notifications, and can send updates of those kinds to the dashboard.notification',
+      'Get and send live updatesIt gets live updates from Kiro Crew of the kinds it names, such as notifications, and can send updates of those kinds to the dashboard.notification',
       'Run on a scheduleIt can add jobs of its own that run on a schedule.',
-      'Memory: sharedIt can read and add to the memory your chats share.',
+      'Use the memory your chats shareIt can read and add to the memory your chats share.',
       // The update prompt's title is already the sentence: said once.
       'It can start sub-agents that work in the background.',
       // The trust prompt's heading and sentence, naming the source as the app.

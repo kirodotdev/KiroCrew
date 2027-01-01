@@ -739,6 +739,12 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
 - **Messages from other programs wait safely for a busy chat**: A webhook message is one another
   program, such as a build server, sends to Kiro Crew. On, one that waits for a busy chat or Bot
   survives a restart. Off, a restart loses it. A change takes effect after a restart.
+  - **Keep waiting messages with the chat's scheduled wake-ups** (under it, the owner's only): a
+    choice of where those messages wait. On, with the switch above on too, they wait in the same
+    inbox as the chat's schedules instead of a separate store; a restart keeps the same messages
+    either way. It needs a chat inbox on this computer, and the row says when one is missing.
+    With either switch off, nothing new waits there, and what already does still runs. A change
+    takes effect after a restart.
 - **Keep a chat's Loop check-ins running through a restart**: A Loop check-in is a chat waking
   itself when quiet. A change takes effect after a restart. Running ones can move then. Only plain
   check-ins move, not PR, gated, judged, work-ledger, patrol or channel loops. Turning it off

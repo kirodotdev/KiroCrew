@@ -170,6 +170,10 @@ class BotInbox(NoQuietTime):
         joined, self._joined = self._joined, None
         if joined is not None:
             await joined.reader.remove_reader(PREFIX)
+            from kiro_crew.dashboard import webhook_wake_inbox_boot
+
+            # A webhook to a Bot still needs a Bot handler when this one leaves.
+            webhook_wake_inbox_boot.bot_reader_left()
 
     async def send(self, address: str, event: dict[str, Any]) -> None:
         """Store *event* for the Bot *address* through the chat wakes' send. Raises
@@ -215,7 +219,7 @@ class BotInbox(NoQuietTime):
 
         async def dispatch(port: Port, at: str, receive: Any) -> bool | None:
             if await self._decide(thread) == _GONE:
-                if await self._drop_all(port, at):
+                if await self._drop_all(port, at, thread.inbox):
                     ended.set()
                     return None
                 return False  # Not removed yet: tried again, with the reader's backoff.
@@ -321,9 +325,14 @@ class BotInbox(NoQuietTime):
                 "come after a start that reads it"
             )
 
-    async def _drop_all(self, port: Port, box: str) -> bool:
+    async def _drop_all(self, port: Port, box: str, address: str = "") -> bool:
         """The Bot is gone: every row for it, parked ones too, is acknowledged with no turn,
-        and its inbox is removed. Whether it was; a row another lease holds keeps it."""
+        and its inbox is removed. Whether it was; a row another lease holds keeps it. A
+        webhook message signed for *address* takes its text with it
+        (``webhook_wake_inbox_boot.texts_gone``)."""
+        from kiro_crew.channel_host import wake_rights
+        from kiro_crew.dashboard import webhook_wake_inbox_boot
+
         dropped = 0
         after: str | None = None
         while True:
@@ -342,6 +351,13 @@ class BotInbox(NoQuietTime):
             await asyncio.to_thread(
                 port.ack, delivery_id=lease["delivery_id"], lease=lease["lease"]
             )
+            event = lease["event"]
+            if (
+                address
+                and event.get("type") == webhook_wake_inbox_boot.EVENT_TYPE
+                and (await asyncio.to_thread(wake_rights.event_follows, address, event) is not None)
+            ):
+                await webhook_wake_inbox_boot.texts_gone([str(event["id"])])
             dropped += 1
         try:
             await asyncio.to_thread(port.forget, address=box)
@@ -359,6 +375,16 @@ class BotInbox(NoQuietTime):
         from kiro_crew.channel_host.wake_receiver import row_meta, wake_line
 
         event = message.event
+        from kiro_crew.dashboard import webhook_wake_inbox_boot
+
+        if await webhook_wake_inbox_boot.takes(thread.inbox, event):
+            # A webhook message to this Bot: handed over as the webhook path does.
+            from kiro_crew.dashboard import webhook_wake_inbox
+
+            slug = slug_in(thread.inbox) or ""
+            return await webhook_wake_inbox.receive_bot(
+                thread.tab, slug, message, history=thread.history
+            )
         signed = await asyncio.to_thread(wake_rights.event_follows, thread.inbox, event)
         if signed is None and not await asyncio.to_thread(wake_rights.key_readable):
             self._no_key()

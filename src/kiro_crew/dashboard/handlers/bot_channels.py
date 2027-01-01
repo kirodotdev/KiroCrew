@@ -114,7 +114,7 @@ def _payload(cfg: KiroCrewConfig, slug: str, bot: str) -> dict[str, Any]:
         host_running,
         server_listening,
     )
-    from kiro_crew.channel_host.host import proves_live
+    from kiro_crew.channel_host.proof_channel import proves_live
     from kiro_crew.config.paths import data_home
     from kiro_crew.dashboard.slack_shared_access import bot_sender_views
 

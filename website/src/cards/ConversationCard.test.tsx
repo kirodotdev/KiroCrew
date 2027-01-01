@@ -1001,10 +1001,10 @@ describe('change card', () => {
   })
 
   it('keeps a widening card disabled until the risk is acknowledged', async () => {
-    pending = [card({ kind: 'trust.app', risk: 'widen' })]
+    pending = [card({ kind: 'trust.app', risk: 'widen', params: { name: 'radar' } })]
     renderCards()
     const apply = await screen.findByTestId('change-card-apply') as HTMLButtonElement
-    expect(screen.getByTestId('change-card-risk').textContent).toContain(L('risk_widen'))
+    expect(screen.getByTestId('change-card-risk').textContent).toContain(L('risk_trust_app_ack', { name: 'radar' }))
     expect(apply.disabled).toBe(true)
     fireEvent.click(apply)
     expect(stepCalls()).toHaveLength(0)

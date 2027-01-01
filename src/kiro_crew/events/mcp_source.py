@@ -1300,8 +1300,8 @@ class McpSource(WatchRows):
         self._checked.pop(row["id"], None)
         self._audited.pop(row["id"], None)
         self._drained.pop(row["id"], None)
-        if source_kind(row) == SOURCE_WATCH and not _terminal(row):
-            await self._watch_ended(row)
+        if source_kind(row) == SOURCE_WATCH:  # An ended one's view lets go of it too.
+            await (self._watch_changed(row["id"]) if _terminal(row) else self._watch_ended(row))
 
     # -- what the holders hand over (``EventListener``) --------------------
 

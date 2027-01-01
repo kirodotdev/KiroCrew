@@ -265,16 +265,26 @@ def by_id(svc: AutoNudgeService, loop_id: str) -> Bridge | None:
     return next((bridge for bridge in svc._bridges if bridge.by_id(loop_id) is not None), None)
 
 
+def holds_slot(bridge: Bridge) -> bool:
+    """Whether *bridge*'s loop takes its chat's one place, so an old-engine arm there is
+    refused or replaces it. A bridge says no with ``holds_slot = False``
+    (``event_bridge.EventBridge``: a watch on MCP events sits beside any loop)."""
+    return bool(getattr(bridge, "holds_slot", True))
+
+
 def by_slot(svc: AutoNudgeService, slot_key: str) -> Bridge | None:
-    """The bridge whose loop drives *slot_key*; None when *svc* has one there."""
+    """The bridge whose loop holds *slot_key*'s place; None when *svc* has one there. A
+    bridge whose loop holds no place (:func:`holds_slot`) is never the answer, so a
+    slot's writers and producers never reach it."""
     if not svc._bridges or own_by_slot(svc, slot_key) is not None:
         return None
-    return next((bridge for bridge in svc._bridges if bridge.by_slot(slot_key) is not None), None)
+    holding = (b for b in svc._bridges if holds_slot(b))
+    return next((bridge for bridge in holding if bridge.by_slot(slot_key) is not None), None)
 
 
 def view_by_slot(svc: AutoNudgeService, slot_key: str) -> NudgeLoop | None:
-    """The bridge loop that drives *slot_key*, for an entry point that would otherwise read
-    *svc*'s own store alone; None when *svc* has one there."""
+    """The bridge loop that holds *slot_key*'s place, for an entry point that would
+    otherwise read *svc*'s own store alone; None when *svc* has one there."""
     bridge = by_slot(svc, slot_key)
     return bridge.by_slot(slot_key) if bridge is not None else None
 
@@ -327,7 +337,10 @@ async def update(
         not expect_fingerprint or view.goal_token != expect_fingerprint
     ):
         raise AutoNudgeStaleBaseline(loop_id)
-    if patch.get("judge") is not None or str(patch.get("watch") or "").strip():
+    takes_judge = bool(getattr(bridge, "takes_judge", False))
+    if (patch.get("judge") is not None and not takes_judge) or str(
+        patch.get("watch") or ""
+    ).strip():
         raise ValueError("this loop takes no judge and no watch")
     # Taken again under the loop's own edit lock, so two editors of one read cannot both
     # write.

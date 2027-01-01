@@ -2208,6 +2208,15 @@
       "guidable": true
     },
     {
+      "id": "developer.keep-waiting-messages-with-the-chat-s-scheduled-wake-ups",
+      "label": "Keep waiting messages with the chat's scheduled wake-ups",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.webhook_wake_inbox",
+      "configKey": "channel_servers.webhook_wake_inbox",
+      "searchWords": "webhook wake inbox, webhook messages through the chat inbox, webhook messages with schedules",
+      "guidable": true
+    },
+    {
       "id": "developer.kiro-agent-sub-agents",
       "label": "Kiro Agent sub-agents",
       "tab": "developer",

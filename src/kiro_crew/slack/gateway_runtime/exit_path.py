@@ -461,6 +461,9 @@ async def _stop_services_and_sessions(
     webhook_inbox = sys.modules.get("kiro_crew.dashboard.webhook_inbox")
     if webhook_inbox is not None:
         await webhook_inbox.stop_webhook_inbox()
+    wake_webhooks = sys.modules.get("kiro_crew.dashboard.webhook_wake_inbox")
+    if wake_webhooks is not None:
+        await wake_webhooks.stop_webhook_wake_inbox()
 
     # Stop the pooled MCP gateway broker + its backends. gatewayd is
     # spawned with start_new_session (and no PR_SET_PDEATHSIG), so it and its
