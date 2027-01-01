@@ -1035,6 +1035,9 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.platform.bootstrap", "bootstrap_context"),
         ("kiro_crew.acp.harness.kas", "KasHarness._bundle_spawn_plan"),
         ("kiro_crew.agent_sdk.kas_bundle", "engine_edits_line"),
+        ("kiro_crew.context_assembly.replay", "_partial_turn_output"),
+        ("kiro_crew.dashboard.chat_turn.prompt_assembly", "_turn_build_prompt"),
+        ("kiro_crew.task_executor", "execute_task"),
     }
 )
 
