@@ -7250,9 +7250,9 @@ monkeypatch.setattr(what_changed, "WAIT_SECS", 0)
 ```
 
 Measured on an eight-vCPU Linux host, `-n0` with `--cov --cov-branch`, three runs
-each, call time: the per-tool `tools/list` sum took 75 s and about 2 s once it
+each, call time: the per-tool `tools/list` sum took 75 s, and 1.6 s once it
 listed each server once; one case of the unchanging-tree click test took 81 s and
-about 4 s with the wait at zero.
+about 3 s with the wait at zero.
 
 ### Verify an optimization did not weaken the test
 
