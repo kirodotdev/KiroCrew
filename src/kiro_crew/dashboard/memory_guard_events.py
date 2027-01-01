@@ -73,6 +73,9 @@ def wire_memory_guard(self: DashboardState) -> None:
         notifier.kernel_oom = lambda kills, unnamed: session_memory_guard_oom.request(
             sessions, kills, unnamed
         )
+        guard_state = getattr(sessions, "_memory_guard", None)
+        if guard_state is not None:
+            guard_state.fall_continues = notifier.fall_continues
         notifier.guard_inputs = lambda status: _publish_guard_inputs(sessions, status)
         notifier.pressure_recycle = lambda status, armed, stall, guard: (
             session_pressure_recycle.observe(

@@ -11,6 +11,7 @@ sample until wired. Every reading is injected.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -79,6 +80,21 @@ def test_a_fall_signal_samples_now_and_hands_the_guard_the_rate_once() -> None:
 
     asyncio.run(scenario())
     assert calls == [("fall", 4.5)]
+
+
+def test_fall_continues_reads_the_watch_and_is_true_without_one() -> None:
+    notifier, _calls = _notifier([], [0.0])
+    assert notifier.fall_continues() is True
+    rearmed: list[bool] = []
+    watch = SimpleNamespace(levelled_off=False, rearm=lambda: rearmed.append(True))
+    notifier._fall_watch = watch  # type: ignore[assignment]
+    assert notifier.fall_continues() is True
+    assert rearmed == []
+    # Levelled off: the guard stops nothing and the watch is re-armed, so a fall
+    # that resumes signals at its next reading.
+    watch.levelled_off = True
+    assert notifier.fall_continues() is False
+    assert rearmed == [True]
 
 
 def test_critical_wins_over_a_fall() -> None:
