@@ -75,16 +75,21 @@ def _rate_since(readings: "deque[tuple[float, float]]", secs: float) -> float:
 def fall_rate_gb_per_sec(readings: "deque[tuple[float, float]]") -> float | None:
     """The fall in GB/s over *readings* ``(clock, free GB)``, or None.
 
-    The faster of the average over the window and the last :data:`RECENT_SECS`.
-    None until the readings span most of :data:`FALL_WINDOW_SECS`, so one fast step
-    on the first two reads is not a rate.
+    The average over the window, or the last :data:`RECENT_SECS` when they fall
+    faster and the window itself falls at least :data:`FALL_MIN_GB_PER_SEC`: a build
+    that takes back memory one compiler batch just gave up shows no loss over the
+    window, so its two-second step is not a rate. None until the readings span most
+    of :data:`FALL_WINDOW_SECS`, so one fast step on the first two reads is not a rate.
     """
     if len(readings) < 2:
         return None
     t0, t1 = readings[0][0], readings[-1][0]
     if t1 - t0 < FALL_WINDOW_SECS * 0.8:
         return None
-    return max(_rate_since(readings, t1 - t0), _rate_since(readings, RECENT_SECS))
+    window = _rate_since(readings, t1 - t0)
+    if window < FALL_MIN_GB_PER_SEC:
+        return window
+    return max(window, _rate_since(readings, RECENT_SECS))
 
 
 def levelled_off(readings: "deque[tuple[float, float]]", critical_gb: float) -> bool:

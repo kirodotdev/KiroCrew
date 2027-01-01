@@ -1094,8 +1094,10 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
         remember(state, again or [], time.monotonic(), tenants, acp_ids, items, inputs.unheld)
         if state.fall_continues is not None and not state.fall_continues():
             # The fall levelled off during the re-measure: the tree that grew in that
-            # second is not what made free memory fall, so nothing is stopped.
-            state.last_found = False
+            # second is not what made free memory fall, so nothing is stopped. The
+            # pass's trigger is gone, so its verdict stays unknown (None): the idle
+            # pressure recycle acts only on a pass that still held and found nothing.
+            state.last_found = None
             return
         growing = pick_growing(candidates, again or [])
         if growing is None:

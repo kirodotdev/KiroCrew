@@ -173,6 +173,21 @@ def test_a_fall_after_a_flat_spell_reads_its_own_speed() -> None:
     assert mfw.fall_rate_gb_per_sec(readings) == 4.0
 
 
+def test_a_build_taking_back_what_a_compiler_batch_gave_up_signals_nothing() -> None:
+    # Free memory holds at 34 GB, a batch exits (46 GB), the next batch grows back
+    # to 34 GB. The last 2 s fall 6 GB, but the window shows no loss at all.
+    values = [34.0, 34.0, 34.0, 46.0, 46.0, 46.0, 40.0, 34.0]
+    assert _first_fall(values, BIG_HOST) is None
+    readings = _series([(float(t), values[t]) for t in range(2, 8)])
+    assert mfw.fall_rate_gb_per_sec(readings) == 0.0
+    # Once the window starts at the 46 GB peak it reads a fall, but by the time the
+    # guard's pass asks, after its scans, the last 2 s are flat: nothing is stopped.
+    flat = values + [34.0, 34.0, 34.0]
+    later = _series([(float(t), flat[t]) for t in range(5, 11)])
+    assert mfw.verdict(later, None, 0.0, BIG_HOST[1]) is not None
+    assert mfw.levelled_off(later, critical_gb=BIG_HOST[1])
+
+
 def test_levelled_off_needs_a_measured_window_that_stopped_falling() -> None:
     going = _series([(float(t), 50.0 - 3.0 * t) for t in range(6)])  # critical in ~10 s
     assert not mfw.levelled_off(going, critical_gb=6.15)

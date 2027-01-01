@@ -182,7 +182,9 @@ class TestFall:
         asyncio.run(session_memory_guard.pressure_reclaim(manager, _ample(), 3.4, "fall"))
         assert stops == [] and manager.told == []
         assert asked_at == [2]  # asked after the second scan, not before
-        assert manager._memory_guard.last_found is False
+        # Unknown, not "found nothing": the idle pressure recycle must not read a
+        # pass whose trigger went away as leave to reset an idle session.
+        assert manager._memory_guard.last_found is None
 
     def test_a_tree_still_growing_at_the_remeasure_is_stopped(
         self, host: _Host, stops: list[Candidate]

@@ -292,7 +292,9 @@ Three changes make it act before a swapless host thrashes:
      (`FALL_MIN_GB_PER_SEC`, `FALL_WINDOW_SECS`) and, at that rate, reaches
      `agent.resource_critical_gb` within 12 s (`FALL_HORIZON_SECS`). The rate
      is the faster of the 5 s average and the last 2 s (`RECENT_SECS`), so a
-     fall that starts after a flat spell is not averaged down. The next sample
+     fall that starts after a flat spell is not averaged down; the last 2 s
+     count only when the 5 s window itself falls 0.5 GB/s, so a build that
+     takes back what one compiler batch just gave up is no fall. The next sample
      hands the guard the trigger `fall` with the rate, whatever the posture
      reads; `critical` wins over it. At most one `fall` per 5 s
      (`SIGNAL_COOLDOWN_SECS`): the guard pass is single-flight, so the signals
@@ -448,6 +450,8 @@ the last 2 s fell under 0.5 GB/s. With no reading or no watch the answer is
 yes, so a stale watch never lets a runaway go. The fall is the last 5 s and the growth is the next second: when one
 chat's build has levelled off by then, the tree that grew in that second, often
 another chat's small build, is not why memory fell, so nothing is stopped.
+That pass records no verdict (`last_found` stays None), so the idle pressure
+recycle does not read it as a pass that found nothing to stop.
 
 **Shared runtimes.** On a runtime several chats share, the tree's root carries
 the ACP session id of the chat whose shell tool started it, as
