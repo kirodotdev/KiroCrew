@@ -301,16 +301,17 @@ class TestOrdinaryUse(_Shipped):
         asyncio.run(go())
 
     def test_the_next_ordinary_chat_finds_its_engine_running_on_a_small_host(self):
-        """It keeps two engines nobody is on, and a conductor beside the chat and its worker
-        makes three. In whatever order they end, the chats' is one of the two."""
+        """A chat, a conductor, a Bot's chat and a worker have an engine each. In whatever
+        order they end, those of a person's three chats are the ones that stay."""
         self.mp.setattr(runtime_ownership_leases_fabric, "spread_processes", lambda: 2)
-        agents = {_key(1): _CHAT, _key(2): _CONDUCTOR, _key(3): _WORKER}
+        agents = {_key(1): _CHAT, _key(2): _CONDUCTOR, _key(3): _WORKER, _key(5): _BOT_CHAT}
 
         async def go(order: tuple[str, ...]) -> None:
             table = self.new_gateway()
-            table.person_chats = {_key(1), _key(2), _key(4)}.__contains__
+            table.person_chats = {_key(1), _key(2), _key(4), _key(5)}.__contains__
             for key, agent in agents.items():
                 await self.open(agent, key)
+            assert len(self.engines) == len(agents)
             for key in order:
                 await table.release(self.leases[key], keep_spare=True)
             assert await self.open(_CHAT, _key(4)) is self.engines[0], order
@@ -580,6 +581,19 @@ class TestAnAppsAgent(_Shipped):
                 own = await self.open(agent)
                 assert own is not engine and self.shown(agent, own) == theirs
             assert self.shown(agent, await self.told(agent)) == theirs
+
+        asyncio.run(go())
+
+    def test_one_that_reaches_none_of_them_joins_whatever_runs(self):
+        """It uses its own server alone: no list up front says anything of it, so beside a
+        worker or a conductor alone it needs no engine of its own."""
+        agent = self.app_agent(tools=["read", "@srv"], **self._SRV)
+
+        async def go() -> None:
+            for other in (_WORKER, _BOT_WORKER, _CONDUCTOR):
+                self.new_gateway()
+                engine = await self.open(other)
+                assert await self.open(agent) is engine, other
 
         asyncio.run(go())
 

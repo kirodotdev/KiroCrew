@@ -3,11 +3,11 @@
 When the last chat leaves a shared KAS process, the process is started and signed
 in already, and the next chat would wait for a new one to start. So the table
 keeps such processes with no lease on them (:func:`keep`), as many as a burst of
-starts spreads over (``runtime_spread.spread_processes``, ``cpus // 4``): the
-next burst whose compatibility key matches joins them at once instead of starting
-every engine again. Chats whose agents need other tools up front have other keys, so
-past that number one makes room for the newest: background work's before a person's,
-and of two alike the one empty longer. It is killed after
+starts spreads over (``runtime_spread.spread_processes``, ``cpus // 4``) and at least
+:data:`LEAST_SPARES`: the next burst whose compatibility key matches joins them at once
+instead of starting every engine again. Chats whose agents need other tools up front have
+other keys, so past that number one ends: background work's before a person's, and of two
+alike the one empty longer. It is killed after
 :data:`SPARE_IDLE_SECS` with nobody on it, so cold idle still reaches no agent
 process, at gateway shutdown (:func:`kill_spares`), and as soon as the host's free memory
 is at or below main's danger line (:func:`_look_at_memory`, which looks as the first spare is
@@ -32,6 +32,10 @@ logger = logging.getLogger("kiro_crew.runtime_ownership")
 
 #: How long the spare waits for a chat before it is killed.
 SPARE_IDLE_SECS: Final = 600.0
+
+#: The fewest spares the table keeps. A person's ordinary chat, conductor and Bot chat have an
+#: engine each, and a burst on a computer of few processors spreads over two.
+LEAST_SPARES: Final = 3
 
 #: How often the host's memory is looked at while a spare is kept.
 PRESSURE_CHECK_SECS: Final = 5.0
@@ -60,10 +64,11 @@ def _spares(table: RuntimeOwnership) -> list[_Entry]:
 
 
 def _spare_limit() -> int:
-    """How many spares the table keeps: one per process a burst spreads over."""
+    """How many spares the table keeps: one per process a burst spreads over, and no fewer
+    than :data:`LEAST_SPARES`."""
     from kiro_crew import runtime_ownership_leases_fabric
 
-    return runtime_ownership_leases_fabric.spread_processes()
+    return max(LEAST_SPARES, runtime_ownership_leases_fabric.spread_processes())
 
 
 def keep(table: RuntimeOwnership, entry: _Entry) -> bool:

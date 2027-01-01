@@ -278,12 +278,15 @@ asks about none). When the last chat leaves a shared KAS process through the
 provider's ordinary shutdown (`RuntimeOwnership.release(..., keep_spare=True)`), the
 table may keep that process, started and signed in, with no lease
 (`runtime_spare.keep`): the next chat with the same key joins it at once. Up to
-`runtime_spread.spread_processes()` (`cpus // 4`, at least two, whether or not the start-place
-budget is on) are kept, so the next burst of chats joins that many started engines
-instead of starting each again. Past that number the newest stays and another ends: one
-background work used before one a person's chats used, because a person waits for the next
-start, and of two alike the one empty longer. So the next ordinary chat still finds its
-engine running after a conductor and its workers have ended too, in whatever order. One
+`runtime_spread.spread_processes()` (`cpus // 4`, whether or not the start-place budget is
+on) and at least three (`runtime_spare.LEAST_SPARES`) are kept, so the next burst of chats
+joins that many started engines instead of starting each again. Past that number one ends:
+one background work used before one a person's chats used, because a person waits for the
+next start, and of two alike the one empty longer. Background work's own engine therefore
+ends as it empties while a person's engines hold every place. A person's ordinary chat,
+conductor and Bot chat have an engine each, which is why three are kept on a computer of
+few processors too: the next ordinary chat finds its engine running after all of them and
+their workers have ended, in whatever order. One
 closed to joins (a process placed alone is), past its age, dead, not placed by sharing or
 not KAS is never kept, and on Windows neither is one whose key names its folder
 (`runtime_spare._holds_folder`): Windows refuses to delete a running process's current

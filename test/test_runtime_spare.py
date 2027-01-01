@@ -1,8 +1,9 @@
 """Warm spare shared KAS processes wait for the next chats, then die when idle.
 
 The last chat leaving a shared KAS process keeps it (signed in, started) as a
-spare, up to one per process a burst spreads over (``spread_processes``): the next
-chats with the same key join them at once instead of waiting for a start. With nobody on it for ``SPARE_IDLE_SECS`` it is killed, so cold idle
+spare, up to one per process a burst spreads over (``spread_processes``) and at least
+``LEAST_SPARES``: the next chats with the same key join them at once instead of waiting
+for a start. With nobody on it for ``SPARE_IDLE_SECS`` it is killed, so cold idle
 reaches no agent process, and a gateway shutdown kills it and keeps no new one.
 """
 
@@ -86,29 +87,32 @@ async def test_an_idle_spare_is_killed(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("person", [True, False])
+@pytest.mark.parametrize(("burst", "kept"), [(2, 3), (3, 3), (4, 4)])
 async def test_spares_up_to_the_burst_width_are_kept_and_a_plain_release_keeps_none(
-    monkeypatch, person
+    monkeypatch, person, burst, kept
 ):
-    monkeypatch.setattr(rof, "spread_processes", lambda: 2)
+    """A burst on a small computer spreads over two, and three are kept there."""
+    monkeypatch.setattr(rof, "spread_processes", lambda: burst)
     ro.table().person_chats = lambda _key: person
     spawn = runtime_spawner(_Runtime)
-    a = await _place("k1", "dashboard:chat-1-1", spawn)
-    b = await _place("k2", "dashboard:chat-2-1", spawn)
-    c = await _place("k3", "dashboard:chat-3-1", spawn)
-    d = await _place("k4", "dashboard:chat-4-1", spawn)
-    for acq in (a, b, c):
+    plain = await _place("k0", "dashboard:chat-0-1", spawn)
+    first, *rest = [
+        await _place(f"k{n}", f"dashboard:chat-{n}-1", spawn) for n in range(1, kept + 2)
+    ]
+    for acq in (first, *rest):
         assert await ro.table().release(acq.lease, keep_spare=True) is None
-    await finished(a.runtime.killed.wait(), "the end of the spare empty the longest")
-    assert await ro.table().release(d.lease) is d.runtime
-    assert [e.runtime for e in runtime_spare._spares(ro.table())] == [b.runtime, c.runtime]
+    await finished(first.runtime.killed.wait(), "the end of the spare empty the longest")
+    assert await ro.table().release(plain.lease) is plain.runtime
+    spares = [e.runtime for e in runtime_spare._spares(ro.table())]
+    assert spares == [acq.runtime for acq in rest] and len(spares) == kept
 
 
 @pytest.mark.asyncio
 async def test_background_work_never_takes_the_place_of_a_persons_spare(monkeypatch):
     """In whatever order they end: a person waits for the start of their next chat."""
-    monkeypatch.setattr(rof, "spread_processes", lambda: 2)
+    monkeypatch.setattr(rof, "spread_processes", lambda: 3)
     spawn = runtime_spawner(_Runtime)
-    people, work = {"chat-1", "chat-2"}, {"worker-1", "worker-2"}
+    people, work = {"chat-1", "chat-2", "chat-3"}, {"worker-1", "worker-2"}
     for order in itertools.permutations(sorted(people | work)):
         ro._reset_for_tests()
         table = ro.table()
@@ -116,7 +120,9 @@ async def test_background_work_never_takes_the_place_of_a_persons_spare(monkeypa
         placed = [await _place(f"k-{who}", who, spawn) for who in order]
         for acq in placed:
             await table.release(acq.lease, keep_spare=True)
-        assert {e.key for e in runtime_spare._spares(table)} == {"k-chat-1", "k-chat-2"}, order
+        assert {e.key for e in runtime_spare._spares(table)} == {
+            f"k-{who}" for who in people
+        }, order
         await runtime_spare.kill_spares(table)
 
 
