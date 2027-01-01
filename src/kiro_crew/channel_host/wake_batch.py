@@ -39,6 +39,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
+from kiro_crew.channel_host import held_text
 from kiro_crew.portable_events.api import Fault, Port
 from kiro_crew.portable_events.worker import MAX_TRIES, Message, NotNow, Receiver
 
@@ -83,6 +84,8 @@ class Row:
     #: Whether its turn is one like the listed sender's that set it
     #: (``wake_rights.runs_as_listed``): a trust class of its own, never with *trusted*.
     listed: bool = False
+    #: The held text it names, read by this look (``held_text``); None when it names none.
+    held: str | None = field(default=None, repr=False)
 
     @property
     def rights(self) -> tuple[bool, bool]:
@@ -116,8 +119,8 @@ class Row:
 
     @property
     def alone(self) -> bool:
-        """Whether it never shares a turn."""
-        return self.signed is None or self.job
+        """Whether it never shares a turn (nor does a row its own sender hands over)."""
+        return self.signed is None or self.job or held_text.hands_over(self.event)
 
     @property
     def key(self) -> str | None:
@@ -145,7 +148,10 @@ class Row:
         from kiro_crew.channel_host.wake_receiver import wake_line
 
         line = wake_line(
-            Message(self.id, self.sender, self.event), crew=self.trusted or self.listed, now=now
+            Message(self.id, self.sender, self.event),
+            crew=self.trusted or self.listed,
+            now=now,
+            text=self.held,
         )
         return len(line.encode("utf-8")) + len(_SEPARATOR)
 
@@ -663,6 +669,29 @@ class Batcher:
                     self._wakes._retire(self._chat, job)
         return ended, held
 
+    async def _read_held(
+        self, rows: list[Row], ran: set[str]
+    ) -> tuple[list[Row], set[str], set[str]]:
+        """Read the held text of each signed row not already run, once, in one thread
+        (``held_text``): *rows* with the texts on them, the ids whose text is gone (told
+        once, dropped with no turn) and the ids that cannot be read yet (set aside)."""
+        # Only an untrusted wake signed for this chat reads outside text in.
+        asked = [
+            (r.id, r.event)
+            for r in rows
+            if r.signed is not None and not (r.trusted or r.listed) and r.id not in ran
+        ]
+        if not any(held_text.held_of(event) is not None for _id, event in asked):
+            return rows, set(), set()
+        read = await asyncio.to_thread(held_text.read_all, asked, self._chat.inbox)
+        gone = {i for i, got in read.items() if got is held_text.GONE}
+        for row in rows:
+            if row.id in gone:
+                await asyncio.to_thread(held_text.lost, row.event, self._chat.inbox)
+        texts = {i: got for i, got in read.items() if isinstance(got, str)}
+        waits = {i for i, got in read.items() if got is held_text.WAIT}
+        return [replace(r, held=texts.get(r.id)) for r in rows], gone, waits
+
     async def _tell_why(self, port: Port, address: str) -> None:
         """A row put back has no reason: give the first one the refusal that holds it, so the
         inbox's backlog says why it waits."""
@@ -706,6 +735,9 @@ class Batcher:
         ended, held_quiet = self._ended_runs(rows, now)
         unknown |= held_quiet
         ran |= stale | {row.id for row in self._older_runs(rows)} | ended
+        rows, gone, waits = await self._read_held(rows, ran)
+        ran |= gone
+        unknown |= waits
         paused = {
             row.delivery_id: self._wakes.pause_state(self._chat, row.event.get("id"))
             for row in rows
@@ -774,7 +806,12 @@ class Batcher:
         took = turn
         try:
             if len(turn) == 1:
-                answer = await receive(message)
+                # Its held text, read by this look, goes in with it: no second read.
+                given = held_text.given.set({first.id: first.held} if first.held else {})
+                try:
+                    answer = await receive(message)
+                finally:
+                    held_text.given.reset(given)
             else:
                 answer, took = await self._receive_turn(turn, receive, message, address)
         except Exception as exc:  # noqa: BLE001 - one bad row must not hold the rest for ever
@@ -833,7 +870,12 @@ class Batcher:
         crew, listed = turn[0].rights
         ids = tuple(row.id for row in turn)
         lines = [
-            wake_line(Message(row.id, row.sender, row.event), crew=crew or listed, now=now)
+            wake_line(
+                Message(row.id, row.sender, row.event),
+                crew=crew or listed,
+                now=now,
+                text=row.held,
+            )
             for row in turn
         ]
         header = f"[{len(turn)} events waited for this chat, oldest first]"
