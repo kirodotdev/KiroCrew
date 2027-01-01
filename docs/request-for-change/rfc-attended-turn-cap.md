@@ -1,5 +1,6 @@
 ---
 title: Cap how many attended chat turns run at once, at the one dispatch every send and Resume reaches
+summary: "Nothing built; it changes no code. Verified at `d6d40e23a2`: `spawn_guarded_turn` in `src/kiro_crew/dashboard/turn_dispatch.py` sets only the wall-clock ceiling, and `run_background_turn` passes an attended slot straight through `_bg_turn_sema`. Proposes one attended-turn semaphore beside `_bg_turn_sema`, taken in `_run_chat`'s exit guard beside `gate_turn` so every turn producer passes it, held while a turn waits on a person, with a bounded wait that ends in a named message, serves typed sends before bulk Resumes, and is set by `dashboard.max_attended_turns`. Independent of the open [#27512](https://github.com/kirodotdev/KiroCrew/pull/27512). Tracks [#25055](https://github.com/kirodotdev/KiroCrew/issues/25055)."
 status: draft
 author: kirocrew agent session, directed by jeeshofone
 created: 2026-11-02

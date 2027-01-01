@@ -1,5 +1,6 @@
 ---
 title: Crew log wake -- a worker's write pulls the conductor's tick forward
+summary: "Shipped in [#15691](https://github.com/kirodotdev/KiroCrew/pull/15691) (`3ce9ff1963`) on the Phase 3 wake gate of [#12781](https://github.com/kirodotdev/KiroCrew/pull/12781) (`0141ede260`); verified at `ea7e91c8e6`. `conductor_wake.py` subscribes to the `work` fold on the crew-log bus and pulls the bound conductor's armed `work-ledger` loop forward through `AutoNudgeService.fire_now`; the scheduled tick stays as the liveness fallback. The document's other two triggers are retired: the slot close and the turn-complete hook reach no wake, and the bus trigger pushes only for a report whose status is in `work_vocab.WORK_WAKE_STATUSES`, so the tables in its §4 read against the shipped code only for the report trigger. [crew-log-projection](../system-specs/modules/crew-log-projection.md) owns the shipped behaviour"
 status: implemented
 author: Raymond Chen, with kirocrew-lead
 created: 2026-10-01

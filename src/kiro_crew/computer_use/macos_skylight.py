@@ -51,9 +51,9 @@ click-group field. Treat every constant here as observed, not specified.
 
 **Fail-closed, always.** :func:`available` reports which symbols are missing and
 every entry point raises a typed, model-readable refusal when the SPI is not
-usable. A future macOS that removes ``SLEventPostToPid`` must degrade to "this
+usable. A future macOS that removes one of them must degrade to "this
 method is unavailable, use app_post" — never to a crash, and never to a silently
-mis-delivered click.
+mis-delivered click. Only ``SLEventPostToPid`` has a public substitute (:func:`_post_recipe`).
 """
 
 from __future__ import annotations
@@ -325,7 +325,7 @@ class _SkyLightSPI:
             return
 
         missing: list[str] = []
-        self.post_to_pid = _bind(sky, _SYM_POST_TO_PID, None, [c_int32, c_void_p], missing)
+        self.post_to_pid = _bind(sky, _SYM_POST_TO_PID, None, [c_int32, c_void_p], [])
         self.set_int_field = _bind(
             sky, _SYM_SET_INT_FIELD, None, [c_void_p, c_uint32, c_int64], missing
         )
@@ -910,23 +910,19 @@ def _post_recipe(
     *,
     pid: int,
 ) -> None:
-    """Post every event :func:`_built_recipe` built, in order, on both channels.
+    """Post every event :func:`_built_recipe` built, in order, and each of them once.
 
     Through the same poster as every other macOS gesture (``macos_ffi._post_built``),
     so the last up is posted whenever a press is out, and each step settles for its
     own ``delay_after``.
+
+    The public per-pid post is only for a macOS without the private one, never a second one:
+    both reach the app, so it would hear every press twice.
     """
-    libs = macos_ffi._frameworks()
+    post = spi.post_to_pid or macos_ffi._frameworks().cg.CGEventPostToPid
 
     def deliver(_step: SkyClickStep, event: c_void_p) -> None:
-        # BOTH channels, deliberately, and not as a retry: the SkyLight
-        # post is what reaches a hit-testing renderer, while the public
-        # per-pid post preserves plain-AppKit compatibility. Dropping
-        # either makes one class of app stop responding. The second post cannot
-        # raise once the first has posted, since both take only a pid and an event
-        # already built, so this deliver too raises only before its event is posted.
-        spi.post_to_pid(int(pid), event)
-        libs.cg.CGEventPostToPid(c_int32(int(pid)), event)
+        post(int(pid), event)
 
     macos_ffi._post_built(
         built,
@@ -999,13 +995,40 @@ def _begin_synthetic_focus(spi: _SkyLightSPI, *, pid: int, window_id: int) -> bo
     when that cannot be read, for the same reason: the click may then go unnoticed by
     a background renderer, which the refreshed tree shows, while a release of the
     operator's own frontmost app takes their focus away and nothing reports it.
+
+    In front, but with the keyboard in a panel of another app (:func:`_keys_elsewhere`),
+    a renderer drops the click, and the record that it is active is no news to it. So it
+    hears first that it is not. It ends active, as it was, so there is nothing to undo,
+    and the panel keeps the keyboard.
     """
-    if apps_macos.is_frontmost(pid) is not False:
+    front = apps_macos.is_frontmost(pid)
+    if front and _keys_elsewhere(pid):
+        psn = _process_serial_number(spi, pid)
+        _post_activation(spi, psn, activation_record(window_id, focused=False))
+        time.sleep(_DELAY_FOCUS_SETTLE)
+        try:
+            _activate(spi, pid=pid, window_id=window_id)
+        except ComputerUseError:
+            # Not left with the word that it is inactive.
+            _activate(spi, pid=pid, window_id=window_id)
+    if front is not False:
         return False
     if spi.get_front_process is not None:
         _answer_for(spi, pid)
     _activate(spi, pid=pid, window_id=window_id)
     return True
+
+
+def _keys_elsewhere(pid: int) -> bool:
+    """Does another app than *pid* have the keyboard? ``False`` when that cannot be read.
+
+    A panel can take it without its app coming to the front, as Kiro Crew's own does.
+    """
+    with (
+        macos_ffi.ax_system_wide() as everything,
+        macos_ffi.ax_owned_attr(everything, "AXFocusedApplication") as (app, _err),
+    ):
+        return macos_ffi.ax_pid(app) not in (0, int(pid))
 
 
 def _activate(spi: _SkyLightSPI, *, pid: int, window_id: int) -> None:

@@ -2,8 +2,8 @@
 
 ``rfc-bots-learn-when-to-ping``, sections 3.1 to 3.5. ``deliver`` stamps a
 Bot's note that can teach ``learn_bot`` (``dashboard/notification_coordinator.py``),
-and the owner or an admitted teammate answers it Sooner, Later or Not needed in
-the bell. When the last two answered notes from one Bot and one source (the
+and the owner or an admitted teammate answers it Alert me, Show quietly or Hide in
+the bell (stored as ``sooner``, ``later`` and ``not_needed``). When the last two answered notes from one Bot and one source (the
 note's channel) carry the same answer, that pair gets the answer's rule, which
 ``deliver`` applies to the pair's later notes (:func:`apply_rule`):
 

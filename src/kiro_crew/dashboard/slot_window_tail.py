@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import mmap
 import re
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
 from kiro_crew.dashboard import restored_rows
@@ -155,6 +156,55 @@ def read_window_tail(conv_log: ConversationLog, key: str, window: int) -> Window
     if older < 0:
         return None
     return WindowTail(page.messages, page.total, older, counts[0], files)
+
+
+def settles_every_row(meta: Mapping[str, object]) -> bool:
+    """Whether *meta* holds a local-turn marker or held notes, settled against every row."""
+    from kiro_crew.dashboard.slot_persistence.turn_marker import _local_turn_generation
+
+    return bool(_local_turn_generation(meta) or meta.get("deferred_notes"))
+
+
+def restored_tail(
+    conv_log: ConversationLog, key: str, meta: Mapping[str, object], window: int
+) -> restored_rows.RestoredRows | None:
+    """The newest *window* rows of a large chat, as :func:`restored_rows.read` gives rows. BLOCKING.
+
+    For a chain over :data:`TAIL_WINDOW_THRESHOLD_BYTES` only, so opening a long chat
+    parses one window instead of every row it ever wrote; the rows before it are
+    counted as ``skipped``. ``None`` means the caller reads in full: the chain is
+    small, the read refused it (:func:`read_window_tail`), or *meta*, its metadata
+    line, holds a local-turn marker or held notes, which are settled against every
+    on-disk row, the same rule as the startup restore.
+    """
+    if settles_every_row(meta) or chain_bytes(conv_log, key) <= TAIL_WINDOW_THRESHOLD_BYTES:
+        return None
+    tail = read_window_tail(conv_log, key, window)
+    if tail is None:
+        return None
+    return restored_rows.RestoredRows(
+        tail.rows,
+        tail.archived,
+        files=tail.files,
+        skipped=tail.total - len(tail.rows),
+        skipped_durable=tail.older_durable,
+    )
+
+
+#: Newest rows a resume from History keeps as the live window (``_hydrate_slot_from_history``).
+RESUME_WINDOW_ROWS = 500
+
+
+def read_resumed(
+    conv_log: ConversationLog, key: str, meta: Mapping[str, object]
+) -> restored_rows.RestoredRows:
+    """The rows a resume from History hydrates *key* from. BLOCKING.
+
+    The newest window of a large chat (:func:`restored_tail`), else every row
+    (:func:`restored_rows.read`).
+    """
+    tail = restored_tail(conv_log, key, meta, RESUME_WINDOW_ROWS)
+    return tail if tail is not None else restored_rows.read(conv_log, key)
 
 
 def chain_bytes(conv_log: ConversationLog, key: str) -> int:

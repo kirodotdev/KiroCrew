@@ -23,7 +23,8 @@ function relativeDir(full: string, root: string): string {
  *  tree's own paths are the matches the local filter found before the tree was
  *  capped. The server's ranked matches come first, a path both name is listed
  *  once (separators compared in one form, so a Windows backslash result and
- *  the tree's `/` join meet), and the list stops at *limit*, so the "showing
+ *  the tree's `/` join meet, and names composed, as git on a Mac lists them and
+ *  the server's walk does not), and the list stops at *limit*, so the "showing
  *  first N" control still asks the server for the next tier. */
 export function mergeTreeMatches(
   server: Array<{ path: string; name: string }>,
@@ -34,17 +35,17 @@ export function mergeTreeMatches(
 ): Array<{ path: string; name: string; sub: string }> {
   const merged = server.map(m => ({ path: m.path, name: m.name, sub: relativeDir(m.path, serverRoot) }))
   if (!tree) return merged.slice(0, limit)
-  const key = (path: string) => path.replace(/\\/g, '/')
+  const key = (path: string) => path.replace(/\\/g, '/').normalize('NFC')
   const seen = new Set(merged.map(m => key(m.path)))
-  const needle = query.toLowerCase()
+  const needle = query.toLowerCase().normalize('NFC')
   const root = tree.root.replace(/[/\\]+$/, '')
   for (const rel of tree.paths) {
     if (merged.length >= limit) break
-    if (!rel.toLowerCase().includes(needle)) continue
+    if (!rel.toLowerCase().normalize('NFC').includes(needle)) continue
     const path = `${root}/${rel}`
-    const k = key(path)
-    if (seen.has(k)) continue
-    seen.add(k)
+    // Only against the server's rows: the tree lists each path once, so two of its
+    // rows that differ in Unicode form alone are two files.
+    if (seen.has(key(path))) continue
     // Tree paths are POSIX, so only `/` splits them (`relativeDir` would also
     // split a `\` that a POSIX file name may hold).
     const cut = rel.lastIndexOf('/')

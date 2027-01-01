@@ -23,11 +23,15 @@ approved without a card (``dashboard.chat_turn.tool_approval``). Crew owns:
 * **The session value.** Crew holds ``approveForMe`` at ``on`` or ``off``, never
   another value: :func:`settle` writes ``off`` unless the owner allows ``on``
   (:func:`register_owner_check`), when a session opens and before each turn.
+* **What the engine's check reads as the request.** The first
+  :data:`CHECK_READS_CHARS` of a user message, and a chat's first prompt opens with far
+  more context than that. :func:`show_own_words` hands it the person's words.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import Callable, MutableMapping
 from typing import Any
@@ -66,6 +70,12 @@ _FLAG_NO_REASON = "Kiro's safety check flagged this."
 
 #: SEL ``source`` of the rows this module writes.
 SEL_SOURCE = "kas_approve_for_me"
+
+#: The ``_meta.kiro`` key on a prompt whose text the engine's check, its replay and its
+#: own session title use in place of the prompt's. The model still gets the prompt.
+DISPLAY_TEXT_META_KEY = "displayText"
+#: How much of one user message the engine's check reads, from the start, as JSON.
+CHECK_READS_CHARS = 20_000
 
 #: Tool-call ids kept per session; the oldest half is dropped past this.
 _KEPT_MAX = 4096
@@ -164,6 +174,39 @@ def settle_target(current: str | None, *, allowed: bool) -> str | None:
         return None
     target = _ON if allowed else _OFF
     return None if current == target else target
+
+
+def _json_chars(text: str) -> int:
+    """The size of *text* as the engine counts it: a JSON ``user`` line in UTF-16 units."""
+    line = json.dumps({"user": text}, ensure_ascii=False, separators=(",", ":"))
+    return len(line.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def check_reads_whole(text: str) -> bool:
+    """Whether the engine's check reads a user message of *text* to its end."""
+    return _json_chars(text) <= CHECK_READS_CHARS
+
+
+def show_own_words(handle: Any, params: dict[str, Any], words: str) -> None:
+    """Let the engine's check read what the person asked, in *params* of a finished request.
+
+    Only on a KAS prompt (the one with a ``kiro`` meta) while approve-for-me is on, only
+    the *words* the dashboard vouches for (``SegmentedPrompt.own_words``), and only where
+    the check would cut the prompt's own text. A prompt that holds anything but text is
+    left as it is. So are words the check could not read to their end: the part it would
+    miss may take the request back.
+    """
+    kiro = (params.get("_meta") or {}).get("kiro")
+    blocks = params.get("prompt")
+    if not words or not isinstance(kiro, dict) or not isinstance(blocks, list):
+        return
+    if option_value(getattr(handle, "config_options", None)) != _ON:
+        return
+    if any(block.get("type") != "text" for block in blocks):
+        return
+    sent = "\n".join(block["text"] for block in blocks)
+    if check_reads_whole(words) and not check_reads_whole(sent):
+        kiro[DISPLAY_TEXT_META_KEY] = words
 
 
 class ApproveForMeNotOff(RuntimeError):

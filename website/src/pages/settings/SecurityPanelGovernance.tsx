@@ -359,7 +359,6 @@ function PolicyDistributionBlock({ posture, pending }: { posture: GovernanceDist
       <div className="flex items-center gap-1.5">
         <Lock size={11} className="lucide-inline text-muted" />
         <span className="text-[11px] font-semibold uppercase tracking-[.04em] text-muted">{i18nT('pages.settings.securityPanel.distribution_title')}</span>
-        <InfoTip text={i18nT('pages.settings.securityPanel.distribution_tip')} />
       </div>
       <div className="mt-1 flex items-center gap-2 flex-wrap">
         {/* The SCHEME, never the URL — the producer withholds the endpoint because
@@ -512,10 +511,7 @@ export function GovernancePolicyViewer() {
           <div className="flex-1 min-w-0">
             <div className="text-[13px] font-semibold text-text-strong">{i18nT('pages.settings.securityPanel.effective_security_ceiling')}</div>
             <div className="text-[12px] text-muted mt-0.5 leading-relaxed">
-              <Trans
-                i18nKey="pages.settings.securityPanel.strictest_boundary_on_host_surface"
-                components={{ strong: <strong />, file: <code className="font-mono text-[11px]">{i18nT('pages.settings.securityPanel.security_policy_json')}</code> }}
-              />
+              {i18nT('pages.settings.securityPanel.strictest_boundary_on_host_surface')}
             </div>
           </div>
         </div>

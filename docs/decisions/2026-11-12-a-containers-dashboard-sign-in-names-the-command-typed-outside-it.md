@@ -1,5 +1,6 @@
 # A container's dashboard sign-in names the command as typed outside the container
 
+Summary: On a container install, a dashboard tab's sign-in instructions name `docker exec kirocrew kirocrew token` instead of `kirocrew token`; every other install keeps today's text, and the sign-in page served before sign-in keeps the plain command.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-12
 

@@ -1,5 +1,6 @@
 # Update overnight is off by default
 
+Summary: Update overnight (`overnight_update`) is off by default in the gateway, the dashboard and the desktop app: an absent key reads off and only an explicit `true` turns the overnight restart and the desktop background download on (supersedes, in part, the 2026-12-08 entry).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-18
 Supersedes: 2026-12-08-updates-install-overnight-and-never-pop-up.md (in part)

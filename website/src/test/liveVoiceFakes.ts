@@ -35,6 +35,8 @@ export class VoiceSocket extends EventTarget {
 
 /** A piece of sound that cannot be played. */
 export const BROKEN = 'broken'
+/** One that is ready to be played only once `speaker.ready()` says so. */
+export const LATE = 'late'
 
 /** What was handed to the loudspeaker, by name, and how it ends. */
 export const speaker = {
@@ -43,6 +45,7 @@ export const speaker = {
   gain: { value: 1 },
   /** Its clock stands. */
   held: false,
+  ready: () => {},
   /** The oldest piece is heard to its end. */
   next() { speaker.playing[0]?.end() },
   /** All of it is. */
@@ -50,7 +53,7 @@ export const speaker = {
 }
 
 /** The computer's own voice. */
-export const machine = { said: [] as { text: string; lang: string }[], end: () => {} }
+export const machine = { said: [] as { text: string; lang: string }[], end: () => {}, fail: () => {} }
 
 const node = () => ({ connect: vi.fn(), disconnect: vi.fn() })
 
@@ -73,6 +76,7 @@ export function installLiveVoiceFakes() {
     decodeAudioData = async (bytes: ArrayBuffer) => {
       const of = new TextDecoder().decode(bytes)
       if (of === BROKEN) throw new Error('no sound')
+      if (of === LATE) await new Promise<void>(ready => { speaker.ready = ready })
       return { duration: 1, of }
     }
     createBufferSource() {
@@ -90,13 +94,14 @@ export function installLiveVoiceFakes() {
       return source
     }
   })
-  vi.stubGlobal('SpeechSynthesisUtterance', class { lang = ''; onend: null | (() => void) = null; onstart = null; onerror = null; constructor(public text: string) {} })
+  vi.stubGlobal('SpeechSynthesisUtterance', class { lang = ''; onend: null | (() => void) = null; onstart = null; onerror: null | ((ev: { error: string }) => void) = null; constructor(public text: string) {} })
   vi.stubGlobal('speechSynthesis', {
     paused: false,
     cancel: vi.fn(),
-    speak: (u: { text: string; lang: string; onend: null | (() => void) }) => {
+    speak: (u: { text: string; lang: string; onend: null | (() => void); onerror: null | ((ev: { error: string }) => void) }) => {
       machine.said.push({ text: u.text, lang: u.lang })
       machine.end = () => u.onend?.()
+      machine.fail = () => u.onerror?.({ error: 'synthesis-failed' })
     },
   })
 }

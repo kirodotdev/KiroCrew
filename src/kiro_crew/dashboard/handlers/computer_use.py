@@ -1176,6 +1176,7 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
     # computer-use service and (on macOS) the native driver, and this handler
     # module is imported by the handlers package at gateway boot. Keeping the boot
     # path free of that graph matters for a feature that is off by default.
+    from kiro_crew.computer_use import card_control
     from kiro_crew.computer_use.desktop_agent.identity import UNRESOLVED_PREFIX
     from kiro_crew.computer_use.tools import dispatch_tool, refuse_while_stopping
 
@@ -1244,6 +1245,8 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
 
     # Read here, on the loop: a stop and a new prompt may pass a call that waits for a worker.
     turn = driving().turn_of(resolved_session)
+    # So is what a person's yes to it is for, which after its turn is no reading at all.
+    allowed = card_control.release(resolved_session, tool, args, turn)
     # A chat's own call belongs to no run, and needs nothing of the app to dispatch.
     run = ""
     if resolved_session.startswith(SUBAGENT_CONVERSATION_PREFIX):
@@ -1278,6 +1281,7 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
                 agent=resolved_agent,
                 app=resolved_app,
                 attested=attested,
+                allowed=allowed,
                 # ALWAYS False, and deliberately so. No inference from this process
                 # can establish that a human approved THIS call:
                 #

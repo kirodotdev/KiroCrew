@@ -34,6 +34,8 @@ def voice_on(tmp_path, monkeypatch):
     monkeypatch.setattr(h, "config_local_path", lambda: tmp_path / "config.local.json")
     monkeypatch.setattr(h, "_tts_available", lambda **kw: True)
     monkeypatch.setattr(h, "_background_tasks", set())
+    # ``set_orch_cfg`` installs a process-wide config every later Slack read uses.
+    monkeypatch.setattr(h, "_orch_cfg", h._orch_cfg)
     spoken: list[str] = []
 
     async def _capture(slack, channel, reply_ts, text, **kw):

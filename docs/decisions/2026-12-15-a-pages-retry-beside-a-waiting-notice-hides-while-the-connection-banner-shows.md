@@ -1,5 +1,6 @@
 # A page's Retry beside a waiting notice hides while the connection banner shows
 
+Summary: Superseded by the 2026-12-24 read-notice entry. While the connection banner shows, a Retry a page draws beside a notice is hidden for as long as that notice shows only "Waiting for your Crew to answer.", and comes back with its card; outside an outage, and beside a notice that keeps its own card, the page is unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-15
 

@@ -51,11 +51,9 @@ function wecomSpec(): BotChannelSpec {
     },
     secondCredential: {
       label: i18nT('pages.settings.weComPanel.bot_id_label'),
-      description: i18nT('pages.settings.weComPanel.bot_id_description'),
       placeholder: i18nT('pages.settings.weComPanel.bot_id_placeholder'),
     },
     tokenLabel: i18nT('pages.settings.weComPanel.token_label'),
-    tokenDescription: i18nT('pages.settings.weComPanel.token_description'),
     tokenPlaceholder: i18nT('pages.settings.weComPanel.token_placeholder'),
     allowlistDescription: i18nT('pages.settings.weComPanel.allowlist_description'),
     allowlistPlaceholder: 'zhangsan',

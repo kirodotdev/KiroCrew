@@ -1,5 +1,6 @@
 # A Discover card's curator copy reads in the dashboard language when the dashboard knows it
 
+Summary: A featured Discover card's collection title and blurb read in the dashboard language when the dashboard holds a translation for each one's exact published English; otherwise the whole card shows as published; the card's and its dialog's accessible names use the title shown, and the published catalog document does not change.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-23
 

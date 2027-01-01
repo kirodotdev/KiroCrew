@@ -1,5 +1,6 @@
 # Cloud launch offers a stack it has no record of only when it can resume it, and never picks it for you
 
+Summary: When `kirocrew cloud launch` finds stacks it has no record of, it offers one only when it can resume it, names every other one, and never makes a found stack the default; `--yes` keeps none.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-09
 

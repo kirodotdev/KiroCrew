@@ -150,9 +150,11 @@ class KasStartHung(AcpRuntimeError):
         super().__init__(
             said
             or f"This chat could not start: Kiro gave no answer in {after:.0f} s. "
-            "Check that this machine is online and that your Kiro sign-in or API key still "
-            "works, then send again."
+            "Check that this machine is online and your Kiro sign-in or API key works, "
+            "then send again."
         )
+        #: The time that text names, for a card that words it itself; 0 when it says another thing.
+        self.no_answer_secs = 0 if said else round(after)
 
 
 async def unless_hung(

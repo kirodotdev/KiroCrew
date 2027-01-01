@@ -767,6 +767,8 @@ def test_missing_website_packages_fail_closed_on_a_frontend_diff(
 
 def test_a_website_that_cannot_run_leaves_its_minutes_to_the_backend(gate, monkeypatch) -> None:
     """A checkout without npm ci spent half of the budget on specs it then skipped."""
+    # Each plan reads the host's free memory, which moves between the two plans.
+    monkeypatch.setattr(gate, "gate_workers", lambda: 4)
     monkeypatch.setattr(gate, "changed_files", lambda base: ["src/kiro_crew/gateway.py"])
     _related(monkeypatch, gate, {
         "backend": ["test/test_gatewayd_diag.py"],
@@ -784,6 +786,24 @@ def test_a_website_that_cannot_run_leaves_its_minutes_to_the_backend(gate, monke
     gate.build_plan(_args(budget_minutes="5"))
     assert seen[0]["frontend"] > 0 and seen[1]["frontend"] == 0
     assert seen[0]["backend"] == seen[1]["backend"]
+
+
+def test_a_plan_reads_free_memory_once(gate, monkeypatch) -> None:
+    """Free memory moves between reads. A plan that read it for each surface's seconds and
+    again for each cut split the budget on one worker count and cut it on another."""
+    reads: list[int] = []
+    monkeypatch.setattr(
+        importlib.import_module("xdist_budget"),
+        "_host_available_mib",
+        lambda: reads.append(1) or 64 * 1024,
+    )
+    monkeypatch.setattr(gate, "changed_files", lambda base: ["src/kiro_crew/gateway.py"])
+    _related(monkeypatch, gate, {
+        "backend": ["test/test_gatewayd_diag.py"],
+        "frontend": ["src/test/AcpAdapter.defaults.test.ts"],
+    })
+    gate.build_plan(_args())
+    assert len(reads) == 1
 
 
 @pytest.mark.parametrize(

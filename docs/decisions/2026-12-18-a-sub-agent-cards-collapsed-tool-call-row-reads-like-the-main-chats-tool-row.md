@@ -1,5 +1,6 @@
 # A sub-agent card's collapsed tool-call row reads like the main chat's tool row
 
+Summary: A Subagents card's collapsed Tool calls row shows the label the main chat's tool row gives the same call with no purpose, under the same "simplified tool names" setting (`Read handlers/x.ts`, `Run tests` for `cd website && npm test`); with the setting off it keeps the verbatim title, and the hover text and the opened row keep the full title.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-18
 

@@ -105,7 +105,7 @@ export { COMMAND_WRAP }
 /** Longest string split into per-token boxes; past it the text renders as is.
  *  shortcut: a payload this long is a file body, not a command; upgrade only if
  *  long payloads turn out to wrap badly. */
-const TOKEN_BOX_LIMIT = 20_000
+export const TOKEN_BOX_LIMIT = 20_000
 
 /** *text* as given, each run between whitespace in its own inline box, with
  *  hidden characters drawn as their code (`showInvisible`): this is where an

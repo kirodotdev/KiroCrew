@@ -456,6 +456,10 @@ class ComputerUseBackend(abc.ABC):
     #: control may have come on top since.
     point_click_roles: frozenset[str] = frozenset()
 
+    #: True when a point with no control to press by element is posted to the app as an
+    #: event, on the backend's own ``auto`` route. False refuses such a point.
+    posts_points: bool = False
+
     def point_target(
         self,
         app: AppRef,
@@ -800,6 +804,7 @@ def run_launch(
     find_launched: "Callable[[LaunchIdentity], AppRef | None] | None" = None,
     running_unread: "Callable[[LaunchIdentity], str | None] | None" = None,
     launched_unread: "Callable[[LaunchIdentity], str | None] | None" = None,
+    in_front: "Callable[[LaunchIdentity], bool] | None" = None,
     window_timeout: float = LAUNCH_WINDOW_TIMEOUT_SECS,
     window_poll_interval: float = LAUNCH_POLL_INTERVAL_SECS,
 ) -> DriverResult:
@@ -843,6 +848,10 @@ def run_launch(
 
     *launched_unread* asks the same once the wait for a window is over, so that a window that
     may not be driven is not reported as none.
+
+    *in_front* is asked just before the spawn whether that identity already is the app in
+    front, which an app with no window can be. The result carries the answer
+    (``was_front``), so the launch is not then reported as taking the front.
 
     *window_timeout* and *window_poll_interval* bound the post-spawn window wait; they
     default to the production values and exist so tests can shrink the no-window wait.
@@ -914,6 +923,9 @@ def run_launch(
         if refusal:
             return DriverResult(ok=False, text=refusal)
 
+    # Read ahead of the gate: the gate stays the last thing before the spawn, so a stop
+    # pressed during this read still refuses the launch.
+    was_front = in_front is not None and in_front(who)
     structured.gate()
     try:
         spawn(target)
@@ -964,6 +976,7 @@ def run_launch(
     return DriverResult(
         ok=True,
         app=appeared,
+        was_front=was_front,
         text=(LAUNCH_RESULT_OTHER_SPACE if appeared.other_space else LAUNCH_RESULT).format(
             app=name, title=_shown_title(appeared), secs=waited
         ),

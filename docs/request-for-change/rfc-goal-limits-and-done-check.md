@@ -1,5 +1,6 @@
 ---
 title: A Bot's goal gets count-based drift signals, owner-set limits and a done check the owner approves and the Bot cannot change
+summary: "Nothing built; it changes no code. Answers [#37361](https://github.com/kirodotdev/KiroCrew/issues/37361); acceptance requested from a maintainer. Verified at `2041e8681c`: a Bot's goal has no owner-set limit (`concurrency_cap` is written by the conductor's own `work_ledger_record action=goal`), the goal-conductor skill's patrol has no exit tied to a done condition, and the Goals tab shows no spend. The per-Bot worker cap shipped in [#37381](https://github.com/kirodotdev/KiroCrew/pull/37381), merged 2026-11-15 (`bot_worker_cap_reached` in `dashboard/session_control_parts/session_create.py`), its follow-up in [#37538](https://github.com/kirodotdev/KiroCrew/issues/37538); credit attribution is the open RFC [#35488](https://github.com/kirodotdev/KiroCrew/pull/35488)"
 status: draft
 author: kirocrew agent session, directed by the repository owner
 created: 2026-11-15
