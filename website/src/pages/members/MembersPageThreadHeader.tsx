@@ -410,7 +410,7 @@ export function MembersPageThreadHeader({
         <div
           ref={updateLineRef}
           data-testid="member-update-line"
-          className={`fixed left-2 right-2 z-30 empty:hidden ${stackStepsOut ? 'invisible' : ''}`}
+          className={`fixed left-safe-offset-2 right-safe-offset-2 z-30 empty:hidden ${stackStepsOut ? 'invisible' : ''}`}
           style={{ top: updateLineTop }}
         >
           <Suspense fallback={null}>

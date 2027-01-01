@@ -177,30 +177,38 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
     )
   }
 
-  if (variant === 'line') {
-    // The whole label, wrapping rather than cut: the line is as wide as the
-    // phone bar, and its height is part of the transcript's top inset. An
-    // opaque ground, since it lies over the thread's top edge.
-    return (
-      <>
-      {failure && <span role="alert" className="sr-only">{failure}</span>}
-      <button
-        type="button"
-        data-testid="update-pill"
-        className="flex w-full items-center justify-center gap-1.5 min-h-8 px-2.5 py-1 rounded-xl cursor-pointer text-[12px] text-center border border-accent/30 bg-[linear-gradient(var(--accent-subtle),var(--accent-subtle))] bg-bg text-accent shadow-[var(--shadow-float,var(--shadow-lg))] hover:opacity-90 transition-opacity"
-        onClick={openAbout}
-        aria-label={i18nT('components.updatePill.open_update_settings')}
-        // The name says what a tap does; the description says which step the update is at.
-        aria-describedby={statusId}
-      >
-        <span id={statusId} className="flex min-w-0 items-center gap-1.5">{status('min-w-0', 13)}</span>
-        {/* A tap opens a page (Settings › About) and does nothing on its own:
-            the same trailing chevron the identity chip uses for navigation. */}
-        <ChevronRight size={13} className="shrink-0" aria-hidden="true" data-testid="update-line-chevron" />
-      </button>
-      </>
-    )
-  }
+  // `variant="line"`: the whole label, wrapping rather than cut: the line is as
+  // wide as the phone bar, and its height is part of the transcript's top
+  // inset. An opaque ground, since it lies over the thread's top edge. Its name
+  // says what a tap does; its description says which step the update is at.
+  const line = variant === 'line'
+  const button = (
+    <button
+      type="button"
+      data-testid="update-pill"
+      // `showLabel` caps the pill at 88px (icon plus about one word) so a
+      // long label or locale truncates instead of taking the room the phone
+      // Crewmates header needs beside it, even on a 320px bar.
+      className={line
+        ? 'flex w-full items-center justify-center gap-1.5 min-h-8 px-2.5 py-1 rounded-xl cursor-pointer text-[12px] text-center border border-accent/30 bg-[linear-gradient(var(--accent-subtle),var(--accent-subtle))] bg-bg text-accent shadow-[var(--shadow-float,var(--shadow-lg))] hover:opacity-90 transition-opacity'
+        : `flex items-center gap-1.5 h-7 px-2.5 rounded-xl shrink-0 cursor-pointer text-[12px] whitespace-nowrap border border-accent/30 bg-accent-subtle text-accent hover:opacity-90 transition-opacity${showLabel ? ' min-w-0 max-w-[88px]' : ''}`}
+      onClick={openAbout}
+      aria-label={i18nT('components.updatePill.open_update_settings')}
+      aria-describedby={line ? statusId : undefined}
+    >
+      {/* The text label yields at narrow widths (the icon + aria-label carry
+          the meaning) so the pill cannot push the notification control out of
+          a 320px top bar. On desktop the actions group's last collapse rung
+          hides it for the same reason (`tb-drop-update-label`, index.css).
+          With `showLabel` it stays, truncated to the capped pill. */}
+      {line
+        ? <span id={statusId} className="flex min-w-0 items-center gap-1.5">{status('min-w-0', 13)}</span>
+        : status(showLabel ? 'min-w-0 truncate' : 'tb-drop-update-label hidden sm:inline', 13)}
+      {/* The line opens a page (Settings › About) and does nothing on its own:
+          the same trailing chevron the identity chip uses for navigation. */}
+      {line && <ChevronRight size={13} className="shrink-0" aria-hidden="true" data-testid="update-line-chevron" />}
+    </button>
+  )
 
   return (
     <>
@@ -208,26 +216,13 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
         only mounted while it shows, and an inserted status is not read out. */}
     {failure && <span role="alert" className="sr-only">{failure}</span>}
     {/* An in-page hint, not a native `title`: the pill sits in the desktop
-        window's drag band, where a `title` never paints. */}
-    <HoverTip label={showLabel || failure ? label : i18nT('components.updatePill.open_update_settings')}>
-    <button
-      type="button"
-      data-testid="update-pill"
-      // `showLabel` caps the pill at 88px (icon plus about one word) so a
-      // long label or locale truncates instead of taking the room the phone
-      // Crewmates header needs beside it, even on a 320px bar.
-      className={`flex items-center gap-1.5 h-7 px-2.5 rounded-xl shrink-0 cursor-pointer text-[12px] whitespace-nowrap border border-accent/30 bg-accent-subtle text-accent hover:opacity-90 transition-opacity${showLabel ? ' min-w-0 max-w-[88px]' : ''}`}
-      onClick={openAbout}
-      aria-label={i18nT('components.updatePill.open_update_settings')}
-    >
-      {/* The text label yields at narrow widths (the icon + aria-label carry
-          the meaning) so the pill cannot push the notification control out of
-          a 320px top bar. On desktop the actions group's last collapse rung
-          hides it for the same reason (`tb-drop-update-label`, index.css).
-          With `showLabel` it stays, truncated to the capped pill. */}
-      {status(showLabel ? 'min-w-0 truncate' : 'tb-drop-update-label hidden sm:inline', 13)}
-    </button>
-    </HoverTip>
+        window's drag band, where a `title` never paints. The line shows its
+        whole label, so it needs none. */}
+    {line ? button : (
+      <HoverTip label={showLabel || failure ? label : i18nT('components.updatePill.open_update_settings')}>
+        {button}
+      </HoverTip>
+    )}
     </>
   )
 }
