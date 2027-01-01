@@ -8,12 +8,18 @@ events the stand-in read sets, never through a sleep.
 
 from __future__ import annotations
 
+import gc
 import threading
+import weakref
 from typing import Any
 
 from test_mcp_shared import _LoopHarness, _tools_call
 
+from kiro_crew.mcp_shared import drive_deferred
+from kiro_crew.mcp_shared_calls import _StepPool
 from kiro_crew.mcp_tools import artifacts
+from kiro_crew.mcp_tools.artifact_body_read import BodyRead
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 _BOUND_SECS = 30.0
 
@@ -99,3 +105,34 @@ def test_a_revert_cancelled_during_its_read_writes_nothing(monkeypatch) -> None:
     finally:
         read.release.set()
         harness.close()
+
+
+def test_a_read_starts_only_when_the_call_is_first_stepped() -> None:
+    # A call the loop refuses (its parked table full) is never stepped, so it
+    # never holds a reader.
+    reads: list[str] = []
+    parked = BodyRead(lambda: reads.append("read") or "text", lambda text: text)
+    assert parked._future is None
+    parked.cancel()
+    assert reads == []
+    assert drive_deferred(BodyRead(lambda: reads.append("read") or "text", str)) == "text"
+    assert reads == ["read"]
+
+
+def test_an_idle_pool_worker_keeps_no_finished_result() -> None:
+    class _Body:
+        pass
+
+    pool = _StepPool(1, "idle-test")
+    try:
+        future = pool.submit(_Body)
+        kept = weakref.ref(future.result(timeout=FALLBACK_TIMEOUT_SECS))
+        del future
+        # Freed by reference counting alone, not only by a cycle collection.
+        gc.disable()
+        try:
+            wait_until(lambda: kept() is None, timeout=FALLBACK_TIMEOUT_SECS)
+        finally:
+            gc.enable()
+    finally:
+        pool.shutdown()

@@ -322,10 +322,13 @@ class _StepPool:
         __slots__ = ("fut", "fn", "args")
 
         def __init__(self, fn: Callable[..., Any], args: tuple[Any, ...]) -> None:
-            self.fut: "concurrent.futures.Future[Any]" = concurrent.futures.Future()
+            fut: "concurrent.futures.Future[Any]" = concurrent.futures.Future()
+            #: ``None`` once a worker took the item: the future's done callback
+            #: holds the item, so the item must not hold the future back.
+            self.fut: "concurrent.futures.Future[Any] | None" = fut
             self.fn: "Callable[..., Any] | None" = fn
             self.args: tuple[Any, ...] = args
-            self.fut.add_done_callback(self._release_if_cancelled)
+            fut.add_done_callback(self._release_if_cancelled)
 
         def _release_if_cancelled(self, fut: "concurrent.futures.Future[Any]") -> None:
             if fut.cancelled():
@@ -335,8 +338,10 @@ class _StepPool:
     def submit(self, fn: Callable[..., Any], *args: Any) -> "concurrent.futures.Future[Any]":
         """Queue ``fn(*args)``; never starts a thread, so it never raises."""
         item = self._Item(fn, args)
+        fut = item.fut
+        assert fut is not None  # no worker has the item yet
         self._queue.put(item)
-        return item.fut
+        return fut
 
     def _run(self) -> None:
         while True:
@@ -344,14 +349,19 @@ class _StepPool:
             if item is None:
                 return
             fut, fn, args = item.fut, item.fn, item.args
-            if not fut.set_running_or_notify_cancel():
-                continue
-            # Only a cancel clears ``fn``, and a cancelled future never runs.
-            assert fn is not None
-            try:
-                fut.set_result(fn(*args))
-            except BaseException as exc:  # noqa: BLE001 - delivered through the future
-                fut.set_exception(exc)
+            item.fut = None
+            assert fut is not None  # each item is queued once
+            if fut.set_running_or_notify_cancel():
+                # Only a cancel clears ``fn``, and a cancelled future never runs.
+                assert fn is not None
+                try:
+                    fut.set_result(fn(*args))
+                except BaseException as exc:  # noqa: BLE001 - delivered through the future
+                    fut.set_exception(exc)
+            # An idle worker keeps no reference to the call it last ran or its result,
+            # and the item no longer holds the future, so the result is freed once
+            # its last reader drops the future.
+            del item, fut, fn, args
 
     def shutdown(self) -> None:
         """Let every worker exit once the queue ahead of the sentinel drains."""

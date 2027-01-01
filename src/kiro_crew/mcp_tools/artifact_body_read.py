@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextvars
 import threading
 from collections.abc import Callable
+from concurrent.futures import Future
 from typing import Generic, TypeVar
 
 from kiro_crew import mcp_core
@@ -53,8 +54,12 @@ class BodyRead(DeferredTool, Generic[_T]):
 
     def __init__(self, read: Callable[[], _T], finish: Callable[[_T], str]) -> None:
         # The context copy carries the caller identity the dispatcher installed
-        # on the worker, so the read is sent as that caller.
-        self._future = _pool().submit(contextvars.copy_context().run, read)
+        # on the worker, so the read is sent as that caller. The read starts in
+        # the first step, once the loop has admitted the call: a call it refuses
+        # never holds a reader.
+        self._context = contextvars.copy_context()
+        self._read = read
+        self._future: Future[_T] | None = None
         self._finish = finish
         self._next_due = mcp_core.time.monotonic()
 
@@ -62,10 +67,14 @@ class BodyRead(DeferredTool, Generic[_T]):
         return self._next_due
 
     def step(self) -> str | None:
+        if self._future is None:
+            self._future = _pool().submit(self._context.run, self._read)
         if not self._future.done():
             self._next_due = mcp_core.time.monotonic() + POLL_SECS
             return None
-        return self._finish(self._future.result())
+        future, self._future = self._future, None
+        return self._finish(future.result())
 
     def cancel(self) -> None:
-        self._future.cancel()
+        if self._future is not None:
+            self._future.cancel()
