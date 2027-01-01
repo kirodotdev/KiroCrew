@@ -29,10 +29,6 @@ def recent_session_wanted(
         return True
     if folders_only:
         return False
-    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
-
-    if runtime_fabric_on() and meta.get("memory_mode", "persistent") != "persistent":
-        return False  # A start brings back no chat that is off the record.
     return cutoff is None or session.get("modified", 0) >= cutoff
 
 
