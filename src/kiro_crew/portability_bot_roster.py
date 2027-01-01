@@ -676,12 +676,16 @@ def _landed(mc: Path, wrote: Mapping[str, tuple[dict, str, dict, str]]) -> froze
 
 
 def _database_names(directory: Path, member_id: str, store: str) -> bool:
-    """Whether the member database in *directory* names *member_id* and *store*."""
+    """Whether the member database in *directory* names *member_id* and *store*.
+
+    It decides whether an import adopts that store, so it asks for the full check.
+    """
     from kiro_crew.memory_stores import MEMORY_DB_FILE
     from kiro_crew.vector_memory import read_member_database_identity, sqlite3
 
     try:
-        return read_member_database_identity(directory / MEMORY_DB_FILE) == (member_id, store)
+        identity = read_member_database_identity(directory / MEMORY_DB_FILE, full=True)
+        return identity == (member_id, store)
     except (OSError, ValueError, sqlite3.Error):
         return False
 

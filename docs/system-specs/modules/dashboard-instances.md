@@ -1037,7 +1037,7 @@ off until the owner turns it on in Schedule, and a job that already runs the sam
 script keeps its on or off state, with the interval the page gives. A cron job the
 archive carried for such a script goes through the import's cron check with every
 other carried job (`portability_vetting._sanitize_cron_text`, which pauses a job that
-runs a command or script).
+runs a command, a script or an app's own `on_schedule` hook).
 
 A page's `summaries` ([Summary fields run a model only on change](#summary-fields-run-a-model-only-on-change))
 arrive with it the same way. The owner's yes to one does not: the turned-on list is in

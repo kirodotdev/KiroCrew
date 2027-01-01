@@ -510,6 +510,7 @@ _CALLERS = {
     ("member_memory_adopt.py", "_adopt_member_store"): True,
     ("member_memory_backup.py", "_check_database"): True,
     ("member_memory_backup.py", "cancel_pending_restore"): True,
+    ("portability_bot_roster.py", "_database_names"): True,
 }
 
 
