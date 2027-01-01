@@ -9,6 +9,7 @@ check that the answer stays the same when the log cannot be built.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from unittest.mock import MagicMock, patch
 
@@ -147,6 +148,44 @@ async def test_a_regex_denied_permission_request_writes_one_deny_event(
     assert provider.rejected == ["r1"]
     assert [d.get("metadata", {}).get("mechanism") for d in decisions] == ["always_deny"]
     assert audit_rows == ["deny_event"]
+
+
+@pytest.mark.asyncio
+async def test_no_read_of_a_refused_command_holds_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The resolver judges a refused command twice, to enforce and to classify. A long one
+    # takes long each time, and the loop serves every other chat meanwhile.
+    on_loop: list[bool] = []
+    judge = deny_gate._self_protection_floor_hit
+
+    def noting(*args, **kwargs):  # type: ignore[no-untyped-def]
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+        return judge(*args, **kwargs)
+
+    monkeypatch.setattr(deny_gate, "_self_protection_floor_hit", noting)
+    event = LLMEvent(
+        kind=EVENT_PERMISSION_REQUEST,
+        title=_REGEX_DENIED,
+        request_id="r1",
+        tool_kind="other",
+        tool_input=json.dumps({"note": "nothing"}),
+    )
+    provider = _RecordingProvider()
+    approved = await _resolve_permission(
+        provider,  # type: ignore[arg-type]
+        event,
+        ToolApprovalPolicy.AUTO_APPROVE,
+        manager_with_builtins_on(),
+    )
+    assert approved is False
+    assert provider.rejected == ["r1"]
+    assert len(on_loop) >= 2
+    assert not any(on_loop)
 
 
 @pytest.mark.asyncio

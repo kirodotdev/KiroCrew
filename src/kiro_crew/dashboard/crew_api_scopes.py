@@ -305,6 +305,12 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", "/v1/crew/owner/questions"): _own("questions:answer"),
     ("GET", "/v1/crew/owner/questions/{question_id}"): _own("questions:answer"),
     ("POST", "/v1/crew/owner/questions/{question_id}/answer"): _own("questions:answer"),
+    ("GET", "/v1/crew/owner/decision-cards"): _own("decision-cards:answer"),
+    ("GET", "/v1/crew/owner/decision-cards/{card_id}"): _own("decision-cards:answer"),
+    ("GET", "/v1/crew/owner/decision-cards/{card_id}/pictures/{name}"): _own(
+        "decision-cards:answer"
+    ),
+    ("POST", "/v1/crew/owner/decision-cards/{card_id}/answer"): _own("decision-cards:answer"),
     ("GET", "/v1/crew/owner/connectors"): _own("grants:manage"),
     ("GET", "/v1/crew/owner/connectors/{client_id}"): _own("grants:manage"),
     ("GET", "/v1/crew/owner/bundles"): _own("grants:manage"),

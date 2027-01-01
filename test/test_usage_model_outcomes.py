@@ -183,3 +183,51 @@ def test_loading_the_cli_commands_facade_does_not_load_the_view_module(tmp_path)
     )
     assert res.returncode == 0, res.stderr
     assert res.stdout.strip() == "False"
+
+
+#: The figure cells of one clean run with one credit, as the models view prints them.
+_ONE_RUN = "     1      1        0      0     1.00       1.00       -"
+
+
+def _one_stored_model(home, capsys, stored: str) -> tuple[list[str], list[str]]:
+    """The models view's lines, and the JSON's model names, for one run of model *stored*."""
+    (home / f"{FROZEN_LOCAL.date().isoformat()}.jsonl").write_text(
+        json.dumps(_row(stored, "subagent:n1", 1, "end_turn", credits=1.0)) + "\n",
+        encoding="utf-8",
+    )
+    lines = _run(capsys, "--days", "1", "models").splitlines()
+    out = json.loads(_run(capsys, "--days", "1", "models", "--json"))
+    return lines, [row["model"] for row in out["rows"]]
+
+
+@pytest.mark.parametrize(
+    ("stored", "shown"),
+    [
+        ("line\nbreak", "line\\x0abreak"),
+        ("esc\x1b[31mred\x1b[0m", "escred"),
+        ("two\ttab\tstops", "two\\x09tab\\x09stops"),
+        ("esc\x1b\tstop", "esc\\x09stop"),
+        ("\x1b[31m", ""),
+    ],
+    ids=["line_break", "escape_sequence", "tab", "escape_before_tab", "only_an_escape"],
+)
+def test_the_models_view_prints_a_stored_model_name_on_one_safe_line(home, capsys, stored, shown):
+    """The model cell goes through ``safe_terminal_line`` and then shows a tab as ``\\x09``; the
+    effort, kind and tier cells read only a level shape or a closed list, so a row cannot
+    store a control code there."""
+    lines, models = _one_stored_model(home, capsys, stored)
+
+    assert not any("\x1b" in line or "\t" in line for line in lines)
+    assert lines[2:] == [shown.ljust(len("Model")) + _ONE_RUN]
+    assert models == [stored]
+
+
+@pytest.mark.parametrize(
+    "stored", ["   ", "  spaces at both ends  "], ids=["only_spaces", "edge_spaces"]
+)
+def test_the_models_view_keeps_the_spaces_of_a_stored_model_name(home, capsys, stored):
+    """Only an empty model reads as unattributed, and a stored name keeps its own spaces."""
+    lines, models = _one_stored_model(home, capsys, stored)
+
+    assert lines[2:] == [stored.ljust(len("Model")) + _ONE_RUN]
+    assert models == [stored]

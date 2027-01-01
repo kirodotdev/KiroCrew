@@ -1514,6 +1514,7 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.history_files import damaged_segment_header  # noqa: F401
+    from kiro_crew.owner_only_files import SQLITE_SIDECAR_SUFFIXES  # noqa: F401
     from kiro_crew.portability_archive import (  # noqa: F401
         _DASHBOARD_STEM_PREFIX,
         _DRIVE_PREFIX,
@@ -1542,6 +1543,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _add_session_from_fd,
         _backup_sqlite,
         _chat_companions,
+        _checked_database,
+        _database_below,
         _keep_for_export,
         _keep_store_for_export,
         _manifest_entry_size,
@@ -1549,11 +1552,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _open_contained_file,
         _open_verified,
         _plan_sessions,
+        _same_entry,
         _session_candidates,
         _session_manifest_base,
         _SessionOrder,
         _set_up_here,
         _sqlite_logical_size,
+        _unverified,
         _wal_checkpoint,
         _walk_contained,
         _walk_pinned,
@@ -1584,4 +1589,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _publish_staged_cron_store,
         _read_staged_store_bytes,
         _sanitize_cron_text,
+    )
+    from kiro_crew.snapshot import (  # noqa: F401
+        PRODUCT_TREE_DATABASES,
+        _chain_is_link_free,
+        is_product_tree_database,
     )

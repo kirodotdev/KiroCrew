@@ -296,6 +296,8 @@ _SETTING_ORDER: dict[str, tuple[Any, ...]] = {
     # On (with channel_servers.webhook_inbox on too), a webhook message for a chat or Bot
     # waits on disk in the chat's inbox and runs after a restart, with no one watching.
     "channel_servers.webhook_wake_inbox": (False, True),
+    # On, a schedule's time missed just before a start still wakes its chat, late.
+    "channel_servers.missed_minute_at_start": (False, True),
     # How many live sessions one creator may hold: a higher number lets an agent
     # that opens sessions hold more of them without asking.
     "session.max_per_creator": tuple(range(MAX_PER_CREATOR_MIN, MAX_PER_CREATOR_MAX + 1)),

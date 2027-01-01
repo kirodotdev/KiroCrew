@@ -76,7 +76,15 @@ def memory_mode_from_header_line(first_line: bytes) -> str | None:
         return None
     if not isinstance(data, dict) or data.get("_type") != "metadata":
         return None
-    mode = data.get("memory_mode")
+    return header_memory_mode(data.get("memory_mode"))
+
+
+def header_memory_mode(mode: object) -> str | None:
+    """A header's ``memory_mode`` value read by the rules of :func:`memory_mode_from_header_line`.
+
+    Unlike that function it does not see the line itself: a first line that parses
+    but is not a metadata object reaches here as an absent mode (persistent).
+    """
     if mode is None:
         return "persistent"
     if not isinstance(mode, str):

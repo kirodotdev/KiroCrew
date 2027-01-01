@@ -328,7 +328,17 @@ def _chain_is_link_free(root: Path, rel_parts: tuple[str, ...]) -> bool:
     if not pinned_fs.supports_pinned_walk():
         return True
     try:
-        fd = pinned_fs.open_dir_pinned(root, what="database source root")
+        try:
+            # A folder above *root* may allow passing through but not listing (a 0711 `/home`).
+            fd = pinned_fs.open_dir_pinned(root, what="database source root", traverse_only=True)
+        except PermissionError:
+            # macOS has no `O_PATH`, so such a folder refuses the pinned walk there. Its
+            # `O_NOFOLLOW_ANY` opens *root* by name and refuses a link anywhere on that path,
+            # so *root* is used as given, never resolved again. Elsewhere the refusal stands.
+            no_link_at_all = getattr(os, "O_NOFOLLOW_ANY", 0)
+            if not no_link_at_all:
+                return False
+            fd = os.open(root, _dir_flags_nofollow() & ~os.O_NOFOLLOW | no_link_at_all)
     except OSError:
         # Gone or unopenable, like an intermediate component below: unverifiable. A root lost
         # to a concurrent rename arrives as `FileNotFoundError`, which `_build_snapshot`'s try

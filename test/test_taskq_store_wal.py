@@ -82,3 +82,39 @@ def test_every_store_on_a_file_whose_wal_was_deleted_reopens_and_keeps_its_commi
     finally:
         for store in stores:
             store.close()
+
+
+_DOCTOR_OPEN_AND_CLOSE = (
+    "import sys\n"
+    "from pathlib import Path\n"
+    "from kiro_crew.taskq.store import TaskStore\n"
+    "store = TaskStore(Path(sys.argv[1]), network_fs=False, diagnostic=True)\n"
+    "store.open()\n"
+    "store.close()\n"
+)
+
+
+def test_another_process_close_keeps_the_wal_a_lockless_gateway_writes_through(
+    tmp_path: Path,
+) -> None:
+    """``kirocrew doctor`` opens and closes the live file through this same class."""
+    db = tmp_path / "tasks" / "tasks.db"
+    store = TaskStore(db, network_fs=False).open()
+    try:
+        store.accept([_rec("before")])
+        held = os.stat(f"{db}-wal").st_ino
+        for name in (db, f"{db}-shm"):
+            with open(name, "rb"):  # closing any descriptor drops this process's locks
+                pass
+        subprocess.run(
+            [sys.executable, "-c", _DOCTOR_OPEN_AND_CLOSE, str(db)],
+            check=True,
+            cwd=tmp_path,
+            timeout=default_timeout(),
+        )
+        assert os.path.exists(f"{db}-wal"), "the other process deleted the live -wal"
+        assert os.stat(f"{db}-wal").st_ino == held
+        store.accept([_rec("after")])
+        assert _ids_the_next_start_reads(db) == {"before", "after"}
+    finally:
+        store.close()

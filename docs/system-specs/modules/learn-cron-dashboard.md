@@ -849,12 +849,27 @@ verdict. The delete re-checks that in its own UPDATE
 person's same-body re-save while the verdict runs keeps the row. A verdict deletes only
 when the whole reply is one JSON object, bare or alone in one plain or `json` Markdown
 fence (any text around it, such as a closing `KEEP`, keeps the candidate), with exactly the
-keys `verdict`, `situation` (the one both rules cover), `old` and `new` (what each rule
-says to do there), each once, `verdict` exactly `CONTRADICTORY` and the other three
-non-blank strings, blank also when only invisible characters remain, with `old` and `new`
-not the same words once case, spacing, invisible characters and canonical Unicode spellings are folded
-(`_contradiction_verdict`, `_verdict_words`): rules about different situations, or that
-can both be followed, do not contradict, and a bare verdict, the prompt's blank sample
+keys `verdict`, `situation` (the one both rules cover), `old` and `new` (verbatim
+quotes from `OLD` and `NEW` stating what each requires there), each once, `verdict`
+exactly `CONTRADICTORY` and the other three non-blank strings, blank also when only
+invisible characters remain, with `situation` non-empty and outside the placeholder set
+(`_PLACEHOLDER_SITUATIONS`, e.g. `n/a`, `none`, `different situations`) after trimming
+outer Unicode punctuation and paired backticks, `old` and `new` not the same words once
+Markdown list markers, paired prose delimiters, inline code delimiters, paired prose
+emphasis, terminal punctuation, case, spacing, invisible characters and canonical Unicode
+spellings are folded, and `old` and `new` appearing verbatim (after stripping invisible
+characters and normalizing to NFC) on explicit clause/token boundaries in `old_rule` and
+`new_rule` (`_contradiction_verdict`, `_verdict_words`, `_quote_in_rule`).
+An action quoted from inline code retains its underscores and terminal punctuation
+even if the judge omits the backticks. Ambiguous prose and code matches keep the lesson.
+Keep the lesson if the quotes match when only code delimiters are removed, or
+if either literal matches the other normalized action. Repeated punctuation
+can end a prose sentence. Inside inline code only whitespace or the span edge
+delimits an argument, so `main..` cannot be shortened to `main`.
+The judge must include the governing clause and any negation. In unsegmented
+text, a connector such as Thai `ให้` alone does not establish an action boundary.
+Rules about different situations, or that can both be followed, do not contradict,
+and a bare verdict, the prompt's blank sample
 object or any other reply keeps the candidate.
 Each sweep delete pushes the `lessons` refresh frame, so an
 open Memory tab re-reads, and on the default store also raises `lessons.changed`

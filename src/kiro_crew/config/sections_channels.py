@@ -1195,6 +1195,20 @@ class ChannelServersConfig:
             restart=True,
         ),
     )
+    missed_minute_at_start: bool = field(
+        default=False,
+        metadata=_meta(
+            "Send a recurring message missed while Kiro Crew was stopped",
+            "When on, a recurring message a chat scheduled for itself with a cron time (a "
+            "wake-up, from the schedule tool) whose time came in the 10 minutes before the "
+            "gateway started comes once, late; several such times give one message, and one "
+            "due earlier still never comes. A paused or cancelled schedule sends nothing. "
+            "One-time and quiet-time wake-ups already come after a restart. Off (the "
+            "default), one due while the gateway was stopped never comes. Not in an LTS "
+            "build. Takes effect after a restart.",
+            restart=True,
+        ),
+    )
     webhook_wake_inbox: bool = field(
         default=False,
         metadata=_meta(
@@ -1268,6 +1282,7 @@ def build_channel_servers_config(data: dict[str, Any]) -> ChannelServersConfig:
         loops_on_schedule=data.get("loops_on_schedule") is True,
         wake_policy_at_claim=data.get("wake_policy_at_claim") is True,
         webhook_wake_inbox=data.get("webhook_wake_inbox") is True,
+        missed_minute_at_start=data.get("missed_minute_at_start") is True,
         join_waiting_messages=data.get("join_waiting_messages") is True,
         join_waiting_max_messages=SectionReader(ChannelServersConfig, data).read(
             "join_waiting_max_messages",

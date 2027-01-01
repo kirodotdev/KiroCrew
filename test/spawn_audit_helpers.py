@@ -33,6 +33,10 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # config.json, which the operator writes and the agent cannot (a READONLY
         # leaf). No shell, stdin DEVNULL, env built from that same entry.
         "channel_host/host.py::_start",
+        # App snapshot: this interpreter, -P, a fixed program, and the staging folders and
+        # component list the gateway picks; cwd is its private scratch folder, stdin DEVNULL,
+        # no shell. The app names nothing and only gets the redacted copy made afterwards.
+        "apps/host_exports_sdk.py::_snapshot_apart",
         # Embedding child: this interpreter, -P, a fixed module and the gateway's
         # own pid and creation token; requests travel on its pipes as data, never
         # as argv. No agent input reaches the spawn.

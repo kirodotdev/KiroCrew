@@ -2531,6 +2531,7 @@
       "zoom_percent": "%{{percent}}"
     },
     "changeCards": {
+      "card_load_failed": "Bu kart yüklenemedi. Ağ geçidi bağlantısını kontrol edip yeniden deneyin.",
       "added": "Eklendi",
       "addition_from_card": "Bu kartta yalnızca {{name}} için kurulur.",
       "addition_from_gateway": "Bu ağ geçidi bunu zaten çalıştırıyor. Yeni kod gelmez.",
@@ -6039,6 +6040,8 @@
         "trust_turned_off_by_restart_title": "Güven modu yeniden başlatma nedeniyle kapatıldı",
         "turn_limit_body": "Bir {{surface}} konuşması tur üst sınırına ulaştı ve duraklatıldı. Devam etmek için panodan sıfırlayın.",
         "turn_limit_title": "Konuşma duraklatıldı: tur sınırı",
+        "unattended_tasks_on_kas_body": "{{app}} ve diğer uygulamaların gözetimsiz görevleri, Ayarlar → Ajan Altyapısı bölümünde seçilen ajanı değil, Kiro Agent'ı kullanır. Sohbetleriniz seçtiğiniz ajanda kalır.",
+        "unattended_tasks_on_kas_title": "Gözetimsiz uygulama görevleri artık Kiro Agent kullanıyor",
         "cron_deny_refused_title": "{{job}} zamanlanmış görevi reddedildi",
         "cron_deny_refused_offer_body": "{{rule}} kuralı reddetti: {{command}}. İzin vermek için görevde inceleyin.",
         "cron_deny_refused_offer_body_about": "{{rule}} kuralı reddetti: {{command}}. Bu kural hakkında: {{about}}. İzin vermek için görevde inceleyin.",
@@ -21222,6 +21225,8 @@
         "loops_on_schedule_effect": "Kapatmak yalnızca yenilerini değiştirir.",
         "wake_policy_at_claim": "Bekleyen zamanlanmış mesajları yeniden denetle",
         "wake_policy_at_claim_effect": "Açıkken, artık izin verilmeyen bir ileti asla çalışmaz.",
+        "missed_minute_at_start": "{{productName}} durdurulmuşken kaçırılan tekrarlanan mesajı gönder",
+        "missed_minute_at_start_effect": "Açıkken, {{productName}} başlamadan önceki 10 dakikada zamanı gelen bir kez, geç gelir. Kapalıyken atlanır.",
         "failed_to_confirm": "“{{name}}” kaydının yapılıp yapılmadığı doğrulanamadı.",
         "lts_unavailable": "Bu sürümde yok: bu sürüm bunu çalıştırmaz.",
         "lts_saved_on": "Bu sürümde yok: bu sürüm bunu çalıştırmaz. Yine de açık olarak kaydedilmiş durumda; Kapat bu kayıtlı değeri siler.",

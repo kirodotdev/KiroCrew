@@ -2052,6 +2052,25 @@ it keeps; the time lives in cron instead of the inbox store.
   chat's row carries the event id of every signed `kiro.*` event, so a store that hands it over
   again, also after its own 14-day window, starts no second turn. Other senders keep the
   delivery id, as above.
+- **A minute missed at a start.** With `channel_servers.missed_minute_at_start` on (off by
+  default, read from the boot's own record, `dev_switches_at_start`), the engine's first start
+  in a process works out, once, on a worker after the engine has started (so a local schedule
+  reads the host's zone), the latest cron minute of each enabled chat schedule (not a loop, a
+  quiet-time or a stop schedule, nor one of a chat that is gone) that began less than 10 minutes
+  before the gateway's boot and no later than that count, after the job was made, after its last
+  run ended and after it was last turned from off to on (`CronJob.enabled_at`, written in the
+  same save as `enabled` by `_enable_job_locked`, so every route that turns a job on counts), and that the engine's own `is_due` would run at that minute (a backoff, a skip date, a
+  spring-forward minute of the occurrence that already ran)
+  (`scheduling/missed_minutes.py`). That minute is owed for 10 minutes after the boot: the
+  engine's tick asks only whether the job still owes it. With the switch on, every scheduled fire
+  of a chat's cron schedule names its event by the latest matching minute at or before the fire
+  (`scheduled_minute`), so a late tick's catch-up and a later start's owed minute are one event,
+  and the minute is dropped once that event is claimed, found ended, or refused at a scheduled
+  fire. A Run now neither takes nor drops it, refused or not. A schedule whose time changed since
+  the start owes nothing, nor one turned from off to on after it (`Owed.owes` reads the job's
+  `enabled_at`). A kill or a second start in the window sends the same id again, or finds it
+  ended.
+  Off, a first tick catches up no minute and a fire names its event as before.
 - **Run now.** A person's Run now of a schedule (the engine's manual run, `run_trigger ==
   "manual"`, from the nudge popover) is an occurrence of its own: its id ends in the time in
   milliseconds (`manual_occurrence`, at or above `10**11`), which no scheduled occurrence (a

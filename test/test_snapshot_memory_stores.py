@@ -30,7 +30,7 @@ from unittest.mock import patch
 import pytest
 from test_snapshot import _make_snapshot, _setup_fake_kirocrew, unpinnable_argv
 
-from kiro_crew import member_memory_backup, platform_compat, portability
+from kiro_crew import member_memory_backup, platform_compat, portability, portability_stream
 from kiro_crew import snapshot as snap
 from kiro_crew import snapshot_redact as redact
 from kiro_crew.memory import INDEX_DB_FILE
@@ -1276,14 +1276,14 @@ def test_backup_keeps_named_generation_for_the_whole_read(
             blocked.append(True)
 
     if phase == "export":
-        original = portability._backup_sqlite
+        original = portability_stream._copy_database_consistently
 
-        def copy_database(source, output):
+        def copy_database(source, output, **kwargs):
             if source.parent.name == STORE:
                 probe()
-            return original(source, output)
+            return original(source, output, **kwargs)
 
-        monkeypatch.setattr(portability, "_backup_sqlite", copy_database)
+        monkeypatch.setattr(portability_stream, "_copy_database_consistently", copy_database)
         with patch.object(portability, "_mc_dir", return_value=src):
             portability.create_export_zip()
     else:
