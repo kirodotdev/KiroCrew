@@ -303,9 +303,11 @@ class TestADriftedElementIsRefusedWithNothingDone:
     def test_an_unchanged_value_is_not_drift(self, keystone: Path, mac: _Fakes):
         """The fingerprint leaves the value out, as the service's walk did."""
         handles = _read(keystone, mac)
+        _retitle(mac, handles[_SHOWN], "Notes")
+        _dispatch(TOOL_GET_STATE, app=_APP.name, screenshot=False)
         mac.ax.attrs[(handles[_SHOWN], "AXValue")] = mac.new_string("typed meanwhile")
 
-        result = _dispatch(TOOL_CLICK, app=_APP.name, element_index=_shown_index("b5"))
+        result = _dispatch(TOOL_CLICK, app=_APP.name, element_index=_shown_index("Notes"))
 
         assert not result.startswith(ERROR_PREFIX), result
 
@@ -329,8 +331,8 @@ class TestTheDriverRefusesWithTheFact:
 
     @pytest.mark.parametrize(
         ("title", "refused"),
-        [("", True), (" ", True), ("b5", False)],
-        ids=["icon button", "blank title", "titled"],
+        [("", True), (" ", True), ("X", True), ("b5", True), ("Notes", False)],
+        ids=["icon button", "blank title", "a letter", "a letter and a number", "titled"],
     )
     def test_a_changed_description(self, title: str, refused: bool, fakes: _Fakes):
         """An icon button is known by its description alone: Play can be Pause by now."""
@@ -354,6 +356,38 @@ class TestTheDriverRefusesWithTheFact:
                 'AXButton "Play"',
                 'AXButton "Pause"',
             ]
+
+    @pytest.mark.parametrize("title", ["", "X"])
+    @pytest.mark.parametrize("says", ["", "Next"])
+    @pytest.mark.parametrize(
+        ("was", "now", "same"),
+        [
+            ("Preview", "Send", False),
+            ("\u27a4", "Send", False),
+            ("", "Send", False),
+            ("Play", "Play", True),
+            ("0:34", "0:35", True),
+        ],
+    )
+    def test_a_changed_word_on_a_button(
+        self, title: str, says: str, was: str, now: str, same: bool, fakes: _Fakes
+    ):
+        """With no word in its title it is known by what it shows, or else by its description. A
+        clock on it runs on."""
+        handles = _stage(fakes)
+        _retitle(fakes, handles[_SHOWN], title)
+        fakes.ax.attrs[(handles[_SHOWN], "AXDescription")] = fakes.new_string(says)
+        fakes.ax.attrs[(handles[_SHOWN], "AXValue")] = fakes.new_string(was)
+        snap = snapshot_macos.build_snapshot(_APP, _req())
+        rec = next(r for r in snap.elements if r.title == title and r.role == "AXButton")
+        assert rec.value == (was if was.isalpha() else says or was)
+        fakes.ax.attrs[(handles[_SHOWN], "AXValue")] = fakes.new_string(now)
+        fakes.ax.calls.clear()
+
+        result = _VERBS["click"](macos_driver.MacOSBackend(), rec)
+
+        assert result.ok is same
+        assert bool(_acted(fakes, handles)) is same
 
     @pytest.mark.parametrize("now", ["Oil", "Watercolour"])
     def test_an_item_of_a_pages_list(self, now: str, fakes: _Fakes):
@@ -382,6 +416,7 @@ class TestTheDriverRefusesWithTheFact:
         handles = _stage(fakes)
         described = (handles[_SHOWN], "AXDescription")
         _retitle(fakes, handles[_SHOWN], "")
+        fakes.ax.attrs[(handles[_SHOWN], "AXRole")] = fakes.new_string("AXTextArea")
         fakes.ax.attrs[described] = fakes.new_string("Message")
         snap = snapshot_macos.build_snapshot(_APP, _req())
         rec = next(r for r in snap.elements if "Message" in (r.title, r.value))

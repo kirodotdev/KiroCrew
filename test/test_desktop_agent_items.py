@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -11,6 +12,7 @@ from kiro_crew.computer_use.desktop_agent.items import (
     Item,
     is_chat,
     key_waits,
+    on_a_mac,
     presses_focus,
     return_waits,
     waits_for_a_click,
@@ -139,6 +141,21 @@ def test_no_plain_word_takes_an_act_out_of_a_name() -> None:
         for step in range(3):
             before, behind = plain[(at + step) % len(plain)], plain[(7 * at + step) % len(plain)]
             assert never.commits(f"{before} {act} {behind}"), (before, act, behind)
+
+
+def test_each_act_by_itself_begins_with_an_act() -> None:
+    acts = list(filter(never.commits, (*never._HARD, *never._COMMITS, *never._COMMITS_ALONE)))
+    assert len(acts) > 500
+    assert not [act for act in acts if not never.begins_with_an_act(act)]
+    assert not never.begins_with_an_act("Permanently clear all")
+
+
+def test_a_name_begins_with_a_sending_only_where_that_is_its_act() -> None:
+    for name in ("Send", "Comment", "Post a comment", "Nachricht senden", "发送消息", "댓글 게시"):
+        assert never.begins_with_a_sending(name), name
+    for name in ("Delete post", "Delete comment", "Kommentar löschen", "删除评论", "게시물 삭제"):
+        assert never.begins_with_an_act(name) and not never.begins_with_a_sending(name), name
+    assert never.sends("Tap to send") and not never.begins_with_a_sending("Tap to send")
 
 
 def test_each_name_that_is_no_act_holds_for_the_whole_name_only() -> None:
@@ -287,23 +304,43 @@ def test_a_chat_is_known_on_every_platform() -> None:
 
 def test_keys() -> None:
     field, shown = _item("Name", "field"), [_item("New")]
-    for key in ("cmd+q", "cmd+return", "ctrl+enter"):
+    for key in ("cmd+q", "cmd+shift+q", "alt+f4"):
         assert key_waits(key, field, shown), key
     for key in ("cmd+backspace", "command + delete", "ctrl+backspace"):
         assert not key_waits(key, field, shown), "it takes back a word or a line"
-        assert key_waits(key, _item("Notes", "item"), shown) and key_waits(key, None, shown)
+        assert not key_waits(on_a_mac(key), field, shown)
+        assert key_waits(on_a_mac(key), _item("Notes", "item"), shown)
+    assert on_a_mac("Command + Backspace") == "ctrl+delete" and on_a_mac("cmd+n") == "cmd+n"
     for key in ("escape", "down", "cmd+n", "cmd+t", "tab", "backspace", "cmd+z", "space"):
         assert not key_waits(key, field, shown), key
-    assert key_waits("delete", None, shown), "in a list it deletes the entry"
-    for key in ("space", "return"):
-        assert key_waits(key, None, shown, elsewhere=True), "nobody knows what it presses"
-        assert presses_focus(key) and not presses_focus("tab")
+    assert key_waits("delete", None, shown), "it says what it does"
+    assert not key_waits("delete", _item("", "password field"), shown)
+    for key in ("space", "return", "backspace"):
+        assert not key_waits(key, None, shown), "nobody knows what it goes to"
+    assert presses_focus("space") and presses_focus("return") and not presses_focus("tab")
     # As the drivers read a key: its other names, a capital's Shift, and a shortcut is no press.
     assert presses_focus("spacebar") and presses_focus("KeypadEnter") and presses_focus(" ")
     assert not presses_focus("ctrl+enter") and not presses_focus("no such key")
     message = _item("Message", "field")
     assert key_waits("enter", message, []) and not key_waits("shift+enter", message, [])
-    assert key_waits("cmd+D", field, shown) and key_waits("cmd+shift+d", field, shown)
+
+
+@pytest.mark.parametrize("key", ["cmd+return", "ctrl+enter", "cmd+D", "cmd+shift+d"])
+def test_a_shortcut_that_sends_in_some_apps_counts_where_something_can_be_sent(key) -> None:
+    """Elsewhere it starts a line in an editor, or keeps a bookmark in a browser."""
+    text, send = replace(_item("Notes", "text area"), types=True), _item("Send")
+    for beside in ([send], [replace(send, presses=False)]):
+        assert key_waits(key, text, beside) and key_waits(key, None, beside)
+    assert key_waits(key, text, [], chat=True) and key_waits(key, _item("Message", "field"), [])
+    assert not key_waits(key, text, [_item("New"), _item("Delete"), _item("Undo Send")])
+
+
+def test_ctrl_and_return_count_as_return() -> None:
+    """In a form of a page both send it. With Shift or Option it breaks the line."""
+    name, pay = _item("Name", "field"), [_item("Pay now")]
+    for key, asks in (("return", True), ("ctrl+return", True), ("shift+return", False)):
+        assert key_waits(key, name, pay) is asks and not key_waits(key, name, [_item("New")])
+        assert not key_waits(key, _item("Search mail", "field"), pay)
 
 
 def test_every_language_says_what_commits_and_a_draft_is_none() -> None:
