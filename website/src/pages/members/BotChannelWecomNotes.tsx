@@ -45,7 +45,7 @@ export default function BotChannelWecomNotes({ slug, member, name, connection, p
   const refused = connection.bot_id_changed ? [] : connection.refused_senders ?? []
   const previewOff = connection.held === 'preview_off' && !previewOnNow
   if (!refused.length && !previewOff) return null
-  const trustHint = refused.length > 0 && provesLive && canStartTurns(connection)
+  const trustHint = refused.length > 0 && provesLive && previewOnNow && canStartTurns(connection, previewOnNow)
   return (
     <div className="flex flex-col gap-1 px-3.5 pb-3 pl-[58px] text-[12px]" data-testid="bot-channel-wecom-notes">
       {previewOff && (

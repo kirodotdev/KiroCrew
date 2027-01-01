@@ -390,8 +390,10 @@ export default function BotChannelsSection({ slug, member, name, onChooseHarness
           name={name}
           live={live}
           provesLive={read.data?.proves_live === true}
+          previewOnNow={previewOn(editing.kind)}
           kind={editing.kind}
           connection={editing.connection}
+          current={connections.find((c) => c.entry === editing.connection?.entry) ?? editing.connection}
           savedOwnerId={read.data?.saved_owner_id ?? ''}
           relay={slackRelay && editing.kind === 'slack'}
           onClose={() => setEditing(null)}
@@ -552,9 +554,10 @@ function SavedSenders({ senders }: { senders: BotChannelSender[] }) {
 }
 
 /** No one must change the entry or a policy before a message can start a turn. A row
- *  that waits for a restart or a reconnect counts as one that can. */
-export const canStartTurns = (c: BotChannelConnection) =>
-  c.valid && !c.denied && !c.held && !c.refused && !c.bot_id_changed && !c.credentials_rejected
+ *  that waits for a restart or a reconnect counts as one that can, including a
+ *  preview hold once the preview is on now. */
+export const canStartTurns = (c: BotChannelConnection, previewOnNow: boolean) =>
+  c.valid && !c.denied && (!c.held || (c.held === 'preview_off' && previewOnNow)) && !c.refused && !c.bot_id_changed && !c.credentials_rejected
 
 /** WeCom connection *c* as a save of the typed *tokens* leaves it: either one answers
  *  rejected credentials, and a new Bot ID also a changed or already used one. */
@@ -568,15 +571,19 @@ function withTyped(c: BotChannelConnection, tokens: Record<string, string>): Bot
   }
 }
 
-function BotChannelDialog({ slug, member, name, live, provesLive, kind, connection, savedOwnerId, relay, onClose }: {
+function BotChannelDialog({ slug, member, name, live, provesLive, previewOnNow, kind, connection, current, savedOwnerId, relay, onClose }: {
   slug: string
   member: string
   name: string
   /** A channel host runs: a save or a remove applies at once. */
   live: boolean
   provesLive: boolean
+  /** The chat app's preview is on now: a save is refused while it is off. */
+  previewOnNow: boolean
   kind: string
   connection: BotChannelConnection | null
+  /** *connection* as last read: another tab may have changed it since this dialog opened. */
+  current: BotChannelConnection | null
   /** The built-in Slack's saved owner id, offered for the owner field. It is a
    *  member id of the built-in Slack's workspace, which may not be this app's, so
    *  it is never filled in unasked. */
@@ -590,7 +597,7 @@ function BotChannelDialog({ slug, member, name, live, provesLive, kind, connecti
   const form = CHANNEL_FORMS[kind]
   const creating = connection === null
   const [tokens, setTokens] = useState<Record<string, string>>({})
-  const showTrustHint = kind !== 'wecom' || (provesLive && (creating || canStartTurns(withTyped(connection, tokens))))
+  const showTrustHint = kind !== 'wecom' || (provesLive && previewOnNow && (!current || canStartTurns(withTyped(current, tokens), previewOnNow)))
   // Empty on a new connection: the saved owner id is the built-in Slack's, which may
   // not be this app's workspace.
   const [senders, setSenders] = useState((connection?.allow_senders ?? []).join(', '))
