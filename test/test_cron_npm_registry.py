@@ -180,6 +180,18 @@ def test_odd_spacing_quotes_cr_comments_and_duplicates_parse_as_npm_does(
     )
 
 
+def test_second_look_cases_never_copy_a_token(home, scratch, caplog) -> None:
+    digits = "1234567890" * 3
+    npmrc = (
+        "@corp:registry=https://host.example.test/\\${NPM_TOKEN}/\n"
+        f"//digits.example.test/:_authToken='{digits}'\n"
+        f"@d:registry=https://digits.example.test/{digits}/\n"
+        "x='" + "[" * 100_000 + "'\n"
+    )
+    text, _env = _run(home, scratch, npmrc, caplog, env={"NPM_TOKEN": TOKEN})
+    assert text == "" and digits not in text
+
+
 def test_a_section_ends_the_top_level_keys(home, scratch, caplog) -> None:
     text, _env = _run(home, scratch, f"[auth]\nregistry={MIRROR}\n", caplog)
     assert text == ""

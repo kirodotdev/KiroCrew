@@ -76,8 +76,8 @@ _TOKEN_LIKE = re.compile(r"(?=[A-Za-z0-9]*[0-9])(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
-def _unsafe(value: str) -> str | None:
-    """A key or value as npm's ``ini`` parser reads it, or None when it is not text.
+def _unsafe(value: str) -> str:
+    """A key or value as npm's ``ini`` parser reads it.
 
     Quoted: single quotes are stripped, then the text goes through ``JSON.parse`` and is
     kept as it was when that fails. Unquoted: cut at the first unescaped ``;`` or ``#``.
@@ -88,9 +88,11 @@ def _unsafe(value: str) -> str | None:
             value = value[1:-1]
         try:
             parsed = json.loads(value)
-        except ValueError:
+        except (ValueError, RecursionError):
             return value
-        return parsed if isinstance(parsed, str) else None
+        # Not text (an all-digit token parses as a number): keep it as written, so an
+        # auth value is still recognised as one.
+        return parsed if isinstance(parsed, str) else value
     out: list[str] = []
     escaped = False
     for ch in value:
@@ -120,9 +122,7 @@ def _parse(text: str) -> list[tuple[str, str]]:
         key, sep, value = line.partition("=")
         if not sep or not key.strip():
             continue
-        k, v = _unsafe(key), _unsafe(value)
-        if k is not None and v is not None:
-            pairs.append((k, v))
+        pairs.append((_unsafe(key), _unsafe(value)))
     return pairs
 
 
@@ -217,7 +217,11 @@ def registry_lines(text: str, env: Mapping[str, str]) -> list[str]:
             continue
         chosen.pop(key, None)
         expanded = _expand(value, env)
-        if expanded is None or any(ch.isspace() or ord(ch) < 0x20 for ch in expanded):
+        # npm expands the copy again, so an escaped ``\${VAR}`` left in it would turn into
+        # the variable's value in the child: a URL still holding ``${`` is dropped.
+        if expanded is None or "${" in expanded:
+            continue
+        if any(ch.isspace() or ord(ch) < 0x20 for ch in expanded):
             continue
         try:
             parts = urlsplit(expanded)
