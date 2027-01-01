@@ -15,11 +15,10 @@ next send is taken. Any other holder is named to the person and waited for
 from __future__ import annotations
 
 import asyncio
-import logging
 import re
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.acp.abandoned_load_fabric import close_left
+from kiro_crew.acp.abandoned_load_fabric import close_beside
 from kiro_crew.acp.error_frames import raw_error_detail
 from kiro_crew.acp.transport_errors import AcpError
 from kiro_crew.acp.types import ACP_BACKEND_KAS
@@ -29,8 +28,6 @@ from kiro_crew.taskq.dependency import KIND_DEPENDENCY_UNAVAILABLE, DependencySi
 
 if TYPE_CHECKING:
     from kiro_crew.acp.session_handle import AcpSessionHandle
-
-logger = logging.getLogger("kiro_crew.acp.runtime")
 
 ERROR_TYPE = "SessionHeldElsewhereError"
 
@@ -52,7 +49,9 @@ class SessionHeldElsewhere(AcpError):
 
     held_elsewhere = True
 
-    def __init__(self, session_id: str, holder: str, error: dict[str, Any]) -> None:
+    def __init__(
+        self, session_id: str, holder: str, error: dict[str, Any], *, closing: bool = False
+    ) -> None:
         code = error.get("code")
         super().__init__(
             f"This chat is open in another program{holder}, and only one program at a time "
@@ -63,6 +62,9 @@ class SessionHeldElsewhere(AcpError):
         )
         #: ``" (node, pid 4242)"``, ``" (pid 4242)"`` or ``""``: the same in every language.
         self.holder = holder
+        #: Whether an engine of this gateway is closing it there. Then there is nobody to
+        #: name, and a later send is taken.
+        self.closing = closing
         self.raw_detail = raw_error_detail(error)
         self.connection_failure, self.throttle, self.server_error = True, False, False
         # Without a scope of its own it would hold back every session of the provider.
@@ -83,23 +85,27 @@ async def raise_if_held(handle: AcpSessionHandle, error: Any) -> None:
     if held is None or stats.text_chunks or stats.thinking_chunks or stats.tool_calls:
         return
     name, pid = held["name"], held["pid"]
-    if pid:
-        await _close_there(handle, int(pid))
+    closing = pid is not None and await _close_there(handle, int(pid))
     holder = f" ({name + ', ' if name else ''}pid {pid})" if pid else ""
-    logger.info("session %s is held by another program%s", handle.session_id, holder)
-    raise SessionHeldElsewhere(handle.session_id, holder, error)
+    raise SessionHeldElsewhere(handle.session_id, holder, error, closing=closing)
 
 
-async def _close_there(handle: AcpSessionHandle, pid: int) -> None:
-    """Close the session on the engine of this gateway that *pid* belongs to, if it is one.
+async def _close_there(handle: AcpSessionHandle, pid: int) -> bool:
+    """Start closing the session on the engine of this gateway that *pid* belongs to.
 
     The ownership table knows the sandbox's process, and the engine is below it. A turn
-    that runs there is not cut off: a later send finds it ended.
+    that runs there is not cut off: a later send finds it ended. False when it is none of
+    ours or runs a turn, and when the close asked for at the prompt before this one has
+    ended: a program that engine started is below it too, and no close there frees it.
     """
+    turn = handle._prompt_starts
+    asked, closing = handle.__dict__.get("_asked_to_close", (None, None))
+    if asked == (pid, turn - 1) and closing.done():
+        return False
     try:
         chain = await asyncio.to_thread(process_ancestry, pid)
     except OSError:
-        return  # it ended, or it is not a process of this host
+        return False  # it ended, or it is not a process of this host
     sid = handle.session_id
     for entry in table()._entries:
         engine: Any = entry.runtime
@@ -108,5 +114,7 @@ async def _close_there(handle: AcpSessionHandle, pid: int) -> None:
             and engine is not handle._runtime
             and sid not in engine._turn_active_sessions
         ):
-            await close_left(engine, sid, handle._session_key or "")
-            return
+            closing = close_beside(engine, sid, handle._session_key or "")
+            handle.__dict__["_asked_to_close"] = ((pid, turn), closing)
+            return True
+    return False

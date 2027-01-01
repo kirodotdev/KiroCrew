@@ -17,7 +17,7 @@ from acp_runtime_helpers import _pinned_kiro_cli_version  # noqa: F401
 from acp_runtime_helpers import _make_runtime
 
 import kiro_crew.runtime_ownership as ro
-from kiro_crew.acp import held_elsewhere_fabric
+from kiro_crew.acp import abandoned_load_fabric, held_elsewhere_fabric
 from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.runtime import AcpSessionHandle
 from kiro_crew.acp.types import (
@@ -64,6 +64,9 @@ class _Engines:
         self._monkeypatch = monkeypatch
         self.sent: list[tuple[int, str, str]] = []
         self.answers_close = True
+        #: Unset, an engine keeps a close waiting for its answer.
+        self.close_ends = asyncio.Event()
+        self.close_ends.set()
         #: Each process's parents; a pid that is not here has ended.
         self.parents: dict[int, list[int]] = {}
         monkeypatch.setattr(held_elsewhere_fabric, "process_ancestry", self._ancestry)
@@ -82,8 +85,10 @@ class _Engines:
 
         async def send(method: str, params: dict, timeout: float | None = None) -> dict:
             self.sent.append((pid, method, params["sessionId"]))
-            if method == METHOD_SESSION_CLOSE and not self.answers_close:
-                raise asyncio.TimeoutError
+            if method == METHOD_SESSION_CLOSE:
+                await asyncio.wait_for(self.close_ends.wait(), FALLBACK_TIMEOUT_SECS)
+                if not self.answers_close:
+                    raise asyncio.TimeoutError
             return {}
 
         self._monkeypatch.setattr(runtime, "_send_and_await", send)
@@ -101,6 +106,13 @@ class _Engines:
         """*runtime* is the sandbox process around the engine the refusal names."""
         self.parents[HOLDER_PID] = [runtime.pid, UNALLOCATABLE_PID, 1]
 
+    async def closes_end(self) -> None:
+        """The closes run beside the turn that asked for them."""
+        self.close_ends.set()
+        if closes := set(abandoned_load_fabric._CLOSING.values()):
+            await asyncio.wait(closes, timeout=FALLBACK_TIMEOUT_SECS)
+        assert not abandoned_load_fabric._CLOSING
+
 
 @pytest.fixture
 def engines(monkeypatch):
@@ -109,10 +121,21 @@ def engines(monkeypatch):
     ro._reset_for_tests()
 
 
-async def _prompt(engines: _Engines, error: dict[str, Any], *frames: dict[str, Any]) -> AcpError:
-    """What the turn raises when the engine answers its prompt with *error*."""
+def _chat_session(engines: _Engines) -> AcpSessionHandle:
     handle = AcpSessionHandle(SID, asyncio.Queue(), engines.chat)
     handle._session_key = KEY
+    return handle
+
+
+async def _prompt(
+    engines: _Engines,
+    error: dict[str, Any],
+    *frames: dict[str, Any],
+    session: AcpSessionHandle | None = None,
+) -> AcpError:
+    """What the turn raises when the engine answers its prompt with *error*."""
+    handle = session or _chat_session(engines)
+    handle._prompt_starts += 1
     for frame in frames:
         handle._queue.put_nowait(JsonRpcMessage(method="session/update", params=frame))
     handle._queue.put_nowait(JsonRpcMessage(id=7, error=error))
@@ -238,8 +261,96 @@ async def test_our_own_engine_closes_the_session_it_holds(engines) -> None:
     engines.holds(holder)
 
     exc = await _prompt(engines, _refusal())
+    await engines.closes_end()
 
-    assert exc.held_elsewhere is True
+    assert exc.held_elsewhere is exc.closing is True
+    assert engines.sent == [(holder.pid, METHOD_SESSION_CLOSE, SID)]
+    assert ro.table().resident_engines(KEY) == []
+
+
+@fabric
+@pytest.mark.asyncio
+async def test_the_turn_does_not_wait_for_that_close(engines) -> None:
+    """A Stop in the turn would time out on it, and cost the chat its session and the
+    neighbour its engine. A load of the session there does wait: the close would end it."""
+    await engines.own(holder := engines.engine(2), "dashboard:neighbour")
+    engines.holds(holder)
+    engines.close_ends.clear()
+
+    exc = await asyncio.wait_for(_prompt(engines, _refusal()), FALLBACK_TIMEOUT_SECS)
+    load = asyncio.create_task(abandoned_load_fabric.wait_closed(holder, SID))
+    await asyncio.sleep(0)
+
+    assert exc.closing is True and not load.done()
+    await engines.closes_end()
+    await asyncio.wait_for(load, FALLBACK_TIMEOUT_SECS)
+
+
+@fabric
+@pytest.mark.asyncio
+async def test_a_hold_that_outlives_the_close_is_another_programs(engines) -> None:
+    """A program that engine started is below it too, and no close there ends its hold."""
+    await engines.own(holder := engines.engine(2), "dashboard:neighbour")
+    engines.holds(holder)
+    session = _chat_session(engines)
+
+    told = []
+    for _send in range(3):
+        told.append((await _prompt(engines, _refusal(), session=session)).closing)
+        await engines.closes_end()
+
+    # Asked again after that, for an engine that only answered late.
+    assert told == [True, False, True]
+    assert engines.sent == [(holder.pid, METHOD_SESSION_CLOSE, SID)] * 2
+
+
+@fabric
+@pytest.mark.asyncio
+async def test_a_hold_after_a_prompt_that_was_taken_is_asked_about_anew(engines) -> None:
+    await engines.own(holder := engines.engine(2), "dashboard:neighbour")
+    engines.holds(holder)
+    session = _chat_session(engines)
+
+    assert (await _prompt(engines, _refusal(), session=session)).closing is True
+    await engines.closes_end()
+    session._prompt_starts += 1  # the prompt its engine took
+    assert (await _prompt(engines, _refusal(), session=session)).closing is True
+    await engines.closes_end()
+
+
+@fabric
+@pytest.mark.asyncio
+async def test_another_engine_of_ours_that_took_it_over_is_asked_too(engines) -> None:
+    await engines.own(first := engines.engine(2), "dashboard:neighbour")
+    await engines.own(second := engines.engine(3), "dashboard:third")
+    session = _chat_session(engines)
+
+    told = []
+    for engine, pid in ((first, HOLDER_PID), (second, HOLDER_PID + 1)):
+        engines.parents[pid] = [engine.pid, UNALLOCATABLE_PID, 1]
+        told.append((await _prompt(engines, _refusal(f" (pid {pid})"), session=session)).closing)
+        await engines.closes_end()
+
+    assert told == [True, True]
+    assert [pid for pid, *_ in engines.sent] == [first.pid, second.pid]
+
+
+@fabric
+@pytest.mark.asyncio
+async def test_a_slow_close_is_one_close_and_no_other_programs_hold(engines) -> None:
+    """An engine busy with its other chats may take longer than the ladder's first waits."""
+    await engines.own(holder := engines.engine(2), "dashboard:neighbour")
+    engines.holds(holder)
+    engines.close_ends.clear()
+    session = _chat_session(engines)
+
+    told = []
+    for _send in range(3):
+        told.append((await _prompt(engines, _refusal(), session=session)).closing)
+        await asyncio.sleep(0)
+    await engines.closes_end()
+
+    assert told == [True, True, True]
     assert engines.sent == [(holder.pid, METHOD_SESSION_CLOSE, SID)]
 
 
@@ -249,11 +360,18 @@ async def test_a_turn_that_runs_there_is_not_cut_off(engines) -> None:
     await engines.own(holder := engines.engine(2), "dashboard:neighbour")
     engines.holds(holder)
     holder._turn_active_sessions.add(SID)
+    session = _chat_session(engines)
 
-    exc = await _prompt(engines, _refusal())
+    exc = await _prompt(engines, _refusal(), session=session)
 
-    assert exc.held_elsewhere is True
+    assert exc.held_elsewhere is True and exc.closing is False
     assert engines.sent == []
+
+    # It ended, so the next refusal asks.
+    holder._turn_active_sessions.clear()
+    assert (await _prompt(engines, _refusal(), session=session)).closing is True
+    await engines.closes_end()
+    assert engines.sent == [(holder.pid, METHOD_SESSION_CLOSE, SID)]
 
 
 @fabric
@@ -265,7 +383,7 @@ async def test_the_chats_own_engine_is_never_asked_to_close_it(engines) -> None:
 
     exc = await _prompt(engines, _refusal())
 
-    assert exc.held_elsewhere is True
+    assert exc.held_elsewhere is True and exc.closing is False
     assert engines.sent == []
 
 
@@ -279,7 +397,7 @@ async def test_a_program_that_is_not_ours_is_left_alone(engines, ended) -> None:
 
     exc = await _prompt(engines, _refusal())
 
-    assert exc.held_elsewhere is True
+    assert exc.held_elsewhere is True and exc.closing is False
     assert engines.sent == []
 
 
@@ -293,6 +411,7 @@ async def test_a_close_our_engine_did_not_answer_sends_the_next_start_back_to_it
     engines.answers_close = False
 
     exc = await _prompt(engines, _refusal())
+    await engines.closes_end()
 
     assert exc.held_elsewhere is True
     assert ro.table().resident_engines(KEY) == [holder]

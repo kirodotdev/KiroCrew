@@ -234,14 +234,20 @@ once. With the runtime fabric on, `acp/held_elsewhere_fabric.py` is the one plac
 reads this answer, and it raises `SessionHeldElsewhere`. Off, the engine's sentence ends
 the turn.
 
-When the named process is another engine of this gateway and no turn runs there, the
-session is closed on that engine and the next send is taken. A dashboard chat waits for any
-other holder as it waits for a lost connection (`CONNECTION_RECOVERY_WINDOW_SECS`): it
-sends the message again on the same live session, which reads the newer transcript by
-itself, so nothing is loaded again. A hold ends when its process closes the session or
-ends, or 135 s after that process last renewed it, which is inside the window. One
-`session_held_elsewhere` notice row names the program when the second send is refused too.
-When the window is over, the error card names it, and Resume sends a typed message again.
+When the named process is another engine of this gateway and no turn runs there, that
+engine is asked to close the session, and the first send after the close is taken. The
+close runs beside the turn (`abandoned_load_fabric.close_beside`), so a Stop never waits
+for it. A process that still holds the session after that close is treated as any other
+program: one that the engine started, or an engine that did not answer.
+
+A dashboard chat waits for any other holder as it waits for a lost connection
+(`CONNECTION_RECOVERY_WINDOW_SECS`): it sends the message again on the same live session,
+which reads the newer transcript by itself, so nothing is loaded again. A hold ends when
+its process closes the session or ends, or 135 s after that process last renewed it, which
+is inside the window. One `session_held_elsewhere` notice row names the program when the
+second send is refused too. When the window is over, the error card names it, and Resume
+sends a typed message again.
+
 Neither the chat nor a run nobody watches changes the model or starts a new conversation
 for this error, because the other program would still hold the session. That run
 (`stream_and_collect`) and a channel turn ([messaging](../modules/messaging.md)) send the

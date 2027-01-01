@@ -25,13 +25,14 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("kiro_crew.acp.runtime")
 
-#: Given-up loads, by engine (its ``id``: the task holds the engine) and session id, until
-#: the session one left is closed.
+#: Given-up loads until the session one left is closed, and the closes of
+#: :func:`close_beside`, by engine (its ``id``: the task holds the engine) and session id.
 _CLOSING: dict[tuple[int, str], asyncio.Task[None]] = {}
 
 
 async def wait_closed(runtime: Any, session_id: str) -> None:
-    """Wait until no load of *session_id* that was given up is left on *runtime*."""
+    """Wait until no load of *session_id* that was given up, and no close of it, is left on
+    *runtime*."""
     closing = _CLOSING.get((id(runtime), session_id))
     if closing is not None:
         with cron_wake_fabric.waiting():  # another start's load: no run time
@@ -100,3 +101,15 @@ async def close_left(runtime: Any, session_id: str, session_key: str) -> None:
     finally:
         if not gone:
             close_after_unconfirmed_close(runtime, session_key, session_id)
+
+
+def close_beside(runtime: Any, session_id: str, session_key: str) -> asyncio.Task[None]:
+    """:func:`close_left` beside the caller, one at a time: a turn that asks for it ends at
+    once, and a Stop of that turn cannot cut it short. A later load there waits for it."""
+    place = (id(runtime), session_id)
+    closing = _CLOSING.get(place)
+    if closing is None:
+        closing = asyncio.create_task(close_left(runtime, session_id, session_key))
+        _CLOSING[place] = closing
+        closing.add_done_callback(lambda _closing: _CLOSING.pop(place, None))
+    return closing

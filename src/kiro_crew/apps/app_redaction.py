@@ -385,6 +385,7 @@ _NOT_CARRIED = {
     "done": "a running process walk, caught inside the liveness consult",
     "joinable": "a running process walk, caught inside the liveness consult",
     "holder": "the program that holds the session, for the chat's own row: args names it",
+    "closing": "whether an engine here lets that session go, for the chat's own row",
     "dependency_signal": "what the sub-agent manager and the task runner wait by, an object",
     "refusal": "an error object: its text is already in args",
     "error": "a Connection call refusal's own error, caught inside call_connection_tool",
