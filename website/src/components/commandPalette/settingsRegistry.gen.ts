@@ -2860,6 +2860,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.channels-tab-on-a-bot-s-card",
+    "label": "Channels tab on a Bot's card",
+    "labelKey": "pages.developer.featurePreviewsTab.bot_channels_tab",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "dashboard.feature_previews.bot_channels_tab"
+  },
+  {
     "id": "developer.chat-on-a-crew",
     "label": "Chat on a crew",
     "labelKey": "pages.developer.featurePreviewsTab.chat_on_a_crew",
@@ -2997,6 +3009,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "feature-previews"
     },
     "configKey": "channel_servers.loops_on_schedule"
+  },
+  {
+    "id": "developer.keep-waiting-messages-with-the-chat-s-scheduled-wake-ups",
+    "label": "Keep waiting messages with the chat's scheduled wake-ups",
+    "labelKey": "pages.settings.devSwitchesSection.webhook_wake_inbox",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "channel_servers.webhook_wake_inbox"
   },
   {
     "id": "developer.kiro-agent-sub-agents",

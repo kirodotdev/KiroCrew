@@ -62,6 +62,8 @@ agent_exec, agent_pool, preview, budget_watch   (leaves: no sibling imports, or 
 library                         (definition persistence; may import store, validate)
 update_from_run                 (run-to-revision update; may import library, validate, registry;
                                  handed the service, never imports it)
+guarded_remove                  (a save card's Undo: the remove under the definition lock;
+                                 handed the service, imports it for typing only)
     ↑
 context      (may import: __init__, validate)
     ↑
@@ -1224,7 +1226,8 @@ delivery into another live session. Every allow or deny decision at these
 authorization gates is SEL-audited.
 
 An agent may PROPOSE a save, never perform one. The `workflow.save` and
-`workflow.update` change-card kinds (`change_card_catalog_kinds.py`, raised with
+`workflow.update` change-card kinds (`change_card_catalog_kinds.py`, their checks in
+`change_card_catalog_params.py`, raised with
 the guide server's `propose_change`) carry a Python script of at most
 `WORKFLOW_SOURCE_MAX` bytes once JSON-encoded, the way the card store counts a
 record, so a script at the cap still fits one card with its copies and diff. The
@@ -1321,8 +1324,17 @@ card hook (`HOOKED_ROUTES`), so the owner-dashboard gates above are unchanged an
 the definition is written under the owner's identity. An update's step targets the
 definition id and sends the previewed revision as `expected_revision`; a save made
 in between is refused (`changed_since_preview`, or the route's own 409). Declining
-writes nothing. Neither card offers Undo: the library has no delete, and an update
-keeps every earlier revision in `revisions`. Only the main assistant's own
+writes nothing. A save card's Undo removes the workflow it saved, through the
+Workflows tab's own `DELETE /api/workflows/definitions/{ref}` (hooked for it, no
+memory line) addressed by the id the save returned with `expected_id`, and only at
+the revision it saved: the Undo step arms that revision's fingerprint (id, revision,
+content hash and `apps_allowed_revision`, so letting apps run it is an edit too;
+`undo_identity_guard.workflow_fingerprint`) and
+`workflows/guarded_remove.py` compares it with the live record under the
+definition lock the tombstone is written under, so a revision saved since is kept
+and the route answers `409 changed_since_apply`. An update card offers no Undo:
+going back is a save of the earlier revision, and every revision stays in
+`revisions`. Only the main assistant's own
 dashboard chat may propose one: the shared card caller check already refuses
 sub-agents, scheduled and app sessions, channel turns and turns the user did not
 send, and the propose route also refuses a Bot's thread and its workers
@@ -1461,7 +1473,8 @@ that still returns it. `save_definition` checks `derived_from` against that read
 so drafts and runs adapted from a removed workflow keep saving and a
 completed run's provenance keeps resolving. Lineage names a parent by id and
 revision, never by slug. Removal is a human action only: the owner-only dashboard
-route below is the single entry point, and no agent tool, MCP tool or CLI command
+route below is the single entry point (a save card's Undo is the owner's press
+on that route), and no agent tool, MCP tool or CLI command
 can remove a saved workflow, for the same reason agents cannot write the library
 directory. Restoring a removed workflow is not offered; the tombstone keeps that
 possible later.

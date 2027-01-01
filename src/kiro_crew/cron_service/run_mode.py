@@ -10,7 +10,9 @@ read like any other.
 Each run hands over how to read that mode (:class:`JobMode`), which reads the
 scheduler's current record of the job at each call, and it stays readable after the run
 ends, for as long as anything the run started goes on. So a job switched off Trust asks
-at the next call, in its run and in what the run started.
+at the next call, in its run and in what the run started. An edit another process made
+(``kirocrew cron update``) is in the store before the scheduler has it, so each request
+awaits :func:`refresh` first; while the store cannot be read, the job grants nothing.
 
 Other people's turns run on a job's session too: a Slack reply under its post, a turn
 typed in its tab. The job's Trust is never theirs (:func:`own_turn`).
@@ -50,28 +52,61 @@ class JobMode:
 
     *mode_of* gives the mode of a record of the job, or of ``None``. The record is the
     scheduler's current one, so a job switched off Trust, or removed, answers no more. A
-    one-shot leaves the scheduler once it ran: what it started keeps the mode its record
-    held then.
+    one-shot leaves the scheduler once it ran: what it started keeps the mode of the record
+    the scheduler took out of the store (:func:`consumed`).
     """
 
     def __init__(self, cron_svc: Any, job: Any, mode_of: Callable[[Any], str]) -> None:
         self._cron_svc, self._job, self._mode_of = cron_svc, job, mode_of
-        #: The record of a one-shot whose run ended.
+        #: The last :meth:`refresh` could not read the store: the mode is withheld. Calls of
+        #: one run share it: a later read that works is newer than the one that failed, so
+        #: it may answer for both.
+        self._unread = False
+        #: The record of a one-shot its run consumed, as the store held it then.
         self._ran: Any = None
+        #: The mode answered once, so each request reads the store: the owner may set it again.
+        self._lent = bool(_mode_now(self))
 
     def _record(self) -> Any:
         from kiro_crew.cron_service.fields import current_job
 
         return current_job(self._cron_svc, self._job)
 
+    async def refresh(self) -> None:
+        """Bring the scheduler's record up to the store, when the mode could answer."""
+        self._lent = self._lent or bool(_mode_now(self))
+        if self._lent:
+            self._unread = not await _read_store(self._cron_svc, self._job.id)
+
     def __call__(self) -> str:
+        if self._unread:
+            return approval_modes.NORMAL
         record = self._record()
         return self._mode_of(self._ran if record is None else record)
 
-    def run_ended(self) -> None:
-        """The run is over: keep the record a one-shot is about to lose."""
-        record = self._record()
-        self._ran = record if getattr(record, "delete_after_run", False) is True else None
+    def consumed(self, record: Any) -> None:
+        """The scheduler deletes the one-shot *record*, read under the store's lock."""
+        self._ran = record
+
+
+async def _read_store(crons: Any, job_id: str) -> bool:
+    """Whether the scheduler's record of *job_id* is now what the store holds."""
+    try:
+        await crons.get_job_async(job_id, strict=True)
+    except Exception:  # noqa: BLE001 -- a job that cannot be read grants nothing
+        logger.warning("Could not read scheduled job %s: its calls ask", job_id)
+        return False
+    return True
+
+
+async def refresh(session_key: str) -> None:
+    """Before a request is judged: read the job behind *session_key*, or the routine that
+    runs in that chat, from the store, off the loop."""
+    mode = _LENT.get(session_key.removeprefix("dashboard:")) or _RUNS.get(session_key)
+    if mode is None and session_key.startswith("cron:"):
+        mode = _JOBS.get(_job_id(session_key))
+    if isinstance(mode, JobMode):
+        await mode.refresh()
 
 
 def _job_id(session_key: str) -> str:
@@ -95,8 +130,14 @@ def end(session_key: str, mode: Callable[[], str]) -> None:
     """The run that began with *mode* on *session_key* is over; a later run's stays."""
     if _RUNS.get(session_key) is mode:
         del _RUNS[session_key]
+
+
+def consumed(record: Any) -> None:
+    """The run of the one-shot *record* deletes it: what the run started keeps its mode. A
+    job that is gone for any other reason lends nothing."""
+    mode = _JOBS.get(record.id)
     if isinstance(mode, JobMode):
-        mode.run_ended()
+        mode.consumed(record)
 
 
 def forget(job_id: str) -> None:
@@ -206,8 +247,12 @@ def trusts(session_key: str) -> bool:
 
 
 def _is_trust(mode: Callable[[], str]) -> bool:
+    return _mode_now(mode) == approval_modes.TRUST
+
+
+def _mode_now(mode: Callable[[], str]) -> str:
     try:
-        return mode() == approval_modes.TRUST
+        return mode()
     except Exception:  # noqa: BLE001 -- an unreadable job grants nothing
         logger.debug("Could not read a scheduled job's mode", exc_info=True)
-        return False
+        return approval_modes.NORMAL

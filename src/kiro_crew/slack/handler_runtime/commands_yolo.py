@@ -195,9 +195,19 @@ async def _bang_yolo(
                 reply_ts,
             )
         else:
-            await slack.post_message(
-                channel, "YOLO mode is not active. Use `!yolo on` to activate.", reply_ts
-            )
+            if (
+                result is not None
+                and so.is_active() is True
+                and (lifetime := describe_grant_lifetime()) != "off"
+            ):
+                reply = f"⚠ YOLO mode was not renewed. It is still on ({lifetime})."
+            else:
+                from kiro_crew.dashboard import chat_yolo
+
+                reply = (
+                    chat_yolo.off_reply() or "YOLO mode is not active. Use `!yolo on` to activate."
+                )
+            await slack.post_message(channel, reply, reply_ts)
     else:
         if yolo_active:
             status = f"ON 🔓 ({describe_grant_lifetime()})"

@@ -93,6 +93,7 @@ from kiro_crew.computer_use.types import (
     CLICK_METHOD_APP_POST,
     CLICK_METHOD_AUTO,
     CLICK_METHOD_GLOBAL,
+    CLICK_METHOD_SKY_CLICK,
     CLICK_METHODS,
     DRAG_PATH_CURVED,
     DRAG_PATH_STRAIGHT,
@@ -493,9 +494,11 @@ def _tool_definitions() -> list[dict[str, Any]]:
                             "menu item or link; on Windows also a list or tree item or "
                             "a tab), without moving the pointer; in a browser page "
                             "that can be a control under another element, so check the "
-                            "control the result names. Any other "
-                            f"'{CLICK_METHOD_AUTO}' click at x/y, or one with no such "
-                            f"control there, goes as '{CLICK_METHOD_APP_POST}', and on "
+                            "control the result names. Where nothing is to press at "
+                            "the point, a single left click on macOS is made with "
+                            f"'{CLICK_METHOD_SKY_CLICK}'. Any other "
+                            f"'{CLICK_METHOD_AUTO}' click at x/y "
+                            f"goes as '{CLICK_METHOD_APP_POST}', and on "
                             "Windows is refused. "
                             f"'{CLICK_METHOD_ACCESSIBILITY}' "
                             "presses the control and requires element_index. "
@@ -507,13 +510,12 @@ def _tool_definitions() -> list[dict[str, Any]]:
                             f"'{CLICK_METHOD_GLOBAL}' MOVES THE USER'S REAL MOUSE "
                             "POINTER and clicks there, so only ask for it when a "
                             "click must be physically real. "
-                            "'sky_click' clicks a point in a window that "
+                            f"'{CLICK_METHOD_SKY_CLICK}' clicks a point in a window that "
                             "may sit behind others, without raising it or moving "
                             "the pointer, through a private macOS window-server "
                             "path. Use it when a click at a point changed nothing: "
                             "macOS only (refused on Windows), left button "
-                            "only, click_count 1 or 2, and never chosen by "
-                            f"'{CLICK_METHOD_AUTO}', so name it explicitly."
+                            "only, click_count 1 or 2."
                         ),
                     },
                 },

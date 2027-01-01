@@ -406,9 +406,10 @@ def pi_min_version() -> tuple[int, int, int]:
     return PI_WINDOWS_MIN_VERSION if platform_compat.IS_WINDOWS else PI_MIN_VERSION
 
 
-def _pi_version_issue(pi_bin: str) -> str:
+def _pi_version_issue(pi_bin: str, *, adapter: bool = True) -> str:
     """Why *pi_bin* is too old for the adapter, or ``""`` when it is not known to be.
 
+    Without the *adapter* on the host, the update installs it too (``PI_INSTALL_COMMAND``).
     Blocking (see :func:`_pi_installed_version`); callers run it off the loop.
     """
     minimum = pi_min_version()
@@ -421,10 +422,11 @@ def _pi_version_issue(pi_bin: str) -> str:
     # The two names both install a ``pi`` bin, so npm refuses the new one while
     # the old one is still there ("File exists"). Removing it comes first.
     remove = f"'npm rm -g {package}', then " if package != PI_NPM_PKG else ""
+    install = f"npm i -g {PI_NPM_PKG}" if adapter else PI_INSTALL_COMMAND
     return (
         f"{PI_BIN} {found} at {pi_bin} is too old for the {PI_ACP_BIN} adapter, which "
         f"needs {PI_BIN} {floor} or newer: on older releases a chat fails or never answers. "
-        f"Update it: run {remove}'npm i -g {PI_NPM_PKG}', then start a new chat."
+        f"Update it: run {remove}'{install}', then start a new chat."
     )
 
 

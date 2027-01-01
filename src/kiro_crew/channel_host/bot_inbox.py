@@ -40,6 +40,8 @@ _WAKE, _WAIT, _GONE = "wake", "wait", "gone"
 _NOTHING, _DROPPED, _NO_KEY, _READY = "nothing", "dropped", "no key", "ready"
 #: Why a row waits while this process cannot read the signing key.
 NO_KEY = "the signing key cannot be read on this computer now"
+#: Why an event for a ``bot_id`` waits: the Bot's ``bot_id`` cannot be read now.
+OWNER_UNKNOWN = "this Bot's bot_id cannot be read now"
 
 
 def address_of(slug: str) -> str:
@@ -86,6 +88,39 @@ async def own_address(state: Any, tab: str) -> str | None:
         return None
     slug = members.slug_from_dm_slot_key(slot.key)
     return address_of(slug) if slug else None
+
+
+def foreign(address: str, event: dict[str, Any]) -> bool | None:
+    """Whether *event*, read from the inbox at *address*, was sent for a ``bot_id`` that is
+    not the Bot at *address* now (a deleted Bot whose store another adopted): True, then it
+    wakes nobody. None when that cannot be told now, so it waits. An event with no
+    ``owner`` is its address's, as before owners. The owner is not signed: removing it
+    gives no more than an event without one; the signed address still decides which Bot it
+    may wake. Blocking."""
+    from kiro_crew.channel_host.bot_id import stale
+
+    data = event.get("data")
+    owner = data.get("owner") if isinstance(data, dict) else None
+    if not isinstance(owner, str) or not owner:
+        return False
+    return stale(address, owner)
+
+
+def _follows(address: str, event: dict[str, Any]) -> bool | None:
+    """``wake_rights.event_follows``, and None for a :func:`foreign` event or one whose
+    owner cannot be told: a batch then hands it to ``_receive`` alone. Blocking."""
+    from kiro_crew.channel_host import wake_rights
+
+    return (
+        None if foreign(address, event) is not False else wake_rights.event_follows(address, event)
+    )
+
+
+def _hold(address: str, rows: list[Any]) -> str | None:
+    """Why a turn of several waits: one of its wakes is now another ``bot_id``'s, or that
+    cannot be told (the next look hands each such row to ``_receive`` alone). Blocking."""
+    owned = any(foreign(address, row.event) is not False for row in rows)
+    return OWNER_UNKNOWN if owned else None
 
 
 def bot_is_gone(slug: str) -> bool:
@@ -170,6 +205,10 @@ class BotInbox(NoQuietTime):
         joined, self._joined = self._joined, None
         if joined is not None:
             await joined.reader.remove_reader(PREFIX)
+            from kiro_crew.dashboard import webhook_wake_inbox_boot
+
+            # A webhook to a Bot still needs a Bot handler when this one leaves.
+            webhook_wake_inbox_boot.bot_reader_left()
 
     async def send(self, address: str, event: dict[str, Any]) -> None:
         """Store *event* for the Bot *address* through the chat wakes' send. Raises
@@ -200,7 +239,13 @@ class BotInbox(NoQuietTime):
         from kiro_crew.channel_host import inbox_worker, wake_batch
 
         thread = _Thread(key)
-        batcher = wake_batch.Batcher(self, thread, is_for=thread.is_for)  # type: ignore[arg-type]
+        batcher = wake_batch.Batcher(
+            self,  # type: ignore[arg-type]
+            thread,  # type: ignore[arg-type]
+            is_for=thread.is_for,
+            follows=_follows,
+            hold=_hold,
+        )
         ended = asyncio.Event()
         # The session whose turn a waiting event is tried again after, the moment it ends.
         slug = slug_in(key) or ""
@@ -215,7 +260,7 @@ class BotInbox(NoQuietTime):
 
         async def dispatch(port: Port, at: str, receive: Any) -> bool | None:
             if await self._decide(thread) == _GONE:
-                if await self._drop_all(port, at):
+                if await self._drop_all(port, at, thread.inbox):
                     ended.set()
                     return None
                 return False  # Not removed yet: tried again, with the reader's backoff.
@@ -299,9 +344,10 @@ class BotInbox(NoQuietTime):
                 port.release, delivery_id=lease["delivery_id"], lease=lease["lease"], reason=NO_KEY
             )
             return _NO_KEY
-        if signed is None:
+        if signed is None or await asyncio.to_thread(foreign, address, lease["event"]) is True:
             logger.warning(
-                "bot inbox: dropped delivery %s, not signed for it", lease["delivery_id"]
+                "bot inbox: dropped delivery %s, not signed for it or for another Bot",
+                lease["delivery_id"],
             )
             await asyncio.to_thread(
                 port.ack, delivery_id=lease["delivery_id"], lease=lease["lease"]
@@ -321,9 +367,14 @@ class BotInbox(NoQuietTime):
                 "come after a start that reads it"
             )
 
-    async def _drop_all(self, port: Port, box: str) -> bool:
+    async def _drop_all(self, port: Port, box: str, address: str = "") -> bool:
         """The Bot is gone: every row for it, parked ones too, is acknowledged with no turn,
-        and its inbox is removed. Whether it was; a row another lease holds keeps it."""
+        and its inbox is removed. Whether it was; a row another lease holds keeps it. A
+        webhook message signed for *address* takes its text with it
+        (``webhook_wake_inbox_boot.texts_gone``)."""
+        from kiro_crew.channel_host import wake_rights
+        from kiro_crew.dashboard import webhook_wake_inbox_boot
+
         dropped = 0
         after: str | None = None
         while True:
@@ -342,6 +393,13 @@ class BotInbox(NoQuietTime):
             await asyncio.to_thread(
                 port.ack, delivery_id=lease["delivery_id"], lease=lease["lease"]
             )
+            event = lease["event"]
+            if (
+                address
+                and event.get("type") == webhook_wake_inbox_boot.EVENT_TYPE
+                and (await asyncio.to_thread(wake_rights.event_follows, address, event) is not None)
+            ):
+                await webhook_wake_inbox_boot.texts_gone([str(event["id"])])
             dropped += 1
         try:
             await asyncio.to_thread(port.forget, address=box)
@@ -359,12 +417,30 @@ class BotInbox(NoQuietTime):
         from kiro_crew.channel_host.wake_receiver import row_meta, wake_line
 
         event = message.event
+        from kiro_crew.dashboard import webhook_wake_inbox_boot
+
+        if await webhook_wake_inbox_boot.takes(thread.inbox, event):
+            # A webhook message to this Bot: handed over as the webhook path does.
+            from kiro_crew.dashboard import webhook_wake_inbox
+
+            slug = slug_in(thread.inbox) or ""
+            return await webhook_wake_inbox.receive_bot(
+                thread.tab, slug, message, history=thread.history
+            )
         signed = await asyncio.to_thread(wake_rights.event_follows, thread.inbox, event)
         if signed is None and not await asyncio.to_thread(wake_rights.key_readable):
             self._no_key()
             return NotNow(NO_KEY)  # Kept: nothing can tell it from one that is not signed.
         if signed is None:
             logger.warning("bot inbox: dropped delivery %s, not signed for it", message.delivery_id)
+            return None
+        other = await asyncio.to_thread(foreign, thread.inbox, event)
+        if other is None:
+            return NotNow(OWNER_UNKNOWN)  # Kept until the Bot's bot_id reads again.
+        if other:
+            logger.warning(
+                "bot inbox: dropped delivery %s, sent for another Bot", message.delivery_id
+            )
             return None
         # A third party's text never runs in the thread's mode, whatever its grant says.
         crew = signed is True and await asyncio.to_thread(

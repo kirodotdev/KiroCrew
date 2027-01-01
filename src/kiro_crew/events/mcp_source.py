@@ -22,13 +22,17 @@ from __future__ import annotations
 import asyncio
 import functools
 import hashlib
+import importlib as _importlib
 import json
 import logging
+import sys as _sys
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timezone
-from typing import Any, Optional, Protocol
+from typing import TYPE_CHECKING, Any, Optional, Protocol
 
+from kiro_crew import _facade_mirror
+from kiro_crew.events import bot_rows
 from kiro_crew.events.api import (
     HEALTH_DENIED,
     HEALTH_GONE,
@@ -40,6 +44,14 @@ from kiro_crew.events.api import (
     Refused,
 )
 from kiro_crew.events.local import LocalEvents, match_event
+from kiro_crew.events.mcp_source_listing import (  # noqa: F401 - facade re-exports
+    ASKED,
+    _bounded_schema,
+    _cut,
+    enough_names,
+    server_entry,
+    sources_page,
+)
 from kiro_crew.events.mcp_watch_rows import WatchRows, _finished_watch
 from kiro_crew.events.resource_source import AsyncSend, _next_day_starts, utc_day
 
@@ -266,132 +278,10 @@ def _end_reason(row: dict[str, Any]) -> str:
     return str((row.get("state") or {}).get("reason") or row.get("reason") or "")
 
 
-#: A listing that was sent and not answered in time.
-ASKED = object()
-
-
 def _unreachable(server: str, reason: str) -> dict[str, Any]:
     # The server's own words may carry a credential: redacted before they reach the chat.
     reason = _cut(redacted(reason), REASON_MAX_CHARS)
     return {"server": server, "health": "unreachable", "reason": reason}
-
-
-def event_names(listed: list[dict[str, Any]]) -> list[str]:
-    """The names in *listed* a subscription can read (by poll or push), in the server's
-    order, each once."""
-    names: list[str] = []
-    seen: set[str] = set()
-    for entry in listed:
-        name = listed_name(entry)
-        if name is not None and name not in seen and _readable(entry):
-            seen.add(name)
-            names.append(name)
-    return names
-
-
-def _names_after(names: list[str], after: Optional[str]) -> Optional[list[str]]:
-    """*names* past *after* (all of them with none); None when *after* is not among them."""
-    if after is None:
-        return names
-    try:
-        return names[names.index(after) + 1 :]
-    except ValueError:
-        return None
-
-
-def enough_names(after: Optional[str]) -> Callable[[list[dict[str, Any]]], bool]:
-    """Whether what a listing read so far holds more names past *after* than one entry
-    shows, so reading on could add nothing to the entry."""
-
-    def enough(listed: list[dict[str, Any]]) -> bool:
-        rest = _names_after(event_names(listed), after)
-        return rest is not None and len(rest) > NAMES_PER_SERVER
-
-    return enough
-
-
-def server_entry(
-    server: str, listed: list[dict[str, Any]], whole: bool, after: Optional[str]
-) -> dict[str, Any]:
-    """One server's entry in a ``list(kind=sources)`` page. Pure.
-
-    It shows at most :data:`NAMES_PER_SERVER` names past *after*, the event name this
-    server's own continuation gave. When more remain, or the listing stopped before the
-    server's end, ``events_next`` is the last name shown, and ``list(kind=sources, server,
-    after=events_next)`` reads on from there. Nothing is left out without saying so: past
-    what one listing reads (``FIND_PAGES_MAX`` pages of ``events/list``) the entry says
-    ``more_events_unlisted``."""
-    # ponytail: each continuation reads the server's events/list from its start again, up
-    # to FIND_PAGES_MAX pages, the same pages describe and subscribe can find a name in;
-    # past them the entry says more_events_unlisted.
-    entry: dict[str, Any] = {"server": server, "health": HEALTH_OK, "events": []}
-    rest = _names_after(event_names(listed), after)
-    if rest is None:
-        if whole:
-            entry["note"] = "the event given as after is not listed now; ask without after"
-        else:
-            entry["more_events_unlisted"] = True
-        return entry
-    shown = rest[:NAMES_PER_SERVER]
-    entry["events"] = shown
-    if len(rest) > len(shown) or not whole:
-        if shown:
-            entry["events_next"] = shown[-1]
-        else:
-            entry["more_events_unlisted"] = True
-    return entry
-
-
-def sources_page(
-    names: list[str],
-    checks: dict[str, Optional[bool]],
-    results: dict[str, Any],
-    after: Optional[str],
-) -> dict[str, Any]:
-    """The only writer of server names in a ``list(kind=sources)`` page. Pure.
-
-    *names* are this page's candidates in order; *checks* says per name whether both its
-    checks came back yes (True), one said no (False), or one gave no answer (None);
-    *results* holds a listing's entry (None: it turned out not to be this chat's), or
-    :data:`ASKED` for one sent and not answered, and has no key for one never sent.
-
-    Only a name whose checks were both yes is ever written, in an entry or in ``next``,
-    and nothing on the page depends on any other name: a no, an error or a timeout leaves
-    no entry, no note and no count, and only written entries count toward the page's
-    size, so a server the chat may not see answers as one that does not exist. ``next``
-    is the last name written (or the caller's own *after*)."""
-    servers: list[dict[str, Any]] = []
-    last, more = after, False
-    shown = [name for name in names if checks.get(name) is True]
-    for name in shown:
-        if len(servers) == SERVERS_PER_PAGE or name not in results:
-            more = True  # Not sent yet: it and the rest go to the next page.
-            break
-        result = results[name]
-        if result is ASKED:
-            servers.append(_unreachable(name, "did not answer in time"))
-        elif result is not None:
-            servers.append(result)
-        else:
-            continue
-        last = name
-    return {"servers": servers, "next": (last or "") if more else None}
-
-
-def _cut(text: object, limit: int) -> str:
-    text = text if isinstance(text, str) else ""
-    return text if len(text) <= limit else text[: limit - 6] + " [cut]"
-
-
-def _bounded_schema(schema: object) -> object:
-    """The schema as the agent may read it: whole when it fits, else a note that says so."""
-    try:
-        size = len(json.dumps(schema, separators=(",", ":")))
-    except (TypeError, ValueError):
-        return {"note": "the server's inputSchema is not JSON"}
-    if size <= SCHEMA_MAX_BYTES:
-        return schema
-    return {"note": f"the server's inputSchema is {size} bytes; only {SCHEMA_MAX_BYTES} are shown"}
 
 
 def _digest(arguments: dict[str, Any]) -> str:
@@ -477,10 +367,14 @@ class McpSource(WatchRows):
         compose_wake: Optional[Callable[[str, str], Awaitable[str]]] = None,
         turn_running: Optional[Callable[[str, str], bool]] = None,
         on_watch_ended: Optional[Callable[[dict[str, Any]], Awaitable[None]]] = None,
+        owner_now: bot_rows.OwnerNow = bot_rows.unknown_owner,
     ) -> None:
         from kiro_crew.events import pr_watch_gated
 
         self._events = events
+        self._owner_now = owner_now
+        #: Rows whose wait for an unreadable ``bot_id`` was already logged.
+        self._owner_waits: set[str] = set()
         self._on_watch_stop = on_watch_stop
         self._on_watch_notice = on_watch_notice
         self._fetch_reading = fetch_reading or pr_watch_gated.fetch_reading
@@ -536,6 +430,11 @@ class McpSource(WatchRows):
         from kiro_crew.events.local import _NEVER_STORED
         from kiro_crew.portable_events.api import Fault
 
+        lost = await bot_rows.owner_lost(row, self._owner_now)
+        if lost is None:
+            raise bot_rows.OwnerUnknown(row["id"])
+        if lost:
+            return "a wake was dropped: the Bot that owned this subscription is gone"
         source = row["source"]
         if "wake" in body:
             from kiro_crew.events import pr_watch
@@ -654,6 +553,11 @@ class McpSource(WatchRows):
                                     HEALTH_RETRYING if refused else HEALTH_OK,
                                     refused,
                                 )
+            except bot_rows.OwnerUnknown:
+                if row_id not in self._owner_waits:  # Said once: it is tried again quietly.
+                    self._owner_waits.add(row_id)
+                    logger.warning("events: %s waits: its Bot's bot_id cannot be read", row_id)
+                wait = RESUME_RETRY_SECS
             except Exception:  # noqa: BLE001 - the inbox or the store is away: tried again
                 logger.warning("events: %s could not send yet", row_id, exc_info=True)
                 wait = RESUME_RETRY_SECS
@@ -671,7 +575,7 @@ class McpSource(WatchRows):
             if row["id"] in owing:
                 self._send_or_hold(row)
             if _terminal(row):
-                if row["id"] not in owing and await self._gone(row["to"]):
+                if row["id"] not in owing and await self._row_gone(row):
                     await self._end(row)  # Ended, its chat is gone: nobody can see it.
                 continue
             by_holder.setdefault((row["made_by"], row["source"]["server"]), []).append(row)
@@ -723,7 +627,7 @@ class McpSource(WatchRows):
         current = await asyncio.to_thread(self._events.get, row_id)
         if current is None or _terminal(current):
             return None
-        if await self._gone(current["to"]):
+        if await self._row_gone(current):
             # Its chat was deleted while the gateway was down: nothing to wake.
             await self._end(current)
             return None
@@ -1012,8 +916,10 @@ class McpSource(WatchRows):
         admit: Optional[Callable[[], bool]] = None,
         kind: str = SOURCE_MCP,
         state: Optional[dict[str, Any]] = None,
+        owner: str = "",
     ) -> dict[str, Any]:
         """Hold one subscription for *session_key*, sending to *to*. ``Refused`` in words.
+        *owner*, a ``bot_id`` from a Bot's own thread, makes it that Bot's (``bot_rows``).
 
         *kind* :data:`SOURCE_WATCH` holds a pull request watch, starting from *state*
         (``pr_watch.new_state``) and keeping the state of one already live.
@@ -1043,6 +949,7 @@ class McpSource(WatchRows):
                 admit,
                 kind,
                 state or {},
+                owner,
             )
         finally:
             await self._held().release(session_key, server, held=True, check=check)
@@ -1061,6 +968,7 @@ class McpSource(WatchRows):
         admit: Optional[Callable[[], bool]] = None,
         kind: str = SOURCE_MCP,
         initial: Optional[dict[str, Any]] = None,
+        owner: str = "",
     ) -> dict[str, Any]:
         if not _readable(entry):
             raise Refused("unsupported_delivery", f"{event!r} is not offered by poll or push")
@@ -1075,7 +983,13 @@ class McpSource(WatchRows):
         if kind == SOURCE_WATCH and isinstance(policy, str) and policy:
             # A gated watch and a typed one on the same pull request are two rows.
             named = f"{named}/{policy}"
-        row_id = row_id_of(session_key, to, server, named, digest)
+        legacy = row_id_of(session_key, to, server, named, digest)
+        took_legacy = bool(owner) and bool(
+            await asyncio.to_thread(bot_rows.made_before_owners, self._events, legacy)
+        )
+        if took_legacy:
+            owner = ""  # The same call names the live row this session made before owners.
+        row_id = row_id_of(bot_rows.maker(session_key, owner), to, server, named, digest)
         holder = await self._held().ensure(session_key, server)
         try:
             # Saved before the row polls, so an answered subscribe registers again after
@@ -1089,6 +1003,18 @@ class McpSource(WatchRows):
             kept = await asyncio.to_thread(self._events.get, row_id)
             if admit is not None and not admit():
                 raise Refused("not_admitted", "the chat changed while the watch was set up")
+            if took_legacy and (kept is None or _terminal(kept) or bot_rows.owner_of(kept)):
+                # Cancelled or ended since it was found: the next call makes the Bot's own.
+                raise Refused("unavailable", "the subscription changed meanwhile; try again")
+            if kept is not None and not _terminal(kept) and kept["made_by"] != session_key:
+                # A Bot's live row made again from another of its sessions: only its text
+                # and grant change, and it polls on through the session that made it.
+                again = await bot_rows.made_again(
+                    self._events, kept, redacted(instruction), grant, push
+                )
+                if kept["health"] == HEALTH_PAUSED:
+                    again["paused"] = self._paused_until(kept["reason"])
+                return again
             if kind == SOURCE_WATCH and kept is not None and not _terminal(kept):
                 from kiro_crew.events import pr_watch
 
@@ -1116,6 +1042,7 @@ class McpSource(WatchRows):
                             "digest": digest,
                             "instruction": redacted(instruction),
                             "binding": list(binding) if binding is not None else None,
+                            **({"owner": owner} if owner else {}),
                         },
                     },
                 ),
@@ -1226,11 +1153,14 @@ class McpSource(WatchRows):
             "started": started,
         }
         if paused is not None:
-            until = datetime.fromtimestamp(_next_day_starts(utc_day(self._now())), timezone.utc)
-            answer["paused"] = f"until {until:%Y-%m-%d %H:%M} UTC ({paused})"
+            answer["paused"] = self._paused_until(paused)
         if not started and now_row is not None and now_row["reason"]:
             answer["server_said"] = now_row["reason"]
         return answer
+
+    def _paused_until(self, reason: str) -> str:
+        until = datetime.fromtimestamp(_next_day_starts(utc_day(self._now())), timezone.utc)
+        return f"until {until:%Y-%m-%d %H:%M} UTC ({reason})"
 
     async def _take_back(self, row_id: str, kept: Optional[dict[str, Any]]) -> None:
         """Undo what one subscribe call saved of *row_id*, under its row lock. A new row or
@@ -1250,12 +1180,22 @@ class McpSource(WatchRows):
             )
         )
 
-    async def rows(self, session_key: str, to: str, after: Optional[str] = None) -> dict[str, Any]:
-        """A page of this session's event rows that send to *to*, with their health."""
-        page = await asyncio.to_thread(
-            functools.partial(self._events.page, owner=session_key, after=after, to=to)
-        )
-        page["rows"] = [row for row in page["rows"] if source_kind(row) in POLLED_KINDS]
+    async def rows(
+        self, session_key: str, to: str, after: Optional[str] = None, owner: str = ""
+    ) -> dict[str, Any]:
+        """A page of this session's event rows that send to *to*, with their health; with
+        *owner* (a ``bot_id``), that Bot's rows and this session's rows that have no owner."""
+        if owner:
+            keep = functools.partial(bot_rows.controls, session_key=session_key, owner=owner)
+            read = functools.partial(self._events.page_to, to=to, after=after, keep=keep)
+        else:
+            read = functools.partial(self._events.page, owner=session_key, after=after, to=to)
+        page = await asyncio.to_thread(read)
+        page["rows"] = [
+            row
+            for row in page["rows"]
+            if source_kind(row) in POLLED_KINDS and bot_rows.controls(row, session_key, owner)
+        ]
         day = utc_day(self._now())
         keys = [_wake_key(row) for row in page["rows"]]
         wakes = await asyncio.to_thread(self._events.wakes, keys, day) if keys else {}
@@ -1272,13 +1212,14 @@ class McpSource(WatchRows):
         ]
         return {"rows": rows, "next": page["next"]}
 
-    async def cancel(self, session_key: str, to: str, row_id: str) -> bool:
-        """Whether *row_id* was this session's row for *to*, and is gone now, with
-        everything its outbox still held: nothing more from it wakes the chat."""
+    async def cancel(self, session_key: str, to: str, row_id: str, owner: str = "") -> bool:
+        """Whether *row_id* was this session's row for *to* (with *owner*, or the row of
+        that ``bot_id``), and is gone now, with everything its outbox still held: nothing
+        more from it wakes the chat."""
         row = await asyncio.to_thread(self._events.get, row_id)
         if (
             row is None
-            or row["made_by"] != session_key
+            or not bot_rows.controls(row, session_key, owner)
             or row["to"] != to
             or source_kind(row) not in POLLED_KINDS
         ):
@@ -1286,12 +1227,27 @@ class McpSource(WatchRows):
         await self._end(row)
         return True
 
+    def owns_rows(self, to: str) -> bool:
+        """Whether a live row sent to *to* has an owner (``bot_rows``). Blocking."""
+        page = self._events.page_to(
+            to=to, keep=lambda row: bool(bot_rows.owner_of(row)) and not _terminal(row)
+        )
+        return bool(page["rows"])
+
+    async def _row_gone(self, row: dict[str, Any]) -> bool:
+        """Whether *row*'s chat or Bot is gone for good, or its owner is not that Bot now."""
+        return (
+            await self._gone(row["to"]) or await bot_rows.owner_lost(row, self._owner_now) is True
+        )
+
     async def _end(self, row: dict[str, Any]) -> None:
         async with self._lock(row["id"]):
+            # The session it polls through now: an ended row made again may have another.
+            now = await asyncio.to_thread(self._events.get, row["id"])
             await asyncio.to_thread(self._events.delete, id=row["id"])
             if self.holders is not None:
                 self.holders.remove(row["id"])
-                self._release_later(row)
+                self._release_later(now or row)
         if source_kind(row) == SOURCE_WATCH:
             from kiro_crew.events import pr_watch, pr_watch_gated
 
@@ -1300,8 +1256,9 @@ class McpSource(WatchRows):
         self._checked.pop(row["id"], None)
         self._audited.pop(row["id"], None)
         self._drained.pop(row["id"], None)
-        if source_kind(row) == SOURCE_WATCH and not _terminal(row):
-            await self._watch_ended(row)
+        self._owner_waits.discard(row["id"])
+        if source_kind(row) == SOURCE_WATCH:  # An ended one's view lets go of it too.
+            await (self._watch_changed(row["id"]) if _terminal(row) else self._watch_ended(row))
 
     # -- what the holders hand over (``EventListener``) --------------------
 
@@ -1346,8 +1303,8 @@ class McpSource(WatchRows):
             if self.holders is not None:
                 self.holders.remove(row_id)
             return False
-        if await self._gone(row["to"]):
-            logger.info("events: the chat of %s is gone; the row ends", row_id)
+        if await self._row_gone(row):
+            logger.info("events: the chat or Bot of %s is gone; the row ends", row_id)
             await self._end(row)
             return False
         if room and await self._owes(row_id):
@@ -1598,3 +1555,24 @@ def holder_answers() -> tuple[str, str]:
 def source_kind(row: dict[str, Any]) -> str:
     """The kind of *row*'s source."""
     return str(row["source"].get("kind") or "")
+
+
+# The owner ``mcp_source_listing`` (the sources listing) reads this module's names at call
+# time; a write through this facade reaches every member binding the same object
+# (:mod:`kiro_crew._facade_mirror`).
+_OWNERS = ("kiro_crew.events.mcp_source_listing",)
+for _owner in _OWNERS:
+    _importlib.import_module(_owner)
+#: Owner names nothing in this module reads: the facade serves them and never binds them.
+_SERVED_ONLY = frozenset({"_names_after", "event_names"})
+#: Name the facade serves but does not bind -> the owner that answers a read of it.
+_EXPORTS: dict[str, str] = {}
+_EXPORTS.update(
+    _facade_mirror.install(
+        _sys.modules[__name__], _OWNERS, excluded=(), surface=frozenset(globals()) | _SERVED_ONLY
+    ).served
+)
+_sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
+
+if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
+    from kiro_crew.events.mcp_source_listing import _names_after, event_names  # noqa: F401

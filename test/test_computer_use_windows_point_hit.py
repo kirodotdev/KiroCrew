@@ -60,6 +60,7 @@ class _Node:
     #: The cached ``IsControlElement``: True, False, or None for no answer.
     control: Any = True
     enabled: Any = True
+    runtime_id: "tuple[int, ...] | None" = None
     parent: "_Node | None" = None
     #: What ``GetParentElementBuildCache`` answers from this element.
     parent_hr: int = ffi.S_OK
@@ -228,6 +229,7 @@ def com(monkeypatch: pytest.MonkeyPatch) -> _FakeCom:
     monkeypatch.setattr(ffi, "vcall", fake.vcall)
     monkeypatch.setattr(ffi, "cached_prop", fake.cached_prop)
     monkeypatch.setattr(ffi, "prop_value_ex", fake.prop_value_ex)
+    monkeypatch.setattr(ffi, "runtime_id", lambda element: fake.node_of(element).runtime_id)
     monkeypatch.setattr(ffi, "create_cache_request", fake.cache_request)
 
     @contextmanager
@@ -314,6 +316,59 @@ class TestTheClimbFindsTheNearestControl:
         row = _Node("ListItem", "Row")
         com.at = _chain(_Node(role, "ghost", control=False), row, _Node("Window"))
         assert _hit(com) == _found(row)
+
+    def test_two_buttons_that_are_just_alike_are_told_apart(
+        self, com: _FakeCom, clock: Any
+    ) -> None:
+        answers = []
+        for number in (7, 7, 8):
+            button = _Node("Button", "Delete", runtime_id=(42, number))
+            com.at = _chain(_Node("Text", "Delete"), button, _Node("Window"))
+            answers.append(_hit(com))
+        first, again, other = answers
+        assert first == again and first.itself == (42, 7)
+        assert replace(other, itself=first.itself) == first != other
+
+    @pytest.mark.parametrize("name", ["Delete", "\ue724"], ids=["named", "an icon"])
+    def test_one_whose_identity_does_not_come_in_time_is_still_known_by_its_name(
+        self, com: _FakeCom, clock: Any, monkeypatch: pytest.MonkeyPatch, name: str
+    ) -> None:
+        """Under Approve for me the name alone decides whether the person is asked."""
+
+        def late(element: Any) -> Any:
+            raise ffi.UiaTimedOut("a property read")
+
+        monkeypatch.setattr(ffi, "runtime_id", late)
+        says = {ffi.UIA_HelpTextPropertyId: "Delete"}
+        button = _Node("Button", name, runtime_id=(42, 7), says=says)
+        com.at = _chain(button, _Node("Window"))
+        answer = _hit(com)
+        assert isinstance(answer, point_click.PointHit)
+        assert "Delete" in (answer.title, *answer.texts)
+        assert answer.itself is None
+        assert com.leaked() == []
+
+    @pytest.mark.parametrize(
+        ("vt", "value", "expected"),
+        [
+            (ffi.VT_ARRAY_I4, [42, 7], (42, 7)),
+            (ffi.VT_ARRAY_I4, None, None),
+            (ffi.VT_UNKNOWN, 0x1234, None),
+        ],
+        ids=["known", "not read", "not supported"],
+    )
+    def test_what_an_element_is_told_by(
+        self, monkeypatch: pytest.MonkeyPatch, vt: int, value: Any, expected: Any
+    ) -> None:
+        asked: list[int] = []
+
+        def read(_element: Any, prop_id: int) -> "tuple[int, int, Any]":
+            asked.append(prop_id)
+            return ffi.S_OK, vt, value
+
+        monkeypatch.setattr(ffi, "prop_value_ex", read)
+        assert ffi.runtime_id(object()) == expected
+        assert asked == [ffi.UIA_RuntimeIdPropertyId]
 
     def test_an_unanswered_is_control_element_counts_as_a_control(
         self, com: _FakeCom, clock: Any
@@ -509,8 +564,8 @@ _MATCHED = ElementRec(index=9, role="Hyperlink", title="Docs")
 
 
 class TestTheCheckAtThePress:
-    def _confirm(self, com: _FakeCom, element: Any) -> Any:
-        answer = point_hit_windows.confirm(_APP, _POINT, element, _MATCHED)
+    def _confirm(self, com: _FakeCom, element: Any, itself: Any = None) -> Any:
+        answer = point_hit_windows.confirm(_APP, _POINT, element, _MATCHED, itself)
         ffi.release(element)
         assert com.leaked() == [] and com.faults == []
         return answer
@@ -520,6 +575,17 @@ class TestTheCheckAtThePress:
         com.at = _chain(_Node("Edit", "a"), row, _Node("Window"))
         assert self._confirm(com, com.mint("element", row)) is None
         assert com.compared == [(row, row)]
+
+    def test_one_just_like_it_in_its_place_and_with_its_number_does_not(
+        self, com: _FakeCom, clock: Any
+    ) -> None:
+        """The row above went away after the point was matched: the lookup and the hit test
+        both find the next one."""
+        button = _Node("Button", "Delete", runtime_id=(42, 8))
+        com.at = _chain(button, _Node("Window"))
+        assert self._confirm(com, com.mint("element", button), (42, 8)) is None
+        answer = self._confirm(com, com.mint("element", button), (42, 7))
+        assert "is now Button, not element 9" in answer
 
     def test_another_control_on_top_is_named_with_the_record(
         self, com: _FakeCom, clock: Any

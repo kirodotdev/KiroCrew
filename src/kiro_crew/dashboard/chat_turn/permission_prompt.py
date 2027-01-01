@@ -609,7 +609,7 @@ async def _on_permission_prompt(
         # The command's own verdict: the card's flag is also empty for a git read.
         await note_write_limit(slot, client, event, state.conversation_log, read_only=_reads_only)
     # The control a Computer Use call acts on, which the person's yes is for.
-    _named = computer_card.named_control(event, client, session_key)
+    _named = await computer_card.named_control(event, client, session_key)
     for _field, _value in computer_card.card_fields(_named).items():
         perm_meta[_field] = _redact_display_text(_value)
     if (
@@ -1283,6 +1283,9 @@ async def _on_permission_prompt(
         # What only a person could answer is answered: a further rule meets the mode the
         # chat is on now, and only a card's turn still takes none.
         turn._no_auto_approve = turn._card_origin
+        from kiro_crew.cron_service import run_mode
+
+        await run_mode.refresh(turn.session_key)
         turn._grant = turn_grant(state, slot, turn)
         _still_denied, _next_offer = await _judge_past_rules(
             turn,

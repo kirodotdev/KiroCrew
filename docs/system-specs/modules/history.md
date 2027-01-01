@@ -4143,7 +4143,30 @@ writer:
   a long transcript under the session lock otherwise costs seconds per merge. A
   durable merge still rewrites, because the line it read may not be synced yet;
   a value JSON tells apart from the stored one (`1` against `true`) is a change.
-  Pinned by `test/test_history_metadata_noop_skip.py`. The full save's frozen-prefix and
+  Pinned by `test/test_history_metadata_noop_skip.py`. A plain chat's turn passes
+  `unless_bound=True` to `bind_session_execution`, so it makes no such merge when
+  line 0 already holds its binding. After every check the bind makes, the bind reads
+  line 0 under the transcript lock and skips the merge when its own compare-and-set
+  predicate passes and the line holds every field the merge would write, as
+  `record_agent_selection` does for a Bot chat's turn. None of the merge's row checks
+  runs: a bare `\r` row, which the whole-file path folds into a row end, stays as it
+  is until a write that rewrites the file, and a chat with a row that is not UTF-8,
+  whose file that path copies whole on every merge, keeps its file. A metadata read
+  finds the chat's last state line through `history_state_places`, which searches the
+  whole file once when the file does not match its note, as after a replacement
+  without `history_state_places.replaced`. A plain chat's turn reads the record
+  without the lock first, in its admission and at the start of the bind
+  (`read_session_execution`), so that search falls on the skip's read under the lock
+  only when the mismatch arises between the bind's own read and the lock.
+  `test/test_execution_noop_bind.py`
+  pins that a line holding the binding is not merged, that a line that differs or
+  lacks a field is merged, and that a skipping call still refuses on the ownership
+  check, an `expected` mismatch, a refusal raised before the persistent branch, the
+  predicate's refusal and a binding committed before the lock is granted.
+  `test/scale_budget/test_turn_admission_work.py` pins that a warm plain-chat send
+  merges no binding its line holds, that a changed binding is merged, and that the
+  warm send opens its transcript 2 fewer times than the same send with the skip off.
+  The full save's frozen-prefix and
   rewrite-archive reads split the file the same way, and its frozen prefix takes
   the rows after an undecodable first line by position, so the rows older than
   the in-memory window survive the heal. The first `append` likewise creates a

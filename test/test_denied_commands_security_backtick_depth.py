@@ -149,3 +149,75 @@ def test_a_nest_in_a_comment_stays_allowed():
 )
 def test_escaped_text_without_a_nested_substitution_stays_allowed(cmd):
     assert is_denied(cmd) is None, repr(cmd)
+
+
+def _enter(body: str, *, quoted: bool) -> str:
+    """*body* spelled inside one more backtick pair: the inverse of what bash un-escapes."""
+    for char in "\\`" + ('"' if quoted else ""):
+        body = body.replace(char, "\\" + char)
+    return f'"`{body}`"' if quoted else f"`{body}`"
+
+
+@pytest.mark.parametrize("quoted", [False, True], ids=["plain", "double-quoted"])
+@pytest.mark.parametrize("depth", range(1, 5))
+@pytest.mark.parametrize(
+    "command", ['kirocrew re"sta"rt', "kirocrew re\\\nstart"], ids=["quotes", "continuation"]
+)
+def test_a_body_is_read_as_bash_enters_it(command, depth, quoted):
+    """A quote pair or a line continuation inside the subcommand word, at each depth."""
+    cmd = command
+    for _ in range(depth):
+        cmd = "echo " + _enter(f"echo x; {cmd}", quoted=quoted)
+    assert is_denied(cmd) is not None, repr(cmd)
+
+
+def test_a_message_value_body_is_read_as_bash_enters_it():
+    cmd = "git commit -m " + _enter('kirocrew re"sta"rt', quoted=True)
+    assert is_denied(cmd) is not None, repr(cmd)
+
+
+def test_an_added_reading_replaces_none():
+    body = 'a \\"b\\" \\`c\\`'
+    bodies = _substitution_bodies(f'"`{body}`"')
+    assert body in bodies
+    assert 'a \\"b\\" `c`' in bodies
+    assert 'a "b" `c`' in bodies
+    assert "b `c`" in _substitution_bodies('echo "$(a `b \\`c\\``)"')
+
+
+# Commands people run every day, next to the refused ones above. Each holds a backtick or
+# a ``$( )`` with a backslash or a quote near it, and each must stay allowed.
+ORDINARY_COMMANDS = [
+    'echo "built on `date \\"+%Y-%m-%d\\"`"',
+    'echo "`git log -1 --format=\\"%h %s\\"`"',
+    'msg="`git log -1 --pretty=\\"%an\\"`"; echo "$msg"',
+    "v=`sed -n 's/^version = \\\\(.*\\\\)/\\\\1/p' pyproject.toml`; echo $v",
+    "n=`grep -c '\\\\.py$' files.txt`",
+    "files=`find . -name '*.py' \\\n  -newer setup.py`",
+    "d=`dirname \\`which python3\\``",
+    'echo "$(git log -1 --format="%h (%an)")"',
+    'cd "$(git rev-parse --show-toplevel)" && ls',
+    'echo "$(echo "a (b)" | tr "(" "[")"',
+    'for f in "$(ls "$(pwd)")"; do echo "$f"; done',
+    'git commit -m "docs: say when to run \\"kirocrew restart\\""',
+    'git commit -m "docs: run \\`kirocrew restart\\` after \\"update\\""',
+    'git commit -m "build `date \\"+%F\\"`"',
+    "git commit -m 'docs: run `kirocrew restart`'",
+    'gh pr comment 1 --body "Use \\`kirocrew restart\\`, not \\"kill\\"."',
+    'gh pr create --title "fix" --body "$(cat body.md)"',
+    'gh issue comment 1 --body "`cat note.md`"',
+    'gh pr create --title "fix" --body "$(cat <<EOF\nRun \\`kirocrew restart\\` after\nEOF\n)"',
+    'gh pr comment 1 --body "$(cat <<EOF\nAt `date "+%F"`, run \\`kirocrew restart\\`\nEOF\n)"',
+    'kirocrew status; echo "`kirocrew --version`"',
+    'echo "`kirocrew status \\"--json\\"`"',
+    'echo "Restart with \\"kirocrew restart\\" at `date`"',
+    "cat > n.md <<'EOF'\nRun \"kirocrew doctor\" in C:\\\\work, then `date`.\nEOF",
+    # Examples bash only prints: single-quoted inside a quoted ``$( )``, and a here-document.
+    "gh pr create --title t --body \"$(printf '%s' 'Use `kirocrew re\\\"sta\\\"rt` now')\"",
+    'gh pr create -F - <<\'EOF\'\necho "`echo \\`date\\`; kirocrew re\\"sta\\"rt`"\nEOF',
+]
+
+
+@pytest.mark.parametrize("cmd", ORDINARY_COMMANDS)
+def test_an_ordinary_command_stays_allowed(cmd):
+    assert is_denied(cmd) is None, repr(cmd)

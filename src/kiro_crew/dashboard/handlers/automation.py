@@ -229,17 +229,25 @@ async def _is_its_call(
     tool: str,
     args: dict[str, Any],
     alive: Callable[[], bool] = lambda: True,
+    request_id: object = "",
 ) -> bool:
     """Whether the running turn itself made this call: a late one of the turn before it
     comes with the same session. The harness's frame of the call may be read a moment
     after the call is here. *alive* is asked before each look: once it says no, the frame
-    a later look would find is not this turn's."""
+    a later look would find is not this turn's. *request_id* is the harness id the call
+    came under, which a claude call's frame must have (``take_open_call``)."""
     from kiro_crew.agent_sdk.open_calls import take_open_call
 
     for _ in range(_OPEN_CALL_LOOKS):
         if not alive():
             return False
-        if take_open_call(state.sessions.get_provider(session_key), tool, args, exact=True):
+        if take_open_call(
+            state.sessions.get_provider(session_key),
+            tool,
+            args,
+            exact=True,
+            request_id=request_id if isinstance(request_id, str) else "",
+        ):
             return True
         await asyncio.sleep(_OPEN_CALL_LOOK_SECS)
     logger.info("automation: no open call of the running turn matches, so the wake-up will ask")
@@ -282,7 +290,9 @@ async def api_automation(request: web.Request) -> web.Response:
         if follows and not (
             wakes is not None
             and body.get("tool") == "schedule"
-            and await _is_its_call(state, session_key, "schedule", args)
+            and await _is_its_call(
+                state, session_key, "schedule", args, request_id=body.get("tool_call_id")
+            )
         ):
             follows = False
     chat = None

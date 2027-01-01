@@ -406,6 +406,25 @@ async def test_a_failed_compaction_the_session_owns_is_one_warning(
 
 
 @pytest.mark.asyncio
+async def test_a_fanned_out_failure_the_wait_drains_is_left_to_the_reader_loop(caplog):
+    from kiro_crew.acp.types import METHOD_COMPACTION_STATUS, JsonRpcMessage
+
+    rt, _reader, _ = _make_runtime()
+    rt.recording_allowed = True
+    q = _register(rt, "sA")
+    handle = AcpSessionHandle("sA", q["sA"], rt)
+    failed = JsonRpcMessage(method=METHOD_COMPACTION_STATUS, params=_FAILED_BECAUSE)
+    failed.fanout_no_owner = True
+    q["sA"].put_nowait(failed)
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.acp.session_handle"):
+        result = await handle.wait_for_compaction(timeout=FALLBACK_TIMEOUT_SECS)
+
+    assert result == {"type": "failed", "summary": "history too long"}
+    assert _compaction_warnings(caplog) == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("recording_allowed", [True, False], ids=["recording", "not-recording"])
 async def test_a_failed_compaction_the_wait_drains_is_the_same_warning(caplog, recording_allowed):
     """A manual /compact reads its outcome in ``wait_for_compaction``, not in the

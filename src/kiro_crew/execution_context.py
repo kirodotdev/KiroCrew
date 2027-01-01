@@ -7,6 +7,7 @@ boundary and do not grant transport, app, owner or governance permissions.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import sys
 from collections import OrderedDict
@@ -1642,6 +1643,7 @@ def bind_session_execution(
     expected: ExecutionContext | None | object = ...,
     vouch: bool = False,
     created_at: str = "",
+    unless_bound: bool = False,
 ) -> None:
     """Publish inside the session's own record, preserving concurrent identity.
 
@@ -1671,6 +1673,19 @@ def bind_session_execution(
     execution carrier exists, it is folded into the candidate before this function
     chooses a publication branch. A persistent replacement of a restricted record
     therefore takes the live-only restricted branch and writes no store identity.
+
+    ``unless_bound=True`` skips the persistent merge when line 0 already holds every
+    field it would write, after every check this bind makes. It runs none of the merge's
+    row checks, so a bare ``\\r`` row stays as it is until a write rewrites the file,
+    and a chat with a row that is not UTF-8 keeps its file. A metadata read finds the
+    chat's last state line through ``history_state_places``, which searches the whole
+    file once when the file does not match its note, as after a replacement without
+    ``history_state_places.replaced``. A plain chat's turn reads the record without the
+    lock first, in its admission and at the start of this bind
+    (``read_session_execution``), so that search falls on the skip's read under the
+    lock only when the mismatch arises between this bind's own read and the lock. Only
+    a plain chat's turn, which binds on every admission, passes it; every other caller
+    keeps the merge's row checks.
     """
     from kiro_crew.history import ConversationLog
 
@@ -1761,7 +1776,22 @@ def bind_session_execution(
             del fields["memory_store"]
         return _carrier_still(meta, current)
 
-    if not log.update_metadata_if(session_key, fields, still):
+    bound = False
+    if unless_bound:
+        # Under the lock the merge's compare-and-set takes, so a binding committed
+        # just before this read lands before it.
+        with log._locked(session_key):
+            line, readable = log.get_metadata_status(session_key)
+        # ``still`` first: it sets this line's creation-time and empty-store entries.
+        bound = (
+            readable
+            and still(line)
+            and all(
+                name in line and json.dumps(line[name]) == json.dumps(value)
+                for name, value in fields.items()
+            )
+        )
+    if not bound and not log.update_metadata_if(session_key, fields, still):
         raise _unavailable("session changed during admission")
     # Vouch for what was just committed, AFTER the compare-and-set above, so this
     # process never vouches for an identity the durable record does not carry.

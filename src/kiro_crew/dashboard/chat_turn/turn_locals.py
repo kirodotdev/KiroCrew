@@ -404,6 +404,7 @@ class _ChatTurn:
     _recovering_infra: "bool"
     _recovering_promise: "bool"
     _queued_own_recovery: "bool"
+    _queued_recovery: "tuple[dict[str, Any], _TurnDiedNote | None] | None"
     # The turn is a capped ``/v1/responses`` request's own (``turn_credit_cap.counts``).
     _counts_to_cap: "bool"
     # The row ``turn_marker.land_turn_end`` marked as this turn's end, until the

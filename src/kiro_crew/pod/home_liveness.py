@@ -7,7 +7,6 @@ import sys
 from pathlib import Path
 
 from kiro_crew import gateway_lock
-from kiro_crew.pod import runtime
 
 #: ``(pid, link targets)`` of one process, as :func:`proc_links` reads it.
 ProcLinks = list[tuple[int, list[str]]]
@@ -88,11 +87,10 @@ def reclaim_blocker(home: Path, links: ProcLinks | None) -> str | None:
 def unused(homes: list[Path]) -> list[Path]:
     """The *homes* nothing is seen using, from one ``/proc`` pass.
 
-    Windows has no ``/proc``, so there each HOME's ``gateway.lock`` alone decides.
-    macOS still returns every one of them unprobed, so a HOME that a gateway
-    started by hand serves is listed there.
+    macOS and Windows have no ``/proc``, so there each HOME's ``gateway.lock`` alone
+    decides.
     """
-    if runtime.IS_MACOS or not homes:
+    if not homes:
         return homes
     links = proc_links()
     return [h for h in homes if reclaim_blocker(h, links) is None]

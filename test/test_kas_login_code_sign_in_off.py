@@ -183,6 +183,41 @@ async def test_the_only_profile_with_codes_off_is_refused_and_nothing_is_stored(
     assert login_id not in service._pending
 
 
+@pytest.mark.parametrize(
+    "answer, allowed",
+    [(_setting(False), False), (_setting(True), True), (_UNSET, True), (_Resp(503, {}), True)],
+)
+@pytest.mark.asyncio
+async def test_a_registered_profile_reads_only_its_own_setting(
+    tmp_path, monkeypatch, caplog, answer, allowed
+):
+    from kiro_crew.auth import service as service_module
+    from kiro_crew.auth.login.endpoints import IdcProfile
+
+    class PinnedPlane(_ControlPlane):
+        def post(self, url, **kwargs):
+            target = (kwargs.get("headers") or {}).get("X-Amz-Target", "")
+            assert not target.endswith("ListAvailableProfiles")
+            return super().post(url, **kwargs)
+
+    plane = PinnedPlane([], {_US: answer})
+    service = KasLoginService(TokenStore(tmp_path), session=plane)
+    begin = await _begin_oidc(service, monkeypatch, "idc", start_url=_START)
+    pinned = IdcProfile(scopes=(), grant_types=(), issuer_url=_START, profile_arn=_US)
+    monkeypatch.setattr(service_module, "idc_profile", lambda _url: pinned)
+    result = await service.poll_device(begin["login_id"])
+    assert [body["profileArn"] for _, body, _ in plane.setting_calls] == [_US]
+    assert begin["login_id"] not in service._pending
+    if allowed:
+        assert result["status"] == "authorized"
+        assert _stored(tmp_path).profile_arn == _US
+    else:
+        assert result == {"status": "error", "code": "device_code_sign_in_off"}
+        assert _stored(tmp_path) is None
+    if answer.status == 503:
+        assert "sign-in setting answered HTTP 503" in caplog.text
+
+
 @pytest.mark.asyncio
 async def test_a_hidden_profile_cannot_be_picked_by_its_arn(tmp_path, monkeypatch):
     third = _US.replace("USUSUSUSUSUS", "THIRDTHIRDTH")

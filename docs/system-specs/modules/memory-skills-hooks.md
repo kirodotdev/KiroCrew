@@ -4195,7 +4195,9 @@ revision tables and `schema_version`) but no `member_database` row, no
 and the `member_database` row, so that shape is refused everywhere and no
 runtime action can repair it.
 
-`memory_stores.migrate_legacy_member_stores(config)` is the one repair. It runs
+`memory_stores.migrate_legacy_member_stores(config)` is the one repair (defined in
+`memory_stores_legacy.py`, an owner of the `memory_stores` mirror facade, which stays
+the import path). It runs
 from `repair_legacy_member_stores()` at process start on both surfaces — the CLI
 prologue in `cli.main` for every CLI subcommand (except `gateway`, below;
 `doctor`, which only reports; `slack-posts`, which only lists the Slack post
@@ -6801,7 +6803,7 @@ copy earlier files into today or change their bytes. Previously saved duplicate
 content is not automatically removed. A changed baseline returns
 `409 memory_document_changed` without writing. A V1 preferences or projects file
 that is not valid UTF-8 answers GET and PUT with `409 memory_document_undecodable`
-naming the `file`, and is never overwritten. One that cannot be opened or saved (permissions, a hard link) answers `503 store_unavailable` with its file name and the reason. The same V1 Markdown files degrade per reader: the read-modify-write readers (`read_preferences`, `read_projects` for an edit) decode strictly and raise; the every-turn context build and the activity index skip an undecodable or refused section with a warning; `rebuild_index` skips a non-UTF-8 file, and a file whose NAME is not UTF-8 (it reaches Python with a lone surrogate that sqlite cannot bind, which failed the whole rebuild; a warning logs the escaped name and the search-time drift scan skips it too), and leaves the existing index intact when the read gate refuses a path; and a history listing or prune on a linked root lists nothing, so it deletes nothing. Because each of those skips is only a log line, `GET /api/memory/stats` carries `undecodable_files`: the global memory folder's `preferences.md`, `projects.md` and `history/*.md` files that read through the guarded reader and fail a strict UTF-8 decode, named relative to that folder with `/` separators, the two documents first, at most 20 names (`memory_undecodable.undecodable_memory_files`), and `undecodable_files_more` counts the damaged files past those 20. Like `has_legacy_memory` both are install-wide, so a `?store=` does not change them. The folder is admitted first by the store's own root gate (`LocalMemoryFiles._read_root_guard`), so a folder it refuses (a linked workspace, memory or history folder, an untrusted UNC workspace, memory still being restored) names nothing, the two documents included, because the store reads none of its files. A file that is itself a link or junction is not named either, even when its target sits inside the memory folder, because the store refuses a linked leaf before it reads it and re-saving the target would not bring the file back; nor is a file the guarded reader refuses (a hardlink, a special file, one over the size cap). The open page asks for the stats every 30 s, so the probe keeps each file's verdict with its `lstat` signature (device, inode, size, modification and change times, link count) and reads only a file whose signature moved; the kept verdicts are rebuilt from each scan, one entry per file there is now, for at most 1024 files (`MAX_KEPT_VERDICTS`), and only for files whose bytes were read, so a read that failed or a file the reader refused is read again next time. Verdicts are kept only where `st_ctime` is the inode change time, which every write moves; on Windows it is the creation time, so an in-place edit that keeps the length and restores the modification time would leave a stale verdict, and there every scan reads every file. Timestamps are coarse (HFS+ stamps whole seconds, FAT 2 s), so a write in the same tick as the read would leave the signature unchanged: a file whose modification or change time is less than 2 s before its read keeps no verdict (`_SETTLE_NS`). A kept verdict answers unread for at most 300 s (`MAX_VERDICT_AGE_SECS`), so a write the signature still misses (a network share whose clock runs behind, a file system that moves no change time) leaves a stale notice for at most that long. The history folder is listed as a stream (`os.scandir`): the scan holds the first 20 damaged names in name order and counts the rest, never the whole listing. An I/O error never fails the stats answer: a memory folder that cannot be inspected names nothing, and a history folder that cannot be listed keeps the documents already found. The global Memory page shows the list under its header as a `partial` notice that says to save each file as UTF-8 text, ending in `+N more` when the count is not 0, with the agent hand-off behind the page's leave guard; it shows whether or not semantic memory hides the text documents. The fix is the same once `memory.migrated` is set: the session-start context build still reads `preferences.md`, and its activity index reads `projects.md` and the recent history days, so the next session reads the re-saved file. The notice never suggests `kirocrew memory migrate`: that command re-imports every legacy file, and its duplicate check skips forgotten rows, so it would bring back episodes the user forgot. The editor preserves drafts on a
+naming the `file`, and is never overwritten. One that cannot be opened or saved (permissions, a hard link) answers `503 store_unavailable` with its file name and the reason. The same V1 Markdown files degrade per reader: the read-modify-write readers (`read_preferences`, `read_projects` for an edit) decode strictly and raise; every `MemoryFiles` read decodes strictly and then drops the UTF-8 byte-order marks the text starts with, so a file saved "UTF-8 with BOM" reads as the same text as one saved without it, and the next write of that file leaves the mark out; the every-turn context build and the activity index skip an undecodable or refused section with a warning; `rebuild_index` skips a non-UTF-8 file, and a file whose NAME is not UTF-8 (it reaches Python with a lone surrogate that sqlite cannot bind, which failed the whole rebuild; a warning logs the escaped name and the search-time drift scan skips it too), and leaves the existing index intact when the read gate refuses a path; and a history listing or prune on a linked root lists nothing, so it deletes nothing. Because each of those skips is only a log line, `GET /api/memory/stats` carries `undecodable_files`: the global memory folder's `preferences.md`, `projects.md` and `history/*.md` files that read through the guarded reader and fail a strict UTF-8 decode, named relative to that folder with `/` separators, the two documents first, at most 20 names (`memory_undecodable.undecodable_memory_files`), and `undecodable_files_more` counts the damaged files past those 20. Like `has_legacy_memory` both are install-wide, so a `?store=` does not change them. The folder is admitted first by the store's own root gate (`LocalMemoryFiles._read_root_guard`), so a folder it refuses (a linked workspace, memory or history folder, an untrusted UNC workspace, memory still being restored) names nothing, the two documents included, because the store reads none of its files. A file that is itself a link or junction is not named either, even when its target sits inside the memory folder, because the store refuses a linked leaf before it reads it and re-saving the target would not bring the file back; nor is a file the guarded reader refuses (a hardlink, a special file, one over the size cap). The open page asks for the stats every 30 s, so the probe keeps each file's verdict with its `lstat` signature (device, inode, size, modification and change times, link count) and reads only a file whose signature moved; the kept verdicts are rebuilt from each scan, one entry per file there is now, for at most 1024 files (`MAX_KEPT_VERDICTS`), and only for files whose bytes were read, so a read that failed or a file the reader refused is read again next time. Verdicts are kept only where `st_ctime` is the inode change time, which every write moves; on Windows it is the creation time, so an in-place edit that keeps the length and restores the modification time would leave a stale verdict, and there every scan reads every file. Timestamps are coarse (HFS+ stamps whole seconds, FAT 2 s), so a write in the same tick as the read would leave the signature unchanged: a file whose modification or change time is less than 2 s before its read keeps no verdict (`_SETTLE_NS`). A kept verdict answers unread for at most 300 s (`MAX_VERDICT_AGE_SECS`), so a write the signature still misses (a network share whose clock runs behind, a file system that moves no change time) leaves a stale notice for at most that long. The history folder is listed as a stream (`os.scandir`): the scan holds the first 20 damaged names in name order and counts the rest, never the whole listing. An I/O error never fails the stats answer: a memory folder that cannot be inspected names nothing, and a history folder that cannot be listed keeps the documents already found. The global Memory page shows the list under its header as a `partial` notice that says to save each file as UTF-8 text, ending in `+N more` when the count is not 0, with the agent hand-off behind the page's leave guard; it shows whether or not semantic memory hides the text documents. The fix is the same once `memory.migrated` is set: the session-start context build still reads `preferences.md`, and its activity index reads `projects.md` and the recent history days, so the next session reads the re-saved file. The notice never suggests `kirocrew memory migrate`: that command re-imports every legacy file, and its duplicate check skips forgotten rows, so it would bring back episodes the user forgot. The editor preserves drafts on a
 refusal and disables writes during a failed or pending confirming read. These are
 shared dashboard safety changes; V1 context, retention and consolidation policy
 remain separate from this document response contract.
@@ -7014,7 +7016,7 @@ Parses legacy markdown files into structured memory:
 - `preferences.md`: bullet points with `key: value` → semantic entries (confidence 0.85, source "migration"). Bare prefix keys get `.default` suffix.
 - `projects.md`: project names → `project.name` semantic entries, details → episodic
 - Every "I prefer X" bullet maps to `pref.general` and every project to `project.name`. Each key is written once, before any episode from its file, with the last value the store accepts. Another value of `pref.general` or `project.name` is kept as an episode instead (the preference fallback's importance 0.6 and `preference` tag, or importance 0.5 with the `project` and project tags and the bullet's whole text), counted under `episodic`; an earlier value of any other key is a restatement, counted under `semantic`. A value the store refuses is still sent to it, so its refusal is logged as before: its preference bullet goes to the episode fallback and its project is counted under `skipped`. A fact write that changes a value retires the episodes that state the value it replaces, so writing each bullet in turn would retire the run's own episodes, and a run repeated by hand would replace the facts and retire them again.
-- A leading UTF-8 byte-order mark on `preferences.md` or `projects.md` (a Windows "UTF-8 with BOM" save) is dropped before the bullets are read, by the migration and by `legacy_memory_present()`, so the first bullet migrates like the rest. Only one leading mark is dropped, and the migration's read stays strict (`MemoryFiles.read_text`).
+- A leading UTF-8 byte-order mark on `preferences.md` or `projects.md` (a Windows "UTF-8 with BOM" save) is dropped before the bullets are read, by `MemoryFiles.read_text` for the migration and by `legacy_memory_present()`, so the first bullet migrates like the rest. The migration's read stays strict.
 - A `preferences.md` or `projects.md` that is not UTF-8 text (for example a UTF-16 save with its byte-order mark, Windows PowerShell 5.1's default) is skipped whole: the file is read before any of its rows is written, a warning names it and says to re-save it as UTF-8 and run `kirocrew memory migrate`, it adds 1 to `skipped`, and every other source still migrates. Only a decode failure is skipped this way; any other read error still raises. `legacy_memory_present()` counts such a file as legacy content, so a boot whose only legacy source is one logs that warning.
 - `history/*.md`: daily summaries → episodic entries (importance 0.4)
 - **Embedding during migration**: when the model file is present, the caller sets `store.embed_fn` before calling migration. Each episodic entry is embedded in-process and stored with its FAISS vector, enabling vector search immediately after migration.
@@ -10425,6 +10427,42 @@ dashboard action. The install writes the bundle into a staging directory beside 
 instruction file and reports the sibling file list so the agent knows when the
 in-context copy is not sufficient rather than trying and failing.
 
+**An agent asks for an install through a card.** `propose_change` raises
+`skill.install {provider, skill_id, name?}` and `skill.remove {name}`
+(`change_card_skill_kinds.py`); the person's press is the dashboard request the
+install route admits, so installing stays a deliberate dashboard action. The
+gateway fetches the bundle the install route would fetch, from the same provider, and
+digests it the way that route does (`dashboard/skill_card_readers.py`); the card lists
+every file as `added` (`added, runs code` for a script; past the first 50 files only
+the scripts, then a count), `code_exec` when any file is a
+script or not a document, and refuses
+`already_installed` (a card never overwrites). Its one step is
+`POST /api/skills/-/discover/install` with that `bundle_sha256` and `overwrite: false`,
+so a bundle that changed since the preview is refused 409 `bundle_changed`. Undo is
+`DELETE /api/skills/{key}` of the key the install answered, refused once the folder's
+fingerprint differs from what the apply left (an edit since). `skill.remove {name}`
+acts on the one skill the Skills page lists with that key or that name
+(`skill_card_readers._keys_listed_as`): it refuses a name more than one listed skill
+has, as a key or a name, and a folder that holds no skill (`not_found`), and its card
+names the folder it deletes (`skill_folder`). It is
+`tighten`, refuses a skill managed on disk (`read_only_skill`) and has no Undo
+(`skill_files_not_kept`); its snapshot carries the folder's fingerprint, so an edit
+between the preview and the press refuses the press (`changed_since_preview`). The
+delete compares again under `_SKILL_WRITE_LOCK`, right before it removes the folder:
+the card's parent arms the fingerprint the card read (the read after the apply for an
+install's Undo, the preview's read for a removal), and the DELETE handler
+(`prompts_skill_edits._delete_as_carded`) answers `409 changed_since_apply` or
+`changed_since_preview` when the folder's `folder_fingerprint` differs, so a
+Skills-page save that lands after the press's own check is kept. The fingerprint is
+`plugin_import_checks.tree_digest`: each file's contents and run bit, and each link
+by where it points, so a link added to the folder or a script made runnable refuses
+the delete like an edit. One `lstat` decides whether the folder is there: a link or a
+junction in its place is not the folder, the same as a missing one. Both routes are in `change_card_catalog.HOOKED_ROUTES` and not
+in `MEMORY_ROUTES`; the delete's key spans segments
+(`change_card_catalog.MULTI_SEGMENT_ROUTES`). A Shared Crew teammate's removal press, or
+Undo of an install, is refused by the `library.delete` owner rule, as the Skills
+page's delete is. Pinned by `test/test_change_card_skill_kinds.py`.
+
 **Both tools label their output untrusted**, because a registry publisher's text
 reaches the model verbatim: `skill_fetch` prefixes the body, and `skill_discover`
 leads with the label. The gateway's `_redact_external` scrubs credential shapes,
@@ -11874,8 +11912,13 @@ refuses a bot deleted since, and a folder that now resolves elsewhere than the c
 showed. The folder check runs in the store, where it resolves the folder
 (`ScriptHookStore.create(..., confirmed_folder=True)` raises `hook_scope.FolderMoved`),
 and the value that passed is the value saved: no second resolution after the handler's
-waits can widen the scope to another tree. The card offers no Undo
-(`change_card_catalog_plans.offers_no_undo`): the Hooks tab edits, switches off and deletes the hook.
+waits can widen the scope to another tree. The card's Undo deletes the hook the create
+returned (`change_card_undo_plans`) through `DELETE /api/hooks/{hook_id}`, hooked for it,
+only while the hook still has the fingerprint the post-apply read recorded: every field
+the Hooks tab edits, never the run record a firing updates
+(`undo_identity_guard.hook_fingerprint`). `ScriptHookStore.delete(..., still=...)` judges
+it under the store's mutex, so a hook edited since is kept and the route answers
+`409 changed_since_apply`. The Hooks tab edits, switches off and deletes the hook as before.
 
 Where a Hooks-page hook fires is `kiro_crew.hook_scope`, a stdlib-only module outside
 this package that its owners import at call time: the `scope_bot` / `scope_folder`

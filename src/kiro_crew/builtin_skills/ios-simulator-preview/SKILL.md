@@ -63,8 +63,9 @@ python3 "$SKILL_DIR/scripts/sim_mirror.py" start
 Use the bundled launcher, **not** a bare `npx serve-sim`. It handles the parts
 that silently break otherwise: detaching the server so it survives your turn
 ending (a turn-scoped child gets reaped at turn end), device
-selection/creation/boot, scoped stale-mirror cleanup, per-UDID pidfiles, and
-refusing any non-loopback URL.
+selection/creation/boot, scoped stale-mirror cleanup, per-UDID pidfiles,
+taking the address only from serve-sim's own start line (npm's fetch lines stay
+out of the log), and refusing any non-loopback URL.
 
 Optional `--device "<udid-or-name>"` targets a specific simulator (e.g. the one
 your `xcodebuild` destination used). Without it: prefers an already-booted
@@ -84,9 +85,9 @@ This is the only reliable auto-open path — a bare URL in prose merely pre-fill
 the tab. Name the mirrored device in prose too.
 
 Do NOT reach for the `browser` MCP tool here: its `navigate` op refuses loopback,
-private and link-local targets outright, so the mirror URL is unreachable that
-way unless the user listed that exact origin in Settings → Browser. The marker
-is the path.
+private and link-local targets, so the mirror URL is unreachable that way unless
+the owner of this computer wrote that exact `host:port` in this chat or listed it in Settings →
+Browser. The marker is the path.
 
 **A loaded page is not proof the stream is healthy.** Confirm real frames are
 arriving (see Failure modes) before telling the user it works.

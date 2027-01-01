@@ -331,6 +331,11 @@ async def _run_uninstall(
     # A gateway still starting the app holds this lock, and gives it up here. A refusal
     # below leaves the app installed and on, so it then gets its start.
     async with boot_start.given_up(name), app_lifecycle_lock(name):
+        # A change card's step goes only while the app is as the card read it.
+        from kiro_crew.dashboard.handlers.undo_identity_guard import app_card_refusal
+
+        if (card_refusal := await app_card_refusal(request, name)) is not None:
+            return card_refusal
         # Capture before teardown: the revoke may remove this lookup, or fail to write.
         from kiro_crew.apps.crew_api_grant import installed_grant_id
 
@@ -397,6 +402,35 @@ async def _run_uninstall(
                         )
                     ),
                     "code": "trust_grant_not_removed",
+                    "retryable": True,
+                    "app": name,
+                },
+                status=409,
+            )
+
+        # The kept data must be able to stay, asked here for the same reason. Function-local,
+        # so the routes facade serves no new name.
+        from kiro_crew.apps.manager import kept_data_refusal
+
+        refusal = (
+            await asyncio.get_running_loop().run_in_executor(
+                subprocess_executor(), kept_data_refusal, name
+            )
+            if keep_data
+            else ""
+        )
+        if refusal:
+            sel().log_api_access(
+                caller=caller,
+                operation=operation,
+                outcome="denied",
+                resources=f"app={name}",
+                error=f"kept data cannot stay in place, uninstall aborted: {refusal}",
+            )
+            return web.json_response(
+                {
+                    "error": f"{name} was not uninstalled: {refusal}",
+                    "code": "kept_data_blocked",
                     "retryable": True,
                     "app": name,
                 },
@@ -730,8 +764,8 @@ async def _run_uninstall(
                     uninstall_log.append(f"Cleaned {len(cleaned_deps)} dependency(ies)")
 
         # Step 5: Remove files. Off-loop: rmtree of a large installed tree is
-        # blocking filesystem I/O. (uninstall_app shares the
-        # ``.{name}-data-tmp`` move-aside path with install — covered
+        # blocking filesystem I/O. (uninstall_app works in the
+        # app folder beside the kept ``data/``, as install does — covered
         # by the lifecycle lock held above.)
         #
         # Held under the SHARED config lock because `uninstall_app` also runs

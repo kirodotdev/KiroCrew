@@ -105,6 +105,11 @@ function browserOnLoopback(): boolean {
   )
 }
 
+/** A Work account begin that names no organization: a code cannot start from it. */
+function needsLookup(provider: KasLoginProvider | undefined, extra?: KasLoginExtra): boolean {
+  return provider === 'external_idp' && !extra?.external_idp_domain && !extra?.external_idp_start_url
+}
+
 /** The begin-loopback `loopback_unavailable`: "take the device flow", not an error to
  *  display. Any other refusal is one, a sign-out during the begin (also a 409) included.
  *  The message text is only a fallback for a transport that lost the body. */
@@ -315,11 +320,12 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     // 409 loopback_unavailable (busy ports, or the gateway decided against it) is
     // not a failure the user can act on: silently take the device path instead.
     // Nor is a browser on another computer: the code is simply its way, so the code
-    // screen explains no switch. The organization sign-in has no device path, so
-    // both stay an error there.
+    // screen explains no switch. The organization sign-in's code needs to know the
+    // organization, so without it both ask for it in the form (`needsLookup`).
     onError: (err, { provider, extra }) => {
       const remote = err instanceof BrowserNotLocalError
-      if (provider !== 'external_idp' && (remote || isLoopbackUnavailable(err)) && !abandoned.current) {
+      if (needsLookup(provider, extra)) return
+      if ((remote || isLoopbackUnavailable(err)) && !abandoned.current) {
         setFellBack(remote || refusalReason(err) === 'code_only' ? false : 'unreached')
         beginDevice.mutate({ provider, extra })
       }
@@ -397,8 +403,8 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
   const pollAwsChoice = pollQuery.data?.aws_choice === true
   useEffect(() => {
     if (session?.kind !== 'loopback' || settling) return
-    // No device flow exists for the organization sign-in: its terminal answer is
-    // a problem screen, never a restart on another transport.
+    // The organization sign-in ends on a problem screen: its browser did come back
+    // here, or had ten minutes to, so a code is not the next step.
     if (session.provider === 'external_idp') return
     if (pollStatus !== 'expired' && pollStatus !== 'error') return
     // Nor for an AWS account picked on the Kiro page: this provider's code would not finish it.
@@ -507,7 +513,7 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     else next(prev)
   }
 
-  // The organization sign-in has no device flow to switch to.
+  // The organization sign-in offers no switch while its browser can come back.
   const switchToCode = () => {
     if (!session || session.provider === 'external_idp') return
     return replaceAttempt(({ provider, extra }) => {
@@ -560,13 +566,7 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     beginLoopback.reset()
     setFellBack(false)
     setReplaceWarning(false)
-    // Every sign-in has a loopback flow with the device flow as fallback, except the
-    // organization sign-in: it is loopback only, and the chooser offers it only when
-    // `loopbackOk`.
-    if (provider === 'external_idp') {
-      beginLoopback.mutate({ provider, extra })
-      return
-    }
+    // Every sign-in has a loopback flow with the device flow as fallback.
     const { mutate: begin } = loopbackOk ? beginLoopback : beginDevice
     const startUrl = extra?.start_url
     if (provider !== 'idc' || !startUrl) {
@@ -625,13 +625,14 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     beginError: beginDevice.error
       ? signInErrorText(beginDevice.error)
       : beginLoopback.error &&
-          (beginLoopback.variables?.provider === 'external_idp' ||
+          (needsLookup(beginLoopback.variables?.provider, beginLoopback.variables?.extra) ||
             !(beginLoopback.error instanceof BrowserNotLocalError || isLoopbackUnavailable(beginLoopback.error)))
         ? beginLoopback.error.message
         : '',
     beginErrorCode:
-      beginLoopback.variables?.provider === 'external_idp' && beginLoopback.error instanceof BrowserNotLocalError
-        ? 'browser_not_local'
+      needsLookup(beginLoopback.variables?.provider, beginLoopback.variables?.extra) &&
+      (beginLoopback.error instanceof BrowserNotLocalError || isLoopbackUnavailable(beginLoopback.error))
+        ? 'work_account_needs_lookup'
         : apiErrorCode(beginDevice.error ?? beginLoopback.error),
     /** The device begin's error, for the SSO form's refusal reason and report. */
     beginDeviceError: beginDevice.error,
