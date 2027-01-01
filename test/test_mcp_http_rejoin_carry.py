@@ -109,6 +109,22 @@ class Gateway:
     async def delete(self, sid: str, server: str = "time") -> int:
         return (await self._request("DELETE", server, _headers(sid=sid), None))[0]
 
+    async def rebuild(
+        self, sid: str, monkeypatch: pytest.MonkeyPatch
+    ) -> tuple["asyncio.Task[int]", asyncio.Event]:
+        """A call that rebuilds *sid*, at the rebuild's last step, and what lets that go on."""
+        send, there, go_on = http_front._VirtualSession.send, asyncio.Event(), asyncio.Event()
+
+        async def held(session: Any, msg: dict[str, Any]) -> None:
+            there.set()
+            await go_on.wait()
+            await send(session, msg)
+
+        monkeypatch.setattr(http_front._VirtualSession, "send", held)
+        call = asyncio.ensure_future(self.call(sid))
+        await finished(there.wait(), "the last step of its rebuild")
+        return call, go_on
+
     def sent(self, method: str) -> int:
         return sum(m.get("method") == method for c in self.daemon.conns for m in c["msgs"])
 

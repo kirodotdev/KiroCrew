@@ -3831,8 +3831,8 @@ servers before the restart and may never initialize one again, so each session o
 at the engine's own `initialize` instead.
 The engine also keeps each session's `Mcp-Session-Id`, which only the daemon before the
 restart knew; a `404` for it makes KAS reset that server and tell the model the call may
-not have run. So every daemon writes each of its sessions down for the next one, before the
-session's `initialize` is answered, and a kill at any moment loses none of them
+not have run. So every daemon writes each of its sessions down for the next one before the
+session's `initialize` is answered, and a kill right after the answer does not lose it
 ([the MCP sessions on file](../system-specs/modules/mcp-gateway-daemon-lifecycle.md#the-mcp-sessions-on-file)).
 On a grant this daemon took as a re-grant (`_Grant.rejoined`, set only
 when the frame's `regrant` built a new grant) a POST or GET naming an id it does not hold,
@@ -3874,7 +3874,8 @@ copy's from its handshake, until the server answered that handshake or it closes
 Only an answered session takes one of the places a grant keeps (`_session_cap`); one that
 is refused, or whose client hung up, is closed. Past those places the oldest session of
 the server that holds most is closed, so a server opened over and over costs another
-server's only session nothing.
+server's only session nothing. That holds over a restart too: the sessions on file are
+bounded by the same rule.
 So it closes with the grant, at once: one still opening hangs up, and the per-key spawn
 lock and the gate place its handler waited in are freed for another chat's stub of that
 server. A private backend replaced before any handshake reached it (its agent was bound just

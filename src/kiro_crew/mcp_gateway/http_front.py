@@ -1314,7 +1314,7 @@ async def _open_virtual(
 
 def _keep(grant: _Grant, session: Any) -> bool:
     """Record *session*, its handshake answered, on *grant*; past the cap one is closed
-    (:func:`http_front_handshakes.to_close`).
+    (:func:`http_front_handshakes.past_cap`).
 
     False, with *session* closed, when the grant was revoked meanwhile.
     """
@@ -1325,8 +1325,8 @@ def _keep(grant: _Grant, session: Any) -> bool:
     if grant.opening is not None:
         grant.opening.discard(session)
     grant.opened = True
-    while len(grant.sessions) > _session_cap(grant):
-        grant.sessions.pop(http_front_handshakes.to_close(grant.sessions)).close()
+    for sid in http_front_handshakes.past_cap(grant.sessions, _session_cap(grant)):
+        grant.sessions.pop(sid).close()
     return True
 
 

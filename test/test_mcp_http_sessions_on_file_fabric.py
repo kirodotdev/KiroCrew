@@ -115,7 +115,7 @@ async def test_the_file_is_the_owners_and_names_no_bearer_and_no_session(gateway
     assert await gateway.delete(sids[1]) == 200
     rows = [http_front_carry._ROW.fullmatch(line) for line in _lines(gateway.path)]
     assert len(rows) == 3 and all(rows)
-    assert json.loads(rows[0][3]) == ENGINE and rows[2][3] is None
+    assert json.loads(rows[0][4]) == ENGINE and rows[2][4] is None
     text = gateway.path.read_text(encoding="ascii")
     assert not any(secret in text for secret in (TOKEN, *sids))
     if not WINDOWS:  # there the crew home's DACL keeps others out, not a mode
@@ -146,6 +146,62 @@ async def test_a_grant_keeps_no_more_rows_than_sessions(gateway, monkeypatch):
     assert len(grant.sessions) == http_front._session_cap(grant) == 4 and first in grant.sessions
     (rows,) = http_front_carry._FILE.rows.values()
     assert set(rows) == {http_front_carry._names(grant, sid)[1] for sid in grant.sessions}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restarts", [(), (9,), (1, 5, 9)], ids=["none", "one", "three"])
+async def test_a_restart_costs_a_chat_no_session_it_would_have_kept_without_one(
+    gateway, monkeypatch, restarts
+):
+    """One server is opened over and over and makes room with its own oldest, on each daemon.
+
+    *restarts*: after how many opens.
+    """
+    monkeypatch.setattr(http_front, "_MAX_SESSIONS_PER_GRANT", 1)
+    rare = await gateway.open("kirocrew-cron")
+    opened: list[str] = []
+    while len(opened) < 9:
+        if 1 + len(opened) in restarts:
+            await gateway.crash()
+        opened.append(await gateway.open())
+    (grant,) = http_front._GRANTS.values()
+    assert http_front._session_cap(grant) == 4
+    assert await gateway.call(rare, "kirocrew-cron") == 200
+    assert await _answers(gateway, *opened) == [404] * 6 + [200] * 3
+
+
+@pytest.mark.asyncio
+async def test_a_session_that_is_open_keeps_its_row_past_the_bound(gateway, monkeypatch):
+    """Those of the daemon before count too, and are not open here until they are used."""
+    monkeypatch.setattr(http_front, "_MAX_SESSIONS_PER_GRANT", 1)
+    monkeypatch.setattr(http_front_carry, "_SMALL", 0)
+    rare = await gateway.open("kirocrew-cron")
+    await gateway.crash()
+    live = [await gateway.open() for _ in range(4)]
+    (grant,) = http_front._GRANTS.values()
+    assert list(grant.sessions) == live and http_front._session_cap(grant) == 4
+    await http_front_carry.tidy()  # leaves the file with this daemon's rows alone
+    await gateway.crash()
+    assert await gateway.call(rare, "kirocrew-cron") == 200
+    assert await _answers(gateway, *live[1:]) == [200] * 3
+    assert await gateway.call(live[0]) == 200
+
+
+@pytest.mark.asyncio
+async def test_a_session_that_is_being_rebuilt_keeps_its_row_past_the_bound(gateway, monkeypatch):
+    """It is none of its grant's open ones before its rebuild ends."""
+    monkeypatch.setattr(http_front, "_MAX_SESSIONS_PER_GRANT", 1)
+    monkeypatch.setattr(http_front_carry, "_SMALL", 0)
+    sid = await gateway.open()
+    await gateway.crash()
+    call, go_on = await gateway.rebuild(sid, monkeypatch)
+    for _ in range(4):
+        await gateway.open()
+    go_on.set()
+    assert await finished(call, "the call that rebuilt it") == 200
+    await http_front_carry.tidy()  # leaves the file with this daemon's rows alone
+    await gateway.crash()
+    assert await gateway.call(sid) == 200
 
 
 @pytest.mark.asyncio
@@ -263,15 +319,17 @@ async def test_with_a_file_that_cannot_be_used_no_session_is_resumed(
 @pytest.mark.asyncio
 async def test_a_host_without_the_posix_open_flags_keeps_the_file_too(tmp_path, monkeypatch):
     """Windows has none of them; naming one there would keep the front from starting."""
-    grant, session, told = "a" * 32, "b" * 32, "c" * 32
+    grant, session, server, told = "a" * 32, "b" * 32, "c" * 32, "d" * 32
     with monkeypatch.context() as patched:
         for flag in ("O_CLOEXEC", "O_NOFOLLOW", "O_NONBLOCK"):
             patched.delattr(os, flag, raising=False)
         carry = load_private_copy(http_front_carry.__name__, "carry_elsewhere", patched)
         file = carry._File(tmp_path / "sessions")
-        assert await finished(file.add(f"{grant} {session} {{}} {told} 1"), "the write")
+        line = f"{grant} {session} {server} {{}} {told} 1"
+        assert await finished(file.add(line), "the write")
         rows, size = carry._read(file.path)
-        assert rows == {grant: {session: ("{}", told, True)}} and size == file.path.stat().st_size
+        assert rows == {grant: {session: (server, "{}", told, True)}}
+        assert size == file.path.stat().st_size
 
 
 @pytest.mark.asyncio

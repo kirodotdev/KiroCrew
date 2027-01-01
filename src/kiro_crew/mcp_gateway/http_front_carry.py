@@ -3,8 +3,8 @@
 An engine keeps its MCP session id when gatewayd is replaced, and the next daemon can
 rebuild that session only from what the one before wrote down. A stdio stub outlives the
 daemon and keeps its handshake itself (``stub_bridge``); here the daemon keeps one row per
-session in a file beside its socket, written before the client is answered, so a kill at any
-moment loses no session a client holds. A row has what an honest takeover needs:
+session in a file beside its socket, written before the client is answered, so a kill right
+after that answer does not lose the session. A row has what an honest takeover needs:
 
 * the client's ``initialize`` params, which open the session again;
 * a digest of the handshake it was answered. A server that answers differently now is
@@ -18,8 +18,8 @@ its DELETE is answered, or before its server gets a resource subscription, which
 the daemon (:func:`end_rebuilds`).
 
 The daemon that holds the socket's singleton lock is the file's one reader and writer
-(:class:`_File`). Grants and sessions are named by digest: no bearer and no session id is
-in the file.
+(:class:`_File`). Grants, sessions and servers are named by digest: no bearer and no session
+id is in the file.
 """
 
 from __future__ import annotations
@@ -38,14 +38,17 @@ from typing import Any, NamedTuple, Optional
 
 from kiro_crew.atomic_write import append_line, replace_with_retry
 from kiro_crew.bounded_read import bounded_read_fd
+from kiro_crew.mcp_gateway.http_front_handshakes import past_cap
 from kiro_crew.mcp_gateway.per_chat_record import MAX_HANDSHAKE_KEY_BYTES
 
 logger = logging.getLogger("kiro_crew.mcp_gateway.http_front")
 
-#: ``<grant> <session> <initialize params> <digest of the answer> <1 when it had state>``, or
-#: ``<grant> <session> over``. The last row of a session counts. One cut short by a kill is
-#: neither: nobody was answered on it.
-_ROW = re.compile(r"([0-9a-f]{32}) ([0-9a-f]{32}) (?:(\{.*\}) ([0-9a-f]{32}) ([01])|over)")
+#: ``<grant> <session> <server> <initialize params> <digest of the answer> <1 when it had
+#: state>``, or ``<grant> <session> over``. The last row of a session counts. One cut short by
+#: a kill is neither: nobody was answered on it.
+_ROW = re.compile(
+    r"([0-9a-f]{32}) ([0-9a-f]{32}) (?:([0-9a-f]{32}) (\{.*\}) ([0-9a-f]{32}) ([01])|over)"
+)
 #: A file up to this size is left to grow (:func:`tidy`).
 _SMALL = 1 << 20
 #: The longest file read.
@@ -60,6 +63,7 @@ _OPEN_FLAGS = (
 
 
 class _Row(NamedTuple):
+    server: str  #: By digest, as the grant and the session are.
     init: str  #: The client's ``initialize`` params, as JSON.
     told: str
     had_state: bool
@@ -143,11 +147,11 @@ def _read(path: Path) -> tuple[_Rows, int]:
     for line in data.decode("ascii", "replace").splitlines():
         if (row := _ROW.fullmatch(line)) is None:
             continue
-        grant, session, init, told, had_state = row.groups()
-        if init is None:
+        grant, session, server, init, told, had_state = row.groups()
+        if server is None:
             rows.get(grant, {}).pop(session, None)
         else:
-            rows.setdefault(grant, {})[session] = _Row(init, told, had_state == "1")
+            rows.setdefault(grant, {})[session] = _Row(server, init, told, had_state == "1")
     return rows, len(data)
 
 
@@ -181,7 +185,7 @@ def _row(grant: Any, session_id: str) -> Optional[_Row]:
 
 
 def _line(grant: str, session: str, row: _Row) -> str:
-    return f"{grant} {session} {row.init} {row.told} {row.had_state:d}"
+    return f"{grant} {session} {row.server} {row.init} {row.told} {row.had_state:d}"
 
 
 def note_opened(grant: Any, session: Any, params: Any, reply: dict[str, Any]) -> None:
@@ -189,7 +193,9 @@ def note_opened(grant: Any, session: Any, params: Any, reply: dict[str, Any]) ->
     (:func:`on_file`).
 
     One that cannot be written is served all the same, and is not resumed after this daemon.
-    As many rows are kept as the grant keeps sessions, the open ones among them.
+    The rows of a grant have the bound of its open sessions, and the same ones are past it
+    (``http_front_handshakes.past_cap``), so a restart costs a chat no session it would have
+    kept without one. One that is open, or that is being rebuilt, keeps its row.
     """
     from kiro_crew.mcp_gateway import http_front as front
 
@@ -198,10 +204,10 @@ def note_opened(grant: Any, session: Any, params: Any, reply: dict[str, Any]) ->
         return
     named, key = _names(grant, session.session_id)
     rows = _FILE.rows.setdefault(named, {})
-    rows[key] = row = _Row(init, digest(reply["result"]), False)
-    if (many := len(rows) - front._session_cap(grant)) > 0:
-        held = {_names(grant, sid)[1] for sid in grant.sessions}
-        for old in [k for k in rows if k not in held][:many]:
+    rows[key] = row = _Row(digest(session.server), init, digest(reply["result"]), False)
+    if past := past_cap(rows, front._session_cap(grant)):
+        in_use = {_names(grant, sid)[1] for sid in (*grant.sessions, *grant.rebuilding)}
+        for old in set(past) - in_use:
             del rows[old]
     session.on_state_changed = functools.partial(_note_state, grant, session)
     session.noted = _FILE.add(_line(named, key, row))

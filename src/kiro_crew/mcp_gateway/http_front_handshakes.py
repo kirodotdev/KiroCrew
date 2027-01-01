@@ -80,12 +80,18 @@ def is_out(grant: Any, session: Any) -> bool:
     return session in (grant.opening or ())
 
 
-def to_close(sessions: dict[str, Any]) -> str:
-    """The id of the session that makes room: the oldest of the server that holds most, so
-    one server opened over and over closes its own and never another's only one."""
-    held = Counter(s.server for s in sessions.values())
-    most = max(held.values())
-    return next(sid for sid, s in sessions.items() if held[s.server] == most)
+def past_cap(sessions: dict[str, Any], cap: int) -> list[str]:
+    """The ids of those of *sessions*, oldest first, that are past *cap*: each time the oldest
+    of the server that has most, so one server opened over and over makes room with its own
+    and never with another's only one."""
+    if len(sessions) <= cap:
+        return []
+    newer: Counter[str] = Counter()  # by server, as seen from the newest session back
+    rank = {}
+    for sid, session in reversed(sessions.items()):
+        rank[sid] = newer[session.server]
+        newer[session.server] += 1
+    return sorted(sessions, key=lambda sid: -rank[sid])[: len(sessions) - cap]
 
 
 def _hung_up(request: Any) -> bool:

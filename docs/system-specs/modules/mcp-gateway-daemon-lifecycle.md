@@ -680,13 +680,13 @@ An engine keeps its MCP session ids when gatewayd is replaced, so each daemon le
 one what it needs to rebuild those sessions, in `<socket>.mcp-sessions` (`http_front_carry`,
 owner-only). It appends one row for a session once the server has answered its `initialize`
 and before the client is answered, so a session opened right before a kill is used on the next
-daemon (`test_mcp_http_session_kill_fabric.py`). The row names the grant and the session by
-digest, never by the bearer or the id. It has the client's `initialize` params, a digest of
-the handshake the client was answered, and whether the session has state in its chat's own copy
-of the server. That last one is written again each time it changes, before the client reads the
-answer that changed it. The gateway asks the daemon for nothing of this. It grants each live
-session again, and only on such a grant is a session rebuilt (`http_front._rejoin`), so a closed
-chat is not taken up again: its bearer is granted to no later daemon.
+daemon (`test_mcp_http_session_kill_fabric.py`). The row names the grant, the session and its
+server by digest, never by the bearer or the id. It has the client's `initialize` params, a
+digest of the handshake the client was answered, and whether the session has state in its chat's
+own copy of the server. That last one is written again each time it changes, before the client
+reads the answer that changed it. The gateway asks the daemon for nothing of this. It grants each
+live session again, and only on such a grant is a session rebuilt (`http_front._rejoin`), so a
+closed chat is not taken up again: its bearer is granted to no later daemon.
 
 What forbids a rebuild is written before it takes effect (`end_rebuilds`). A DELETE is answered
 `500`, with the session left open, until the file says that the session is over. A resource
@@ -709,10 +709,13 @@ The file is written in a thread, one write at a time, each with every row that w
 disk holds only the answers that wait for a row of their own, never the daemon's loop, and
 sessions opened at once share a write. The sweep also writes the file anew, with the sessions of
 live grants alone, when it is over 1 MiB and twice as long as it was after the last time
-(`tidy`), so the rows of closed chats go then. A grant has at most as many rows as it keeps
-sessions (`_session_cap`). A row is about 400 bytes with the params KAS 0.66.179 sends, so 1,000
-chats with 15 servers each need 6 MB. The chats' own processes may write in the file's folder,
-and nothing read from the file reaches a model or decides what a session may do: it serves only
-a request that brings a live grant's bearer
+(`tidy`), so the rows of closed chats go then. The rows of a grant have the bound of its open
+sessions (`_session_cap`) and the same rule (`http_front_handshakes.past_cap`): at each session
+it opens past that, the oldest of the server that has most goes, unless it is in use here. So a
+restart costs a chat no session it would have kept without one, and a server opened over and over
+costs another server's only session nothing, whichever daemons they were opened on. A row is about
+430 bytes with the params KAS 0.66.179 sends, so 1,000 chats with 15 servers each need 6.5 MB. The
+chats' own processes may write in the file's folder, and nothing read from the file reaches a
+model or decides what a session may do: it serves only a request that brings a live grant's bearer
 (`test_mcp_http_sessions_on_file_fabric.py`, `test_mcp_http_ended_sessions.py`,
 `test_mcp_http_rejoin_carry.py`).

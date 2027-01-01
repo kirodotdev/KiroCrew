@@ -205,7 +205,7 @@ def opened_before(token: str, *session_ids: str, told: Any = TOLD) -> Any:
     grant = SimpleNamespace(key=http_front.token_digest(token), registers={}, sessions={})
     session = None
     for sid in session_ids:
-        session = SimpleNamespace(session_id=sid)
+        session = SimpleNamespace(session_id=sid, server="fetch")
         http_front_carry.note_opened(grant, session, ENGINE, told)
     return session
 

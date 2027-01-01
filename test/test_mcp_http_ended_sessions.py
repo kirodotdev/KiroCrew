@@ -166,16 +166,7 @@ async def test_a_delete_during_a_rebuild_ends_it(gateway, at):
 async def test_a_session_rebuilt_while_its_delete_is_written_is_ended_by_it(gateway, monkeypatch):
     sid = await gateway.open()
     await gateway.crash()
-    send, sending, go_on = http_front._VirtualSession.send, asyncio.Event(), asyncio.Event()
-
-    async def held(session: Any, msg: dict[str, Any]) -> None:
-        sending.set()
-        await go_on.wait()
-        await send(session, msg)
-
-    monkeypatch.setattr(http_front._VirtualSession, "send", held)
-    call = asyncio.ensure_future(gateway.call(sid))
-    await finished(sending.wait(), "the last step of its rebuild")
+    call, go_on = await gateway.rebuild(sid, monkeypatch)
     async with gateway.busy_disk(gateway.delete(sid)) as deleting:
         go_on.set()
         assert await finished(call, "the call that rebuilt it") == 200  # not acknowledged yet
