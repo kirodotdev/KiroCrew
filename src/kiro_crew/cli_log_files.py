@@ -18,8 +18,11 @@ from kiro_crew.owner_only_files import owner_only_opener
 
 #: The record layout of every ``gateway.log`` writer.
 GATEWAY_LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s [PID %(process)d]: %(message)s"
-#: What follows each line break inside a ``gateway.log`` message.
-GATEWAY_LOG_CONTINUATION = "    | "
+#: What follows each line break inside a ``gateway.log`` message. Blanks only: the
+#: support bundle's name rules (``diagnostics_bundle_names``) read a break plus blanks
+#: as the gap inside a record, so any other character would split a credential's
+#: name from its value there.
+GATEWAY_LOG_CONTINUATION = "    "
 #: Every break ``str.splitlines`` counts, ``\r\n`` as one.
 _LINE_BREAK = re.compile("\r\n|[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]")
 
