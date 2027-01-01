@@ -29,6 +29,7 @@ next chat message.
 | Windows without Chrome | Edge | same |
 | A server, no display, or a remote gateway | Kiro's own Chromium, headless | none |
 | Chrome's remote-debugging policy is off | Kiro's own Chromium | none |
+| A desktop where none of your browsers accepts debugging (refused, or Edge's policy is off) | Kiro's own Chromium, with a window | none |
 
 On Windows, Chrome or Edge is found in the usual install folders, in any other folder
 Windows has it registered in, and in the folders of your `PATH`.
@@ -83,16 +84,17 @@ next page the agent opens picks it up. These cookies last only until the browser
 closes. One that expires, or that your organisation's sign-in leaves out,
 is removed from the browser before the next page the agent opens.
 
-If your organisation's provider can sign a site in by itself, the browser never
-visits your organisation's sign-in page at all. When a site the agent opened sends
-the browser there, the gateway stops it, asks the provider to sign in for that one
+If your organisation's provider can sign a site in by itself, the gateway tries
+that first. When a page sends the browser to your organisation's sign-in page, the
+gateway holds that step, asks the provider to sign in for that one
 site, puts that site's cookies in, and opens the page again. The same happens when
 a site's sign-in runs out while a page is open, when the page moves itself to
 another site that sends it there, and when a page calls a site that does. Each site
 is signed in for itself only, and gets only its own cookies; the sign-in sites
 setting does not limit which ones, so a page the agent opens can lead to another
-site being signed in. If it cannot sign in, the agent is told why (for example,
-that you need to sign in again).
+site being signed in. If it cannot sign in, nothing is
+blocked: the browser goes on to the sign-in page with the session your organisation's sign-in gave it, and the agent is told why
+(for example, that you need to sign in again).
 
 Your own Chrome is never filled this way: it already has your logins, and the
 gateway does not write into your profile. No tool result, page outline, log or
@@ -306,20 +308,22 @@ and `http_get` never offer it. These cards have no box to type an answer in:
 press one of the choices. A long script scrolls in the card, up to about 20,000 characters,
 and the line under it says how many lines are still to come. A long run of empty lines
 is drawn as one marked row with their number.
-One Allow runs that one step. With no dashboard window open to
+One Allow runs that one step. A `js`, `cdp` or `upload` step in the
+current tab also runs only while that tab is still on the site it was on when the card opened. With no dashboard window open to
 answer it, the step is not run. The card says what the step can do:
 `cdp` can read every site's cookies and control every tab. They work only on the agent's own tabs: naming one of your tabs is
 refused, and a DevTools command that would hand the browser a file on your computer is
 refused too (use `upload`). `iframe_target` finds an embedded frame from another site inside the
 agent's tab, so `js` can run in it. The security log records which one ran, the DevTools command's name or
 the fetched address without its query, and never the script, the values sent or
-what came back. The answer is redacted like page text and cut at 18,000
-characters. A DevTools command can still do anything the protocol allows in the
+what came back. The answer has every cookie value masked, is redacted like page text and is cut at
+18,000 characters. A DevTools command can still do anything the protocol allows in the
 whole browser, such as read every site's cookies or close the browser, so only
 approve one when you would trust the agent with your browser itself.
 
 It **never types a password**. A password field is refused, and the live view
-masks one, so a sign-in is always your step through takeover.
+masks one, so a sign-in is always your step through takeover. While you type into it,
+the masked box shows a ring, a caret and one dot per character, never the page's own picture.
 
 **You came back late.** When the agent asks you for something on the live card (a sign-in, a
 code, a robot check, a confirm), it waits ten minutes. After that the card says that there was
@@ -396,6 +400,10 @@ nothing, and so does a card that has scrolled off screen.
 panel's **Preview** tab, with a Full screen button; on a phone it opens full
 screen. The chat card folds to one line with **Bring back to chat**.
 
+**Copy the address.** The copy button in the card's address bar copies the
+page's full address, with any token in it already hidden. If your browser
+refuses the copy, the card shows the address under its header to select by hand.
+
 **Replay.** Each browsing turn is recorded so you can play it back: Replay on the
 finished card opens the same big view at the start, with a timeline of what was
 clicked, typed, scrolled and opened, and when. Click a marker or a step to jump
@@ -405,7 +413,9 @@ picture where they happened. Recordings stay on this machine, readable only from
 your own dashboard, under the data home in `browser-recordings/` (folders 0700,
 files 0600). Password fields are painted over in every recorded frame, and a
 frame whose password fields could not be located is not kept at all; what you
-type during a takeover is kept only as a character count. Deleting a chat
+type during a takeover is kept only as a character count, and so is text the
+agent types into a field the page names as secret, such as a one-time code or
+a token field. Deleting a chat
 deletes its recordings. `browser.recording.enabled`, `max_session_mb` and
 `max_total_mb` turn recording off or cap its size.
 
@@ -463,7 +473,9 @@ Your own Chrome or Edge is not started by Kiro and keeps resolving names itself.
 Once the chat has browsed,
 the tab has two modes, **Agent browser** (the expanded live view and replay) and
 **Local preview**; switching to Local preview brings the live view back to the
-chat.
+chat. On a Bot's page the Agent browser shows the browsing of the Bot's own
+sessions, one at a time with that session's name in its header, and a browsing
+row in the **Sessions** tab offers **Live**, which opens that browser there.
 
 In the desktop app you can add notes to a page in this tab. A note names the element
 you pick, without what a field marked as secret holds. The picture attached with your
