@@ -32,7 +32,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Optional, Protocol
 
 from kiro_crew import _facade_mirror
-from kiro_crew.events import bot_rows
+from kiro_crew.events import bot_rows, watch_identity
 from kiro_crew.events.api import (
     HEALTH_DENIED,
     HEALTH_GONE,
@@ -917,9 +917,11 @@ class McpSource(WatchRows):
         kind: str = SOURCE_MCP,
         state: Optional[dict[str, Any]] = None,
         owner: str = "",
+        restart: str = "",
     ) -> dict[str, Any]:
         """Hold one subscription for *session_key*, sending to *to*. ``Refused`` in words.
         *owner*, a ``bot_id`` from a Bot's own thread, makes it that Bot's (``bot_rows``).
+        *restart*, the watch row a Restart arms again: refused once that row is gone.
 
         *kind* :data:`SOURCE_WATCH` holds a pull request watch, starting from *state*
         (``pr_watch.new_state``) and keeping the state of one already live.
@@ -950,6 +952,7 @@ class McpSource(WatchRows):
                 kind,
                 state or {},
                 owner,
+                restart,
             )
         finally:
             await self._held().release(session_key, server, held=True, check=check)
@@ -969,6 +972,7 @@ class McpSource(WatchRows):
         kind: str = SOURCE_MCP,
         initial: Optional[dict[str, Any]] = None,
         owner: str = "",
+        restart: str = "",
     ) -> dict[str, Any]:
         if not _readable(entry):
             raise Refused("unsupported_delivery", f"{event!r} is not offered by poll or push")
@@ -989,7 +993,11 @@ class McpSource(WatchRows):
         )
         if took_legacy:
             owner = ""  # The same call names the live row this session made before owners.
-        row_id = row_id_of(bot_rows.maker(session_key, owner), to, server, named, digest)
+        maker = bot_rows.maker(session_key, owner)
+        asked = row_id = row_id_of(maker, to, server, named, digest)
+        if kind == SOURCE_WATCH and not restart:  # An edited watch is the same watch.
+            look = functools.partial(watch_identity.edited_row, self._events, session_key)
+            row_id = await asyncio.to_thread(look, row_id, maker, to, server, named, digest)
         holder = await self._held().ensure(session_key, server)
         try:
             # Saved before the row polls, so an answered subscribe registers again after
@@ -1003,6 +1011,10 @@ class McpSource(WatchRows):
             kept = await asyncio.to_thread(self._events.get, row_id)
             if admit is not None and not admit():
                 raise Refused("not_admitted", "the chat changed while the watch was set up")
+            if row_id != asked and not watch_identity.still_edited(kept, digest):
+                raise Refused("unavailable", "the watch changed meanwhile; try again")
+            if restart and (kept is None or row_id != restart):  # Cleared, or not that watch.
+                raise Refused("unavailable", "the watch is no longer there; arm it again")
             if took_legacy and (kept is None or _terminal(kept) or bot_rows.owner_of(kept)):
                 # Cancelled or ended since it was found: the next call makes the Bot's own.
                 raise Refused("unavailable", "the subscription changed meanwhile; try again")
@@ -1034,16 +1046,19 @@ class McpSource(WatchRows):
                         "made_by": session_key,
                         "to": to,
                         "grant": grant,
-                        "source": {
-                            "kind": kind,
-                            "server": server,
-                            "event": event,
-                            "arguments": arguments,
-                            "digest": digest,
-                            "instruction": redacted(instruction),
-                            "binding": list(binding) if binding is not None else None,
-                            **({"owner": owner} if owner else {}),
-                        },
+                        "source": watch_identity.kept_source(
+                            kept,
+                            {
+                                "kind": kind,
+                                "server": server,
+                                "event": event,
+                                "arguments": arguments,
+                                "digest": digest,
+                                "instruction": redacted(instruction),
+                                "binding": list(binding) if binding is not None else None,
+                                **({"owner": owner} if owner else {}),
+                            },
+                        ),
                     },
                 ),
             )
@@ -1108,6 +1123,8 @@ class McpSource(WatchRows):
                         raise Refused(
                             "unavailable", "the subscription could not be saved; try again"
                         ) from exc
+                if kind == SOURCE_WATCH:  # Shown from the arm on, under its lock.
+                    await self._watch_changed(row_id)
             except BaseException:
                 if marked:
                     self._awaiting.discard(row_id)
@@ -1207,6 +1224,7 @@ class McpSource(WatchRows):
                 "health": row["health"],
                 "reason": row["reason"],
                 "wakes_today": wakes.get(_wake_key(row), 0),
+                **watch_identity.listed(row),
             }
             for row in page["rows"]
         ]

@@ -1327,7 +1327,16 @@ them (`autonudge_service/event_bridge.py`), and each change is a step of
 `events/watch_controls.py` stored by the row's own writer. A typed row's stop is kept as
 `user_stop` (or `agent_stop`) and told as no expiry; Restart arms the same row again through
 `_monitor_watch_events` with the interval it was armed with, then puts an edited interval
-back (an edit keeps the row's id and digest, `armed_arguments`). A gated row's Pause sets
+back (an edit keeps the row's id and digest, `armed_arguments`). Arming the same watch again
+with the arguments it polls with after an edit answers as that row, which keeps its digest and
+armed arguments (`events/watch_identity.py`); a Restart arms only its own row, refused once a
+Clear deleted it. A new row is told to the bridge under its row lock when its arm stores it, so
+the popover shows it before its first page; an interval edit then replaces the holder's poll,
+and the arm still waiting hears the new poll's first page (`EventHolder.add`). Until a typed
+row has an observation, or a gated row a first tick, its view has no next time (`next_due_ts`
+0, shown as not scheduled), for a new arm, a Restart and a first poll retrying alike. `list(kind: "subscriptions")` adds
+`watch` (`typed` or `gated`) and `target` (the pull request URL) to each watch row; a plain
+event row lists as before. A gated row's Pause sets
 `paused` on the row (`pr_watch_gated.PAUSED`, not the policy's `paused` health): it reads and
 sends nothing until Resume, and its runtime budget does not end it while paused, but the paused
 time counts, as a paused loop's clock runs (a Resume with `fresh_run` re-anchors a budget already

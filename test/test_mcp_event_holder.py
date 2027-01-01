@@ -1183,3 +1183,22 @@ async def test_the_events_probe_says_no_events_only_when_the_server_answered_so(
             await holder.wait_live(0.01)
         assert isinstance(heard.value, NoEvents) is (offers is False)
         assert str(heard.value) == f"'fake' {said}"
+
+
+@pytest.mark.asyncio
+async def test_a_poll_replaced_before_its_first_page_wakes_whoever_waits_for_it(
+    tmp_path: Path,
+) -> None:
+    """An interval edit before the first page replaces the poll: the arm still waiting on
+    the first poll hears the replacement's first page, not the 30 s bound."""
+    from kiro_crew.mcp_gateway.resource_holder import HolderSpec
+
+    spec = HolderSpec(SESSION, CHANNEL, "fake", {"server_name": "fake"}, {"params": {}})
+    holder = EventHolder(spec, lambda: tmp_path / "no.sock", _Asked(True))  # type: ignore[arg-type]
+    waited = holder.add("evs_1", EVENT, {"topic": "a", "interval_secs": 60}, None)
+    again = holder.add("evs_1", EVENT, {"topic": "a", "interval_secs": 300}, None)
+    assert again is waited
+    again.set()
+    # Once a first page was stored, a later poll has a first page of its own.
+    later = holder.add("evs_1", EVENT, {"topic": "a", "interval_secs": 60}, "c1")
+    assert later is not waited and not later.is_set()
