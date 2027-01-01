@@ -1,5 +1,6 @@
 ---
 title: App widgets that any chat can draw (`contributes.widgets`)
+summary: "Proposes app-declared widgets (`contributes.widgets`) that any chat draws with `<mcwidget use=\"<app>:<id>\">` and a JSON payload, in the shared app frame, each behind an owner grant. Nothing built; maintainer bolichen97 accepted the direction and the name `widgets` on 2026-12-20 ([decision](https://github.com/kirodotdev/KiroCrew/pull/42676#issuecomment-7891998723)), and sign-off waits on the Data boundary section."
 status: draft
 author: pearcekieser, with kirocrew-contributor
 created: 2026-11-25
