@@ -32,7 +32,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import Protocol
 
-from kiro_crew.computer_use.atspi_actions import vocabulary
+from kiro_crew.computer_use.atspi_actions import says_disabled, vocabulary
 from kiro_crew.computer_use.atspi_tree import (
     CONDITIONAL_TEXT_ROLES,
     ELIDABLE_ROLES,
@@ -87,13 +87,11 @@ from kiro_crew.computer_use.atspi_tree import (
     ROLE_WINDOW,
     STATE_CHECKED,
     STATE_EDITABLE,
-    STATE_ENABLED,
     STATE_EXPANDED,
     STATE_FOCUSED,
     STATE_PRESSED,
     STATE_READ_ONLY,
     STATE_SELECTED,
-    STATE_SENSITIVE,
     TEXT_INPUT_ROLES,
     Node,
     Walk,
@@ -300,10 +298,11 @@ def _record(
     index: int,
     depth: int,
     *,
+    toolkit: tuple[str, str],
     focused: bool,
     place: Callable[[Node], Frame | None],
 ) -> ElementRec:
-    enabled = STATE_ENABLED in node.states or STATE_SENSITIVE in node.states
+    enabled = not says_disabled(node.states, toolkit)
     role = compact_role(node)
     if node.secure:
         return ElementRec(
@@ -384,7 +383,7 @@ def build_snapshot(
             focus_at = at
     place = _placement(win, walk, frame_extents)
     elements = tuple(
-        _record(node, at, depth, focused=at == focus_at, place=place)
+        _record(node, at, depth, toolkit=walk.toolkit, focused=at == focus_at, place=place)
         for at, (node, depth) in enumerate(kept)
     )
     focused_secure = focus_at >= 0 and kept[focus_at][0].secure

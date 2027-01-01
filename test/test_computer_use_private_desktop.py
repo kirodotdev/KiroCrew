@@ -18,6 +18,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -833,6 +834,33 @@ def test_a_window_the_driver_reads_ends_the_offer_too(world) -> None:
     no_desktop["value"] = False
     pd.window_seen()
     assert not made.offer().open
+
+
+def test_acts_that_each_read_a_window_first_look_for_no_desktop_and_check_no_host(world) -> None:
+    asked: list[str] = []
+
+    def availability(**_kw: object) -> host.Availability:
+        asked.append("host")
+        return world.available
+
+    ports = world.ports()
+    ports.clock = time.monotonic
+    ports.no_desktop = lambda: bool(asked.append("desktop"))
+    ports.availability = availability
+    made = pd.Owner(ports)
+    for _ in range(3):
+        pd.window_seen()
+        assert not made.offer().open
+    assert asked == []
+
+
+def test_a_window_of_the_private_desktop_is_no_sign_of_a_desktop_once_it_stopped(
+    world, owner
+) -> None:
+    assert _start(owner).state == pd.STATE_RUNNING
+    pd.window_seen()
+    _stop(world, owner)
+    assert owner.offer().open
 
 
 @pytest.mark.parametrize("fresh", [False, True])

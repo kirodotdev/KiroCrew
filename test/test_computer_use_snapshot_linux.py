@@ -215,7 +215,9 @@ def test_a_node_without_a_size_has_no_frame(extents: Any) -> None:
         (frozenset({at.STATE_ENABLED}), True),
         (frozenset({at.STATE_SENSITIVE}), True),
         (frozenset({at.STATE_SHOWING}), False),
+        (frozenset(), True),
     ],
+    ids=["enabled", "sensitive", "neither", "not read"],
 )
 def test_enabled_is_enabled_or_sensitive(states: frozenset[int], enabled: bool) -> None:
     node = _node(1, at.ROLE_PUSH_BUTTON, parent=0, depth=1, name="OK", states=states)
