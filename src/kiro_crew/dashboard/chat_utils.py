@@ -825,6 +825,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         TEXT_INJECTED_META_KEY,
         TOOLS_WITHHELD_NOTICE_KIND,
         TRANSIENT_RETRY_KIND,
+        TYPED_ONLY_META_KEY,
         USAGE_LIMIT_KIND,
         WEBHOOK_MESSAGE_KIND,
         WEBHOOK_UNREAD_KEY,

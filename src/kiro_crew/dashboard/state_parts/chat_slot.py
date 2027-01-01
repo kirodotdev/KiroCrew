@@ -480,6 +480,7 @@ class _ChatSlot:
         "_kas_typed_mark",
         "_turn_wrote_text",
         "_turn_row",
+        "_asked_words",
         "_steer_admissions",
         "_steer_decision_strips",
         "_steer_possibly_delivered",
@@ -997,6 +998,9 @@ class _ChatSlot:
     #: The row the running turn answers (its frozen ``_current_replay_message``);
     #: ``shared_crew.decisions.running_turn_initiator`` reads it.
     _turn_row: dict[str, Any] | None
+    #: What the person typed for the last prompt sent, kept in this process for a retry of
+    #: it (``turn_own_words.with_asked_words``), or ``""``.
+    _asked_words: str
     _steer_admissions: dict[str, dict]
     _steer_decision_strips: dict[str, dict]
     _steer_possibly_delivered: set[str]

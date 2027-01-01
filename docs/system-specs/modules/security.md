@@ -6586,6 +6586,43 @@ chat's background start is still on its way finds no session to reset: that star
 thrown away when it finishes (`eager_spawn._slot_binding` counts such changes), and the
 next message starts an engine with the switch as picked.
 
+*What the engine's check reads as the request.* The check allows a dangerous call the
+person asked for, and it reads the first 20,000 characters (as JSON) of each user
+message. A chat's first prompt opens with far more context than that, and the person's
+words are its end. So on a turn with the option `on` whose prompt is longer than the
+check reads, `kas_approve_for_me.show_own_words` sends those words as
+`_meta.kiro.displayText`, which the check reads in place of the prompt; the model still
+gets the whole prompt. The engine's replay of a session and its own session title use
+the same text; Crew takes a chat's rows and title from neither. The words are
+`SegmentedPrompt.own_words`, set only by `turn_own_words.with_asked_words`, all or
+nothing, because a line left out could be the one that takes the request back:
+
+- The composer called the message typing (`meta.typedOnly`). It does that only for text
+  that keys, an input method or a short paste put in the box, letter for letter. The record is
+  the composer's own-draft one (`website/src/chat-core/composer/ownDraft.ts`), narrowed to
+  typing: every other write (a suggestion, a chip,
+  a card, a widget's or a link's prefill, a template, dictation, the optimizer, a recalled or
+  restored message, a drop, a long paste, a list marker the composer adds, a draft carried to
+  another chat), and anything a send adds to the text, leaves the
+  mark off, and so does a send that takes its text from anywhere but the box. No source is
+  listed as untyped, so one nobody thought of does not count. A steer, a message that waits
+  in the queue and a message to a Bot that answers beside its turn carry no mark. The queue
+  itself drops one when a message is edited, and when any part of a merged message has none.
+- The turn's text came from the dashboard composer, and `turn_is_owners` holds for the
+  turn. A job end, a wake-up, a cron or webhook message, a sub-agent's result, an app's,
+  a channel's or a card's text, a restored or a regenerated turn sends nothing. Crew's own
+  retry of a message (after a rate limit, say) sends them when its text is the words the
+  prompt before it carried (`slot._asked_words`, kept in this process only).
+- The message holds nothing else: no attachment, quote, paste, knowledge block, expanded
+  prompt or loaded skill (`$name`), no `[` (every marker has one) and no line that starts with `>`.
+- The words fit in what the check reads. A longer message sends nothing: the check would
+  not see its end.
+- The finished prompt is text only, and it is measured after its last change (the MCP
+  sign-in note).
+
+Where nothing is sent the check reads the start of the prompt, so it finds a dangerous
+call unsafe unless it sees the request there, and a card asks.
+
 **KAS spec built-in grant** (`spec-builtin-grant`, the fifth grant row of
 `GATE_TIERS`, after `operator-grants`) — a built-in the KAS session's agent spec
 grants in `allowedTools` is auto-approved by Crew at its permission request instead
@@ -10212,7 +10249,7 @@ The case model is data (`approvalFlow/model.ts`). It restates the decision chain
 | S2 | A PreToolUse hook on the tool makes Kiro Crew project an Agent-scope `ask`, which outranks a User-scope `allow`, so the call comes back to Kiro Crew | `acp/kas_hook_coverage.py` |
 | S3 | Approve for me adds a blanket `evaluate`, the weakest effect | `acp/kas_approve_for_me.py` |
 | S4 | Kiro Agent compiles every scope into one engine: any `deny` wins, else any `ask`, else `allow`, else `evaluate`; no match is an implicit ask. An `allow` raises no permission request, so Kiro Crew's gate does not see it | `acp/kas_permissions.py` (Kiro Crew never projects an `allow` for shell or file tools) |
-| S5 | Classifier verdict under `evaluate`: safe tags the request `autoApproval`; unsafe is an ask flagged `trustClassifier`, since Kiro Crew sets the engine's strike limits to 0; unsure is a plain ask | `acp/kas_approve_for_me.py` |
+| S5 | Classifier verdict under `evaluate`: safe tags the request `autoApproval`; unsafe is an ask flagged `trustClassifier`, since Kiro Crew sets the engine's strike limits to 0; unsure is a plain ask. It reads what the person typed (`displayText`), never injected text sent as theirs | `acp/kas_approve_for_me.py`, `dashboard/turn_own_words.py` |
 | S6 | Only an ask reaches Kiro Crew, as `request_permission`, carrying the consent scope of an organization or administration ask | `acp/_dispatch_parts/permission_requests.py` |
 | S7 | On LTS, an explicit organization or administration ask is for a person: every auto-approve rung below is skipped. OSS ignores the mark. A flagged ask is for a person on both | `web_ask_rule.py`, `person_ask.py` |
 | S8 | A gate deny row (deny floor, sensitive paths, governance, spec limits) refuses | `hooks.py` `on_tool_call` |

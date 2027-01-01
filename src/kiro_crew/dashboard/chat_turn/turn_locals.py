@@ -587,6 +587,8 @@ class _ChatTurn:
     owner_app: "str"
     private_member: "str"
     prompt_expanded: "bool"
+    #: A `$skill` in the message put a skill's text in this prompt.
+    skill_expanded: "bool"
     provider_name: "str"
     registered_slot: "_ChatSlot | None"
     resumed: "bool"
