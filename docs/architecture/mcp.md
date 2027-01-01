@@ -4569,10 +4569,13 @@ reads again. An entry goes when its session ends: the daemon says so
 (`mcp_caller.SESSION_ENDED_NOTIFICATION`), and `SESSION_RULES_MAX` (4096, a whole fleet)
 bounds what no notice reached. A read that got no answer is kept the same way, so it
 refuses that session's calls and no other's until it may be tried again. A server that
-offloads its calls reads off its read loop while the session's calls wait in the order they
-came, so a chat the gateway is slow to answer holds no other chat's call
-(`LoopFabric.call_policy`). A caller without a number is served from main's maps, as every
-caller is with the switch off.
+offloads its calls reads off its read loop, on the 16 threads that answer `tools/list`
+(`LIST_STEP_WORKERS`), while the session's calls wait in the order they came
+(`LoopFabric.call_policy`). So a chat the gateway is slow to answer holds no call of a
+session whose rules are read. A session's first call and a `tools/list` need one of those
+threads themselves: once 16 reads hang, they wait for a free one, up to 5 s for every 16
+reads ahead of them, a person's first. A caller without a number is served from main's maps,
+as every caller is with the switch off.
 
 `managedToolPolicy` and `includeMcpJson` are in
 `bridges._FRAMEWORK_OWNED_AGENT_KEYS`, so they are refreshed from the template on
@@ -10004,7 +10007,8 @@ through the gateway, and on the loop a 1000-session restart wave listed one afte
 another, 133.6 s for the last at a 50 ms gateway, past the engine's connect timeout. A call
 whose session's tool rules are not read yet waits for that one read on the same pool, and a
 session that read them once does not ask the gateway again ("a shared server keeps a
-session's rules by the session", above). In either switch position only
+session's rules by the session", above, which also says how long a call waits while many
+reads hang). In either switch position only
 `kirocrew-core` reports its calls in flight, as on main: offloading does not opt a server in (the in-flight report, below). `kirocrew-work`'s reads wait main's
 30 s, on and off; on, a write ends inside `mcp_work_eval.ROUTE_TIMEOUT_SECS` (55 s, under
 `DEFERRED_STEP_STUCK_SECS`).
