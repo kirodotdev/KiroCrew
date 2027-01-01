@@ -46,7 +46,11 @@ if TYPE_CHECKING:
         session_directive,
     )
     from kiro_crew.dashboard.chat_turn.deny_chokepoints import _redact_display_text
-    from kiro_crew.dashboard.chat_turn.file_change_shapes import _client_cwd, _snapshot_tool_writes
+    from kiro_crew.dashboard.chat_turn.file_change_shapes import (
+        _client_cwd,
+        _names_a_write,
+        _snapshot_tool_writes,
+    )
     from kiro_crew.dashboard.chat_turn.file_changes import (
         _failed_write_entries,
         _record_turn_snapshot,
@@ -683,8 +687,13 @@ async def _on_tool_call(turn: _ChatTurn, event) -> None:
     # Prefer the in-band diff_old_text from the ACP content block
     # (authoritative) over a disk read which races with the write.
     # Offloaded: strReplace reconstruction reads the file from
-    # disk, and a slow/hung filesystem must not stall the loop.
-    _file_snapshots = await asyncio.to_thread(_snapshot_tool_writes, event, _client_cwd(client))
+    # disk, and a slow/hung filesystem must not stall the loop. A frame
+    # naming no write snapshots nothing, so it waits for no thread.
+    _file_snapshots = (
+        await asyncio.to_thread(_snapshot_tool_writes, event, _client_cwd(client))
+        if _names_a_write(event)
+        else []
+    )
     for _file_snapshot in _file_snapshots:
         _record_turn_snapshot(
             slot,
@@ -1013,8 +1022,10 @@ async def _on_tool_call_update(turn: _ChatTurn, event) -> None:
         # block (authoritative) over a disk read which races with
         # the write. Offloaded: reconstruction reads from disk and
         # a slow/hung filesystem must not stall the loop.
-        _file_snapshots_upd = await asyncio.to_thread(
-            _snapshot_tool_writes, event, _client_cwd(turn.client)
+        _file_snapshots_upd = (
+            await asyncio.to_thread(_snapshot_tool_writes, event, _client_cwd(turn.client))
+            if _names_a_write(event)
+            else []
         )
         for _file_snapshot_upd in _file_snapshots_upd:
             _record_turn_snapshot(

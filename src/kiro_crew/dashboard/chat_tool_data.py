@@ -64,6 +64,30 @@ def _shown_once(facts: Any, sent: dict[str, str]) -> tuple[dict[str, Any], dict[
     return crew_tool_data.shown_facts(facts)
 
 
+def _small_enough(value: Any, budget: list[int], depth: int = 0) -> bool:
+    """Whether *value*'s texts fit *budget* characters, counted without
+    building its JSON: the walk stops as soon as the budget is spent, so a
+    long part costs no more here than the bound itself. Past the depth
+    `shown_facts` itself reads, the frame keeps the worker thread."""
+    if depth > crew_tool_data.MAX_DEPTH:
+        return False
+    if isinstance(value, str):
+        budget[0] -= len(value)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            if not _small_enough(key, budget, depth + 1) or not _small_enough(
+                item, budget, depth + 1
+            ):
+                return False
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            if not _small_enough(item, budget, depth + 1):
+                return False
+    else:
+        budget[0] -= 8
+    return budget[0] >= 0
+
+
 async def _patch(turn: Any, call: str, event: Any) -> tuple[dict[str, Any], dict[str, int]]:
     facts = getattr(event, "tool_facts", None)
     if facts is None:
@@ -73,6 +97,15 @@ async def _patch(turn: Any, call: str, event: Any) -> tuple[dict[str, Any], dict
         return {}, {}
     if any(value is not None for value in (facts.raw_input, facts.diffs, facts.locations)):
         sent = turn._tool_data_sent.setdefault(call, {})
+        # A frame this small is read at once, as `ask` reads a short option
+        # list: a worker thread holds the interpreter for the same work, so
+        # waiting for one only queues the turn behind other threads (#63761).
+        budget = [crew_tool_data.MAX_OPTIONS_BYTES]
+        if all(
+            _small_enough(value, budget)
+            for value in (facts.raw_input, facts.diffs, facts.locations)
+        ):
+            return _shown_once(facts, sent)
         return await asyncio.to_thread(_shown_once, facts, sent)
     return crew_tool_data.shown_facts(facts)
 

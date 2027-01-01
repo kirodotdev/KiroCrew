@@ -179,6 +179,33 @@ def _marked_if_missing(snapshot: dict[str, Any]) -> dict[str, Any]:
     return snapshot
 
 
+#: Every key under which a write shape above, or kiro-cli's own, names its file.
+_WRITE_PATH_KEYS = frozenset({path_key for path_key, _ in _HARNESS_WRITE_SHAPES} | {"path"})
+
+
+def _names_a_write(event: Any) -> bool:
+    """Whether :func:`_snapshot_tool_writes` could yield a snapshot for *event*.
+
+    Every snapshot it yields names a file: under a write shape's path key, in
+    an ``apply_patch`` argument or patch text, or in the diff content block's
+    path beside a kiro-cli write command. A frame naming none of those -- a
+    shell command, say -- snapshots nothing, so its caller need not wait for
+    a worker thread to learn that (#63761)."""
+    raw_params = getattr(event, "raw_tool_params", None)
+    if isinstance(raw_params, dict):
+        return bool(
+            (_WRITE_PATH_KEYS | _PATCH_PARAM_KEYS) & raw_params.keys()
+            or getattr(event, "diff_path", "")
+        )
+    return (
+        raw_params is None
+        and getattr(event, "tool_kind", "") == "edit"
+        and not getattr(event, "tool_input_redacted", False)
+        and isinstance(getattr(event, "tool_input", None), str)
+        and event.tool_input.startswith("*** Begin Patch")
+    )
+
+
 def _snapshot_tool_writes(event: Any, cwd: str = "") -> list[dict[str, Any]]:
     """Every pre-write snapshot one tool-call event yields, for ``_record_turn_snapshot``.
 
