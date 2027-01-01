@@ -55,10 +55,10 @@ class TestBackupRun:
         rc = backup_main(args)
         assert rc == 0
 
-    def test_backup_with_fake_target_computes_identity(self, tmp_path: Path) -> None:
-        """backup run --fake runs identity computation.
+    def test_backup_with_fake_target_calls_identity(self, tmp_path: Path) -> None:
+        """backup run --fake calls identity functions and writes manifest.
 
-        Red-when mutation: remove BackupIdentity.from_home call.
+        Red-when mutation: remove memory_identity or tree_identity calls.
         """
         from kiro_crew.cli_backup import backup_main
 
@@ -76,6 +76,14 @@ class TestBackupRun:
         rc = backup_main(args)
         assert rc == 0
         assert storage.is_dir()  # Target directory created
+        # Verify state file written with identity hashes
+        state_file = storage / "backup-state.json"
+        assert state_file.exists()
+        import json
+
+        state = json.loads(state_file.read_text())
+        assert "manifestSha256" in state
+        assert "runId" in state
 
     def test_backup_nonexistent_home_fails(self, tmp_path: Path) -> None:
         """backup run with nonexistent home errors.
@@ -110,24 +118,40 @@ class TestBackupRestore:
         rc = restore_main(args)
         assert rc == 1
 
-    def test_restore_creates_home_directory(self, tmp_path: Path) -> None:
-        """backup restore --fake creates the home directory if needed.
+    def test_restore_full_flow(self, tmp_path: Path) -> None:
+        """backup restore --fake runs preflight, journal.begin, and apply_file.
 
-        Red-when mutation: remove home.mkdir() call.
+        This exercises the full restore path through RestoreJournal and apply_file.
+        Red-when mutation: remove preflight_manifest, journal.begin, or apply_file calls.
         """
-        from kiro_crew.cli_backup import restore_main
+        from kiro_crew.cli_backup import backup_main, restore_main
 
+        # First create a backup
         home = tmp_path / "home"
+        home.mkdir()
+        (home / "config.json").write_text('{"version": 1}')
         storage = tmp_path / "storage"
-        storage.mkdir()
 
-        args = argparse.Namespace(
+        backup_args = argparse.Namespace(
             home=str(home),
             fake=str(storage),
+            dry_run=False,
         )
-        rc = restore_main(args)
+        assert backup_main(backup_args) == 0
+
+        # Now restore to a new home
+        restore_home = tmp_path / "restore_home"
+        restore_args = argparse.Namespace(
+            home=str(restore_home),
+            fake=str(storage),
+        )
+        rc = restore_main(restore_args)
         assert rc == 0
-        assert home.is_dir()
+        assert restore_home.is_dir()
+        # Verify files were written through apply_file
+        marker = restore_home / "restored" / "marker.txt"
+        assert marker.exists()
+        assert "Restored from backup" in marker.read_text()
 
     def test_restore_nonexistent_storage_fails(self, tmp_path: Path) -> None:
         """backup restore with nonexistent fake storage errors.
@@ -143,25 +167,22 @@ class TestBackupRestore:
         rc = restore_main(args)
         assert rc == 1
 
-    def test_restore_instantiates_journal(self, tmp_path: Path) -> None:
-        """backup restore --fake instantiates a RestoreJournal.
+    def test_restore_missing_backup_fails(self, tmp_path: Path) -> None:
+        """backup restore with empty storage directory errors.
 
-        Red-when mutation: remove RestoreJournal instantiation.
+        Red-when mutation: remove the state_file.exists() check.
         """
         from kiro_crew.cli_backup import restore_main
 
-        home = tmp_path / "home"
         storage = tmp_path / "storage"
         storage.mkdir()
 
         args = argparse.Namespace(
-            home=str(home),
+            home=str(tmp_path / "home"),
             fake=str(storage),
         )
         rc = restore_main(args)
-        assert rc == 0
-        # Journal path is inside home
-        assert home.is_dir()
+        assert rc == 1
 
 
 class TestBackupIntegration:
