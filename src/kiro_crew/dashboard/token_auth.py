@@ -942,7 +942,7 @@ def token_auth_middleware(
                     error=f"cookie auth failed: {_reason}",
                 )
                 _log_auth(request, "internal", "denied", f"cookie auth failed: {_reason}")
-                return _deny(request, "Forbidden")
+                return _deny(request, "Forbidden", no_session=not _tok)
             # Session-pin enforcement (RFC §3). Internal paths validate the
             # cookie, and skipping the pin here would let a peer-pinned session
             # be replayed against /api/chat, /api/spawn and friends from a
@@ -1069,7 +1069,7 @@ def token_auth_middleware(
                         "denied",
                         f"mixed non-loopback cookie auth failed: {_reason}",
                     )
-                    return _deny(request, "Forbidden")
+                    return _deny(request, "Forbidden", no_session=not _tok)
                 # Session-pin enforcement (RFC §3) — same rationale as the
                 # loopback branch above.
                 _pin_ok, _pin_mismatch = _check_pin(_tok)
@@ -1221,7 +1221,7 @@ def token_auth_middleware(
                 _log_auth(request, "", "shell_unauth", "SPA shell served (no token, cold-start)")
                 return await spa_shell_handler(request)  # type: ignore[operator]
             _log_auth(request, "", "denied", "Token required")
-            return _deny(request, "Token required")
+            return _deny(request, "Token required", no_session=True)
 
         # Off the loop: the app-token check reads the app's install record.
         if bearer is not None:

@@ -636,7 +636,7 @@ checklist: Atlassian's `access_denied` answer means either.
 ```bash
 kirocrew status                          # is the gateway running?
 kirocrew logs -n 200                     # what did it log before it stopped?
-curl http://localhost:5476/api/status    # is it answering on the expected port?
+curl http://localhost:5476/api/health    # is it answering? (default address: use your gateway's own address and port)
 ```
 
 If the port is taken by something else, either stop that process or run Kiro Crew

@@ -2297,8 +2297,8 @@ holding only one of the families `localhost` reaches (its destination is the
 literal `127.0.0.1`, or `[::1]` when the gateway holds that one alone); `pod up` prints the same
 line on an SSH shell. The Session Manager forward listens on `127.0.0.1` alone,
 so a shell with no SSH also gets that literal from the token command and the
-restart banner (`urls.printed_link_host`). That detection fails closed to "not detected" off Linux
-or on a `/proc` read error. Those URLs carry the
+restart banner (`urls.printed_link_host`). That detection runs on Linux and Windows and fails
+closed to "not detected" elsewhere or when the processes cannot be read. Those URLs carry the
 startup login link (`?token=`) only when `urls.login_link_may_print()` is
 true, that is when `sys.stdout.isatty()` is. Any other stdout is a log
 something keeps (the journal under `systemd`, the launchd `gateway.log` file,

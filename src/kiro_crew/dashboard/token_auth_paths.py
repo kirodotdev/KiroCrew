@@ -649,8 +649,19 @@ def _credential_mismatch_detail(expected: str, provided: str) -> str:
     )
 
 
-def _deny(request: web.Request, reason: str, code: str = "") -> web.Response:
+def _deny(
+    request: web.Request, reason: str, code: str = "", *, no_session: bool = False
+) -> web.Response:
     headers = {"X-Auth-Required": "true"}
+    if no_session and request.path.startswith("/api/"):
+        from kiro_crew.dashboard.crew_api_errors import SESSION_HINT
+
+        # A field of its own: the command line compares ``error`` word by word.
+        return web.json_response(
+            {"error": reason, "code": code or "forbidden", "hint": SESSION_HINT},
+            status=403,
+            headers=headers,
+        )
     if request.path.startswith("/api/"):
         # A machine-readable code alongside the prose: a caller cannot distinguish
         # a credential desync from a genuine permission denial by matching the
