@@ -14,22 +14,25 @@ from kiro_crew.acp.harness.kas import resolve_projected_spec
 logger = logging.getLogger("kiro_crew.runtime_ownership")
 
 
-def count_declared_servers(agent: str, work_dir: str | Path | None) -> int:
-    """How many MCP servers a KAS session of *agent* in *work_dir* connects. Blocking.
+def count_declared_servers(agent: str, work_dir: str | Path | None) -> tuple[int, frozenset[str]]:
+    """How many MCP servers a KAS session of *agent* in *work_dir* connects, and the names of
+    the web ones, which its file gives a ``url``. Blocking.
 
     The ones its projected spec declares, and the ``mcp.json`` ones it gets beside them
-    (``kas_file_servers_fabric``), whoever starts them. 0 when they cannot be read: such a
-    start is bounded by the start burst alone.
+    (``kas_file_servers_fabric``), whoever starts them. Zero and no name when they cannot be
+    read: such a start is bounded by the start burst and its engine's free web places alone.
     """
-    from kiro_crew.acp.kas_file_servers_fabric import count_reached
+    from kiro_crew.acp.kas_file_servers_fabric import reached_servers
     from kiro_crew.config.paths import kiro_agents_dir
     from kiro_crew.mcp_cleanup import mcp_entry_is_muted
 
     try:
         spec, folder = resolve_projected_spec(kiro_agents_dir(), agent, work_dir)
         declared = dict(spec.get("mcpServers") or {})
-        from_files = count_reached(agent, spec, folder, work_dir)
+        servers = {name: e for name, e in declared.items() if not mcp_entry_is_muted(e)}
+        servers.update(reached_servers(agent, spec, folder, work_dir))
     except Exception:  # noqa: BLE001 - an uncounted start is placed as before
         logger.debug("MCP servers of %s not counted", agent, exc_info=True)
-        return 0
-    return from_files + sum(1 for entry in declared.values() if not mcp_entry_is_muted(entry))
+        return 0, frozenset()
+    web = (name for name, entry in servers.items() if isinstance(entry, dict) and entry.get("url"))
+    return len(servers), frozenset(web)

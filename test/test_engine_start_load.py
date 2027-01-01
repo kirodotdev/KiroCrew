@@ -3,7 +3,8 @@
 An engine rebuilds a session's tool list on its one thread at each server that connects,
 so the lease table bounds the servers connecting on an engine beside the starts in flight
 (``engine_start_load_fabric``). A start's servers count until the session's own MCP report
-says none is connecting, or its lease goes.
+says none is connecting, or its lease goes. Web servers wait in a queue of their own there, and
+one that never answers keeps its place for minutes, so a start goes only where such ones leave room.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from kiro_crew import runtime_death
 from kiro_crew import runtime_recovery_fabric as recovery
 from kiro_crew.acp.declared_server_count_fabric import count_declared_servers
 from kiro_crew.acp.mcp_session_report import McpSessionReport
+from kiro_crew.acp.types import METHOD_KAS_MCP_STATUS, JsonRpcMessage
 from kiro_crew.testing.wait import async_wait_until, finished
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -47,9 +49,35 @@ def _report(*connecting: str) -> McpSessionReport:
     return report
 
 
-async def _start(key: str, servers: int, spawn):
-    with load.arriving(servers):
+async def _start(key: str, servers: int, spawn, web: frozenset[str] = frozenset()):
+    with load.arriving(servers, web):
         return await ro.table().acquire("k", f"dashboard:chat-{key}-1", spawn, cap=16)
+
+
+def _web(count: int) -> frozenset[str]:
+    return frozenset(f"web-{n}" for n in range(count))
+
+
+def _kas_lists(placed, names, status: str = "connecting") -> McpSessionReport:
+    """KAS's status frame for the session of *placed*: each of *names* is *status*."""
+    runtime = placed.runtime
+    if not hasattr(runtime, "_session_mcp_reports"):
+        runtime._session_mcp_reports = {}
+    report = runtime._session_mcp_reports.get(placed.lease)
+    if report is None:
+        report = runtime._session_mcp_reports[placed.lease] = McpSessionReport()
+        report.begin_session([])
+        report.began_at, report.declared = rof._now(), tuple(sorted(names))
+    servers = [{"name": name, "status": status} for name in sorted(names)]
+    report.fold_frame(JsonRpcMessage(method=METHOD_KAS_MCP_STATUS, params={"servers": servers}))
+    return report
+
+
+async def _hanging(key: str, count: int, spawn):
+    """A chat whose *count* web servers accept the connection and never answer."""
+    placed = await _start(key, count + 2, spawn, _web(count))
+    ro.table().mark_started(placed.lease, _kas_lists(placed, _web(count)))
+    return placed
 
 
 def _engines(placed) -> int:
@@ -119,17 +147,26 @@ def test_a_hung_server_counts_as_one():
 @pytest.mark.parametrize(
     ("after", "came_up", "joins"),
     [
-        (1.0, 12, True),  # quick servers: the rest are up within a second or two
-        (10.0, 12, False),  # 3 s each, four at a time: 28 are 20 s more
+        (1.5, 12, True),  # 28 left at 0.19 s each: the arriving ones get a slot within 5 s
+        (2.0, 12, False),  # at 0.25 s each they wait 6 s
         (3.0, 0, False),  # none up yet, so each takes longer than that
         (100.0, 37, True),  # three hang and leave a slot free
     ],
 )
-def test_a_chat_does_not_wait_behind_another_chats_slow_servers(table, after, came_up, joins):
+@pytest.mark.parametrize("hung_web", ["none", "its-own", "of-a-start-not-up"])
+def test_a_chat_does_not_wait_behind_another_chats_slow_servers(
+    table, after, came_up, joins, hung_web
+):
+    """Web servers change nothing, whoever brought them: they wait in a queue of their own."""
+    web = _web(6) if hung_web == "its-own" else frozenset()
+
     async def run():
         spawn = runtime_spawner()
-        first = await _start("0", 32, spawn)
-        report = _report(*(f"s{n}" for n in range(40)))
+        first = await _start("0", 32 + len(web), spawn, web)
+        if hung_web == "of-a-start-not-up":
+            beside = await _start("beside", 6, spawn, _web(6))
+            assert beside.runtime is first.runtime
+        report = _report(*(f"s{n}" for n in range(40)), *web)
         report.settle(*(f"s{n}" for n in range(4)))
         ro.table().mark_started(first.lease, report)
         table[0] += after
@@ -206,6 +243,42 @@ def test_a_chat_back_from_a_dead_engine_waits_for_slow_servers_only_so_long(
     assert (waited, second.runtime is first.runtime) == (not opens, not opens)
 
 
+@pytest.mark.parametrize(
+    ("after", "opens"),
+    [
+        (1.0, False),  # healthy ones are not up either by then
+        (6.0, True),
+    ],
+)
+def test_a_wave_opens_another_engine_where_web_servers_that_hang_fill_its_own(
+    table, monkeypatch, after, opens
+):
+    """None of them comes up soon, so its next chat waits for no place there."""
+    monkeypatch.setattr(recovery, "_now", lambda: table[0])
+    monkeypatch.setattr(recovery, "WAIT_RECHECK_SECS", 0.0)
+    spawn = runtime_spawner()
+    dead = LiveRuntime(0)
+    chats = ("0", "1", "2", "3")
+    runtime_death.announce(dead, reason="exit", expected=False, leases=4, acp_sessions=4)
+    for chat in chats:
+        recovery.note_lost_turn(dead, f"dashboard:chat-{chat}-1", chat)
+
+    async def run():
+        placed = [await _hanging(chat, 5, spawn) for chat in chats[:3]]
+        assert _engines(placed) == 1
+        table[0] += after
+        last = asyncio.ensure_future(_start("3", 7, spawn, _web(5)))
+        await async_wait_until(lambda: last.done() or ro.table()._place_waiters)
+        waited = not last.done()
+        if waited:
+            for got in placed:
+                _kas_lists(got, _web(5), "connected")
+        return waited, placed[0], await finished(last, "the last chat of the wave placed")
+
+    waited, first, last = asyncio.run(run())
+    assert (waited, last.runtime is first.runtime) == (not opens, not opens)
+
+
 @pytest.mark.parametrize("up", [False, True])
 def test_a_start_that_fails_or_leaves_frees_its_room_and_wakes_a_waiting_one(up):
     async def run():
@@ -234,19 +307,19 @@ def test_a_cancelled_wait_on_a_launch_gives_its_servers_back():
             await opened.wait()
             return await plain()
 
-        first = asyncio.ensure_future(_start("0", 10, slow))
+        first = asyncio.ensure_future(_start("0", 10, slow, _web(4)))
         await async_wait_until(lambda: ro.table()._foundings)
-        second = asyncio.ensure_future(_start("1", 10, slow))
+        second = asyncio.ensure_future(_start("1", 10, slow, _web(5)))
         [launch] = ro.table()._foundings
-        await async_wait_until(lambda: launch.servers == 20)
+        await async_wait_until(lambda: (launch.servers, launch.web) == (20, 9))
         second.cancel()
         await asyncio.gather(second, return_exceptions=True)
-        left = launch.servers
+        left = launch.servers, launch.web
         opened.set()
         await first
         return left
 
-    assert asyncio.run(run()) == 10
+    assert asyncio.run(run()) == (10, 4)
 
 
 def test_servers_that_never_come_up_hold_no_place_past_the_bound(table):
@@ -259,6 +332,73 @@ def test_servers_that_never_come_up_hold_no_place_past_the_bound(table):
 
     first, second = asyncio.run(run())
     assert second.runtime is first.runtime
+
+
+@pytest.mark.parametrize("age", [60.0, 2 * load._LONGEST_SECS])
+@pytest.mark.parametrize(
+    ("chats", "own", "joins"),
+    [
+        (1, 20, True),  # five of its own hang too; the others give their place back at once
+        (2, 5, True),
+        (3, 0, True),  # one place is left for Kiro Crew's own servers, which every start waits for
+        (3, 1, False),
+    ],
+)
+def test_web_servers_that_hang_keep_their_places_however_old_their_chat(
+    table, chats, own, joins, age
+):
+    async def run():
+        spawn = runtime_spawner()
+        placed = [await _hanging(str(n), 5, spawn) for n in range(chats)]
+        assert _engines(placed) == 1
+        table[0] += age
+        return placed[0], await _start("late", 2 + own, spawn, _web(own))
+
+    first, late = asyncio.run(run())
+    assert (late.runtime is first.runtime) is joins
+
+
+def test_web_servers_tried_again_take_their_places_again(table):
+    """A chat asks for its failed servers again at its next turns, long after it started."""
+
+    async def run():
+        spawn = runtime_spawner()
+        placed = [await _hanging(str(n), 5, spawn) for n in range(3)]
+        table[0] += 2 * load._LONGEST_SECS
+        joined = []
+        for statuses in (["failed"] * 3, ["connecting"] * 3, ["connecting", "failed", "failed"]):
+            for got, status in zip(placed, statuses):
+                _kas_lists(got, _web(5), status)
+            joined.append(await _start(f"late {len(joined)}", 7, spawn, _web(5)))
+            await ro.table().release(joined[-1].lease)
+        return [got.runtime is placed[0].runtime for got in joined]
+
+    assert asyncio.run(run()) == [True, False, True]
+
+
+@pytest.mark.parametrize(("web", "engines"), [(3, 2), (5, 2), (6, 3), (8, 4)])
+def test_chats_starting_together_share_out_the_places_of_their_web_servers(web, engines):
+    """Also on an engine that is launching. Up to five cost no engine beside the burst's."""
+
+    async def run():
+        spawn = runtime_spawner()
+        return await asyncio.gather(*(_start(str(n), web + 2, spawn, _web(web)) for n in range(8)))
+
+    assert _engines(asyncio.run(run())) == engines
+
+
+def test_web_servers_hold_their_places_until_they_are_up():
+    async def run():
+        spawn = runtime_spawner()
+        first = await _hanging("0", 20, spawn)
+        uncounted = await _start("1", 0, spawn)  # its servers could not be read
+        await ro.table().release(uncounted.lease)
+        _kas_lists(first, _web(20), "connected")
+        return first, uncounted, await _start("2", 22, spawn, _web(20))
+
+    first, uncounted, late = asyncio.run(run())
+    assert uncounted.runtime is not first.runtime
+    assert late.runtime is first.runtime
 
 
 def test_an_engine_that_connects_nothing_takes_a_chat_of_any_size():
@@ -305,7 +445,7 @@ def test_the_count_is_the_specs_servers_and_the_reached_ones_of_mcp_json(tmp_pat
     monkeypatch.setattr(agent_mod, "_KIRO_MCP_JSON", home / "settings" / "mcp.json")
     monkeypatch.delenv("KIRO_HOME", raising=False)
     run = {"command": "x"}
-    declared = {"mcpServers": {"a": run, "b": run}}
+    declared = {"mcpServers": {"a": run, "b": run, "muted": {**run, "disabled": True}}}
     own = {"b": run, "c": run, "d": {**run, "cwd": "/"}, "off": {**run, "disabled": True}}
     mcp_json = home / "settings" / "mcp.json"
     mcp_json.write_text(json.dumps({"mcpServers": own}), encoding="utf-8")
@@ -313,7 +453,7 @@ def test_the_count_is_the_specs_servers_and_the_reached_ones_of_mcp_json(tmp_pat
     def count(**fields) -> int:
         spec = {"name": "mine", "prompt": "p", **declared, "includeMcpJson": True, **fields}
         (home / "agents" / "mine.json").write_text(json.dumps(spec), encoding="utf-8")
-        return count_declared_servers("mine", None)
+        return count_declared_servers("mine", None)[0]
 
     crew = 2  # Kiro Crew's own two, which it adds to a custom agent
     assert count(tools=["@a", "@c"]) == crew + 3
@@ -321,7 +461,14 @@ def test_the_count_is_the_specs_servers_and_the_reached_ones_of_mcp_json(tmp_pat
     # One reached server Kiro Crew cannot declare: the engine starts the whole file.
     assert count(tools=["*"]) == crew + 4
     assert count(tools=["*"], includeMcpJson=False) == crew + 2
-    assert count_declared_servers("nobody", None) == 0
+    assert count_declared_servers("nobody", None) == (0, frozenset())
+    web = {"url": "https://web.example/mcp"}
+    declared["mcpServers"]["a"] = own["b"] = own["c"] = web
+    own["off"] = {**web, "disabled": True}
+    mcp_json.write_text(json.dumps({"mcpServers": own}), encoding="utf-8")
+    assert count(tools=["*"]) == crew + 4
+    # "b" is the agent's own, which is none.
+    assert count_declared_servers("mine", None)[1] == {"a", "c"}
 
 
 def test_an_engine_that_dies_ends_the_watches_of_its_starts():

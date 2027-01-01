@@ -35,6 +35,7 @@ from kiro_crew.acp_backends import ACP_BACKEND_KAS
 from kiro_crew.agent_sdk.kas_engine_native import warm_tool_lists
 from kiro_crew.agent_sdk.tool_search import DESKTOP_CHAT_TOOLS, ToolSearchSettings
 from kiro_crew.config import paths as paths_mod
+from kiro_crew.engine_start_load_fabric import WEB_SLOTS
 from kiro_crew.fabric_session_verdict import SessionFacts, Tri
 from kiro_crew.providers import chat_share_fabric
 
@@ -272,9 +273,9 @@ class TestTheInstalledAgents(_Admitted):
         assert asyncio.run(placed.place(spawner(first, second))) is second
         assert len(reads) == 1 and threading.main_thread().name not in reads
 
-    def _burst(self, monkeypatch, tmp_path, agents, engines, first=1):
+    def _burst(self, monkeypatch, tmp_path, agents, engines, first=1, web=frozenset()):
         """*agents*' chats placed one behind the other, their 20 servers each connecting."""
-        monkeypatch.setattr(chat_share_fabric, "count_declared_servers", lambda *a: 20)
+        monkeypatch.setattr(chat_share_fabric, "count_declared_servers", lambda *a: (20, web))
         spawn = spawner(*engines)
         shares = [
             self._resolved(monkeypatch, tmp_path, agent, n) for n, agent in enumerate(agents, first)
@@ -312,17 +313,28 @@ class TestTheInstalledAgents(_Admitted):
         assert placed == [first, first, second, second, third, third]
         assert late.runtime is first and late.joined
 
+    def test_chats_together_go_where_their_web_servers_get_places(self, monkeypatch, tmp_path):
+        engines = [self.engine("one", 7001 + n) for n in range(2)]
+        web = frozenset(f"web-{n}" for n in range(WEB_SLOTS))
+        _, starts = self._burst(monkeypatch, tmp_path, ["one"] * 2, engines, web=web)
+
+        async def go():
+            return [await start for start in starts]
+
+        assert asyncio.run(go()) == engines
+
     def test_a_list_whose_engines_are_still_connecting_gives_way_to_another_that_fits(
         self, monkeypatch, tmp_path
     ):
         """An engine of an earlier list is idle, the current list's is loaded."""
-        monkeypatch.setattr(chat_share_fabric, "count_declared_servers", lambda *a: 40)
+        many = (40, frozenset())
+        monkeypatch.setattr(chat_share_fabric, "count_declared_servers", lambda *a: many)
         old = self.engine("one", 7001)
         [early], [start] = self._burst(monkeypatch, tmp_path, ["one"], [old])
         self.specs["two"] = self.spec(tools=["read", "@srv/new"])
         new = self.engine("two", 7002)
         loaded = self._resolved(monkeypatch, tmp_path, "two", 2)
-        loaded._servers = 40
+        loaded._servers = many
 
         async def go():
             await start

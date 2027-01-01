@@ -206,6 +206,9 @@ class _Entry(_main._Entry):
     #: The skill folders it has read (``engine_skill_folders_fabric``).
     skills: SkillFolders = field(default_factory=SkillFolders)
 
+    def __post_init__(self) -> None:
+        self.load.runtime = self.runtime
+
     def holds_unconfirmed(self, session_key: str) -> bool:
         """Whether this runtime may still hold *session_key*'s session: its close went
         unconfirmed and no later one was answered (``_unconfirmed_teardowns``), or a load of
@@ -250,13 +253,14 @@ class _Founding(_main._Founding):
     priced: tuple[float, float] | None = None
     #: A start gave up waiting on it (:data:`LAUNCH_WAIT_SECS`): no other one joins it.
     stuck: bool = False
-    #: The MCP servers the starts on it will connect.
+    #: The MCP servers the starts on it will connect, and the web ones of them.
     servers: int = 0
+    web: int = 0
 
     def takes_start(self, cap: int) -> bool:
         """:meth:`_Entry.takes_start` for the engine it launches."""
         return len(self.sessions) < min(cap, start_burst()) and engine_start_load_fabric.fits(
-            self.servers
+            self.servers, self.web
         )
 
 
@@ -496,8 +500,10 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                     continue
                 break
             servers = engine_start_load_fabric.arriving_servers()
+            web = engine_start_load_fabric.arriving_web()
             founding.sessions.append(session_key)
             founding.servers += servers
+            founding.web += web
             try:
                 # Shielded: a waiter's cancellation must not cancel the shared
                 # signal every other waiter is parked on.
@@ -511,6 +517,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                 if not founding.done.done():
                     founding.sessions.remove(session_key)
                     founding.servers -= servers
+                    founding.web -= web
             # What the founding published, even under another key than this one.
             published = founding.entry
             if (
@@ -529,6 +536,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             person=person,
             priced=priced,
             servers=engine_start_load_fabric.arriving_servers(),
+            web=engine_start_load_fabric.arriving_web(),
         )
         self._foundings.append(founding)
         runtime_recovery_fabric.launching(session_key, founding)

@@ -3964,10 +3964,16 @@ questions to the person (`elicitation`): KAS takes a question for the one call o
 the connection, and with two open it shows nobody anything and answers the tool
 `cancel`, on both protocol versions. So every remote entry of a `customAgents` block
 gets the same `env` entry, under the same scope owner, whether the server keeps sessions
-or not. The price is one handshake per remote server and new chat. A person's first
-prompt does not wait for it (`acp/mcp_start_wait.py`, above): sent the moment the chat
-opens on an engine that is already up, it can name the server as still starting, and a
-tool the same turn loads finds the server once it is connected.
+or not. The price is one handshake per remote server and new chat, and about 0.1 s of the
+engine's CPU for each: it builds the chat's tool list anew on its one thread when a server
+connects. A person's first prompt waits for neither (`acp/mcp_start_wait.py`, above). Sent the
+moment the chat opens on an engine that is already up, it can name the server as still
+starting, and a tool the same turn loads finds the server once it is connected. The tool list
+then changes inside that first turn: the prompt cache keeps nothing of the second model
+request from the list on, and a server that takes longer to connect costs the turn one model
+request more. A server that accepts the connection and never answers holds one of the engine's
+16 places for 300 s in each chat, so chats are placed by the places left
+([runtime-ownership](runtime-ownership.md), `StartLoad.web_places`).
 
 KAS counts an http entry's `env` in the digest it shares connections by
 (`connectionConfigDigest`), sends it nowhere, and leaves it out of the digest a sign-in

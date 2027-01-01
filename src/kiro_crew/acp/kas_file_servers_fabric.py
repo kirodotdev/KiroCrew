@@ -132,25 +132,27 @@ def connected_from_files(handle: Any) -> tuple[str, ...]:
     return tuple(sorted(names))
 
 
-def count_reached(
+def reached_servers(
     agent: str, spec: Mapping[str, Any], folder: Path, work_dir: str | Path | None
-) -> int:
-    """How many ``mcp.json`` servers a session of *agent* connects beside those its file
+) -> dict[str, Any]:
+    """The ``mcp.json`` servers a session of *agent* connects beside those its file
     declares: the reached ones Kiro Crew declares, every one the engine starts itself, or
     none for an agent that has neither. Blocking."""
     from kiro_crew.acp.kas_engine_loader import kas_exclusions
     from kiro_crew.acp.kas_engine_native import has_engine_start_files
 
     if not has_engine_start_files(agent, spec, folder):
-        return 0
+        return {}
     declared = set(files_mod.declared_servers(spec))
     reached = _entries(spec.get("tools"), kas_exclusions(spec), declared, work_dir)
     if reached is not None:
-        return len(reached)
+        return reached
     files = files_mod._file_servers(work_dir, [])
-    return sum(
-        1 for n, e in files.items() if n not in declared and not mcp_cleanup.mcp_entry_is_muted(e)
-    )
+    return {
+        n: e
+        for n, e in files.items()
+        if n not in declared and not mcp_cleanup.mcp_entry_is_muted(e)
+    }
 
 
 def _entries(
@@ -231,7 +233,7 @@ def _adds_powers(work_dir: str | Path | None) -> bool:
 
 __all__ = [
     "connected_from_files",
-    "count_reached",
     "crew_can_declare",
     "declared_by_crew",
+    "reached_servers",
 ]

@@ -154,10 +154,11 @@ class ChatSharePlacement:
         harness_era: str | None = None,
         sealed_paths: tuple[str, ...] = (),
         kas_chat_flags: tuple[bool, bool] = (True, True),
-        servers: int = 0,
+        servers: tuple[int, frozenset[str]] = (0, frozenset()),
     ) -> None:
         self._provider = provider
-        #: How many MCP servers this start connects, 0 where they do not load the engine.
+        #: How many MCP servers this start connects, 0 where they do not load the engine, and
+        #: the web ones' names.
         self._servers = servers
         # KAS takes ``codeIntelligence`` once, at ``initialize``, from the founder's folder.
         self._kas_chat_flags = kas_chat_flags
@@ -406,7 +407,7 @@ class ChatSharePlacement:
                 return await self._place_alone(
                     spawn, "the Bot's own file decides this worker's tools"
                 )
-            with engine_start_load_fabric.arriving(self._servers):
+            with engine_start_load_fabric.arriving(*self._servers):
                 placed = await table.acquire(
                     self.key,
                     self.session_key,
@@ -1258,7 +1259,7 @@ async def resolve_chat_share(
         bool,
         tuple[str, ...],
         tuple[bool, bool],
-        int,
+        tuple[int, frozenset[str]],
     ]:
         configured_env = agent_env_overlay()
         telemetry = _kas_telemetry_for(backend, work_dir, configured_env, extra_env)
@@ -1284,7 +1285,11 @@ async def resolve_chat_share(
             _self_signed_era(backend, extra_env),
             _codex_external_sandbox_for(backend),
             *_folder_inputs(work_dir, backend, sandbox_mode),
-            count_declared_servers(agent, work_dir) if backend == ACP_BACKEND_KAS else 0,
+            (
+                count_declared_servers(agent, work_dir)
+                if backend == ACP_BACKEND_KAS
+                else (0, frozenset())
+            ),
         )
 
     (

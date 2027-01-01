@@ -765,17 +765,38 @@ time for all the sessions of a process, so a chat that joins behind 30 servers o
 has none of its own tools for 25 s. So a start also passes over an engine where its servers
 would wait more than 5 s for a slot, at the speed the ones ahead came up so far
 (`StartLoad.queue_secs`). Servers that hang and leave a slot free hold nobody up.
-So chats with up to 12 servers are placed by the start burst alone, as before, and two
-chats with about 30 start on one engine. The count is the session's: the servers of its
-projected spec and the `mcp.json` ones its agent gets beside them
-(`kas_file_servers_fabric.count_reached`), read before the placement. A start's servers count
+Web (`url`) servers are not in that estimate, because KAS queues them apart. It connects 16
+at once for all the sessions of a process (`WEB_SLOTS`), and Kiro Crew's own servers, which
+every chat's start waits for, are among them. One that accepts the connection and never
+answers keeps its place until KAS gives it up, 300 s later unless its entry names a `timeout`,
+and every chat connects each web server itself ([acp-client](acp-client.md), "A chat has its
+own connection to every remote server"), so a few chats with a few such servers could hold all
+16. A start therefore goes to an engine only while fewer than 16 places are asked for there
+(`StartLoad.web_places`):
+
+- by each web server of a start whose session is not up yet;
+- by each one KAS lists as connecting in a session, however old the session is, because a chat
+  has its failed servers tried again;
+- by each of the arriving chat's own that another chat there still waits for, because it may
+  hang as well.
+
+So one place stays free, and Kiro Crew's own servers pass through it one after another.
+Nothing else the chat brings is counted: healthy servers are up in a second or two, and
+counting them would open engines for nothing. One of these that hangs as well may take the last
+place: the chat starts and answers all the same, and gets the servers behind it once KAS gives
+one up. So chats with up to 12 servers, five of them web servers, are placed by the start burst
+alone, and two chats with about 30 start on one engine. The count is the session's: the
+servers of its projected spec and the `mcp.json` ones its agent gets beside them
+(`kas_file_servers_fabric.reached_servers`), read before the placement. A start's servers count
 from its lease until its session's MCP report (`McpSessionReport.still_starting`)
 names none of them as starting (the `mcp.json` ones, which that report does not declare,
 are named to it), which for a person's chat is after its session is up
 (`mark_started`); its last one wakes the starts waiting for a place, and a release
-or the engine's end drops them. A server that hangs counts as the one it is, for at most 120 s from its start. An engine
-that connects none takes a chat with any number of servers. Starts of other harnesses,
-and one whose servers cannot be read, are bounded by the start burst alone. A KAS
+or the engine's end drops them. A server that hangs counts as the one it is, for at most
+120 s from its start; the place of a web one counts for as long as KAS lists it. An engine
+that connects none takes a chat with any number of servers. Starts of other harnesses are
+bounded by the start burst alone, and a KAS start whose servers cannot be read by that and
+the web places. A KAS
 key carries no spec, so the spec-decided admission (native sub-agents, a pinned
 tool surface) is read again after the acquisition by the same rule as before it
 (`_refuses_native_subagents`): on an engine that routes native sub-agent frames a
@@ -1372,8 +1393,9 @@ chats of one death are one wave:
   a full engine. A chat takes the engine with a free start place that runs the fewest turns,
   past `BUSY_TURNS` too; with none free and the wave's engines open, it waits for a place.
   An engine whose heap has no room for it ("An engine's JavaScript heap"), or whose slow MCP
-  servers still connecting would keep it waiting past 10 s (`StartLoad.holds_up_a_wave`,
-  looked at every 2 s), is passed over and not counted as one of the wave's.
+  servers still connecting would keep it waiting past 10 s, or where web servers asked for 5 s
+  ago and more hold every place (`StartLoad.holds_up_a_wave`, looked at every 2 s), is passed
+  over and not counted as one of the wave's.
 - A chat leaves the wave when it is placed; one whose start failed is still in it. After `WAVE_SECS` (120 s) a chat still in it is
   placed as any other start. A chat an unconfirmed close sends back to its engine goes there
   first.
