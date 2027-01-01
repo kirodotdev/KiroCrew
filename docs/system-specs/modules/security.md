@@ -2869,6 +2869,12 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
   memo lives only for that call, so nothing carries between decisions.
   It sits on `shell_normalizer.py` (which imports it inside that walk) and below
   `rm_floor.py`, `exfil_bash.py` and `deny_gate.py`.
+- `shell_outer_words.py` — a second reading of a line, for a check that says yes when either
+  reading does. `read_commands` ends a command's words at an unquoted `$(…)`, `<(…)`, `>(…)`
+  or backtick span (#31979), and its readers depend on that. `outer_readings(command)` gives
+  the line, and each line inside a span, with every unquoted span as the word `_`
+  (`git -C $(pwd) status` gives `git -C _ status`), or `None` when they nest more than
+  eight deep. `calls_that_ask` reads both.
 - `rm_floor.py` — the recursive-force `rm` floor behind the two `local-destructive-rm-rf-*`
   catalog rows (see *Recursive-force `rm` floor* below). It imports `shell_commands.py` for
   the command split, `shell_normalizer.py` for unquoting and the program basename, and
@@ -6639,6 +6645,8 @@ tests are not read as programs (`mkdir -p build/ssh`, `pytest -k delete`). What 
 told to run is read, for these too: the value of a long option (`rg --pre rm`,
 `go test -exec 'ssh host'`), a setting in front of the command (`GIT_PAGER='rm x' git log`),
 a quoted line (`tmux new -d 'rm x'`), what a database client starts (`psql -c '\! x'`).
+A word that the shell fills in (`git -C $(pwd) status`) stays in its command, and the line
+inside it is read as well (`security/shell_outer_words.py`).
 `git`, `sed`, `awk` and `crontab` are read the other way
 round: the forms known to be harmless show no card, and every other one does (an alias, a
 `sed` script with a step that is not known, a `sed` or `awk` program with a variable of the

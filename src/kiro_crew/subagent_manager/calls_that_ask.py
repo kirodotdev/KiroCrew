@@ -29,6 +29,7 @@ from kiro_crew.program_name import windows_program_name
 from kiro_crew.security import argv_rules as _argv_rules
 from kiro_crew.security import shell_commands as _shell_commands
 from kiro_crew.security import shell_normalizer as _shell
+from kiro_crew.security.shell_outer_words import outer_readings
 
 logger = logging.getLogger(__name__)
 
@@ -621,13 +622,25 @@ def command_asks(command: str, folder: str = "") -> bool:
         return True
     if would_deny(command) or matching_rows(command):
         return True
-    return not is_read_only_bash(command) and _line_asks(_as_switches(command, folder), 0)
+    return not is_read_only_bash(command) and _line_asks(command, 0, folder)
 
 
-def _line_asks(line: str, depth: int) -> bool:
+def _line_asks(line: str, depth: int, folder: str = "") -> bool:
+    """Whether the shell line *line* does, read as it is and with each word that the shell fills
+    in kept in its command (``git -C $(pwd) status``)."""
     if depth > _MAX_NESTING:
         return True
-    text = _shell._fold_line_continuations(line) if "\\\n" in line else line
+    filled = outer_readings(_folded(line))
+    if filled is None:
+        return True
+    return any(_reading_asks(_folded(_as_switches(r, folder)), depth) for r in (line, *filled))
+
+
+def _folded(line: str) -> str:
+    return _shell._fold_line_continuations(line) if "\\\n" in line else line
+
+
+def _reading_asks(text: str, depth: int) -> bool:
     piped = False
     for cmd in _shell_commands.read_commands(text, heredocs=True):
         words: list[str] = []
