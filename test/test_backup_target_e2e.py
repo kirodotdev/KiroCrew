@@ -234,3 +234,50 @@ def test_backup_target_required_install_id(
             backup_target=fakefiles,
             # install_id intentionally omitted
         )
+
+
+def test_the_run_manifest_sent_off_host_is_the_redacted_one(
+    tmp_path: Path,
+    fakefiles: "FakeFiles",
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With upload redaction on, the run manifest the target receives carries no credential.
+
+    Red at ee06f69f: the writer sent the builder's unredacted manifest dict next to the
+    redacted archive, so a credential scrubbed from the archive's MANIFEST.json still left
+    the host in the run manifest.
+    """
+    from redaction_structured_cases import github_classic
+
+    from kiro_crew import snapshot_redact
+    from kiro_crew.snapshot import snapshot_main
+
+    key = github_classic(seed=11)
+    # The data home's path is recorded in MANIFEST.json (kirocrew_dir).
+    home = tmp_path / f"home-{key}"
+    home.mkdir()
+    (home / "config.json").write_text('{"test": "value"}')
+    monkeypatch.setattr("kiro_crew.snapshot._mc_dir", lambda: home)
+    monkeypatch.setattr(snapshot_redact, "outbound_redaction_enabled", lambda: True)
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    assert (
+        snapshot_main(
+            [str(out_dir), "--allow-unpinned-staging"],
+            backup_target=fakefiles,
+            install_id="test-install-redact",
+        )
+        == 0
+    )
+
+    bset = next(iter(fakefiles.sets.values()))
+    run = bset.runs[bset.head_run_id]
+    run_manifest = run.manifest.decode()
+    archive = b"".join(bset.packs[sha] for sha in json.loads(run_manifest)["packs"])
+    with tarfile.open(fileobj=BytesIO(archive), mode="r:gz") as tar:
+        member = next(m for m in tar.getmembers() if m.name.endswith("/MANIFEST.json"))
+        in_archive = tar.extractfile(member).read().decode()
+    assert key not in in_archive, "precondition: the archive itself was redacted"
+    assert key not in run_manifest
+    assert json.loads(run_manifest)["manifest"] == json.loads(in_archive)

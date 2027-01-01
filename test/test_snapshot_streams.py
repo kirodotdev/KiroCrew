@@ -9,7 +9,7 @@ catches a writer that buffers and writes on commit.
 from __future__ import annotations
 
 import hashlib
-import os
+import random
 import tarfile
 from pathlib import Path
 
@@ -20,6 +20,9 @@ from kiro_crew import snapshot_build
 
 _no_gateway = snapshot_helpers._no_gateway
 
+#: Seed for the incompressible payload, so a red replays with the same bytes.
+_SEED = 20270101
+
 #: Incompressible bytes, so gzip must flush them to its file before the archive ends.
 _BIG = 2 * 1024 * 1024
 
@@ -28,7 +31,7 @@ def _home_with_a_big_file(tmp_path: Path, monkeypatch) -> Path:
     src = tmp_path / "src"
     _setup_fake_kirocrew(src)
     # Inside workspace/, so members sorted after it (workspace_dir) are archived later.
-    (src / "workspace" / "big.bin").write_bytes(os.urandom(_BIG))
+    (src / "workspace" / "big.bin").write_bytes(random.Random(_SEED).randbytes(_BIG))
     monkeypatch.setenv("KIROCREW_HOME", str(src))
     return src
 
