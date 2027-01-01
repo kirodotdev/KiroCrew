@@ -407,28 +407,51 @@ async def test_a_shutdown_cancels_the_replay_still_retrying(
 
 
 @pytest.mark.asyncio
-async def test_a_claim_that_times_out_on_every_pass_does_not_hold_back_the_others(
+async def test_a_claim_that_times_out_fails_alone_and_the_others_are_delivered(
     daemon: _Daemon, manager: manager_mod.GatewayManager, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The first cached claim never answers: the claims after it are still delivered."""
+    """The first cached claim times out twice: the claims after it are delivered, it on its retry."""
     await _remember_sessions("tok-a", "tok-b", "tok-c")
     daemon.claims.clear()
     answer = daemon.claim
     attempts: list[str] = []
 
-    async def _first_never_answers(sock: str, frame: dict[str, Any]) -> bool:
+    async def _first_times_out_twice(sock: str, frame: dict[str, Any]) -> bool:
         if frame["pid"] == _PID_A:
             attempts.append("tok-a")
-            await asyncio.Event().wait()
+            if len(attempts) <= 2:
+                raise asyncio.TimeoutError  # the budget ran out; no real wait, no deadline race
         return await answer(sock, frame)
 
-    monkeypatch.setattr(claim_mod, "_send_claim_frame", _first_never_answers)
-    monkeypatch.setattr(claim_mod, "_CLAIM_TIMEOUT_SECS", 0.05)  # flake-ok: shrinks the budget
-    monkeypatch.setattr(claim_replay, "GIVE_UP_SECS", 0.3)  # flake-ok: shrinks the backoff
+    monkeypatch.setattr(claim_mod, "_send_claim_frame", _first_times_out_twice)
 
     await manager._replay_bindings_when_ready()
 
-    assert len(attempts) >= 2, "the slow claim was retried on later passes"
-    assert "tok-a" not in daemon.claims
-    assert daemon.claims.count("tok-b") == 1
-    assert daemon.claims.count("tok-c") == 1
+    assert len(attempts) == 3, "the slow claim was retried until it answered"
+    assert daemon.claims == ["tok-b", "tok-c", "tok-a"]
+
+
+@pytest.mark.asyncio
+async def test_a_respawn_cancels_the_replay_it_replaces(
+    daemon: _Daemon, manager: manager_mod.GatewayManager
+) -> None:
+    """A second schedule (a watchdog respawn) stops the first replay, so shutdown reaches the only one."""
+    await _remember_sessions("tok-a")
+    daemon.refuse_claims = {"*": 10_000}
+    refused = asyncio.Event()
+    daemon.on_refusal = lambda _token: refused.set()
+    manager._schedule_binding_replay()
+    first = manager._replay_task
+    await asyncio.wait_for(refused.wait(), timeout=30)
+
+    manager._schedule_binding_replay()
+    second = manager._replay_task
+    await asyncio.gather(first, return_exceptions=True)
+
+    assert first is not second
+    assert first.cancelled()
+    assert not second.done()
+
+    await manager._shutdown_locked()
+    await asyncio.gather(second, return_exceptions=True)
+    assert second.cancelled()
