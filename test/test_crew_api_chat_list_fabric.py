@@ -1,7 +1,7 @@
 """With the Runtime Fabric on, the Crew API's chat list asks for the usable agents' ids once,
 and a burst of turns over many chats loses no event.
 
-``ids_alone`` keeps the ids ``crew_api_models.usable_models`` makes. Each test that
+``ids_alone`` answers with the ids of ``crew_api_models.usable_models``. Each test that
 compares the two makes main's answer anew and asks for the kept one, over a real
 ``config.json`` and a real agents folder. The bursts run over a writer that is held, so
 every line waits, and are read back from a real instance log.
@@ -10,11 +10,14 @@ every line waits, and are read back from a real instance log.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
+import itertools
 import json
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -41,8 +44,8 @@ from kiro_crew.dashboard.crew_api_chats import _Context
 from kiro_crew.dashboard.crew_api_event_records import Resync
 from kiro_crew.dashboard.crew_api_instance_events import OWNER_STREAM
 from kiro_crew.platform.bootstrap import build_default_context
-from kiro_crew.platform.context import set_context
-from kiro_crew.platform.defaults import DefaultCredentialPolicy
+from kiro_crew.platform.context import current_context, set_context
+from kiro_crew.platform.defaults import DefaultAgentCatalogProvider, DefaultCredentialPolicy
 from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import async_wait_until
 
@@ -95,17 +98,23 @@ def home() -> _Home:
 
 
 @pytest.fixture
-def made(monkeypatch) -> list[int]:
-    """One entry for each time main's list was made, by the number of its rows."""
-    seen: list[int] = []
-    real = models.usable_models
+def judged(monkeypatch) -> list[str]:
+    """Each name that was searched for a secret, by main's list or by the kept ids."""
+    seen: list[str] = []
+    a_bot, an_agent = models.members_mod.is_dispatchable_member_name, models._masked_row
 
-    def usable_models() -> list[dict[str, Any]]:
-        rows = real()
-        seen.append(len(rows))
-        return rows
+    def is_dispatchable_member_name(name: str) -> bool:
+        seen.append(name)
+        return a_bot(name)
 
-    monkeypatch.setattr(models, "usable_models", usable_models)
+    def _masked_row(info: Any, mask: Any) -> Any:
+        seen.append(info.name)
+        return an_agent(info, mask)
+
+    monkeypatch.setattr(
+        models.members_mod, "is_dispatchable_member_name", is_dispatchable_member_name
+    )
+    monkeypatch.setattr(models, "_masked_row", _masked_row)
     return seen
 
 
@@ -125,9 +134,9 @@ def _credentials_that_hide(word: str) -> DefaultCredentialPolicy:
     return Hides()
 
 
-def _install(credentials: Any) -> None:
-    base = build_default_context(KiroCrewConfig())
-    set_context(dataclasses.replace(base, credentials=credentials))
+def _install(**parts: Any) -> None:
+    """Install the public edition with *parts* of another one in their places."""
+    set_context(dataclasses.replace(build_default_context(KiroCrewConfig()), **parts))
 
 
 #: Each change of the files, in this order, over one home. The last value is an id the two
@@ -229,10 +238,10 @@ _CHANGES: list[tuple[str, Callable[[_Home], Any], str | None]] = [
     ("redaction turned on", lambda h: redaction_seams.publish(False), "-" + SECRET),
     (
         "an edition that hides more",
-        lambda h: _install(_credentials_that_hide("author")),
+        lambda h: _install(credentials=_credentials_that_hide("author")),
         "-author",
     ),
-    ("the public edition again", lambda h: _install(DefaultCredentialPolicy()), "author"),
+    ("the public edition again", lambda h: _install(), "author"),
 ]
 
 
@@ -252,22 +261,22 @@ def test_the_kept_ids_are_mains_after_every_change(home) -> None:
     assert len(moved) >= 20, moved
 
 
-def test_an_unchanged_home_makes_mains_list_once(home, made) -> None:
-    for n in range(20):
-        home.agent(f"helper-{n}.json", name=f"helper-{n}", description=f"helps {n}")
+def test_a_name_is_judged_once_until_a_name_changes(home, judged) -> None:
+    helpers = [f"helper-{n}" for n in range(20)]
+    for name in helpers:
+        home.agent(f"{name}.json", name=name, description=f"is {name}")
     first = _ids()
-    assert len(first) == 21 and made == [21]
+    assert first == {"scout", *helpers} and sorted(judged) == sorted(first)
     for _ in range(50):
         assert _ids() == first
-    assert made == [21]
-    # A description is not a name: no id moves with it, and nothing is made.
+    # A description is not a name: no id moves with it, and nothing is judged.
     home.agent("helper-3.json", name="helper-3", description="helps otherwise")
-    assert _ids() == first and made == [21]
+    assert _ids() == first and len(judged) == len(first)
     home.agent("helper-3.json", name="helper-three", description="helps otherwise")
-    assert _ids() == first - {"helper-3"} | {"helper-three"} and made == [21, 21]
+    assert _ids() == first - {"helper-3"} | {"helper-three"} and len(judged) == 2 * len(first)
 
 
-def test_a_list_that_cannot_be_made_raises_and_is_asked_for_again(home, monkeypatch) -> None:
+def test_names_that_cannot_be_read_raise_and_are_asked_for_again(home, monkeypatch) -> None:
     home.agent("writer.json", name="writer")
     real = models.list_agents
     with monkeypatch.context() as patch:
@@ -279,37 +288,93 @@ def test_a_list_that_cannot_be_made_raises_and_is_asked_for_again(home, monkeypa
     assert _ids() == {"scout", "writer"}
 
 
-def test_an_agent_installed_while_the_list_is_made_is_in_the_next_answer(home, monkeypatch) -> None:
+@contextlib.contextmanager
+def _half_written(home: _Home, path: Path) -> Iterator[None]:
+    """*path* as a reader finds it between the two halves of a write in place."""
+    whole = path.read_text(encoding="utf-8")
+    home.text(path, whole[: len(whole) // 2])
+    yield
+    home.text(path, whole)
+
+
+@contextlib.contextmanager
+def _there_for_a_moment(home: _Home) -> Iterator[None]:
+    home.agent("guest.json", name="guest")
+    yield
+    os.unlink(home.agents / "guest.json")
+
+
+class _Catalog(DefaultAgentCatalogProvider):
+    """An edition with an agent of its own, whose list fails when told to."""
+
+    broken = False
+
+    def builtin_agents(self) -> list[dict[str, Any]]:
+        if self.broken:
+            raise RuntimeError("not now")
+        return [{"name": "edition-agent", "filename": "", "description": ""}]
+
+
+@contextlib.contextmanager
+def _no_catalog(_home: _Home) -> Iterator[None]:
+    catalog = current_context().agent_catalog
+    catalog.broken = True
+    yield
+    catalog.broken = False
+
+
+@pytest.mark.parametrize("bad", range(4))
+@pytest.mark.parametrize(
+    ("reads", "moment"),
+    [
+        ("list_agents", lambda h: _half_written(h, h.agents / "writer.json")),
+        ("list_agents", _there_for_a_moment),
+        ("list_agents", _no_catalog),
+        ("KiroCrewConfig", lambda h: _half_written(h, h.config)),
+    ],
+    ids=["an agent's file", "a guest", "the edition's agents", "the config"],
+)
+def test_names_read_at_a_bad_moment_are_not_kept(
+    home, monkeypatch, reads: str, moment: Any, bad: int
+) -> None:
+    """Whichever read meets the moment. The next one is right again, as main's is."""
     home.agent("writer.json", name="writer")
-    real = models.usable_models
+    _install(agent_catalog=_Catalog())
+    whole = {"scout", "writer", "edition-agent"}
+    assert _main() == whole
+    asked = itertools.count()
+    real = models.list_agents if reads == "list_agents" else KiroCrewConfig.load
 
-    def slow() -> list[dict[str, Any]]:
-        rows = real()
-        if not (home.agents / "late.json").exists():
-            home.agent("late.json", name="late")
-        return rows
+    def read() -> Any:
+        with moment(home) if next(asked) == bad else contextlib.nullcontext():
+            return real()
 
-    monkeypatch.setattr(models, "usable_models", slow)
-    assert _ids() == {"scout", "writer"}  # as main answers a read begun before the install
-    assert _ids() == {"scout", "writer", "late"}
+    with monkeypatch.context() as patch:
+        if reads == "list_agents":
+            patch.setattr(models, reads, read)
+        else:
+            patch.setattr(models, reads, SimpleNamespace(load=read))
+        for _ in range(4):
+            _ids()
+        assert next(asked) > bad, "no read met the moment"
+        assert _ids() == whole
+    assert _ids() == _main() == whole
 
 
-def test_an_agent_that_comes_while_the_list_is_made_and_goes_again_is_not_kept(
+def test_an_agent_installed_while_the_names_are_judged_is_in_the_next_answer(
     home, monkeypatch
 ) -> None:
     home.agent("writer.json", name="writer")
-    real = models.usable_models
-    comes = [lambda: home.agent("late.json", name="late")]
+    real = models._masked_row
 
-    def slow() -> list[dict[str, Any]]:
-        if comes:
-            comes.pop()()
-        return real()
+    def slow(info: Any, mask: Any) -> Any:
+        if not (home.agents / "late.json").exists():
+            home.agent("late.json", name="late")
+        return real(info, mask)
 
-    monkeypatch.setattr(models, "usable_models", slow)
-    assert _ids() == {"scout", "writer", "late"}  # as main answers
-    os.unlink(home.agents / "late.json")
-    assert _ids() == {"scout", "writer"}
+    monkeypatch.setattr(models, "_masked_row", slow)
+    assert _ids() == {"scout", "writer"}  # as main answers a read begun before the install
+    assert _ids() == {"scout", "writer", "late"}
 
 
 def test_the_ids_of_another_list_are_not_the_kept_ones(home) -> None:
@@ -329,7 +394,7 @@ def test_an_answer_the_baseline_gave_in_the_editions_place_is_not_kept(home) -> 
 
     home.agent("writer.json", name="writer")
     policy = Fails()
-    _install(policy)
+    _install(credentials=policy)
     assert _ids() == _main() == {"scout", "writer"}
     policy.broken = False
     assert _ids() == _main() == {"scout"}
@@ -347,9 +412,7 @@ def test_an_answer_the_baseline_gave_in_the_editions_place_is_not_kept(home) -> 
     ],
     ids=["an event", "the owner's list", "an app's list"],
 )
-def test_each_reader_of_the_chat_list_uses_the_kept_ids(home, made, monkeypatch, ask) -> None:
-    from types import SimpleNamespace
-
+def test_each_reader_of_the_chat_list_uses_the_kept_ids(home, judged, monkeypatch, ask) -> None:
     from kiro_crew.dashboard import local_authorization
 
     monkeypatch.setattr(
@@ -360,10 +423,10 @@ def test_each_reader_of_the_chat_list_uses_the_kept_ids(home, made, monkeypatch,
     home.agent("writer.json", name="writer")
     for _ in range(5):
         assert ask() == {"scout", "writer"}
-    assert made == [2]
+    assert judged == ["scout", "writer"]
     home.agent("new.json", name="new")
     assert ask() == {"scout", "writer", "new"}
-    assert made == [2, 3]
+    assert judged[2:] == ["scout", "new", "writer"]
 
 
 @pytest.mark.parametrize(
@@ -371,13 +434,13 @@ def test_each_reader_of_the_chat_list_uses_the_kept_ids(home, made, monkeypatch,
     [lambda: list_events._context(OWNER)[1], lambda: _Context(None, OWNER).models],
     ids=["an event", "the list"],
 )
-def test_off_each_read_makes_mains_list(home, made, monkeypatch, ask) -> None:
+def test_off_each_read_makes_mains_list(home, judged, monkeypatch, ask) -> None:
     # Off by name, so the switch-on lane's plugin does not turn this pin on.
     monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC", raising=False)
     home.agent("writer.json", name="writer")
     for _ in range(3):
         assert ask() == {"scout", "writer"}
-    assert made == [2, 2, 2]
+    assert judged == ["scout", "writer"] * 3
 
 
 # -- a burst over many chats -------------------------------------------------------------
