@@ -130,7 +130,7 @@ def note(turn: Any, tag: str, notes: dict[str, str]) -> bool:
     """Note the session *tag* for the turn's rows that have no note, and drop the notes of rows
     the chat does not hold. False, with nothing done, for a turn that has made no call: it
     gets no table for the noting at its end."""
-    if _TABLE not in vars(turn) and not turn._turn_tool_calls:
+    if _TABLE not in vars(turn) and not getattr(turn, "_turn_tool_calls", True):
         return False
     _table_of(turn).note(tag, notes)
     return True
