@@ -12,7 +12,7 @@ Three places ask it, each with what its turn already carries:
 * a session claim (:func:`claimed`), which every turn on every channel makes: its start
   class says that a person waits for it, the work ledger that its chat is a worker;
 * a dashboard turn, right before its prompt (:func:`turn_level`): only the chat's rows say
-  which message a turn that goes on after an interruption belongs to;
+  whose words a turn that goes on after an interruption answers;
 * a sub-agent's run (:func:`run_level`), which has the level of the chat it works for.
 
 Fabric-only: with the switch off a turn has the level main gives it.
@@ -26,8 +26,11 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew import turn_class
 from kiro_crew.agent_sdk import request_limit
-from kiro_crew.history_schema import CHANNEL_ORIGIN_META_KEY, HUMAN_TURN_META_KEY
-from kiro_crew.messaging.link import canonical_key
+from kiro_crew.history_schema import (
+    CHANNEL_ORIGIN_META_KEY,
+    HUMAN_TURN_META_KEY,
+    is_retracted_steer_row,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.subagent import SubagentInfo
@@ -65,32 +68,48 @@ def claimed(task: "asyncio.Task[Any]", person: bool, work: tuple[int | None, str
 def turn_level(turn: Any) -> int:
     """The level of a dashboard *turn*, asked right before its prompt.
 
-    A turn that goes on after an interruption has the level of the message it goes on
-    with. So one press of Resume all, which goes on with every chat at once, puts the
-    people's chats first and not the workers'.
+    A person who typed it or pressed Resume waits for it. One press that sends many chats
+    on (``START_BACKGROUND_META_KEY``) does not say that of a worker's. Any other turn goes
+    by its own message, and one that goes on after an interruption by what a person wrote
+    in the turn that was cut.
     """
-    from kiro_crew.dashboard.transient_resume import opener
+    from kiro_crew.claims_fabric import _current_task
 
-    if turn._directive_user_origin and not getattr(turn, "_turn_start_background", False):
-        return level_for(True)
-    goes_on = getattr(turn, "_synthetic_recovery_turn", False)
-    row = opener(turn.slot.messages) if goes_on else getattr(turn, "_current_replay_message", None)
-    if _from_a_person(row):
-        return level_for(True)
-    try:
-        task = asyncio.current_task()
-    except RuntimeError:  # no loop runs, so nothing was claimed
-        task = None
     normal = request_limit.PRIORITY_NORMAL
-    return normal if task is None else _LEVELS.get(task, normal)
+    task = _current_task()
+    claim = _LEVELS.get(task, normal) if task else normal
+    fleet = claim == request_limit.PRIORITY_BACKGROUND and turn._turn_start_background
+    if turn._directive_user_origin and not fleet:
+        return level_for(True)
+    own = getattr(turn, "_current_replay_message", None)
+    if own is None:  # no row says whose words this turn answers
+        return claim
+    rows = turn.slot.messages if turn._synthetic_recovery_turn else [own]
+    return level_for(True) if _a_person_wrote_in(rows) else claim
 
 
-def _from_a_person(row: dict | None) -> bool:
+def _a_person_wrote_in(rows: list[dict]) -> bool:
+    """Whether a person wrote in the turn of the newest of *rows*. For a Resume or a retry
+    that is the turn it goes on with: the message that opened it, or one that joined it
+    while it ran."""
+    from kiro_crew.context_assembly.replay import opens_turn
+    from kiro_crew.dashboard.cut_turn import rows_to_continue
+    from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS
+
+    for row in reversed(rows_to_continue(rows, below_wakes=False)):
+        if _from_a_person(row) and not is_retracted_steer_row(row):
+            return True
+        if opens_turn(row, TURN_OPENING_INJECT_KINDS):
+            break
+    return False
+
+
+def _from_a_person(row: dict) -> bool:
     """Whether a person wrote *row*: here, on a linked channel, or as a decision card's
     answer, which runs without the person's authority."""
     from kiro_crew.dashboard.state_parts.slot_transcript import answers_decision_card
 
-    meta = (row or {}).get("meta")
+    meta = row.get("meta")
     return isinstance(meta, dict) and (
         meta.get(HUMAN_TURN_META_KEY) is True
         or meta.get(CHANNEL_ORIGIN_META_KEY) is True
@@ -104,4 +123,4 @@ async def run_level(info: "SubagentInfo") -> int:
     chat = info.root_session_key or info.parent_session_key
     if info.person_child or not chat:
         return level_for(False)
-    return level_for(False, await turn_class.classify(canonical_key(chat)))
+    return level_for(False, await turn_class.classify(chat))

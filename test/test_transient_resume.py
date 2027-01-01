@@ -28,7 +28,6 @@ from kiro_crew.dashboard.chat_utils import (
 )
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 from kiro_crew.dashboard.state_parts.transcript_rows import is_turn_interrupted
-from kiro_crew.history_schema import CHANNEL_ORIGIN_META_KEY
 from kiro_crew.testing.wait import await_until
 
 #: The runtime fabric's own behaviour (``conftest_limits_on``).
@@ -350,19 +349,6 @@ def test_the_count_is_a_streak() -> None:
     assert tr.streak([user, err, _pending(1), resumed, nudge, child, err, _pending(2)])[0] == 2
     # A person's message starts one too.
     assert tr.streak([user, err, _pending(1), resumed, err, user, err])[0] == 0
-
-
-@pytest.mark.parametrize("odd", [["recovery"], {"recovery": 1}], ids=["a-list", "a-dict"])
-def test_a_kind_that_is_no_string_reads_as_no_kind(odd) -> None:
-    """A hand-edited transcript may hold any type there, and these two have no hash."""
-    user = {"role": "user", "content": "go", "meta": {CHANNEL_ORIGIN_META_KEY: True}}
-    notice = {"role": "error", "content": "Error", "meta": {TRANSIENT_NOTICE_META_KEY: odd}}
-    inject = {"role": "inject", "content": "a note", "meta": {"injectKind": odd}}
-    answer = {"role": "assistant", "content": "done", "meta": {"kind": odd}}
-    assert tr.streak([user, _pending(2), inject, notice]) == (2, False)
-    assert tr._pending_row([user, _pending(2), inject, notice]) == _pending(2)
-    assert tr._pending_row([user, _pending(2), answer]) is None
-    assert tr.channel_opened(SimpleNamespace(messages=[user, answer, notice, inject])) is True
 
 
 def test_a_restart_keeps_the_count(rung) -> None:

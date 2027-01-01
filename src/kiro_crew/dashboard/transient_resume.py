@@ -44,8 +44,6 @@ _ROWS = {
 #: Inject kinds that continue the turn above (a Resume, a replay) rather than open one.
 _CONTINUES = frozenset({"recovery", "user_replay"})
 _GIVE_UPS = frozenset({cu.TRANSIENT_NOTICE_THROTTLE_GIVE_UP, cu.TRANSIENT_NOTICE_GIVE_UP})
-#: The keys of a row's meta that the walks here look up in a set.
-_KIND_KEYS = ("kind", "injectKind", cu.TRANSIENT_NOTICE_META_KEY)
 #: Refusals a person's act explains (a running or queued turn, an approval, a Stop):
 #: the give-up row, no bell. Any other refusal or a raise rings it too.
 _PERSON_REFUSALS = frozenset(
@@ -75,13 +73,8 @@ def ended_on_transient(turn: Any, exc: BaseException, row_meta: Any) -> str:
 
 
 def _meta(row: dict) -> dict:
-    """*row*'s meta, without a kind that is a list or a dict. A hand-edited transcript may
-    hold any type there, and a set lookup of one that cannot be hashed raises."""
     meta = row.get("meta")
-    if not isinstance(meta, dict):
-        return {}
-    odd = [key for key in _KIND_KEYS if isinstance(meta.get(key), (list, dict))]
-    return {key: value for key, value in meta.items() if key not in odd} if odd else meta
+    return meta if isinstance(meta, dict) else {}
 
 
 def _try_of(row: dict) -> int:
@@ -156,19 +149,13 @@ def _channel_marks(turn: Any) -> dict[str, Any]:
     return marks
 
 
-def opener(messages: list[dict]) -> dict:
-    """The row that opened the turn the transcript ends on, past the Resumes and replays
-    that went on with it; empty when the window lacks it."""
-    for row in reversed(messages):
-        if _turn_row(row) == "open" and _meta(row).get("injectKind") not in _CONTINUES:
-            return row
-    return {}
-
-
 def channel_opened(slot: Any) -> bool:
     """Whether a channel's message opened the turn *slot*'s transcript ends on, for a
     resume with no pending row (a bound worker's); False when the window lacks it."""
-    return _meta(opener(slot.messages)).get(CHANNEL_ORIGIN_META_KEY) is True
+    for row in reversed(slot.messages):
+        if _turn_row(row) == "open" and _meta(row).get("injectKind") not in _CONTINUES:
+            return _meta(row).get(CHANNEL_ORIGIN_META_KEY) is True
+    return False
 
 
 @contextlib.contextmanager

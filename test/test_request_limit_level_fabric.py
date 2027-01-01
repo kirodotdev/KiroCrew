@@ -25,8 +25,9 @@ from channel_turns_helpers import (  # noqa: F401 -- three autouse stubs of a ch
     published_fixture,
     spooled_fixture,
 )
-from chat_runner_coverage_helpers import _complete, _drive, _runner_state, _slot
+from chat_runner_coverage_helpers import _complete, _runner_state, _slot
 from subagent_helpers import _mock_ctx_builder_auto_spawn, _mock_sessions
+from test_chat_resume_all import _cut_long_turn
 from work_ledger_helpers import (  # noqa: F401 -- _isolated_home is an autouse data-home pin
     CONDUCTOR,
     WORKER,
@@ -50,8 +51,9 @@ pytestmark = pytest.mark.usefixtures("budget_reads_planted_memory", "close_subag
 
 FIRST, MIDDLE, LAST = rlg.PRIORITY_INTERACTIVE, rlg.PRIORITY_NORMAL, rlg.PRIORITY_BACKGROUND
 PERSON, AUTOMATION = StartPriority.FOREGROUND, StartPriority.BACKGROUND
+PLAIN = "chat-9-plain"
 CHAT, CONDUCTOR_CHAT, WORKER_CHAT = (
-    "dashboard:chat-9-plain",
+    f"dashboard:{PLAIN}",
     f"dashboard:{CONDUCTOR}",
     f"dashboard:{WORKER}",
 )
@@ -263,14 +265,11 @@ FROM_SLACK = _row("user", **{CHANNEL_ORIGIN_META_KEY: True})
 CARD_ANSWER = _row("user", **{DECISION_CARD_ID_META_KEY: "card-1"})
 FROM_CONDUCTOR = _row("user")
 FROM_CRON = _row("inject", injectKind="cron")
-CUT = [_row("assistant"), _row("error"), _row("inject", injectKind="recovery")]
-#: What a hand-edited transcript may hold: a kind, or a whole meta, of another type.
-ODD_KINDS = [_row("assistant", kind=["compaction"]), _row("inject", injectKind={"cron": 1})]
-ODD_META = {"role": "user", "content": "words", "meta": "human"}
+EDITED_BY_HAND = {"role": "user", "content": "words", "meta": "no longer a dict"}
 TYPES = {"_directive_user_origin": True}
-GOES_ON = {"_synthetic_recovery_turn": True}
 ROWLESS = {"_current_replay_message": None}
-RESUME_ALL = {**TYPES, **GOES_ON, "_turn_start_background": True}
+#: A person's message that waits for its own turn can already show below this turn's.
+A_CRON = {"_current_replay_message": FROM_CRON}
 
 
 @pytest.mark.asyncio
@@ -279,42 +278,14 @@ RESUME_ALL = {**TYPES, **GOES_ON, "_turn_start_background": True}
     [
         pytest.param(CHAT, PERSON, TYPES, [TYPED], FIRST, FIRST, id="typed"),
         pytest.param(WORKER_CHAT, PERSON, TYPES, [TYPED], FIRST, FIRST, id="typed-to-a-worker"),
+        pytest.param(WORKER_CHAT, AUTOMATION, TYPES, [FROM_CONDUCTOR], FIRST, FIRST, id="marked"),
         pytest.param(CHAT, AUTOMATION, {}, [CARD_ANSWER], MIDDLE, FIRST, id="card-answered"),
         pytest.param(CHAT, AUTOMATION, {}, [FROM_CONDUCTOR], MIDDLE, MIDDLE, id="an-apps-words"),
         pytest.param(CHAT, AUTOMATION, {}, [TYPED, FROM_CRON], MIDDLE, MIDDLE, id="a-cron"),
+        pytest.param(CHAT, AUTOMATION, A_CRON, [FROM_CRON, TYPED], MIDDLE, MIDDLE, id="one-waits"),
         pytest.param(CHAT, AUTOMATION, ROWLESS, [TYPED], MIDDLE, MIDDLE, id="no-row-of-its-own"),
+        pytest.param(CHAT, AUTOMATION, {}, [EDITED_BY_HAND], MIDDLE, MIDDLE, id="edited-by-hand"),
         pytest.param(WORKER_CHAT, AUTOMATION, {}, [FROM_CONDUCTOR], MIDDLE, LAST, id="a-worker"),
-        # Nobody typed these: the gateway goes on with a turn that was cut.
-        pytest.param(CHAT, AUTOMATION, GOES_ON, [TYPED, *CUT], MIDDLE, FIRST, id="cut-typed"),
-        pytest.param(CHAT, AUTOMATION, GOES_ON, [FROM_SLACK, *CUT], MIDDLE, FIRST, id="cut-slack"),
-        pytest.param(CHAT, AUTOMATION, GOES_ON, [CARD_ANSWER, *CUT], MIDDLE, FIRST, id="cut-card"),
-        pytest.param(
-            CHAT, AUTOMATION, GOES_ON, [TYPED, FROM_CRON, *CUT], MIDDLE, MIDDLE, id="cut-cron"
-        ),
-        pytest.param(
-            WORKER_CHAT, AUTOMATION, GOES_ON, [FROM_CONDUCTOR, *CUT], MIDDLE, LAST, id="cut-worker"
-        ),
-        pytest.param(
-            WORKER_CHAT, AUTOMATION, GOES_ON, [TYPED, *CUT], MIDDLE, FIRST, id="cut-typed-to-worker"
-        ),
-        pytest.param(CHAT, AUTOMATION, GOES_ON, CUT, MIDDLE, MIDDLE, id="cut-opener-not-loaded"),
-        pytest.param(
-            CHAT, AUTOMATION, GOES_ON, [TYPED, *ODD_KINDS, *CUT], MIDDLE, FIRST, id="cut-odd-kinds"
-        ),
-        pytest.param(
-            CHAT, AUTOMATION, GOES_ON, [ODD_META, *CUT], MIDDLE, MIDDLE, id="cut-odd-meta"
-        ),
-        # One press for hundreds of chats: each goes on at its own message's level.
-        pytest.param(CHAT, AUTOMATION, RESUME_ALL, [TYPED, *CUT], FIRST, FIRST, id="all-typed"),
-        pytest.param(
-            WORKER_CHAT,
-            AUTOMATION,
-            RESUME_ALL,
-            [FROM_CONDUCTOR, *CUT],
-            FIRST,
-            LAST,
-            id="all-worker",
-        ),
     ],
 )
 async def test_a_dashboard_turn_has_the_level_of_the_message_it_belongs_to(
@@ -342,35 +313,150 @@ async def test_a_dashboard_turn_has_the_level_of_the_message_it_belongs_to(
     assert gate.levels == [on if fabric_off_and_on else off]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("chat", "typed", "off", "on"),
-    [("chat-9-plain", True, FIRST, FIRST), (WORKER, False, MIDDLE, LAST)],
-)
-async def test_a_whole_dashboard_turn_reaches_the_gate_at_its_level(
-    gate, fabric_off_and_on, tmp_path, chat, typed, off, on
-):
-    from kiro_crew.dashboard import chat_runner
-
+@pytest.fixture
+def desk(tmp_path, monkeypatch):
+    """A dashboard whose turns claim their session for real and whose engine asks the gate
+    before each prompt. ``levels``: what each chat's prompts asked with, its retries
+    included."""
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
     state, client = _runner_state(tmp_path)
+    state.subagents = None
+    chats: dict[Any, str] = {}
+    levels: dict[str, set[int]] = {}
 
     async def claim(key: str, *, start_priority: Any = AUTOMATION, **_kw: Any) -> Any:
         async with claims_fabric._budget_claim(key, start_priority, cold_start=lambda: False):
+            chats[asyncio.current_task()] = key.partition(":")[2]
             return client, True, False
 
     async def stream(*_args: Any, **_kw: Any) -> Any:
+        levels.setdefault(chats[asyncio.current_task()], set()).add(rlg.current_priority())
         await _prompt()
         yield _complete()
 
     state.sessions.get_or_create = claim
     client.stream = MagicMock(side_effect=stream)
-    slot = _slot(chat)
-    if typed:
-        slot._empty_response_retries = 2
-        await chat_runner._run_chat(state, slot, "hello", _directive_user_origin=True)
-    else:
-        await _drive(state, slot, "hello")
-    assert gate.levels[:1] == [on if fabric_off_and_on else off]
+    return SimpleNamespace(state=state, levels=levels)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("chat", "typed", "off", "on"), [(PLAIN, True, FIRST, FIRST), (WORKER, False, MIDDLE, LAST)]
+)
+async def test_a_whole_dashboard_turn_reaches_the_gate_at_its_level(
+    desk, fabric_off_and_on, chat, typed, off, on
+):
+    from kiro_crew.dashboard import chat_runner
+
+    slot = desk.state.get_or_create_slot(chat)
+    await chat_runner._run_chat(desk.state, slot, "hello", _directive_user_origin=typed)
+    await _ended(slot)
+    assert desk.levels == {chat: {on if fabric_off_and_on else off}}
+
+
+# ── A turn that goes on after an interruption: the message it goes on with ──
+
+
+STARTED, CUT = _row("assistant"), _row("error", kind="gateway_restart_interruption")
+#: What joined the turn while it ran: a sub-agent's result, and a person's words, which
+#: they can take back before the turn reads them.
+RESULT_JOINED = _row("subagent", steer=True)
+TYPED_INTO_IT = _row("user", steer=True, **{HUMAN_TURN_META_KEY: True})
+TAKEN_BACK = _row("user", steer=True, steerState="retracted", **{HUMAN_TURN_META_KEY: True})
+TAKEN_BACK["content"] = ""
+#: What can run in the chat after the restart, before the person is back.
+REMINDER, WEBHOOK = _row("user", inboxDeliveryId="sch_a_1"), _row("inject", injectKind="webhook")
+
+
+def _chat(desk: Any, name: str, rows: list[dict]) -> Any:
+    slot = desk.state.get_or_create_slot(name)
+    slot._titled = True  # no title turn beside it
+    for row in rows:
+        slot.append(row["role"], row["content"], "msg", meta=dict(row["meta"]))
+    return slot
+
+
+async def _ended(*slots: Any) -> None:
+    """Every turn of *slots* ended, the retries an empty answer leads to included."""
+    await async_wait_until(lambda: not any(s.running or s.queue_depth for s in slots))
+
+
+async def _resume_all(desk: Any, slot: Any, *, pressed: bool) -> None:
+    """The sidebar's Resume of every cut chat, or what the gateway does after a restart."""
+    from kiro_crew.dashboard.chat_resume_all import start_resume_all
+
+    status, answer = start_resume_all(desk.state, {}, user_origin=pressed)
+    assert status == 202, answer
+    await async_wait_until(lambda: slot.key in desk.levels)
+    await _ended(slot)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("chat", "rows", "on"),
+    [
+        pytest.param(PLAIN, [TYPED, STARTED, CUT], FIRST, id="cut"),
+        pytest.param(PLAIN, [TYPED, STARTED, CUT, REMINDER, STARTED], FIRST, id="then-a-reminder"),
+        pytest.param(PLAIN, [TYPED, STARTED, CUT, FROM_CRON, STARTED], FIRST, id="then-a-job"),
+        pytest.param(PLAIN, [TYPED, STARTED, CUT, WEBHOOK, STARTED], FIRST, id="then-a-webhook"),
+        pytest.param(
+            PLAIN, [TYPED, STARTED, RESULT_JOINED, STARTED, CUT], FIRST, id="a-result-joined"
+        ),
+        pytest.param(WORKER, [FROM_CONDUCTOR, STARTED, CUT], LAST, id="a-worker"),
+        pytest.param(WORKER, [TYPED, STARTED, CUT], FIRST, id="typed-to-a-worker"),
+        pytest.param(
+            WORKER,
+            [TYPED, STARTED, CUT, REMINDER, STARTED],
+            FIRST,
+            id="typed-to-a-worker-then-a-reminder",
+        ),
+    ],
+)
+async def test_the_sidebars_resume_puts_people_first_and_workers_last(
+    desk, fabric_off_and_on, chat, rows, on
+):
+    """One press sends on every chat that was cut. The person waits for their own chats,
+    whatever ran there since, and for a worker's only when they wrote to it."""
+    slot = _chat(desk, chat, rows)
+    await _resume_all(desk, slot, pressed=True)
+    assert desk.levels == {chat: {on if fabric_off_and_on else FIRST}}
+
+
+@pytest.mark.asyncio
+async def test_the_sidebars_resume_of_a_turn_longer_than_the_loaded_rows(desk, fabric_off_and_on):
+    """The rows a restart loads hold no message of the turn. The press still counts."""
+    slot = _cut_long_turn(desk.state, {HUMAN_TURN_META_KEY: True})
+    slot._titled = True
+    await _resume_all(desk, slot, pressed=True)
+    assert desk.levels == {slot.key: {FIRST}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("chat", "rows", "on"),
+    [
+        pytest.param(PLAIN, [TYPED, STARTED, CUT], FIRST, id="typed"),
+        pytest.param(PLAIN, [FROM_SLACK, STARTED, CUT], FIRST, id="from-slack"),
+        pytest.param(PLAIN, [CARD_ANSWER, STARTED, CUT], FIRST, id="a-card-answer"),
+        pytest.param(
+            PLAIN, [TYPED, STARTED, RESULT_JOINED, STARTED, CUT], FIRST, id="a-result-joined"
+        ),
+        pytest.param(PLAIN, [TYPED, STARTED, FROM_CRON, STARTED, CUT], MIDDLE, id="a-job"),
+        pytest.param(PLAIN, [STARTED, CUT], MIDDLE, id="message-not-loaded"),
+        pytest.param(WORKER, [FROM_CONDUCTOR, STARTED, CUT], LAST, id="a-worker"),
+        pytest.param(WORKER, [TYPED, STARTED, CUT], FIRST, id="typed-to-a-worker"),
+        pytest.param(WORKER, [FROM_CONDUCTOR, TYPED_INTO_IT, CUT], FIRST, id="typed-into-its-turn"),
+        pytest.param(WORKER, [FROM_CONDUCTOR, TAKEN_BACK, CUT], LAST, id="typed-and-taken-back"),
+        pytest.param(WORKER, [TYPED, STARTED, FROM_CONDUCTOR, CUT], LAST, id="typed-before-it"),
+    ],
+)
+async def test_a_turn_the_gateway_goes_on_with_has_its_messages_level(
+    desk, fabric_off_and_on, chat, rows, on
+):
+    """Nobody pressed: the start after a restart goes on with the turns it cut."""
+    slot = _chat(desk, chat, rows)
+    await _resume_all(desk, slot, pressed=False)
+    assert desk.levels == {chat: {on if fabric_off_and_on else MIDDLE}}
 
 
 # ── A sub-agent: the chat it works for ────────────────────────────────────
