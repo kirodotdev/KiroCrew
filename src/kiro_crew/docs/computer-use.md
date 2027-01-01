@@ -841,8 +841,8 @@ one holds that frame too. Frames are never saved or shown to the agent.
 - On a computer whose driver cannot stream, the card says so and keeps showing the
   agent's screenshots.
 - To watch from another computer, forward the dashboard's port over SSH
-  (`ssh -NL 5476:localhost:5476 <host>`, with `-C` on a slow link). Do not open the
-  port to the network.
+  (`ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5476:127.0.0.1:5476 -L "[::1]:5476:127.0.0.1:5476" <host>`, with `-C` on a slow link). Do not open the
+  port to the network. These commands reach a gateway on `127.0.0.1`. If it holds only `[::1]`, use the command `kirocrew doctor` prints on that host.
 
 ## Keep the screen awake while it drives
 

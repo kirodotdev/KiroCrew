@@ -2442,10 +2442,9 @@ a failed withdrawal, so the guard ends that listener's life instead of serving o
 host's listener names that literal instead: the startup link and the auto-open,
 `kirocrew token`, the `kirocrew restart` banner, the Slack DM link and the
 channel `/dashboard` links without a `dashboard.url`. The startup lines of an SSH
-or SSM session keep `http://localhost` for the laptop's end of the forward, and
-their `ssh -NL` forward target, which this host resolves, names the literal, as
-does `kirocrew doctor`'s remote-access hint (`urls.ssh_forward_spec`, which
-double-quotes the spec when it names `[::1]` so the user's shell never globs it). A
+or SSM session name the laptop's end of the forward (cli.md, Startup lines), and
+their `ssh -N` forward target, which this host resolves, names the literal, as
+does `kirocrew doctor`'s remote-access hint (`urls.ssh_forward_args`). A
 configured `dashboard.url` or host is printed as configured. Every other outcome
 removes the record at boot, as `clear_marker()` does at shutdown, so links are
 `localhost` whenever both families are held or the other one does not exist on
