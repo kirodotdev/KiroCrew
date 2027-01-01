@@ -1,6 +1,6 @@
 ---
 title: Bot recommendations - high-confidence next steps a Bot proposes during its Heartbeat, kept in their own tab for the owner to review
-summary: "Draft, not built. A Bot with the Heartbeat on may propose up to 3 high-confidence recommendations on a wake, through a new `recommendation_propose` tool on the Bot MCP (`kirocrew-mate`); the gateway checks each one (C1-C6) and keeps it in `members/<slug>/recommendations.json`, shown in a new Recommendations tab of the Bot's profile. No cron of its own, behind the `bot_recommendations` Feature Preview, off by default. Revised 2027-01-01 to the owner's five rules; the old three-runs-a-day rule is superseded."
+summary: "Draft, not built. A Bot with the Heartbeat on may propose up to 3 high-confidence recommendations on a wake, through a new `recommendation_propose` tool on the Bot MCP (`kirocrew-mate`); the gateway checks each one (C1-C7) and keeps it in `members/<slug>/recommendations.json`, shown in a new Recommendations tab of the Bot's profile. No cron of its own, behind the `bot_recommendations` Feature Preview, off by default. Revised 2027-01-01 to the owner's five rules; the old three-runs-a-day rule is superseded."
 status: draft
 author: zejiangg
 created: 2026-12-30
@@ -48,8 +48,8 @@ tool contract are what stay stable.
   the only name this feature uses, in prose, UI strings, tool names, stored keys and metric names.
   The UI speaks about what Crew found ("2 new recommendations for Rex"), not as if the Bot had
   thoughts or wishes of its own.
-- **Ask**: one Heartbeat wake in which the gateway invites the Bot to call `recommendation_propose`.
-  Each ask has an id; a call is accepted only while its ask is open (4.4).
+- **Ask**: a short window, opened by the Heartbeat's recommendation hook on a wake, in which the
+  gateway accepts one `recommendation_propose` call from that Bot's thread (4.2, 4.4).
 - **Evidence pointer**: an id of a record the Bot already owns and the gateway holds locally (a
   session, a ledger item, a lesson, a goal or key result reading). Never copied text.
 - **Open**: a recommendation the owner has not answered and that has not expired.
@@ -118,31 +118,45 @@ cannot call the tool and is never asked.
 ### 4.2 When an ask happens: the Heartbeat, with no trigger of its own
 
 There is no cron job, slot or schedule for recommendations. An ask rides on a Heartbeat wake that
-runs anyway:
+runs anyway. Which wakes run, and the hook an ask hangs on, come from the Heartbeat wake gate
+design (draft v1, 2027-01-01, built in its own pull request); this RFC does not design the gate.
+What it relies on from that design:
 
-- Which wakes run at all is decided by the Heartbeat and its gate. The gate is designed separately,
-  in the Heartbeat gate design (the gate's inputs and the recommendation hook it calls); this RFC
-  does not design it. A wake the gate skips makes no ask and costs this feature nothing.
-- On a wake that runs, the gate calls the recommendation hook. The hook opens an ask only when all
-  of these hold, and otherwise returns nothing and the wake is unchanged:
-  - the `bot_recommendations` preview is on and the Bot mounts the Bot MCP;
-  - the last ask for this Bot was at least **4 hours** ago;
-  - fewer than **6** recommendations were kept for this Bot today (owner's time zone);
-  - the Bot has fewer than **6** open recommendations;
-  - the wake is not inside a monitor-loop skip or a stopping gateway (the Heartbeat already skips
-    those).
-- An open ask adds a short block to that wake's message: the ask id, the Bot's own candidate
-  records by id (4.3) and the tool's rules. The exact place the block goes and the hook's signature
-  are the gate design's; this RFC only needs that the hook can add the block and learn when the
-  turn ends.
+- The gate runs in `goal_reminder.fire()`, for the Heartbeat cadence only, after the existing
+  skips (no goal, paused Bot, busy, queued or closed thread). It compares a fingerprint of the Bot's goals,
+  its thread's worker reports, the newest owner message, passed `wake_at` times and owed page work
+  with the one from the last started wake. Nothing changed: the fire ends with no model turn.
+- Only when the gate passes does `fire()` call the recommendation hook,
+  `heartbeat_hooks.after_gate(state, *, slug, member, slot_key, rec, changes)`, before it builds the
+  prompt and dispatches the wake. The hook returns nothing, a fault in it is logged and never stops
+  the wake, and its output does not go into the Heartbeat prompt text.
+- So the hook runs at most once per Heartbeat interval (10-240 minutes, default 60), only on wakes
+  where something changed, only inside the Bot's active hours, and never for a Bot whose Heartbeat
+  is off. A wake the gate skips makes no ask and costs this feature nothing.
 
-The 4-hour spacing caps asks at **6 a day** for any Heartbeat interval, from 10 minutes to 4 hours
-(at a 4-hour interval every wake may ask). With the default 1-hour Heartbeat, at most 6 of its 24
-daily wakes carry an ask.
+This feature fills the hook. It opens an ask for the Bot's thread only when all of these hold, and
+otherwise does nothing:
 
-### 4.3 What the ask names
+- the `bot_recommendations` preview is on and the Bot mounts the Bot MCP;
+- the last ask for this Bot was at least **4 hours** ago;
+- fewer than **6** recommendations were kept for this Bot today (owner's time zone);
+- the Bot has fewer than **6** open recommendations.
 
-Only records that already belong to this Bot, read by the gateway and named by id in the ask block:
+An ask is a gateway record (ask id, Bot, thread, opened at). It closes at the next Heartbeat fire
+for that Bot or after 30 minutes, whichever comes first. Because the hook adds no prompt text, the
+wake's message does not say an ask is open: the Bot learns it from the tool (4.4). The gateway
+matches a call to an ask by thread and window only, so a turn the owner starts in that thread
+inside the window can also make the one call. That is accepted in v1: it is the same Bot, thread
+and owner, and the one-call-per-ask and daily caps still hold.
+
+The 4-hour spacing caps asks at **6 a day** for any Heartbeat interval (at a 4-hour interval every
+wake that passes the gate may ask). With the default 1-hour Heartbeat, at most 6 of its 24 daily
+wakes carry an ask.
+
+### 4.3 What counts as evidence
+
+Only records that already belong to this Bot, of these kinds and ages. The gateway reads them
+itself at call time; these are the only records C1 accepts (4.5):
 
 | Signal | Source |
 |---|---|
@@ -152,35 +166,40 @@ Only records that already belong to this Bot, read by the gateway and named by i
 | This Bot's sessions with activity in the last 7 days | the Bot's member space |
 | Open, later and recently answered recommendations, with dismiss reasons (30 days) | `recommendations.json` (4.6) |
 
-These ids are the only ones C1 accepts as evidence (4.5). The Bot may look at them with the tools it
-already has in the turn; the ask adds no read tool.
+The Bot finds them with the tools it already has in the Heartbeat turn; this feature adds no read
+tool.
 
 ### 4.4 The tool: `recommendation_propose` on the Bot MCP
 
 - Listed by `kirocrew-mate` only while the `bot_recommendations` preview is on, the same way the
   decision card tools are listed behind `DECISION_CARDS_PREVIEW`. The gateway refuses a call while
   the preview is off.
-- Arguments: `ask_id` and 1-5 candidates, each with `kind`, `title`, `why`, `evidence[]`, `prompt`,
-  `done_when`, `effort`, `goal_ref` (optional) and `confidence`.
-- Like the other Bot MCP tools it posts to the gateway with the caller's session key
-  (`/api/member/self/recommendations/propose`). The gateway accepts it only when the key resolves to
-  the Bot's own thread, the `ask_id` is that Bot's open ask, and the ask's Heartbeat turn has not
-  ended. One call per ask; a second is refused. A call outside an ask, from another thread, or from
-  another Bot is refused and writes nothing.
+- Its description tells the Bot: on a Heartbeat wake, when a next step meets the rules of 4.5, call
+  it once; outside an open ask the gateway saves nothing and says so.
+- Arguments: 1-5 candidates, each with `kind`, `title`, `why`, `evidence[]`, `prompt`, `done_when`,
+  `effort`, `goal_ref` (optional) and `confidence`. No ask id: the gateway finds the ask from the
+  caller.
+- Like the other Bot MCP tools it posts to the gateway with the caller's session key, to a new
+  Bot-self route `/api/member/self/recommendations/propose`, registered beside the existing
+  `/api/member/self/*` routes in `src/kiro_crew/dashboard/server_runtime/mcp_routes.py` with its
+  row in `src/kiro_crew/dashboard/route_access.py`. It is not an owner route. The gateway accepts
+  the call only when the key resolves to the Bot's own thread and that thread has an open ask. One
+  call per ask; a second is refused. A call with no open ask, from another thread, or from another
+  Bot is answered "no ask is open; nothing was saved", writes nothing and is counted (`no_ask`).
 - The answer names each candidate as kept or dropped, with the failed rule. It never claims a
   candidate was shown before the gateway kept it.
-- When the turn ends without a call, the ask closes with result `none_proposed`.
+- An ask that closes without a call records result `none_proposed`.
 
 ### 4.5 High confidence: what it means and where it is enforced
 
-"High confidence" means one thing: the **gateway** found every rule C1-C6 below true when the tool
+"High confidence" means one thing: the **gateway** found every rule C1-C7 below true (C7 is required but never enough alone) when the tool
 was called. The check runs in the gateway's handler for `/api/member/self/recommendations/propose`,
 before anything is written to the store, so no candidate reaches the store, the tab or the bell
 without passing it. The model cannot make a recommendation pass by saying it is sure.
 
 | # | Rule | Checked by |
 |---|---|---|
-| C1 | At least 2 evidence pointers, and every pointer resolves to a record this Bot owns and the ask named | gateway lookup per pointer |
+| C1 | At least 2 evidence pointers, and every pointer resolves to a record this Bot owns, of a kind and age in 4.3 | gateway lookup per pointer |
 | C2 | At least one pointer is from the last 7 days | record timestamps |
 | C3 | It is anchored to something the owner set or corrected: a goal or key result, a lesson, or a failed item of the Bot's own work | pointer kinds |
 | C4 | Each pointer still holds now (the ledger item is still failed or stale, the key result still behind, the lesson still present) | a local re-read at call time; nothing is fetched from outside, and a pointer that cannot be read drops the candidate |
@@ -199,12 +218,14 @@ lower that to fewer than 3.
 ### 4.6 Storage and the Recommendations tab
 
 **Storage.** `members/<slug>/recommendations.json`, written only by the gateway (through
-`open_member_folder`): by the tool's handler after the checks, and by the owner's actions. The Bot
+`open_member_folder`): by the tool's handler after the checks, and by the owner's actions. The build
+must make these files unreadable and unwritable to the Bot's own tools (section 10), so the Bot
 cannot edit or delete a record. Each record holds: `id`, `created_at`, `ask_id`, `kind` (`task`,
 `automate`, `tidy`), `title`, `why`, `evidence[]`, `prompt`, `done_when`, `effort`, `goal_ref`,
 `score`, `dedupe_key`, `status`, `status_at`, `dismiss_reason`, `linked_session`. Each ask also
 appends one line to `recommendation_asks.jsonl`: `ask_id`, the wake it rode on, result, counts
-proposed, kept and dropped, and the credits the Heartbeat turn reported.
+proposed, kept and dropped, and, when the build can read it, the credits of the turn the call came
+in (section 10).
 
 **The tab.** The Bot's profile gets a fifth tab, **Recommendations**, beside Sessions, Schedules,
 Goals and Profile (`PROFILE_TABS`), shown only while the preview is on. The Schedules tab and its
@@ -233,7 +254,7 @@ one: "Rex: 2 new recommendations". No Slack or other channel in the first versio
 
 `ran` only means the turn finished; it says nothing about whether the work was useful. The card then
 asks once, "Did this help?", and the answer is the only input to the useful rate (section 5).
-Only owner actions move a record out of `open`. Dismiss reasons are a fixed set: `not useful`,
+Only owner actions and the 14-day expiry move a record out of `open`. A `later` record counts as open for the open cap, and its 14 days start again when it returns to `open`. Dismiss reasons are a fixed set: `not useful`,
 `already done`, `wrong`, `not this kind`, plus an optional note of at most 200 characters.
 
 **Retention.** Open records expire after 14 days. Answered and expired records are kept 90 days,
@@ -257,12 +278,13 @@ deletes them with its member space.
 - **Caps, all enforced by the gateway:** at most 1 ask per 4 hours per Bot (so at most 6 asks a
   day), at most 3 kept per ask, at most 6 kept per Bot per day, at most 6 open per Bot. An ask is
   not opened once either daily or open cap is reached.
-- **Cost.** An ask adds a short block and, at most, one tool call to a Heartbeat turn that runs
-  anyway; it starts no turn of its own. Its credits are not metered apart from the turn's: the
+- **Cost.** This feature starts no turn of its own. It adds the tool's description to every turn
+  of a Bot with the preview on, and at most one tool call per ask, in a turn that runs anyway
+  (plus any `no_ask` calls, 4.4). Its credits are not metered apart from the turn's: the
   backend reports credits per prompt, and the ask shares the prompt with the Heartbeat. So this RFC
-  promises no credit number. What it bounds is the count: at most 6 of a day's Heartbeat turns carry
-  an ask. Each ask line records the turn's credits, so the trial compares turns with and without an
-  ask (section 5).
+  promises no credit number. What it bounds is the count: at most 6 asks a day, one call each.
+  Where the build can read a turn's credits, the ask line records them, so the trial compares turns
+  with and without an ask (section 5).
 - A wake the Heartbeat gate skips costs 0 and makes no ask. The account's usage hold
   (`usage_limit_pause`) stops the Heartbeat, and with it every ask.
 
@@ -277,14 +299,14 @@ no read access.
 What still holds, and where:
 
 - **Evidence is this Bot's own.** C1 keeps a candidate only when every pointer is a record this Bot
-  owns and the ask named. A recommendation cannot cite another Bot's memory, sessions, goals or
+  owns, of a kind and age in 4.3. A recommendation cannot cite another Bot's memory, sessions, goals or
   ledger, or the owner's other chats.
 - **Free text is not limited that way.** Title, why and prompt are written by the model, which may
   have seen anything the Bot can read in that turn. They go through the same redaction as
   `_redact_suggestions` before they are stored. Their readers are the same people who already read
   that Bot's own chat (below), so no new reader sees them.
 - **Who sees records:** the owner as defined in section 1, which on a Shared Crew includes its
-  admitted teammates. Every new route goes through `owner_route`, which admits exactly those people.
+  admitted teammates. Every new owner route (the tab's read, Accept, Later, Dismiss and Helped routes) goes through `owner_route`, which admits exactly those people. The one Bot-self route (4.4) admits only a Bot's session key, during its open ask.
   Other Bots, channel users (Slack and other channels) and App credentials cannot read them: nothing
   is posted to any channel in the first version, and no App permission or Crew API route returns
   them.
@@ -312,16 +334,16 @@ Accept starts nothing else: no cron, hook or ledger item is created by Accept it
 
 ### 4.11 What this changes in the Heartbeat
 
-With the preview off, nothing. With it on, a wake that opens an ask carries one more block and may
-make one more tool call (4.2, 4.4); the gate decides which wakes run, and this feature never wakes a
+With the preview off, nothing. With it on, the gate's hook may open an ask on a wake the gate passed, and
+the Bot may make one more tool call (4.2, 4.4); no Heartbeat prompt text changes; the gate decides which wakes run, and this feature never wakes a
 Bot or keeps a wake alive on its own. `suggest_followup`, welcome-page suggestions and pending
 skills keep their behavior.
 
 ### 4.12 What is expected to change, and what stays
 
 The owner said the recommendation algorithm will be improved later. So these are **v1 choices,
-expected to change** without a new RFC, as long as the stable parts below hold: which records the
-ask names (4.3), the ask spacing and caps (4.2, 4.8), the score and its weights (4.5), the dedupe
+expected to change** without a new RFC, as long as the stable parts below hold: which records
+count as evidence (4.3), the ask spacing and caps (4.2, 4.8), the score and its weights (4.5), the dedupe
 key (4.7), and whether a second, model-based check is added.
 
 These are **stable**, and changing them needs an amendment here:
@@ -330,7 +352,7 @@ These are **stable**, and changing them needs an amendment here:
   renamed or removed).
 - **The tab**: its place in the profile, the Open and All views, and the owner's actions and states.
 - **The tool contract**: the name `recommendation_propose`, its arguments, that the gateway is the
-  only writer, and that every kept record passed C1-C6 in the gateway.
+  only writer, and that every kept record passed C1-C7 in the gateway.
 
 ### 4.13 Later option: MCP events
 
@@ -361,6 +383,7 @@ Logged per record and per ask, read from the two files in 4.6.
 | Expired unanswered | at most 50% of kept |
 | `already done` dismissals (dedupe check) | at most 10% of answered |
 | Asks `none_proposed` or `none_qualified` | report, no target |
+| Calls with no ask open (`no_ask`) | report, no target |
 | Credits of Heartbeat turns with an ask vs without | report, no target |
 | Bots whose owner turned the Heartbeat off after recommendations started | report |
 
@@ -378,17 +401,18 @@ Then the maintainer decides from the numbers: widen, change the v1 choices (4.12
 
 - The preview off: no ask, the tool not listed and a call refused, routes 404, tab hidden.
 - The Heartbeat off, or a Bot without the Bot MCP: no ask.
-- A wake the gate skips makes no ask.
 - Asks at least 4 hours apart; none once 6 are kept today or 6 are open.
-- A call with no open ask, a closed ask, another Bot's ask, or from another thread: refused, nothing
-  written. A second call on one ask: refused.
-- Each rule C1-C6 failing alone drops the candidate; C7 alone never keeps one.
+- A call with no open ask, after the ask closed, or from another thread or Bot: answered "no ask
+  is open", nothing written, counted `no_ask`. A second call on one ask: refused.
+- The hook opens no ask on a fire the gate skipped, and a hook fault does not stop the wake.
+- The hook adds no text to the Heartbeat prompt (the gate's golden file is unchanged).
+- Each rule C1-C7 failing alone drops the candidate; C7 alone never keeps one.
 - At most 3 kept per ask.
 - None qualify: no record, no bell.
 - Dedupe and kind muting as 4.7.
-- Another Bot's ids, or ids the ask did not name, as evidence fail C1.
-- Title and why are redacted before they are stored.
-- Every new route admits the machine owner and a Shared Crew teammate, and refuses an App
+- Another Bot's ids, or records outside the kinds and ages of 4.3, as evidence fail C1.
+- Title, why and prompt are redacted before they are stored.
+- Every new owner route admits the machine owner and a Shared Crew teammate, and refuses an App
   credential and any request the owner gate refuses.
 - Accept posts one visible owner message and links the record.
 - The tab sits in `PROFILE_TABS` only while the preview is on; the Schedules tab is unchanged.
@@ -401,25 +425,34 @@ After acceptance, and after the Heartbeat gate's hook has landed: one pull reque
 name, the store module and its two files, the `recommendation_propose` tool and its gateway route
 with the checks, the hook's implementation, the routes for the tab, the Recommendations tab and its
 locale strings, and the tests above. It does not change the gate, `fire()` or the Heartbeat prompt
-text beyond what the hook's design allows.
+text: it fills `heartbeat_hooks.after_gate` only.
 
 ## 9. Open questions for the owner
 
 1. **Caps**: 1 ask per 4 hours, 6 kept a day, 6 open per Bot, or other numbers?
-2. **A second check**: add a cheap model pass that re-judges each kept candidate, at extra cost, or
+2. **Telling the Bot an ask is open**: the gate's hook adds no prompt text, so the Bot may call the
+   tool on wakes with no ask (answered `no_ask`, nothing saved). Keep that, or ask the gate to let
+   the hook add one line to the wake when an ask is open?
+3. **A second check**: add a cheap model pass that re-judges each kept candidate, at extra cost, or
    keep the gateway rules only (proposed)?
-3. **Bigger work**: should Accept later offer "make it a work-ledger item" for large work, or stay a
+4. **Bigger work**: should Accept later offer "make it a work-ledger item" for large work, or stay a
    message only?
-4. **Slack**: later, show titles in the owner's DM with the Bot, or keep it dashboard-only?
-5. **Who sees them on a Shared Crew**: this RFC follows the 2026-12-26 decision, so teammates see
+5. **Slack**: later, show titles in the owner's DM with the Bot, or keep it dashboard-only?
+6. **Who sees them on a Shared Crew**: this RFC follows the 2026-12-26 decision, so teammates see
    and answer a Bot's recommendations like the owner. Should a later version keep them to the
    machine owner alone? That would need a new decision, since the table admits only security and
    destructive rows.
 
 ## 10. Not checked
 
-- The Heartbeat gate's design and hook signature; section 4.2 states only what this feature needs
-  from them.
+- The Heartbeat gate is a draft (v1) in its own pull request, not merged; section 4.2 follows its
+  v1 hook (`heartbeat_hooks.after_gate`) and must be re-read against the gate as it lands.
+- How often a Bot calls the tool when no ask is open. The description cannot tell the Bot whether
+  an ask is open, since the hook adds no prompt text (4.2); the `no_ask` count measures it
+  (section 5).
+- How the build reads the credits of the turn a call came in. The hook returns before the turn runs
+  and does not learn when it ends (4.2), so this is not designed here; without it, the credits
+  measure in section 5 is left out.
 - Whether the sandbox already hides `members/<slug>/` from a Bot's own shell; the build must make
   the two new files unreadable and unwritable to the Bot.
 - The real credit cost an ask adds to a Heartbeat turn.
