@@ -19,6 +19,10 @@
  *                     and no "agreed to a different address" warning.
  *   hosted-default-refused  the hosted default saved and refused: no option selected,
  *                     the hosted entry tagged "Saved, not allowed" with Clear from settings.
+ *   address-moved     consent recorded for another address: the warning names both, the
+ *                     old one without its password. `-narrow` is the same at 360px.
+ *   permission-lapsed a grant given under an earlier description, said on its row. `-narrow`
+ *                     is the same at 360px.
  *
  * The same script runs against an older build for the "before" frames: pass
  * `--before`, which keeps the crop and drops the assertions only the new card meets.
@@ -130,6 +134,32 @@ const FRAMES = [
     },
     shows: ['Laya', 'Running on this machine.'],
   },
+  ...[1360, 360].flatMap(width => [
+    {
+      name: width === 360 ? 'address-moved-narrow' : 'address-moved',
+      width,
+      provider: { active: 'jev', configured_endpoint: HOSTED },
+      consent: {
+        permits: false,
+        endpoint: 'https://reader:hunter2@decisions-gateway.internal-tools.example/proxy/team-a/v1/systemone?key=abc',
+      },
+      shows: ['You agreed to:', 'https://decisions-gateway.internal-tools.example/proxy/team-a/v1/systemone'],
+    },
+    {
+      name: width === 360 ? 'permission-lapsed-narrow' : 'permission-lapsed',
+      width,
+      provider: { active: 'jev', configured_endpoint: HOSTED },
+      consent: {
+        lapsed_scopes: ['memory_text', 'nudge_evidence'],
+        points: [
+          { id: 'skills.select', status: 'active', needs_scope: null },
+          { id: 'memory.recall', status: 'needs_scope', needs_scope: 'memory_text' },
+          { id: 'nudge.wake', status: 'active', needs_scope: 'nudge_evidence', lane: 'llm' },
+        ],
+      },
+      shows: ['Your earlier OK no longer counts'],
+    },
+  ]),
 ]
 
 const providerBody = frame => ({
@@ -141,7 +171,7 @@ const providerBody = frame => ({
 const routes = (frame, body) => ({
   '/api/decisions/provider': body,
   '/api/decisions/consent': {
-    enabled: true, permits: true, ...frame.consent,
+    enabled: true, permits: true,
     endpoint: body.configured_endpoint, configured_endpoint: body.configured_endpoint,
     tool_args: false, compaction: false, memory_text: false, nudge_evidence: false, browser: true,
     browser_images: true, history_budget_chars: 0,
@@ -150,6 +180,7 @@ const routes = (frame, body) => ({
       { id: 'skills.select', status: frame.consent?.permits === false ? 'off' : 'active', needs_scope: null },
       { id: 'message.steer', status: frame.consent?.permits === false ? 'off' : 'active', needs_scope: null },
     ],
+    ...frame.consent,
   },
   '/api/dashboard/config': { restore_sessions: false, decisions_enabled: true, ...frame.dashboard },
   '/api/system': { mem_total_gb: 32 },
@@ -160,7 +191,7 @@ const routes = (frame, body) => ({
 })
 
 async function capture(browser, base, frame) {
-  const context = await browser.newContext({ viewport: { width: 1360, height: 2400 }, deviceScaleFactor: 2 })
+  const context = await browser.newContext({ viewport: { width: frame.width ?? 1360, height: 2400 }, deviceScaleFactor: 2 })
   const page = await context.newPage()
   logPageProblems(page)
   const table = routes(frame, providerBody(frame))

@@ -54,9 +54,9 @@ The page itself says little on purpose. What its other rows do:
   works in and gives the agent the file, so the picture can go to the AI model. The
   agent reads the window's controls first. A picture shows only that window, and a
   window with a password field is never captured. With this off, no picture comes by
-  itself, but the agent can still ask for one. **Screenshots in Ask Kiro Crew** is the
+  itself, but the agent can still ask for one. **Screenshots and live view in Ask Kiro Crew** is the
   switch for the [desktop agent](#the-desktop-agent-mac): while it is off, that
-  agent gets none.
+  agent gets none, and its chat shows no live view.
 - Under **More**, **Controls read per window** is the most controls the agent gets
   from one window (raise it for crowded apps), and **Screenshot width** is the longest
   edge of a picture in pixels (raise it when small text is unreadable). Higher numbers
@@ -767,17 +767,18 @@ one holds that frame too. Frames are never saved or shown to the agent.
   says **paused**, **waits** or **starts** ends by itself; **Live view stopped** and **Live
   view is off** need you. Where a switch brings it back, a link beside the line opens
   Settings at that switch: **Turn on in Settings**, **Turn on Computer Use in Settings**
-  or, in the Mac app, **Allow screenshots in Settings**.
+  or, in the Mac app, **Allow screenshots in Settings**. Anywhere else the card says to allow
+  screenshots in the Mac app's Settings.
 - It pauses for a password field on screen, an app that is off limits, a locked screen, a
-  minimized window and so on, and the line names the reason. **Live view paused: agent
-  idle** ends when the agent acts again, and **Live view paused: capture too slow** with
+  minimized window and so on, and the line names the reason. **Live view paused: window
+  not in use** ends when the agent acts again, and **Live view paused: capture too slow** with
   the agent's next screenshot. On Windows a minimized window says **window minimized**; on
   a Mac a minimized or hidden window says **window unavailable**.
 - It stops when the live view or Computer Use is turned off, and **Computer Use not allowed
   here** says that your organization's policy or this edition keeps it off, whatever the
   switch says. The line stays until that is
-  undone; from then on, until the agent acts again, the card says only which picture it
-  shows and when that was taken. A card that stayed on screen notices within ten seconds.
+  undone; from then on, until the live view starts, the card says **Live view is on, waiting to start**. A picture
+  it still shows is from earlier, and the card says so and when that was taken. A card that stayed on screen notices within ten seconds.
 - It stops, or never starts, when the desktop agent may not see screenshots, and with **can't reach a
   desktop** when Kiro Crew was started over SSH or as a service, when nobody is signed in,
   or when the private desktop cannot start again by itself: start Kiro Crew from inside
@@ -785,7 +786,7 @@ one holds that frame too. Frames are never saved or shown to the agent.
   private desktop that is starting, or that starts with the agent's next action, does not
   give this line. The card says so from the agent's first Computer Use action
   on, also before any picture, for as long as the turn runs. Once it is undone, the live
-  view starts with the agent's next action; until then the card says **agent idle**.
+  view starts with the agent's next action; until then the card says **window not in use**.
 - When three other windows are already streaming, the card says **Live view starts when
   another one ends.** When another window is slow to answer, the card says **Live view paused: another window is busy. Resumes by itself.**,
   until its own next picture, a few seconds after that window answers. On Linux the agents
@@ -798,8 +799,9 @@ one holds that frame too. Frames are never saved or shown to the agent.
   scroll the card far away or open another chat and come back, the last live picture is
   gone: the card first shows the agent's newest screenshot of this turn, until the next
   live picture.
-- Before the first picture the card says **No picture yet.**, and
-  its info icon says that windows with a password field are never shown. With the live
+- Before the first picture the card says **No picture yet.**, or **No picture.** when none
+  can come until you act, and
+  the info icon beside **No picture yet.** says that windows with a password field are never shown. With the live
   view off (the
   default), the line says **Live view is off**, and **Turn on in Settings** opens
   Settings at that switch for you to turn on; the chat never turns it on itself.
@@ -827,10 +829,10 @@ one holds that frame too. Frames are never saved or shown to the agent.
   covers the agent's window. Before each frame it asks everyone who may know: the GNOME,
   MATE, Cinnamon and Xfce screen savers and any that answers as the freedesktop one,
   xscreensaver, and the login manager, which xss-lock tells. One of them saying locked is
-  enough, and when it cannot get an answer it pauses as if the screen were locked. So a
+  enough, and when it cannot get an answer it pauses too and says **can't check the screen lock**. So a
   Kiro Crew that may not open the system's message bus
   (`/run/dbus/system_bus_socket`), as under AppArmor or in a rootless container, stays
-  paused as **screen locked** all the time, since a lock recorded there cannot be ruled
+  paused that way all the time, since a lock recorded there cannot be ruled
   out: let it open that socket, or run it outside the confinement. With
   two desktops of yours on one computer, a lock on either pauses both, unless only
   xscreensaver knows of it: that one speaks for its own display. A message
@@ -1150,7 +1152,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
 - **What it sees.** By default the agent reads the app's on-screen text only, through
   the accessibility layer: no screenshot is taken and none reaches a live view.
   Screenshots are a separate switch, off by default, that only you can turn on; an
-  agent cannot. It is **Screenshots in Ask Kiro Crew** in the setup card.
+  agent cannot. It is **Screenshots and live view in Ask Kiro Crew** in the setup card.
 - **Permissions.** The setup card's Permissions card has a row for Accessibility and
   one for Screen Recording, each with **Allow** or reading Allowed; the info icon
   beside each name says what it lets the app do. The panel shows a smaller copy
