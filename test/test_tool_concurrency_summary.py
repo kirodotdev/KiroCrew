@@ -95,6 +95,14 @@ def test_the_table_counts_keyword_only_searches_and_saves_without_a_vector(summa
     assert "| 0 | 0 | - | 3 |" in text
 
 
+def test_the_table_prints_words_only_recalls_and_stays_green(summary):
+    recall = _rows("memory_recall", 100, 200)
+    recall[-1]["words_only"] = 40
+    text, red, _ = summary.table([_result(recall)], set())
+    assert red == []
+    assert "| 0 | 0 | 40 | - |" in text
+
+
 def test_the_repo_list_names_real_bench_tools(summary):
     listed = summary.known_slow()
     assert listed and all(name.isidentifier() for name in listed)
