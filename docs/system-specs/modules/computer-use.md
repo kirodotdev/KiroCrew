@@ -4897,7 +4897,7 @@ card on screen (`turnLiveCards.interrupted.test.tsx`). The grouping itself does 
 and its watch across the steer, and the next call below the message has the next card, as
 the one above ends. A crewmate's chat keeps one card for the whole work
 (`filterCrewmateChatWithLiveCards` reads `opensRunTurn` and the same turn end,
-`endsRunTurn`; its browser card ends at a reply with a footer, `isTurnEnd`). It has
+`endsRunTurn`; its browser card ends there too, and no `recovery` gives it back). It has
 three faces. Live shows the badge, the app and Expand. The header names the picture's
 `app` alone (`appLabel`), or "Agent's window"
 (`components.computerUseLiveView.agents_window`) when the picture names none: one
