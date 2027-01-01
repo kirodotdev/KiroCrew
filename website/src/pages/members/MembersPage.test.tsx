@@ -368,7 +368,7 @@ describe('MembersPage roster', () => {
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ dashboard: { crewmate_threads: true } })
     await renderPage([row()], 'kirocrew', { route: '/members?member=oncall' })
     await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
-    await waitFor(() => expect(threadsSummary).toHaveBeenCalledWith('member-oncall'))
+    await waitFor(() => expect(threadsSummary).toHaveBeenCalledWith('member-oncall', expect.any(AbortSignal)))
     await screen.findByTestId('member-threads-error-row', undefined, PANE_READY)
   })
 
@@ -397,7 +397,7 @@ describe('MembersPage roster', () => {
     // Retry re-reads; a config that now says on turns the feature on in place.
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ dashboard: { crewmate_threads: true } })
     fireEvent.click(screen.getByTestId('member-threads-flag-retry'))
-    await waitFor(() => expect(threadsSummary).toHaveBeenCalledWith('member-oncall'))
+    await waitFor(() => expect(threadsSummary).toHaveBeenCalledWith('member-oncall', expect.any(AbortSignal)))
     await waitFor(() => expect(screen.queryByTestId('member-threads-flag-error-row')).toBeNull())
   })
 
@@ -830,7 +830,7 @@ describe('MembersPage thread', () => {
     try {
       await renderPage([row()])
       expect(await screen.findByTestId('member-roster-owner-check-error')).toHaveTextContent(
-        "Couldn't check whether you can import bots here, so Import from file is hidden.",
+        'Import from file is hidden because the check of whether you can import bots here did not finish.',
       )
       fireEvent.pointerDown(await screen.findByTestId('member-add'), { button: 0, ctrlKey: false, pointerType: 'mouse' })
       const menu = await screen.findByTestId('member-add-menu')
@@ -871,7 +871,7 @@ describe('MembersPage thread', () => {
     try {
       await renderPage([row()], 'kirocrew', { route: '/members?member=oncall' })
       expect(await screen.findByTestId('member-thread-owner-check-error', undefined, PANE_READY)).toHaveTextContent(
-        "Couldn't check whether you can import bots here, so Import from file is hidden.",
+        'Import from file is hidden because the check of whether you can import bots here did not finish.',
       )
     } finally {
       vi.mocked(api.viewerOwnerOk).mockResolvedValue(true)

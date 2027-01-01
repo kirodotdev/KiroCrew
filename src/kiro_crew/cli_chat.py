@@ -22,6 +22,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     is_sandbox_init_failure,
 )
 from kiro_crew.agent_sdk.host_auth import for_terminal
+from kiro_crew.agent_sdk.start_tries import given_up_engines_ended
 from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_USER
 from kiro_crew.cli_chat_result import BACKEND, SANDBOX, TIMEOUT, ChatResult, ChatTurnFailed
 from kiro_crew.cli_chat_run_session import CLI_SESSION_KEY as _CLI_SESSION_KEY
@@ -89,7 +90,7 @@ from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 from kiro_crew.shell_audit_log import rotate_shell_audit_log
 from kiro_crew.start_priority import StartPriority
-from kiro_crew.terminal_safe import _is_invisible, safe_terminal_line, streamed_terminal_text
+from kiro_crew.terminal_safe import hidden_as_markers, safe_terminal_line, streamed_terminal_text
 
 if TYPE_CHECKING:
     from kiro_crew.cli_chat_context import CliSessionContext
@@ -243,18 +244,6 @@ def _for_audit(text: str) -> str:
 _TERMINAL_CONTROLS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
 
 
-def _hidden_as_markers(text: str) -> str:
-    """Show each format or default-ignorable character as a ``[U+XXXX]`` marker.
-
-    A bidi control reorders the text drawn around it and a zero-width character
-    draws as nothing, so either makes the line read other than what it holds.
-    """
-    if text.isascii():
-        return text
-    marks = {ord(ch): f"[U+{ord(ch):04X}]" for ch in set(text) if _is_invisible(ch)}
-    return text.translate(marks) if marks else text
-
-
 #: Emitted immediately before the permission prompt. Ordered, and every part is
 #: load-bearing:
 #:
@@ -314,7 +303,7 @@ def _for_consent(text: str, *, stream: object | None = None) -> str:
     This is the authorization surface only. ``_send_and_print`` prints streamed
     model output through ``streamed_terminal_text``, which keeps its lines and colour.
     """
-    shown = _hidden_as_markers(_TERMINAL_CONTROLS_RE.sub(" ", _redacted(text)))
+    shown = hidden_as_markers(_TERMINAL_CONTROLS_RE.sub(" ", _redacted(text)))
     rendered = " ".join(shown.split())
     destination = stream if stream is not None else sys.stdout
     try:
@@ -436,6 +425,7 @@ async def _chat(
                 raise result.fail(BACKEND, str(exc)) from None
             sys.exit(1)
     session_key = run_session_key(crew_agent, memory_store)
+    work_dir = str(_session_work_dir(_CLI_SESSION_KEY))
     provider: LLMProvider = build_provider_factory(cfg)(
         session_key,
         agent=kiro_agent,
@@ -443,7 +433,7 @@ async def _chat(
         channel_id=channel_id,
         # Named, not derived from the key: a Bot run's own key would otherwise move
         # the chat into a new directory per run. Every run shares this one.
-        cwd=str(_session_work_dir(_CLI_SESSION_KEY)),
+        cwd=work_dir,
         # A member's session takes ``--model`` first, then the member's pin, as a
         # dashboard session does; a plain kiro agent keeps the global model path.
         model_override=(model or member_model or None) if crew_agent else None,
@@ -537,7 +527,17 @@ async def _chat(
             )
             await note_turn(run, provider, message)
         else:
-            await _interactive(provider, cfg, gate=gate, agent=agent_name, context=context, run=run)
+            await _interactive(
+                provider,
+                cfg,
+                gate=gate,
+                agent=agent_name,
+                context=context,
+                run=run,
+                # The started agent's own answer: resolving the workspace again could
+                # name another root, such as a volume mounted during the start.
+                work_dir=str(provider.cwd or work_dir),
+            )
     finally:
         try:
             await provider.shutdown()
@@ -1598,6 +1598,7 @@ async def _send_and_print(
     first of a session, which fires ``AgentSpawn`` and prints the spec's notices.
     """
     from kiro_crew.cli_chat_spec_hooks import start, stop, switched
+    from kiro_crew.messaging.driver import _SteeringMarkerFilter, drop_steering_acks
 
     session_key = gate.session_key if gate is not None else _CLI_SESSION_KEY
     hooks, message = await start(
@@ -1615,6 +1616,7 @@ async def _send_and_print(
     undelivered: list[str] = []
     # A quoted directive marker line is protocol: held to its newline, then dropped.
     quoted = QuotedDirectiveFilter()
+    notes = _SteeringMarkerFilter()
     # Printed, the reply goes without its control codes; ``--json`` gets it as written.
     # A code a chunk leaves running is held for the next one (``streamed_terminal_text``).
     held = ""
@@ -1631,9 +1633,10 @@ async def _send_and_print(
     try:
         # A call whose own silence timer ends the prompt is handed back to the
         # model inside this turn, on the same session (``acp.timed_out_continuation``).
-        # Each prompt's opening alternation placeholder is dropped (``drop_echo``).
+        # Each prompt's opening alternation placeholder is dropped (``drop_echo``), and
+        # so is the backend's note on a message it took mid-turn (``drop_steering_acks``).
         async for event in continue_timed_out_calls(
-            lambda prompt: drop_echo(provider.stream(prompt)), message
+            lambda prompt: drop_steering_acks(drop_echo(provider.stream(prompt)), notes), message
         ):
             before = reply
             reply = refusal.fold(event, reply)
@@ -1699,6 +1702,7 @@ async def _send_and_print(
     except AcpTimeoutError as e:
         if e.partial_output and result is None:
             held = ""  # a code the stream left unfinished must not run into this text
+            quoted = QuotedDirectiveFilter()  # and a line it held is in this text
             emit(e.partial_output + "\n", end=True)
         print("\n⏱️  Response timed out.", file=sys.stderr)
         if result is not None:
@@ -1711,8 +1715,9 @@ async def _send_and_print(
             raise result.fail(kind, str(e)) from None
         sys.exit(1)
     finally:
-        if result is not None:  # the held text arrived too; the model is read as the turn ends
-            emit(quoted.flush())
+        # The held text arrived too, also when Ctrl-C ends the turn.
+        emit(quoted.feed(notes.finish()) + quoted.flush())
+        if result is not None:  # the model is read as the turn ends
             result.note_model(provider)
     if undelivered:
         print(
@@ -1742,8 +1747,11 @@ async def _interactive(
     agent: str = "",
     context: CliSessionContext | None = None,
     run: ChatRun | None = None,
+    work_dir: str = "",
 ) -> None:
     """REPL loop — read user input, stream responses, auto-compact at configured threshold.
+
+    *work_dir* is the folder the agent works in, which the start text names.
 
     The threshold is the one the run's crew declares (``agents.<name>.autocompact_pct``),
     resolved from *agent* by the same rule the provider factory keys the run on,
@@ -1757,6 +1765,11 @@ async def _interactive(
     print(BANNER)
     print()
 
+    if work_dir:
+        # An escape, not the "?" an ASCII-only stdout prints, still says which folder it is.
+        encoding = sys.stdout.encoding or "utf-8"
+        shown = safe_terminal_line(work_dir).encode(encoding, "backslashreplace").decode(encoding)
+        print(f"Working directory: {shown}")
     print("Type your message (Ctrl+D or 'exit' to quit)\n")
 
     # ``provider.context_incarnation`` after the last turn that carried the
@@ -1769,6 +1782,8 @@ async def _interactive(
         # would race for the user's keystrokes, so the session ends here instead
         # of silently losing lines to it.
         _require_usable_stdin()
+        # The prompt blocks this loop, and with it the end of an engine a start gave up.
+        await given_up_engines_ended()
         try:
             message = input("you> ").strip()
         except (EOFError, KeyboardInterrupt):

@@ -32,7 +32,7 @@ from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture i
     _stage_window,
     fakes_fixture,
 )
-from test_computer_use_ffi import _H_ELEMENT, _addr, _FakeFn, _Fakes
+from test_computer_use_ffi import _H_ELEMENT, _addr, _FakeFn, _Fakes, bound_before_read
 
 from kiro_crew.computer_use import (
     macos_driver,
@@ -160,6 +160,15 @@ class TestEveryElementIsBounded:
             assert fakes.heap.identity(ref) == focused
             assert _timeouts(fakes).get(_addr(ref)) == [_TIMEOUT]
 
+    def test_what_a_hit_test_gives_has_it_before_its_window_is_read(self, fakes: _Fakes):
+        element = fakes.hit.stage(10.0, 20.0, 77, window_id=5)
+        fakes.hit.enable_window_ids()
+        window = fakes.ax.attrs[(element, "AXWindow")]
+        found = macos_ffi_ax.ax_app_element_at(_H_ELEMENT, 10.0, 20.0, 5)
+        assert fakes.heap.identity(found) == element
+        assert bound_before_read(fakes) == {element, window}
+        macos_ffi.release_all([found])
+
 
 class TestTheFirstTimeoutEndsTheSnapshot:
     def _window(self, fakes: _Fakes, clock: ManualClock) -> tuple[int, int]:
@@ -175,8 +184,10 @@ class TestTheFirstTimeoutEndsTheSnapshot:
 
         stalls = [i for i, (name, _) in enumerate(fakes.ax.calls) if name == "stalled read"]
         assert len(stalls) == 1
-        later = [name for name, _ in fakes.ax.calls[stalls[0] + 1 :]]
-        assert "AXUIElementCopyAttributeValue" not in later
+        rest = fakes.ax.calls[stalls[0] + 1 :]
+        later = [name for name, _ in rest]
+        read = [args[1] for name, args in rest if name == "AXUIElementCopyAttributeValue"]
+        assert read == ["AXRole", "AXTitle"], "only what decides whether the tree may be shown"
         assert "AXUIElementCopyActionNames" not in later
         assert "AXUIElementIsAttributeSettable" not in later
 

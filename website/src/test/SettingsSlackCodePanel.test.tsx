@@ -8,6 +8,8 @@
  * are spied on the real `api` object; the global fetch stub answers the schema
  * read the restart badges make.
  */
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, cleanup, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -19,6 +21,7 @@ import { slackCodePayload, slackCodeDraftFrom } from '../pages/settings/SlackCod
 import { conductorModeFromEarlierKey } from '../pages/settings/slackCodeDraft'
 import { markModelsDegraded } from '../providers/modelListHealth'
 import { turnOffCrewModeAsLts } from './crewModeOff'
+import { SLACK_CODE_GUIDE_URL } from '../utils/docsLink'
 import { CHAINED, FOLDERS, MCP_SETTINGS, config, editCommand, hydrated, saveBtn, seed, status } from './slackCodePanelFixtures'
 
 beforeEach(() => {
@@ -79,12 +82,26 @@ describe('Slack Code payload', () => {
 })
 
 describe('Agent sessions switch', () => {
+  it('links a heading the Slack setup guide has', () => {
+    const [url, anchor] = SLACK_CODE_GUIDE_URL.split('#')
+    const guide = resolve(__dirname, '../../..', url.slice(url.indexOf('docs/guides/')))
+    const anchors = readFileSync(guide, 'utf8').split('\n')
+      .filter(line => line.startsWith('#'))
+      .map(line => line.replace(/^#+ /, '').toLowerCase().replace(/[^a-z0-9 -]/g, '').replaceAll(' ', '-'))
+    expect(anchors).toContain(anchor)
+  })
+
   it('flips on without a confirmation and its note says only what the switch changes', async () => {
     const { save } = seed()
     await hydrated()
     const note = screen.getByTestId('slack-agent-sessions-note')
-    // The one name the steps and buttons use, "app manifest", glossed in plain words.
-    expect(note).toHaveTextContent('Turning this on changes nothing in Slack yet. It only adds to the app manifest, the setup text you copy into Slack in the steps below.')
+    // The switch alone does nothing in Slack. No update steps are on a new page, so
+    // the note points at none.
+    expect(screen.queryByTestId('slack-manifest-update')).toBeNull()
+    expect(note).toHaveTextContent('Also needs a change in your Slack app.')
+    expect(note).not.toHaveTextContent(/below|steps/)
+    // The change is a link to the guide section that says which one.
+    expect(within(note).getByRole('link', { name: 'a change in your Slack app' })).toHaveAttribute('href', SLACK_CODE_GUIDE_URL)
     // The permanence warning lives at the update steps alone: neither the switch
     // nor its note says "permanent", and the intro never calls this undoable.
     expect(note).not.toHaveTextContent(/permanent|safe/i)
@@ -142,21 +159,15 @@ describe('Agent sessions switch', () => {
 })
 
 describe('Code channels card', () => {
-  it('labels the switch a preview and says the switch can be undone', async () => {
+  it('labels the switch a preview and says what it adds', async () => {
     seed()
     await hydrated()
     const section = await screen.findByTestId('slack-code-section', {}, CHAINED)
     const note = within(section).getByTestId('slack-code-preview-note')
     expect(note).toHaveTextContent('Preview')
-    // One message for the row: what on and off do, all in the switch's own
-    // description, with no promise of a later release: the runtime is live.
-    // What turning it on lets the app do, in plain words, before the count.
-    // The channel's context bar and diff tab are named with it.
-    expect(section).toHaveTextContent(/On: lets the agent open a Slack channel for each coding task, with a context bar and a diff tab, invite you to it, and post and pin messages and keep notes there under its own name\. Your Slack app gets 7 permissions for this\./)
-    expect(section).not.toHaveTextContent(/adds 7 permissions/)
+    // One line for the row: what agents may do, and that Slack permissions come with it.
+    expect(section).toHaveTextContent(/Agents can open a channel for each coding task\. Adds \d+ Slack permissions\./)
     expect(section).not.toHaveTextContent('later release')
-    expect(section).toHaveTextContent('Off: nothing changes, and you can remove the permissions in Slack later.')
-    expect(screen.getByTitle(/You can turn code channels off and remove their permissions later\./)).toBeInTheDocument()
     expect(section).not.toHaveTextContent("changes your Slack app's manifest")
   })
 
@@ -188,7 +199,7 @@ describe('Code channels card', () => {
     ])
     const card = await screen.findByTestId('slack-code-defaults', {}, CHAINED)
     await waitFor(() => expect(within(card).getByLabelText('Default folder')).toHaveTextContent('two folders have this name'))
-    expect(card).toHaveTextContent('Two top-level folders are named Code channels')
+    expect(card).toHaveTextContent('Several top-level folders are named Code channels')
     const preview = screen.getByTestId('slack-code-preview')
     expect(preview).toHaveTextContent('Unfiled')
     expect(preview).not.toHaveTextContent('created on first use')
@@ -206,8 +217,7 @@ describe('Code channels card', () => {
     const sub = await screen.findByTestId('slack-code-dispatch')
     expect(within(sub).getByRole('switch', { name: 'Let code channels start helper agents' })).not.toBeChecked()
     // The help text says what turning it on does; no separate Off box repeats the switch.
-    expect(sub).toHaveTextContent("Helpers work in the code channel's folder and ask you before changing files")
-    expect(sub).toHaveTextContent('unless that channel is set to approve automatically (Trust).')
+    expect(sub).toHaveTextContent('Helpers ask before changing files, unless the channel is on “Trust”.')
     expect(sub).not.toHaveTextContent('conductor')
     expect(screen.queryByTestId('slack-code-dispatch-off')).toBeNull()
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
@@ -229,7 +239,6 @@ describe('Code channels card', () => {
     fireEvent.click(screen.getByRole('switch', { name: 'Code channels' }))
     const sub = await screen.findByTestId('slack-code-dispatch')
     expect(within(sub).getByRole('switch', { name: 'Let code channels start helper agents' })).toBeChecked()
-    expect(sub).toHaveTextContent('On by default when you first turn on Code channels.')
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
     expect(save.mock.calls[0][0]).toEqual({ code_channels: true, code_channel_dispatch: true })
   })
@@ -322,7 +331,7 @@ describe('Code channels card', () => {
   it('says an unreadable config.local.json cannot be read instead of stating a value', async () => {
     seed({ code_channels: true, code_channel_dispatch: false, code_channel_dispatch_overlay: true, code_channel_dispatch_overlay_state: 'unreadable', code_channel_dispatch_overlay_path: '~/.kiro/crew/config.local.json' })
     await hydrated()
-    await waitFor(() => expect(screen.getByTestId('slack-code-dispatch-overlay')).toHaveTextContent(/^~\/\.kiro\/crew\/config\.local\.json can't be read, so helper agents are off\. Fix that file, then restart Kiro Crew/))
+    await waitFor(() => expect(screen.getByTestId('slack-code-dispatch-overlay')).toHaveTextContent(/^Helper agents are off while ~\/\.kiro\/crew\/config\.local\.json can't be read\. Fix that file, then restart Kiro Crew/))
     // Looks different from the pinned note: a warning, not an info line.
     expect(screen.getByTestId('slack-code-dispatch-overlay')).toHaveAttribute('data-state', 'unreadable')
     // A failed read renders through the shared error surface (ErrorNotice), not a hand-built warning.
@@ -382,9 +391,7 @@ describe('Code channels card', () => {
       const toggle = await screen.findByRole('switch', { name: 'Always use conductor mode' }, CHAINED)
       expect(screen.queryByTestId('slack-code-defaults')).toBeNull()
       const row = screen.getByTestId('slack-conductor-mode')
-      expect(row).toHaveTextContent('Every new Slack thread starts as a Conductor thread, and every new code channel starts on kirocrew-conductor, which plans the work and hands it to helper agents.')
-      // The info tip (the glyph's title while hidden) names the gates a thread needs.
-      expect(within(row).getByTitle(/slack\.thread_conductor\).*slack\.thread_conductor_public_channels/)).toBeInTheDocument()
+      expect(row).not.toHaveTextContent(/plans the work/)
       expect(screen.queryByRole('radiogroup', { name: 'Always use conductor mode' })).toBeNull()
       expect(row).not.toHaveAttribute('data-state')
       expect(toggle).not.toBeChecked()
@@ -427,8 +434,6 @@ describe('Code channels card', () => {
       expect(conductorChoice(CODE_ONLY)).toHaveAttribute('aria-checked', 'true')
       expect(conductorChoice(OFF)).toHaveAttribute('aria-checked', 'false')
       expect(conductorChoice(EVERYWHERE)).toHaveAttribute('aria-checked', 'false')
-      expect(screen.getByTestId('slack-conductor-mode')).toHaveTextContent('Your pick is saved at once. Code channels: a new code channel starts on kirocrew-conductor')
-      expect(screen.getByTestId('slack-conductor-mode')).not.toHaveTextContent('Every new Slack thread starts as a Conductor thread')
       // New code channels run the conductor, so the card says and previews that.
       const card = await screen.findByTestId('slack-code-defaults', {}, CHAINED)
       await waitFor(() => expect(within(card).getByLabelText('Default agent')).toBeDisabled())
@@ -449,7 +454,6 @@ describe('Code channels card', () => {
       expect(within(screen.getByTestId('slack-save-bar')).queryByText(/Saved/)).toBeNull()
       expect(screen.queryByRole('radiogroup', { name: 'Always use conductor mode' })).toBeNull()
       expect(screen.getByTestId('slack-conductor-mode')).not.toHaveAttribute('data-state')
-      expect(screen.getByTestId('slack-conductor-mode')).toHaveTextContent('Every new Slack thread starts as a Conductor thread')
       expect(screen.queryByTestId('slack-unsaved')).toBeNull()
 
       // Reloaded: a new page, with nothing cached, opens on what the gateway has.
@@ -526,8 +530,6 @@ describe('Code channels card', () => {
       })
       const toggle = await screen.findByRole('switch', { name: 'Always use conductor mode' }, CHAINED)
       await screen.findByTestId('slack-code-defaults', {}, CHAINED)
-      // The info tip (the glyph's title while hidden) names the helpers switch.
-      expect(within(screen.getByTestId('slack-conductor-mode')).getByTitle(/“Let code channels start helper agents”/)).toBeInTheDocument()
       const agentField = within(screen.getByTestId('slack-code-defaults')).getByLabelText('Default agent')
       expect(agentField).not.toBeDisabled()
       fireEvent.click(toggle)
@@ -552,7 +554,7 @@ describe('Code channels card', () => {
         code_channel_defaults: { folder: null, agent: null, model: null, reasoning_effort: null, conductor_mode: true },
       })
       const warning = await screen.findByTestId('slack-code-conductor-helpers-off', {}, CHAINED)
-      expect(warning).toHaveTextContent('Helper agents are off, so the conductor can\'t hand out work. Turn on Let code channels start helper agents under Code channels on this page.')
+      expect(warning).toHaveTextContent('The conductor can\'t hand out work while helper agents are off. Turn on Let code channels start helper agents under Code channels on this page.')
       // The setting's name in the warning is a link to that toggle: it scrolls to it and focuses it.
       const scroll = vi.fn()
       const before = Element.prototype.scrollIntoView
@@ -663,7 +665,7 @@ describe('Code channels card', () => {
       await waitFor(() => expect(toggle).toHaveAttribute('aria-disabled', 'true'))
       const note = screen.getByTestId('slack-conductor-mode-overlay')
       expect(note).toHaveAttribute('data-state', 'unreadable')
-      expect(note).toHaveTextContent(/^Off: ~\/\.kiro\/crew\/config\.local\.json can't be read, so this switch is off and can't be changed here/)
+      expect(note).toHaveTextContent(/^This switch stays off while ~\/\.kiro\/crew\/config\.local\.json can't be read\. Fix that file, then restart Kiro Crew/)
       // The toggle draws the value in force (off), not the stored on.
       expect(toggle).not.toBeChecked()
       // Whether config.local.json turns the switch off is unknown, so it counts as
@@ -1183,7 +1185,7 @@ describe('Capability line under a saved toggle', () => {
     const panel = await screen.findByTestId('slack-manifest-update', {}, CHAINED)
     await waitFor(() => expect(within(panel).getByTestId('slack-manifest-status')).toHaveAttribute('data-status', 'token_type'))
     expect(within(panel).getByTestId('slack-manifest-status')).toHaveTextContent('Needs a different token')
-    expect(panel).not.toHaveTextContent('Permissions are up to date.')
+    expect(panel).not.toHaveTextContent('Slack does not report event subscriptions.')
     // Which token, and where it comes from: not "paste a current one", which
     // would send the user to re-paste the same token.
     expect(panel).toHaveTextContent('starts with xoxb-')
@@ -1223,7 +1225,7 @@ describe('Capability line under a saved toggle', () => {
 
 
 /** The first point of the warning box while the switch is on with no Slack card. */
-const SLACK_MCP_NO_CARD = 'This switch was turned on earlier, but Settings → Connections is turned off here, so nobody can connect a Slack account yet. Turn Settings → Connections on, or turn this switch off until it is.'
+const SLACK_MCP_NO_CARD = 'Settings → Connections is off here, and nobody can connect a Slack account yet. Turn Settings → Connections on, or turn this switch off until it is.'
 
 describe('Slack tools for your agents (Slack MCP) switch', () => {
   it('is hidden while Connections offers no Slack card and the switch is off', async () => {
@@ -1249,10 +1251,10 @@ describe('Slack tools for your agents (Slack MCP) switch', () => {
     // Why it is shown, then what to do, with the guide link in the same point;
     // the disclosure says why there is no card, with no config file to edit by hand.
     // Why it is shown comes first, then what to do.
-    expect(points[0].textContent).toMatch(/^This switch was turned on earlier, but/)
+    expect(points[0].textContent).toMatch(/^Settings → Connections is off here, and/)
     expect(before).not.toHaveTextContent('connections_ui')
     const noCardDetail = within(screen.getByTestId('slack-mcp-details')).getByTestId('slack-mcp-details-no-card')
-    expect(noCardDetail).toHaveTextContent("Settings → Connections is turned off on this install, so the Slack card isn't shown.")
+    expect(noCardDetail).toHaveTextContent("The Slack card isn't shown while Settings → Connections is off on this install.")
     // One name for that place everywhere: no "gallery".
     expect(screen.getByTestId('slack-code-switches')).not.toHaveTextContent(/gallery/i)
     expect(noCardDetail).not.toHaveTextContent(/config\.json|connections_ui/)
@@ -1286,15 +1288,11 @@ describe('Slack tools for your agents (Slack MCP) switch', () => {
     // The row leads with what the person gets, in plain words; the manifest
     // terms wait in a disclosure, and the box around them names no "MCP server".
     const switches = screen.getByTestId('slack-code-switches')
-    // Benefit, then consent, then reach: what the switch gives, for whom it
-    // reads (only people who connect), then the way back. Who can see what
-    // (DMs included) waits in the disclosure.
-    const desc = "Lets your agents search and read Slack, read-only, for each person who connects their own Slack account. Each person can disconnect on the Slack card at any time, which stops their agents reading Slack."
-    expect(switches).toHaveTextContent(desc)
+    // Reach and consent in one line. Who can see what (DMs included) and the way
+    // back wait in the disclosure and the guide.
+    expect(switches).toHaveTextContent('Read-only, for each person who connects their own Slack account.')
     // It never opens by denying it does anything.
     expect(switches).not.toHaveTextContent(/reads nothing/i)
-    // The way back sits next to the reach, and nothing near the switch says "stays on".
-    expect(switches).toHaveTextContent('Each person can disconnect on the Slack card at any time')
     expect(switches).not.toHaveTextContent(/stays on/i)
     expect(screen.getByTestId('slack-mcp-details')).not.toHaveClass('text-muted')
     const details = screen.getByTestId('slack-mcp-details')
@@ -1326,8 +1324,8 @@ describe('Slack tools for your agents (Slack MCP) switch', () => {
     expect(points).toEqual([
       // Each names its own action and says what to do.
       "Keep this Slack app to your own workspace: leave the app's Manage Distribution page in Slack alone. If you turn on public distribution there, Slack turns these tools off.",
-      "Save this app's Client ID and Client secret on the Slack card under Settings → Connections. Both are on the app's Basic Information page in Slack. Each person then selects Connect on that card to link their own Slack account.",
-      'On an app set up this way, Slack ends each sign-in after 30 days, so each person connects again about once a month.',
+      "Save this app's Client ID and Client secret on the Slack card under Settings → Connections & MCP. Both are on its Basic Information page in Slack. Each person then selects Connect there to link their own Slack account.",
+      'On an app set up this way, Slack ends each sign-in after 30 days. Each person connects again about once a month.',
     ])
     // Tested in a live Slack workspace: no "not yet tested" caveat.
     expect(before).not.toHaveTextContent("haven't been tested")
@@ -1370,7 +1368,7 @@ describe('Slack tools for your agents (Slack MCP) switch', () => {
     seed({ slack_mcp: true }, status({}, { features: ['slack_mcp'] }))
     const panel = await screen.findByTestId('slack-manifest-update', {}, CHAINED)
     await waitFor(() => expect(within(panel).getByTestId('slack-manifest-status')).toHaveAttribute('data-status', 'up_to_date'))
-    expect(panel).not.toHaveTextContent('Permissions are up to date.')
+    expect(panel).not.toHaveTextContent('Slack does not report event subscriptions.')
     expect(within(panel).getByTestId('slack-manifest-unconfirmable')).toBeInTheDocument()
     // The pill says what was checked, since the reading does not cover this
     // switch's lines: no bare green "Up to date" above a note that says so.
@@ -1429,7 +1427,7 @@ describe('Slack tools for your agents (Slack MCP) switch', () => {
     seed({ code_channels: true })
     const panel = await screen.findByTestId('slack-manifest-update', {}, CHAINED)
     await waitFor(() => expect(within(panel).getByTestId('slack-manifest-status')).toHaveAttribute('data-status', 'up_to_date'))
-    expect(panel).toHaveTextContent('Permissions are up to date.')
+    expect(panel).toHaveTextContent('Slack does not report event subscriptions.')
     expect(within(panel).queryByTestId('slack-manifest-unconfirmable')).toBeNull()
     expect(within(panel).getByTestId('slack-manifest-status').textContent).toBe('Up to date')
     expect(panel).toHaveTextContent('Your installed app has every permission these switches need.')

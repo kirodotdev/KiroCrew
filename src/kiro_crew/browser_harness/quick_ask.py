@@ -44,7 +44,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
-from kiro_crew.browser_harness.budgets import ASK_TIMEOUT_S, HUMAN_CHECK_TIMEOUT_S
+from kiro_crew.browser_harness.budgets import ASK_TIMEOUT_S
 
 #: The target roles each kind takes, and which of them are required.
 ROLES: dict[str, tuple[tuple[str, bool], ...]] = {
@@ -316,9 +316,8 @@ class QuickAsk:
             self.top_origin = self.top_origin or self.origin
 
     def start_clock(self, now_mono: float) -> None:
-        span = HUMAN_CHECK_TIMEOUT_S if self.spec.takes_over else ASK_TIMEOUT_S
-        self.deadline = now_mono + span
-        self.expires_at = int((time.time() + span) * 1000)
+        self.deadline = now_mono + ASK_TIMEOUT_S
+        self.expires_at = int((time.time() + ASK_TIMEOUT_S) * 1000)
 
     def settle(self, outcome: str) -> bool:
         if self.outcome:

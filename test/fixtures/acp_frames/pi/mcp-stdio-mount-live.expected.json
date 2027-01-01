@@ -12,11 +12,12 @@
         "image": true
       },
       "sessionCapabilities": {
+        "close": {},
         "delete": {},
         "list": {}
       }
     },
-    "agent_version": "0.0.35",
+    "agent_version": "0.0.36",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -83,15 +84,22 @@
   },
   {
     "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      1424,
+      128000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
     "events": [
       {
         "kind": "tool_call",
-        "raw_tool_params": {
-          "text": "ping"
-        },
         "title": "mcp__probe_server__echo",
         "tool_call_id": "call_mcp__probe_server__echo_2",
-        "tool_input": "{\n  \"text\": \"ping\"\n}",
         "tool_kind": "other",
         "wire_title": "mcp__probe_server__echo"
       }
@@ -111,6 +119,27 @@
         "tool_input": "{\n  \"text\": \"ping\"\n}"
       }
     ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "text": "ping"
+        },
+        "tool_call_id": "call_mcp__probe_server__echo_2",
+        "tool_input": "{\n  \"text\": \"ping\"\n}"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
     "frame": "session/update",
     "session_update": "tool_call_update"
   },
@@ -150,6 +179,23 @@
   },
   {
     "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      1483,
+      128000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
     "events": [
       {
         "kind": "tool_result",
@@ -163,6 +209,17 @@
     ],
     "frame": "session/update",
     "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      1486,
+      128000
+    ],
+    "usage_cost": null
   },
   {
     "action": "update",
@@ -185,7 +242,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      1543,
+      1552,
       128000
     ],
     "usage_cost": null

@@ -27,7 +27,7 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -38,7 +38,7 @@ _RECORD_SEPARATOR = "\x1e"
 
 
 def _load() -> dict:
-    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    return load_yaml_file(WORKFLOW)
 
 
 def _triggers(document: dict) -> dict:

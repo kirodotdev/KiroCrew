@@ -32,6 +32,7 @@ from pathlib import Path
 import pytest
 from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture is requested by name
     _APP,
+    _name_no_window,
     _req,
     _stage_element,
     _stage_window,
@@ -204,6 +205,7 @@ class TestTheErrorTrigger:
         assert _opt_ins(fakes) == 1
 
         fakes.ax.attrs[(_H_ELEMENT, "AXWindows")] = macos_ffi.AX_ERR_CANNOT_COMPLETE
+        _name_no_window(fakes)
         for _ in range(2):
             with pytest.raises(ComputerUseError):
                 snapshot_macos.build_snapshot(_APP, _req())
@@ -217,6 +219,7 @@ class TestTheErrorTrigger:
         _stage_window(fakes, children=_SMALL)
         windows = fakes.ax.attrs[(_H_ELEMENT, "AXWindows")]
         fakes.ax.attrs[(_H_ELEMENT, "AXWindows")] = macos_ffi.AX_ERR_CANNOT_COMPLETE
+        _name_no_window(fakes)
         with pytest.raises(ComputerUseError):
             snapshot_macos.build_snapshot(_APP, _req())
         assert snapshot_macos._ELECTRON_STUB_RETRY_AT == {}
@@ -233,6 +236,7 @@ class TestTheErrorTrigger:
         _stage_window(fakes, children=_SMALL)
         windows = fakes.ax.attrs[(_H_ELEMENT, "AXWindows")]
         fakes.ax.attrs[(_H_ELEMENT, "AXWindows")] = macos_ffi.AX_ERR_CANNOT_COMPLETE
+        _name_no_window(fakes)
         real = fakes.ax.AXUIElementSetAttributeValue
 
         def write(elem, key, value):
@@ -362,6 +366,7 @@ class TestElectronByFramework:
     ):
         fakes.proc.paths[_APP.pid] = _bundle(tmp_path, "Native", electron=False)
         fakes.ax.attrs[(_H_ELEMENT, "AXWindows")] = macos_ffi.AX_ERR_CANNOT_COMPLETE
+        _name_no_window(fakes)
 
         with pytest.raises(ComputerUseError):
             snapshot_macos.build_snapshot(_APP, _req())

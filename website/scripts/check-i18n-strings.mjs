@@ -351,7 +351,7 @@ function diffScope() {
   // The WORKING TREE is the right-hand side, not `HEAD`. `base...HEAD` compares commits,
   // so it cannot see uncommitted work — which would exempt exactly the moment a
   // developer runs this gate locally to check what they just wrote.
-  const added = parseAddedLines(git(['diff', '-U0', '--no-color', from, '--', 'website/src']))
+  const added = parseAddedLines(git(['diff', '--no-ext-diff', '-U0', '--no-color', from, '--', 'website/src']))
 
   // Untracked files produce no diff hunk, so add them explicitly. On CI the tree is
   // clean and this is empty; locally it is the difference between the gate seeing a

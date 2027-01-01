@@ -2,8 +2,7 @@
 
 // Where the desktop agent's panel goes on a display: the spot of the orb the
 // panel rests as, which is the window's top-left corner. Every face grows right
-// and down from it, so the orb, and Stop beside it, never move while a run is
-// live.
+// and down from it, so the orb never moves.
 //
 // - The left edge is the display's center minus half the orb, so the orb is
 //   centered on the display. The display's whole rectangle (`bounds`), not its
@@ -24,8 +23,12 @@
 // `internal`, `bounds`, `workArea`); one that names no bounds is taken as its
 // work area.
 
-/** The orb the panel rests as: as wide as it is tall. The panel's least size. */
-const PANEL_ORB_SIZE = 36;
+/** The orb the panel rests as, as wide as it is tall, while the person has chosen no other
+ *  size. A page that says no size draws this one (`--da-orb`, desktopAgentIsland.css). */
+const PANEL_ORB_SIZE = 112;
+/** The smallest and the largest orb the person can choose. */
+const PANEL_ORB_LEAST = 36;
+const PANEL_ORB_MOST = 224;
 /** The gap between the menu bar and the orb, and the least room between the
  *  orb and a side of the work area. */
 const PANEL_EDGE_GAP = 8;
@@ -39,6 +42,11 @@ const isFiniteNumber = (value) => typeof value === "number" && Number.isFinite(v
 const isRect = (value) => Boolean(value) && typeof value === "object"
   && isFiniteNumber(value.x) && isFiniteNumber(value.y)
   && isFiniteNumber(value.width) && isFiniteNumber(value.height);
+
+/** *value* as a size of the orb: PANEL_ORB_SIZE for anything but a whole number the person can choose. */
+function orbSize(value) {
+  return Number.isInteger(value) && value >= PANEL_ORB_LEAST && value <= PANEL_ORB_MOST ? value : PANEL_ORB_SIZE;
+}
 
 /** The display's whole rectangle: its `bounds`, or its work area when it names none. */
 function boundsOf(display) {
@@ -109,7 +117,10 @@ module.exports = {
   placeOrigin,
   rememberInset,
   menuBarInset,
+  orbSize,
   PANEL_ORB_SIZE,
+  PANEL_ORB_LEAST,
+  PANEL_ORB_MOST,
   PANEL_EDGE_GAP,
   BUILT_IN_MENU_BAR,
   OTHER_MENU_BAR,

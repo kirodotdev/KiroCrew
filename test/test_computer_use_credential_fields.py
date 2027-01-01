@@ -548,6 +548,7 @@ class TestEveryTextThatLeaves:
         "Snapshot.walk_stop": "a code of ours",
         "Snapshot.image_path": "a path of ours",
         "Snapshot.image_omitted": "a code of ours",
+        "Snapshot.page_unseen": "a code of ours",
         "Snapshot.selected_from": "read for credentials and dropped",
         "Snapshot.heading": "made from the app and the titles, tested as those",
         "Snapshot.elements": "its records' fields",

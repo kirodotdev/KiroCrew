@@ -3,6 +3,7 @@
 import asyncio
 import json
 from collections import defaultdict
+from dataclasses import replace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -334,7 +335,7 @@ async def test_restored_project_rebinds_without_origin_or_runtime_lookup(tmp_pat
     monkeypatch.setattr(
         restored, "_capture_execution", MagicMock(side_effect=AssertionError("origin reread"))
     )
-    history_key = await restored._bound_history_key(restored_run, "global-key")
+    history_key = await restored._bound_history_key(restored_run)
     assert history_key == "taskrunner:run:restored"
     assert read_session_execution(history_key) == alpha
     assert read_session_execution("taskrunner:restored:runtime") == alpha
@@ -421,3 +422,65 @@ async def test_restricted_project_does_not_persist_body_or_learn(tmp_path, mode)
     assert not (tmp_path / PROGRESS_FILE).exists()
     runner._conversation_log.append.assert_not_called()
     runner._call_llm_for_lesson.assert_not_awaited()
+
+
+async def _start_to_its_end(runner, spec, chat):
+    task_id = await runner.start_background(
+        spec, session_key=chat, execution_context=picked_execution(chat)
+    )
+    driver = runner._tasks.get(task_id)
+    if driver is not None:
+        await driver
+    return runner._runs[task_id]
+
+
+def picked_execution(chat):
+    """The carrier a chat that picked an agent holds: its revision is that chat's own."""
+    return replace(template_execution(), selection_revision=f"picked-in-{chat}")
+
+
+@pytest.mark.parametrize("folders", [("one", "one"), ("one", "two")])
+@pytest.mark.asyncio
+async def test_a_second_chat_runs_a_spec_name_the_first_chat_used(tmp_path, folders):
+    runner = make_runner(tmp_path)
+    planned = AsyncMock(return_value=[Task(1, "step", "work", status=TaskStatus.PASSED)])
+    runs = []
+    with (
+        patch.object(runner, "_decompose", planned),
+        patch.object(runner, "_execute_tasks", AsyncMock()),
+        patch.object(runner, "_cleanup_run_sessions", AsyncMock()),
+    ):
+        for chat, folder in zip(("chat-1", "chat-2"), folders):
+            (tmp_path / folder).mkdir(exist_ok=True)
+            spec = tmp_path / folder / "TASK.md"
+            spec.write_text("Do the work.", encoding="utf-8")
+            runs.append(await _start_to_its_end(runner, spec, chat))
+
+    assert [(run.status, run.error) for run in runs] == [("completed", ""), ("completed", "")]
+    for run, chat in zip(runs, ("chat-1", "chat-2")):
+        bound = read_session_execution(f"taskrunner:run:{run.task_id}")
+        assert bound is not None and bound.selection_revision == f"picked-in-{chat}"
+
+
+@pytest.mark.asyncio
+async def test_a_run_whose_history_key_cannot_be_bound_ends_failed_with_the_reason(tmp_path):
+    runner = make_runner(tmp_path)
+    notices = []
+
+    async def _on_notify(title, body, task_id=""):
+        notices.append((title, body))
+
+    runner._on_notify = _on_notify
+    spec = tmp_path / "TASK.md"
+    spec.write_text("Do the work.", encoding="utf-8")
+    refused = AsyncMock(side_effect=RuntimeError("the session record is unreadable"))
+    with (
+        patch.object(runner, "_bound_history_key", refused),
+        patch.object(runner, "_cleanup_run_sessions", AsyncMock()),
+    ):
+        run = await _start_to_its_end(runner, spec, "chat-1")
+
+    assert (run.status, run.error) == ("failed", "the session record is unreadable")
+    assert run.finished_at
+    assert [title.rpartition("] ")[2] for title, _ in notices] == ["Error: Task error"]
+    assert json.loads(runner._runs_path().read_text(encoding="utf-8"))[0]["status"] == "failed"

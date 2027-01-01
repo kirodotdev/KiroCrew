@@ -130,8 +130,12 @@ class RelayIngress:
 
     @property
     def handle_email_domains(self) -> frozenset[str]:
-        """``tunnel.relay_handle_email_domains``: labels only, read at gateway start."""
+        """``tunnel.relay_handle_email_domains``: labels only, read on each request."""
         return self._handle_email_domains
+
+    def set_handle_email_domains(self, domains: Iterable[str]) -> None:
+        """Adopt a saved ``tunnel.relay_handle_email_domains``; the next request labels by it."""
+        self._handle_email_domains = frozenset(domains)
 
     @property
     def binding(self) -> HostBinding | None:

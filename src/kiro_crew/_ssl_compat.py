@@ -11,6 +11,7 @@ wrong CA location.
 
 from __future__ import annotations
 
+import importlib.util
 import logging
 import os
 import sys
@@ -78,6 +79,35 @@ TRUST_FALLBACK = "fallback"
 TRUST_NOT_MACOS = "not-macos"
 
 
+def _requests_keeps_a_context() -> bool:
+    """Whether the installed ``requests`` makes one TLS context when it loads and keeps it.
+
+    Some versions do (2.32.0 to 2.32.4), with certifi's roots in it. ``truststore`` puts
+    its own in that place, which it can do only once ``requests`` is loaded. A copy whose
+    source cannot be read is taken as one that does.
+    """
+    spec = importlib.util.find_spec("requests")
+    if spec is None:
+        return False
+    try:
+        adapters = Path(spec.origin or "").with_name("adapters.py")
+        return "_preloaded_ssl_context" in adapters.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return True
+
+
+def _inject_into_ssl() -> None:
+    """``truststore.inject_into_ssl()``, without loading ``urllib3`` and ``requests`` for it.
+
+    It gives its class to ``ssl``, then loads both only to hand it to them too. One that is
+    not loaded yet takes the class from ``ssl`` itself when it is.
+    """
+    if {"urllib3", "requests"} & sys.modules.keys() or _requests_keeps_a_context():
+        truststore.inject_into_ssl()
+    else:
+        ssl.SSLContext = truststore.SSLContext  # type: ignore[assignment, misc]
+
+
 def _inject_system_trust() -> bool:
     """Install platform-verified SSL contexts once per process (macOS, Windows).
 
@@ -100,7 +130,7 @@ def _inject_system_trust() -> bool:
         return False
 
     try:
-        truststore.inject_into_ssl()
+        _inject_into_ssl()
     except Exception as exc:
         _TRUSTSTORE_FAILURE = f"enabling it raised {type(exc).__name__}: {exc}"
         # A log line rather than warnings.warn: under a strict warnings filter

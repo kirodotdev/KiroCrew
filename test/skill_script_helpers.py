@@ -31,6 +31,7 @@ import contextlib
 import importlib.util
 import json
 import re
+import shlex
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -52,6 +53,28 @@ def no_bytecode() -> Iterator[None]:
         yield
     finally:
         sys.dont_write_bytecode = previous
+
+
+def prepare_pr_floor(skill_dir: Path) -> list[str]:
+    """Every check the Kiro Crew profile runs, each as one POSIX shell command.
+
+    The profile's ``gates[]`` starts ``pre_push_gate.py``, which runs ``gate_map.json``, so
+    a test that asks what the floor runs needs both lists. A gate made of several commands
+    reads as one ``a && b`` line, run from the gate's own directory.
+    """
+    profile = json.loads((skill_dir / "profiles" / "kirocrew.json").read_text(encoding="utf-8"))
+    gate_map = json.loads((skill_dir / "scripts" / "gate_map.json").read_text(encoding="utf-8"))
+    floor = list(profile["gates"])
+    for gate in gate_map["gates"]:
+        commands = gate["cmd"] if isinstance(gate["cmd"][0], list) else [gate["cmd"]]
+        self_test = gate.get("self_test")
+        if self_test:
+            commands = [self_test if self_test is not True else [*commands[0], "--test"], *commands]
+        line = " && ".join(shlex.join(command).replace("'{py}'", "python3") for command in commands)
+        if gate.get("base_env"):
+            line = f"{gate['base_env']}=<merge base> {line}"
+        floor.append(f"(cd {gate['cwd']} && {line})" if gate.get("cwd") else line)
+    return floor
 
 
 def load_skill_script(module_name: str, path: Path | str) -> ModuleType:

@@ -66,7 +66,7 @@ import logging
 from functools import partial
 from typing import Any
 
-from kiro_crew.apps import hook_load_backoff
+from kiro_crew.apps import boot_start, hook_load_backoff
 from kiro_crew.apps.bridges import (
     deregister_app_crons_reporting_failures,
     pending_reload_cron_rollback,
@@ -319,6 +319,10 @@ async def _reconcile_app(name: str, snapshot_info: dict[str, Any] | None) -> Non
     observe the withdrawn state.
     """
     async with app_lifecycle_lock(name):
+        # The gateway still owes the app its start (``apps.boot_start``), which reads it
+        # as it is when its turn comes and loads it once. Nothing of it runs until then.
+        if boot_start.is_starting(name, backend=False) and loaded_hook_signature(name) is None:
+            return
         # Authoritative re-read under the lock. get_app touches disk, so off-loop.
         current = await asyncio.to_thread(get_app, name)
         loaded = loaded_hook_signature(name)
@@ -385,10 +389,12 @@ async def _reconcile_app(name: str, snapshot_info: dict[str, Any] | None) -> Non
         # Past teardown, every remaining branch (re)starts app code. Once the
         # shutdown sweep has begun, a watchdog-stranded task reaching here would
         # re-register hooks AFTER on_gateway_shutdown tore them down (surviving an
-        # in-process restart). Teardown above stays allowed (the final drain needs
-        # it); enable does not. Checked UNDER the lock so it observes a concurrent
-        # stop that took the lock first.
-        if _stopping:
+        # in-process restart). An in-place restart gives no stop signal, so the apps'
+        # own start is asked too (``boot_start.stopping``).
+        # Teardown above stays allowed (the final drain needs it); enable does not.
+        # Checked UNDER the lock so it observes a concurrent stop that took the lock
+        # first.
+        if _stopping or boot_start.stopping():
             return
 
         # --- load / reload branch: enabled hook app whose signature changed ---
@@ -647,8 +653,8 @@ async def _reconcile_loop() -> None:
     while True:
         try:
             # Publish the apps' frame origins for the dashboard CSP: first at once,
-            # off the boot path (this loop is a task started after the boot pass,
-            # and the CSP admits no app origin until then), then every tick, so a
+            # off the event loop and awaited by nothing on the boot path (the CSP
+            # admits no app origin until then), then every tick, so a
             # CLI enable/disable or a trust grant edited in config.json lands too.
             await asyncio.to_thread(refresh_frame_sources)
             await asyncio.sleep(POLL_INTERVAL_SECS)
@@ -695,13 +701,13 @@ def init_hook_reconciler(
 ) -> None:
     """Start the singleton hook reconciler (idempotent). Called at gateway startup.
 
-    MUST be called AFTER ``on_gateway_startup`` has loaded the boot-time hooks:
-    that pass records each loaded app's signature in the shared registry, so the
-    reconciler's first tick sees no drift and does no redundant work — no seeding
-    step of its own is needed. Synchronous and does NO IO: it only captures the
-    gateway service handles and schedules the loop, so it adds nothing to the
-    critical path before the dashboard socket binds (the first ``list_apps`` walk
-    happens on the loop's own first tick, off the event loop).
+    Call it once the apps' own start is armed (``apps.boot_start.arm``), which loads each
+    app's hooks later: a tick leaves an app that is still owed its start alone, and finds
+    any other loaded and its signature recorded, so no seeding step is needed. Synchronous
+    and does NO IO:
+    it only captures the gateway service handles and schedules the loop, so it adds
+    nothing to the critical path before the dashboard socket accepts (the first
+    ``list_apps`` walk happens on the loop's own first tick, off the event loop).
     """
     global _reconcile_task, _cron_service, _broadcast_fn, _spawn_impl
     if _reconcile_task is not None and not _reconcile_task.done():

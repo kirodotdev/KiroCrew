@@ -128,8 +128,18 @@ def test_without_until_pid_no_process_is_checked():
     assert clock.slept == [60.0, 60.0]
 
 
-@pytest.mark.parametrize("pid", [1, 0, -1, True, 2**31])
-def test_a_pid_that_names_init_a_process_group_or_no_possible_process_is_refused(pid):
+@pytest.mark.parametrize("pid", [0, 1])
+def test_a_stand_in_pid_of_0_or_1_waits_the_plain_duration(pid):
+    out, clock, proc, _posts = _run(
+        {"seconds": 120, "reason": "ci", "until_pid": pid}, exits_at=0.0
+    )
+    assert out == "Waited 120.0s of the requested 120s. Resuming: ci"
+    assert proc.checks == []
+    assert clock.slept == [60.0, 60.0]
+
+
+@pytest.mark.parametrize("pid", [-1, True, 2**31])
+def test_a_pid_that_names_a_process_group_or_no_possible_process_is_refused(pid):
     with pytest.raises(ValidationError):
         control.validate_tool_args(
             {"seconds": 60, "reason": "x", "until_pid": pid}, control.WAIT_SCHEMA

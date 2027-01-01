@@ -1,4 +1,4 @@
-"""What the chat says when a fast desktop run ends its turn, in the chat's reply language.
+"""What the chat says where a desktop request ends with no agent, in the chat's reply language.
 
 No agent writes these lines, so the languages the reply setting offers are held here. The
 language is the one a prompt of the same turn would name: ``dashboard.preferred_language``,
@@ -37,6 +37,10 @@ class _Lines(NamedTuple):
     password: str
     #: A run that stopped part way and whose agent cannot be told.
     part_way: str
+    #: A request whose run did not start.
+    not_begun: str
+    #: One whose waiting step got a plain No.
+    not_allowed: str
 
 
 _WORDS: dict[str, _Lines] = {
@@ -51,6 +55,9 @@ _WORDS: dict[str, _Lines] = {
         "I stopped in {app} because the window has a password field. Do it yourself, then ask me "
         "for the rest.",
         "I stopped part way in {app}. Look at what it shows, then ask me for the rest.",
+        "I did not start this. It was stopped first, or the desktop agent was off or busy. Ask me "
+        "again if you still want it.",
+        "Not done: you did not allow the step that was waiting.",
     ),
     "zh-CN": _Lines(
         "已在 {app} 中完成。",
@@ -62,6 +69,8 @@ _WORDS: dict[str, _Lines] = {
         "这一步可能很难撤销。请你自己来，再让我继续。",
         "{app} 的窗口里有密码框，我已停下。请你自己来，再让我继续。",
         "我在 {app} 中做到一半停下了。请先看看它显示什么，再让我继续。",
+        "这个请求没有开始：它先被停止了，或者桌面代理已关闭或正忙。如果还需要，请再告诉我一次。",
+        "没有完成：你没有允许正在等待的那一步。",
     ),
     "ja": _Lines(
         "{app} で完了しました。",
@@ -73,6 +82,8 @@ _WORDS: dict[str, _Lines] = {
         "元に戻しにくい可能性があります。ご自身で行ってから、続きをお申し付けください。",
         "{app} のウインドウにパスワード欄があるため、停止しました。ご自身で行ってから、続きをお申し付けください。",
         "{app} での作業を途中で止めました。表示を確認してから、続きをお申し付けください。",
+        "この依頼は開始していません。先に停止されたか、デスクトップエージェントがオフまたは作業中でした。まだ必要であれば、もう一度お申し付けください。",
+        "完了していません。待っていた操作が許可されませんでした。",
     ),
     "ko": _Lines(
         "{app}에서 완료했습니다.",
@@ -84,6 +95,8 @@ _WORDS: dict[str, _Lines] = {
         " 되돌리기 어려울 수 있습니다. 직접 한 다음 나머지를 요청하세요.",
         "{app} 창에 암호 입력란이 있어 멈췄습니다. 직접 한 다음 나머지를 요청하세요.",
         "{app}에서 중간에 멈췄습니다. 화면을 확인한 다음 나머지를 요청하세요.",
+        "이 요청은 시작하지 않았습니다. 먼저 중지되었거나 데스크톱 에이전트가 꺼져 있거나 작업 중이었습니다. 아직 필요하면 다시 요청하세요.",
+        "완료하지 않았습니다. 기다리던 단계가 허용되지 않았습니다.",
     ),
     "es": _Lines(
         "Listo en {app}.",
@@ -96,6 +109,9 @@ _WORDS: dict[str, _Lines] = {
         "Me detuve en {app} porque la ventana tiene un campo de contraseña. Hazlo tú y luego "
         "pídeme el resto.",
         "Me detuve a medias en {app}. Mira lo que muestra y luego pídeme el resto.",
+        "No empecé esto. Se detuvo antes, o el agente de escritorio estaba desactivado u ocupado. "
+        "Pídemelo otra vez si todavía lo quieres.",
+        "No está hecho: no permitiste el paso que estaba en espera.",
     ),
     "fr": _Lines(
         "C’est fait dans {app}.",
@@ -109,6 +125,9 @@ _WORDS: dict[str, _Lines] = {
         "puis demande-moi la suite.",
         "Je me suis arrêté en cours de route dans {app}. Regarde ce qui s’affiche, puis "
         "demande-moi la suite.",
+        "Je n’ai pas commencé. La demande a été arrêtée avant, ou l’agent de bureau était "
+        "désactivé ou occupé. Redemande-moi si tu le veux toujours.",
+        "Ce n’est pas fait : tu n’as pas autorisé l’étape en attente.",
     ),
     "de": _Lines(
         "In {app} erledigt.",
@@ -123,6 +142,9 @@ _WORDS: dict[str, _Lines] = {
         "bitte mich dann um den Rest.",
         "Ich habe in {app} mittendrin aufgehört. Sieh dir die Anzeige an und bitte mich dann um "
         "den Rest.",
+        "Ich habe damit nicht angefangen. Es wurde vorher gestoppt, oder der Desktop-Agent "
+        "war aus oder beschäftigt. Bitte mich noch einmal darum, wenn du es noch willst.",
+        "Nicht erledigt: Du hast den wartenden Schritt nicht erlaubt.",
     ),
     "it": _Lines(
         "Fatto in {app}.",
@@ -135,6 +157,9 @@ _WORDS: dict[str, _Lines] = {
         "Mi sono fermato in {app} perché la finestra ha un campo password. Fallo tu, poi chiedimi "
         "il resto.",
         "Mi sono fermato a metà in {app}. Guarda cosa mostra, poi chiedimi il resto.",
+        "Non ho iniziato. La richiesta è stata fermata prima, oppure l’agente desktop "
+        "era disattivato o occupato. Chiedimelo di nuovo se lo vuoi ancora.",
+        "Non fatto: non hai consentito il passaggio in attesa.",
     ),
     "pt": _Lines(
         "Pronto em {app}.",
@@ -147,6 +172,9 @@ _WORDS: dict[str, _Lines] = {
         "Parei em {app} porque a janela tem um campo de senha. Faça isso você e depois me peça o "
         "resto.",
         "Parei no meio do caminho em {app}. Veja o que aparece e depois me peça o resto.",
+        "Não comecei isto. O pedido foi parado antes, ou o agente de desktop estava desligado ou ocupado. "
+        "Peça de novo se ainda quiser.",
+        "Não foi feito: você não permitiu a etapa que estava esperando.",
     ),
     "ru": _Lines(
         "Готово в {app}.",
@@ -160,6 +188,9 @@ _WORDS: dict[str, _Lines] = {
         "меня продолжить.",
         "Работа в {app} остановлена на полпути. Посмотри, что там, а потом попроси меня "
         "продолжить.",
+        "Я не начинаю эту работу: её остановили раньше, или агент рабочего стола был выключен или занят. "
+        "Попроси ещё раз, если это всё ещё нужно.",
+        "Не сделано: шаг, который ждал ответа, не разрешён.",
     ),
     "tr": _Lines(
         "{app} içinde tamamlandı.",
@@ -172,6 +203,9 @@ _WORDS: dict[str, _Lines] = {
         "{app} içinde durdum, çünkü pencerede parola alanı var. Kendiniz yapın, sonra kalanını "
         "benden isteyin.",
         "{app} içinde yarıda durdum. Ne gösterdiğine bakın, sonra kalanını benden isteyin.",
+        "Buna başlamadım. İstek önce durduruldu ya da masaüstü aracısı kapalı veya meşguldü. Hâlâ "
+        "istiyorsanız benden yeniden isteyin.",
+        "Yapılmadı: bekleyen adıma izin vermediniz.",
     ),
     "hi": _Lines(
         "{app} में हो गया।",
@@ -184,6 +218,9 @@ _WORDS: dict[str, _Lines] = {
         "मैं {app} में रुक गया, क्योंकि विंडो में पासवर्ड का फ़ील्ड है। यह खुद करो, फिर बाकी के "
         "लिए मुझसे कहो।",
         "{app} में काम बीच में रुक गया। देखो कि क्या दिख रहा है, फिर बाकी के लिए मुझसे कहें।",
+        "यह काम शुरू नहीं हुआ। इसे पहले ही रोक दिया गया, या डेस्कटॉप एजेंट बंद या व्यस्त था। अगर अब भी "
+        "चाहिए, तो मुझसे फिर कहो।",
+        "यह नहीं हुआ: जो कदम इंतज़ार में था, उसकी अनुमति नहीं मिली।",
     ),
     "bn": _Lines(
         "{app}-এ হয়ে গেছে।",
@@ -195,6 +232,9 @@ _WORDS: dict[str, _Lines] = {
         " এটা ফেরানো কঠিন হতে পারে। নিজে করো, তারপর বাকিটা আমাকে বলো।",
         "আমি {app}-এ থেমেছি, কারণ উইন্ডোতে পাসওয়ার্ডের ঘর আছে। নিজে করো, তারপর বাকিটা আমাকে বলো।",
         "{app}-এ কাজ মাঝপথে থেমেছে। কী দেখাচ্ছে দেখো, তারপর বাকিটা আমাকে বলো।",
+        "এই কাজ শুরু হয়নি। এটা আগেই থামানো হয়েছে, অথবা ডেস্কটপ এজেন্ট বন্ধ বা ব্যস্ত ছিল। এখনও চাইলে "
+        "আমাকে আবার বলো।",
+        "এটা হয়নি: যে ধাপটি অপেক্ষায় ছিল, তার অনুমতি মেলেনি।",
     ),
 }
 #: Chinese for a request in Traditional characters.
@@ -208,6 +248,8 @@ _TRADITIONAL = _Lines(
     "這一步可能很難復原。請你自己來，再讓我繼續。",
     "{app} 的視窗裡有密碼欄位，我已停下。請你自己來，再讓我繼續。",
     "我在 {app} 中做到一半停下了。請先看看它顯示什麼，再讓我繼續。",
+    "這個請求沒有開始：它先被停止了，或者桌面代理已關閉或正忙。如果還需要，請再告訴我一次。",
+    "沒有完成：你沒有允許正在等待的那一步。",
 )
 #: The languages a chat is judged to be in (``reply_language.NAMES``), as the setting names them.
 _JUDGED = {"zh": "zh-CN", "ja": "ja", "ko": "ko"}
@@ -220,7 +262,7 @@ async def words(turn: Any, outcome: Any) -> str:
 
     if outcome.kind == loop.STOPPED:
         return ""
-    lines = await _language(turn, outcome.language)
+    lines = await _language(turn.slot, turn.message, outcome.language)
     if outcome.kind == loop.DONE:
         line = f"{lines.done} {lines.shows}" if outcome.result else lines.done
     elif outcome.kind == loop.HANDOVER:
@@ -251,22 +293,40 @@ def _start(text: str) -> str:
     return cut.rsplit(" ", 1)[0].rstrip(" ,.;:") + "…"
 
 
-async def _language(turn: Any, asked: str) -> _Lines:
+async def not_begun(turn: Any) -> str:
+    """The line for a request of the panel whose run did not start."""
+    return (await _language(turn.slot, turn.message, "")).not_begun
+
+
+async def not_allowed(slot: Any) -> str:
+    """The line for the newest request of the chat *slot*, or the newest run of its routine,
+    whose waiting step got a plain No."""
+    name = said = ""
+    for row in reversed(slot.messages):
+        name = (row.get("meta") or {}).get("routine") or ""
+        said = row["content"] if row["role"] == "user" else name
+        if said:
+            break
+    kept = slot.reply_language
+    lines = await _language(slot, said, "")
+    if name:  # it decides for this line, not for what the person writes here next
+        slot.reply_language = kept
+    return lines.not_allowed
+
+
+async def _language(slot: Any, message: str, asked: str) -> _Lines:
     from kiro_crew import reply_language
     from kiro_crew.config import live
     from kiro_crew.config.loader import KiroCrewConfig
 
     cfg: Any = live.snapshot() or await asyncio.to_thread(KiroCrewConfig.load)
-    slot = turn.slot
     # Judged and kept on the chat as a turn of the agent does it.
-    slot.reply_language, judged = reply_language.turn_language(
-        slot.reply_language, turn.message, cfg
-    )
+    slot.reply_language, judged = reply_language.turn_language(slot.reply_language, message, cfg)
     fixed = cfg.dashboard.preferred_language
     if fixed in _WORDS:
         return _WORDS[fixed]
     code = _JUDGED.get(judged) or asked
-    if code == "zh-CN" and _is_traditional(turn.message):
+    if code == "zh-CN" and _is_traditional(message):
         return _TRADITIONAL
     return _WORDS.get(code, _WORDS["en"])
 
@@ -285,4 +345,4 @@ def _is_traditional(text: str) -> bool:
     return traditional > simplified
 
 
-__all__ = ["words"]
+__all__ = ["not_allowed", "not_begun", "words"]

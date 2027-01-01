@@ -20,9 +20,10 @@
  *   3. at its scheduled time, busy chats or not (owner ruling 2026-12-08), arms
  *      the stage and restarts through the lane's own Restart now path
  *      (`install()` then `relaunch()`). That path stops the gateway gracefully
- *      before the bundle swap, and the quit is noted as a relaunch
- *      (relaunch-intent.js), so main.js stops the gateway with userStop=false
- *      and YOLO and chat trust survive (decision 2026-11-18). The gateway's
+ *      before the bundle swap, and the quit is noted as the overnight update's
+ *      relaunch (relaunch-intent.js), so main.js stops the gateway with
+ *      userStop=false and YOLO and chat trust survive (decision 2026-11-18), and
+ *      the stop says `overnight`, so the session yeses survive too. The gateway's
  *      graceful stop records the chats it cuts (restart_resume, the last-stop
  *      record), and its first boot on the new build resumes them. The relaunch
  *      reopens the windows.
@@ -33,7 +34,7 @@
  * (decision 2026-12-13: the night waits for nothing and skips nothing it can do);
  * a .deb or .rpm install, which asks for a password, is never started
  * unattended and installs on the person's quit (the Windows installer runs
- * overnight, showing its own progress window: see installsUnattended); the
+ * overnight, at times with its own progress window: see installsUnattended); the
  * switch is read only from a gateway on this computer, so a remote crew's switch
  * never drives this app, and only the gateway this app runs is restarted for.
  *
@@ -47,7 +48,7 @@
  * earlier one.
  */
 
-const { noteRelaunch } = require("../../relaunch-intent");
+const { noteOvernightRelaunch } = require("../../relaunch-intent");
 
 // The app's cache of the gateway's `overnight_update`, so an OFF holds before
 // the gateway answers. Only the new switch writes it: the old
@@ -387,10 +388,11 @@ function createOvernightUpdate({
     ranNights.add(night);
     log.info(`[update] overnight update: restarting ${running} -> ${version}`);
     try {
-      await lane.install();
+      await lane.install({ unattended: true });
       // A restart, not a Quit the person chose: main.js stops the gateway with
-      // userStop=false, so YOLO and chat trust are kept.
-      noteRelaunch();
+      // userStop=false, so YOLO and chat trust are kept, and as the overnight
+      // update's, so the session yeses are kept too (decision 2026-12-28).
+      noteOvernightRelaunch();
       // Unattended: the install opens no window of its own on macOS.
       lane.relaunch({ unattended: true });
     } catch (err) {
@@ -434,9 +436,9 @@ function createOvernightUpdate({
 
 /**
  * Whether this install's update can run with nobody at the machine. A .deb or .rpm
- * asks for a password, so it never does. The Windows NSIS installer asks nothing
- * but shows its own progress window (feed-lane.js keeps isSilent=false, and
- * installer.nsh turns an update's /S back into that visible mode): an accepted
+ * asks for a password, so it never does. The Windows NSIS installer asks nothing.
+ * It shows its own progress window for an update that was not unpacked beside the
+ * app beforehand (win-prepare.js), an all-users install among them: an accepted
  * known limit of the overnight update on Windows.
  */
 function installsUnattended(platform, linuxInstallKind) {

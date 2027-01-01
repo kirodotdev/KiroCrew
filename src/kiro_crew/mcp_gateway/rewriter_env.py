@@ -39,6 +39,11 @@ from kiro_crew.mcp_gateway.rewriter_launch import (
 from kiro_crew.mcp_gateway.secret_uri import secret_reference_keys
 from kiro_crew.sandbox import scrub_agent_denied_env
 
+#: A camelCase boundary (``accessKey`` -> ``access_Key``), so a credential word
+#: joined by case alone still ends a segment for the shared class.
+_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_NON_ALNUM = re.compile(r"[^A-Za-z0-9]+")
+
 if TYPE_CHECKING:
     from kiro_crew.mcp_gateway.rewriter_launch import _RewritePassNotes
 
@@ -189,7 +194,7 @@ def _placeholder_value(view: Mapping[str, str], name: str) -> str | None:
     return hit
 
 
-def _placeholder_source_env() -> dict[str, str]:
+def _placeholder_source_env(session_env: Mapping[str, str] | None = None) -> dict[str, str]:
     """The environment view a placeholder may dereference.
 
     The rewrite pass runs in the gateway parent process, whose ``os.environ``
@@ -210,14 +215,74 @@ def _placeholder_source_env() -> dict[str, str]:
     a variable set only there resolves here exactly as kiro-cli resolves it for a
     server it starts itself. It goes under the same filters: a secret- or
     credential-named key there is still a miss.
+
+    *session_env*, one session's own extra environment, is laid over both by
+    :func:`with_session_env`. Only a session's own array passes it
+    (``acp.session_mcp_env_refs``); a pooled backend's sidecar is shared, so the
+    rewrite pass never does.
     """
-    return scrub_agent_denied_env(
+    view = scrub_agent_denied_env(
         {
             k: v
             for k, v in {**os.environ, **_configured_agent_env()}.items()
             if not (is_secret_env_key(k) or is_credential_env_key(k))
         }
     )
+    return with_session_env(view, session_env) if session_env else view
+
+
+def credential_shaped_env_key(key: str) -> bool:
+    """Whether the env KEY *key* names a credential.
+
+    The one shared answer, ``config.sections_agent_env.AGENT_ENV_CREDENTIAL_CLASS``,
+    on the name split at punctuation and camelCase (``encryptionKey`` reads as
+    ``ENCRYPTION_KEY``), plus the gateway's own credential prefixes.
+    """
+    from kiro_crew.config.sections_agent_env import AGENT_ENV_CREDENTIAL_CLASS
+
+    normal = _NON_ALNUM.sub("_", _CAMEL_BOUNDARY.sub("_", key)).upper()
+    if is_secret_env_key(normal) or is_credential_env_key(normal):
+        return True
+    return bool(AGENT_ENV_CREDENTIAL_CLASS.search(normal))
+
+
+def session_env_overlay(session_env: Mapping[str, str] | None) -> dict[str, str]:
+    """The part of one session's extra env a placeholder may read, names folded.
+
+    A session env is the one source here no operator wrote: a cron job's or a
+    broker's values ride in it, a provider key among them. So a name is kept only
+    when ``agent.env`` would accept it (``agent_env_refusal``: no credential, no
+    name Kiro Crew, the sandbox or the launch owns, such as ``PATH``,
+    ``KIROCREW_*`` or a harness home like ``CODEX_HOME``, which the launch sets
+    after this env), it is not credential-shaped once split at camelCase
+    (:func:`credential_shaped_env_key`) and the agent scrub does not remove it
+    (``agent_env_scrub_removes``). Any other name stays a miss against the
+    session and resolves from the gateway as before. Names only: a credential
+    inside a value (``postgres://u:pw@...``) is not caught, as for ``agent.env``.
+    """
+    from kiro_crew.config.sections_agent_env import agent_env_refusal, agent_env_scrub_removes
+
+    fold = str.upper if _ENV_NAMES_CASE_INSENSITIVE else str
+    own = {
+        fold(k): v
+        for k, v in (session_env or {}).items()
+        if isinstance(k, str)
+        and isinstance(v, str)
+        and agent_env_refusal(k) is None
+        and not credential_shaped_env_key(k)
+        and not agent_env_scrub_removes(k)
+    }
+    return scrub_agent_denied_env(own)
+
+
+def with_session_env(
+    view: Mapping[str, str], session_env: Mapping[str, str] | None
+) -> dict[str, str]:
+    """*view* with :func:`session_env_overlay` of *session_env* laid over it.
+
+    In memory, so a caller that already holds the gateway view pays no second read.
+    """
+    return {**view, **session_env_overlay(session_env)}
 
 
 def _configured_agent_env() -> dict[str, str]:
@@ -317,11 +382,13 @@ def _expand_env_map(
     notes: _RewritePassNotes | None = None,
     server: str | None = None,
     logged: set[tuple[str | None, str]] | None = None,
+    session_env: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Expand placeholders in string values only; non-str values pass through
     (both readers ``str()``-coerce them identically, keeping the PoolKey hash
-    coherent). The source view is built once for the whole map."""
-    source = _placeholder_source_env()
+    coherent). The source view is built once for the whole map, with
+    *session_env* as :func:`_placeholder_source_env` takes it."""
+    source = _placeholder_source_env(session_env)
     return {
         k: (
             _expand_env_placeholders(v, notes=notes, source=source, server=server, logged=logged)

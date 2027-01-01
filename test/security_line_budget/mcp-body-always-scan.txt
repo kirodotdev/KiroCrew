@@ -1,0 +1,2 @@
++5
+A listed MCP body field over the 20 KiB scan limit is judged for a hard credential with the credential pass run in full (always_scan), so a chat seam opened with redaction off cannot stand the refusal down.

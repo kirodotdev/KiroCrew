@@ -627,11 +627,13 @@ fi
 trap 'rm -rf "$TMP"' EXIT INT TERM
 
 # ── Free space ───────────────────────────────────────────────────────────────
-# Stop before the first download when a disk cannot hold the least an install
-# writes: the venv (~350 MiB) and the managed Python (~110 MiB) beside the data
-# home, uv and the wheel in the temp directory. A directory df cannot report on
-# is not checked. _free_mb DIR prints the free MiB on DIR's filesystem, or
-# nothing; _require_free_mb DIR MB HINT stops when that is under MB.
+# Stop before the first download when a disk cannot hold what an install writes:
+# the venv with the engine in it (~1100 MiB), the managed Python and pip's cache
+# (~110 MiB each) in the home folder, and uv, the wheel and pip's downloads
+# (~400 MiB) in the temp directory. Both are often on one disk, so the first
+# number has room for the two together. A directory df cannot report on is not
+# checked. _free_mb DIR prints the free MiB on DIR's filesystem, or nothing;
+# _require_free_mb DIR MB HINT stops when that is under MB.
 _free_mb() {
   df -Pk "$1" 2>/dev/null | awk 'NR == 2 && $4 ~ /^[0-9]+$/ { print int($4 / 1024) }'
 }
@@ -645,8 +647,8 @@ _require_free_mb() {
 _SPACE_DIR="${KIROCREW_HOME:-$HOME/.kiro/crew}"
 _SPACE_DIR="${KIROCREW_VENV:-${_SPACE_DIR%/}-venv}"
 until [ -d "$_SPACE_DIR" ]; do _SPACE_DIR="$(dirname -- "$_SPACE_DIR")"; done
-_require_free_mb "$_SPACE_DIR" 500 ""
-_require_free_mb "${TMP%/*}" 100 " (or point TMPDIR at a disk with room)"
+_require_free_mb "$_SPACE_DIR" 1800 ""
+_require_free_mb "${TMP%/*}" 400 " (or point TMPDIR at a disk with room)"
 
 # Kiro Crew needs Python >=3.12 at runtime -- that is what every release
 # artifact bundles and the only version CI tests, and older published wheels'
@@ -1180,6 +1182,18 @@ _add_memory_index_extra() {
     echo "Note: no memory-index wheel for this host; recall keeps reading every memory." >&2
   fi
 }
+# _drop_backup <new tree> <old tree or "">: remove the old install only once the new one is
+# on disk, so a power cut soon after leaves one that works. A failed sync keeps both.
+_drop_backup() {
+  if "$1/bin/python" -I -c 'import os, sys, pathlib
+try: from kiro_crew.apps.tree_sync import sync_tree
+except ImportError: sync_tree = lambda _: os.sync()  # an older release
+sync_tree(pathlib.Path(sys.argv[1]))' "$1" >/dev/null 2>&1; then
+    if [ -n "$2" ]; then rm -rf "$2" 2>/dev/null || true; fi
+  else
+    echo "WARNING: $1 could not be confirmed on disk (a disk error?).${2:+ The previous install is kept at $2.}" >&2
+  fi
+}
 if command -v pipx >/dev/null 2>&1; then
   echo "Installing with pipx ..."
   # `pipx install --force` over an EXISTING kirocrew venv is not transactional
@@ -1263,11 +1277,9 @@ if command -v pipx >/dev/null 2>&1; then
     fi
     err "installing the wheel with pipx failed."
   fi
-  if [ -n "$_PIPX_VENV_BACKUP" ] && [ -d "$_PIPX_VENV_BACKUP" ]; then
-    rm -rf "$_PIPX_VENV_BACKUP" 2>/dev/null || true
-  fi
   # `pipx install --force` rebuilt the venv, so the extra is added every run.
   _add_memory_index_extra pipx runpip "$_PIPX_PKG"
+  if [ -n "$_PIPX_VENV" ]; then _drop_backup "$_PIPX_VENV" "$_PIPX_VENV_BACKUP"; fi
   # The transaction is complete; let a waiting installer run proceed. (On
   # every failure path above, `err` exits and the kernel drops the lock.)
   if [ -n "$_PIPX_VENV" ]; then exec 9>&-; fi
@@ -1476,16 +1488,10 @@ print(",".join(named))
     fi
     err "installing the wheel into $VENV failed. Re-run this installer to complete the install; until then the previous 'kirocrew' command may be unusable."
   fi
-  # A zero exit from pip is not proof the install is usable: a pip that reports
-  # success but lands a venv with no importable `kiro_crew` and no
-  # `bin/kirocrew` console script (observed in the field as a rebuilt venv
-  # holding only pip) would otherwise be COMMITTED here -- the rollback
-  # disarmed and the pre-rebuild backup, the one working copy left, deleted --
-  # leaving a dangling ~/.local/bin/kirocrew and a service that will not start.
-  # Verify the rebuilt venv the same way install.sh verifies its own before
-  # committing, while the rollback is STILL armed, so a bad rebuild restores
-  # the previous install instead of destroying it. `-I` isolates the import
-  # from an inherited PYTHONPATH, as every other interpreter call here does.
+  # A zero exit from pip is not proof the install is usable: a rebuilt venv holding only
+  # pip was observed in the field. Verify it as install.sh does, while the rollback is
+  # STILL armed, so a bad rebuild restores the previous install instead of deleting the
+  # one working copy. `-I` isolates the import from an inherited PYTHONPATH.
   if [ ! -x "$VENV/bin/kirocrew" ] || ! "$VENV/bin/python" -I -c 'import kiro_crew' >/dev/null 2>&1; then
     if [ -n "$_VENV_BACKUP" ] && [ -d "$_VENV_BACKUP" ]; then
       _venv_restore_after_failure \
@@ -1514,9 +1520,7 @@ print(",".join(named))
     "$VENV/bin/python" -I -m kiro_crew.extras --python "$VENV/bin/python" \
       "$_PREV_TREE" "$VENV" 2>/dev/null || true
   fi
-  if [ -n "$_VENV_BACKUP" ] && [ -d "$_VENV_BACKUP" ]; then
-    rm -rf "$_VENV_BACKUP" 2>/dev/null || true
-  fi
+  _drop_backup "$VENV" "$_VENV_BACKUP"
   # Venv tree is fully built and born non-group-writable; restore the caller's
   # umask so the launcher symlinks below follow it.
   umask "$_KC_PREV_UMASK"

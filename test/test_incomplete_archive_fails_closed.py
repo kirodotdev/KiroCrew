@@ -29,6 +29,11 @@ from kiro_crew import history as history_mod
 from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.history_projection import TranscriptReadProjection
 
+#: The stamp of a segment long past retention and the moment a sweep judges it by: whole even
+#: seconds after 1980, which a volume keeping two-second stamps from 1980 on stores unchanged.
+_OLD = 946684800
+_CUTOFF = _OLD + 2
+
 
 class _Log:
     """The two members `read_rotated_messages` reads off the log."""
@@ -56,8 +61,7 @@ def _fixture(tmp_path: Path, key: str = "slot-a") -> tuple[Any, list[Path]]:
     stem = history_mod._safe_key(key) + history_mod.ARCHIVE_SEGMENT_DELIMITER
     a = _segment(adir, stem, "20260101-000000", [{"role": "user", "content": "old-1"}])
     b = _segment(adir, stem, "20260101-000100", [{"role": "user", "content": "old-2"}])
-    proj = TranscriptReadProjection.__new__(TranscriptReadProjection)
-    proj._log = _Log(tmp_path)  # type: ignore[attr-defined]
+    proj = TranscriptReadProjection(_Log(tmp_path))  # type: ignore[arg-type]
     return proj, [a, b]
 
 
@@ -132,8 +136,7 @@ def test_a_damaged_header_raises_rather_than_dropping_its_rows(tmp_path: Path) -
     bad = adir / f"{stem}20260101-000100.jsonl"
     bad.write_text('{not json\n{"role": "user", "content": "old-2"}\n', encoding="utf-8")
 
-    proj = TranscriptReadProjection.__new__(TranscriptReadProjection)
-    proj._log = _Log(tmp_path)  # type: ignore[attr-defined]
+    proj = TranscriptReadProjection(_Log(tmp_path))  # type: ignore[arg-type]
     with pytest.raises(OSError):
         _read(proj)
 
@@ -162,8 +165,7 @@ def test_a_damaged_row_raises_rather_than_dropping_it(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    proj = TranscriptReadProjection.__new__(TranscriptReadProjection)
-    proj._log = _Log(tmp_path)  # type: ignore[attr-defined]
+    proj = TranscriptReadProjection(_Log(tmp_path))  # type: ignore[arg-type]
     with pytest.raises(OSError):
         _read(proj)
 
@@ -184,8 +186,7 @@ def test_a_non_rotate_archive_reason_is_still_a_plain_skip(tmp_path: Path) -> No
         encoding="utf-8",
     )
 
-    proj = TranscriptReadProjection.__new__(TranscriptReadProjection)
-    proj._log = _Log(tmp_path)  # type: ignore[attr-defined]
+    proj = TranscriptReadProjection(_Log(tmp_path))  # type: ignore[arg-type]
     assert [r["content"] for r in _read(proj)] == ["old-1"]
 
 
@@ -332,8 +333,7 @@ def test_the_mid_rotation_probe_raises_instead_of_answering_false(
         def _rebuild_tab_id_index(self) -> None:  # pragma: no cover - index is preset
             pass
 
-    proj = TranscriptReadProjection.__new__(TranscriptReadProjection)
-    proj._log = _ChainLog(tmp_path)  # type: ignore[attr-defined]
+    proj = TranscriptReadProjection(_ChainLog(tmp_path))  # type: ignore[arg-type]
     adir = tmp_path / "archive"
     adir.mkdir()
     real_listdir = os.listdir
@@ -360,8 +360,7 @@ def _proj_for(tmp_path: Path, key: str = "slot-a") -> tuple[Any, Path, str]:
     adir = Path(history_mod._archive_dir(Path(tmp_path)))
     adir.mkdir(parents=True, exist_ok=True)
     stem = history_mod._safe_key(key) + history_mod.ARCHIVE_SEGMENT_DELIMITER
-    proj = TranscriptReadProjection.__new__(TranscriptReadProjection)
-    proj._log = _Log(tmp_path)  # type: ignore[attr-defined]
+    proj = TranscriptReadProjection(_Log(tmp_path))  # type: ignore[arg-type]
     return proj, adir, stem
 
 
@@ -437,7 +436,7 @@ def _bad_header_segment(base, bad):
         "chat-1", ['{"role": "user", "content": "hi"}\n'], "rotate", base, retain=True
     )
     path.write_bytes(_BAD_HEADERS[bad] + path.read_bytes().split(b"\n", 1)[1])
-    os.utime(path, (0, 0))
+    os.utime(path, (_OLD, _OLD))
     return path
 
 
@@ -449,7 +448,7 @@ def test_a_segment_whose_header_is_damaged_is_not_swept(tmp_path, monkeypatch, b
     damaged = _bad_header_segment(tmp_path, bad)
     rows = damaged.read_bytes()
     valid = history_files._archive_lines("chat-2", ['{"role": "user"}\n'], "rotate", tmp_path)
-    os.utime(valid, (0, 0))
+    os.utime(valid, (_OLD, _OLD))
 
     monkeypatch.setattr(history_files, "_last_cleanup", 0.0)
     assert history_files._cleanup_old_archives(retention_days=7, base=tmp_path) == 1
@@ -462,7 +461,7 @@ def test_a_header_damaged_after_the_sweep_listed_it_keeps_its_segment(tmp_path, 
     from kiro_crew.history_archive_text import remove_expired_segments
 
     path = _bad_header_segment(tmp_path, bad)
-    assert remove_expired_segments(tmp_path, {"chat-1": [path]}, 1.0) == 0
+    assert remove_expired_segments(tmp_path, {"chat-1": [path]}, _CUTOFF) == 0
     assert path.exists()
 
 
@@ -509,13 +508,15 @@ def test_a_read_in_another_process_keeps_retentions_note(tmp_path, monkeypatch):
     log = history_mod.ConversationLog(base_dir=tmp_path)
     log.append("chat-1", "user", "newer")
     segment = _archive_lines("chat-1", ['{"role": "user", "content": "old"}\n'], "rotate", tmp_path)
-    os.utime(segment, (0, 0))
+    os.utime(segment, (_OLD, _OLD))
     removed: list[int] = []
     waits_or_ended = threading.Event()
 
     def run_sweep() -> None:
         try:
-            removed.append(archive.remove_expired_segments(tmp_path, {"chat-1": [segment]}, 1.0))
+            removed.append(
+                archive.remove_expired_segments(tmp_path, {"chat-1": [segment]}, _CUTOFF)
+            )
         finally:
             waits_or_ended.set()
 
@@ -625,7 +626,7 @@ def test_a_record_lock_that_cannot_be_had_stops_no_caller(tmp_path, monkeypatch,
     log = history_mod.ConversationLog(base_dir=tmp_path)
     log.append("chat-1", "user", "newer")
     segment = _archive_lines("chat-1", ['{"role": "user", "content": "old"}\n'], "rotate", tmp_path)
-    os.utime(segment, (0, 0))
+    os.utime(segment, (_OLD, _OLD))
     if act == "delete":
         log.read_messages_chained_full("chat-1")  # records the segment
 
@@ -637,7 +638,7 @@ def test_a_record_lock_that_cannot_be_had_stops_no_caller(tmp_path, monkeypatch,
         rows = log.read_messages_chained_full("chat-1")
         assert [r["content"] for r in rows] == ["old", "newer"]
     elif act == "sweep":
-        assert archive.remove_expired_segments(tmp_path, {"chat-1": [segment]}, 1.0) == 0
+        assert archive.remove_expired_segments(tmp_path, {"chat-1": [segment]}, _CUTOFF) == 0
         assert segment.exists()
     else:
         record = archive._record_file(tmp_path, "chat-1")
@@ -656,7 +657,7 @@ def _recorded_segments_due(base: Path) -> list[Path]:
     for n in range(3):
         row = json.dumps({"role": "user", "content": f"old {n}"}) + "\n"
         due.append(_archive_lines("chat-1", [row], "rotate", base))
-        os.utime(due[-1], (0, 0))
+        os.utime(due[-1], (_OLD, _OLD))
     log.read_messages_chained_full("chat-1")
     return due
 
@@ -670,7 +671,7 @@ def test_a_sweep_reads_a_chats_record_once_for_all_its_segments(tmp_path, monkey
     real = archive.recorded_rows
     monkeypatch.setattr(archive, "recorded_rows", lambda *a: (reads.append(a[1]), real(*a))[1])
     monkeypatch.setattr(archive, "_lost", lambda *_a: pytest.fail("looked at every segment"))
-    assert archive.remove_expired_segments(tmp_path, {"chat-1": due}, 1.0) == 3
+    assert archive.remove_expired_segments(tmp_path, {"chat-1": due}, _CUTOFF) == 3
     assert len(reads) == 2  # before the first segment is judged, and before they go
 
 
@@ -688,7 +689,7 @@ def test_a_segment_whose_recorded_rows_changed_under_the_sweep_stays(tmp_path, m
         return judge(path, recorded)
 
     monkeypatch.setattr(archive, "_judge_segment", judged)
-    assert archive.remove_expired_segments(tmp_path, {"chat-1": due}, 1.0) == 2
+    assert archive.remove_expired_segments(tmp_path, {"chat-1": due}, _CUTOFF) == 2
     assert [p.exists() for p in due] == [True, False, False]
 
 
@@ -697,8 +698,8 @@ def test_a_segment_a_save_retained_after_the_sweep_listed_it_stays(tmp_path):
 
     due = _recorded_segments_due(tmp_path)
     archive.retain_segments(tmp_path, "chat-1", due[:1])
-    os.utime(due[0], (0, 0))  # a coarse file clock: the new header looks no younger
-    assert archive.remove_expired_segments(tmp_path, {"chat-1": due}, 1.0) == 2
+    os.utime(due[0], (_OLD, _OLD))  # a coarse file clock: the new header looks no younger
+    assert archive.remove_expired_segments(tmp_path, {"chat-1": due}, _CUTOFF) == 2
     assert [p.exists() for p in due] == [True, False, False]
 
 
@@ -711,8 +712,8 @@ def _chat_whose_sensitive_segment_expired(base: Path) -> history_mod.Conversatio
     log.append("chat-1", "user", "newer")
     row = json.dumps({"role": "tool", "content": next(iter(_SENSITIVE_TOOL_PATTERNS))}) + "\n"
     segment = _archive_lines("chat-1", [row], "rotate", base)
-    os.utime(segment, (0, 0))
-    assert remove_expired_segments(base, {"chat-1": [segment]}, 1.0) == 1
+    os.utime(segment, (_OLD, _OLD))
+    assert remove_expired_segments(base, {"chat-1": [segment]}, _CUTOFF) == 1
     return log
 
 

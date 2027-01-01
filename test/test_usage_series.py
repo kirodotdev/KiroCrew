@@ -426,19 +426,20 @@ class TestLoadRows:
         _write_shard(shard_dir, _day(), [_record(_stamp())])
         real_shard_rows = rows_mod._shard_rows
 
-        def unreadable_yesterday(path, budget, channel_of=None):
+        def unreadable_yesterday(path, budget, *rest):
             if path.stem == _day(yesterday):
                 raise OSError("simulated unreadable shard")
-            return real_shard_rows(path, budget, channel_of)
+            return real_shard_rows(path, budget, *rest)
 
         monkeypatch.setattr(rows_mod, "_shard_rows", unreadable_yesterday)
 
         scan = load_rows()
 
-        # Yesterday's rows are lost, so "complete" cannot reach past it even
-        # though the day before it was read whole; three days back is refused.
+        # Yesterday's rows are lost, and a shard named in another zone can hold
+        # rows of the two days after its name, so no day reads as complete;
+        # three days back is refused.
         assert (len(scan.rows), scan.dropped) == (2, 2)
-        assert scan.complete_from == _day()
+        assert scan.complete_from is None
 
     def test_complete_from_is_none_when_the_cap_trips_inside_the_newest_shard(
         self, tmp_path, monkeypatch
@@ -479,7 +480,7 @@ class TestLoadRows:
         monkeypatch.setattr(rows_mod, "_Row", _CountedRow)
         _write_shard(shard_dir, _day(), [_record(_stamp(), credits=float(c)) for c in range(1, 11)])
 
-        kept, refused = rows_mod._shard_rows(shard_dir / f"{_day()}.jsonl", 3)
+        kept, refused, _lost = rows_mod._shard_rows(shard_dir / f"{_day()}.jsonl", 3)
 
         assert ([r.credits for r in kept], refused) == ([8.0, 9.0, 10.0], 7)
         assert peak == 4, f"{peak} rows were live at once for a budget of 3"

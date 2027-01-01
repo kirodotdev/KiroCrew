@@ -418,8 +418,12 @@ async def handle_registry_install(request: web.Request) -> web.Response:
     """POST /api/apps/registry/install — install an app from the registry.
 
     Clones the repo, runs the install script, and registers the app.
-    This can take a while so the response includes a log of what happened.
+    This can take a while so the response includes a log of what happened. Over an
+    installed app it is an update, which can wait for a yes to what the new version
+    adds (``update_ask``): the request then carries ``permissionsConsent``.
     """
+    # Local: it would otherwise become a name the routes facade serves.
+    from kiro_crew.apps import update_ask
     from kiro_crew.dashboard.handlers._shared import (
         body_not_object_error,
         require_owner_dashboard_request,
@@ -457,7 +461,8 @@ async def handle_registry_install(request: web.Request) -> web.Response:
 
         try:
             if was_installed:
-                result = await _reinstall_from_registry(name, name)
+                with update_ask.asking(body.get("permissionsConsent")):
+                    result = await _reinstall_from_registry(name, name)
             else:
                 # The card's `grantsConsent` only narrows what the resolved row's card lists.
                 result = await install_from_registry(
@@ -494,6 +499,20 @@ async def handle_registry_install(request: web.Request) -> web.Response:
                 resources=name,
                 error=result.get("error", ""),
             )
+            if result.get("code") == update_ask.ASK_CODE:
+                return web.json_response(
+                    {
+                        "ok": False,
+                        "name": name,
+                        "error": result.get("error", ""),
+                        "code": "app_update_adds_permissions",
+                        "log": result.get("log", ""),
+                        "version": result["version"],
+                        "added": result["added"],
+                        "consent": result["consent"],
+                    },
+                    status=409,
+                )
             return web.json_response(result, status=400)
 
         may_run = await _app_may_run_after_install(result["name"])
@@ -563,6 +582,8 @@ async def handle_registry_install_stream(request: web.Request) -> web.StreamResp
     The original ``/api/apps/registry/install`` endpoint is unchanged —
     CLI and other callers are not affected.
     """
+    # Local: it would otherwise become a name the routes facade serves.
+    from kiro_crew.apps import update_ask
     from kiro_crew.dashboard.handlers._shared import (
         body_not_object_error,
         require_owner_dashboard_request,
@@ -680,7 +701,8 @@ async def handle_registry_install_stream(request: web.Request) -> web.StreamResp
 
             try:
                 if was_installed:
-                    r = await _reinstall_from_registry(name, name, log_lines=streaming_log)
+                    with update_ask.asking(body.get("permissionsConsent")):
+                        r = await _reinstall_from_registry(name, name, log_lines=streaming_log)
                 else:
                     r = await install_from_registry(
                         name,

@@ -32,7 +32,9 @@ times after Slack's wait; otherwise it ends reads of that method for the pass.
 The other method continues, and the next pass waits as long as Slack asked and
 never starts right after the last. A reconnect after a
 short-lived session waits, twice as long each time up to a cap, and every
-reconnect opens a new client (:meth:`SocketFeed._new_client` says why).
+reconnect opens a new client (:meth:`SocketFeed._new_client` says why). A link
+that goes a minute without Slack's hello reads unreachable on the Bots page
+(:mod:`kirocrew_channel_slack.status`).
 """
 
 from __future__ import annotations
@@ -57,6 +59,7 @@ from slack_sdk.web import WebClient
 from kirocrew_channel_kit.files import file_rows
 from kirocrew_channel_kit.owner import open_state, read_state
 from kirocrew_channel_slack.names import Names, user_label
+from kirocrew_channel_slack.status import UNREACHABLE, UNREACHABLE_AFTER_S
 
 #: Message subtypes that are a person (or bot) saying something new. Edits,
 #: deletes, joins and the like are not delivered.
@@ -370,6 +373,10 @@ class SocketFeed:
         #: reason). The reason is Slack's own ``disconnect`` reason, or an error's
         #: type and errno, never a message text.
         self._drop: tuple[str, str] | None = None
+        #: When Slack's hello went missing: set at a start and by the first reconnect
+        #: of an outage, cleared by each hello. A bare float, so the threads that set
+        #: it take no lock and do no I/O; the server's status task reads it.
+        self.down_since: float | None = None
         self._socket_args = (app_token, web)
         #: Socket errors seen, and when the next traceback may be logged.
         self._socket_errors, self._trace_due = 0, 0.0
@@ -463,6 +470,9 @@ class SocketFeed:
         is twice the last, up to :data:`RECONNECT_CAP_S`; after one that lasted
         there is none. One log line for each.
         """
+        if self.down_since is None:
+            # Before the wait and the attempt, either of which can last minutes.
+            self.down_since = self._clock()
         lived = self._clock() - self._opened_at
         short = lived < SHORT_SESSION_S
         self._wait = min(max(self._wait * 2, RECONNECT_FIRST_S), RECONNECT_CAP_S) if short else 0.0
@@ -483,14 +493,21 @@ class SocketFeed:
         attempt.start()
         attempt.join()
 
-    def _open(self) -> None:
-        new, failed = self._new_client(), ""
+    def _connect(self, client: _Client) -> str:
+        """Connect *client*: "" once it is up, else the error Slack or the socket
+        gave, logged. The watch tries again after a failure, waiting longer."""
         try:
-            new.connect()
+            client.connect()
         except Exception as exc:  # noqa: BLE001 - the next attempt waits longer
             error = exc.response.get("error") if isinstance(exc, SlackApiError) else None
             failed = str(error or type(exc).__name__)
             self.log("socket_connect_failed", error=failed)
+            return failed
+        return ""
+
+    def _open(self) -> None:
+        new = self._new_client()
+        failed = self._connect(new)
         self._opened_at = self._clock()
         with self._lock:
             # The old one is closed only once the new one is up, so a connection
@@ -498,6 +515,9 @@ class SocketFeed:
             up = new.is_connected() and not self._halt.is_set()
             if up:
                 self.client, new = new, self.client
+            elif self.client.is_connected():
+                # The replacement Slack asked for failed; the old session still serves.
+                self.down_since = None
         new.close()
         # An error the old client met while it was closed says nothing about the
         # new session; a connect that failed is why the next reconnect comes.
@@ -661,6 +681,8 @@ class SocketFeed:
             return
         if kind != "hello":
             return
+        # Slack's own word that this connection works.
+        self.down_since = None
         # Taken here, on the hello: a live message this connection brings may be
         # journaled before the backfill thread reads its marks.
         hello_at = time.time()
@@ -1188,10 +1210,32 @@ class SocketFeed:
             self._rows.append(r)
             self._keys[r["key"]] = None
 
+    def link_state(self) -> str:
+        """What the Bots page says of the link: :data:`UNREACHABLE` once Slack's hello
+        has been missing for :data:`UNREACHABLE_AFTER_S`, else ""."""
+        since = self.down_since
+        late = since is not None and self._clock() - since >= UNREACHABLE_AFTER_S
+        # A session Slack asked to replace serves until it closes.
+        return UNREACHABLE if late and not self.client.is_connected() else ""
+
     def start(self) -> None:
         if not self._socket_args[0]:
             return
-        self.client.connect()
+        # No hello yet: a first connect that never gets one reads unreachable too.
+        self.down_since = self._clock()
+        # On a thread that ends with the attempt, as each reconnect's: an error the
+        # connect meets must not stay on the caller's thread, which the server reuses.
+        failed: list[str] = []
+        attempt = threading.Thread(
+            target=lambda: failed.append(self._connect(self.client)),
+            name="slack-connect",
+            daemon=True,
+        )
+        attempt.start()
+        attempt.join()
+        if failed and failed[0]:
+            # The server keeps running: the watch tries again, as after a failed connect.
+            self._drop = ("connect_failed", failed[0])
         self._opened_at = self._clock()
         threading.Thread(target=self._watch, name="slack-reconnect", daemon=True).start()
 

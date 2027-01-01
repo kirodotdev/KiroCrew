@@ -263,6 +263,39 @@ def _compose_call_meta_provider() -> None:
 _NO_LOOKUP = object()
 
 
+def _edition_shares_now(server: str) -> bool:
+    """The edition's ``mcp_share_now(server)``, ``True`` for ``"share"``.
+
+    Inline, on the loop, like ``mcp_call_meta``: the edition answers from what it holds.
+    A provider that was never composed, or one without the hook, shares, as before. A
+    hook that raises or answers anything else runs the server per chat, where the
+    chat's own sandbox and sign-in apply.
+    """
+    hook = getattr(_CALL_META_PROVIDER, "mcp_share_now", None)
+    if not callable(hook):
+        return True
+    try:
+        answer = hook(server)
+    except Exception as exc:  # noqa: BLE001 -- runs the server per chat instead
+        answer = f"raised {type(exc).__name__}"
+    if answer not in ("share", "per_chat"):
+        logger.warning("mcp-gateway: mcp_share_now(%r): %r; running it per chat", server, answer)
+        return False
+    return answer == "share"
+
+
+def _declares_vault_reference(server: str) -> bool:
+    """An env of *server* may hold ``secret://``, which only the gateway resolves. BLOCKING.
+
+    A read that missed a declaration answers yes: the gateway can serve either kind.
+    """
+    from kiro_crew.config.paths import kiro_agents_dir, mate_agents_dir
+    from kiro_crew.mcp_gateway.folder_use import read_declarations, roots_observed
+
+    read = read_declarations(kiro_agents_dir(), mate_agents_dir())
+    return not read.complete or read.some_unparsed or roots_observed(server, read.vault)
+
+
 def _edition_call_meta(server: str, session_key: str, command_args_hash: str, env_hash: str) -> Any:
     """The edition's ``params._meta`` keys for a ``tools/call`` to *server* (``mcp_call_meta``).
 

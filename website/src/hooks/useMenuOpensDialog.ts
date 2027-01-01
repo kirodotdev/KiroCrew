@@ -4,6 +4,7 @@
 // trap moves focus into a dialog, and this hook keeps the closing menu from
 // pulling focus back out of it.
 import { useCallback, useRef, type SyntheticEvent } from 'react'
+import { isTouchDevice } from '../utils/isTouchDevice'
 
 /**
  * Hand focus from a closing Radix menu (DropdownMenu / ContextMenu) to the
@@ -50,6 +51,10 @@ import { useCallback, useRef, type SyntheticEvent } from 'react'
  *   - `openLayer(() => setDialog(…))` from the item's `onSelect` for a dialog
  *     or picker; `armSkipRestore()` for a layer that mounts in the same commit
  *     and grabs focus on its own next frame.
+ *   - `openField(() => setEditing(true))` for a row that opens a text field. It is
+ *     `openLayer`, but on a touch device the field opens at once: an iPhone shows
+ *     its keyboard only for a focus inside the tap, and a touch menu is non-modal
+ *     (`DropdownMenu`), so there is no trap to wait for.
  *   - `disarm()` when the caller knows no suppression can be pending, as a
  *     guard against a menu dismissed without firing `onCloseAutoFocus`.
  *
@@ -72,6 +77,12 @@ export function useMenuOpensDialog() {
     armedRef.current = true
     setTimeout(open, 0)
   }, [])
+
+  const openField = useCallback((open: () => void) => {
+    if (!isTouchDevice()) return openLayer(open)
+    armedRef.current = true
+    open()
+  }, [openLayer])
 
   const onCloseAutoFocus = useCallback((e: Event): boolean => {
     if (!armedRef.current) return false
@@ -98,5 +109,5 @@ export function useMenuOpensDialog() {
     opener.focus({ preventScroll: true })
   }, [])
 
-  return { rememberOpener, armSkipRestore, openLayer, onCloseAutoFocus, disarm, returnFocus, onDialogCloseAutoFocus, openerRef }
+  return { rememberOpener, armSkipRestore, openLayer, openField, onCloseAutoFocus, disarm, returnFocus, onDialogCloseAutoFocus, openerRef }
 }

@@ -69,6 +69,8 @@ vi.mock('../utils/clipboard', () => ({ copyToClipboard: vi.fn() }))
 
 import { api } from '../api/client'
 import { copyToClipboard } from '../utils/clipboard'
+import { SETTINGS_REGISTRY } from './commandPalette/settingsRegistry.gen'
+import { scoreSettingEntry } from './commandPalette/settingsSearchCore'
 import { TailnetMobileCard } from './TailnetMobileCard'
 
 const mockApi = api as unknown as Record<string, ReturnType<typeof vi.fn>>
@@ -110,6 +112,16 @@ async function mount(d: TailnetMobileData | null = data()) {
   if (d) await screen.findByText(/Phone access|Use this on your phone/)
   return r
 }
+
+describe('TailnetMobileCard — Settings search', () => {
+  it.each<TailnetMobileStep>(['install', 'ready'])('is found as "Phone access" and its entry lands on the %s card', async (step) => {
+    const entry = SETTINGS_REGISTRY.find(e => e.id === 'instances.phone-access')!
+    expect(entry.tab).toBe('instances')
+    expect(scoreSettingEntry('phone access', entry)).not.toBeNull()
+    const { container } = await mount(data({ step }))
+    expect(container.querySelector(`[data-setting-id="${entry.settingId}"]`)).toHaveTextContent(/phone/i)
+  })
+})
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -589,7 +601,9 @@ describe('TailnetMobileCard — mutating actions', () => {
     mockApi.tailnetMobilePublish.mockResolvedValue({ ok: true, detail: '' })
     mockApi.tailnetMobileQr.mockResolvedValue(qrPayload())
     await mount(data({ step: 'publish' }))
-    mockApi.tailnetMobile.mockResolvedValue(data())
+    mockApi.tailnetMobile
+      .mockResolvedValueOnce(data({ step: 'publish' }))
+      .mockResolvedValue(data())
 
     fireEvent.click(screen.getByRole('button', { name: /Set up & show QR/ }))
 
@@ -642,6 +656,21 @@ describe('TailnetMobileCard — mutating actions', () => {
     expect(mockApi.restartGateway.mock.calls).toEqual([[{ keepTab: true }]])
   })
 
+  it('reads back the step a live-applied setup produced and needs no restart', async () => {
+    mockApi.tailnetMobilePublish.mockResolvedValue({ ok: true, detail: '' })
+    mockApi.tailnetMobileQr.mockResolvedValue(qrPayload())
+    await mount(data({ step: 'trust_off' }))
+    mockApi.tailnetMobile
+      .mockResolvedValueOnce(data({ step: 'publish' }))
+      .mockResolvedValue(data())
+
+    fireEvent.click(screen.getByRole('button', { name: /Set up & show QR/ }))
+
+    expect(await screen.findByAltText('QR code linking to this dashboard')).toBeInTheDocument()
+    expect(mockApi.tailnetMobilePublish).toHaveBeenCalledTimes(1)
+    expect(mockApi.restartGateway).not.toHaveBeenCalled()
+  })
+
   it('migrates an already-ready user to persistent access before showing a QR', async () => {
     mockApi.tailnetMobileConfigure.mockResolvedValue({
       restart_required: true,
@@ -670,6 +699,10 @@ describe('TailnetMobileCard — mutating actions', () => {
     mockApi.tailnetMobileQr.mockResolvedValue(qrPayload())
     await mount(data({ step: 'restart_gateway' }))
     mockApi.tailnetMobile
+      // Read back after the live-applied setup, then re-checked before restarting.
+      .mockResolvedValueOnce(data({
+        step: 'restart_gateway',
+      }))
       .mockResolvedValueOnce(data({
         step: 'restart_gateway',
       }))

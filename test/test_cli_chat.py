@@ -1,6 +1,7 @@
 """Regression tests for interrupting CLI chat."""
 
 import asyncio
+import io
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -46,6 +47,48 @@ async def test_cancelled_turn_shuts_down_provider(monkeypatch) -> None:
         await cli_chat._chat("hello", None)
 
     provider.shutdown.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_the_start_text_names_the_folder_the_agent_works_in(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    provider = _patch_provider(monkeypatch)
+    provider.cwd = ""
+    given = {}
+    root = [tmp_path / "first"]
+
+    def build(*_args, **kwargs):
+        given.update(kwargs)
+        return provider
+
+    async def start(*_args, **_kwargs):
+        root[0] = tmp_path / "mounted during the start"
+
+    provider.start = AsyncMock(side_effect=start)
+    monkeypatch.setattr(cli_chat, "build_provider_factory", lambda _config: build)
+    monkeypatch.setattr(cli_chat, "_session_work_dir", lambda key: root[0] / key)
+    monkeypatch.setattr("builtins.input", MagicMock(side_effect=EOFError))
+
+    await cli_chat._chat(None, None)
+
+    provider.start.assert_awaited_once()
+    assert given["cwd"] == str(tmp_path / "first" / "cli_chat")
+    assert f"Working directory: {given['cwd']}\n" in capsys.readouterr().out
+
+
+@pytest.mark.asyncio
+async def test_an_ascii_terminal_shows_the_started_agents_folder_with_escapes(monkeypatch) -> None:
+    provider = _patch_provider(monkeypatch)
+    provider.cwd = "/work/caf\u00e9/cli_chat"
+    monkeypatch.setattr("builtins.input", MagicMock(side_effect=EOFError))
+    raw = io.BytesIO()
+    screen = io.TextIOWrapper(raw, encoding="ascii", errors="replace", write_through=True)
+    monkeypatch.setattr("sys.stdout", screen)
+
+    await cli_chat._chat(None, None)
+
+    assert b"Working directory: /work/caf\\xe9/cli_chat" in raw.getvalue()
 
 
 @pytest.mark.asyncio

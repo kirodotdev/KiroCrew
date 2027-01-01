@@ -1,6 +1,6 @@
 /**
  * What waits on the person on their other crews (`GET /api/notifications/inbox` of each
- * connected crew, read through the hub's owner-only proxy), as items of this bell's list.
+ * connected crew, read as `remoteInboxWire.ts` says), as items of this bell's list.
  * Pure; the polls are `useRemoteInbox` and the answers `RemoteInboxAnswer`.
  *
  * Every field comes from another machine, so each is checked here before anything draws
@@ -13,8 +13,9 @@ import type { NotificationInboxServerItem } from '../../api/client/notifications
 import type { Notification } from '../../types'
 import { dispatchIsCommandShaped } from '../../app-sdk/protocol/dispatchShape'
 
-/** The crew an item comes from, by its row in Settings > Remote Crew. */
-export interface RemoteCrew { id: string; name: string }
+/** The crew an item comes from, by its row in Settings > Remote Crew, or for a relay Crew
+ *  (`relay`) by its endpoint ID, which names its tab in this window. */
+export interface RemoteCrew { id: string; name: string; relay?: true }
 
 export interface RemoteInboxItem {
   id: string
@@ -33,6 +34,7 @@ export interface RemoteApproval {
   tool_input: string
   tool_purpose: string
   session_allow?: string
+  safety_flagged?: string
 }
 
 export interface RemoteWait {
@@ -135,6 +137,7 @@ export function remoteItem(crew: RemoteCrew, raw: unknown): RemoteInboxItem | nu
     // A wait that names no request is only its chat's to show.
     if (Object.keys(a).length) wait.approval = {
       tool: text(a.tool), tool_purpose: text(a.tool_purpose), ...(text(a.session_allow) ? { session_allow: text(a.session_allow) } : {}),
+      ...(text(a.safety_flagged) ? { safety_flagged: text(a.safety_flagged) } : {}),
       tool_input: typeof input === 'string' ? input : input === undefined || input === null ? '' : JSON.stringify(input, null, 2),
     }
     if (answerable && payload.origin === 'native' && chat && text(item.request_id) && text(item.request_mid)) {
@@ -153,6 +156,8 @@ export function remoteItem(crew: RemoteCrew, raw: unknown): RemoteInboxItem | nu
         wait.answer = { via: 'chat', slot: chat, answers: text(item.options_ts), form: 'bare', workItem: { id: text(work.item_id), title: text(work.title) } }
         if (wait.dismissId && text(item.options_ts)) wait.dismissIds.push(`options:${chat}:${text(item.options_ts)}`)
       }
+      // The desktop app sends no answer that names no wait: its chat could have closed since.
+      if (crew.relay && wait.answer?.via === 'chat' && !wait.answer.answers) wait.answer = null
       if (!sendsAsWritten(questions, !work.item_id) || isRedacted(text(work.title))) wait.answer = null
     }
   } else if (what === 'choice') {

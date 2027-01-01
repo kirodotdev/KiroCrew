@@ -19,12 +19,16 @@ def _forget_config_history_failure(_floor_monkeypatch):
     A copy that could not be kept is remembered until one is written, and the bell for
     it rings once per run of failures. A test that makes a copy fail would otherwise
     leave the warning, or a bell that already rang, to every later test on the worker.
+
+    ``raising=False`` lets the tests of that module run, and fail on what they assert,
+    against a source tree without these two names.
     """
     history = sys.modules.get("kiro_crew.config.config_history")
     if history is not None:
         _floor_monkeypatch.setattr(history, "_failure", None)
         _floor_monkeypatch.setattr(history, "_failed_at", 0.0)
         _floor_monkeypatch.setattr(history, "_writes_land", False)
+        _floor_monkeypatch.setattr(history, "_newest_at", 0.0, raising=False)
     missing = sys.modules.get("kiro_crew.config.bots_missing")
     if missing is not None:
         for name, start in (

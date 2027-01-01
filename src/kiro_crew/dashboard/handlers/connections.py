@@ -998,6 +998,11 @@ async def api_connections_disconnect(request: web.Request) -> web.Response:
     denied = await _require_owner(request, "connections.disconnect")
     if denied is not None:
         return denied
+    # The sign-in is kept for a project an open chat still works in.
+    from kiro_crew.dashboard.slot_ownership import hold_for_every_chat
+
+    if (held := await hold_for_every_chat(request)) is not None:
+        return held
 
     parsed = await _mint_request(request)
     if isinstance(parsed, web.Response):
@@ -1068,6 +1073,11 @@ async def api_connections_disconnect(request: web.Request) -> web.Response:
     except Exception as exc:  # noqa: BLE001 -- reported as a survivor, never skipped
         logger.warning("PAT cleanup failed for %s (%s)", slug, type(exc).__name__)
         surviving.append(_ACCESS_TOKEN_LABEL)
+    if token_removed or _ACCESS_TOKEN_LABEL in surviving:
+        # An open chat's engine still sends the token it started with.
+        from kiro_crew.dashboard.handlers.connections_access_token import drop_from_open_chats
+
+        await drop_from_open_chats(request)
 
     # A bare enqueue: SEL is warmed at gateway startup (sel.warm_sel_singleton).
     sel().log_api_access(
@@ -1098,6 +1108,10 @@ async def api_connections_disconnect(request: web.Request) -> web.Response:
             },
             status=502,
         )
+    from kiro_crew.apps import permissions_waiting_note
+
+    # The bell may ask for an approval that needed this sign-in.
+    await permissions_waiting_note.settle(request.app.get("state"))
     crew_held = crew_result is not None and bool(crew_result.get("removed"))
     # The native census is hidden only while Crew owns this Connection, as on the
     # card; a pair left over from a flag now off says nothing about the native grant.
@@ -1214,7 +1228,7 @@ async def api_connections_premint(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "preminting": slugs})
 
 
-# ── Operator-registered OAuth clients (Settings → Connections) ─────────
+# ── Operator-registered OAuth clients (Settings → Connections & MCP) ─────────
 #
 # Three routes over one record per pre-registered provider. The record has two
 # halves with different custody: the PUBLIC client id lives in ``config.json``
@@ -1280,7 +1294,7 @@ def _client_not_configured_error(provider: Provider) -> str:
         missing.append("Client ID")
     if view["confidential"] and not view["client_secret_set"]:
         missing.append("Client secret")
-    error = "this provider needs an OAuth app configured under Settings → Connections"
+    error = "this provider needs an OAuth app configured under Settings → Connections & MCP"
     return f"{error} (missing: {' and '.join(missing)})" if missing else error
 
 

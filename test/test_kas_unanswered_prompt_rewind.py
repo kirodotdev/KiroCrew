@@ -209,7 +209,7 @@ _NOTICE = {"type": "text", "text": "[JOB NOTIFICATION] A background job you star
 
 def _owe_a_job_notice() -> None:
     """A job ended during a turn that then failed: KAS cleared its notice unread."""
-    held_job_notices.note_held(_SID, "notify-job-j1", "j1", _NOTICE["text"])
+    held_job_notices.note_held(_SID, "notify-job-j1", _NOTICE["text"])
     held_job_notices.note_turn_end(_SID, held_job_notices.STOP_FAILED)
     held_job_notices.note_cleared(_SID, ["notify-job-j1"])
 
@@ -266,6 +266,19 @@ async def test_a_refused_revert_raises() -> None:
 
     with pytest.raises(AcpError, match="keeps the failed prompt"):
         await handle.discard_unanswered_prompt()
+
+
+@pytest.mark.asyncio
+async def test_no_rewind_while_a_background_jobs_turn_waits_to_be_read() -> None:
+    """Rewound to before the prompt, the history would lose the job's turn too, which the
+    engine refuses while it runs. The caller is told that the prompt stays."""
+    handle, runtime = _make([([_row_assigned("row-1")], None, _THROTTLE)])
+    await _throttled_prompt(handle)
+    handle._agent_turn_start = _info("turn_start", turnStart=True)
+
+    with pytest.raises(AcpError):
+        await handle.discard_unanswered_prompt()
+    assert [method for method, _ in runtime.requests] == [METHOD_PROMPT]
 
 
 @pytest.mark.asyncio

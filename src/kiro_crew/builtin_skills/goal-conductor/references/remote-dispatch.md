@@ -86,9 +86,8 @@ it; after a restart it is refused `crew_target_not_dispatched`, and nothing can
 bind it to an item afterwards. One bound to an open item of yours stays
 drivable across restarts while that item is open, so dispatch work you will
 drive for long with `work_item=`. A session lost that way can still be used and
-closed by the person from that crew's own window. Closing a remote item ends its
-worker's Trust and records its session as pending close (`close_pending` on
-the row). In an owner turn the session is closed for you once its crew is
+closed by the person from that crew's own window. Closing a remote item records
+its worker's session as pending close (`close_pending` on the row). In an owner turn the session is closed for you once its crew is
 connected. On a patrol wake it is closed only once its worker is idle and
 reported `done`; otherwise `session_close(crew=)` it in the next owner turn.
 `session_read_message(crew=)` takes `since` like the local read: pass the
@@ -101,7 +100,18 @@ it again to retry. A remote row adds `worker_instance_id`, `crew_state`,
 **Reports reach you by a pull.** The hub pulls every report the worker filed
 since the last pull from each open remote item's crew, in order, and files each
 as an ordinary report, so
-`accept_eval.py`, `accept` and `close` work as for a local item. Your
+`accept_eval.py`, `accept` and `close` work as for a local item, with one
+exception: `accept_eval` reading your ledger (no `items` document) does not
+judge a `file` or `git_commit` bar of an item bound to a crew, or unbound with
+a last report a crew filed (`received_at`) and a crew as its newest retired
+binding, because its path may be on a crew's machine and this hub can only
+check its own disk. It lists that item under `skipped`, with a reason
+naming the crew:
+read what the worker did on that crew (`session_read_message(crew=)`, in an
+owner turn) and record the verdict yourself, or give the item a bar this hub
+can check, such as `pr_checks`, and run `accept_eval` again. A document you hand the
+evaluator yourself has no row to say the item is remote, so leave such an
+item out of it. Your
 work-ledger patrol pulls once per tick, before it reads the ledger, with no
 model turn, so a remote `done`, `blocked`, `question` or `reply` wakes you at
 the next tick like a local one; a `work_ledger_read` pulls too. Nothing pulls
@@ -116,7 +126,7 @@ worker's session for what you missed. A remote worker's `deliverables` reach the
 item on the pull that files its report and wake you as a local worker's do. A path row that carries
 `worker_instance_id` is a file on that crew's machine, not this one: tell the
 person which crew holds it and the path. A path row without it is on this
-machine. Hand a link over as it is. When you leave Trust, a remote worker's grant ends only at the next pull; with no patrol running it lasts until it expires (default 6 h) or the session closes.
+machine. Hand a link over as it is.
 
 **Follow-ups use `reply`.** To ask a finished worker something, keep its item
 open, `session_send` the question with `steer: true` in an owner turn, and tell it to answer with

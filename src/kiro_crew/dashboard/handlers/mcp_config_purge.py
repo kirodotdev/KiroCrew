@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Collection
 from pathlib import Path
+from typing import Any
 
 from kiro_crew.config.paths import kiro_agents_dir
 from kiro_crew.dashboard.handlers.mcp_config_entries import (
@@ -62,6 +63,7 @@ async def _forget_owner_servers(names: list[str]) -> None:
     except Exception:  # noqa: BLE001 -- the removal itself already landed
         logger.warning("could not forget owner MCP servers %s", sorted(names), exc_info=True)
         return
+    await crew_oauth.cancel_owner_sign_ins(dropped)
     await crew_oauth.forget_owner_grants(dropped)
 
 
@@ -127,8 +129,12 @@ def _preflight_change_keys(
 
 
 def _purge_server_config(
-    name: str, *, scopes: Collection[str] | None = None, preferred: PreflightKeys | None = None
-) -> dict[str, str]:
+    name: str,
+    *,
+    scopes: Collection[str] | None = None,
+    preferred: PreflightKeys | None = None,
+    actions: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Remove a server's config from every scope + rendered agent file.
 
     The config-side half of an uninstall, factored out so the normal
@@ -140,7 +146,8 @@ def _purge_server_config(
     MCP file lock, which is what makes each store's read and write one unit:
     nothing a dashboard writer adds, removes or re-aliases can land between them,
     and the file's other entries go back exactly as read. Returns the per-scope
-    action labels for the response outcome.
+    action labels for the response outcome. A caller that passes its own ``actions``
+    finds the scopes already done in it when a later file cannot be written.
 
     ``scopes`` restricts the purge to the named scopes -- the same labels this
     returns, which are also :func:`_load_mcp_json_by_source`'s keys, so a caller
@@ -166,7 +173,7 @@ def _purge_server_config(
     def _pref(label: str) -> str | None:
         return preferred.get(label) if preferred is not None else None
 
-    actions: dict[str, str] = {}
+    actions = {} if actions is None else actions
     if scopes is None or SCOPE_KIROCREW in scopes:
         actions[SCOPE_KIROCREW] = _remove_kirocrew_entry(name, preferred=_pref(SCOPE_KIROCREW))
     if scopes is None or SCOPE_KIRO_GLOBAL in scopes:
@@ -210,6 +217,7 @@ def _scrub_preregistered_oauth_copies(slug: str) -> dict[str, str]:
         projected_provider_for_server,
         strip_preregistered_oauth_client,
     )
+    from kiro_crew.mcp_file_save import read_mcp_text
 
     actions: dict[str, str] = {}
     targets: list[tuple[str, Path]] = [
@@ -223,7 +231,7 @@ def _scrub_preregistered_oauth_copies(slug: str) -> dict[str, str]:
         # still hold the retired secret. A scope that is absent is clean; one
         # that exists but cannot be read is a failure the caller surfaces.
         try:
-            data = loads_user_json(path.read_text(encoding="utf-8"))
+            data = loads_user_json(read_mcp_text(path), blank_ok=True)
         except FileNotFoundError:
             actions[label] = "noop"
             continue

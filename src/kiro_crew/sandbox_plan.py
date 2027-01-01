@@ -249,6 +249,9 @@ class PlanHost:
     #: Emitted only, never checked against an exception, window or carve-out, for the
     #: same reason as the targets: the person's project folder must stay writable.
     project_ancestor_guards: tuple[str, ...] = ()
+    #: Seatbelt only: the project folder itself (as given and resolved) when it is one of
+    #: those guards, taken out of :attr:`project_ancestor_guards`. Emitted the same way.
+    project_root_guards: tuple[str, ...] = ()
     #: The resolved Bot records that gate an approval (the Bot-move ledger and the
     #: revoked-approvals record), sealed read-only.
     mate_ledger_targets: tuple[str, ...] = ()
@@ -496,11 +499,11 @@ class ConfinementPlan:
     exec_cwd: str = ""
     #: :attr:`PlanHost.config_file_display`. Always empty on the Seatbelt plan.
     config_file_display: str = ""
-    #: :attr:`PlanHost.denied_socket_patterns`, which Seatbelt renders as
-    #: ``network-outbound`` denies. Always empty on the namespace plan.
+    #: :attr:`PlanHost.denied_socket_patterns` plus, on ``strict`` with no ssh forward,
+    #: :data:`LAUNCHD_SSH_AGENT`: Seatbelt ``network-outbound`` denies. Empty on the namespace plan.
     denied_socket_patterns: tuple[str, ...] = ()
-    #: :attr:`PlanHost.sealed_socket_patterns`, which Seatbelt renders as
-    #: ``file-write*`` and ``file-link`` denies. Always empty on the namespace plan.
+    #: :attr:`PlanHost.sealed_socket_patterns` plus the same entry: Seatbelt ``file-write*``
+    #: and ``file-link`` denies. Always empty on the namespace plan.
     sealed_socket_patterns: tuple[str, ...] = ()
     #: The operator's read-only directories (:func:`operator_readonly_layer`). Both
     #: renderers apply this layer BEFORE every crew rule, so a crew mask, seal or
@@ -515,6 +518,9 @@ class ConfinementPlan:
     #: path-based rule. On Linux a bind mount moves with its directory, and the parents
     #: the agent could rename are pinned through ``runtime_ancestor_guards`` instead.
     operator_ancestor_guards: tuple[str, ...] = ()
+    #: Seatbelt only: :attr:`PlanHost.project_root_guards`, denied only the unlink half of
+    #: a write, so a rename is refused while ``access(W_OK)`` on the project still passes.
+    project_root_guards: tuple[str, ...] = ()
     #: :attr:`PlanHost.mask_parent_pins`, which the namespace launcher binds over
     #: themselves after every mask. Always empty on the Seatbelt plan.
     mask_parent_pins: tuple[str, ...] = ()
@@ -641,6 +647,8 @@ MCS_SOCKETS_BUT_SSH_AGENT = (
     r"^/(private/)?tmp/mcs-([^a/][^/]*|a([^g/][^/]*)?|ag([^e/][^/]*)?"
     r"|age([^n/][^/]*)?|agen([^t/][^/]*)?|agent[^/]+)?\.sock$"
 )
+#: The launchd ssh agent's socket and its folder: denied and sealed on ``strict`` with no forward.
+LAUNCHD_SSH_AGENT = r"^/(private/)?(tmp|var/run)/com\.apple\.launchd\.[^/]*(/Listeners)?$"
 _TUNNEL_SIDECAR_SOCKET_LEAF = r"/tunnel-sidecar-[^/]*\.sock$"
 _ERE_SPECIALS = frozenset(".[]()*+?{}|^$\\")
 
@@ -1286,18 +1294,6 @@ def _visible_lifts(path: str, visible: tuple[str, ...], cwd: str) -> tuple[str, 
     return tuple(v for v in visible if hidden_path_contains_visible_path(path, (v,), cwd))
 
 
-def carveout_candidates(request: SandboxRequest) -> tuple[str, ...]:
-    """The ``extra_writable_dirs`` spellings the plan validates, for the host to probe.
-
-    The namespace plan folds crew-home alias spellings and validates the folded
-    spelling, so the host probes that one; the Seatbelt plan validates them as given.
-    """
-    if request.backend == BACKEND_NAMESPACE:
-        aliases = request.crew_home_aliases
-        return tuple(fold_crew_home_alias(path, aliases) for path in request.extra_writable_dirs)
-    return tuple(request.extra_writable_dirs)
-
-
 def plan_confinement(request: SandboxRequest, host: PlanHost) -> ConfinementPlan:
     """Decide what *request* masks, seals and re-opens on *host*.
 
@@ -1765,6 +1761,7 @@ def _seatbelt_plan(
             Mask(path=target, origin="caller", exposed=carved, exposed_ancestors=carved_ancestors)
         )
     hide_ssh = tier == "strict"
+    launchd = (LAUNCHD_SSH_AGENT,) if hide_ssh and not request.forward_ssh_auth_sock else ()
     ssh_dir = os.path.join(home, ".ssh")
     runtime_parents = list(host.voice_runtime_parents)
     # A caller mask is a path rule here, so renaming a directory above it would reach the
@@ -1845,6 +1842,7 @@ def _seatbelt_plan(
         runtime_ancestor_guards=tuple(
             dict.fromkeys((*ancestor_guards, *host.project_ancestor_guards))
         ),
+        project_root_guards=host.project_root_guards,
         files=tuple(store_files),
         expose=tuple((path, os.path.basename(path)) for path in sorted(expose_abs)),
         windows=tuple(dict.fromkeys([*windows_for, *caller_windows])),
@@ -1864,8 +1862,8 @@ def _seatbelt_plan(
         refusals=tuple(
             window_refusals + caller_window_refusals + carveout_refusals + operator_refusals
         ),
-        denied_socket_patterns=host.denied_socket_patterns,
-        sealed_socket_patterns=host.sealed_socket_patterns,
+        denied_socket_patterns=host.denied_socket_patterns + launchd,
+        sealed_socket_patterns=host.sealed_socket_patterns + launchd,
         operator_readonly=tuple(operator_readonly),
         operator_writable=tuple(operator_writable),
         app_data_open=tuple(d for d in operator_writable if d in host.app_data_dirs),

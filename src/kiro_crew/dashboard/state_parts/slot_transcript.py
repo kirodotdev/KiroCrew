@@ -28,12 +28,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.config.loader import resolve_effective_agent
 from kiro_crew.constants import OPTIONS_RE_LINE
-from kiro_crew.dashboard.slot_row_memo import ROW_MEMO
+from kiro_crew.dashboard.slot_row_memo import ROW_MEMO, RowSummary, summarize_rows
 from kiro_crew.dashboard.state_parts.source_links import (
     _budgeted_source_links,
     _project_source_links,
@@ -120,6 +121,17 @@ def _on_event_loop() -> bool:
 #: not) or renders a card whose answer channel is already gone (server retired,
 #: client did not). Widening coverage is a data edit here.
 _QUESTION_RETIRING_ROLES = frozenset({"user"})
+
+
+def answers_decision_card(meta: dict | None) -> bool:
+    """Whether a row with *meta* is a decision card's answer, which retires no question.
+
+    Mirrors the frontend's ``answersDecisionCard`` (``utils/decisionCardAnswer.ts``).
+    """
+    # circular import: chat_utils_injected_rows imports through state.
+    from kiro_crew.dashboard.chat_utils_injected_rows import DECISION_CARD_ID_META_KEY
+
+    return bool((meta or {}).get(DECISION_CARD_ID_META_KEY))
 
 
 #: Roles that carry an inbound PROMPT -- the rows that ask this session to do
@@ -313,6 +325,10 @@ def init_transcript_fields(self: _ChatSlot) -> None:
     # the next save can append its new rows instead of rewriting the file.
     # None: the next save rewrites.
     self._append_basis = None
+    from kiro_crew.dashboard.late_results import SlotResults  # circular: reads through state
+
+    # The saved tool rows whose calls had not ended, and what the file still lacks of them.
+    self._late_results = SlotResults()
     # Hashes of kept foreign lines already logged, so a re-scan stays quiet.
     self._foreign_reported = frozenset()
     # Set by rewind/regenerate after they TRUNCATE the window. While set,
@@ -354,11 +370,13 @@ def live_choice(self: _ChatSlot) -> str:
     thinking reads as the list reads it.
     """
     from kiro_crew.dashboard.chat_utils_injected_rows import TRANSIENT_RETRY_KIND
+    from kiro_crew.dashboard.cut_turn import cut_turn_end, offered_above_cut
     from kiro_crew.dashboard.slot_projection import summary_rows
     from kiro_crew.dashboard.slot_row_memo import summarize_rows
 
+    rows = summary_rows(self)
     summary = summarize_rows(
-        summary_rows(self),
+        rows,
         transient_roles=_TRANSIENT_ROLES,
         redact=_redact,
         parse_options=_parse_options,
@@ -367,7 +385,9 @@ def live_choice(self: _ChatSlot) -> str:
         last_message_preview=lambda text: "",
         retry_kind=TRANSIENT_RETRY_KIND,
     )
-    return summary.options_ts if summary.has_options else ""
+    if not summary.has_options or offered_above_cut(rows, cut_turn_end(rows), summary.options_ts):
+        return ""
+    return summary.options_ts
 
 
 def append(
@@ -381,7 +401,6 @@ def append(
     broadcast_user: bool = False,
     meta: dict | None = None,
     mint_mid: bool = True,
-    note_participant: bool = True,
     retires_questions: bool = True,
 ) -> dict[str, Any]:
     # A durable row ends the segment a permission request held open, so the
@@ -420,23 +439,28 @@ def append(
     #
     # Gated on *broadcast*, which is what separates a live append from a
     # REPLAY: `channel_slots._rebuild_window` (transcript rotation recovery),
-    # `chat_fork` and `session_transfer` all re-append historical rows with
-    # `broadcast=False`. Replaying an old row says nothing about the question
-    # asked a moment ago, and clearing on it would retire a live card's status
-    # — and broadcast the retirement — for a message sent hours earlier.
+    # `chat_fork`, `chat_api.resume` and `session_transfer` all re-append
+    # historical rows with `broadcast=False`. Replaying an old row says nothing
+    # about the question asked a moment ago, and clearing on it would retire a
+    # live card's status — and broadcast the retirement — for a message sent
+    # hours earlier.
     #
     # BLOCKING records are left alone either way: nothing a turn-consuming row
     # can do resolves a parked wait, so clearing one would report the agent as
     # working while its tool call is still stuck on the answer. Those are
     # owned by the round-trip in request_question, which retires its own entry
     # on every exit.
-    # A row another session's agent sent (``retires_questions=False``) is not that
-    # answer: the chat's own question stays open for its own person or agent.
+    #
+    # A decision card's answer is not that next message either: it answers its own
+    # card, so the question stays open for the person (``answers_decision_card``).
+    # Nor is a row another session's agent sent (``retires_questions=False``): the
+    # chat's own question stays open for its own person or agent.
     if (
         role in _QUESTION_RETIRING_ROLES
         and broadcast
         and retires_questions
         and self._question_pending
+        and not answers_decision_card(meta)
     ):
         retired = [cid for cid, rec in self._question_pending.items() if not rec.get("blocking")]
         self._question_pending = {
@@ -495,11 +519,8 @@ def append(
         # Shared Crew: a live user row written by a request handler names
         # that request's server-derived author unless it already names one.
         meta = with_request_author(meta)
-        # The row's author, if a person, joins the session's participants. A
-        # resume replaying stored rows live passes ``note_participant=False``:
-        # reopening a session is not writing in it.
-        if note_participant:
-            note_author(self, meta)
+        # The row's author, if a person, joins the session's participants.
+        note_author(self, meta)
     if self._turn_out_of_memory and mint_mid and role != "queued":
         # A webhook message opened this turn: no memory pass may read what it writes. A
         # message only waiting behind the turn (``queued``) belongs to its own turn.
@@ -597,10 +618,11 @@ def append(
     #  * the wire-only roles — `chunk` is one streamed token, `done` and
     #    `streaming` are markers — none of which is ever persisted, and
     #  * `broadcast`, which is what separates a live append from a REPLAY
-    #    (`channel_slots._rebuild_window`, `chat_fork`, `session_transfer`
-    #    all re-append historical rows with broadcast=False). Recording a
-    #    replay would stamp a member as active just now for a message sent
-    #    hours ago and reorder the roster on a rotation recovery.
+    #    (`channel_slots._rebuild_window`, `chat_fork`, `chat_api.resume`,
+    #    `session_transfer` all re-append historical rows with
+    #    broadcast=False). Recording a replay would stamp a member as active
+    #    just now for a message sent hours ago and reorder the roster on a
+    #    rotation recovery or a reopened thread.
     #
     # Notably NOT shared: `role != "user" or broadcast_user` and
     # `_has_reader`. A user row IS the event the roster's recency exists to
@@ -628,8 +650,10 @@ def append(
 
 def _fold_head(self: _ChatSlot, excess: int) -> None:
     """Drop the oldest *excess* window rows, crediting the saved ones to the frozen prefix."""
-    from kiro_crew.dashboard import deferred_approvals  # circular: reads through state
+    # circular: both read through state
+    from kiro_crew.dashboard import deferred_approvals, late_results
 
+    late_results.note_folded(self, self.messages[:excess])
     if deferred_approvals.first_open_row(self, excess) < excess:
         # What the card asks and which mode may answer it are read off its row, so the card
         # goes with the row.
@@ -829,6 +853,22 @@ def sidebar_messages(self: _ChatSlot) -> list[dict[str, Any]]:
     if self.window_pending:
         return self._lazy_tail or []
     return self.messages
+
+
+def summary_of(rows: Sequence[Any]) -> RowSummary:
+    """What a session list says about *rows*, the end of a transcript no slot holds yet."""
+    from kiro_crew.dashboard.chat_utils import TRANSIENT_RETRY_KIND
+
+    return summarize_rows(
+        rows,
+        transient_roles=_TRANSIENT_ROLES,
+        redact=_redact,
+        parse_options=_parse_options,
+        strip_options=_strip_options,
+        is_system_notice=is_system_notice,
+        last_message_preview=_last_message_preview,
+        retry_kind=TRANSIENT_RETRY_KIND,
+    )
 
 
 def to_dict(

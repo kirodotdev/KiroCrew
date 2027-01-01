@@ -478,15 +478,25 @@ def _ensure_unbound_session_workspace(path: str | Path | None) -> None:
     never created here; it is logged so the failure that follows is
     attributable. Every error is swallowed: this is a guard in
     front of the existing start path, never a new way for it to fail.
+
+    A session starting here first takes back a reclaim an earlier run's
+    shutdown deferred (``session_work_dir.take_back_deferred_reclaim``), so the
+    hourly retry never removes the directory under this one.
     """
     if not path:
         return
     candidate = Path(path)
     try:
+        from kiro_crew.session_work_dir import (
+            _is_disposable_dir_name,
+            mark_run_dir,
+            take_back_deferred_reclaim,
+        )
+
+        take_back_deferred_reclaim(candidate)
         if candidate.is_dir():
             return
         from kiro_crew.config.loader_locations import workspace_root
-        from kiro_crew.session_work_dir import _is_disposable_dir_name, mark_run_dir
 
         root = Path(os.path.realpath(workspace_root(create=False)))
         parent = Path(os.path.realpath(candidate.parent))
@@ -674,22 +684,35 @@ async def _kas_custom_agents(
     remote: dict[str, Any] = (
         {} if getattr(self, "_remote_workspace", None) is None else {"remote_workspace": True}
     )
-    extras = await self._harness.session_extras(
-        agent,
-        work_dir=getattr(self, "_work_dir", None),
-        mcp_gateway_overlay=self._mcp_gateway_overlay,
-        member_dispatch=member_dispatch,
-        crew_panel=crew_panel,
-        session_key=session_key,
-        # What the engine announced, and what Crew knows from its version alone.
-        engine_features=kas_engine_features.advertised(getattr(self, "_agent_capabilities", {}))
-        | kas_engine_features.harness_version_features(self._harness),
-        session_cwd=session_cwd,
-        ssh_auth_sock_forwarded=getattr(self, "_ssh_auth_sock_forwarded", False),
-        governance_app=governance_app,
-        **worker,
-        **remote,
+    # The tier the running process was wrapped at, for the share scope of a harness that
+    # takes it (``takes_sandbox_tier``); every other host's call is unchanged.
+    tier: dict[str, Any] = (
+        {"sandbox_tier": confinement_mode(self)}
+        if getattr(self._harness, "takes_sandbox_tier", False)
+        else {}
     )
+    from kiro_crew.acp.session_mcp_env_refs import session_env
+
+    # A ${VAR} only this process's own extra env holds is relayed by name, for the
+    # engine to fill from that same env (``kas_agents_mcp_servers``).
+    with session_env(getattr(self, "_extra_env", None)):
+        extras = await self._harness.session_extras(
+            agent,
+            work_dir=getattr(self, "_work_dir", None),
+            mcp_gateway_overlay=self._mcp_gateway_overlay,
+            member_dispatch=member_dispatch,
+            crew_panel=crew_panel,
+            session_key=session_key,
+            # What the engine announced, and what Crew knows from its version alone.
+            engine_features=kas_engine_features.advertised(getattr(self, "_agent_capabilities", {}))
+            | kas_engine_features.harness_version_features(self._harness),
+            session_cwd=session_cwd,
+            ssh_auth_sock_forwarded=getattr(self, "_ssh_auth_sock_forwarded", False),
+            governance_app=governance_app,
+            **worker,
+            **remote,
+            **tier,
+        )
     # Judged HERE, on the payload, so every path that builds one -- session/new
     # and session/load alike -- is covered, and a host that builds none (kiro:
     # ``custom_agents`` is None) never reaches the check.
@@ -925,6 +948,8 @@ async def _mirrored_session_mcp(
     # mounts the unprojected broker stubs this whole method exists to withhold.
     # There is no degraded-but-running option worth having for that class, so the
     # state is made unrepresentable instead of handled.
+    from kiro_crew.mcp_file_save import HalfSaved
+
     mirror = mirror_for(self.acp_backend)
     if mirror is None:
         return None
@@ -939,6 +964,8 @@ async def _mirrored_session_mcp(
             # one agent file rather than two.
             **overlay_project_scope(self.acp_backend, work_dir),
         )
+    except (HalfSaved, BlockingIOError):
+        raise
     except Exception:
         # Same direction as the AcpClient path: an empty set re-declares a stubbed
         # server, where the session-level injection still outranks it, rather than
@@ -1016,7 +1043,14 @@ async def _mirrored_session_mcp(
         snapshot = without_idle_mate_server(snapshot, active_agent, session_key)
         return projection, snapshot, withdrawn, dropped
 
-    projection, ref_spec, withdrawn, spec_dropped = await asyncio.to_thread(_project_and_snapshot)
+    from kiro_crew.acp.session_mcp_env_refs import session_env
+
+    # A server's ${VAR} also resolves from this process's own extra env, which every
+    # session on it shares (the sharing key holds it); to_thread carries the scope.
+    with session_env(getattr(self, "_extra_env", None)):
+        projection, ref_spec, withdrawn, spec_dropped = await asyncio.to_thread(
+            _project_and_snapshot
+        )
     servers = projection.params.get("mcpServers") or []
     if self.acp_backend == ACP_BACKEND_CODEX:
         # circular import: the mirror reads this package.
@@ -1636,6 +1670,7 @@ def _guard_unresolved_mcp_refs(
             backend=self.acp_backend,
             agent=agent or "",
             child_env=self._child_env_names,
+            session_env=getattr(self, "_extra_env", None),
         )
         if env_refs:
             handle.mcp_session_report().record_env_placeholder_refs(env_refs, env_omitted)

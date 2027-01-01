@@ -124,10 +124,11 @@ export function CompactCommandBox({ command, label }: { command: string; label?:
  *  `compact` is the desktop agent panel's card, whose title already says what
  *  the rule protects: the lines start at `It has not run.`, the command's box
  *  has no visible label (its region keeps the name) and is capped at 96 pt.
- *  `className` places the lines in the card that holds them. */
-export function DenyOverrideWarning({ rule, family, detail, command, irreversible, compact = false, className = 'px-3.5 pb-2.5 -mt-1' }: { rule: string; family?: string; detail?: string; command?: string; irreversible: string; compact?: boolean; className?: string }) {
+ *  `className` places the lines in the card that holds them. `quiet` keeps a
+ *  screen reader from reading them by itself while a voice speaks. */
+export function DenyOverrideWarning({ rule, family, detail, command, irreversible, compact = false, quiet = false, className = 'px-3.5 pb-2.5 -mt-1' }: { rule: string; family?: string; detail?: string; command?: string; irreversible: string; compact?: boolean; quiet?: boolean; className?: string }) {
   return (
-    <OverrideScrollBox role="alert" data-testid="deny-override-warning" className={`${className} text-[12px] text-text select-text`}>
+    <OverrideScrollBox role={quiet ? undefined : 'alert'} data-testid="deny-override-warning" className={`${className} text-[12px] text-text select-text`}>
       {irreversible && <HighRiskLine why={irreversible} session />}
       {!compact && (
         <div className="flex items-start gap-1.5 font-medium text-warn">

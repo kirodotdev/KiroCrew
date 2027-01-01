@@ -225,7 +225,7 @@ export function useCrewWorkers(root: string, active: boolean) {
   useCrewWorkersPush(root, active)
   return useQuery({
     queryKey: crewWorkersQueryKey(root),
-    queryFn: () => readCrewWorkers(root),
+    queryFn: ({ signal }) => readCrewWorkers(root, signal),
     enabled: active && !!root,
     refetchInterval: query => (active && !routeNotServed(query.state.error) ? crewWorkersPollMs(root, query.state) : false),
   })
@@ -259,7 +259,7 @@ export function useCrewWorkerSummary(root: string): {
   useCrewWorkersPush(root, true)
   const query = useQuery({
     queryKey: crewWorkersQueryKey(root),
-    queryFn: () => readCrewWorkers(root),
+    queryFn: ({ signal }) => readCrewWorkers(root, signal),
     enabled: !!root,
     refetchInterval: query => (routeNotServed(query.state.error) ? false : crewWorkersPollMs(root, query.state)),
   })

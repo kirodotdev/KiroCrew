@@ -17,6 +17,7 @@ import { effortInForce, effortOffOnAuto, modelSupportsEffort, selectionCapabilit
 import { JEV_ROUTE_MODEL, jevRouteOffered, withJevRoute } from '../lib/jevRoute'
 import { useListboxKeyboard } from '../hooks/useListboxKeyboard'
 import { useDefaultEffort } from '../hooks/useDefaultEffort'
+import { useRereadCapabilitiesWhenServed } from '../hooks/useRereadCapabilitiesWhenServed'
 import { useImeGuard } from '../hooks/useImeGuard'
 import { useScrollEdgesY } from '../hooks/useScrollEdges'
 import { useAppSelector, type AppDispatch, type RootState } from '../store'
@@ -96,9 +97,10 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
     [templatesOnly, agentChoices],
   )
   const agentDD = useFilteredDropdown(pickerChoices, agentRowLabel)
+  useRereadCapabilitiesWhenServed(slotKey, paneSlot?.served_model, paneSlot?.incarnation)
   const selectionCapabilitiesQ = useQuery({
     queryKey: ['slot-selection-capabilities', slotKey],
-    queryFn: () => api.chatSlotSelectionCapabilities(slotKey),
+    queryFn: ({ signal }) => api.chatSlotSelectionCapabilities(slotKey, signal),
     enabled: !!paneSlot && typeof api.chatSlotSelectionCapabilities === 'function',
     // A failure is a standing "could not verify" notice, so a gateway restart or a
     // dropped link is ridden out first (see `retryThroughRestart`).
@@ -216,7 +218,8 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
     selectionCapabilitiesFailed(selectionCapabilitiesQ),
     shownModel,
   )
-  const defaultEffort = useDefaultEffort(provider.capabilities.reasoningEffort)
+  // With none configured, a level the harness chose itself is the default (see ChatPage).
+  const defaultEffort = useDefaultEffort(provider.capabilities.reasoningEffort) || effortCaps?.effort_harness_default || ''
   // What runs, when the model does not offer the slot's level (see ChatPage).
   const ownEffort = paneSlot?.reasoning_effort || legacyCodexEffort(
     paneSlot?.model || '', '', codexPairModels,

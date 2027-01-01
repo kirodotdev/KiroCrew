@@ -97,6 +97,8 @@ def test_config_applier_subscribes_the_activation_callback(monkeypatch):
     monkeypatch.setattr(owner, "_on_channel_config_change", Mock())
     monkeypatch.setattr(owner, "_on_slack_config_change", Mock())
     monkeypatch.setattr(owner, "_on_default_agent_config_change", Mock())
+    owner._approval_mode = None
+    owner._no_dashboard = False
     gateway.GatewayOrchestrator._register_config_appliers(owner)
     assert (
         (
@@ -114,9 +116,10 @@ def test_retention_is_not_imported_on_gateway_boot_and_activation_follows_ready(
         isinstance(node, ast.ImportFrom) and (node.module or "").startswith("kiro_crew.coder")
         for node in ast.walk(boot)
     )
-    source = inspect.getsource(gateway.GatewayOrchestrator.run)
-    assert source.index('print(f"KIROCREW_READY:') < source.index("_start_coder_retention(")
-    assert "_start_coder_retention(live.snapshot() or self._cfg)" in source
+    run = inspect.getsource(gateway.GatewayOrchestrator.run)
+    assert run.index('print(f"KIROCREW_READY:') < run.index("self._start_behind_saved_chats()")
+    behind = inspect.getsource(gateway.GatewayOrchestrator._start_behind_saved_chats)
+    assert "_start_coder_retention(live.snapshot() or self._cfg)" in behind
 
 
 @pytest.mark.asyncio

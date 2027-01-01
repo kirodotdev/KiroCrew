@@ -43,7 +43,7 @@ around it.
 | [Memory](memory-and-learning.md) | Persistent preferences, project context, and learned corrections across sessions, plus per-session persistent / incognito / temporary memory modes |
 | [Task Runner](task-runner.md) | Autonomous multi-step execution from spec files: hand it a task, walk away |
 | [Apps](apps.md) | One app ships in the package, and the App Store has the others: an app you turn on can bring its own pages, agents, skills, and MCP tools |
-| [Connections](connections.md) | MCP servers and OAuth'd services on one page: the curated provider catalogue, adding your own stdio or remote server, what a health badge means, and why a tool's name may differ |
+| [Connections](connections.md) | The services you sign in to: the curated provider catalogue, connecting and disconnecting one, adding your own MCP server beside them, what a health badge means, and why a tool's name may differ |
 | [Dashboard](dashboard.md) | React web UI with multi-session chat, memory management, and live system metrics |
 | [Agent Questions](agent-questions.md) | Let an agent pause mid-turn and ask you a clickable multiple-choice question |
 | [Chat Channels](#chat-channels) | DM-based chat with tool approval on ten messaging platforms; the list and per-channel guides are under [Chat Channels](#chat-channels) below |
@@ -92,7 +92,7 @@ documented by their own in-panel help.
 | Kiro account | Signing in to Kiro and your plan's credit reading; shown when the build offers Kiro sign-in or has a credit reading | [Coming from kiro-cli](coming-from-kiro-cli.md) |
 | General | Language; Controls (touch layout, top bar search, reopen where you left off, trackpad swipe, Command Bar); in the desktop app, whether closing the window keeps the app running or quits it, whether the tray icon shows, and whether minimizing hides the window to the tray; bringing data in from another AI agent, and backing up or restoring Kiro Crew configuration | [Snapshot and restore](snapshot-and-restore.md) |
 | Usage | Sessions, messages and token usage, and WakaTime | — |
-| Agent Harness | Which agent new sessions start | — |
+| Agent Harness | Which agent new chats and each bot run on, and how to set one up | — |
 | Chat | Composer behaviour, queued messages, feature tips, chat or CLI view, session colors | [Feature Tips](feature-tips.md) |
 | Display | Appearance (theme, light or dark, zoom and font), which pages the sidebar lists, terminal, remote editor | — |
 | Voice | Speech-to-text and spoken replies | [Configuration](configuration.md) |
@@ -106,7 +106,7 @@ documented by their own in-panel help.
 | Remote Crew | Additional gateways this dashboard can reach, and phone access | [Remote crew](remote-crew.md) |
 | Privacy | What leaves the host | [Snapshot and restore](snapshot-and-restore.md) |
 | Security | The sandbox, denied commands, and the audit log | [Blocked commands](blocked-commands.md) |
-| Connections | Provider cards, each with its OAuth app when the provider needs a registered client; MCP servers have their own MCP Servers page | [Connections](connections.md) |
+| Connections & MCP | Two pages. **Connections**: the services you sign in to, each with its OAuth app when the provider needs a registered client. **MCP Servers**: the same page as Customize → MCP Servers | [Connections](connections.md) |
 | Secrets | The encrypted credential vault | [Secrets vault](secrets-vault.md) |
 | Developer | A list of pages: Feature Previews (with an optional local-gateway toggle), then logs, metrics, storage and the other developer views | [Dashboard](dashboard.md) |
 | About | Gateway status, version, update channel, check for updates, release notes, and license | [Getting Started](getting-started.md) |

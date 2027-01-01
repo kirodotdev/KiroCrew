@@ -8,7 +8,8 @@ sample); :func:`request` schedules one single-flight :func:`pressure_reclaim` pa
 which:
 
 * collects every live session runtime from the session manager's map, with no skip
-  of persistent or channel sessions (this pass never recycles a session);
+  of persistent or channel sessions (this pass never recycles a session), and every
+  runtime that only a sub-agent's claim holds;
 * walks each runtime's descendants and detached leftovers OFF the loop (those in
   its session and, on Linux, those in its own cgroup scope), never entering a
   protected pid (every runtime, warm-pool spare, companion runtime, in-flight
@@ -108,6 +109,7 @@ class ProcessView:
 
     children: Callable[[int], list[int]]
     cmdline: Callable[[int], bytes]
+    #: What *pid* adds to its tree's size: on Linux its share of shared pages (PSS).
     rss_mb: Callable[[int], float]
     start_id: Callable[[int], str | None]
     #: ``(pid, start_id)`` of each detached leftover, read with the session listing.
@@ -136,7 +138,8 @@ class Member:
     #: The basenames of argv0 and argv1, each cut to 15 bytes as the kernel's ``comm``
     #: is: a script run through its shebang has its own name as ``comm``.
     names: tuple[str, ...]
-    rss_mb: int
+    #: Not rounded: many small shares are summed again when a tree cannot be re-read.
+    rss_mb: float
 
 
 @dataclass(frozen=True)
@@ -191,6 +194,9 @@ class MemoryGuardState:
     seen: dict[int, Seen] = field(default_factory=dict)
     #: Kernel OOM reports still being told, held so the loop keeps them alive.
     oom_tasks: set[asyncio.Task[Any]] = field(default_factory=set)
+    #: Whether the last pass chose a tree or job to stop; None while one runs or
+    #: after one failed. The idle pressure recycle acts only on False.
+    last_found: bool | None = None
 
 
 def _safe_label(raw: bytes) -> str:
@@ -211,6 +217,16 @@ def _rss_mb(pid: int) -> float:
     from kiro_crew.session_pid_rss import _process_mb
 
     return float(_process_mb(pid))
+
+
+def _linux_pss_mb(pid: int) -> float:
+    """*pid*'s proportional set size, or its resident size where that cannot be read.
+
+    A tree's members are summed, and resident pages count a page the members share once
+    in each of them, so a forked tree would read several times what stopping it frees.
+    """
+    kb = platform_compat._proc_pss_kb(pid)
+    return kb / 1024 if kb >= 0 else _rss_mb(pid)
 
 
 #: The variable kiro-cli sets on the commands its shell tool runs and on no MCP server
@@ -375,7 +391,7 @@ def host_view() -> ProcessView | None:
         return ProcessView(
             children=lambda pid: list(child_map.get(pid, ())),
             cmdline=_pid_cmdline,
-            rss_mb=_rss_mb,
+            rss_mb=_linux_pss_mb,
             start_id=platform_compat.get_process_start_id,
             leftovers=lambda root: _linux_leftovers(root, child_map),
             parent_of=platform_compat.parent_pid,
@@ -695,7 +711,7 @@ def _measure(
         heaviest = max(order, key=lambda pid: sizes[pid])
         label = _safe_label(_work_orphan_basename(cmd(heaviest)))
     members = tuple(
-        Member(pid, starts[pid] or "", _comm_names(cmd(pid)), int(sizes[pid])) for pid in order
+        Member(pid, starts[pid] or "", _comm_names(cmd(pid)), sizes[pid]) for pid in order
     )
     return Candidate(
         session_key=key,
@@ -796,12 +812,13 @@ def remember(
     tenants: dict[int, list[str]] | None = None,
     acp_ids: dict[str, str] | None = None,
     items: dict[str, str | None] | None = None,
+    unheld: frozenset[int] = frozenset(),
 ) -> None:
     """Keep every member of *candidates* in ``state.seen``; drop views past their TTL.
 
     *tenants* and *acp_ids* are the pass's :func:`guard_inputs` reading, which
     settles who each member's kill is told to; *items* is each such chat's bound item
-    then (:func:`bound_items`).
+    then (:func:`bound_items`). A tree on an *unheld* engine (``Inputs.unheld``) has no item.
     """
     seen = {pid: item for pid, item in state.seen.items() if now - item.seen_at < SEEN_TTL_SECS}
     for candidate in candidates:
@@ -812,7 +829,8 @@ def remember(
                 acp_ids or {},
             )
         )
-        item = (items or {}).get(told[0]) if len(told) == 1 else None
+        known = len(told) == 1 and candidate.runtime_pid not in unheld
+        item = (items or {}).get(told[0]) if known else None
         for member in candidate.members:
             seen[member.pid] = Seen(member, told, now, item)
     if len(seen) > SEEN_MAX:
@@ -1030,6 +1048,7 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
     loop = asyncio.get_running_loop()
     from kiro_crew import session_memory_guard_hold
 
+    state.last_found = None  # unknown until this pass ends on a verdict
     inputs = await guard_inputs(manager)
     # The loop watchdog's step reads these when this loop is the thing that is silent.
     session_memory_guard_hold.publish(inputs)
@@ -1044,6 +1063,7 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
         relieve = getattr(manager, "memory_guard_job_relief", None)
         if relieve is not None and trigger == "critical":
             if await relieve(_was_low(status, trigger)):
+                state.last_found = True
                 return
         if not state.unsupported_warned:
             state.unsupported_warned = True
@@ -1052,10 +1072,11 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
                 "read tool process trees, so nothing was stopped",
                 status.available_gb,
             )
+        state.last_found = False
         return
     now = time.monotonic()
     items = await loop.run_in_executor(executor, bound_items, manager, candidates, tenants, acp_ids)
-    remember(state, candidates, now, tenants, acp_ids, items)
+    remember(state, candidates, now, tenants, acp_ids, items, inputs.unheld)
     for key in [k for k, at in state.stopped_at.items() if now - at >= COOLDOWN_SECS]:
         del state.stopped_at[key]
     grew_mb: int | None = None
@@ -1067,16 +1088,19 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
             executor, bound_items, manager, again or [], tenants, acp_ids
         )
         items = {**fresh, **items}
-        remember(state, again or [], time.monotonic(), tenants, acp_ids, items)
+        remember(state, again or [], time.monotonic(), tenants, acp_ids, items, inputs.unheld)
         growing = pick_growing(candidates, again or [])
         if growing is None:
+            state.last_found = False
             return  # memory falls, but no Crew tree is the one growing
         chosen, grew_mb = growing
     else:
         picked = pick(candidates, state.stopped_at, now)
         if picked is None:
+            state.last_found = False
             return
         chosen = picked
+    state.last_found = True
     identity = (chosen.root_pid, chosen.root_start)
     can_stop = can_stop_trees()
     first = identity not in state.handled
@@ -1149,5 +1173,6 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
     notice = chat_notice(
         chosen, status, stopped=stopped, can_stop=can_stop, trigger=trigger, rate=rate
     )
-    summary = ledger_summary(chosen, status, trigger, rate) if stopped else None
+    reported = stopped and chosen.runtime_pid not in inputs.unheld
+    summary = ledger_summary(chosen, status, trigger, rate) if reported else None
     callback(sharers[0], notice, summary)
