@@ -23,6 +23,8 @@ from pathlib import Path
 
 import pytest
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 # The behavioral probes below drive the launcher as a real subprocess with
 # /bin/sh shims on PATH, and assert on POSIX-only semantics (O_NOFOLLOW,
 # process-group signals, symlinks). They cannot run on Windows, and need not:
@@ -109,7 +111,7 @@ class TestLauncherInvariants:
             "#!/bin/sh\n"
             f'echo "npm $*" >> "{calls}"\n'
             f'if [ "$1" = config ]; then echo "{own_registry}"; exit 0; fi\n'
-            f'echo 0.1.45; exit {view_rc}\n'
+            f"echo 0.1.45; exit {view_rc}\n"
         )
         npm.chmod(0o755)
         script = (SKILL_DIR / "scripts" / "sim_mirror.py").read_text(encoding="utf-8")
@@ -128,7 +130,11 @@ class TestLauncherInvariants:
         }
         p = subprocess.run(
             [sys.executable, "-X", "utf8", str(probe)],
-            capture_output=True, text=True, encoding="utf-8", timeout=60, env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=FALLBACK_TIMEOUT_SECS,
+            env=env,
         )
         assert p.returncode == 0, p.stderr
         argv = json.loads(p.stdout)
@@ -194,10 +200,10 @@ class TestReviewFindings:
 
         assert udid_re.match("09BE828F-6801-4731-BB13-D4C9747BC358")
         for bad in (
-            "/tmp/service",          # absolute path — the reported traversal
-            "../../etc/passwd",      # relative escape
+            "/tmp/service",  # absolute path — the reported traversal
+            "../../etc/passwd",  # relative escape
             "09be828f-6801-4731-bb13-d4c9747bc358",  # lowercase is not canonical
-            "09BE828F",              # truncated
+            "09BE828F",  # truncated
             "",
         ):
             assert not udid_re.match(bad), bad
@@ -262,7 +268,11 @@ class TestReviewFindings:
             encoding="utf-8",
         )
         p = subprocess.run(
-            [sys.executable, "-X", "utf8", str(probe)], capture_output=True, text=True, encoding="utf-8", timeout=60
+            [sys.executable, "-X", "utf8", str(probe)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
         )
         assert p.returncode == 1
         assert "Traceback" not in p.stderr
@@ -321,16 +331,29 @@ class TestReviewFindings:
             "PATH": f"{shim_dir}:{os.environ.get('PATH', '')}",
         }
         p = subprocess.run(
-            [sys.executable, "-X", "utf8", str(SKILL_DIR / "scripts" / "sim_mirror.py"),
-             "stop", "--device", udid],
-            capture_output=True, text=True, encoding="utf-8", timeout=120, env=env,
+            [
+                sys.executable,
+                "-X",
+                "utf8",
+                str(SKILL_DIR / "scripts" / "sim_mirror.py"),
+                "stop",
+                "--device",
+                udid,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=120,
+            env=env,
         )
         assert p.returncode == 0, p.stderr
         result = json.loads(p.stdout)["stopped"][0]
         assert result["tracked"] is True
         assert result["killed"] is False
         assert not (state / f"{udid}.pid").exists(), "stale pidfile should be dropped"
-        assert not calls.exists(), f"stale pidfile must not invoke: {calls.read_text() if calls.exists() else ''}"
+        assert (
+            not calls.exists()
+        ), f"stale pidfile must not invoke: {calls.read_text() if calls.exists() else ''}"
 
     def test_mirror_spawn_survives_a_missing_npx(self, launcher: str) -> None:
         """Popen bypasses sh()'s conversion, so a missing npx (no Node) would
@@ -361,9 +384,9 @@ class TestReviewFindings:
         shim_dir.mkdir()
         xcrun = shim_dir / "xcrun"
         xcrun.write_text(
-            '#!/bin/sh\n'
+            "#!/bin/sh\n"
             'echo "Failed to open a connection to CoreSimulatorService" >&2\n'
-            'exit 164\n'
+            "exit 164\n"
         )
         xcrun.chmod(0o755)
 
@@ -374,7 +397,11 @@ class TestReviewFindings:
         }
         p = subprocess.run(
             [sys.executable, "-X", "utf8", str(SKILL_DIR / "scripts" / "sim_mirror.py"), "start"],
-            capture_output=True, text=True, encoding="utf-8", timeout=120, env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=120,
+            env=env,
         )
         assert p.returncode == 1
         assert "Traceback" not in p.stderr, p.stderr
@@ -400,7 +427,7 @@ class TestReviewFindings:
         in, so a relative KIROCREW_HOME would resolve per-caller: a `start` from
         one project directory would be invisible to a `stop` from another."""
         assert "def _resolve_home" in launcher
-        assert ".expanduser()" in launcher          # env vars carry ~ unexpanded
+        assert ".expanduser()" in launcher  # env vars carry ~ unexpanded
         assert "is_absolute()" in launcher
         # die() must precede the import-time home resolution, or the error path
         # raises NameError instead of reporting.
@@ -416,7 +443,11 @@ class TestReviewFindings:
         (tmp_path / "relhome").mkdir()
         p = subprocess.run(
             [sys.executable, "-X", "utf8", str(SKILL_DIR / "scripts" / "sim_mirror.py"), "status"],
-            capture_output=True, text=True, encoding="utf-8", timeout=60, cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=FALLBACK_TIMEOUT_SECS,
+            cwd=tmp_path,
             env={**os.environ, "KIROCREW_HOME": "relhome"},
         )
         assert p.returncode == 1
@@ -434,7 +465,10 @@ class TestReviewFindings:
         (fake_home / "crewhome" / "workspace" / "sim-mirror").mkdir(parents=True)
         p = subprocess.run(
             [sys.executable, "-X", "utf8", str(SKILL_DIR / "scripts" / "sim_mirror.py"), "status"],
-            capture_output=True, text=True, encoding="utf-8", timeout=60,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=FALLBACK_TIMEOUT_SECS,
             env={**os.environ, "HOME": str(fake_home), "KIROCREW_HOME": "~/crewhome"},
         )
         assert p.returncode == 0, p.stderr
@@ -460,14 +494,25 @@ class TestReviewFindings:
         # npx so nothing real is ever launched if the guard were to fail.
         shim_dir = tmp_path / "bin"
         shim_dir.mkdir()
-        devices = json.dumps({"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-18-0": [
-            {"udid": udid, "name": "iPhone Probe", "state": "Booted", "isAvailable": True}
-        ]}})
+        devices = json.dumps(
+            {
+                "devices": {
+                    "com.apple.CoreSimulator.SimRuntime.iOS-18-0": [
+                        {
+                            "udid": udid,
+                            "name": "iPhone Probe",
+                            "state": "Booted",
+                            "isAvailable": True,
+                        }
+                    ]
+                }
+            }
+        )
         xcrun = shim_dir / "xcrun"
         xcrun.write_text(f"#!/bin/sh\ncat <<'JSON'\n{devices}\nJSON\nexit 0\n")
         xcrun.chmod(0o755)
         npx = shim_dir / "npx"
-        npx.write_text('#!/bin/sh\nexit 0\n')
+        npx.write_text("#!/bin/sh\nexit 0\n")
         npx.chmod(0o755)
 
         env = {
@@ -476,9 +521,20 @@ class TestReviewFindings:
             "PATH": f"{shim_dir}:{os.environ.get('PATH', '')}",
         }
         p = subprocess.run(
-            [sys.executable, "-X", "utf8", str(SKILL_DIR / "scripts" / "sim_mirror.py"),
-             "start", "--device", udid],
-            capture_output=True, text=True, encoding="utf-8", timeout=120, env=env,
+            [
+                sys.executable,
+                "-X",
+                "utf8",
+                str(SKILL_DIR / "scripts" / "sim_mirror.py"),
+                "start",
+                "--device",
+                udid,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=120,
+            env=env,
         )
         assert p.returncode == 1
         assert "Traceback" not in p.stderr, p.stderr

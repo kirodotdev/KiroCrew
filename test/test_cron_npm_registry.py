@@ -21,6 +21,7 @@ import pytest
 from kiro_crew import cron_npm_registry
 from kiro_crew.cron_npm_registry import COPY_NAME, USERCONFIG_ENV, npm_registry_env
 from kiro_crew.testing.synthetic_credentials import synth
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 TOKEN = "npm_" + synth(36, seed=63440)
 MIRROR = "https://mirror.example.test/npm/"
@@ -183,7 +184,7 @@ def test_odd_spacing_quotes_cr_comments_and_duplicates_parse_as_npm_does(
 def test_second_look_cases_never_copy_a_token(home, scratch, caplog) -> None:
     digits = "1234567890" * 3
     npmrc = (
-        "@corp:registry=https://host.example.test/\\${NPM_TOKEN}/\n"
+        "@esc:registry=https://host.example.test/\\${NPM_TOKEN}/\n"
         f"//digits.example.test/:_authToken='{digits}'\n"
         f"@d:registry=https://digits.example.test/{digits}/\n"
         "x='" + "[" * 100_000 + "'\n"
@@ -266,7 +267,7 @@ def test_real_npm_reads_the_copy_below_a_project_npmrc_and_a_job_override(
             encoding="utf-8",
             cwd=cwd,
             env=base,
-            timeout=60,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         return out.stdout.strip()
 
@@ -298,7 +299,9 @@ def test_a_command_cron_child_gets_the_copy_when_the_sandbox_hides_npmrc(home, m
     )
     monkeypatch.setattr(cron_script, "cgroup_scope_argv", lambda argv: argv)
     result = cron_script.run_command_sandboxed(
-        'cat "$npm_config_userconfig"; env', timeout=60, job_id="npm-registry-test"
+        'cat "$npm_config_userconfig"; env',
+        timeout=FALLBACK_TIMEOUT_SECS,
+        job_id="npm-registry-test",
     )
     assert result["status"] == "ok", result
     assert line("registry", MIRROR).strip() in result["output"]
