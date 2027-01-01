@@ -352,7 +352,9 @@ def stage_working(
     """
     files = _files()
     try:
-        checked = files._open_checked_file(path, tool_name="file_diff", log_open_failure=False)
+        checked = files._open_checked_file(
+            path, tool_name="file_diff", log_open_failure=False, space_variant=False
+        )
     except files._PathProbeBusy:
         # The sensitive-path resolver could not verify the path in time: nothing is
         # read, and the viewer's retry asks again, as the other file routes do.

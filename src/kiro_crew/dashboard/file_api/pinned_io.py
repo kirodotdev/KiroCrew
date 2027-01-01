@@ -43,6 +43,7 @@ if TYPE_CHECKING:
         read_bounded_json,
         require_owner_dashboard_request,
         sandbox_plan,
+        space_variant_sibling,
     )
 
 
@@ -200,6 +201,13 @@ def _read_request_path(raw: str, read_cap: int) -> _TextRead:
         probe = _probe_request_path(raw)
         if not probe.path:
             return _TextRead("invalid", "", "")
+        if not probe.is_file and not probe.is_dir:
+            # The narrow-space retry of _open_checked_file, so HEAD and file-kinds
+            # name the file the GET serves. The probe opens nothing, so the
+            # candidate takes the refusals the GET's prefix makes before its open.
+            found = _space_variant_probe(probe.path, raw)
+            if found is not None:
+                return _TextRead("file", found, "")
         if probe.is_file:
             return _TextRead("file", probe.path, "")
         return _TextRead("dir" if probe.is_dir else "missing", probe.path, "")
@@ -289,8 +297,90 @@ def _open_checked_file(
     tool_name: str,
     fstat_cap: int | None = None,
     log_open_failure: bool = True,
+    space_variant: bool = True,
 ) -> _CheckedFile | _OpenDenied:
-    """The open-and-check half of the file-serving security prefix.
+    """The open-and-check half of the file-serving security prefix, with the narrow-space retry.
+
+    Runs :func:`_open_checked_file_once` on *raw_path*. When that answers
+    ``not_found`` and nothing at all is at the checked path, it asks
+    :func:`space_variant_sibling` for the one entry in the same folder whose name
+    matches once U+202F and U+00A0 read as a plain space (a macOS screenshot's
+    name, retyped), and runs that name through the whole check again, from
+    validation on, exactly as if it had been typed. Only a served file replaces
+    the first answer: a missing, refused or unreadable candidate leaves the typed
+    path's own ``not_found``, so the answer tells a caller nothing about what the
+    folder holds. A refused typed path is answered before any folder is listed.
+
+    *space_variant* False keeps the typed name only, for a caller whose "missing"
+    means the file is gone (a diff side), not mistyped.
+    """
+    checked = _open_checked_file_once(
+        raw_path, tool_name=tool_name, fstat_cap=fstat_cap, log_open_failure=log_open_failure
+    )
+    if not space_variant or not isinstance(checked, _OpenDenied) or checked.code != "not_found":
+        return checked
+    candidate = _space_variant_candidate(checked.path, raw_path)
+    if candidate is None:
+        return checked
+    try:
+        found = _open_checked_file_once(
+            candidate, tool_name=tool_name, fstat_cap=fstat_cap, log_open_failure=log_open_failure
+        )
+    except _PathProbeBusy:
+        # The candidate's check could not finish: answered as the typed path, so a
+        # 503 never says that a sibling exists.
+        return checked
+    return found if isinstance(found, _CheckedFile) else checked
+
+
+def _space_variant_candidate(path: str, raw: str) -> str | None:
+    """The sibling :func:`_open_checked_file` and the probe retry, or ``None``.
+
+    *path* is the checked spelling of *raw*. Nothing may be at either: a dangling
+    link is a path that exists, answered as today. A candidate that is itself a
+    link is not taken, since its target would be judged away from the folder the
+    caller named (a ``resolve=1`` project bound included); a screenshot is a file.
+    """
+    if os.path.lexists(path) or os.path.lexists(os.path.expanduser(raw)):
+        return None
+    candidate = space_variant_sibling(path)
+    if candidate is None or os.path.islink(candidate):
+        return None
+    return candidate
+
+
+def _space_variant_probe(path: str, raw: str) -> str | None:
+    """The probe retry: the candidate's checked path when HEAD would serve it as a file.
+
+    Stat only, as the probe is: the candidate takes the probe's validation and then
+    the refusals :func:`_open_checked_file_once` makes before its open (the live
+    memory store, the sensitive-path recheck, a hard-link alias of a credential).
+    Any refusal, or a check that cannot finish, answers ``None``: missing, as typed.
+    """
+    candidate = _space_variant_candidate(path, raw)
+    if candidate is None:
+        return None
+    try:
+        found = _probe_request_path(candidate)
+        if not found.path or not found.is_file:
+            return None
+        if _is_live_memory_store_file(found.path) or is_sensitive_path(found.path):
+            return None
+        if credential_alias_refused(os.stat(found.path), found.path):
+            return None
+    except (_PathProbeBusy, AliasCheckUnavailable, OSError):
+        return None
+    return found.path
+
+
+def _open_checked_file_once(
+    raw_path: str,
+    *,
+    tool_name: str,
+    fstat_cap: int | None = None,
+    log_open_failure: bool = True,
+) -> _CheckedFile | _OpenDenied:
+    """The open-and-check half of the file-serving security prefix, for one name.
 
     validate -> sensitive-path check (the floor, and the live memory store files
     of :func:`_is_live_memory_store_file`) -> is-file -> ``_open_rb_nofollow``
