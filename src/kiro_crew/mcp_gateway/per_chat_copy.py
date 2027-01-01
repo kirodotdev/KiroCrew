@@ -643,26 +643,21 @@ def names_the_copys_call(backend: Any, msg: dict[str, Any]) -> dict[str, Any]:
 VAULT = "vault secret"
 
 
-def keeps_its_stub(server_name: str, stub_argv: list[str]) -> str:
-    """Why the server's declared env rules out a per-chat copy; ``""`` when it does not.
+def keeps_its_stub(register: Mapping[str, Any]) -> str:
+    """Why the env *register*'s server declares rules out a per-chat copy, or ``""``.
 
     :data:`VAULT`: only gatewayd resolves its secret, so its stub has no process of the
-    chat's own to run either. Any other server here has one: it opts out of a start at the
-    first call (``KIROCREW_MCP_LAZY=off``: it pushes while nobody calls it), or its env
-    cannot be read. Blocking (reads the declared-env sidecar): call off the loop.
+    chat's own to run either. ``"opted out"``: of a start at the first call
+    (``KIROCREW_MCP_LAZY=off``: it pushes while nobody calls it), and its stub has one.
+    Blocking (reads the declared-env sidecar): call off the loop.
     """
-    try:
-        from kiro_crew.agent_sdk.kas_mcp_sessions import opted_out
-        from kiro_crew.mcp_gateway import gatewayd as facade
-        from kiro_crew.mcp_gateway import stub as stub_mod
-        from kiro_crew.mcp_gateway.secret_uri import SECRET_URI_PREFIX
+    from kiro_crew.agent_sdk.kas_mcp_sessions import opted_out
+    from kiro_crew.mcp_gateway import gatewayd as facade
 
-        args = stub_mod._parse_args(stub_argv)
-        name = facade.env_sidecar_name(str(args.agent or ""), server_name)
-        pairs = facade._load_env_sidecar(facade._env_sidecar_dir_for_config() / name) or {}
-    except (SystemExit, OSError, ValueError, AttributeError):
-        return "unreadable env"
-    if any(str(v).startswith(SECRET_URI_PREFIX) for v in pairs.values()):
+    agent, server = str(register.get("agent_name") or ""), str(register["server_name"])
+    sidecar = facade._env_sidecar_dir_for_config() / facade.env_sidecar_name(agent, server)
+    pairs = facade._load_env_sidecar(sidecar) or {}
+    if secret_reference_names(pairs):
         return VAULT
     return "opted out" if opted_out(pairs) else ""
 

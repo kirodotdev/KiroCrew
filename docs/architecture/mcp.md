@@ -3565,14 +3565,18 @@ When that start is refused, the front does what the stub would
 (`http_front_probes._fall_back`). For `compat`/`isolation` the chat gets its own copy, from
 the engine's launch in the grant, for as long as the grant lives. For `capacity` the
 `initialize` gets the stub's typed error and nothing is started. So "this server cannot be
-shared" and "the host is full" stay apart. Any other failure is a `503`.
+shared" and "the host is full" stay apart. Any other failure is a `503`, and so is a server
+that may not run as a copy, which the next `initialize` asks for shared again.
+Where gatewayd refuses every shared start (a host with no sandbox backend), the first chat's
+copies list their tools only after that refusal, so its first message can go out without
+some of them. Its second has them all, and so has the first message of a later chat.
 A server whose backend is down keeps its stub where the front could not do that: gatewayd
 has no target to start it from, the grant carries no launch a copy can be made from, or its
-declared env rules a copy out (it opts out of a start at the first call, or cannot be read).
+declared env opts out of a start at the first call (`per_chat_copy.keeps_its_stub`).
 One with a vault secret is served: its stub has no process of the chat's own to run either.
 It keeps its stub too while the last verdict named here handed the servers back
 (`http_rule.hands_back`), since each such chat has its set sent again before its first turn.
-`test_mcp_http_front_first_chat_fabric.py` pins all of this.
+`test_mcp_http_front_first_chat_fabric.py` pins these rules.
 A session left on a stub the front could serve, because of one of these or because gatewayd
 itself was down, moves once: at the start of a later turn the
 gateway asks gatewayd what a grant would serve now (an `http_grant` frame with `ready`,

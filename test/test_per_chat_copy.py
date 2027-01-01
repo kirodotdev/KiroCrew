@@ -826,21 +826,23 @@ def test_what_a_declared_env_says_of_a_copy_names_a_vault_secret_apart() -> None
         resolve_overlay_dir,
     )
 
-    argv = ["--server", "browser", "--agent", "a", "--target-command", "node", "--work-dir", "/w"]
+    register = {"server_name": "browser", "agent_name": "a"}
     sidecars = env_sidecar_dir(resolve_overlay_dir())
     sidecars.mkdir(parents=True, exist_ok=True)
     sidecar = sidecars / env_sidecar_name("a", "browser")
+    assert per_chat_copy.keeps_its_stub(register) == ""  # it declares none
+    sidecar.write_text("{", encoding="utf-8")
+    assert per_chat_copy.keeps_its_stub(register) == ""  # nor does a file nobody can read
     sidecar.write_text(json.dumps({"A": "1"}), encoding="utf-8")
-    assert per_chat_copy.keeps_its_stub("browser", argv) == ""
+    assert per_chat_copy.keeps_its_stub(register) == ""
     # A server that pushes while nobody calls it starts with its session.
     sidecar.write_text(json.dumps({"KIROCREW_MCP_LAZY": "off"}), encoding="utf-8")
-    assert per_chat_copy.keeps_its_stub("browser", argv) not in ("", per_chat_copy.VAULT)
+    assert per_chat_copy.keeps_its_stub(register) not in ("", per_chat_copy.VAULT)
+    assert per_chat_copy.keeps_its_stub({**register, "agent_name": "b"}) == ""  # its own agent's
     # With a secret too, no process of the chat's own could run it, lazy or not.
     declared = {"A": "secret://vault/a", "KIROCREW_MCP_LAZY": "off"}
     sidecar.write_text(json.dumps(declared), encoding="utf-8")
-    assert per_chat_copy.keeps_its_stub("browser", argv) == per_chat_copy.VAULT
-    # A stub entry this daemon cannot read keeps its stub: nothing says what it declares.
-    assert per_chat_copy.keeps_its_stub("browser", argv[:-2]) not in ("", per_chat_copy.VAULT)
+    assert per_chat_copy.keeps_its_stub(register) == per_chat_copy.VAULT
 
 
 @pytest.mark.asyncio

@@ -53,7 +53,7 @@ def edition(front, monkeypatch: pytest.MonkeyPatch):  # noqa: F811 -- the fixtur
     monkeypatch.setattr(backend_wire, "_edition_shares_now", _answer_of(asked))
     monkeypatch.setattr(http_front_probes, "_vault_declared", lambda names: set())
     monkeypatch.setattr(per_chat_copy, "reproducible", lambda launch: True)
-    monkeypatch.setattr(per_chat_copy, "keeps_its_stub", lambda name, argv: False)
+    monkeypatch.setattr(per_chat_copy, "keeps_its_stub", lambda register: "")
     monkeypatch.setitem(http_front._STATE, "backend_up", lambda register: True)
     return asked
 

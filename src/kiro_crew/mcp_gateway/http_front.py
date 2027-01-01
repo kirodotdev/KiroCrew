@@ -280,7 +280,7 @@ class _Grant:
         #: grant serves (``http_per_chat``); every other server is served shared.
         self.per_chat: dict[str, tuple[str, str, Any]] = {}
         self.launch: Any = None  #: The engine's launch (:mod:`http_sent_file`).
-        self.copies: Any = None  #: The same, when a copy of the chat's own can start from it.
+        self.copies = False  #: Whether a copy of the chat's own can start from it.
         self.sessions: dict[str, Any] = {}
         #: Its sessions not kept yet, from the start of :meth:`_VirtualSession.open` until
         #: their handshake is answered (:mod:`http_front_handshakes`) or their close,
@@ -421,19 +421,14 @@ async def prepare_per_chat(
         # The engine's own environment names a vault secret: no copy could start,
         # so every server keeps its stub.
         return out
-    servers = frame.get("servers")
     kept: dict[str, str] = {}
     # A re-grant serves per chat only the names it carries (``apply_grant``), so only
-    # those are asked: the answer decides nothing for any other server.
+    # those are asked: the answer decides nothing there for any other server, which
+    # :func:`_fall_back` asks about if its shared start is ever refused.
     named = set(frame.get("per_chat_names") or ()) if frame.get("regrant") is True else None
-    if isinstance(servers, dict):
-        for name, argv in servers.items():
-            if named is not None and name not in named:
-                continue
-            if isinstance(argv, list):
-                kept[str(name)] = await asyncio.to_thread(
-                    per_chat_copy.keeps_its_stub, str(name), [str(a) for a in argv]
-                )
+    for name, register in out["registers"].items():
+        if register is not None and (named is None or name in named):
+            kept[name] = await asyncio.to_thread(per_chat_copy.keeps_its_stub, register)
     out.update(launch=launch, secret={name for name, why in kept.items() if why})
     if named is None:
         out["startable"] = await _startable(out["registers"], kept)
@@ -576,7 +571,7 @@ def apply_grant(
         logger.warning("http grant refused: descriptors run short; the session keeps its stubs")
         return {"type": "http-refused", "reason": "full"}
     grant.per_chat, grant.launch = per_chat, (prepared or {}).get("engine")
-    grant.copies = launch
+    grant.copies = launch is not None
     grant.own = own
     grant.rejoined = rejoin
     grant.key = digest

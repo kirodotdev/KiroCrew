@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from mcp_http_front_helpers import grant_frame
+from mcp_http_front_helpers import grant_frame, registers_name_only
 
 from kiro_crew.acp import child_spawn_record, fabric_runtime_session_setup, runtime_session_setup
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS, ACP_BACKENDS_KNOWN
@@ -168,8 +168,9 @@ async def test_prepare_refuses_a_foreign_sender_a_bad_launch_or_one_it_cannot_re
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     good = _frame({"browser": []}, launch=dict(_LAUNCH_WIRE))
+    registers_name_only(monkeypatch)
     monkeypatch.setattr(per_chat_copy, "reproducible", lambda launch: True)
-    monkeypatch.setattr(per_chat_copy, "keeps_its_stub", lambda name, argv: name == "vault")
+    monkeypatch.setattr(per_chat_copy, "keeps_its_stub", lambda r: r["server_name"] == "vault")
     assert await http_front.prepare_per_chat(good, ME + 1, ME) == {}
     bad = dict(good, launch={"wrap": {"mode": "standard", "seal": True}})
     assert "launch" not in await http_front.prepare_per_chat(bad, ME, ME)
@@ -429,7 +430,7 @@ async def test_an_engine_env_naming_a_vault_secret_keeps_every_stub(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(per_chat_copy, "reproducible", lambda launch: True)
-    monkeypatch.setattr(per_chat_copy, "keeps_its_stub", lambda name, argv: False)
+    monkeypatch.setattr(per_chat_copy, "keeps_its_stub", lambda register: "")
     wire = dict(_LAUNCH_WIRE, env={"PATH": "/usr/bin", "TOKEN": "secret://vault/x"})
     frame = _frame({"browser": []}, launch=wire)
     assert "launch" not in await http_front.prepare_per_chat(frame, ME, ME)

@@ -96,29 +96,37 @@ async def _open_virtual(grant: _Grant, server: str, session_id: str = "") -> Any
         await session.open(front._STATE["serve"])
     except (ConnectionError, OSError, ValueError) as exc:
         logger.warning("http MCP session for %s did not open: %s", server, exc)
-        return None if session_id else _fall_back(grant, server, exc)
+        return None if session_id else await _fall_back(grant, server, exc)
     return session
 
 
-def _fall_back(grant: _Grant, server: str, exc: Exception) -> Any:
+async def _fall_back(grant: _Grant, server: str, exc: Exception) -> Any:
     """What a stub does when gatewayd refuses it the shared *server*, for a front session.
 
     On a full host: the stub's typed error (``stub_link._serve_capacity_refusal``), with no
     ``id`` yet, and no process. For a target gatewayd cannot run: the chat's own copy, which
     the grant serves from here on. ``None`` for any other failure, under one of Kiro Crew's
-    names, and where no copy can be made.
+    names, and where no copy can be made. Whether the server's declared env allows one is
+    asked here: a grant serves a server whose backend is up whatever its env says, and a
+    re-grant asks about no shared one.
     """
     from kiro_crew.mcp_gateway import http_front as front
-    from kiro_crew.mcp_gateway import http_per_chat, http_rule
+    from kiro_crew.mcp_gateway import http_per_chat, http_rule, per_chat_copy
     from kiro_crew.mcp_gateway import stub as stub_mod
     from kiro_crew.mcp_gateway.hashing import format_pool_label
 
     if not isinstance(exc, NoBackend) or server in http_rule.CREW_NAMES:
         return None
+    frame, register = exc.frame, grant.registers[server]
+    full = frame.get("class") == stub_mod._REJECT_CLASS_CAPACITY
+    if not full:
+        if frame.get("fallback") is not True or not grant.copies:
+            return None
+        if await asyncio.to_thread(per_chat_copy.keeps_its_stub, register):
+            return None
     if front._GRANTS.get(grant.key) is not grant:  # it ended meanwhile: nothing holds a copy
         return None
-    frame, register = exc.frame, grant.registers[server]
-    if frame.get("class") == stub_mod._REJECT_CLASS_CAPACITY:
+    if full:
         retry = frame.get("retry_after_secs")
         label, reason = format_pool_label(register), frame.get("reason")
         error = {
@@ -130,9 +138,7 @@ def _fall_back(grant: _Grant, server: str, exc: Exception) -> Any:
             },
         }
         return {"jsonrpc": "2.0", "error": error}
-    if frame.get("fallback") is not True or grant.copies is None:
-        return None
-    keys = front._per_chat_keys(server, register, grant.copies)
+    keys = front._per_chat_keys(server, register, grant.launch)
     if keys is None:
         return None
     grant.per_chat[server] = keys

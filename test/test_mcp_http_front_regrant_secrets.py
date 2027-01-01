@@ -38,9 +38,9 @@ def asked(monkeypatch):
     """The servers ``keeps_its_stub`` was asked about, in order."""
     names: list[str] = []
 
-    def declares(name: str, argv: list[str]) -> bool:
-        names.append(name)
-        return name in SECRET
+    def declares(register: dict[str, Any]) -> str:
+        names.append(register["server_name"])
+        return per_chat_copy.VAULT if names[-1] in SECRET else ""
 
     monkeypatch.setattr(per_chat_copy, "keeps_its_stub", declares)
     monkeypatch.setattr(per_chat_copy, "reproducible", lambda launch: True)

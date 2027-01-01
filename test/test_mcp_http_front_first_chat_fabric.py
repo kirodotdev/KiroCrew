@@ -52,7 +52,7 @@ ENFORCE_LAUNCH_APPROVAL = True  # the question below is the real approval's
 
 ME = os.getpid()
 #: What the daemon says of a target it cannot run, and of a host with no room.
-_COMPAT = {"class": "compat", "fallback": True, "reason": "no target mapping"}
+_COMPAT = {"class": "compat", "fallback": True, "reason": "no sandbox for a shared backend"}
 _CAPACITY = {"class": "capacity", "retry_after_secs": 30, "reason": "spawn gate full"}
 
 
@@ -121,7 +121,7 @@ async def daemon(monkeypatch, record_dir):  # noqa: F811 -- the fixture above
     monkeypatch.setattr(http_front, "_register_for", _register)
     monkeypatch.setattr(per_chat_copy, "reproducible", lambda _launch: True)
     monkeypatch.setattr(
-        per_chat_copy, "keeps_its_stub", lambda name, _argv: scripted.declared.get(name, "")
+        per_chat_copy, "keeps_its_stub", lambda r: scripted.declared.get(r["server_name"], "")
     )
     monkeypatch.setattr(
         http_front,
@@ -202,6 +202,18 @@ async def test_a_grant_asks_once_for_all_its_servers_and_each_gets_its_own_answe
     daemon.up.update(("files", "gone", "slow"))
     await _granted(_frame("files", "gone", "slow", chat=2))
     assert daemon.probed == [["files", "gone", "slow"]]  # with none down there is no question
+
+
+@pytest.mark.asyncio
+async def test_a_grant_with_a_launch_nobody_can_read_is_refused_whole(daemon, monkeypatch):
+    def built(name: str, *_a: Any) -> dict[str, Any]:
+        if name == "broken":
+            raise SystemExit(2)  # the stub's parser, on a flag it does not know
+        return _register(name)
+
+    monkeypatch.setattr(http_front, "_register_for", built)
+    answer = await _granted(_frame("broken", "files"))
+    assert answer == {"type": "http-refused", "reason": "unusable launch: broken"}
 
 
 @pytest.mark.asyncio
@@ -358,25 +370,56 @@ async def test_a_full_host_is_told_as_the_stub_tells_it_and_gets_no_copy(daemon,
 
 
 @pytest.mark.parametrize(
-    "server, refusal, copies",
+    "server, refusal",
     [
-        ("files", {"reason": "the server exited at once"}, True),
-        ("files", _COMPAT, False),
-        ("kirocrew-core", _CAPACITY, True),
-        ("kirocrew-core", _COMPAT, True),
+        ("files", {"reason": "the server exited at once"}),
+        ("kirocrew-core", _CAPACITY),
+        ("kirocrew-core", _COMPAT),
     ],
-    ids=["broken server", "no launch to copy", "crew server on a full host", "crew server"],
+    ids=["broken server", "crew server on a full host", "crew server"],
 )
 @pytest.mark.asyncio
-async def test_any_other_refusal_is_a_503_the_engine_may_try_again(daemon, server, refusal, copies):
-    daemon.up.add("files")
+async def test_any_other_refusal_is_a_503_the_engine_may_try_again(daemon, server, refusal):
     daemon.refuses[server] = refusal
-    frame = _frame(server)
-    if not copies:
-        del frame["launch"]
-    await _granted(frame)
+    await _granted(_frame(server))
     assert await _asked(server) == (503, None)
     assert http_per_chat._COPIES == {} and _grant().per_chat == {}
+
+
+@pytest.mark.parametrize(
+    "case", ["no launch", "a launch it cannot copy", "a secret in the engine's env"]
+)
+@pytest.mark.asyncio
+async def test_a_refused_server_gets_no_copy_this_daemon_could_not_start(daemon, monkeypatch, case):
+    """Its backend ran at the grant, so the grant serves it with no copy to fall back on."""
+    daemon.up.add("files")
+    daemon.refuses["files"] = _COMPAT
+    frame = _frame("files")
+    if case == "no launch":
+        del frame["launch"]
+    elif case == "a launch it cannot copy":
+        monkeypatch.setattr(per_chat_copy, "reproducible", lambda _launch: False)
+    else:
+        frame["launch"]["env"] = {"TOKEN": "secret://vault/token"}
+    assert (await _granted(frame))["served"] == ["files"]
+    assert await _asked("files") == (503, None)
+    assert http_per_chat._COPIES == {} and _grant().per_chat == {}
+
+
+@pytest.mark.parametrize("regrant", [False, True], ids=["a first grant", "a re-grant"])
+@pytest.mark.parametrize("why", [per_chat_copy.VAULT, "opted out"])
+@pytest.mark.asyncio
+async def test_a_refused_server_whose_env_rules_a_copy_out_is_asked_for_again(daemon, why, regrant):
+    """No copy may stand in for it, whichever grant serves it: one stands in as long as the
+    grant lives, and the daemon starts none that names a vault secret."""
+    daemon.up.add("files")
+    daemon.declared["files"], daemon.refuses["files"] = why, _COMPAT
+    await _granted(_frame("files", regrant=regrant))
+    assert [await _asked("files") for _ in range(2)] == [(503, None)] * 2
+    assert daemon.opened == [("files", "shared")] * (2 if regrant else 3)  # one opened ahead
+    assert _grant().per_chat == {} and http_per_chat._HOLDERS == {}
+    daemon.refuses.clear()
+    assert (await _asked("files"))[1]["result"] == {"from": "shared"}
 
 
 @pytest.mark.parametrize("refusal", [_COMPAT, _CAPACITY], ids=["compat", "capacity"])
@@ -390,6 +433,24 @@ async def test_a_chat_that_ended_while_its_server_was_refused_gets_no_copy(
 
     await _granted(_frame("files"))
     monkeypatch.setattr(http_front._VirtualSession, "open", refused_at_its_end)
+    assert await _asked("files") == (401, None)
+    assert http_per_chat._COPIES == {} and http_per_chat._HOLDERS == {}
+
+
+@pytest.mark.asyncio
+async def test_a_chat_that_ends_while_its_servers_env_is_read_gets_no_copy(daemon, monkeypatch):
+    daemon.refuses["files"] = _COMPAT
+    await _granted(_frame("files"))
+    loop = asyncio.get_running_loop()
+
+    async def end() -> None:
+        http_front.apply_revoke({"stub_session_token": "stub-1"}, ME, ME)
+
+    def read(_register: dict[str, Any]) -> str:  # in a worker thread, the loop free meanwhile
+        asyncio.run_coroutine_threadsafe(end(), loop).result(timeout=10)
+        return ""
+
+    monkeypatch.setattr(per_chat_copy, "keeps_its_stub", read)
     assert await _asked("files") == (401, None)
     assert http_per_chat._COPIES == {} and http_per_chat._HOLDERS == {}
 
