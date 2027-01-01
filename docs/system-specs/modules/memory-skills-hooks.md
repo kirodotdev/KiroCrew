@@ -11816,6 +11816,7 @@ wedged owner frame still reads as a gate stall.
 |---|---|
 | `denied_commands` | The keystone opt-out read (`load_denied_commands_state`), the boot parse and both live-reload splices, the governance force-pin lookup, and the effective regex set and operator notes the gate hands `PolicyAuthority.is_denied` |
 | `governance_gate` | The ceiling ∩ profile tool decision (`_governance_denial`), the `capabilities.spawn` decision, the `capabilities.script_hooks` gate, and their SEL audit rows |
+| `fire_gates` | One script-hook fire's gate checks in one hop on the hook hop pool (`_fire_gates`): whether a `task` profile decides any folded copy, then each copy's origin, `capabilities.script_hooks`, event and name checks under one `HookDecision`, then the shell deny list (`_shell_deny_reason`). `run_script_hook` and the skills-only hooks of `ScriptHookStore.fire` call it, and keep the hook's field writes and the governance audit row on the loop |
 | `tool_identity` | What a call IS: the gate's typed input (`ToolCall`, whose `from_event` is the one event-field extraction; `hook_gate_kwargs` is its keyword form), the `spawn_run` identity test, the first-party-app and builtin-agent registry readers and writers, the host-known read-only built-in test, the computer-use observation test (`_cu_read_only_auto_approve`) and the short-stamp alias it and the deny tiers resolve through, the first-party read-only MCP tool test the `read-only` row accepts under a surface's Reads mode, the canonical `@server/tool` reference, title normalization and the pattern matchers |
 | `gate_spec_tiers` | The rows that read the agent spec: what `toolsSettings` lets a KAS built-in do (the shell and write allowlists, the spec's denies, and the grant, `grant_spec_builtin`) |
 | `gate_tiers` | What each other row of the tool gate checks: one tier body per `GATE_TIERS` row (the three per-target rules included), `GateFacts` (the call, the asking surface, and what the tiers derive from them — the one platform-context snapshot and every value built from it derived on first use and kept; the effective deny set is resolved once from that one snapshot, and the enabled rule ids and the deny-rules tier both read that one result) |
@@ -12345,13 +12346,30 @@ surfaces as the result's `error`, naming the setting.
 A slow fire logs one WARNING (`hook_fire_timing.py`). When one hook's fire in
 `ScriptHookStore.fire`, from its matcher to its verdict, takes 1 s or more
 (`SLOW_FIRE_WARN_MS`), the line `Slow hook fire: <hook> (<event>) took <n>ms: ...`
-names every phase in order: `matcher`, `gov_capability`, `gov_event`, `gov_hook`,
-`deny_list`, `hook_path`, `hook_cwd` (Windows, a share working directory only), `prepare`,
-`spawn`, `communicate`. Each thread-pool hop is split into
+names every phase in order: `matcher`, `gates`, `line_endings` (POSIX, not the bundled
+audit hook), `hook_path`, `hook_cwd` (Windows, a share working directory only), `prepare`,
+`spawn`, `tree_job` (Windows), `communicate`, `end_tree_job` (Windows, a hook killed on its
+timeout or a cancel after its shell exited); the bundled audit hook has `audit_append`
+after `gates` instead. Each thread-pool hop is split into
 `wait` (until a pool worker started it), `run` (in the worker) and `resume` (until
 the event loop resumed the fire), so a busy pool or a stalled loop shows apart from
-slow work. Those hops (`matcher`, the three governance checks, `deny_list`, `hook_path`
-and `hook_cwd`) run on the hook path's own bounded pool
+slow work. `gates` is one hop that runs the hook's gate checks in their order
+(`hook_runtime.fire_gates._fire_gates`): `gov_joined` (only for a hook that hook files
+were folded into), then for each copy `gov_origin`, `gov_capability`, `gov_event` and
+`gov_hook`, then `deny_list` (a hook with a command). The line names each check the hop
+started before it ended right after it, as `gov_hook=<n>ms (run <n>)`: a check inside
+the hop has only its time in the worker, counted up to the hop's end, and a check a
+refusal skipped is not named. So the loop resumes the fire once for all the checks, not
+once per check. A started hop cannot be cancelled: a command hook's fire cancelled in
+`gates` names the check that was running, counted up to the cancel, and the checks after
+it still run to their end in the worker, where their answer is dropped and the line does
+not name them; the hook's command is not started and no hook field changes, but the
+decision rows the checks write themselves (`hook_refusal`'s, a `deny_event`) are
+written. A skills-only hook's governance checks run as the same `gates` hop, with no
+`deny_list`; cancelled there, it logs no line of its own, since it did not run (the
+event line below). The hops (`matcher`, `gates`,
+`line_endings`, `hook_path`, `hook_cwd`, `tree_job` and `end_tree_job`) run on the hook
+path's own bounded pool
 (`hook_hop_executor`, threads `mc-hookhop`), never on the loop's default
 executor, so a burst of unrelated default-executor work is not paid once per hop
 per hook before a tool call is approved; every check still runs for each hook.
