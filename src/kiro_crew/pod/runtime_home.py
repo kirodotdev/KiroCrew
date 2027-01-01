@@ -1216,9 +1216,16 @@ def _reclaim_under_lock(home: Path) -> int:
             if not locked:
                 raise OSError("the HOME directory is locked")
             stack.callback(platform_compat.release_lock, fd)
-        with contextlib.suppress(OSError):
-            # macOS refuses to rename a directory its owner cannot write to.
-            os.fchmod(fd, stat.S_IMODE(os.fstat(fd).st_mode) | stat.S_IWUSR)
+        mode = stat.S_IMODE(os.fstat(fd).st_mode)
+        if not mode & stat.S_IWUSR:
+            # macOS refuses to rename a directory its owner cannot write to. A HOME
+            # that survives gets its own mode back; a deleted one may refuse it.
+            def set_mode(value: int) -> None:
+                with contextlib.suppress(OSError):
+                    os.fchmod(fd, value)
+
+            stack.callback(set_mode, mode)
+            set_mode(mode | stat.S_IWUSR)
         home.rename(aside)  # rename-ok: macOS only, under the directory lock
         if _rmtree_bounded(aside):
             return 0
