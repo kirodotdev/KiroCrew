@@ -305,6 +305,11 @@ Examples:
         help="With --baseline, how far (0 to 1) a scenario's score may fall before it is named a regression (default 0)",
     )
     eval_parser.add_argument(
+        "--paired",
+        action="store_true",
+        help="With --baseline, also print a paired comparison of the two runs' pass rates (mean difference, interval, sign test and a verdict); both runs need the same --repeat, 2 or more",
+    )
+    eval_parser.add_argument(
         "--junit", metavar="PATH", help="Also write the results as a JUnit XML file at PATH"
     )
     # kirocrew eval run (rfc-builtin-eval.md §3.4): `run` as the first name selects it.
