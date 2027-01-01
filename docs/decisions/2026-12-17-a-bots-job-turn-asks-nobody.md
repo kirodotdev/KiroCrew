@@ -1,5 +1,6 @@
 # A Bot's thread gets background jobs, and a turn a job starts there asks nobody
 
+Summary: With the `kas_background_jobs` preview on, a Bot's own thread on its conductor gets KAS background jobs; a turn a job starts there, or a typed turn that reads one, declines every card and elicitation unasked with a notice in the chat and the linked Slack thread, opens no agent question, and takes no Trust, YOLO or Approve for me (supersedes, in part, 2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md and 2026-12-13-a-deny-rule-refusal-follows-the-mode-of-the-chat-it-came-from.md); a plain chat's job turn keeps its card.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-17
 Supersedes: 2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md; 2026-12-13-a-deny-rule-refusal-follows-the-mode-of-the-chat-it-came-from.md (each in part: a Bot's job turn, and a typed turn in a Bot's thread that reads one)

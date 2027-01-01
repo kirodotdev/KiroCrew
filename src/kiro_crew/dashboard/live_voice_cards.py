@@ -18,11 +18,15 @@ import unicodedata
 from dataclasses import dataclass
 from itertools import chain
 from pathlib import Path
-from typing import Any, Final, Mapping
+from typing import Any, Final, Iterable, Mapping
 
+from kiro_crew.config.paths import at_or_under, kiro_state_roots, peek_data_home
 from kiro_crew.dashboard import always_allow_tool, grant_answers
 from kiro_crew.dashboard.deferred_approvals import open_card_rows
 from kiro_crew.dashboard.state import parse_cls_meta
+from kiro_crew.hooks import validate_file_path
+from kiro_crew.memory import MEMORY_DIR_NAME, WORKSPACE_DIR_NAME
+from kiro_crew.steering_plan import may_load
 from kiro_crew.trust_patterns import PATH_TRUST_KEY_PREFIX, path_trust_unresolved
 
 YES, NO = "yes", "no"
@@ -83,11 +87,12 @@ _TEXTS: Final = frozenset(
 )
 #: A name with one of these in it is a secret's, or that of a file which programs or agents obey, as
 #: ``vite.config.ts``, ``Package.swift``, ``SOUL.md`` and ``sitecustomize.py``. "Monkey" is one
-#: too: a click is no harm.
+#: too: a click is no harm. What lies in a folder of Kiro Crew's own is known by its place
+#: (:func:`_is_crews_own`).
 _RESERVED: Final = tuple(
     "secret credential password token key conf setup setting build webpack tasks deploy release "
     "pipeline workflow file. package. project. workspace. sitecustomize usercustomize "
-    "agents claude gemini soul. skill".split()
+    "agents claude gemini kiro.md soul. heartbeat.md skill steering".split()
 )
 _MAX_NAME_CHARS = 40
 #: What the sentence itself says beside a name.
@@ -250,15 +255,52 @@ def file_of(meta: Mapping[str, Any]) -> str:
         return ""
 
 
-def is_as_read(card: Card) -> bool:
+def is_as_read(card: Card, steering: "Iterable[str]" = (), agent: "str | None" = None) -> bool:
     """BLOCKING. The names in the question still stand for what they say. A folder that is a link can
-    be another project's, with other scripts."""
-    if card.path:
-        return is_plain_file(card.path)
-    if not card.place:
+    be another project's, with other scripts. And a file that Kiro Crew itself loads is more than a
+    file: *steering* has the folders that the person named for it, and the definition of the chat's
+    *agent* names files. When the disk does not tell, it is a click."""
+    try:
+        if card.path:
+            if not is_plain_file(card.path) or _is_crews_own(card.path):
+                return False
+            # Screened as its loader does it, which leaves out a folder that is refused here.
+            folders = (validate_file_path(str(Path(name).expanduser())) for name in steering)
+            if any(at_or_under(card.path, place, candidate=True) for place in folders if place):
+                return False
+            return not may_load(Path(card.path), agent, card.project)
+        if not card.place:
+            return True
+        place = Path(os.path.realpath(card.project), card.place)
+        return bool(card.project) and not path_trust_unresolved(str(place))
+    except (OSError, RuntimeError, ValueError):  # also a path lookup that takes too long
+        return False
+
+
+def _is_crews_own(path: str) -> bool:
+    """BLOCKING. *path* is where Kiro Crew or an agent's program loads what it obeys or runs: in a
+    folder of their own (settings, prompts, skills, agents, crons, hooks, apps). What a chat makes
+    in a workspace or a worktree there is its work."""
+
+    def below(folder: "str | Path") -> "tuple[str, ...]":
+        place, top = Path(path.casefold()), Path(os.path.realpath(folder).casefold())
+        return place.relative_to(top).parts if place.is_relative_to(top) else ()
+
+    parts = below(peek_data_home())
+    if parts and (len(parts) == 1 or not parts[0].startswith(WORKSPACE_DIR_NAME)):
         return True
-    place = Path(os.path.realpath(card.project), card.place)
-    return bool(card.project) and not path_trust_unresolved(str(place))
+    # The agent program's own folder can also lie in a workspace: it is the nearer one then.
+    inside = [rest for rest in map(below, kiro_state_roots()) if rest]
+    if inside and (not parts or len(min(inside, key=len)) < len(parts)):
+        return True
+    own, before = False, ""
+    for part in (parts or Path(path).parts)[:-1]:  # a project can lie in ".claude" itself
+        if part.startswith("."):
+            own = "worktrees" not in part
+        elif before.startswith(".") and part == "worktrees":
+            own = False
+        before = part
+    return own
 
 
 def is_plain_file(path: str) -> bool:
@@ -281,6 +323,8 @@ def _edit(path: str, project: str) -> "tuple[str, str] | None":
     parts = Path(path).relative_to(Path(project)).parts
     if not parts or any(part.startswith(".") or _is_reserved(part) for part in parts):
         return None
+    if MEMORY_DIR_NAME in map(str.casefold, Path(path).parts[:-1]):
+        return None  # every session reads it, and a workspace can be any folder
     if Path(path).suffix not in _TEXTS or not _name(parts[-1]):
         return None
     says = f"change the file {parts[-1]}", f"修改文件 {parts[-1]}"

@@ -1,5 +1,6 @@
 # The stop key is named in the shortcuts reference and the Stop tooltip
 
+Summary: The shortcuts reference lists the key that stops the running turn under the Stop button's name, "Stop generation", and the composer's Stop tooltip names it; while "Require a second Escape to stop the turn" is on, the row is not listed and the tooltip is plain.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-12
 

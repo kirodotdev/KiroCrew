@@ -138,7 +138,7 @@ export interface DesktopAgentState {
   /** Another number once the gateway forgot what was said to it: the panel then does too. */
   voice_forgotten?: number
   /** Another number once its AWS account was confirmed anew or withdrawn. A start sends the one seen
-   *  at the press, and the gateway starts nothing under another. */
+   *  at the press, and the gateway starts nothing under another. 0 with a voice that needs none. */
   voice_consent?: number
   /** False while transcription is switched off, or who may listen could not be read. An older gateway does not say. */
   voice_input?: boolean

@@ -417,6 +417,10 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # The mode the owner picked in this chat (``mode_scope.keep_own_mode``), "" once anything
     # else wrote its mode. A Bot's chat is kept over a restart only while it holds this one.
     self._own_mode = ""
+    # In an Ask Kiro Crew chat, what it goes on with after the app's Quit (``chat_trust_restart``):
+    # Approve for me given as it was made (``seed_panel_chat``) or picked in it, for as long as
+    # the chat is in it; "" for nothing. None in any other chat.
+    self._panel_mode = None
     # SafetyOverride scope key holding an EXPIRING, SEL-audited auto-approve
     # grant, for an unattended app worker with no human present to click
     # "trust this session". Empty on an ordinary session, and empty is what

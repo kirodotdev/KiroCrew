@@ -24,7 +24,7 @@ import contextlib
 import logging
 import re
 import time
-from collections.abc import AsyncIterable, AsyncIterator
+from collections.abc import AsyncIterable, AsyncIterator, Sequence
 from dataclasses import replace
 from typing import Any, Awaitable, Callable
 
@@ -119,6 +119,7 @@ from kiro_crew.monitoring.completion import (
     is_monitor_completion_evidence,
 )
 from kiro_crew.permission_floor import OUTCOME_REJECTED_TRANSPORT_FLOOR
+from kiro_crew.prompt_segments import text_only_except
 from kiro_crew.security import StreamRedactor, redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 from kiro_crew.tool_call_title import derive_tool_call_title
@@ -572,6 +573,10 @@ class TurnDriver:
         approval ladder alone cannot express this, because the PreToolUse hook's
         ``auto_approve`` verdict and the Trust/YOLO predicates both approve ahead
         of it. Defaults False, so every existing caller is unchanged.
+    staged_paths:
+        The paths the channel's own ingest saved for this message. On a ``deny_all_tools``
+        turn the sender's words reach the provider as text only, except a line that is one
+        of them (``prompt_segments.text_only_except``); any other turn does not read it.
     auto_approve_session:
         Optional zero-arg predicate ``() -> bool``. When it returns True, every
         permission request in this turn is auto-approved immediately (no
@@ -644,6 +649,7 @@ class TurnDriver:
         nobody_to_ask: AutoApprovePredicate | None = None,
         owners_turn: bool = True,
         deny_all_tools: bool = False,
+        staged_paths: Sequence[str] = (),
         tool_gate: Callable[[Any], str] | None = None,
         directive_consumer: DirectiveConsumer | None = None,
         audit_session_key: str = "",
@@ -690,6 +696,7 @@ class TurnDriver:
         self.nobody_to_ask = nobody_to_ask
         self.owners_turn = owners_turn
         self.deny_all_tools = deny_all_tools
+        self.staged_paths = tuple(staged_paths) if deny_all_tools else None  # None: all is read
         # Audit identity ONLY — injected by the caller (which owns the session
         # key and agent name) so the driver's security-decision audit rows are
         # attributable without the driver importing any channel module. Never
@@ -1171,7 +1178,7 @@ class TurnDriver:
         def open_prompt(prompt: str) -> Any:
             nonlocal opened
             opened += 1
-            stream = self.provider.stream(prompt, **gated)
+            stream = self.provider.stream(text_only_except(prompt, self.staged_paths), **gated)
             return stream if opened == 1 else drop_echo(stream)
 
         async for event in retry_refused_model(

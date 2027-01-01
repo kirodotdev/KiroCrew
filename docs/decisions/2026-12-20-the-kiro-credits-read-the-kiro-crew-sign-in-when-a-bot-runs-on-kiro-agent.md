@@ -1,5 +1,6 @@
 # The Kiro credits read the Kiro Crew sign-in when a Bot runs on Kiro Agent
 
+Summary: When a session runs on Kiro Agent (the main harness, or a Bot on Kiro Agent beside a main on another harness), the top-bar credits read the account Kiro Crew's own engine signs in with (the stored Kiro Crew sign-in, or `KIRO_API_KEY` where it signs Kiro Agent in) and Settings > Kiro account's Credits card does so for a stored sign-in; on a Claude Code main with nothing on kiro-cli the refresh after a Kiro Crew sign-in answers "no reading" instead of failing; a signed-out mixed setup keeps the quiet "Sign in to Kiro" segment, and a failover member alone does not count.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-20
 

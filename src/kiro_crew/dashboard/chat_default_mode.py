@@ -217,6 +217,7 @@ def seed_panel_chat(state: Any, request: Any, slot: Any, mode: str, *, order: in
             )
         elif approve_for_me.offered_on(slot):
             approve_for_me.approve_for_me_keys(state).add(effective_session_key(slot))
+            slot._panel_mode = mode
             write_off_loop(lambda: _audit_seed(SEED_CALLER, slot, mode))
     except Exception:
         logger.warning("Could not seed the mode of panel chat %s", slot.key, exc_info=True)

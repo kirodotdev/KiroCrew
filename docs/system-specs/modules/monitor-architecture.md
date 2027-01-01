@@ -1198,7 +1198,7 @@ a gated one retries at its next tick and counts a start failure. A wake that wai
 chat is asked again when the chat takes it (`dashboard.mcp_wake_held`, from
 `channel_host.wake_batch`): one that is not its row's wake in flight now (the row ended,
 its budget stopped it, or a newer wake replaced it) is dropped with no turn, as a loop's
-queued fire is once its loop ended. While the source is starting, away or has not read its rows,
+queued fire is once its loop ended. The row counts the loop's ticks (`metrics/monitor_loops.record_tick`, `quiet` / `delivered` / `refused` / `failed`) once each step is stored, and labels its judge's delivery as the loop does at the turn's end (`judge.label_latest_delivery`, then the calibration rows through `gated_tick.append_judge_labels`): the chat turn's tail hands `mcp_watch_turns.turn_facts` the facts it hands `notify_turn_complete`, and a landed wake turn labels only the verdict its own start stamped (`pr_watch_gated.LABEL_DUE`), so a label a restart lost is missing, never put on a later delivery. A row ended by its settlement, cap or budget still takes its last turn's label, as a loop still active at that turn's end does; any other end drops it. A turn that took two watches' wakes gives both the same reading. While the source is starting, away or has not read its rows,
 or the question fails, the wake waits; with MCP event subscriptions off it runs as before. A turn
 running in this gateway process holds the row however long it runs; a turn started in a
 process that is gone (a restart mid-turn), or one this process no longer knows

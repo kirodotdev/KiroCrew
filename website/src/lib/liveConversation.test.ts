@@ -19,7 +19,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   __resetClientSpeechForTests()
   installLiveVoiceFakes()
-  live = new LiveConversation('amazon-nova-sonic', { onTalk: t => { talk = t }, onSign: () => {}, onLevel: () => {} }, undefined, 7)
+  live = new LiveConversation('amazon-nova-sonic', { onReady: () => {}, onTalk: t => { talk = t }, onSign: () => {}, onLevel: () => {} }, undefined, 7)
   live.socket()
   ws = VoiceSocket.all[0]
 })
@@ -548,7 +548,7 @@ it('does not bring back what the gateway forgot as it closes', async () => {
 it('goes on from what was said before as long as the gateway remembers it, and hears of the tasks anew', () => {
   const before: LiveTalk = { lines: [{ id: 4, who: 'voice', text: 'Good morning.' }], tasks: [task('running')], speaking: false }
   const next = (resumes: boolean) => {
-    const conversation = new LiveConversation('amazon-nova-sonic', { onTalk: t => { talk = t }, onSign: () => {}, onLevel: () => {} }, before)
+    const conversation = new LiveConversation('amazon-nova-sonic', { onReady: () => {}, onTalk: t => { talk = t }, onSign: () => {}, onLevel: () => {} }, before)
     conversation.socket()
     VoiceSocket.all.at(-1)!.get({ type: 'ready', resumes }, { type: 'final', text: 'Fix the link' })
     conversation.close()
@@ -560,7 +560,7 @@ it('goes on from what was said before as long as the gateway remembers it, and h
 
 it('keeps the words from before a lost connection when a sentence after it is told once more', () => {
   const before: LiveTalk = { lines: [{ id: 0, who: 'person', text: 'Good morning' }], tasks: [], speaking: false }
-  const conversation = new LiveConversation('amazon-nova-sonic', { onTalk: t => { talk = t }, onSign: () => {}, onLevel: () => {} }, before)
+  const conversation = new LiveConversation('amazon-nova-sonic', { onReady: () => {}, onTalk: t => { talk = t }, onSign: () => {}, onLevel: () => {} }, before)
   conversation.socket()
   const next = VoiceSocket.all.at(-1)!
   next.get({ type: 'ready', resumes: true }, { type: 'final', text: 'Fix the' }, { type: 'again', keep: '' }, { type: 'final', text: 'Fix the link' })

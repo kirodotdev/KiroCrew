@@ -2113,6 +2113,32 @@ while `mcp_gateway.event_subscriptions.enabled` is. Known limit: rows are listed
 by the session that made them; after a memory-store generation change the older rows still
 wake the Bot.
 
+**Held text** (`channel_host/held_text.py`). The inbox file is readable inside the sandbox
+(`sandbox_leaves.py`: `channel-host` is read-only, not hidden), so a sender whose text came
+through one chat's sign-in (a remote MCP server's event; webhooks next, #63219) keeps that
+text in a hidden store of its own and sends a fixed line plus a reference
+(`data.held = {kind, ref}`). An older build shows the fixed line, untrusted. One look of the
+reader (`Batcher._act`) reads every reference once, in one thread (`held_text.read_all`),
+after the already-ran check: a text rides on its row (`Row.held`), sizes the turn and is what
+the turn shows; `GONE` (a readable store has no such text for this address) leaves with no
+turn, `lost` told once, logged; `WAIT` (no store of the kind registered yet, or its read
+failed) is set aside like a wake whose subscription cannot be judged yet, never lost and
+never let go. The single-row hand-over passes the text in (`held_text.given`), so
+`WakeReceiver._receive` reads nothing again; called another way it reads once in a thread
+and answers `WAIT` with a `NotNow`. Every row signed for the chat that leaves the inbox
+tells `held_text.let_go` with its address (`WakeReceiver._settle`), so its store may remove
+that address's text; nothing removes one by age. A ref whose wake settles while its
+outbox entry is still owed (the inbox stored it, the outbox did not hear) stays, with no
+text, until that entry is gone, so its retried send keeps no text again, and
+each remote event a row stores carries its own hold flag, so its entry is sent held even when
+the store and its row marks are gone. A kind registered with `hands_over=True`
+hands its own rows over: the generic read does nothing for it, and its rows never share a
+turn (`Row.alone`). A reference is bound to its event: its ref is the event's own signed
+id, a schedule's wake or an event whose text is its setter's own names none, only an
+untrusted wake signed for the chat reads one (never a trusted one), and the store answers
+only for the inbox address its sender held it for. Tests: `test/test_remote_events_through_event.py` (the real reader),
+`test/test_remote_mcp_events_subscribe.py`.
+
 Known limits: a fire that waits when the gateway stops is filed `cancelled` by the engine,
 though its event still comes once after the start. Only this computer's cron engine is the
 clock.

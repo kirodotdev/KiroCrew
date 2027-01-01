@@ -80,9 +80,8 @@ export function QueuedSendLabel({
     <>
       {capsFailed && <ErrorNotice message={caps.error instanceof Error ? caps.error.message : i18nT('sharedCrew.session_state_failed')} variant="inline" askAgent={handOff} testId="queued-send-capabilities-error" />}
       {queueOn && work.isError && <ErrorNotice message={work.error instanceof Error ? work.error.message : i18nT('sharedCrew.session_state_failed')} variant="inline" askAgent={handOff} testId="queued-send-read-error" />}
-      {/* Beside Start now, the same plain line the sidebar shows; the read's own text goes to the report. */}
       {queueOn && capacity.isError && (startNowShown
-        ? <ErrorNotice message={i18nT('sharedCrew.start_now_capacity_failed')} report={reportForError(capacity.error)} variant="inline" read askAgent={handOff} testId="queued-send-capacity-error" />
+        ? <ErrorNotice message={i18nT(item && !startNowLimitRefused ? 'sharedCrew.start_now_capacity_failed_try' : 'sharedCrew.start_now_capacity_failed')} report={reportForError(capacity.error)} variant="inline" read askAgent={handOff} testId="queued-send-capacity-error" />
         :<ErrorNotice message={capacity.error instanceof Error ? capacity.error.message : i18nT('sharedCrew.session_state_failed')} variant="inline" askAgent={handOff} testId="queued-send-capacity-error" />)}
     </>
   )

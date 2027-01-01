@@ -1,5 +1,6 @@
 # A Bot's Goals tab shows its usage over a period, measured figures only
 
+Summary: A Bot's Goals tab has a Usage section after Credits used for today, 7 days or 30 days, over its chat (heartbeat and check-ins included) and the worker sessions doing its tasks: credits or the reported dollar cost, model calls and input and output tokens; an unmeasured figure reads "Not reported", never 0, and a count that may miss worker sessions reads "At least".
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-01
 

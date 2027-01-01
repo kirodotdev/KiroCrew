@@ -12,6 +12,8 @@ import chatReducer, { switchSlot } from '../store/chatSlice'
 import dashboardReducer from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
 import type { RootState } from '../store'
+import * as transport from '../chat-core/transport/sendTurn'
+import * as revisionSeed from '../hooks/sharedCrew/sendRevisionSeed'
 
 vi.mock('react-virtuoso', () => ({ Virtuoso: ({ data, itemContent }: { data?: unknown[]; itemContent: (i: number, d: unknown) => React.ReactNode }) => <div data-testid="virtuoso">{data?.map((d: unknown, i: number) => <div key={i}>{itemContent(i, d)}</div>)}</div> }))
 vi.mock('../api/client', () => ({
@@ -222,6 +224,60 @@ describe('ChatPage context popover: Compact now', { timeout: 15_000 }, () => {
     expect(input).toHaveValue('half-written message')
   })
 
+  // A refusal with no reason of the gateway's (a proxy's error page, a body
+  // with no `error`) is still a refusal: the press gets the send's own words.
+  it('shows a refusal that carries no reason', async () => {
+    vi.mocked(api.sendChat).mockResolvedValueOnce({
+      ok: false,
+      status: 502,
+      json: () => Promise.resolve({}),
+    } as unknown as Response)
+    const store = makeStore('slot-c', [{ key: 'slot-c' }])
+    await renderAndWaitForInput(store)
+
+    fireEvent.click(screen.getByLabelText('Context usage'))
+    const compact = await screen.findByRole('button', { name: 'Compact now' }, QUERY_WAIT)
+    await act(async () => { fireEvent.click(compact) })
+
+    const refusal = await screen.findByTestId('refused-press-error', {}, QUERY_WAIT)
+    expect(refusal).toHaveTextContent("Couldn't compact")
+    expect(store.getState().chat.messages.some(m => m.role === 'user' && m.content === '/compact')).toBe(false)
+  })
+
+  // The person's own Stop is not a refusal: nothing was sent and nothing
+  // failed, so the press ends with its row gone and no notice.
+  it('shows no refusal when a Stop lands before the press is sent', async () => {
+    let release: (v: number | undefined) => void = () => {}
+    const wait = vi.spyOn(revisionSeed, 'baseRevisionForPress').mockReturnValue(new Promise((resolve) => { release = resolve }))
+    const store = makeStore('slot-c', [{ key: 'slot-c' }])
+    await renderAndWaitForInput(store)
+
+    const input = screen.getByLabelText('Message input')
+    fireEvent.change(input, { target: { value: 'half-written message' } })
+    fireEvent.click(screen.getByLabelText('Context usage'))
+    const compact = await screen.findByRole('button', { name: 'Compact now' }, QUERY_WAIT)
+    await act(async () => { fireEvent.click(compact) })
+    // The press is waiting for the session's revision, its row already on screen.
+    await waitFor(() => expect(wait).toHaveBeenCalled(), QUERY_WAIT)
+    await waitFor(() => expect(store.getState().chat.messages.some(
+      m => m.role === 'user' && m.content === '/compact',
+    )).toBe(true), QUERY_WAIT)
+
+    await act(async () => {
+      // The first thing requestStop does, while the send waits for the revision.
+      transport.abortPendingSends('slot-c')
+      release(undefined)
+    })
+    // The row leaves in the same step that reports the send, so once it is
+    // gone the press has said everything it is going to say.
+    await waitFor(() => expect(store.getState().chat.messages.some(
+      m => m.role === 'user' && m.content === '/compact',
+    )).toBe(false), QUERY_WAIT)
+    expect(screen.queryByTestId('refused-press-error')).toBeNull()
+    expect(api.sendChat).not.toHaveBeenCalled()
+    expect(input).toHaveValue('half-written message')
+  })
+
   it('does not show a late refusal after the compacting chat is left', async () => {
     let answer: (response: Response) => void = () => {}
     vi.mocked(api.sendChat).mockReturnValueOnce(new Promise<Response>(resolve => { answer = resolve }))
@@ -291,10 +347,13 @@ describe('ChatPage context popover: Compact now', { timeout: 15_000 }, () => {
 
   it('offers no Compact now in a chat embedded in another page', async () => {
     const store = makeStore('slot-c', [{ key: 'slot-c' }])
-    await renderAndWaitForInput(store, true)
+    const queryClient = await renderAndWaitForInput(store, true)
 
     fireEvent.click(screen.getByLabelText('Context usage'))
     expect(await screen.findByText('Auto-compact at', {}, QUERY_WAIT)).toBeInTheDocument()
+    // The control draws behind a read of its own, which can land after the
+    // slider's. No such read was ever asked for, so none is on its way.
+    expect(queryClient.getQueryState(['slot-manual-compact', 'slot-c'])).toBeUndefined()
     expect(screen.queryByTestId('context-compact-now')).toBeNull()
   })
 })

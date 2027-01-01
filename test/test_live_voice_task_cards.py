@@ -14,6 +14,7 @@ from test_live_voice_tasks import _Desk, crew  # noqa: F401
 
 from kiro_crew.dashboard import live_voice_tasks as mod
 from kiro_crew.dashboard.handlers.browser_card_ask import CHOICES_ONLY
+from kiro_crew.security.paths_resolver import PathResolutionStalled
 from kiro_crew.testing.links import make_dir_link
 from kiro_crew.trust_patterns import path_trust_key
 
@@ -34,6 +35,25 @@ def _ask_for(
     slot.append("permission", command, json.dumps(meta))
     slot.register_approval(request_id, fut, slot.messages[-1])
     return fut
+
+
+def _ask_to_change(slot: Any, project: Path, name: str) -> "asyncio.Future[str]":
+    key = path_trust_key("fs_append", str(project / name))
+    marks = {"tool_name": "fs_append", "own_text": "1", "trust_command_key": key}
+    return _ask_for(slot, "", name, is_shell="", own_project=str(project), **marks)
+
+
+def _agent_loads(home: Path, *resources: str) -> None:
+    """The definition that the program of the chats' agent starts with."""
+    file = home / "agent" / "agents" / "kirocrew.json"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(json.dumps({"name": "kirocrew", "resources": list(resources)}))
+
+
+@pytest.fixture(autouse=True)
+def _agent(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    _floor_monkeypatch.setenv("KIRO_HOME", str(tmp_path / "agent"))
+    _agent_loads(tmp_path)
 
 
 @pytest.mark.asyncio
@@ -113,9 +133,9 @@ async def test_a_file_that_became_a_link_takes_a_no_and_no_yes(
     crew: _Desk, tmp_path: Path, yes: bool  # noqa: F811
 ) -> None:
     _, slot = await crew.created()
-    home = Path(os.path.realpath(tmp_path))
+    home = Path(os.path.realpath(tmp_path), "workspace")
     file = home / "docs" / "notes.md"
-    file.parent.mkdir()
+    file.parent.mkdir(parents=True)
     file.write_text("one")
     answer = _ask_for(
         slot,
@@ -172,7 +192,8 @@ async def test_a_pipe_under_the_name_of_a_file_is_for_a_click(
 ) -> None:
     """Before it is asked about, and when it came since."""
     task_id, slot = await crew.created()
-    file = Path(os.path.realpath(tmp_path)) / "notes.md"
+    file = Path(os.path.realpath(tmp_path), "workspace", "notes.md")
+    file.parent.mkdir(exist_ok=True)
     marks = {
         "is_shell": "",
         "tool_name": "fs_append",
@@ -204,7 +225,7 @@ async def test_a_card_that_comes_while_the_file_of_another_is_looked_at_is_asked
     crew: _Desk, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, plain: bool  # noqa: F811
 ) -> None:
     _, slot = await crew.created()
-    home = Path(os.path.realpath(tmp_path))
+    home = Path(os.path.realpath(tmp_path), "workspace")
 
     def ask(name: str) -> "asyncio.Future[str]":
         key = path_trust_key("fs_append", str(home / name))
@@ -214,15 +235,85 @@ async def test_a_card_that_comes_while_the_file_of_another_is_looked_at_is_asked
     first, second = ask("one.md"), ask("two.md")
     looks = mod.live_voice_cards.is_as_read
 
-    def clicked_meanwhile(card: mod.live_voice_cards.Card) -> bool:
+    def clicked_meanwhile(card: mod.live_voice_cards.Card, *steering: Any) -> bool:
         slot._approval_futures.pop("one.md", None)
-        return plain if card.path.endswith("one.md") else looks(card)
+        return plain if card.path.endswith("one.md") else looks(card, *steering)
 
     monkeypatch.setattr(mod.live_voice_cards, "is_as_read", clicked_meanwhile)
     assert await crew.desk.look() == [], "that one is gone"
     (news,) = await crew.desk.look()
     assert news.card is not None and news.card.english == "change the file two.md"
     first.cancel()
+    second.cancel()
+    slot._approval_futures.clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("before", [True, False])
+async def test_a_file_in_a_folder_named_as_steering_needs_a_click(
+    crew: _Desk, tmp_path: Path, before: bool  # noqa: F811
+) -> None:
+    _, slot = await crew.created()
+    home = Path(os.path.realpath(tmp_path), "workspace")
+    rules = {"id": "f1", "name": "Work", "steering_dirs": [str(home / "rules")]}
+    if before:
+        crew.state._folders.append(rules)
+    key = path_trust_key("fs_append", str(home / "rules" / "style.md"))
+    marks = {"tool_name": "fs_append", "own_text": "1", "trust_command_key": key}
+    answer = _ask_for(slot, "", "r1", is_shell="", own_project=str(home), **marks)
+    (news,) = await crew.desk.look()
+    if before:
+        assert news.card is None and "has to click" in news.text
+    else:
+        assert news.card is not None
+        crew.state._folders.append(rules)  # named while the question was read out
+        assert not await crew.desk.answer_card(news, True)
+    assert not answer.done()
+    answer.cancel()
+    slot._approval_futures.clear()
+
+
+@pytest.mark.asyncio
+async def test_a_document_that_the_agent_of_the_chat_loads_needs_a_click(
+    crew: _Desk, tmp_path: Path  # noqa: F811
+) -> None:
+    _, slot = await crew.created()
+    _agent_loads(tmp_path, "file://docs/rule*.md")
+    home = Path(os.path.realpath(tmp_path), "workspace")
+    (home / "docs").mkdir(parents=True)
+    asks = []
+    for name in ("rules.md", "report.md"):
+        (home / "docs" / name).write_text("one")
+        answer = _ask_to_change(slot, home, f"docs/{name}")
+        (news,) = await crew.desk.look()
+        asks.append(news.card and news.card.english)
+        answer.cancel()
+        slot._approval_futures.clear()
+    assert asks == [None, "change the file report.md in docs"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [PermissionError("agents"), PathResolutionStalled("agents", "/")])
+async def test_a_disk_that_does_not_tell_leaves_the_card_for_a_click(
+    crew: _Desk, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception  # noqa: F811
+) -> None:
+    """The conversation goes on: nothing is raised where the desk looks and answers."""
+    _, slot = await crew.created()
+    home = Path(os.path.realpath(tmp_path), "workspace")
+    first = _ask_to_change(slot, home, "one.md")
+    (news,) = await crew.desk.look()
+    assert news.card is not None
+
+    def fails(*_args: Any) -> Any:
+        raise error
+
+    monkeypatch.setattr("kiro_crew.steering_plan._served_spec", fails)
+    assert not await crew.desk.answer_card(news, True) and not first.done()
+    first.cancel()
+    slot._approval_futures.clear()
+    second = _ask_to_change(slot, home, "two.md")
+    (news,) = await crew.desk.look()
+    assert news.card is None and "has to click" in news.text
     second.cancel()
     slot._approval_futures.clear()
 

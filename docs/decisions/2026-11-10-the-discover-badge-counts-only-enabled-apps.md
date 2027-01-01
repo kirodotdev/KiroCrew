@@ -1,5 +1,6 @@
 # The Discover badge counts only enabled apps
 
+Summary: The sidebar Discover badge counts only enabled apps with an update the store can install; the Discover Updates tab, its count and Update All keep listing disabled apps, and the badge has no off switch.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-10
 

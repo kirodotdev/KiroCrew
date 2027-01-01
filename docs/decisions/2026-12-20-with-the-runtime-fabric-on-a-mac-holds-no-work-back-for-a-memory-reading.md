@@ -1,5 +1,6 @@
 # With the Runtime Fabric on, a Mac holds no work back for a memory reading
 
+Summary: While the Runtime Fabric feature preview is on and the gateway's chats share engines, a Mac holds no work back for a memory reading: the best-effort macOS memory guards are lifted (supersedes the 2026-10-09 macOS agent-tree memory entry in part).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-20
 Supersedes: 2026-10-09-macos-has-no-agent-tree-memory-ceiling.md (in part: "Keep `resource_limits.xdist_auto_cap` at its default (`-1`), so pytest-xdist `-n auto` inside an agent turn sizes itself to available memory", and the best-effort guards that entry leaves on macOS, only while the Runtime Fabric feature preview is on and the gateway's chats share engines)

@@ -6,9 +6,10 @@
 
 /* The orb's size and what follows from it: the one number of the page's icon. It is
    drawn for 36 pt, and everything in it (the ghost, the ring, the light, the mark, and
-   how they move) is laid out at that size and zoomed, so it stays sharp. The shell's
-   own number is `PANEL_ORB_SIZE` (panel-placement.js). The pill beside it is a row of
-   its own height, centered on it. */
+   how they move) is laid out at that size and zoomed, so it stays sharp. The app keeps the
+   size the person chose, and the page draws it by this number (`iconSizer.ts`); here is the
+   usual one, `PANEL_ORB_SIZE` (panel-placement.js), of an app that keeps none. The pill beside
+   it is a row of its own height, centered on it, and an icon lower than that row on the row. */
 html[data-desktop-agent-island] {
   --da-orb-zoom: 3.11111111;
   --da-orb: calc(36px * var(--da-orb-zoom));
@@ -47,6 +48,28 @@ html[data-desktop-agent-island] [data-desktop-agent-orb]:focus-visible {
 html[data-desktop-agent-island] [data-desktop-agent-icon]:has([data-desktop-agent-orb]:focus-visible) > [data-desktop-agent-edge] {
   border-width: 2px;
   border-color: var(--accent);
+}
+
+/* The grip that changes the icon's size: at the lower right, there for the pointer on the
+   panel's icon, for a key's focus and while it is dragged. */
+html[data-desktop-agent-island] [data-desktop-agent-grip] {
+  --da-grip: clamp(14px, calc(var(--da-orb) * 0.18), 26px);
+  /* Its middle is halfway between right and down, and its rim 1 px inside the icon's. The less
+     an icon below 68 px has beside its ghost, the further out it stands: at 36 px over the edge,
+     clear of the ghost and within the pill's row, where the window ends. */
+  --da-grip-in: calc((var(--da-orb) - var(--da-grip)) * 0.14645 + 0.7px - max(0px, 14.4px - var(--da-orb) * 0.2121));
+  right: var(--da-grip-in);
+  bottom: var(--da-grip-in);
+  width: var(--da-grip);
+  height: var(--da-grip);
+  opacity: 0;
+  pointer-events: none;
+}
+html[data-desktop-agent-island] [data-pointed="true"] [data-desktop-agent-icon]:hover [data-desktop-agent-grip],
+html[data-desktop-agent-island] [data-desktop-agent-grip]:focus-visible,
+html[data-desktop-agent-island] [data-desktop-agent-grip="held"] {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 /* At rest, the pointer over the orb: the edge turns accent. */
