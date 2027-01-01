@@ -342,14 +342,14 @@ class _HeldRead:
 
     def __init__(self) -> None:
         self.reads: list[str] = []
-        self.threads: list[str] = []
+        self.readers: list[threading.Thread] = []
         self.answers: dict[str, mcp_shared.ToolPolicy] = {}
         self.held = threading.Event()
         self.release = threading.Event()
 
     def __call__(self, key: str = "", **_kw: Any) -> mcp_shared.ToolPolicy:
         self.reads.append(key)
-        self.threads.append(threading.current_thread().name)
+        self.readers.append(threading.current_thread())
         if key == "dashboard:slow":
             self.held.set()
             assert self.release.wait(FALLBACK_TIMEOUT_SECS), "the read was never let go"
@@ -417,13 +417,21 @@ class _Loop:
             lambda: set(req_ids) <= set(self.answered()), timeout=FALLBACK_TIMEOUT_SECS
         )
 
+    def close(self) -> None:
+        """End the loop and the reads it left running: one that ended after its test would
+        write its answer into the next test's table."""
+        self.read.release.set()
+        self.harness.close()
+        for reader in self.read.readers:
+            reader.join(FALLBACK_TIMEOUT_SECS)
+            assert not reader.is_alive(), "a read outlived its loop"
+
 
 @pytest.fixture
 def loop(monkeypatch: pytest.MonkeyPatch):
     served = _Loop(monkeypatch)
     yield served
-    served.read.release.set()
-    served.harness.close()
+    served.close()
 
 
 def test_a_slow_read_holds_neither_another_chats_call_nor_a_ping(loop):
@@ -438,7 +446,7 @@ def test_a_slow_read_holds_neither_another_chats_call_nor_a_ping(loop):
     loop.until_answered(1)
     assert loop.text(1).count("ran a") == 1
     # No gateway read ran on the loop itself.
-    assert all("-list-" in name for name in loop.read.threads)
+    assert all("-list-" in reader.name for reader in loop.read.readers)
 
 
 def test_a_chat_whose_rules_cannot_be_read_is_refused_and_the_others_run(loop):
@@ -552,7 +560,7 @@ def test_a_persons_rules_are_read_before_the_workers_that_wait(monkeypatch):
     loop.read.release.set()
     loop.until_answered(1, 2, 3)
     assert loop.read.reads == ["dashboard:slow", "dashboard:person", "dashboard:worker"]
-    loop.harness.close()
+    loop.close()
 
 
 def test_the_loop_ends_with_its_client_while_a_read_is_held(loop):
@@ -616,8 +624,8 @@ def test_a_server_that_does_not_offload_reads_on_its_loop_and_hears_the_end_whil
     assert not rules._rules
     loop.finish.set()
     loop.until_answered(1)
-    assert not any("-list-" in name for name in loop.read.threads)
-    loop.harness.close()
+    assert not any("-list-" in reader.name for reader in loop.read.readers)
+    loop.close()
 
 
 # -- the table of the calls that wait ----------------------------------------------------
