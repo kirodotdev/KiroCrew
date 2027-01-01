@@ -851,6 +851,10 @@ class TestOnlyAddsServers:
         assert not only_adds_servers(digest(after), digest(before))
 
     @pytest.mark.usefixtures("runtime_fabric_on")
+    def test_the_first_server_of_an_agent_only_adds_with_the_fabric_on(self) -> None:
+        self.test_the_first_server_of_an_agent_only_adds()
+
+    @pytest.mark.usefixtures("runtime_fabric_on")
     def test_a_server_the_selection_withheld_is_added_by_its_grant(self) -> None:
         """A worker's spec carries each server its selection left out, switched off."""
 

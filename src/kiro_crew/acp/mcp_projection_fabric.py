@@ -151,15 +151,14 @@ def _without_listed_denies(agents: Any) -> Any:
     author has no other place here, so every other entry is compared as it is.
     """
     own = agents[0] if isinstance(agents, list) and agents else None
-    block = own.get("permissions") if isinstance(own, dict) else None
+    # An agent with no block and one whose rules are all left out say the same, and so does
+    # an agent whose only rule grants the server a load adds: each reads as a block of none.
+    block = own.get("permissions", {"rules": []}) if isinstance(own, dict) else None
     rules = block.get("rules") if isinstance(block, dict) else None
     if not isinstance(own, dict) or not isinstance(block, dict) or not isinstance(rules, list):
         return agents
-    entry = {k: v for k, v in own.items() if k != "permissions"}
     kept = {**block, "rules": [r for r in rules if not _denies_by_name(r)]}
-    if kept != {"rules": []}:
-        entry["permissions"] = kept
-    return [entry, *agents[1:]]
+    return [{**own, "permissions": kept}, *agents[1:]]
 
 
 def _denies_by_name(rule: Any) -> bool:
