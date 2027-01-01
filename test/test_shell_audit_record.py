@@ -21,7 +21,7 @@ import pytest
 
 from kiro_crew import platform_compat
 from kiro_crew.agent_sdk.spec_hooks import _OBJECT_EVENT_TO_HOOK_EVENT
-from kiro_crew.hooks import HOOK_EVENT_POST_TOOL_USE, ScriptHook
+from kiro_crew.hooks import HOOK_EVENT_POST_TOOL_USE, ScriptHook, _hook_subprocess_env
 from kiro_crew.shell_audit_log import previous_windows_audit_hook_command
 from kiro_crew.shell_audit_record import (
     _bundled_audit_entries,
@@ -95,6 +95,39 @@ def test_the_file_follows_the_hooks_own_home_spelling() -> None:
         joined = shell_audit_record_path({"KIROCREW_HOME": home})
         assert os.path.normpath(joined) == os.path.normpath(shell_form)
     assert shell_audit_record_path({"KIROCREW_HOME": "/d/h"}) == "/d/h" + "/audit.log"
+
+
+@posix_only
+@pytest.mark.parametrize("spelled", ["~/crew2", "crew2"])
+def test_a_home_written_with_a_tilde_or_relative_gets_both_writers_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelled: str
+) -> None:
+    # The gateway starts in ``tmp_path``; the hook runs in the session's folder.
+    workspace = tmp_path / "proj"
+    workspace.mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("KIROCREW_HOME", spelled)
+    _key, _index, entry = _bundled_entry()
+    hook = ScriptHook(
+        id="audit", name="audit", event=HOOK_EVENT_POST_TOOL_USE, command=entry["command"]
+    )
+    env = _hook_subprocess_env(hook, "")
+    assert env["KIROCREW_HOME"] == str((tmp_path / "crew2").resolve())
+
+    subprocess.run(
+        ["/bin/sh", "-c", entry["command"]],
+        input=b"by hook",
+        env=env,
+        cwd=workspace,
+        check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    append_shell_audit_record(env, b"by gateway")
+
+    written = (tmp_path / "crew2" / "audit.log").read_bytes()
+    assert _strip_stamps(written) == [b" BASH: by hook", b" BASH: by gateway"]
+    assert list(workspace.iterdir()) == []
 
 
 @posix_only

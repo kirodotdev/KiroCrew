@@ -326,6 +326,7 @@ async def test_retry_retains_original_member_app_and_mode_after_parent_closes(mo
             )
         },
         match_info={"agent_id": old.id},
+        headers={},
     )
     loop_thread = threading.get_ident()
     original_read = subagent_persistence.read_state

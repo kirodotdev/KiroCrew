@@ -312,6 +312,23 @@ def _legacy_preview(
     return preview if _rows_match(preview.get("changes"), rec.get("changes")) else None
 
 
+def _legacy_no_undo(
+    kind: str, params: dict[str, Any], preview: dict[str, Any], rec: dict[str, Any]
+) -> bool:
+    """A card stored when its kind offered no Undo, of a kind now reversed with a check.
+
+    A schedule update, a denied-rule add, a trust grant, a workflow save and a hook
+    were marked ``no_identity_check`` at preview; this build's preview marks none.
+    """
+    from kiro_crew import change_card_undo_plans
+
+    return (
+        rec.get("undo_unavailable_reason") == catalog.UNDO_NO_IDENTITY_CHECK
+        and preview.get("undo_unavailable_reason") is None
+        and change_card_undo_plans.reverses(kind, params)
+    )
+
+
 def rebuild_record(rec: dict[str, Any]) -> dict[str, Any] | None:
     """*rec* with every displayed and executed field rebuilt, or ``None`` to drop it.
 
@@ -359,17 +376,26 @@ def rebuild_record(rec: dict[str, Any]) -> dict[str, Any] | None:
         shown = [r for r in fields["changes"] if r.get("field") != "enabled"]
         if _rows_match(shown, rec.get("changes")):
             rec = {**rec, "changes": fields["changes"]}
+    if kind == catalog.KIND_TRUST_APP:
+        # A trust card stored before its repository row was the install card's "Code
+        # from" row showed it as "Repository": kept as it was shown.
+        from kiro_crew.change_card_app_plans import legacy_trust_changes
+
+        if _rows_match(legacy_trust_changes(fields["changes"]), rec.get("changes")):
+            fields["changes"] = rec["changes"]
     # A card stored before its env and headers rows named their entries is the
     # same card without ``PAIR_NAMES_KEY``: it is kept, and shows the current rows.
     if _rows_match(fields["changes"], rec.get("changes")):
         rec = {**rec, "changes": fields["changes"]}
     # ``risk`` is re-derived rather than compared: a build that reclassifies a
     # setting would otherwise drop every authentic card on it, with its history
-    # and Undo, and the record then carries the risk this build derives.
+    # and Undo, and the record then carries the risk this build derives. So is
+    # ``undo_label``, which the kind alone names: a build that names an Undo
+    # anew keeps every card, and each shows this build's name.
     if any(
         not _same(fields[k], rec.get(k))
         for k in _DERIVED_KEYS
-        if k != "risk" and (k != "widen" or "widen" in rec)
+        if k not in ("risk", "undo_label") and (k != "widen" or "widen" in rec)
     ):
         return None
     # A goal card stored before its Heartbeat checkbox has ["long_term"] and a
@@ -407,7 +433,10 @@ def rebuild_record(rec: dict[str, Any]) -> dict[str, Any] | None:
     if status in _PRE_APPLY_STATUSES and not _same(
         preview.get("undo_unavailable_reason"), rec.get("undo_unavailable_reason")
     ):
-        return None
+        if not _legacy_no_undo(kind, params, preview, rec):
+            return None
+        # Not applied yet, so it takes this build's reason and its press arms the Undo.
+        rec = {**rec, "undo_unavailable_reason": preview.get("undo_unavailable_reason")}
     undo = plan.get("undo")
     if undo is not None:
         if status not in (STATUS_APPLIED, STATUS_PARTIAL, STATUS_UNDONE):

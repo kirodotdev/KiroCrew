@@ -5,7 +5,7 @@ The dashboard is a React SPA at `http://localhost:5476` (or your configured URL)
 ## Accessing the Dashboard
 
 - **Local**: open the dashboard URL after authenticating through a dashboard link; loopback requests are not exempt from token authentication.
-- **SSH tunnel**: `ssh -NL 5476:localhost:5476 <host>` then open localhost:5476.
+- **SSH tunnel**: `ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5476:127.0.0.1:5476 -L "[::1]:5476:127.0.0.1:5476" <host>` then open localhost:5476. If ssh says a port is in use, free it before you open any link. On a computer with no IPv6, leave out the `[::1]` part. These commands reach a gateway on `127.0.0.1`. If it holds only `[::1]`, use the command `kirocrew doctor` prints on that host.
 - **Remote**: type `!dashboard` in Slack to get an HMAC-SHA256-signed sign-in link. The link is valid for 5 minutes and establishes a session cookie for up to 20 hours.
 - **Link expiry**: a `?token=` link is accepted for 5 minutes. A browser that already holds a valid session cookie stays signed in when it opens an older link, because the cookie is the current credential. A browser with no session gets the session-expired message instead; run `kirocrew token` for a fresh link.
 - **Custom domain**: after `kirocrew setup`, optionally use `http://kirocrew.localhost:5476`.
@@ -16,7 +16,7 @@ The dashboard is a React SPA at `http://localhost:5476` (or your configured URL)
 If the dashboard doesn't load after setup:
 
 1. Confirm the gateway is running: `kirocrew status`.
-2. Test the API: `curl http://localhost:5476/api/status`.
+2. Test the API at your gateway's own address and port. With the default ones: `curl http://localhost:5476/api/health`.
 3. Check for port conflicts: `lsof -i :5476`.
 4. On remote dev desktops, you must use an SSH tunnel — the dashboard binds to localhost by default.
 5. Run `kirocrew gateway -vv` for debug output.
@@ -647,6 +647,8 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
   one connection all Bots share. With this on, you can enter a separate Bot ID for each Bot.
 - **Bot messaging**: Channels and DMs where your bots and people talk. Restart Kiro Crew after
   turning it on or off.
+- **Channels tab on a Bot's card**: A Bot's chat app connections move from its Profile tab to a
+  Channels tab, with a page for each one. Nobody can reach a new connection until you add a person.
 - **Explore**: Adds Explore to the top bar: features to try and your progress. A new chat can also
   show a Try today card. Both also need the Explore switch under Settings → General.
 - **Ask Kiro Crew**: Lets the Mac desktop app open a small panel over the app you are using, where
@@ -685,6 +687,10 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
   follows the bot's approval setting. Untick a bot on the app's page to stop it.
 - **Connected computers**: Chats on this server can work in a folder you approve on another
   computer that you connect. Turning this off stops sharing and never removes files.
+- **Use Kiro Workflows**: Turns on Kiro Workflows: the Workflows tab, the Task Runner, workflows
+  started from a chat, and recovery of interrupted runs when the gateway starts. It is saved for
+  the whole gateway, not for one device. A chat picks up a change when its next session starts. It
+  has no effect until the agent backend is Kiro Agent.
 - **Artifact Deploy**: Publishes an artifact to a public HTTPS URL in your own AWS account. Off by
   default: a deploy can cost money in your account, and anyone on the internet can open the page.
 - **MCP sign-in by Kiro Crew**: Chats on a supported harness, such as Kiro Agent, Claude or
@@ -731,6 +737,12 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
 - **Messages from other programs wait safely for a busy chat**: A webhook message is one another
   program, such as a build server, sends to Kiro Crew. On, one that waits for a busy chat or Bot
   survives a restart. Off, a restart loses it. A change takes effect after a restart.
+  - **Keep waiting messages with the chat's scheduled wake-ups** (under it, the owner's only): a
+    choice of where those messages wait. On, with the switch above on too, they wait in the same
+    inbox as the chat's schedules instead of a separate store; a restart keeps the same messages
+    either way. It needs a chat inbox on this computer, and the row says when one is missing.
+    With either switch off, nothing new waits there, and what already does still runs. A change
+    takes effect after a restart.
 - **Keep a chat's Loop check-ins running through a restart**: A Loop check-in is a chat waking
   itself when quiet. A change takes effect after a restart. Running ones can move then. Only plain
   check-ins move, not PR, gated, judged, work-ledger, patrol or channel loops. Turning it off

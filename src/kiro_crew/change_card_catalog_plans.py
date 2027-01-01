@@ -33,6 +33,7 @@ from kiro_crew.change_card_catalog_kinds import (
     _CODE_EXEC_SETTINGS,
     _PLACEHOLDER,
     _SETTING_ORDER,
+    APP_KINDS,
     CREWMATE_CREATE_SCHEDULE_STEP,
     DEFAULT_CREWMATE_TEMPLATE,
     HEARTBEAT_HOURS_KEY,
@@ -45,7 +46,6 @@ from kiro_crew.change_card_catalog_kinds import (
     KIND_CREWMATE_IMPORT,
     KIND_CREWMATE_KEY_RESULTS,
     KIND_CREWMATE_UPDATE,
-    KIND_DENIED_COMMAND,
     KIND_FOLDER_STEERING,
     KIND_MCP_ADD_CUSTOM,
     KIND_MCP_INSTALL,
@@ -70,7 +70,10 @@ from kiro_crew.change_card_catalog_kinds import (
     RISK_NORMAL,
     RISK_TIGHTEN,
     RISK_WIDEN,
+    SKILL_KINDS,
     _fail,
+)
+from kiro_crew.change_card_catalog_params import (
     workflow_save_slug,
 )
 from kiro_crew.config.sections import (
@@ -1003,6 +1006,14 @@ def build_preview(
         from kiro_crew import change_card_owner_kinds
 
         change_card_owner_kinds.build_preview(kind, p, snapshot, out)
+    elif kind in APP_KINDS:
+        from kiro_crew import change_card_app_plans
+
+        change_card_app_plans.build_preview(kind, p, snapshot, out)
+    elif kind in SKILL_KINDS:
+        from kiro_crew import change_card_skill_plans
+
+        change_card_skill_plans.build_preview(kind, p, snapshot, out)
     elif kind == _memory_kind.KIND_CREWMATE_MEMORY:
         _memory_kind.build_preview(p, snapshot, out, str(context.get("label") or p["member"]))
     elif kind == _memory_send_kind.KIND_MEMORY_SEND:
@@ -1053,16 +1064,9 @@ def build_preview(
         if snapshot.get("exists"):
             out["undo_unavailable_reason"] = "overwrites_existing"
     elif kind == KIND_TRUST_APP:
-        if snapshot.get("trusted"):
-            raise _fail("no_change", f"'{p['name']}' is already trusted")
-        out["title"] = f"Trust app {p['name']}"
-        out["changes"] = [{"label": p["name"], "before": "not trusted", "after": "trusted"}]
-        if p.get("repository"):
-            # Apply sends this repository as the one the person saw, so it is shown.
-            out["changes"].append({"label": "Repository", "after": _display(p["repository"])})
-        out["risk"] = RISK_WIDEN
-        body = {"repository": p["repository"]} if p.get("repository") else None
-        out["apply"] = [step("POST", f"/api/security/trusted-apps/{_q(p['name'])}", body)]
+        from kiro_crew import change_card_app_plans
+
+        change_card_app_plans.trust_preview(p, snapshot, out)
     elif kind == KIND_FOLDER_STEERING:
         if not snapshot.get("exists"):
             raise _fail("not_found", f"no folder with id '{p['folder']}'")
@@ -1361,15 +1365,15 @@ UNDO_NO_IDENTITY_CHECK = "no_identity_check"
 def offers_no_undo(kind: str, params: dict[str, Any]) -> bool:
     """True for kinds whose Undo could not bind its write to the entry this card wrote.
 
-    Uninstalling an MCP server, disconnecting an account, removing a trusted app
-    and deleting a denied-command rule all go through stores that take no
-    revision or fingerprint, so an Undo could not tell the entry this card wrote
-    from one the user put there since under the same name. A schedule update is
-    reversed by a cron PATCH, which writes unconditionally, so an Undo could
-    overwrite an edit saved from another tab. These cards apply and are reversed
-    from their settings page; the card offers no Undo.
+    Uninstalling an MCP server and disconnecting an account reach their entries by
+    name through writes that check no revision or fingerprint under the lock they
+    write under, so an Undo could not tell the entry this card wrote from one put
+    there since under the same name. A schedule update, a denied-command rule, a
+    trusted app, a saved workflow and a hook are reversed with such a check
+    (``change_card_undo_plans``). These cards apply and are reversed from their
+    settings page; the card offers no Undo.
     """
-    if kind in (
+    return kind in (
         KIND_MCP_INSTALL,
         KIND_MCP_ADD_CUSTOM,
         KIND_MCP_SERVER,
@@ -1380,22 +1384,15 @@ def offers_no_undo(kind: str, params: dict[str, Any]) -> bool:
         KIND_OWNER_ACTION_GRANT,
         KIND_OWNER_ACTION_REVOKE,
         KIND_CONNECTION_CONNECT,
-        KIND_TRUST_APP,
-        KIND_SCHEDULE_UPDATE,
         # The yes only starts a wake; the page it leads to goes back with
         # ``dashboard_rollback``, a version like any other.
         KIND_CREWMATE_DASHBOARD_PAGE,
-        # The library has no delete, and a revision is never taken back: an earlier
-        # revision stays in the definition's history.
-        KIND_WORKFLOW_SAVE,
+        # A revision is never taken back: the one before stays in the definition's
+        # history, and going back to it is a save of its own on the Workflows tab.
         KIND_WORKFLOW_UPDATE,
         # Each record keeps its history on the memory page, which restores a version.
         _memory_kind.KIND_CREWMATE_MEMORY,
-        # The Hooks tab edits, switches off and deletes the hook the card made.
-        _hook_kind.KIND_HOOK_CREATE,
-    ):
-        return True
-    return kind == KIND_DENIED_COMMAND and params.get("action") == "add"
+    )
 
 
 def _workflow_save_body(p: dict[str, Any]) -> dict[str, Any]:

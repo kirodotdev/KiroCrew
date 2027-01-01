@@ -555,6 +555,20 @@ def rss_runtimes_read_under_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def sessions_hold_their_runtimes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every session's recorded pid one its own runtime still has.
+
+    The memory recycles leave out a session whose pid is not provably the process its
+    client spawned. A test that gives sessions made-up pids and is about something else
+    requests this; the identity check's own tests (``test_session_rss_runtime_identity``)
+    do not.
+    """
+    from kiro_crew import session_cleanup_leftovers
+
+    monkeypatch.setattr(session_cleanup_leftovers, "holds_own_runtime", lambda pid, session: True)
+
+
+@pytest.fixture
 def in_process_path_resolution(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
     """Resolve sensitive-path candidates and anchors here, not in the ``mc-pathres`` children.
 

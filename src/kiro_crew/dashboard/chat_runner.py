@@ -377,6 +377,7 @@ from kiro_crew.dashboard.chat_turn.stream_chunks import (
     _settle_held_before,
 )
 from kiro_crew.dashboard.chat_turn.tool_approval import (  # noqa: F401
+    _approve_for_me_allows,
     _auto_approve_reason,
     _on_permission_request,
     _operator_confirms_call,
@@ -412,7 +413,7 @@ from kiro_crew.dashboard.chat_turn.turn_dispatch_gates import (
     _turn_dispatch_gates,
     _turn_dispatch_prep,
 )
-from kiro_crew.dashboard.chat_turn.turn_ending import _step_limit_still_owed, _turn_ending_chain
+from kiro_crew.dashboard.chat_turn.turn_ending import _died_note_still_owed, _turn_ending_chain
 from kiro_crew.dashboard.chat_turn.turn_entry import (
     _stop_pressed,
     _turn_flush_file_changes,
@@ -433,6 +434,7 @@ from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
 from kiro_crew.dashboard.chat_turn.turn_marker import (  # noqa: F401
     _clear_local_turn_marker,
     _gateway_shutdown_requested,
+    _save_local_turn_marker,
     register_turn_observer,
     unanswered_turn_opener,
 )
@@ -1889,16 +1891,13 @@ async def _run_chat(
         # than by remembering a scattered call. The producer is best-effort (it
         # swallows its own errors), and skips app-owned chats and muted
         # sessions; a retry arm leaves `died_notice` None, so an auto-recovering
-        # turn is silent. The time limit's note is the tail's (``_notify_turn_limit``),
+        # turn is silent. The time limit's note is the tail's (``_notify_turn_tail``),
         # which this turn's own note, or a person's Stop, settles here.
         turn_exit.bell_settled = bool(turn.died_notice) or _stop_pressed(turn)
-        # The step-limit arm runs before the Stop hook, so its note rings unless the
-        # person took the chat back after it (_step_limit_still_owed). A Stop or a close
-        # while a give-up arm or the cleanup above awaits settles the error note too.
-        if turn.died_notice and (
-            turn.died_notice not in ("chat_stopped_step_limit", "chat_stopped_error")
-            or _step_limit_still_owed(turn)
-        ):
+        turn_exit.turn = turn
+        # An arm sets its note before the Stop hook and the cleanup above, so it rings
+        # unless the person took the chat back after it: a Stop or a close.
+        if turn.died_notice and _died_note_still_owed(turn):
             _notify_turn_died(turn, turn.died_notice)
         _tell_conductor_not_started(turn)  # never raises
         await _turn_release_handles(turn)

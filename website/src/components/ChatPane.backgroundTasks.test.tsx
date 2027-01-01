@@ -41,6 +41,15 @@ vi.mock('../hooks/useWebSocket', () => ({ useWebSocket: () => ({ subscribeLogs: 
 
 const SLOT = 'member-rtbot.memory-1'
 
+const RUNNING = {
+  slot: SLOT, enabled: true, backend: 'kas', actions: { cancel: true, move: true, output: true }, wake_paused_until: null,
+  tasks: [{
+    id: 'job-1', slot: SLOT, backend: 'kas', kind: 'shell', description: 'sleep 900', status: 'running',
+    stop_reason: null, started_at: '2026-12-20T19:00:00Z', ended_at: null, duration_ms: null, exit_code: null,
+    tool_call_id: 'job-1', can_cancel: true, can_read_output: true, updated_at: '',
+  }],
+} as unknown as Awaited<ReturnType<typeof api.backgroundTasks>>
+
 // Each observed element's callback, so a test can fire a resize by hand.
 const observed = new Map<Element, () => void>()
 beforeEach(() => {
@@ -57,20 +66,13 @@ beforeEach(() => {
 afterEach(() => { cleanup(); localStorage.clear(); vi.unstubAllGlobals() })
 
 describe('ChatPane background tasks in a Bot chat', () => {
-  it('draws the Background tasks bar with a Stop for a running job', async () => {
-    vi.mocked(api.backgroundTasks).mockResolvedValue({
-      slot: SLOT, enabled: true, backend: 'kas', actions: { cancel: true, move: true, output: true }, wake_paused_until: null,
-      tasks: [{
-        id: 'job-1', slot: SLOT, backend: 'kas', kind: 'shell', description: 'sleep 900', status: 'running',
-        stop_reason: null, started_at: '2026-12-20T19:00:00Z', ended_at: null, duration_ms: null, exit_code: null,
-        tool_call_id: 'job-1', can_cancel: true, can_read_output: true, updated_at: '',
-      }],
-    } as unknown as Awaited<ReturnType<typeof api.backgroundTasks>>)
+  const renderBotPane = (backgroundTasks?: boolean) => {
     Object.defineProperty(window, 'matchMedia', {
       configurable: true,
       writable: true,
       value: vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
     })
+    vi.mocked(api.backgroundTasks).mockResolvedValue(RUNNING)
     const store = configureStore({
       reducer: { dashboard: dashboardReducer, chat: chatReducer, notifications: notificationsReducer },
       preloadedState: {
@@ -83,17 +85,37 @@ describe('ChatPane background tasks in a Bot chat', () => {
         } as unknown as RootState['dashboard'],
       } as Partial<RootState>,
     })
-    render(
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const pane = (shown?: boolean) => (
       <Provider store={store}>
-        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <QueryClientProvider client={client}>
           <ThemeProvider>
             <MemoryRouter>
-              <ChatPane slotKey={SLOT} frameless crewmate={{ name: 'rtbot' }} historyKnown={false} />
+              <ChatPane slotKey={SLOT} frameless crewmate={{ name: 'rtbot' }} historyKnown={false} backgroundTasks={shown} />
             </MemoryRouter>
           </ThemeProvider>
         </QueryClientProvider>
-      </Provider>,
+      </Provider>
     )
+    const view = render(pane(backgroundTasks))
+    return (shown: boolean) => view.rerender(pane(shown))
+  }
+
+  it('shows no Stop while the host withholds it, and keeps the bar mounted', async () => {
+    vi.mocked(api.backgroundTasks).mockResolvedValue(RUNNING)
+    const show = renderBotPane(false)
+    const stop = await screen.findByTestId('background-task-stop')
+    expect(stop).not.toBeVisible()
+    show(true)
+    // The same node: a Stop's pending or failed result survives the withholding.
+    expect(screen.getByTestId('background-task-stop')).toBe(stop)
+    expect(stop).toBeVisible()
+    show(false)
+    expect(stop).not.toBeVisible()
+  })
+
+  it('draws the Background tasks bar with a Stop for a running job', async () => {
+    renderBotPane()
     await waitFor(() => expect(screen.getByTestId('activity-dock')).toBeInTheDocument())
     // A long list scrolls inside a capped box, as the chat page's stack does.
     expect(screen.getByTestId('bot-activity-dock-scroll').className).toContain('max-h-[50svh] overflow-y-auto')

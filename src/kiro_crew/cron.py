@@ -950,6 +950,10 @@ class CronService:
         # registrar already applied a manifest to this job, and fields computed
         # against the old one would overwrite whatever has been written since.
         expect_stamp = kwargs.pop("expect_app_manifest_digest", None)
+        # A change card's Undo writes the fields back only while the job still
+        # fingerprints (``revision_of``) to what the card's apply left.
+        expect_revision = kwargs.pop("expect_revision", None)
+        revision_of = kwargs.pop("revision_of", None)
         # Optional caller-owned OUT dict, filled with
         # ``{"chat_folder_was": <prior folder, possibly "">}`` when the update
         # changes ``chat_folder_id``. The dashboard needs the prior value read
@@ -985,6 +989,10 @@ class CronService:
                     raise CronPendingMismatch("active grant pin changed concurrently")
                 if expect_stamp is not None and job.app_manifest_digest != expect_stamp:
                     raise CronPendingMismatch("manifest stamp changed concurrently")
+                if expect_revision is not None and (
+                    revision_of is None or revision_of(job) != expect_revision
+                ):
+                    raise CronPendingMismatch("the schedule changed since the card was applied")
                 # ``list_jobs`` hands out these very objects, so a failed save must
                 # restore them (on the SAME object), or the app bridge's manifest
                 # stamp would stop retrying a write that never landed. Only this

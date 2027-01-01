@@ -209,6 +209,16 @@ SINGLE_BACKSLASH_PROTECTED_PATH_BODIES = [
         " 'Get-Content \"$env:USERPROFILE\\.aws\\credentials\"'])\n",
         ".aws",
     ),
+    # A home reference as Python expands it on Windows.
+    (r'os.path.expanduser(r"~\.aws\credentials")', ".aws"),
+    (r'os.path.expandvars(r"$USERPROFILE\.aws\credentials")', ".aws"),
+    (r'os.path.expandvars(r"${USERPROFILE}\.ssh\id_rsa")', ".ssh"),
+    # A drive behind a device prefix, and a share.
+    (r'open(r"\\?\D:\Profiles\u\.ssh\id_rsa")', ".ssh"),
+    (r'open(r"\\.\D:\Profiles\u\.aws\credentials")', ".aws"),
+    (r'open(r"\\server\share\u\.aws\credentials")', ".aws"),
+    (r'open(r"\\server\share\.aws\credentials")', ".aws"),
+    (r'open(r"\\localhost\D$\My Data\.kube\config")', ".kube/config"),
 ]
 
 # Slash, tilde, drive-letter and `%VAR%` spellings keep their exact refusal text.
@@ -245,6 +255,10 @@ def test_every_multi_component_protected_name_is_refused_in_a_windows_path():
             f"%USERPROFILE%\\{win}",
             f"$env:USERPROFILE\\{win}",
             f"$HOME\\{win}",
+            f"~\\{win}",
+            f"${{USERPROFILE}}\\{win}",
+            f'open(r"\\\\?\\D:\\My Data\\{win}")',
+            f'open(r"\\\\server\\share\\{win}")',
         ):
             assert _matched_sensitive_name(body) == name, body
             assert _vet_script_contents(body) is not None, body
@@ -260,6 +274,12 @@ WINDOWS_PATH_ALLOWED_BODIES = [
     "$env:USERPROFILE\\.aws-old\\notes.txt",
     "$HOME\\\\.aws\\\\credentials",
     "$env:USERPROFILE\\\\.ssh",
+    r'os.path.expanduser(r"~\Documents\report.txt")',
+    r'os.path.expandvars(r"$USERPROFILE\.aws-old\notes.txt")',
+    r'os.path.expanduser("~\\.aws\\credentials")',
+    r'open(r"\\?\D:\Profiles\u\Documents\report.txt")',
+    r'open(r"\\server\share\team\report.txt")',
+    r'open("\\\\server\\share\\.aws\\credentials")',
 ]
 
 
@@ -282,6 +302,12 @@ REGEX_ESCAPE_SCRUBBER_BODIES = [
     'SCRUB = re.compile(r"(?i:\\.aws\\b)")',
     'SCRUB = re.sub(r"(?s:\\.ssh/\\S+)", "", t)',
     'SCRUB = re.compile(r"\\$HOME\\.aws\\b")',
+    r'SCRUB = re.compile(r"\$USERPROFILE\.aws\b")',
+    r'SCRUB = re.compile(r"${USERPROFILE}\\.aws")',
+    r'SCRUB = re.compile(r"\\d+\s\.aws\b")',
+    r'SCRUB = re.compile(r"\\w\s\.ssh\b")',
+    r'SCRUB = re.compile(r"(?:\\|/)\w+\.ssh\b")',
+    r'SCRUB = re.compile(r"[\\/]\.aws[\\/]credentials")',
 ]
 
 
@@ -314,6 +340,7 @@ def test_windows_path_lead_has_no_unbounded_repeat():
     body = "a:\\" * 50_000
     assert _vet_script_contents(body) is None
     assert _vet_script_contents("$env:USERPROFILE\\" * 10_000) is None
+    assert _vet_script_contents(" \\\\ab\\cd\\" * 10_000) is None
 
 
 def test_script_body_is_never_a_shell_gate_subject(monkeypatch):

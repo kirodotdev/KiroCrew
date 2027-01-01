@@ -663,9 +663,10 @@ class TestAnOversizedSharedProcessDrains:
         monkeypatch.setattr(ro.RUNTIME_OWNERSHIP, "close_to_joins", lambda pid: None)
         monkeypatch.setattr(leftovers_mod, "end_mid_turn_enabled", lambda cfg: False)
         monkeypatch.setattr(leftovers_mod, "can_end_leftovers", lambda: False)
+        monkeypatch.setattr(leftovers_mod, "holds_own_runtime", lambda pid, session: True)
         looked_at: list[int] = []
 
-        async def snapshot(cleanup, pid, loop):
+        async def snapshot(cleanup, pid, session, loop):
             looked_at.append(pid)
 
         monkeypatch.setattr(leftovers_mod, "snapshot", snapshot)

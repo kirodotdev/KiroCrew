@@ -2410,7 +2410,7 @@ agent's `task` profile again, keyed `cron:<job>`, so turning cron off for an age
 stops the jobs it made. A job an earlier build made records no agent, and `kirocrew cron
 add`, the Schedule page and an app's `ctx.cron` create jobs for no agent. A terminal chat
 with no execution record of its own (an agent template, or a Bot on the shared store) is asked
-by its surface alone.
+by its surface alone, for all four of these switches (messaging, browse, memory writes and cron).
 
 `capabilities.script_hooks` (the gate and its `events`, `hooks` and `commands` lists) is asked for the agent the hook belongs to, not the session's. `hook_event_governance.hook_agent` reads it from an agent spec's own hook (`spec_origin` `user` or `project`, id `spec:<agent>:<Event>:<n>`), so a sub-agent's hook names the sub-agent on its parent's key too. A Hooks-page hook, a hook file's hook, and a `hooks.json` entry copying that id shape belong to no agent and are judged by the surface profile alone.
 

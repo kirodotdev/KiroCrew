@@ -1781,3 +1781,22 @@ class TestWindowsRespellings:
             'sh.bat -c "(git push origin my-feature)"',
         ):
             assert is_denied(cmd) is not None, cmd
+
+
+class TestAPushInAnEscapedPayloadKeepsItsVerdict:
+    """A quote spelled as an escape in a payload bash does not decode hides no push.
+
+    Bash reads ``\\x27`` in a single-quoted payload as plain letters, so the line after it
+    is a command of its own.
+    """
+
+    @pytest.mark.parametrize("quote", ["\\x27", "\\x22", "\\u0027", "\\047"])
+    @pytest.mark.parametrize("line", ["bash -c {}", "sh -c {}", "eval {}", "echo {} | bash"])
+    def test_a_protected_branch_push_is_refused(self, line, quote):
+        payload = f"'gh pr create --body {quote}\ngit push origin main\n{quote}'"
+        cmd = line.format(payload)
+        assert is_denied(cmd) is not None, repr(cmd)
+
+    def test_a_feature_branch_push_printed_with_a_tab_is_allowed(self):
+        cmd = "printf 'git push origin\\tfeat/example\\n' | bash"
+        assert is_denied(cmd) is None, repr(cmd)

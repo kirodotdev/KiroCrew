@@ -2773,8 +2773,8 @@ that never learned a revision sends none and is not compared.
 | `GET /api/shared-crew/mode` | the mode body (§2 People and setup modes), with `viewer_via` and `owner_label`. With the preview off it reads no session catalogue, so no session creator makes the mode `network`; it is `network` then only through a set-up sharing path, a relay team Crew or another person seen on a request, which is what `sharedCrewInUse` reads from the cache the chat strip fills (the strip reads the mode with the preview off, once per chat). The chat page's fallback to the first chat issues the same read before it picks (`useSharedCrewLanding`) |
 | `GET` / `PUT /api/shared-crew/preview` `{enabled}` | owner only, registered with the preview off: `{enabled, active, env_override, restart_required}` (Release gate) |
 | `GET /api/shared-crew/capacity` | `CapacityResponse` for the viewer, plus `start_now` `{in_use, max}` and `crew_concurrency_set` (§4 Start now) |
-| `GET /api/shared-crew/work?session_key=` | public `AcceptedWork` list |
-| `POST /api/shared-crew/work/{work_id}/cancel` `{expected_revision}` | the next `AcceptedWork`, or 409 with `current`; a planned task or schedule run is owner only (403 `owner_only`), as on its own cancel route |
+| `GET /api/shared-crew/work?session_key=` | public `AcceptedWork` list, for that session or, with no `session_key`, for the viewer's own budget. The owner and a teammate read any session; a request token auth passed with no app claim is not judged by this gate; a dashboard session that is neither the owner's nor a teammate's (a messaging allow-list link) is refused 403 `owner_only` with or without `session_key` (401 `stale_session_reauth` for a bootstrap session from before an owner id was set) (`require_owner_for_dashboard_caller`, audited as `shared_crew.work_list`); an app token reads only its own list (403 `app_token_not_allowed` with `session_key`) |
+| `POST /api/shared-crew/work/{work_id}/cancel` `{expected_revision}` | the next `AcceptedWork`, or 409 with `current`. The owner and a teammate cancel any work; a request token auth passed with no app claim is not judged by this gate; a dashboard session that is neither the owner's nor a teammate's is refused 403 `owner_only` for every kind of work (401 `stale_session_reauth` for a bootstrap session from before an owner id was set), before the body or the work id is read, as `/api/chat/slots/{slot}/stop` refuses it (audited as `shared_crew.work_cancel`); an app token is refused 403 `app_token_not_allowed` |
 | `POST /api/chat/slots/{slot}/start-now` `{work_id}` | machine owner only: 200 `{started: true, forced, start_now, work}` (`over` when `forced`), also when the turn was already admitted; 409 `not_queued`; 429 `start_now_limit` with `start_now`; 503 `memory_floor`; 500 `runtime_error` when the admission write failed or the admission service could not load; 403 `owner_only` (a teammate, an internal caller, any other non-owner) or `app_token_not_allowed`; 404 `slot_not_found` (§4 Start now) |
 | a chat send | 200 when admitted, 202 with `work` when queued, 429 / 413 / 503 with `error_body`; 409 `send_pending` (`winner: null`) when another send to the session is still pending past the settle wait |
 | an approval or answer, with `response_id` | the `SharedDecision`; 409 `already_resolved` with it on a lost race |
@@ -3250,15 +3250,16 @@ through `tailscale serve` (preferred) or the tailnet address directly (only when
 `dashboard.tailscale.trust_identity` on and `dashboard.tailscale.allowed_logins`
 listing each person (section 2). Without that opt-in every remote caller is Unknown.
 Per-person containment needs Linux with cgroup v2, a `systemd --user` session and the
-cpu, memory and pids controllers delegated to the user slice; anything else runs with
-admission counts only and reports it.
+memory and pids controllers delegated to the user manager; anything else runs with
+admission counts only and reports it. Without the cpu controller the CPU limits alone are
+not enforced, and the report says so.
 
 Supported profiles.
 
 | Profile | Admission | Containment | `hard_limits` |
 |---|---|---|---|
 | macOS, Windows, Linux without delegation | counts and queues | `unavailable` | refuses all work, by design |
-| Linux, cgroup v2, delegated user slice | counts and queues | `best_effort` (CPU, memory, pids) | allowed |
+| Linux, cgroup v2, delegated user manager | counts and queues | `best_effort` (CPU, memory, pids) | allowed |
 | Unrestricted host root | counts and queues | `best_effort` | not adversarial containment |
 
 Start, stop and configure. Start with `kirocrew gateway` (or the installed service)

@@ -30,6 +30,14 @@ A row the dashboard keeps behind Details (``detail``) is not drawn here: the
 dashboard's own card shows it only on request, and a line says it has more. Each
 text is whole: a channel card that cannot carry every row is drawn with no buttons
 (``change_card_channel.drawn``).
+
+An app, skill or plugin card (:data:`DASHBOARD_WORDED_KINDS`) is worded by the
+dashboard's own bodies: a state as a word, each permission under the heading that
+says whether the install approves it, with what it lets the app do, a file as added
+or running code. Of those cards a channel draws only the rows that read the same as
+text (:data:`_PLAIN_FIELDS`); every other row is left to the dashboard, counted in
+the line that says it has more, and the card's Apply and Undo stay there too
+(:func:`dashboard_only_rows`, ``change_card_channel.needs_dashboard``).
 """
 
 from __future__ import annotations
@@ -37,6 +45,10 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from kiro_crew import change_card_app_kinds as app_kinds
+from kiro_crew import change_card_app_plans as app_plans
+from kiro_crew import change_card_skill_kinds as skill_kinds
+from kiro_crew import change_card_skill_plans as skill_plans
 from kiro_crew.change_card_hook import EFFECT_FIELD, MATCHER_FIELD, SCOPE_OFFER_FIELD
 from kiro_crew.change_card_mcp_server import (
     KIND_MCP_SERVER,
@@ -96,6 +108,23 @@ _USE_NOW_REMOVE = "Restart open chats to stop using it"
 _RESTART_COST = (
     "Because this server is shared, or stops being shared, pressing Apply restarts your "
     "open chats, even with the restart box unticked. A busy chat restarts when its reply ends."
+)
+#: The card kinds whose rows the dashboard words in its own bodies (``AppToolsBody``,
+#: ``CardChanges``' value words): a channel draws only their :data:`_PLAIN_FIELDS`.
+DASHBOARD_WORDED_KINDS = frozenset(app_kinds.KINDS) | frozenset(skill_kinds.KINDS)
+#: The rows of those kinds whose value is plain text under a plain label, so the
+#: channel's ``Label: value`` reads as the dashboard's row does.
+_PLAIN_FIELDS = frozenset(
+    {
+        app_plans.VERSION_FIELD,
+        app_plans.TRUST_FIELD,
+        skill_plans.NAME_FIELD,
+        skill_plans.DESCRIPTION_FIELD,
+        skill_plans.FROM_FIELD,
+        skill_plans.SKILL_FOLDER_FIELD,
+        skill_plans.FOLDER_FIELD,
+        skill_plans.APP_NAME_FIELD,
+    }
 )
 #: A letter, digit or ``_``: a name the title holds next to one is part of a longer word.
 _WORD = re.compile(r"\w")
@@ -464,15 +493,29 @@ def mcp_server_options(card: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _dashboard_only(card: dict[str, Any], row: dict[str, Any]) -> bool:
+    """Whether *row* of *card* is worded by the dashboard alone (the module docstring)."""
+    return card.get("kind") in DASHBOARD_WORDED_KINDS and row.get("field") not in _PLAIN_FIELDS
+
+
+def dashboard_only_rows(card: dict[str, Any]) -> int:
+    """How many of *card*'s rows a channel leaves to the dashboard's own words."""
+    return sum(
+        1 for c in card.get("changes") or [] if isinstance(c, dict) and _dashboard_only(card, c)
+    )
+
+
 def card_rows(card: dict[str, Any]) -> tuple[list[str], int]:
     """*card*'s rows as the dashboard shows them first, and how many it keeps behind
-    Details. A memory card's rows are the ones Apply changes. Its "Affects" row and an
-    MCP server card's restart box follow, as the dashboard draws them after the rows."""
-    rows = [c for c in card.get("changes") or [] if isinstance(c, dict)]
+    Details or words in its own bodies (:func:`dashboard_only_rows`). A memory card's
+    rows are the ones Apply changes. Its "Affects" row and an MCP server card's
+    restart box follow, as the dashboard draws them after the rows."""
+    every = [c for c in card.get("changes") or [] if isinstance(c, dict)]
+    rows = [c for c in every if not _dashboard_only(card, c)]
     main = [r for r in rows if not r.get("detail")]
-    details = len(rows) - len(main)
-    if not main:
-        main, details = rows, 0
+    details = len(every) - len(main)
+    if not main and rows:
+        main, details = rows, len(every) - len(rows)
     left = 0
     if any(r.get("field") == MEMORY_ROW_FIELD for r in main):
         memory = _memory_rows(card, main)

@@ -318,6 +318,12 @@ When it is on:
 - Only the OUTBOUND copy is rewritten. The local archive is never touched: it sits on the
   machine that already holds these secrets, and redacting it would damage the only copy
   that restores complete.
+- Some files also lose values by their kind: a credential column of a `.csv` or `.tsv` file,
+  a credential member of a `.json` file (`auth` only inside `auths`), and the password of a
+  `.pgpass` or `pgpass.conf` line. A file of page texts with `"password": "Password"` loses
+  that word in the copy. In a file of `name,value` lines without a header, the names on other
+  lines can be masked too, and a header below a comment line is not seen. Redaction is a
+  pattern match, so a value in some other shape or file can still ride.
 - Databases are rewritten value-by-value through SQL rather than over their bytes, and
   every outbound database is rebuilt afterwards so no old value survives in page slack.
 - A Python cache file (`.pyc`) is left out when its script stands beside its folder. It

@@ -783,11 +783,18 @@ async def _open_new_card(
     ask[_UPLOAD_FIELD] = groups
     ask[_TRUST_FIELD] = trust_host
     ask[_PAGE_FIELD] = page_host
+    from kiro_crew.browser_harness import windows
     from kiro_crew.browser_harness.live_hub import get_live_hub
 
     get_live_hub().ask_dropped(slot_key)  # this one is what is asked now
+    sess = get_live_hub().get(slot_key)
+    if sess is not None:
+        sess.cards.add(ask["future"])
 
-    def _settled(_done: asyncio.Future[Any]) -> None:
+    def _settled(done: asyncio.Future[Any]) -> None:
+        if sess is not None:
+            sess.cards.discard(done)
+            windows.touch(slot_key)  # the step comes for its answer now
         if ask.get("reason") == "expired" and not ask.get(_REPLACED_FIELD):
             get_live_hub().ask_ran_out(slot_key, ask_id, op)
 

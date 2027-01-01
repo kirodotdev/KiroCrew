@@ -371,6 +371,7 @@ async def prompt(
             # (see ``kas_profile``). Positive KAS gate: no other harness is sent a
             # ``_meta`` it never defined.
             params["_meta"] = copy.deepcopy(kas_profile.PROMPT_META)
+            kas_approve_for_me.hide_agents_words(self, params["_meta"]["kiro"])
         return METHOD_PROMPT, params
 
     # Explicit aclose in a finally: abandoning THIS wrapper (gen.aclose()
@@ -1183,14 +1184,21 @@ async def _run_turn(
             _tell_sign_in_started(_method, _params, _sign_in_started)
             # After the last change to the prompt: its final size decides.
             kas_approve_for_me.show_own_words(self, _params, own_words)
+            if observe_idle is None:
+                await request_limit_gate.before_send()
             _mark = getattr(self._runtime, "mark_turn_active", None)
             if _mark is not None:
                 _mark(self._session_id, True)
             if observe_idle is None:
                 # Its gate is asked under the write lock, right before the frame goes out.
                 start = PromptStart(self, prompt_gate)
+
+                def _before_write() -> None:
+                    start.under_lock()
+                    request_limit_gate.going_out()
+
                 req_id = await self._runtime.send_request(
-                    _method, _params, on_reserved=start.reserved, before_write=start.under_lock
+                    _method, _params, on_reserved=start.reserved, before_write=_before_write
                 )
                 self._prompt_written = True
                 self._first_event_due_since = platform_compat.awake_now()
@@ -1489,6 +1497,9 @@ async def _run_turn(
             )
         raise
     finally:
+        # An ended turn's late call may reach the gateway while the next turn runs:
+        # it vouches for nothing (``agent_sdk.open_calls``) until the next clear.
+        self._tool_tracker.spend_all()
         # A consumer that stopped reading leaves the dispatch chain paused; close it
         # now, as a clean end would have, so what it holds is settled before the
         # turn's end is noted (``hold_read_receipts``).

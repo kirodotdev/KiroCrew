@@ -34,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +83,19 @@ def _grant_is_local_only(name: str) -> bool:
     return _trust_grant_would_stay_local(name)
 
 
+def entry_repository(entry: dict[str, Any]) -> str:
+    """The registry *entry*'s clone target normalized as a trust grant binds it, or ``""``.
+
+    ``""`` also for a target the install path refuses: no consent proof is minted for it.
+    """
+    from kiro_crew.apps import registry as reg
+
+    url = reg._entry_git_url(entry)
+    if not url or reg._git_target_is_unsupported(url):
+        return ""
+    return reg._grant_repository(url)
+
+
 def _install_repository(name: str) -> str:
     """The normalized clone target ``install_from_registry(name)`` resolves, or ``""``."""
     from kiro_crew.apps import registry as reg
@@ -89,10 +103,7 @@ def _install_repository(name: str) -> str:
     entry, refusal = reg._resolve_install_entry(name)
     if refusal or not entry:
         return ""
-    url = reg._entry_git_url(entry)
-    if not url or reg._git_target_is_unsupported(url):
-        return ""
-    return reg._grant_repository(url)
+    return entry_repository(entry)
 
 
 def _check_switch_sync(name: str, consent: str) -> str | SwitchRefusal:

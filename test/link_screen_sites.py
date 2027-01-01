@@ -58,6 +58,7 @@ DECLARED_SITES = frozenset(
         ("agent_scratch_rescue.py", "_resolve"),
         ("agent_scratch_rescue.py", "enforce_limits"),
         ("agent_scratch_rescue.py", "save_work"),
+        ("agent_scratch_sweep_memo.py", "Wake._hold_before_walk"),
         ("agent_sdk/codex_transcripts.py", "_rollouts_in"),
         ("agent_sdk/codex_transcripts.py", "_root_link_dangles"),
         ("agent_sdk/codex_transcripts.py", "_tree"),

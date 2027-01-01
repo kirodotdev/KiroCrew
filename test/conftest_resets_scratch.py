@@ -121,17 +121,23 @@ def _fresh_released_sessions_warning(_floor_monkeypatch):
 
 @per_test_guard
 def _reset_stripped_quarantine_trees():
-    """Start each test with no quarantined tree marked as stripped.
+    """Start each test with no tree marked as stripped or walked, and no refused delete held.
 
-    ``agent_scratch._STRIPPED_TREES`` is keyed by path and holds a folder's inode
-    and times. A test that rebuilds a tree at a path an earlier test marked could
-    have its strip skipped.
+    ``agent_scratch._STRIPPED_TREES`` and ``agent_scratch_sweep_memo._WALKED`` are keyed
+    by path and hold a folder's inode and times, and ``agent_scratch_sweep_memo._REFUSED``
+    holds a refused delete's retry by path. A test that rebuilds a tree at a path an
+    earlier test marked could have its strip, its walk or its delete skipped.
     """
 
     def clear():
-        held = getattr(sys.modules.get("kiro_crew.agent_scratch"), "_STRIPPED_TREES", None)
-        if held is not None:
-            held.clear()
+        memo = sys.modules.get("kiro_crew.agent_scratch_sweep_memo")
+        for held in (
+            getattr(sys.modules.get("kiro_crew.agent_scratch"), "_STRIPPED_TREES", None),
+            getattr(memo, "_WALKED", None),
+            getattr(memo, "_REFUSED", None),
+        ):
+            if held is not None:
+                held.clear()
 
     clear()
     try:

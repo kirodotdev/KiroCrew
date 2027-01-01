@@ -65,6 +65,8 @@ ALLOWED_SIBLING_IMPORTS: dict[str, set[str]] = {
     },
     # run-to-revision update below service: handed the service, never imports it
     "update_from_run": {"library", "validate", "registry"},
+    # a change card Undo's guarded remove: handed the service (typing import only)
+    "guarded_remove": set(),
     # service is the gateway-side façade ABOVE runner — composes the engine for the
     # live process (chat tools / app / injection). Top of the stack.
     "service": {

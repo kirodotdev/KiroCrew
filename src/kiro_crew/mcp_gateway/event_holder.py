@@ -640,88 +640,16 @@ class EventHolder:
         if not await self._listener.may_poll(row_id):
             # No yes from the policy or the row: nothing is sent, and it is asked again.
             return None if self._polls.get(row_id) is not poll else self._poll_min
-        params: dict[str, Any] = {
-            "name": poll.name,
-            "arguments": poll.arguments,
-            "cursor": poll.cursor,
-            "maxAgeMs": MAX_AGE_MS,
-            "_meta": CLIENT_META,
-        }
+        from kiro_crew.mcp_gateway.event_poll import poll_page, poll_params
+
+        params = poll_params(poll.name, poll.arguments, poll.cursor)
         reply = await self._request(conn, "events/poll", params)
-        error = reply.get("error")
-        if isinstance(error, dict):
-            reason = bound_reason(f"{self.spec.server!r} answered: {_error_text(reply)}")
-            # SEP-3415: an invalid subscription is refused on its first poll, with any
-            # code (``InvalidParams``, a server's own such as ``already_ended``). That
-            # refusal is the subscribe's answer, so the row ends and the subscribe that
-            # waits for it tells the agent why. Only a failure that says it is temporary
-            # (a rate limit, a provider fault) is tried again.
-            # The listener decides by meaning, from what the row owns: whether a subscribe
-            # waits for this answer and whether the row ever stored a page.
-            temporary = temporary_error(error)
-            kind = (
-                ENDING
-                if error.get("code") in _ENDING_CODES
-                else TEMPORARY if temporary else REFUSED
-            )
-            found = error.get("data")
-            data: dict[str, Any] = found if isinstance(found, dict) else {}
-            provider, said = data.get("kind"), data.get("reason")
-            ended = await self._listener.on_error(
-                row_id,
-                reason,
-                kind,
-                provider=provider if isinstance(provider, str) else "",
-                provider_reason=said if isinstance(said, str) else "",
-            )
-            # The subscribe that waits hears it now, either way.
-            poll.first.set()
-            if ended:
-                # Only once the end is stored: a failed write leaves the poll to try again.
-                if self._polls.get(row_id) is poll:
-                    del self._polls[row_id]
-                return None
-            # A server's own retry delay is kept even past the quiet-poll ceiling.
-            if temporary:
-                poll.failures += 1
-                doubled = self._poll_min * 2 ** min(poll.failures - 1, 16)
-                wait = max(temporary, min(doubled, RECONNECT_MAX_SECS))
-                return min(max(wait, self._poll_min), RETRY_MAX_SECS)
-            return min(self._poll_min, POLL_MAX_SECS)
-        result = reply.get("result")
-        listed = result.get("events") if isinstance(result, dict) else None
-        result_type = result.get("resultType", "complete") if isinstance(result, dict) else None
-        if not isinstance(listed, list) or result_type != "complete":
-            # Every SEP-3415 result is ``complete``; any other is not a page of events.
-            await self._report([row_id], "events/poll answered without a complete events list")
-            return self._poll_min
-        events = [
-            {**e, "eventId": event_key(e["eventId"])}
-            for e in listed
-            if isinstance(e, dict) and isinstance(e.get("eventId"), str) and e["eventId"]
-        ]
-        assert isinstance(result, dict)
-        poll.failures = 0
-        # Absent, null, or one this client cannot keep (RFC §4.4): no replay, so the next
-        # poll sends null. ``truncated`` means nothing without a position (SEP-3415).
-        nxt = result.get("cursor")
-        cursor = nxt if valid_cursor(nxt) else None
-        truncated = cursor is not None and result.get("truncated") is True
-        answer = await self._listener.on_page(row_id, events, cursor, truncated)
-        if answer == STOP:
-            if self._polls.get(row_id) is poll:
-                del self._polls[row_id]
-            return None
-        if answer != STORED:
-            # Not stored: the same page again later, from the same cursor.
-            return self._poll_min
-        poll.first.set()
-        moved = cursor is not None and cursor != poll.cursor
-        poll.cursor = cursor
-        if result.get("hasMore") is True and moved and pages + 1 < PAGES_IN_A_ROW:
-            return 0.0
-        wait = ms_secs(result.get("nextPollMs"))
-        return min(max(wait, self._poll_min), POLL_MAX_SECS)
+        wait = await poll_page(
+            reply, self._listener, row_id, poll, pages, self._poll_min, server=self.spec.server
+        )
+        if wait is None and self._polls.get(row_id) is poll:
+            del self._polls[row_id]
+        return wait
 
 
 #: ``data.kind`` values a server gives a failure that is about the moment, not the

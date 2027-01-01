@@ -15,6 +15,7 @@ import { useInstalledApps } from '../hooks/panelTabRegistry'
 import { useAppStore, type AppStore } from '../store'
 import { setPendingInput } from '../store/chatSlice'
 import AppPopoutTitleBar from '../components/AppPopoutTitleBar'
+import HiddenProfilesNotice from '../components/HiddenProfilesNotice'
 import ErrorNotice from '../components/ErrorNotice'
 import { Btn } from '../components/ui'
 import BuiltinAppRoute from '../apps/BuiltinAppRoute'
@@ -283,6 +284,7 @@ export default function AppPopoutFrame({ route }: {
       {/* Outside the pinned navigation context: the bar navigates nowhere, and
           Return goes through the pop-out channel, not the router. */}
       <AppPopoutTitleBar label={shownLabel} />
+      <HiddenProfilesNotice />
       {/* The same box the shell's <main> gives an app page (scrolling, not
           fixed-height: no app route is in the shell's fixed-height set), so the
           page lays out as it does in the main window. */}

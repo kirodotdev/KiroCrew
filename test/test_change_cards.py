@@ -203,8 +203,15 @@ def test_a_trust_card_names_the_repository_it_sends():
     p = catalog.validate_params(
         "trust.app", {"name": "radar", "repository": "github.com/acme/radar"}
     )
-    preview = catalog.build_preview("trust.app", p, {"trusted": False}, {})
-    assert {"label": "Repository", "after": "github.com/acme/radar"} in preview["changes"]
+    before = {"trusted": False, "known": True, "repository": "github.com/acme/radar"}
+    preview = catalog.build_preview("trust.app", p, before, {})
+    # The install card's words for the code a trust grant covers, localized by its field.
+    assert {
+        "field": "app_trust",
+        "label": "Code from",
+        "after": "github.com/acme/radar",
+    } in preview["changes"]
+    assert preview["apply"][0]["body"] == {"repository": "github.com/acme/radar"}
 
 
 def test_a_schedule_card_shows_the_message_in_full():
@@ -704,12 +711,17 @@ def test_every_hooked_route_is_a_real_registered_route():
             REPO / "src/kiro_crew/dashboard/server.py",
             *sorted((REPO / "src/kiro_crew/dashboard/server_runtime").glob("*.py")),
             REPO / "src/kiro_crew/dashboard/handlers/secrets.py",
+            # The App Store's routes an app card calls.
+            REPO / "src/kiro_crew/apps/routes.py",
         ]
     )
     for method, template in catalog.HOOKED_ROUTES:
         verb = method.lower()
+        # A parameter may be registered with a pattern (``{name:.+}``); the hook keys
+        # the route by its canonical template, the pattern dropped.
+        registered = re.sub(r"\\\{(\w+)\\\}", r"\\{\1(?::[^}]*)?\\}", re.escape(template))
         assert re.search(
-            rf'add_{verb}\(\s*"{re.escape(template)}"', sources
+            rf'add_{verb}\(\s*"{registered}"', sources
         ), f"{method} {template} is not registered"
 
 

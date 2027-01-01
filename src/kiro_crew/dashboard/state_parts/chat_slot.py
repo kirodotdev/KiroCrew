@@ -458,6 +458,7 @@ class _ChatSlot:
         "_others_wrote",
         "_yolo_creator",
         "_wake_foreign_wrote",
+        "_cron_opener",
         "_wake_mark_restored",
         "_wake_card_wrote",
         "_turn_job_wake",
@@ -956,6 +957,7 @@ class _ChatSlot:
     #: The chat whose agent created this one (``yolo_lineage``). Memory only.
     _yolo_creator: "weakref.ref[Any] | None"
     _wake_foreign_wrote: bool
+    _cron_opener: str
     _wake_mark_restored: bool
     _wake_card_wrote: bool
     _turn_job_wake: bool

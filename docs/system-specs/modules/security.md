@@ -2787,11 +2787,16 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
   floor masked), and any text whose quotes do not all close.
   A catalog row still matches its raw text either way.
   Bash removes one backslash before `\`, a backtick and `$` each time it enters a
-  backtick body. Except on a message-shaped line, the walk therefore also reads each
-  backtick body that holds an escaped backtick with that one level removed (`_unescaped_backtick_bodies`), beside the
-  body as written, so a command nested any number of escaped backticks deep is judged as
-  bash runs it. It pairs backticks by quote and comment state, and reads here-document
-  bodies apart, line by line, so their quotes cannot mislead the command's own reading.
+  backtick body, and before `"` too when that body opens inside double quotes.
+  `_backtick_body_readings` is the walk's one rule for that, and the walk adds its readings
+  beside the body as written (`_unescaped_backtick_bodies`; a message-shaped line keeps
+  its un-escaped body and gains the double-quote reading), so a command in a backtick
+  body at any depth is judged as bash runs it. Readings are only added: none is replaced
+  or dropped. So text that only quotes such a respelled command is refused where the walk
+  cannot prove it inert, as the command's plain spelling already is there.
+  The walk pairs backticks by quote and comment state, and reads here-document
+  bodies apart, line by line, so their quotes cannot mislead the command's own reading;
+  there only a body holding an escaped backtick gets the added reading.
   Text between two substitutions, and text in a comment, is not read as a command.
   Before the ssh floor walks a line, it masks every quoted separator and paren
   (`argv_floor_ssh._mask_quoted_separators`), so a quoted `;` or `(` does not end its
@@ -2869,6 +2874,12 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
   memo lives only for that call, so nothing carries between decisions.
   It sits on `shell_normalizer.py` (which imports it inside that walk) and below
   `rm_floor.py`, `exfil_bash.py` and `deny_gate.py`.
+- `shell_outer_words.py` — a second reading of a line, for a check that says yes when either
+  reading does. `read_commands` ends a command's words at an unquoted `$(…)`, `<(…)`, `>(…)`
+  or backtick span (#31979), and its readers depend on that. `outer_readings(command)` gives
+  the line, and each line inside a span, with every unquoted span as
+  the character `SPAN` (`git -C $(pwd) status` gives `git -C SPAN status`), or `None` when they nest more than
+  eight deep or nothing closes one. `calls_that_ask` reads both.
 - `rm_floor.py` — the recursive-force `rm` floor behind the two `local-destructive-rm-rf-*`
   catalog rows (see *Recursive-force `rm` floor* below). It imports `shell_commands.py` for
   the command split, `shell_normalizer.py` for unquoting and the program basename, and
@@ -4423,8 +4434,8 @@ under `(allow default)`, never an edition-resolved or user-writable executable.
 Native Windows has no sandbox backend: `detect_backend()` answers `none`,
 `credential_mask_applies` answers False and `wrap_argv` is unchanged, so every
 cron, hook, app backend and MCP probe keeps the Windows default described above.
-Four enforced harnesses are masked there by a narrower mechanism, so they can
-start: Codex, OpenCode, Copilot CLI and Strands, the keys of
+Five enforced harnesses are masked there by a narrower mechanism, so they can
+start: Codex, OpenCode, Copilot CLI, Pi and Strands, the keys of
 `tool_gate.WINDOWS_MASK_STATE_FOLDERS`. Membership is a claim that the harness was
 driven live under the mask on a Windows host; an enforced harness that is not
 listed keeps the refusal.
@@ -4638,6 +4649,16 @@ any other folder keeps its check.
   leaf, so a label one of them left would stop every later Strands session. A
   host where an earlier version already labelled it needs the label taken off
   once by hand.
+- Pi keeps its sign-in in `auth.json` inside its own state folder. Pi's mask spares
+  it (`ADAPTER_OWN_CREDENTIAL_LEAVES`), every other masked harness of the same
+  release leaves it alone once Pi's folder is Low (`other_state`), and each Pi spawn
+  relabels the folder writable. A concurrent gateway of a release that does not list
+  Pi in `WINDOWS_MASK_STATE_FOLDERS` still hides it, so Pi reports that it is not
+  signed in until that gateway stops. Pi's `bash` tool runs MSYS Git Bash, which
+  fails at Low integrity (`NtCreateDirectoryObject` returns `0xC0000022`), so on
+  Windows the gate extension's `session_start` swaps an active `bash` for
+  `powershell` and leaves a selection without `bash` as it is. The version floor on
+  Windows is `PI_WINDOWS_MIN_VERSION` (1.1.0).
 - On Windows a Strands launch that needs provider keys (from Kiro Crew's vault
   or a preset's flags) is refused. The one-time key file sits in the session's
   scratch window, which another masked session of the same user can read at Low
@@ -4988,7 +5009,7 @@ transfer may hold its worker for a long time on a healthy mount.
 - **Windows device-namespace spellings are refused as written** (`paths_resolver._is_device_namespace`, #52284): a `\\?\`, `\\.\`, `//?/` or `\??\` prefix whose remainder is neither a drive (`C:`) nor `UNC` -- a volume GUID (`\\?\Volume{<guid>}\...`), `\\.\GLOBALROOT\Device\HarddiskVolumeN\...` or another device root, or a drive whose `..` climbs past it (`\\.\C:\..\GLOBALROOT\...`, which Windows folds up to the device prefix) -- can name a protected local file that no lexical fold reaches, and resolving it would open a handle on agent-chosen text. So `is_sensitive_path`, `sensitive_path_refusal`, `is_sensitive_write_path` and `path_contains_sensitive` refuse every such path with the match wording, before any candidate is built or resolved, the same answer `hook_runtime.windows_paths.is_unc_shape` gives. The drive aliases above, `\\?\UNC\...` and real `\\server\share` paths are unchanged, and off Windows nothing is refused this way.
 - `is_sensitive_bash_command(cmd)` -- the shell-command gate. It has exactly three tiers: the size ceiling (`MAX_SCANNABLE_COMMAND_CHARS`, 20 KiB; a longer command is **refused**, never scanned partially or let through unscanned), the IMDS check (`exfil._check_imds_access`, every IP encoding), and the environment-credential exfiltration check (`denied_rules._check_env_credential_access`: `declare -p`, `env | grep`, `printenv`, ...). The size-ceiling and environment-credential refusals carry a `refusal_diagnostic` naming the rule id and matched span: the catalog id for a shared rule and a `keystone-env-cred-*` id for a keystone-only pattern, because every environment-credential rule shares one first line. A shared rule's span is the whole command, since its matcher reports no offsets. The IMDS refusal names the spelling it matched instead.
 - **The gate does not match PATHS in command text.** No fence-literal matcher, no relative-traversal matcher, no separator-run collapse, no assignment resolution, no `cd` re-rooting, no home-entry scan and no traversal simulation run on a shell command. A command naming `~/.aws/credentials`, `../../.ssh/id_rsa` or the governance keystone is not refused by this gate; what stops it is the OS sandbox (`sandbox.wrap_argv` mounts the keystone read-only in every sandbox mode and bind-masks the credential stores away from the agent process tree in the stricter tiers -- `standard` deliberately leaves `~/.aws` visible so `credential_process` can reach it, as the residual at the end of this entry states) and, for the file tools, `is_sensitive_path` on every resolved path they open. The tool gate's path tier follows the same rule for exactly one string: `hooks.on_tool_call` and the `_resolve_permission` title and tool_input tiers do not hand a SANDBOXED shell tool's recovered COMMAND (`AcpEvent.shell_command`, and the title when it is that text with or without its display prefix) to `is_sensitive_path`. The switch is the client's own classification and recovery, never the payload's: `is_shell`, a recovered command, AND no `mcp_server_name`, because kiro-cli can classify an execute-kind frame as shell while also naming an MCP server (`classify_tool_call` carries the identity and keeps the shell verdict), and an MCP-served tool runs outside the sandbox this exemption leans on. Every OTHER string of a shell frame stays path-gated: a shell-kind tool with structured parameters (kiro-cli `use_aws`) can carry a discrete credential path as an argument, and in `standard` mode `~/.aws` is visible to the shell, so the path tier over that argument is the control there, not the sandbox. Resolving a command line as a filename never matched, but it cost a resolver round-trip per shell call and, under a resolver stall, refused the command as `access to sensitive path: cd /x && grep ...` -- a non-path named as a credential. The one thing this gives up is a shell tool whose recovered command is a bare path, which is command text all the same and is left to the sandbox. The same two sites spare one more string the resolver: a title that is exactly the call's own verified MCP identity `@server/tool` (`title_is_trusted_mcp_identity`, keyed on `mcp_identity_trusted` and the `_meta.kiro` server and tool names, never on the title's shape). That exemption requires a proven tool: a bare `@server` title, with the tool known or unproven, stays path-gated. That string names a tool, not a file, and under a resolver stall it was refused as `Path: @kirocrew-core/wait`. Only a byte-for-byte match of the full `@server/tool` identity is spared; a bare `@server`, any other title of an MCP call, an unverified identity, and every argument stay path-gated, and the bash and deny-rule tiers still read the title. Pinned by `TestToolIdentityTitleLeavesThePathTier` in `test/test_llm_helpers_tool_input_offload.py` and the identity-title cases in `test/test_hooks_path_tier.py`. The same sites spare a proven web fetch's URL. A fetch is proven when its `harness_tool_id` names its harness's own web-fetch built-in (the `web_fetch` row of `HARNESS_TOOL_TABLES`, claude's `claude#WebFetch`; no row names an MCP tool), its params are the client's trusted copy, and their top-level `url` is a string `urlsplit` reads as an `http`/`https` URL with a host (`hook_runtime.tool_identity.proven_fetch_url`, carried to the hook gate as `ToolCall.fetch_url`). Both gates then skip the path tier for a title that is that URL or `Fetch <url>`. `_resolve_permission` splits the trusted params BY KEY, as it splits an MCP document body (`split_document_bodies` + `command_shaped_strings(rest, body_keys=frozenset())`): the string under the top-level `url` key, on every proven fetch, and the string directly under the top-level `prompt` key on `claude#WebFetch` only (`platform.tool_paths.FETCH_PATH_FREE_FIELDS`, the one row, sourced from `test/fixtures/acp_frames/claude/builtins-bash-edit-webfetch-live.jsonl`, whose `session/request_permission` frame carries exactly `url` and `prompt`) are judged by `_first_tool_input_denial(path_rule=False)`, the mirror of `command_rules=False`: every tier but the path tier. The match is by key, never by value, so the same string under any other key is still resolved. A fetch opens its URL over the network, never as a file, and under a home-prefix resolver stall it was refused as `Path: 'Fetch https://...'` (#32640); a real claude WebFetch always sends `prompt` beside `url`, so sparing the URL alone still refused it, quoting the prompt. That prompt leaves the path tier while a spawn brief, a cron prompt (`MCP_DOCUMENT_BODY_FIELDS`) and claude's `Task`/`Agent` `prompt` keep it because of who reads it: a WebFetch prompt goes to a model answering over the fetched page (the response on the fixture's next frame is `bytes`/`code`/`result`/`url`, a GET plus an answer), while a spawn brief or a `Task` prompt goes to an agent that has tools. What still applies to the spared strings: the size ceiling, the bash tier (`is_sensitive_bash_command`: an IMDS URL in the URL or the prompt), the deny-rule tier (`is_denied`), and the node-cap refusal over the rest of the params. What stays path-gated: every other key of a fetch, a mapping or list under `prompt`, a `file://` or other non-http URL (which proves no fetch, so the whole call keeps the full scan), the same strings on any other tool (where `https://.aws/credentials` reaches a credential file through a planted `https:` link), an unproven or untrusted-params frame, an MCP tool and every non-fetch tool. The proof is never the permission frame's `tool_kind`, which the payload can forge, with one exception: on Antigravity, when the `tool_call` frame stated no tool name, `qualified_harness_tool_id` names the call from its kind (`ANTIGRAVITY_TOOL_ID_BY_KIND`, `fetch` -> `antigravity#read_url_content`), so there an unnamed call of kind `fetch` with an `http`/`https` `url` is proven by that kind. Residual: a harness that states no qualified id (KAS's bare `_meta.kiro.toolId`, kiro-cli's `web_fetch`, which a captured frame shows with `__tool_use_purpose`, `url` and `mode` but which has no `HARNESS_TOOL_TABLES` row) gets no fetch exemption at all, so a stall still refuses a KAS or kiro-cli fetch on its title and every argument; and the opencode, mimocode, strands and antigravity fetch arguments other than `url` keep the path tier. Each can still be refused during a stall until it is vetted the same way. Pinned by `TestAProvenFetchUrlIsNotAPath` in `test/test_llm_helpers_non_shell_gate.py`. `scripts/deny_diff.py` and the security-conductor `verify_fix.py` classify the SHELL corpus, so their composites carry the other three tiers and not this one. The text passes that used to stand in for those controls refused ordinary read-only commands (`grep -r pattern .`, `cd <worktree> && cat ...`, a heredoc carrying backticks) far more often than they caught an access the sandbox did not already stop, and a regex over a shell command cannot be made complete -- every closure of a spelling gap opened another. Reads of the keystone are therefore not blocked at the bash layer; writes are, by the sandbox. Pinned by `TestTheBashGateMatchesNoPaths` in `test/test_security_bash_gate.py` together with the IMDS, env-cred and size-ceiling refusals it keeps. The deny-rule catalog carries no credential-PATH row either: the `sensitive-file-read` category (`.*cat.*/\.aws/.*` and siblings) was a command-text path regex under another name and is gone for the same reason, so `cat ~/.aws/credentials` from a shell is refused by no text layer: in `strict`/`cc` the sandbox hides `~/.aws`, and in `standard` -- which deliberately leaves `~/.aws`, `~/.ssh` and `~/.kube` visible so kiro-cli's own credential resolution works -- it is not refused at all. That residual is stated, not hidden behind a matcher that closed one spelling.
-- **Cron script bodies are not shell subjects.** `mcp_cron._vet_script_contents` scans a script body with whole-body, source-aware, linear detectors only: a credential-path spelling anywhere (`_CRON_CRED_PATH_RE`), a protected secret env var by `$NAME` or bare name, and an exfiltration URL (`scan_exfiltration_urls`), under its own size ceiling (`MAX_SCANNABLE_SOURCE_BODY_CHARS`, 256 KiB, aliased by `_MAX_SCRIPT_SCAN_BYTES`; the reader probes one byte past it so an oversized body is refused rather than vetted on a prefix). It does NOT call `is_denied` or `is_sensitive_bash_command`. Handing the body to the shell gate makes every shell-grammar pass a class of permanent false denial on ordinary scripts: newlines read as pipeline stages, `|` in a regex literal and an `os.environ` read assemble an `env | grep` pipeline, and an English docstring opening with "Find …" parses as a command line. An AST layer over the body cannot tell `open(a + b)` from `re.compile(a)` either: static text analysis of a Turing-complete body is not a fence, so none runs. The runtime control for what a script may OPEN is the sandbox `run_script` spawns it in (`wrap_argv` bind-masks the crew home's credential leaves, the vault and the keystone in `cc` mode, and strict mode for a secret-granted run); the body scan stops the obvious register-a-malicious-script case and nothing more, and the `cron_add` approval prompt covers destructive-op risk. **Ratchet**: `test_script_body_is_never_a_shell_gate_subject` (cron) and `test_the_shell_gate_has_no_source_body_entry_point` (liveness) pin that the shell gate's signature is `(command, *, enabled_ids)` and that no source-body entry point exists. Do not re-couple them: a new detector for scripts belongs in `_vet_script_contents` as a whole-body match, or in the sandbox.
+- **Cron script bodies are not shell subjects.** `mcp_cron._vet_script_contents` scans a script body with whole-body, source-aware, linear detectors only: a credential-path spelling anywhere (`_CRON_CRED_PATH_RE`; a single backslash separates only after one of a closed list of Windows path starts, `_WIN_PATH_LEAD`: a drive, a drive behind a device prefix, a share, or a home reference), a protected secret env var by `$NAME` or bare name, and an exfiltration URL (`scan_exfiltration_urls`), under its own size ceiling (`MAX_SCANNABLE_SOURCE_BODY_CHARS`, 256 KiB, aliased by `_MAX_SCRIPT_SCAN_BYTES`; the reader probes one byte past it so an oversized body is refused rather than vetted on a prefix). It does NOT call `is_denied` or `is_sensitive_bash_command`. Handing the body to the shell gate makes every shell-grammar pass a class of permanent false denial on ordinary scripts: newlines read as pipeline stages, `|` in a regex literal and an `os.environ` read assemble an `env | grep` pipeline, and an English docstring opening with "Find …" parses as a command line. An AST layer over the body cannot tell `open(a + b)` from `re.compile(a)` either: static text analysis of a Turing-complete body is not a fence, so none runs. The runtime control for what a script may OPEN is the sandbox `run_script` spawns it in (`wrap_argv` bind-masks the crew home's credential leaves, the vault and the keystone in `cc` mode, and strict mode for a secret-granted run); the body scan stops the obvious register-a-malicious-script case and nothing more, and the `cron_add` approval prompt covers destructive-op risk. **Ratchet**: `test_script_body_is_never_a_shell_gate_subject` (cron) and `test_the_shell_gate_has_no_source_body_entry_point` (liveness) pin that the shell gate's signature is `(command, *, enabled_ids)` and that no source-body entry point exists. Do not re-couple them: a new detector for scripts belongs in `_vet_script_contents` as a whole-body match, or in the sandbox.
 - **No indirection is resolved, and that is the boundary rather than a gap.** The matchers that briefly did — an assignment-resolved view, a `/./` collapse, a `cd` re-rooting onto the trust root, a welded redirect prefix — are gone, and the reason is structural rather than a scope judgement. This gate reads command TEXT, while a spawned shell reaches a file through an `open()` that never routes through the tool gate, so `sandbox_leaves.py`'s own note is decisive: a path fenced only here "is readable through any sandbox mode". Six review rounds demonstrated the consequence empirically by producing a new spelling every time (`V=$HOME`, brace expansion, `find -exec`, an argument-position assignment, `/./`, a glued `>leaf`, an assignment feeding a `cd`, a conditional reassignment, glued statement boundaries, `pushd`); each closure narrowed an unbounded set by one. **What bounds a subprocess is the OS layer**, which gives every crew-home leaf one of three dispositions: `HIDDEN` (bind-masked in every mode — the credential homes, `.env`, `live_target.json`), `READONLY` (read by in-sandbox code, never writable — the governance ceiling, so the agent cannot choose its own ceiling in any mode), or `VISIBLE` (needs read and write in-sandbox, so it rests on the tool gate alone). The `pi-gate` leaf is `READONLY`: the pi backend's `adapter_hidden_credential_dirs` exclusion lets its child execute the launcher and read the sealed extension, while the same floor-derived mask still hides `run/gateway-<port>.secret`; the file-tool floor fences both leaves. It is precreated and no-follow pinned exactly like `browser-harness`, so the directory is a read-only mountpoint before any sandbox starts rather than a writable name on every install that has not run pi yet, and `_materialize_sealable_ceilings` treats it as it treats every other entry — no per-adapter branch, so an unsafe state refuses the spawn. `acp.harness.pi._pi_gate_artifact_dir` re-checks the same states (dangling symlink, symlink to a directory, regular file, wrong mode) on the pi spawn path before the sandbox is built, so a pi session refuses with a message naming the directory it resolves. The residual this leaves is that a squat at the leaf refuses any backend's spawn, not only pi's; it is the shape the adjudicator judged human-acceptable, in preference to conditioning a shared seam on one adapter. `test_sandbox_governance_mask.py` pins the union of the three equal to the crew-home half of `sensitive_home_dirs()`. Two residuals follow directly and are stated rather than matched around: `READONLY` permits the ceiling READ by design (masking a policy file resolves it to the permissive standalone default, which removes the ceiling instead of protecting it), and `sel_hmac.key` is `VISIBLE`, so the SEL audit key has no OS fence and no bash-layer fence either (`is_sensitive_path` still refuses it on the file-tool path). Closing that means moving its in-sandbox reader behind the gateway so the leaf can become `HIDDEN`, never another matcher.
 - **Bounded cost (liveness invariant).** The gate runs synchronously on the event loop under the 25 s loop-stall watchdog, so its worst case is the gateway's worst case. Every remaining matcher except one reading of the payload walk (below) is linear in the subject, and `MAX_SCANNABLE_COMMAND_CHARS` turns that into a wall-clock ceiling. The IMDS and env-cred tiers stay `O(k*n)` in the count of verb tokens and are bounded by the ceiling (<= 60 ms at 20 KB). The payload walk reads the quote state at every step of the text once (`_quote_states`), and `_substitution_bodies` and `shell_commands.without_substitutions` hand each `$(` / `<(` / `>(` span's open its state, so `_matching_close_paren` starts there instead of re-reading the text before it; the steps from the open on are the ones a walk from offset 0 takes, so every span closes where it did. The walk's cost is paid once per distinct text in a decision (the `sharing_views` cache above), and the `${...}`-aware second paren walk runs only when the span the first walk read holds a `{`, since without one both walks take the same steps. That second walk is the reading that is not linear yet: where it cannot close a span it reads on to the end of the text before the paren-only span stands, once per such span, so its cost is `O(spans x length)` in those spans. Pinned on work counts by `TestOneDecisionWalksEachTextOnce` (`test_denied_commands_security_cost.py`): scanner steps stay under ten per character of a heredoc with a span on every line and of a command with a redirect cut by a substitution on every line, and a span resumed at its open closes where a walk from the start does.
 - `hooks.on_tool_call` runs **both** `is_sensitive_path` and `is_sensitive_bash_command` on the **normalized** tool title regardless of the kiro-cli `Reading: `/`Running: ` display prefix, and then the deny-rule catalog on the raw command. The claude-agent-acp adapter sets a file-read tool's title to the bare path and a Bash tool's title to the bare command (no prefix), so gating either check on the prefix would let credential reads through on an alternate ACP backend. `is_sensitive_path` resolves the title as a path (a bare `~/.aws/credentials` matches; `cat ~/.aws/credentials` resolves to a non-sensitive path and passes every text layer; whether the read then succeeds is decided by the sandbox mode, see the shell-gate bullet).
@@ -6322,6 +6343,14 @@ and reject a note containing `DENY_REASON_MATCH_PREFIX` (`note_forges_reason`), 
 `hooks.resolve_denied_notes` drops any note that still carries the prefix, which
 is the guard that holds for a keystone file edited by hand.
 
+`DELETE /api/security/denied-commands/user/{id}` from the Security page deletes the
+rule as it stands. A `denied_command` add card's Undo reaches the same route with the
+rule's fingerprint armed by its step (`undo_identity_guard.denied_rule_fingerprint`:
+id, pattern, note, on/off and the rule's scope stop from the file's `scope` map,
+normalized as the denied-commands snapshot reads them),
+and the delete runs only when the rule read under the file lock still has it;
+otherwise the route audits `changed_since_apply` and answers 409 with the rule kept.
+
 The file is on `_SENSITIVE_HOME_DIRS` (read+write block) AND the governance
 boot-integrity `required` tuple, so the agent's file tools can neither READ nor
 WRITE its own deny ceiling — they inherit the mature `is_sensitive_path`
@@ -6515,10 +6544,10 @@ enforcement and display correctly scoped:
 
 **KAS approve-for-me** (`acp/kas_approve_for_me.py`, `dashboard/approve_for_me.py`) —
 a KAS session a person opts in from the approval-mode picker lets the engine judge
-each tool call, shell and file calls included. That session's own process (started
-with approve-for-me on) declares `checksAutoApprovals` at `initialize`; no other
-process does. So a call the engine would approve does not run: it arrives as
-`session/request_permission` carrying `_meta.kiro.autoApproval` (`decision: allow`,
+each tool call, shell and file calls included. That session's own process, or that of
+a sub-agent that follows it (started with approve-for-me on), declares
+`checksAutoApprovals` at `initialize`; no other process does. So a call the engine would
+approve does not run: it arrives as `session/request_permission` carrying `_meta.kiro.autoApproval` (`decision: allow`,
 `by: classifier | preset`; `AcpEvent.kas_auto_approval`). That request takes this table
 like any other; only where Trust or YOLO would approve (the last rung of
 `chat_turn.tool_approval._decide_permission_request`, after the deny floor, the
@@ -6530,7 +6559,9 @@ known to send its verdict (`kas_approve_for_me.engine_supported`), no
 from the dashboard and an owner-sent turn with no channel text
 (`deny_override.slot_is_owners` / `turn_is_owners`), no governance profile
 (`resolve_active_scope`, also for the slot agent's task bind), no Trust, Reads or
-YOLO, no card turn). The picker shows the pick itself (`approve_for_me.picker_shows`,
+YOLO, no card turn). That check runs on the event loop, so it reads the profiles as last
+loaded (`governance_profiles.loaded_profile_pin`); a call that is judged and a run that
+starts load them on a worker first. The picker shows the pick itself (`approve_for_me.picker_shows`,
 the same check less who sent the running turn), so a job's or a card's turn, which asks as
 Normal does, does not make it read Normal. Anything else is the usual card. Each such approval gets an SEL
 row (`reason=approve_for_me`, `by=<classifier|preset>`, `crew_gate=ran`).
@@ -6569,8 +6600,8 @@ the other places say (`safetyFlagText`). Every other place that offers or leads 
 sentence of Crew's own (`person_ask.FLAG_NOTICE`, `safety_flagged`): the Command Center and
 the bell, also for a connected crew, a worker and a request that only its chat answers, a
 crew's card, a Bot's wake request, the sidebar's hover card, the Mochi panel, the linked
-Slack card, and the notification of a chat's or a sub-agent's call, as a line of its body, so
-that hiding the input keeps it. No batch approve
+Slack card, a sub-agent's card in Slack, and the notification of a chat's or a sub-agent's
+call, as a line of its body, so that hiding the input keeps it. No batch approve
 takes such a call, and the App SDK marks it `rejectOnly`. A line saying the engine reached
 no verdict ("Kiro couldn't approve") is an ordinary ask; any other wording counts as
 flagged.
@@ -6578,6 +6609,89 @@ In such a chat a Computer Use call that sends, deletes, pays or the like is left
 whatever the engine found and whatever grant names the tool (`computer_card.asks_first`): the
 engine judges a click by its number, and Crew knows the control's own name ("What a press
 commits" in [computer-use](computer-use.md)). Trust and YOLO ask for none.
+
+A sub-agent run follows its chat's approve-for-me
+([2026-12-30](../../decisions/2026-12-30-sub-agents-follow-their-chats-approve-for-me.md)).
+The owner check answers a `subagent:` key too (`approve_for_me._run_allows`), so the
+engine option, the process switch and the approval all follow the one answer. It holds
+while each of these is true: a turn the mode answers, or a run that follows it, asked for
+the run (`SubagentInfo._approve_for_me`; [subagent](subagent.md), "The mode the run
+follows"); the chat's Trust would reach the run (`answering_mode.run_takes_mode` and
+`owners_chat`); the chat holds the mode now, whatever turn runs there; and no governance
+profile binds the run, the agent it starts (its template's when it names none), the agent
+of a run between it and the chat, or the agent of a run that steered it, sent it a follow-up
+or retried it, and of the runs above that one (`SubagentInfo._approve_for_me_askers`, named
+when the request arrives and kept while the run waits in the queue), also one bound after
+that run asked. The run's own ladder approves on the engine's verdict
+(`tool_permission.ApproveForMe`) after the deny floor, the gate, the held limits and the
+spec hooks, with the same `hooks.confirm_tools` check and the same SEL fields; the owner check comes
+last, so a mode turned off meanwhile answers nothing. A request
+whose content cannot be read never takes it.
+
+Two things keep the words of an agent, a file or a page from deciding a sub-agent's call.
+First, the engine's check reads a session's prompts as the person's request, and a
+dangerous call passes only when they ask for it. Another agent writes a sub-agent's
+prompts, so each one carries a fixed sentence in `_meta.kiro.displayText` that says so
+(`kas_approve_for_me.hide_agents_words`), and the check reads that in place of the text. It
+then judges the call alone, and flags one it finds dangerous also when the person asked
+the chat for it. The engine keeps the same rule for the sub-agents it runs itself. Second,
+the check is a model and can be wrong, so its word is not taken for a call that deletes,
+uploads, sends or terminates (`subagent_manager/calls_that_ask.py`): that call shows the
+card it shows with the mode off. Kiro Crew tells such a call by what it runs:
+
+| Call | Asks when |
+|---|---|
+| A shell command | A program, a subcommand or inline code in it deletes, uploads, sends or terminates, wherever it stands in the line (every `curl` and `wget` call does, and so does a program given an address on another machine, since an address can carry data); a shipped deny rule or cloud confirm row names it, on or off; or it cannot be read (a program named by a variable, input that a shell, `xargs` or a program whose use of it is not known runs, deep nesting) |
+| A built-in tool | It is the delete tool, or it says neither which tool it is nor that it reads, searches or edits |
+| An MCP tool | Its name has no reading word (`get`, `list`, `search`), or has one that acts (`send`, `delete`, `run`) |
+
+A yes there costs one card, so the tables lean to it. Words that only name files, text or
+tests are not read as programs (`mkdir -p build/ssh`, `pytest -k delete`). What a program is
+told to run is read, for these too: the value of a long option (`rg --pre rm`,
+`go test -exec 'ssh host'`), a setting in front of the command (`GIT_PAGER='rm x' git log`),
+a quoted line (`tmux new -d 'rm x'`), what a database client starts (`psql -c '\! x'`).
+A word that the shell fills in (`git -C $(pwd) status`) stays in its command, and the line
+inside it is read as well (`security/shell_outer_words.py`).
+`git`, `sed`, `awk` and `crontab` are read the other way
+round: the forms known to be harmless show no card, and every other one does (an alias, a
+`sed` script with a step that is not known, a `sed` or `awk` program with a variable of the
+shell in it, an `awk` program with a pipe or `system`). Each `git` subcommand
+in the table lists its own options, and any other option asks. So `git checkout x` asks
+where a file or a folder named `x` is in the folder it runs in, since git puts that back when
+no branch has the name, and where that folder is not known. `git switch x` does not. Input is read that
+way too: text the command itself holds is read as what it is for (a shell line, SQL, a
+patch), and input from elsewhere asks unless the program is known to take it as data
+(`cat a | sort` shows no card, `./list | make -f -` and `git diff | git apply` do).
+`parallel` and `at` always ask.
+It is no fence: what the tables do not
+tell is left to the engine's check alone, as every call of the chat itself is. That is
+
+- what a script file, a patch file or a program does once it runs (`bash clean.sh`,
+  `git apply a.patch`, `python -m x`, `make`),
+- a package install (`npm`, `pip`), which runs code from the network,
+- a write that replaces what a file holds (`> file`, `cp` or `mv` over it, the edit tool,
+  `open(p, "w")` in inline code),
+- data in the address that Kiro Agent's own fetch tool opens (that tool asks nobody, with
+  the mode on or off), or in a name that a program looks up (a host, a package, an image),
+- a name in inline code that is put together from pieces,
+- an option that a variable holds (`git branch "$X" a`), or a subcommand that the shell
+  fills in (`docker $X web`), but for those of `git`,
+- a folder that the shell kept from an earlier call.
+
+What must never run needs a deny rule.
+
+A call the engine judges unsafe is held for a person by the same `person_ask` source as the
+chat's own (`tool_permission` asks it for every request of a run): the chat shows the card,
+and the call does not run while nobody answers it ([subagent](subagent.md), "A card outlives
+its turn's wait"). Most deletes and uploads end there.
+The start of such a run shows no card, on every backend (`start_rungs.admitting_rung`,
+reason `approve_for_me`), and a start a Bot's limit or a backend guard holds still asks. On
+a backend outside `ACP_BACKENDS_APPROVE_FOR_ME` no verdict comes, so each call that reaches
+the run's ladder asks as before. A workflow's step does not follow the mode, nor does a run
+a restart resumes, nor one that goes on with a conversation that another session started or
+whose starter is not known (`admission_surface._spawn_async_start` reads that before the
+start is decided).
+
 The `approval_modes` policy decides `approve_for_me` by edition
 (`approval_mode_policy._ceiling_permits_approve_for_me`): an `oss` build permits it
 unless the installed rule refuses it (an `allow` list that omits it, a deny list that
@@ -8136,6 +8250,14 @@ pinned by a test where a test can pin today's behaviour. A review
 finding that only names another such spelling is answered with this decision, not with a
 patch.
 
+The self-protection floors have one stated residual of the same kind. An ssh option whose
+value is a command this machine runs is judged only for whether it connects to this host
+(`argv_floor_ssh`), not by the floors that protect the gateway. A maintainer refused a fix
+that read it there, because it would refuse commands that run today. It is pinned by
+`test_an_ssh_option_command_is_judged_for_its_destination_only` in
+`test/test_denied_commands_security_ssh_self.py`. On Windows there is no OS sandbox
+backend, and a person is asked first only when the approval mode in effect asks.
+
 The always-on environment-credential check (`denied_rules._check_env_credential_access`)
 is held to the same decision. It reads POSIX spellings only: `$NAME` or `${NAME}` after
 `echo`, `printf` or `cat`, `declare -p`, `printenv`, an environment dump piped to a
@@ -8712,7 +8834,7 @@ permission-time refusal can reach it. Details: [messaging](messaging.md).
 
 **Dashboard URL config** — single `dashboard.url` field in `config.json` (e.g. `http://my-host.example.com:8080`). Hostname, port, local-only mode, and allowed origins are all derived from this URL. When not set, defaults to `localhost:5476`. `KIROCREW_PORT` env var overrides the port (dev mode).
 
-**SSH tunnel instructions** — All SSH tunnel commands printed by `kirocrew gateway` and `kirocrew doctor` use the `-N` flag (`ssh -NL ...`) to suppress remote shell allocation. The tunnel purely forwards the port without opening an interactive session on the remote host.
+**SSH tunnel instructions** — All SSH tunnel commands printed by `kirocrew gateway` and `kirocrew doctor` use the `-N` flag to suppress remote shell allocation. The tunnel purely forwards the port without opening an interactive session on the remote host. Each binds the port on both `127.0.0.1` and `[::1]` of the user's computer with `ExitOnForwardFailure=yes` (`urls.ssh_forward_args`): the link opened over it carries a sign-in, and a family ssh did not get may be another program's.
 
 **Local-only resolution** (`dashboard/urls.py:is_local_only()`, re-exported by `origin.py`): the public build always binds loopback (`127.0.0.1`), whatever `dashboard.url` names; exposing the dashboard beyond loopback is a reverse proxy's job (its origin added via `dashboard.url` or `KIROCREW_CORS_ORIGINS`). `KIROCREW_BIND` (env) overrides the bind ADDRESS only (`bind_address_for`), for containers whose published ports map to the bridge interface. Beside a loopback bind, the gateway also binds this machine's own Tailscale addresses on the same port while `dashboard.shared_crew.tailnet_direct` is on (it is off by default) and Tailscale runs (`dashboard/tailnet_direct_listener.py`); requests there are authenticated by daemon `whois` plus Shared Crew's derived access set (owner, accepted invites, owner approvals) instead of a token (`dashboard-token-auth.md`, Direct tailnet listener). That exposure is an explicit operator decision, recorded in [shared-crew.md](shared-crew.md) section 2.
 
@@ -10284,13 +10406,13 @@ The case model is data (`approvalFlow/model.ts`). It restates the decision chain
 | S2 | A PreToolUse hook on the tool makes Kiro Crew project an Agent-scope `ask`, which outranks a User-scope `allow`, so the call comes back to Kiro Crew | `acp/kas_hook_coverage.py` |
 | S3 | Approve for me adds a blanket `evaluate`, the weakest effect | `acp/kas_approve_for_me.py` |
 | S4 | Kiro Agent compiles every scope into one engine: any `deny` wins, else any `ask`, else `allow`, else `evaluate`; no match is an implicit ask. An `allow` raises no permission request, so Kiro Crew's gate does not see it | `acp/kas_permissions.py` (Kiro Crew never projects an `allow` for shell or file tools) |
-| S5 | Classifier verdict under `evaluate`: safe tags the request `autoApproval`; unsafe is an ask flagged `trustClassifier`, since Kiro Crew sets the engine's strike limits to 0; unsure is a plain ask. It reads what the person typed (`displayText`), never injected text sent as theirs | `acp/kas_approve_for_me.py`, `dashboard/turn_own_words.py` |
+| S5 | Classifier verdict under `evaluate`: safe tags the request `autoApproval`; unsafe is an ask flagged `trustClassifier`, since Kiro Crew sets the engine's strike limits to 0; unsure is a plain ask. It reads what the person typed (`displayText`), never injected text sent as theirs; in a sub-agent's session it reads no prompt as the person's request | `acp/kas_approve_for_me.py`, `dashboard/turn_own_words.py` |
 | S6 | Only an ask reaches Kiro Crew, as `request_permission`, carrying the consent scope of an organization or administration ask | `acp/_dispatch_parts/permission_requests.py` |
 | S7 | On LTS, an explicit organization or administration ask is for a person: every auto-approve rung below is skipped. OSS ignores the mark. A flagged ask is for a person on both | `web_ask_rule.py`, `person_ask.py` |
 | S8 | A gate deny row (deny floor, sensitive paths, governance, spec limits) refuses | `hooks.py` `on_tool_call` |
 | S9 | The read-only row approves a provable read in every mode, unless a person must decide | `hook_runtime/gate_tiers.py` |
 | S10 | A PreToolUse hook that blocks refuses, also on an auto-approval | `dashboard/chat_turn/pre_tool_gate.py` |
-| S11 | Chat mode: Trust and YOLO approve; Approve for me approves only a tagged request; Reads and Normal leave the card | `dashboard/chat_turn/tool_approval.py` `_decide_permission_request` |
+| S11 | Chat mode: Trust and YOLO approve; Approve for me approves only a tagged request; Reads and Normal leave the card | `dashboard/chat_turn/tool_approval.py` `_decide_permission_request`; a sub-agent's call, where one that deletes or sends keeps its card: `subagent_manager/run.py` `_permission_policy` |
 | S12 | Approve for me picked on LTS without a policy listing it behaves as Normal | `approval_mode_policy.py` |
 
 | Case | Outcome | Decided by |

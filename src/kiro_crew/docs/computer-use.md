@@ -212,8 +212,9 @@ left out too, and the agent is told so.
 macOS delivers a click to the target application alone, so your own pointer does
 not move while the agent drives another window. A click at a point presses the button, link, check
 box or menu item there when the agent last read one at that point, and says which one. Where there is
-none, as on a drawing, the app gets the click as an event, which many apps ignore: the result says so
-and names the way that reaches them. Such a click or drag must stay
+none, as on a drawing, many apps ignore a click sent to them, so the agent uses a way of macOS that
+Apple does not document: the app has the keyboard for about a third of a second, and the result says
+which way was used. Such a click or drag must stay
 inside the window the agent read: a point outside it is refused, because the app
 would get the click somewhere the agent has not seen, and so is a point under a
 popup or another window the app opened over it, such as a browser's address-bar
@@ -843,8 +844,8 @@ one holds that frame too. Frames are never saved or shown to the agent.
 - On a computer whose driver cannot stream, the card says so and keeps showing the
   agent's screenshots.
 - To watch from another computer, forward the dashboard's port over SSH
-  (`ssh -NL 5476:localhost:5476 <host>`, with `-C` on a slow link). Do not open the
-  port to the network.
+  (`ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5476:127.0.0.1:5476 -L "[::1]:5476:127.0.0.1:5476" <host>`, with `-C` on a slow link). Do not open the
+  port to the network. These commands reach a gateway on `127.0.0.1`. If it holds only `[::1]`, use the command `kirocrew doctor` prints on that host.
 
 ## Keep the screen awake while it drives
 
@@ -970,7 +971,8 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   question or needs a permission, you answer it in the panel, as in the chat.
   Reading a window or the list of apps never asks you. A card that asks names the button or field as the app
   does (**Click "Send" in Messages**), and an Allow is for that one only: when the window was read again meanwhile, nothing is
-  pressed and the agent looks again. **button or field not named** means that Kiro Crew cannot tell which one is meant. In the Normal approval mode a
+  pressed and the agent looks again. That holds for a click at a point too, and on a Mac and on Windows its card names the button, the link
+  or the like that is found there. **button or field not named** means that Kiro Crew cannot tell which one is meant. In the Normal approval mode a
   click or a keystroke does.
   A new chat starts with Claude Sonnet 5.6, low effort and the approval mode
   **Approve for me**: the engine judges each step, such as a click, a command or a file change.
@@ -978,7 +980,8 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   message to somebody else, asks you first, and the card of a flagged step says why.
   A click on a button such as **Send**, **Delete** or **Pay now**, and Return in a message field,
   ask you in any case. Kiro Crew goes by the button's name, so an unusual name, or a button with
-  none, can run without asking. Of several clicks or keys in a row, each is looked at again in the
+  none, can run without asking. So can Return next to a **Send** that was still switched off when the
+  window was last read. Of several clicks or keys in a row, each is looked at again in the
   window as it is by then: one whose button has become **Delete** meanwhile does not run, and the
   agent looks again. That also holds for what you say in hands-free voice, and for what
   somebody else says near the microphone. To be asked before the agent clicks, types or changes
@@ -1060,10 +1063,13 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   out, so "Kiro, what is Kiro Crew?" asks "what is Kiro Crew?".
   Only speech that repeats what it
   just said is not sent, since it may be its own voice: the ghost pulses once, and you can say it again.
+  With the local speech-to-text you can correct a sentence in its own words ("Don't close the back door") while you
+  hear it or after it. Say it aloud: when you talk for half a second after the voice stopped, it is usually sent.
   The local speech-to-text (the default) can hear a reply read aloud so softly that it writes up to a minute of
   it at once. The sentences it just read are then taken off the start, and what you said after them is sent. When
-  it misheard the first of them, or wrote no full stops (Chinese), that text can still be sent. A Live conversation
-  was not measured for this.
+  it misheard one of them, such as a short item of a numbered list, and you said nothing after it, it is still not
+  sent, if it got the first word almost right. Otherwise, or when it wrote no full stops (Chinese), that text can
+  still be sent. A Live conversation was not measured for this.
   A reply does not begin while you speak. If
   the panel keeps hearing its own voice on your speakers, talking over a reply
   stops working for that session; the shortcut still stops it. What you say while
@@ -1621,7 +1627,7 @@ last outline of it is more than 90 seconds old, comes with the window's outline 
 is now, so the agent can act on its next call without reading the window again. An
 agent that stops without ending its turn does not keep its outlines and screenshots
 in memory: half a minute or so after they are 90 seconds old they are let go, and the
-age of each outline is kept for 15 minutes more so a late action still gets the
+age of each outline is kept for two hours more so a late action still gets the
 window read again. When the agent asks to open an app that already has a window, no
 second copy starts, and the reply carries that window's outline the same way. On
 Windows this holds too when the app's window is minimized or on another virtual

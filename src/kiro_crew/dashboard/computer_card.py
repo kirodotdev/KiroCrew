@@ -2,8 +2,9 @@
 which of these calls ask first in a chat on Approve for me (:func:`asks_first`).
 
 The name is the app's own, read from the chat's last reading of that window in this
-process (``computer_use/card_control.py``), never from the call. Only a call in the chat's
-own session by its proven identity gets one (:func:`_in_the_chat`), on a harness whose
+process (``computer_use/card_control.py``), never from the call. For a click at a point the
+app is asked which control of that reading is there now. Only a call in the chat's own
+session by its proven identity gets a name (:func:`_in_the_chat`), on a harness whose
 sub-agent calls say whose they are: a sub-agent with a session of its own reads its windows
 under one this card does not know, so its number is of a reading that is not the chat's.
 """
@@ -11,13 +12,14 @@ under one this card does not know, so its number is of a reading that is not the
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.platform.governance import CU_MCP_SERVER
 
 if TYPE_CHECKING:
-    from kiro_crew.computer_use.card_control import Held, Judged, NamedControl, Reading
+    from kiro_crew.computer_use.card_control import Held, Judged, NamedControl
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +28,11 @@ NO_ROOM = (
     "too many allowed Computer Use calls never ran, so this one could not be held to the window"
     " the person was asked about. Close chats that used Computer Use and go on in a new one"
 )
+
+
+#: How long a card waits for the app to say which control is at the point of a click. One that takes
+#: longer says that the control is not named.
+LOOK_SECS = 0.5
 
 
 class NoRoom(Exception):
@@ -55,10 +62,11 @@ def _call(event: Any) -> "dict[str, Any]":
     return validate_tool_args(coerce_mcp_tool_args(dict(args), schema, scalar_strings=True), schema)
 
 
-def named_control(event: Any, client: Any, session_key: str) -> "NamedControl | None":
-    """The control the card of *event* names, or ``None``. Memory only; never raises."""
+async def named_control(event: Any, client: Any, session_key: str) -> "NamedControl | None":
+    """The control the card of *event* names, or ``None``. From memory, but for the control at the
+    point of a click, which its app is asked for, for at most :data:`LOOK_SECS`. Never raises."""
     from kiro_crew.computer_use import card_control
-    from kiro_crew.computer_use.types import TOOL_GET_STATE, TOOL_LAUNCH_APP
+    from kiro_crew.computer_use.types import TOOL_CLICK, TOOL_GET_STATE, TOOL_LAUNCH_APP
 
     # An app to open or a window to read is not looked for among those that were read.
     fresh = event.tool_name in (TOOL_LAUNCH_APP, TOOL_GET_STATE)
@@ -66,10 +74,24 @@ def named_control(event: Any, client: Any, session_key: str) -> "NamedControl | 
         return None
     try:
         args = _call(event)
-        return card_control.name_for(session_key, args.get("app"), args.get("element_index"))
+        named = card_control.name_for(session_key, args.get("app"), args.get("element_index"))
     except Exception:
         logger.debug("a computer use call names no control", exc_info=True)
         return None
+    if event.tool_name != TOOL_CLICK or args.get("element_index") is not None:
+        return named
+    try:
+        from kiro_crew.computer_use.dispatch_pool import run_dispatch
+        from kiro_crew.computer_use.tools import control_at_point
+
+        look = functools.partial(control_at_point, args, session_key=session_key)
+        found = await asyncio.wait_for(run_dispatch(look, lambda: None), LOOK_SECS)
+    except Exception:
+        logger.debug("the control at the point of a click is not known", exc_info=True)
+        return named
+    if found is None or (named is not None and not found.readings <= named.readings):
+        return named  # the driver takes another window than the one read last
+    return found
 
 
 def card_fields(named: "NamedControl | None") -> dict[str, str]:
@@ -81,17 +103,17 @@ def card_fields(named: "NamedControl | None") -> dict[str, str]:
 
 
 def _yes(
-    client: Any, event: Any, session_key: str, readings: "frozenset[Reading] | Judged | None"
+    client: Any, event: Any, session_key: str, named: "NamedControl | Judged | None"
 ) -> "Held | None":
-    """What tells the dispatcher that *event* was answered with a yes: always one for *readings*,
+    """What tells the dispatcher that *event* was answered with a yes: always one for *named*,
     :class:`NoRoom` when it cannot be kept. A call that is for any needs one only while a call just
     like it, of an earlier turn, did not come yet. With no room it gets none, and the dispatcher
     refuses the call."""
-    if readings is not None:
+    if named is not None:
         from kiro_crew.computer_use import card_control
 
         call = (session_key, event.tool_name, _call(event))
-        held = card_control.hold(*call, readings, client)
+        held = card_control.hold(*call, named, client)
         if held is None:
             raise NoRoom(NO_ROOM)
         return held
@@ -117,11 +139,11 @@ async def approve(
     /,
     **waivers: Any,
 ) -> Any:
-    """Send a yes to *event*: the person's to a card, held to the readings of *named*, or the
-    gateway's own, held to what :func:`asks_first` went by (*judged*), or else for any.
+    """Send a yes to *event*: the person's to a card, held to *named*, or the gateway's own, held
+    to what :func:`asks_first` went by (*judged*), or else for any.
 
     Raises :class:`NoRoom`, and sends nothing, when what the yes is about cannot be kept."""
-    held = _yes(client, event, session_key, judged if named is None else named.readings)
+    held = _yes(client, event, session_key, judged if named is None else named)
     sent = False
     try:
         sent = await client.approve_tool(event.request_id, **waivers)

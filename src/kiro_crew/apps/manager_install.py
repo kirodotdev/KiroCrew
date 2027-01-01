@@ -80,7 +80,7 @@ from kiro_crew.apps.manager_tree import (
     _restore_old_entries,
     _temp_data_name_obstruction,
     _update_trees,
-    _validate_source_path,
+    _validate_manifest,
     copy_app_tree_as_installed,
     ensure_update_staging_dir,
     gateway_data_dir_obstruction,
@@ -182,6 +182,8 @@ def install_app(
     hosts_consent: Sequence[str] = (),
     owner_actions_consent: Sequence[str] = (),
     crew_api_consent: Sequence[str] = (),
+    shown_grants: dict[str, Any] | None = None,
+    expected_tree: str | None = None,
 ) -> AppResult:
     """Install an app from a local directory path.
 
@@ -219,6 +221,13 @@ def install_app(
     (``crew_api_grant.card_consent``). Only the entries for the app's own Bots wait for
     it: one approves where the card listed it; with none sent, none does, and the rest
     waits on the app's page. The app's own chats' entries are approved as declared.
+    ``shown_grants`` is what a change card listed (``card_install_grants``): a manifest
+    whose permissions ask for more is refused before any write, and only what the card
+    showed is approved. ``None`` compares nothing.
+    ``expected_tree`` is the ``plugin_import_checks.install_digest`` of the tree the
+    caller checked: when the copy's is another, the copy is removed and nothing is
+    installed (``changed_since_preview``), and after the check nothing more is read
+    from *source*, so its protected UI copy holds no script. ``None`` compares nothing.
     """
     # Imported here, not at module level: the MCP listing imports this module and
     # its import budget has no room (test_mcp_listing_import_budget).
@@ -247,7 +256,12 @@ def install_app(
         )
         return AppResult(ok=False, error=f"source is not a directory: {source}")
 
-    errors = _validate_source_path(source)
+    # Function-local, so this facade owner gains no module name (``_facade_mirror``).
+    from kiro_crew.apps import checked_manifest  # noqa: PLC0415
+
+    # One read: the validation, every check below and the copy compare use these bytes.
+    manifest_bytes = checked_manifest.read_bytes(source / APP_MANIFEST_FILENAME)
+    errors = _validate_manifest(source, manifest_bytes)
     if errors:
         sel().log_api_access(
             caller="app_install",
@@ -262,7 +276,8 @@ def install_app(
             error_code=_reserved_name_code(source),
         )
 
-    manifest = AppManifest.from_json_file(source / APP_MANIFEST_FILENAME)
+    assert manifest_bytes is not None  # _validate_manifest refuses a missing one
+    manifest = AppManifest.from_json_bytes(manifest_bytes)
     name = manifest.name
     if expected_name is not None and name != expected_name:
         detail = (
@@ -281,6 +296,11 @@ def install_app(
             error=detail,
             error_code="app_identity_changed",
         )
+    # Function-local, so this facade owner gains no module name (``_facade_mirror``).
+    from kiro_crew.apps import card_install_grants
+
+    if refused := card_install_grants.refusal(name, shown_grants, manifest.permissions):
+        return AppResult(ok=False, name=name, error=refused, error_code=card_install_grants.CODE)
     dest = app_dir(name)
 
     # Guard against path traversal in manifest name
@@ -496,6 +516,13 @@ def install_app(
                     f"cannot remove the leftover app folder: {(stuck or [str(dest)])[0]} stays"
                 )
         _copy_app_tree(source, dest)
+        refused = checked_manifest.copied_refusal(
+            dest / APP_MANIFEST_FILENAME, manifest_bytes, "install"
+        )
+        if refused:
+            raise ValueError(refused)  # removes the copy, puts kept data back
+        if expected_tree is not None and checked_manifest.copied_tree_changed(dest, expected_tree):
+            raise checked_manifest.TreeChanged()
         # On disk before the record names it (``tree_sync``). Function-local, so this
         # facade owner gains no module name (``_facade_mirror``).
         from kiro_crew.apps.tree_sync import sync_record, sync_tree
@@ -504,9 +531,12 @@ def install_app(
         sync_tree(dest)
         fsync_dir(dest.parent.parent)  # the first install creates ``apps/``
         # The scripts the dashboard will run: copied from the source this install
-        # copies, never from the sandbox-writable tree (``protected_app_ui``).
+        # copies, never from the sandbox-writable tree (``protected_app_ui``). A
+        # checked tree's source stays writable after the check, so nothing more is
+        # read from it: a converted plugin, the one caller, has no scripts.
+        ui_source = None if expected_tree is not None else source / "ui"
         protected_app_ui.discard(
-            protected_app_ui.record(name, source / "ui", source, allow_hardlinks=True)
+            protected_app_ui.record(name, ui_source, source, allow_hardlinks=True)
         )
         ui_copy = protected_app_ui.copy_root(name)
         sync_tree(ui_copy)
@@ -585,6 +615,10 @@ def install_app(
             resources=f"name={name!r}",
             error=f"copy failed: {exc}",
         )
+        if isinstance(exc, checked_manifest.TreeChanged):
+            return AppResult(
+                ok=False, name=name, error=str(exc), error_code=card_install_grants.CODE
+            )
         return AppResult(ok=False, name=name, error=f"failed to copy app files: {exc}")
 
     # Write installed metadata
@@ -642,8 +676,12 @@ def install_app(
 
     try:
         declared = grant_source(manifest)
-        grants = _consented_grant_entries(
-            declared, {**(held_consent or {}), "crewApi": list(crew_api_consent)}
+        grants = card_install_grants.within_shown(
+            name,
+            shown_grants,
+            _consented_grant_entries(
+                declared, {**(held_consent or {}), "crewApi": list(crew_api_consent)}
+            ),
         )
         grants["agentTools"] = _card_approved_agent_tools(name, declared, agent_tools_consent)
         # Function-local, so this facade owner gains no module name (``_facade_mirror``).
@@ -829,7 +867,12 @@ def update_app(
     except (OSError, RuntimeError, ValueError):  # NUL byte, unknown ~user, symlink loop, stat error
         return AppResult(ok=False, error=f"source is not a directory: {source}")
 
-    errors = _validate_source_path(source)
+    # Function-local, so this facade owner gains no module name.
+    from kiro_crew.apps import checked_manifest  # noqa: PLC0415
+
+    # One read: the validation, every check below and the copy compare use these bytes.
+    manifest_bytes = checked_manifest.read_bytes(source / APP_MANIFEST_FILENAME)
+    errors = _validate_manifest(source, manifest_bytes)
     if errors:
         # The coded refusal lets the dashboard name the app and say what to do;
         # the joined errors stay as the detail. A new version that only needs a
@@ -840,10 +883,7 @@ def update_app(
             code = _min_version_refusal_code(source) or code
         return AppResult(ok=False, error="; ".join(errors), error_code=code)
 
-    # Function-local, so this facade owner gains no module name.
-    from kiro_crew.atomic_write import read_bytes_with_retry  # noqa: PLC0415
-
-    manifest_bytes = read_bytes_with_retry(source / APP_MANIFEST_FILENAME)
+    assert manifest_bytes is not None  # _validate_manifest refuses a missing one
     manifest = AppManifest.from_json_bytes(manifest_bytes)
     name = manifest.name
     if expected_name is not None and name != expected_name:
@@ -1294,11 +1334,11 @@ def update_app(
             copy_app_tree_as_installed(source, staging, data_preserved=preserved_data_awaits(name))
             # Everything above, the owner's yes included, was decided on the bytes read
             # first. Nothing locks the source folder, so the copied ones are compared.
-            if read_bytes_with_retry(staging / APP_MANIFEST_FILENAME) != manifest_bytes:
-                raise InstalledTreeRefused(
-                    f"{APP_MANIFEST_FILENAME} changed while the app was being copied; "
-                    "nothing was updated. Update it again"
-                )
+            refused = checked_manifest.copied_refusal(
+                staging / APP_MANIFEST_FILENAME, manifest_bytes, "update"
+            )
+            if refused:
+                raise InstalledTreeRefused(refused)
             new_pin = pins.enter_context(contextlib.closing(_pin(staging)))
             _remove_in(new_pin, INSTALLED_META_FILENAME)
             # On disk before the old files leave (``tree_sync``). Function-local, so this

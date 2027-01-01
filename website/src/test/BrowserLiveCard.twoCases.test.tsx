@@ -9,6 +9,13 @@ import type { TurnItem } from '../pages/chat/types'
 import { browserLiveStore } from '../hooks/useBrowserLive'
 import type { ChatMessage } from '../types'
 
+// The app loads the live cards on first use (lazyLiveCards.tsx); these specs read the loaded card.
+vi.mock('../pages/chat/lazyLiveCards', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../pages/chat/lazyLiveCards')>()),
+  BrowserLiveCard: (await import('../pages/chat/BrowserLiveCard')).default,
+  ComputerUseLiveCard: (await import('../pages/chat/ComputerUseLiveCard')).default,
+}))
+
 /** The two ways a card was tied to the wrong browsing: a turn that was cut and goes on,
  *  and a new turn that took the record of the turn before it. */
 

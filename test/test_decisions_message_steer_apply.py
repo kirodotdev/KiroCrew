@@ -17,6 +17,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
 
+from kiro_crew.decisions import gate as gate_mod
 from kiro_crew.decisions.points import message_steer as ms
 
 #: What the point returns for each arm, and the row the handler stamps from it.
@@ -154,7 +155,7 @@ class TestTheAnswerPicksThePath:
     async def test_a_refusal_takes_the_steer_path_and_stamps_nothing(
         self, tmp_path, monkeypatch, _patch_sel, decision
     ):
-        """The seam off, unsampled, timed out: the composer's own default, silently."""
+        """The seam off, unsampled, refused before sending: the composer's own default."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
         state.broadcast_ws = MagicMock()
@@ -170,6 +171,33 @@ class TestTheAnswerPicksThePath:
 
         slot._acp_client.steer.assert_awaited_once_with("go left")
         assert _strip_of(slot) is None, "no decision, no receipt"
+
+    @pytest.mark.asyncio
+    async def test_a_sent_request_with_no_answer_queues_and_stamps_nothing(
+        self, tmp_path, monkeypatch, _patch_sel
+    ):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+
+        async def _steer_or_queue(text, **kwargs):
+            return {"choice": ms.CHOICE_QUEUE, "error": gate_mod.ERROR_TIMEOUT}
+
+        recorded: list = []
+        monkeypatch.setattr(ms, "steer_or_queue", _steer_or_queue)
+        monkeypatch.setattr(ms, "record_outcome", lambda key, d: recorded.append(d))
+        state = _make_state(tmp_path)
+        state.broadcast_ws = MagicMock()
+        slot = _running_slot(state)
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(
+                "/api/chat", json={"slot": "test", "message": "go left", "steer": "auto"}
+            )
+            assert resp.status == 200
+            assert (await resp.json()).get("queued") is True
+
+        slot._acp_client.steer.assert_not_awaited()
+        assert "decisions_strip" not in (slot._queue[-1].get("meta") or {})
+        assert recorded == [], "nothing was decided, so no outcome row is written"
 
     @pytest.mark.asyncio
     async def test_a_refused_row_takes_the_path_without_a_receipt(
@@ -337,8 +365,13 @@ class TestTheReceiptIsTheGatewaysOwnClaim:
 
 class TestTheDecisionIsFencedToItsOwnTurn:
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "decided",
+        [_QUEUE, {"choice": ms.CHOICE_QUEUE, "error": gate_mod.ERROR_TIMEOUT}],
+        ids=["answered", "no-answer"],
+    )
     async def test_a_turn_that_ends_during_the_decision_drops_the_answer(
-        self, tmp_path, monkeypatch, _patch_sel
+        self, tmp_path, monkeypatch, _patch_sel, decided
     ):
         """The decision is a provider round-trip, so the turn it is ABOUT can end
         while it is in flight. An answer about a turn that is gone is not an answer
@@ -356,7 +389,7 @@ class TestTheDecisionIsFencedToItsOwnTurn:
             successor = MagicMock()
             successor.done.return_value = False
             slot.task = successor
-            return _QUEUE
+            return decided
 
         monkeypatch.setattr(ms, "steer_or_queue", _steer_or_queue)
         monkeypatch.setattr(ms, "record_outcome", lambda session_key, d: _record(d))

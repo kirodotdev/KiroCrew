@@ -1026,6 +1026,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _knowledge,
         _knowledge_stats,
     )
+    from kiro_crew.cli_log_files import GATEWAY_LOG_FORMAT, GatewayLogFormatter  # noqa: F401
     from kiro_crew.cli_logging import (  # noqa: F401
         _CONSOLE_DRAIN_TIMEOUT,
         _CONSOLE_FORMAT,

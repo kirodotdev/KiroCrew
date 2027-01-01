@@ -6044,6 +6044,7 @@
         "webhook_inbox": false,
         "loops_on_schedule": false,
         "wake_policy_at_claim": false,
+        "webhook_wake_inbox": false,
         "join_waiting_messages": false,
         "join_waiting_max_messages": 5
       }
@@ -6229,6 +6230,21 @@
       "tags": [],
       "label": "Recheck scheduled messages that wait",
       "help": "When on, a message a chat scheduled for itself (a wake-up, from the schedule tool) is checked against policy and the chat's profile each time it is handed to the chat, also while the chat is closed, and one that is no longer allowed does not run. Off (the default), it is checked once, when it is sent at its set time; one sent while this was on is still checked each time it is handed to the chat. An older build runs a waiting wake-up without this check. Not in an LTS build. Takes effect after a restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false,
+      "requiresRestart": true
+    },
+    {
+      "path": "channel_servers.webhook_wake_inbox",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Messages from other programs go through the chat's own inbox",
+      "help": "A choice under channel_servers.webhook_inbox, and in force only while it is on too: the messages that switch keeps for a busy chat or Bot wait in the same inbox the chat's schedules wake it through, not in webhooks/inbox.db, so a restart still does not lose them; a Bot's goes through the Bot handler. Its text stays in the hidden webhooks folder. Off (the default), or with channel_servers.webhook_inbox off: nothing new is kept this way, and one kept earlier still runs. Only the owner can change it. Not in an LTS build, and only with schedules on and a chat inbox on this computer. Takes effect after a restart.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false,
@@ -8280,8 +8296,8 @@
           "max_minutes": 0
         },
         "windows": {
-          "max_open": 4,
-          "idle_minutes": 15
+          "max_open": 12,
+          "idle_minutes": null
         }
       }
     },
@@ -8640,8 +8656,8 @@
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
-        "max_open": 4,
-        "idle_minutes": 15
+        "max_open": 12,
+        "idle_minutes": null
       }
     },
     {
@@ -8653,10 +8669,10 @@
       "sensitive": false,
       "tags": [],
       "label": "Most chat windows at once",
-      "help": "Each chat browses in a browser window of its own, and chats in different windows browse at the same time. This is how many such windows may be open at once. A chat that needs one more waits up to about two minutes for another chat's window to close, then is told the browser is busy. Each window costs memory, about as much as one open tab.",
+      "help": "Each chat browses in a browser window of its own, and chats in different windows browse at the same time. This is how many such windows may be open at once. A chat that needs one more takes the place of a window that nobody needs: the longest unused one that nothing was typed or chosen in, or else one whose page shows nothing unsent. A window that is in use, plays something or was taken over by you is never closed for it, nor is one on your own screen that had a step in the last 15 minutes or shows something unsent. With none to close, the chat waits up to about two minutes, then is told the browser is busy. Each window costs memory, about as much as one open tab. While your computer is short of memory and this is left at its default, a window past the fourth opens only for one that closes.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": 4
+      "defaultValue": 12
     },
     {
       "path": "browser.windows.idle_minutes",
@@ -8667,10 +8683,11 @@
       "sensitive": false,
       "tags": [],
       "label": "Close an idle chat window after (minutes)",
-      "help": "A chat's browser window closes on its own after this many minutes without a browser step, and when the chat ends. The chat's next step opens a new one; shared sign-ins stay, a separate chat's own cookies do not.",
+      "help": "Unset (the default), a chat's browser window stays open until the chat ends, and closes earlier only when another chat needs its place or the computer is short of memory. With a number, it also closes after that many minutes without a browser step, whatever it holds. The chat's next step opens a new one; shared sign-ins stay, a separate chat's own cookies do not.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": 15
+      "defaultValue": null,
+      "nullable": true
     },
     {
       "path": "app_hosts",
@@ -13209,6 +13226,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.bot_channels_tab",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: bot_channels_tab",
+      "help": "Turn on the 'bot_channels_tab' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.bot_chat_app_tools",
       "kind": "core",
       "type": "boolean",
@@ -13919,7 +13950,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Local Preview Origins",
-      "help": "Loopback origins the browser tool and the side panel's Preview tab may open, each written host:port with host localhost, 127.0.0.1 or [::1] (e.g. localhost:5173 for a Vite dev server). The tab is for previewing your own dev server; the agent never drives it, and an outside address is answered with 'Open this in your Chrome, or ask Kiro'. Empty (the default) keeps every loopback, private and link-local address refused. The port is required and matched exactly, so one entry opens one dev server and never the rest of the machine; the gateway's own port is refused even when listed. Entries in any other shape are dropped; at most 32 are kept. Edited on Settings -> Browser -> More -> Local addresses, or by the Preview tab's own Allow button. The agent cannot set this while its sandbox is on: config.json is read-only inside the sandbox.",
+      "help": "Loopback origins the browser tool and the side panel's Preview tab may open, each written host:port with host localhost, 127.0.0.1 or [::1] (e.g. localhost:5173 for a Vite dev server). For the browser tool only, an entry may also name a dev host (myapp.test:80) or a private-network IPv4 address (10.0.0.1:80). The tab is for previewing your own dev server; the agent never drives it, and an outside address is answered with 'Open this in your Chrome, or ask Kiro'. Empty (the default) leaves the browser tool only the loopback and private IPv4 addresses the owner names in a chat, such as 'open localhost:5173', for that chat. The port is required and matched exactly, so one entry opens one dev server and never the rest of the machine; the gateway's own port is refused even when listed. Entries in any other shape are dropped; at most 32 are kept. Edited on Settings -> Browser -> More -> Local addresses, or by the Preview tab's own Allow button. The agent cannot set this while its sandbox is on: config.json is read-only inside the sandbox.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": []
@@ -16179,6 +16210,20 @@
       "tags": [],
       "label": "Member ID",
       "help": "Immutable identity assigned when member memory is created.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": ""
+    },
+    {
+      "path": "agents.*.bot_id",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Bot ID",
+      "help": "This Bot's own id (bot_ and a UUID v4), which owns its event subscriptions. Written when the Bot is created (or at the first event subscription of a Bot made before it), kept through a rename and never reused: a Bot that adopts this one's kept memory gets its own. Not a Slack or WeCom bot id.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""

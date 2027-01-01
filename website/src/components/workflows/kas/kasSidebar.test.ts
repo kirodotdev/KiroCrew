@@ -25,7 +25,7 @@ describe('summarizeSidebarActivity', () => {
       workflowId: 'b',
       slotKey: 'chat-1',
       name: 'B',
-      blocking: { nodeId: 'n', label: 'Review', kind: 'permission', sessionId: 's', toolCallId: null },
+      blocking: { nodeId: 'review', label: 'Review', kind: 'permission', sessionId: 's', toolCallId: null },
     })
     const out = summarizeSidebarActivity([a, b], 'chat-1')
     expect(out).toMatchObject({ count: 2, name: 'B', attention: true, attentionCount: 1 })

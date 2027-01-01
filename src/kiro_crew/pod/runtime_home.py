@@ -15,12 +15,13 @@ import contextlib
 import errno
 import json
 import os
+import secrets
 import stat
 import sys
 import time
 from pathlib import Path
 
-from kiro_crew import pinned_fs, platform_compat
+from kiro_crew import gateway_lock, pinned_fs, platform_compat
 from kiro_crew import seed as seed_mod
 from kiro_crew import user_json
 from kiro_crew.atomic_write import atomic_write_at
@@ -1182,6 +1183,63 @@ def _rmtree_bounded(unresolved: Path) -> bool:
     return not os.path.lexists(unresolved)
 
 
+#: What :func:`cleanup_home` returns when part of a macOS HOME survives under another name.
+HOME_STRANDED = 3
+
+
+def _reclaim_under_lock(home: Path) -> int:
+    """Reclaim a macOS HOME without writing to its gateway lock file.
+
+    Lock the directory itself so a gateway cannot start on that tree while it
+    is renamed, deleted or restored. Delete only under the temporary pod name:
+    a new HOME at the original name belongs to its creator. Return 0 on deletion,
+    1 if the remaining tree gets its name back, or HOME_STRANDED if it cannot.
+    A busy directory, a lock that cannot be measured, or a failed initial open
+    or rename raises OSError.
+
+    shortcut: when the filesystem cannot lock a directory, reclamation relies
+    on the caller's preceding gateway.lock check. That check cannot exclude a
+    later start; use a shared lock supported by the filesystem if needed there.
+    """
+    aside = home.with_name(f"{home.name[:40]}.reclaim-{secrets.token_hex(4)}")
+    with contextlib.ExitStack() as stack:
+        fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        stack.callback(os.close, fd)
+        try:
+            locked = platform_compat.try_acquire_lock_or_raise(fd, exclusive=True)
+        except OSError as exc:
+            # Only a filesystem without directory locks goes on, on the caller's
+            # gateway.lock check. Any other failure cannot tell, so the HOME stays.
+            if exc.errno not in gateway_lock._NO_DIRECTORY_LOCK_ERRNOS:
+                raise
+        else:
+            if not locked:
+                raise OSError("the HOME directory is locked")
+            stack.callback(platform_compat.release_lock, fd)
+        with contextlib.suppress(OSError):
+            # macOS refuses to rename a directory its owner cannot write to.
+            os.fchmod(fd, stat.S_IMODE(os.fstat(fd).st_mode) | stat.S_IWUSR)
+        home.rename(aside)  # rename-ok: macOS only, under the directory lock
+        if _rmtree_bounded(aside):
+            return 0
+        try:
+            try:
+                # Absolute names ignore the descriptors, so a pod root that may
+                # be written but not listed still gives the HOME its name back.
+                platform_compat.rename_noreplace(
+                    aside.absolute(), home.absolute(), src_dir_fd=-1, dst_dir_fd=-1
+                )
+            except NotImplementedError:
+                platform_compat.publish_dir_noreplace(aside, home)
+        except OSError:
+            home = aside
+    print(
+        f"pod cleanup did not fully remove {home}: still present "
+        f"({', '.join(_surviving_entries(home))})"
+    )
+    return HOME_STRANDED if home == aside else 1
+
+
 def cleanup_home(cfg: PodConfig, name: str) -> int:
     """Delete pod *name*'s isolated HOME and report whether it is really gone.
 
@@ -1202,6 +1260,8 @@ def cleanup_home(cfg: PodConfig, name: str) -> int:
     delete) returns 1 and names what is left. Without that check a caller cannot
     tell a reclaimed HOME from a swallowed failure; without the retry it cannot
     tell a locked HOME from a slow one.
+
+    On macOS the delete holds the HOME's directory lock (:func:`_reclaim_under_lock`).
     """
     try:
         runtime.validate_name(name)
@@ -1226,6 +1286,14 @@ def cleanup_home(cfg: PodConfig, name: str) -> int:
     if target == root or target.parent != root:
         print(f"refusing pod cleanup: {target} is not a pod dir under {root}")
         return 2
+    if runtime.IS_MACOS:
+        if not os.path.lexists(unresolved):
+            return 0
+        try:
+            return _reclaim_under_lock(unresolved)
+        except OSError as exc:
+            print(f"refusing pod cleanup: {unresolved} was NOT deleted: {exc}")
+            return 1
     # Delete by the UNRESOLVED name, never the resolved target: between the
     # symlink pre-check above and this call the entry can be swapped for a
     # symlink (check-to-use race), and rmtree on the RESOLVED path would then

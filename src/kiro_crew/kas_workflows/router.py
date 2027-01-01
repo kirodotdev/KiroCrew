@@ -657,10 +657,20 @@ class KasWorkflowRouter:
         tool_call = wire.as_mapping(params.get("toolCall")) or {}
         title = wire.as_str(tool_call.get("title")) or "Tool call"
         workflow_id, node_id = owner if owner is not None else (None, None)
+        slot_key = self.slot_of(workflow_id) if workflow_id else None
+        # The chat's session key, which its own ``debug_refusals`` reads by. An
+        # unreadable identity is itself a refusal, logged under the slot instead.
+        chat_key = None
+        reader = self._slot_identity.get(slot_key or "")
+        if reader is not None:
+            try:
+                chat_key = reader()[2]
+            except Exception:  # noqa: BLE001 -- the row is written regardless
+                logger.debug("chat identity unreadable for a refused step", exc_info=True)
         try:
             await asyncio.to_thread(
                 self._audit,
-                session_key=(self.slot_of(workflow_id) if workflow_id else None) or "kas-workflow",
+                session_key=chat_key or slot_key or "kas-workflow",
                 agent="kas-workflow",
                 source="dashboard",
                 tool_name=_redact(command or title),
@@ -818,7 +828,6 @@ class KasWorkflowRouter:
         if len(self._pending) >= self._max_pending:
             await self._reject_unheld(claim, params, owner, "too many asks waiting", command)
             return
-        plan_text = _tool_call_text(tool_call) if is_plan else None
         approval = PendingApproval(
             key=uuid.uuid4().hex,
             request_id=request_id,
@@ -827,6 +836,7 @@ class KasWorkflowRouter:
             node_id=owner[1],
             title=_redact(full_title),
             command=_redact(command) if command else None,
+            path=_redact(path) if (path := policy.request_path(params)) else None,
             options=options,
             plan=_plan_meta(params),
             created_at=self._clock(),
@@ -835,7 +845,7 @@ class KasWorkflowRouter:
             raw_title=title,
             is_plan=is_plan,
             command_unreadable=resolved.unreadable,
-            plan_text=_redact_plan(plan_text) if plan_text else None,
+            plan_text=_redact_plan(t) if is_plan and (t := _tool_call_text(tool_call)) else None,
             grant_key=grant_key,
             raw_params=None if is_plan else policy.screen_snapshot(params),
             gate_event=_r_gate._retained_event(gate_event),

@@ -9,6 +9,8 @@
  * can't drift into accepting `https`, a hostname, a path, or a port we don't own.
  */
 
+import { isPodLinkHost } from './loopbackHost'
+
 // Exact match: http, a loopback host (127.0.0.1, localhost, or a single-label
 // *.localhost name -- all resolve to the loopback the SSH forward binds), a numeric
 // port, nothing else. The embedded pane uses the parent dashboard's own hostname (see
@@ -47,9 +49,9 @@ const DOT_LOCALHOST_HOST_RE = /^[a-z0-9-]+\.localhost$/
  * Return true if a pane iframe can embed under the parent dashboard's own
  * (protocol, host) — i.e. the pair is in the server's CSP `frame-src` loopback
  * set. `protocol` is a `window.location.protocol` value ("http:" / "https:");
- * `host` is a `window.location.hostname` (no brackets, no port). The caller
- * checks this before mounting the iframe, to decide whether the pane can embed
- * at all rather than mounting a frame the browser will refuse.
+ * `host` is a `window.location.hostname` (no brackets, no port). Whether a page
+ * there may load a pane straight from its forward port is the narrower
+ * `canLoadPaneDirectly`.
  */
 export function isEmbeddableLoopbackOrigin(protocol: string, host: string): boolean {
   if (typeof protocol !== 'string' || typeof host !== 'string') return false
@@ -59,6 +61,18 @@ export function isEmbeddableLoopbackOrigin(protocol: string, host: string): bool
   // *.localhost: http only (the CSP extra is http-only).
   if (protocol === 'http:' && DOT_LOCALHOST_HOST_RE.test(host)) return true
   return false
+}
+
+/**
+ * True when a dashboard page at *page* can load a pane straight from its loopback
+ * forward port, on the page's own hostname. False where the browser refuses the
+ * frame, and on a pod's own link host: that name is the pod's alone, so the crew's
+ * gateway behind the forward refuses it, and a pane on any other name is cross-site
+ * with the page and loses its sign-in cookie. Such a page opens panes through the
+ * pane relay, on its own origin.
+ */
+export function canLoadPaneDirectly(page: Pick<Location, 'protocol' | 'hostname' | 'port'>): boolean {
+  return isEmbeddableLoopbackOrigin(page.protocol, page.hostname) && !isPodLinkHost(page.hostname, page.port)
 }
 
 /**
