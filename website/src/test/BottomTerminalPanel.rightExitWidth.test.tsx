@@ -72,6 +72,17 @@ describe('closing a right-docked terminal', () => {
     expect(reserve.result.current).toBe(0)
   })
 
+  it('a close adopted from another window reserves the width too', () => {
+    act(() => { setTerminalPosition('right'); setBottomTerminalWidth(420); openBottomTerminal() })
+    const reserve = renderHook(() => useRightDockExitWidth())
+    const key = 'mc-bottom-terminal'
+    // Another window removed the last tab: the shared layout now has none.
+    const layout = JSON.parse(localStorage.getItem(key)!)
+    localStorage.setItem(key, JSON.stringify({ ...layout, tabs: [], activeId: null }))
+    act(() => { window.dispatchEvent(new StorageEvent('storage', { key, storageArea: localStorage })) })
+    expect(reserve.result.current).toBe(420)
+  })
+
   it('reserves nothing for a bottom dock', () => {
     act(() => { setTerminalPosition('bottom'); openBottomTerminal() })
     renderWithProviders(<BottomTerminalPanel />)
