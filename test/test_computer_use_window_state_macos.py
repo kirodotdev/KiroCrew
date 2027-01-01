@@ -156,7 +156,7 @@ def mac(monkeypatch: pytest.MonkeyPatch) -> _Mac:
         yield (staged.listed(), 0) if not staged.busy else (None, -25204)
 
     @contextmanager
-    def scope():
+    def scope(ends=None):
         yield SimpleNamespace(timed_out=staged.busy)
 
     def flag(element, name):
@@ -234,7 +234,7 @@ def element(monkeypatch: pytest.MonkeyPatch, mac: _Mac) -> SimpleNamespace:
         found.borrowed = borrow
         yield type_text_macos.Aim(0, False, False)
 
-    def typed(app, text, seen, borrowed):
+    def typed(app, text, seen, borrowed, **_how):
         mac.did("type")
         return len(text), ""
 
@@ -486,6 +486,7 @@ class TestAnAppWithoutAWindow:
         ("/Applications/Slides.app", {"LSBackgroundOnly": True}, False),
         ("/Applications/Slides.app", {"LSUIElement": False}, True),
         ("/Applications/A.app/Contents/Frameworks/B.app", {"CFBundleName": "B"}, False),
+        ("/tmp/A.app.bundle/Contents/Frameworks/B.app", {"CFBundleName": "B"}, False),
         ("/Applications/Slides.app", {}, False),
         ("", {"CFBundleName": "Slides"}, False),
     ],

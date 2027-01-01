@@ -1,5 +1,6 @@
 # The owner can trust one shared MCP server's launch changes, from any source
 
+Summary: "Always trust changes to this server" is opt-in per shared MCP server, set only by the owner's dashboard click, and keeps that server shared when its command, arguments or env change, from any source; other servers keep the 2026-11-20 rule (supersedes, in part, that entry).
 Decided by: Ray Xu (maintainer, @buluoray)
 Date: 2026-11-23
 Supersedes: 2026-11-20-the-gateways-own-path-is-not-a-launch-change.md (in part)

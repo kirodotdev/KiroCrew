@@ -131,6 +131,8 @@ class _ChatTurn:
     _from_composer: "bool"
     # A refusal of this turn already carries a cron fork offer (``cron_fork_offer``).
     _cron_fork_offered: "bool"
+    # Text that is not the person's was steered in (``guide_turn_origin.note_other_voice``).
+    _other_voice_steered: "bool"
     _prompt_on_channel: "bool"
     _mirror_reply_only: "bool"
     _goal_checkin: "bool"
@@ -246,6 +248,8 @@ class _ChatTurn:
     _deferred_cut_text: "str"
     died_notice: "_TurnDiedNote | None"
     _gave_up: "bool"
+    # A job's turn whose engine died: ``failed_job_turns`` starts the turn that goes on.
+    _job_turn_cut: "bool"
     _deferred_options_expiry: "bool"
     _deny_override: "DenyOverrideOffer | None"
     # The web term an organisation's ``ask`` rule names for this request, or ""
@@ -374,6 +378,10 @@ class _ChatTurn:
     # open segment before the next text. The number is how many chunks of
     # ``_echo_held`` came before the steer; ``None`` when no cut is owed.
     _steer_break_owed: "int | None"
+    # The turn read a notice about side work (``AcpEvent.side_notice``), so the text of the
+    # open segment is a whole answer. The flush that saves it next (``_cut_segment``, or a
+    # compaction's) marks its row and clears this; new text clears it (``_on_text_chunk``).
+    _answer_before_notice: "bool"
     # This attempt ran its UserPromptSubmit fire (``turn_dispatch_gates``). Set in
     # __init__ so a turn that dies before the fire reads False.
     _prompt_hooks_fired: "bool"
@@ -396,6 +404,7 @@ class _ChatTurn:
     _recovering_infra: "bool"
     _recovering_promise: "bool"
     _queued_own_recovery: "bool"
+    _queued_recovery: "tuple[dict[str, Any], _TurnDiedNote | None] | None"
     # The turn is a capped ``/v1/responses`` request's own (``turn_credit_cap.counts``).
     _counts_to_cap: "bool"
     # The row ``turn_marker.land_turn_end`` marked as this turn's end, until the
@@ -473,6 +482,8 @@ class _ChatTurn:
     _tcid_collapsed: "set[str]"
     _tcid_first_source: "dict[str, str]"
     _terminal_directive_applied: "bool"
+    _held_quiet_calls: "dict[str, list[LLMEvent]]"
+    _quiet_repeat: "bool"
     # The text chunks since the turn read a background job's notice after its quiet end,
     # None when it read none. A reply or a tool call takes the quiet end back
     # (``leave_quiet_end``).
@@ -532,6 +543,9 @@ class _ChatTurn:
     _turn_tool_identities: "list[tuple[str, str, str, bool]]"
     _turn_usage_noted: "bool"
     _turn_usage_persisted: "bool"
+    _app_turn_counted: "bool"
+    _app_turn_pending: "str"
+    _app_turn_replayed: "bool"
     _user_authority_text: "str"
     # A consumed user steer was dropped from ``_user_authority_text`` by its size
     # bound, so a capacity request or count it carried is not there to read. The
@@ -574,6 +588,8 @@ class _ChatTurn:
     owner_app: "str"
     private_member: "str"
     prompt_expanded: "bool"
+    #: A `$skill` in the message put a skill's text in this prompt.
+    skill_expanded: "bool"
     provider_name: "str"
     registered_slot: "_ChatSlot | None"
     resumed: "bool"
@@ -691,6 +707,7 @@ class _ChatTurn:
         self._card_origin = _card_origin
         self._from_composer = _from_composer
         self._cron_fork_offered = False
+        self._other_voice_steered = False
         self._prompt_on_channel = _prompt_on_channel
         self._mirror_reply_only = _mirror_reply_only
         self._goal_checkin = _goal_checkin
@@ -711,6 +728,8 @@ class _ChatTurn:
         self._current_message = _current_message
         self._agent_started = _agent_started
         self._event_stream = None
+        self._held_quiet_calls = {}
+        self._quiet_repeat = False
         self._agent_cancel_owed = False
         self._prompt_hooks_fired = False
         self._agent_spawn_context_sent = False

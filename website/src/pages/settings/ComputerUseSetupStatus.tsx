@@ -29,9 +29,7 @@ import {
   readinessFor,
   requestGrant,
   retriesCheck,
-  namesRetiredDriver,
   runsDesktopCheck,
-  sessionKindKey,
   ASK_LABEL,
   STEP_ACTION_LABEL,
   type AskableGrant,
@@ -182,19 +180,19 @@ export function useGrantAsk(grant: AskableGrant, onAsked?: () => void): { asking
  *  app that started" Kiro Crew otherwise. `button` is the label of the button
  *  that asked, which `no_click` names. `handoff` is the host's decision, as for
  *  its other notices. */
-export function GrantAnswerLine({ answer, handoff, testId, className = '', button, holder = '' }: { answer: GrantAnswer; handoff: boolean; testId: string; className?: string; button: string; holder?: string }) {
+export function GrantAnswerLine({ answer, handoff, testId, className = '', button, holder = '', quiet = false }: { answer: GrantAnswer; handoff: boolean; /** Told by no live region now. */ quiet?: boolean; testId: string; className?: string; button: string; holder?: string }) {
   const text = answer === 'not_owner' && holder
     ? i18nT('pages.settings.computerUseSetup.grant_not_owner_named', { app: holder })
     : i18nT(GRANT_ANSWER_KEY[answer], { button })
   if (grantAnswerFailed(answer)) {
     return (
       <div className={className} data-testid={testId} data-answer={answer}>
-        <ErrorNotice variant="inline" askAgent={handoff} askAgentTone="neutral" message={text} />
+        <ErrorNotice variant="inline" askAgent={handoff} askAgentTone="neutral" announce={!quiet} message={text} />
       </div>
     )
   }
   return (
-    <p className={`m-0 text-text ${className}`} role="status" data-testid={testId} data-answer={answer}>
+    <p className={`m-0 text-text ${className}`} role={quiet ? undefined : 'status'} data-testid={testId} data-answer={answer}>
       {text}
     </p>
   )
@@ -208,12 +206,6 @@ function permLabel(value: string): string {
 function permVariant(value: string): 'ok' | 'warn' | 'muted' {
   if (value === 'granted') return 'ok'
   return value === 'missing' ? 'warn' : 'muted'
-}
-
-/** The built-in driver, or none for a document that names no driver (a status read
- *  that failed). */
-function driverLabel(doc: ComputerUseSetupDoc): string {
-  return i18nT(doc.driver.kind === 'native' ? 'pages.settings.computerUseSetup.driver_builtin' : 'pages.settings.computerUseSetup.driver_not_installed')
 }
 
 function Row({ label, children, testId }: { label: string; children: React.ReactNode; testId?: string }) {
@@ -377,7 +369,6 @@ export function ComputerUseSetupStatus({
   // A passed check is Ready whatever the probe reads, so the card shows no grant row
   // then: Ready is the one status.
   const grantRows = macos && !macosCheckPassed(doc)
-  const desktop = doc.platform === 'windows' || doc.platform === 'linux'
   // While the private desktop starts, no control but its row's switch acts on it.
   const starting = privateDesktopStarting(doc)
   const primaryKey = locked || starting
@@ -471,25 +462,17 @@ export function ComputerUseSetupStatus({
               <ErrorNotice variant="inline" askAgent={handoff} message={problem} />
             </div>
           )}
-              <div className="flex flex-wrap items-center gap-2 pt-2">
-            {primaryKey && (
+          {primaryKey && (
+            <div className="flex flex-wrap items-center gap-2 pt-2">
               <Btn primary onClick={onOpenSetup} data-testid="cu-open-setup">
                 {i18nT(primaryKey)}
               </Btn>
-            )}
-              </div>
+            </div>
+          )}
             </>
           )}
           {details && (
             <>
-          <Row label={i18nT('pages.settings.computerUseSetup.row_os')}>
-            {i18nT(readiness === 'unavailable' ? 'pages.settings.computerUseSetup.os_unsupported' : 'pages.settings.computerUseSetup.os_supported')}
-          </Row>
-          {!namesRetiredDriver(doc) && (
-            <Row label={i18nT('pages.settings.computerUseSetup.row_driver')} testId="cu-status-driver">
-              {driverLabel(doc)}
-            </Row>
-          )}
           {grantRows && (
             <>
               <Row label={i18nT('pages.settings.computerUseSetup.row_accessibility')} testId="cu-status-accessibility">
@@ -506,11 +489,6 @@ export function ComputerUseSetupStatus({
               {missingPane === 'screen_recording' && grantHelp}
             </>
           )}
-          {desktop && (
-            <Row label={i18nT('pages.settings.computerUseSetup.row_session')} testId="cu-status-session">
-              {i18nT(sessionKindKey(doc.session.kind))}
-            </Row>
-          )}
               <div className="flex flex-wrap items-center gap-2 pt-2">
             {canVerify && (
               <Btn onClick={() => actionMut.mutate('verify')} disabled={actionMut.isPending} busy={actionMut.isPending && actionMut.variables === 'verify'}>
@@ -522,8 +500,7 @@ export function ComputerUseSetupStatus({
               <ErrorNotice variant="inline" askAgent={handoff} message={actionMut.isError ? i18nT('pages.settings.computerUseSetup.action_failed') : null} />
           <details className="pt-2 text-[12px] text-muted" data-testid="cu-status-diagnostics">
             <summary className="cursor-pointer select-none text-[13px] text-text">{i18nT('pages.settings.computerUseSetup.diagnostics_title')}</summary>
-            <p className="m-0 py-1">{i18nT('pages.settings.computerUseSetup.diag_hint')}</p>
-            <dl className="m-0 grid grid-cols-[max-content_1fr] gap-x-3 gap-y-0.5">
+            <dl className="m-0 mt-1 grid grid-cols-[max-content_1fr] gap-x-3 gap-y-0.5">
               <dt>{i18nT('pages.settings.computerUseSetup.diag_state')}</dt>
               <dd className="m-0 font-mono" translate="no">{doc.state}</dd>
               <dt>{i18nT('pages.settings.computerUseSetup.diag_platform')}</dt>

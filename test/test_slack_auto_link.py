@@ -1198,7 +1198,7 @@ class TestSendHandlerHook:
         owed: list[str] = []
         monkeypatch.setattr(crew_pause, "holds_slot", lambda sl: paused["on"])
 
-        def _owe(key: str) -> bool:
+        def _owe(key: str, **_: object) -> bool:
             owed.append(key)
             if mode == "write_failed":
                 raise OSError("disk full")

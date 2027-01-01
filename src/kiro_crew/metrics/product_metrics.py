@@ -111,6 +111,13 @@ _FEATURES = frozenset(
         # Owner views only: sent through the owner-gated /api/telemetry/app-view.
         "kirocrew.app.opened",
         "kirocrew.app.foreground_time",
+        # At most one per app per UTC day or ISO week (metrics/app_days.py);
+        # `use` is first/again.
+        "kirocrew.app.active",
+        "kirocrew.app.viewer_active",
+        "kirocrew.app.active_week",
+        # One finished turn of an app's session; outcome is TURN_OUTCOME_VALUES.
+        "kirocrew.app.turns",
         "kirocrew.channel.message.received",
         # One per admitted dashboard chat turn; `mode` is a tuple-backed enum
         # of the approval-mode ids with `other` as the remainder.

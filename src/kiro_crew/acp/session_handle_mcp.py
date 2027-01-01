@@ -614,6 +614,8 @@ class KasGovernanceOffError(AcpRuntimeError):
 
     transient = True
     new_start_reads_again = False
+    #: Read by the dashboard's error row, which words this failure in the reader's language.
+    mcp_settings_unread = True
     #: The read failed because the sign-in could not be renewed now (``AcpError``'s tag).
     sign_in_not_renewed = False
     #: The organization's own rule refused that renewal (``AcpError``'s tag).

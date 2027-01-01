@@ -1,5 +1,6 @@
 # Tabs on one conversation share one agent binding
 
+Summary: Tabs on one conversation share its agent, namespace, conductor stamp, workspace and memory store, so a change through one tab is what every tab shows, uses and saves, and a create or first send onto a live conversation keeps its agent.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-29
 

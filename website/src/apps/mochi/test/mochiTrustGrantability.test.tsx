@@ -2,6 +2,7 @@ import React from 'react'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { permissionApprovalFromFrame } from '../panel/panelBridge'
 import { Bubble } from '../src/renderer/ChatPanel'
 
 afterEach(cleanup)
@@ -14,6 +15,15 @@ function approvalMessage(payload: Record<string, unknown>) {
     timestamp: 1,
   }
 }
+
+describe('Mochi pending card of a call the safety check flagged', () => {
+  it.each([['1', 1], [undefined, 0]])('says so above its buttons (%s)', (safety_flagged, shown) => {
+    const cls = JSON.stringify({ request_id: 'r1', tool_title: 'notes_send', safety_flagged })
+    render(<Bubble animate={false} message={approvalMessage(permissionApprovalFromFrame({ cls })!)} onApproval={vi.fn()} />)
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument()
+    expect(screen.queryAllByText("Kiro's safety check flagged this step.")).toHaveLength(shown)
+  })
+})
 
 describe('Mochi pending-card trust proof', () => {
   it('hides every Trust control when the server omitted grantability proof', () => {

@@ -1,5 +1,6 @@
 # Add abilities folds two spellings of one tool into the stricter entry, and carries sub-agent keys no engine reads
 
+Summary: Add abilities folds a tool an agent sets under two kiro-cli spellings into one entry under the spelling kiro-cli reads, keeping the stricter value of each key and naming the fold in the preview, and refuses only a key it cannot combine; `subagent.autoAllow` and `subagent.defaultAgent`, which no engine reads, are carried as written (supersedes, in part, the 2026-11-02, 2026-11-06 and 2026-11-13 entries).
 Decided by: Ray Xu (@buluoray, maintainer)
 Date: 2026-11-26
 Supersedes: 2026-11-02-a-crewmates-worker-carries-its-template-policy.md (in part: "a field that cannot be carried exactly onto the worker ... refused with an error naming the field", for a tool written under two kiro-cli spellings, and "every other `toolsSettings` key, in any form, is refused with its name", for `subagent.autoAllow` and `subagent.defaultAgent`); 2026-11-06-a-bots-worker-carries-its-templates-subagent-allowlist.md (in part: "every other key outside the allowlist are still refused with their names", for the same two keys and the `use_subagent` spelling when it is folded with `subagent`); 2026-11-13-a-bots-worker-carries-the-agents-tool-grants.md (in part: "including the refusal of every other `toolsSettings` key", for the same two keys)

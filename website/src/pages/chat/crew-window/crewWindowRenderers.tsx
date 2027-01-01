@@ -40,7 +40,7 @@ export function crewWindowSlot(instanceId: string, key: string): string {
 export const PEER_SAFE_ROWS: ReadonlySet<string> = new Set([
   'skill_load', 'subagent_completion', 'tool', 'tool_completion', 'thinking_block',
   'nudge', 'system_notice', 'workflow_completion', 'error', 'recovery_inject',
-  'warm_task_brief_claim', 'crew_dispatch_notice', 'crew_paused_notice',
+  'warm_task_brief_claim', 'conversation_reset', 'crew_dispatch_notice', 'crew_paused_notice',
 ])
 
 /** The peer's file name, by the same record check every `file` row uses

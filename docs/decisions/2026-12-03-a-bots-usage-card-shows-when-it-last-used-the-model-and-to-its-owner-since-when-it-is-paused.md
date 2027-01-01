@@ -1,5 +1,6 @@
 # A Bot's Usage card shows when it last used the model and, to its owner, since when it is paused
 
+Summary: A Bot's Usage card shows **Last used**, the newest counted row's time for the period (not shown when none counts or while the figures read "At least"), and to the Bot's owner, while its own pause stands, **Paused since**, when the current pause record began; the card shows the two times side by side and claims neither that something ran after the pause nor that nothing did.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-03
 

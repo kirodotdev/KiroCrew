@@ -21,7 +21,7 @@ import { HOVER_NONE_ACTION_BTN_CLS } from '../../utils/touchActions'
 import { i18nT } from '../../i18n/t'
 import { markdownToCleanHtml } from './richTextClipboard'
 import { MdSourceCtx, QuoteJumpCtx } from './contexts'
-import { REMARK_BASE_PLUGINS } from './remarkBase'
+import { REMARK_SOURCE_PLUGINS } from './remarkBase'
 import { ALLOWED_TAGS, VERBATIM_CONTENT_TAGS } from './sanitize'
 import { remarkLatexDelimiters } from '../../utils/remarkLatexDelimiters'
 import { directionProps } from './contentDirection'
@@ -33,11 +33,11 @@ const MATH_PLUGINS: PluggableList = [
   [remarkMath, { singleDollarTextMath: false }],
   [remarkLatexDelimiters, { verbatimTag: (tag: string) => VERBATIM_CONTENT_TAGS.has(tag) || !ALLOWED_TAGS.has(tag) }],
 ]
-const sourceProcessor = unified().use(remarkParse).use(REMARK_BASE_PLUGINS).use(MATH_PLUGINS).use(remarkStringify)
+const sourceProcessor = unified().use(remarkParse).use(REMARK_SOURCE_PLUGINS).use(MATH_PLUGINS).use(remarkStringify)
 // Same output with text written as read, without escapes, for the plain-text flavour.
 const plainProcessor = unified()
   .use(remarkParse)
-  .use(REMARK_BASE_PLUGINS)
+  .use(REMARK_SOURCE_PLUGINS)
   .use(MATH_PLUGINS)
   .use(remarkStringify, { handlers: { text: (node: MdastText) => node.value } })
 
@@ -185,7 +185,7 @@ export function CopyableBlockquote({ node, children }: { node?: HastElement; chi
             {/* No hand-off: navigation could discard an unsent draft; a refused write is recoverable by selecting the quote. */}
             <ErrorNotice
               variant="inline"
-              className="mt-2 not-italic"
+              className="mc-md-chrome mt-2 not-italic"
               message={i18nT('components.blockquote.copy_failed')}
               onDismiss={() => setCopyFailed(false)}
             />
@@ -196,7 +196,7 @@ export function CopyableBlockquote({ node, children }: { node?: HastElement; chi
           <Btn
             type="button"
             data-testid="blockquote-jump"
-            className={`absolute top-0 end-6 [@media(hover:none)]:end-11 p-1 border-none rounded not-italic text-muted hover:text-text hover:bg-bg-hover opacity-0 group-hover/quote:opacity-100 focus-visible:opacity-100 transition-opacity ${HOVER_NONE_ACTION_BTN_CLS}`}
+            className={`mc-md-chrome absolute top-0 end-6 [@media(hover:none)]:end-11 p-1 border-none rounded not-italic text-muted hover:text-text hover:bg-bg-hover opacity-0 group-hover/quote:opacity-100 focus-visible:opacity-100 transition-opacity ${HOVER_NONE_ACTION_BTN_CLS}`}
             onClick={jump}
             onDoubleClick={e => e.stopPropagation()}
             title={i18nT('pages.chat.quoteCard.jump_to_quoted_message')}
@@ -209,7 +209,7 @@ export function CopyableBlockquote({ node, children }: { node?: HastElement; chi
           <button
             type="button"
             data-testid="blockquote-copy"
-            className={`absolute top-0 end-0 p-1 rounded not-italic text-muted hover:text-text hover:bg-bg-hover cursor-pointer opacity-0 group-hover/quote:opacity-100 focus-visible:opacity-100 transition-opacity ${HOVER_NONE_ACTION_BTN_CLS}`}
+            className={`mc-md-chrome absolute top-0 end-0 p-1 rounded not-italic text-muted hover:text-text hover:bg-bg-hover cursor-pointer opacity-0 group-hover/quote:opacity-100 focus-visible:opacity-100 transition-opacity ${HOVER_NONE_ACTION_BTN_CLS}`}
             onClick={copy}
             title={label}
             aria-label={label}

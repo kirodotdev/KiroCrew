@@ -1,5 +1,6 @@
 # YOLO and "Trust all tools" answer approval cards only and tell the model nothing
 
+Summary: YOLO and "Trust all tools" answer approval cards only and add nothing to the model's context. Supersedes the 2026-12-09 entry.
 Decided by: Bolin Chen (bolichen97), maintainer and tech lead
 Date: 2026-12-27
 Supersedes: 2026-12-09-yolo-and-trust-all-tools-chats-do-not-ask-for-confirmation-in-prose.md

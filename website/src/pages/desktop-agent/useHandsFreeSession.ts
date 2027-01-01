@@ -1,17 +1,16 @@
 /**
  * The desktop agent's hands-free voice session: the panel keeps listening
- * across turns, also while a reply is read aloud, and answers only what is
- * said to it (`handsFree.ts` holds the rules).
+ * across turns, also while a reply is read aloud, and sends what is said to it
+ * at once (`handsFree.ts` holds the rules).
  *
  * - It opens from the panel's switch to voice or the shortcut while voice is
  *   chosen, streaming is on and Computer Use is on (`open`). It closes on Stop,
  *   a double Escape, the shortcut, typing, Computer Use or streaming turned off,
  *   a voice error, a capture that will not start again, or `SESSION_IDLE_MS`
- *   without an utterance meant for the agent (`close`), which first lets the
- *   utterance in progress end and be judged. Typing in the field and a voice
+ *   without an utterance (`close`), which first lets the utterance in
+ *   progress end and be sent. Typing in the field and a voice
  *   error close it and leave the field as it is. Every other close but the
- *   shortcut's takes the words of the utterance in progress out of the field:
- *   nothing judged them.
+ *   shortcut's takes the words of the utterance in progress out of the field.
  * - One capture serves the whole session, with the microphone open throughout.
  *   It asks the server to end each utterance on silence, with no model, and
  *   each end (the endpoint) hands its words here instead of to the field's
@@ -20,72 +19,71 @@
  *   puts the field back only while it holds what the voice last wrote: a
  *   field a send, Clear or typing wrote since stays as they left it
  *   (`restoreField`). A document going away keeps, as its draft, the field
- *   that check would leave (`draft`), never words nothing judged. Past
+ *   that check would leave (`draft`), never words still being said. Past
  *   `ROLL_AFTER_MS` the capture ends at a quiet moment and the next one starts,
  *   below the stream's duration cap; past `ROLL_LATEST_MS` it ends even with an
  *   utterance in progress, whose words, the drain's last ones included, are
- *   kept for a press. The capture leaves a reply playing (`duplex`).
+ *   sent as at an endpoint. The capture leaves a reply playing (`duplex`).
  * - Speech over a reply stops it (`BargeIn`), unless it is the reply's own
  *   sound. Once that sound has come back `ECHO_STRIKES` times, speech stops no
- *   reply for the rest of the session; the shortcut and the switch still do.
+ *   reply for the rest of the session; the shortcut and the switch still do. A
+ *   reply that has not begun waits for the end of the phrase (`setPersonSpeaks`).
+ * - Every utterance goes to `deliver` as it ends, in the order they were said,
+ *   without the agent's name where it begins with it. Only the agent's own voice
+ *   does not: words that are mostly those of what played from just before the
+ *   utterance began on are dropped, and the ghost pulses once (`pulse`). The
+ *   whole lines of it that an utterance begins with come off first
+ *   (`withoutLines`). One that is such lines heard wrongly, and nothing else,
+ *   is dropped too (`areMisheard`).
  * - An utterance began when the capture level first reached speech for it
- *   (`SpeechStart`), not when its words arrived: the echo rule, the follow-up
- *   windows and the addressee check's "spoke lately" all read that one time.
- *   An endpoint the server sent once the next utterance had begun says so
- *   (`next_began`): that one may be dated by the endpoint's arrival, so no
- *   reply's window takes it, and neither the roll nor the idle close ends the
- *   capture before its end unless it drains. Whether the person is speaking is
+ *   (`SpeechStart`), not when its words arrived: the echo rule reads that time.
+ *   Words no sound dates, and those of an utterance the server said began before
+ *   the last endpoint (`next_began`), are compared with all that played since
+ *   the earliest moment they can have begun. After such an endpoint neither the
+ *   roll nor the idle close ends the capture before that utterance's end unless
+ *   it drains. Whether the person is speaking is
  *   `SpeechStart.speaking` alone, a sound at the speech level or words; whether
  *   words of an utterance can still come is that or the mark (`inProgress`).
  *   The idle close and the roll ask `inProgress`; a send's words handed back
  *   ask `speaking`.
- * - An utterance the core rules cannot place goes to the gateway's addressee
- *   check (`voice.addressed`), which answers none whenever it cannot tell. An
- *   answer for words a later utterance's delivery overtook holds them rather
- *   than sending them after it.
- * - The person's start of listening and a whole reply played to its end
- *   (`onReplyPlayed`) each open the turn window: the first utterance that begins
- *   within `FOLLOW_UP_MS` needs no name. After a reply that ended on a question
- *   it is taken before the check. Otherwise the check goes first, and the window
- *   takes the utterance only when no decision model judged it. A capture the
- *   session starts by itself opens no window.
- * - Words judged meant for the agent go to `deliver`. Words judged none, words
- *   judged the agent's own voice and words cut off by a capture that ended with
- *   no error are kept in memory for `FOLLOW_UP_MS` and nowhere else: the ghost
- *   pulses once, and a press on it in that time takes them (`takeHeard`). Words
- *   a send gives back (`handBack`) join the field at once, or at the end of the
- *   utterance in progress.
+ * - Words a send gives back (`handBack`) join the field at once,
+ *   or at the end of the utterance in progress.
  * - For the session's face it gives the microphone's level (`level`) and
  *   whether speech is coming in now (`hearing`); both are empty while no
  *   session is open.
  */
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
-import { api } from '../../api/client'
 import { useAppSelector } from '../../store'
 import type { ComposerVoice } from '../../chat-core/composer/useComposerVoice'
 import { getProductName } from '../../i18n'
-import { lastHeard, onReplyPlayed, playedSince } from '../../lib/spokenLines'
+import { formsOf, linesSince, onReplyPlayed, playedSince, setPersonSpeaks } from '../../lib/spokenLines'
 import { beginVoiceSession, dropDuplex, duplexLive, duplexReads, duplexSession, endVoiceSession, onListeningOff } from '../../lib/duplexVoice'
 import { stopSpeaking } from '../chat/speakReply'
 import {
-  addressee,
   afterFieldText,
+  beforePhrases,
+  type ParkedPhrases,
+  areMisheard,
   asksQuestion,
   BargeIn,
-  type Came,
+  beganWith,
   DOUBLE_ESCAPE_MS,
   ECHO_TAIL_MS,
-  FOLLOW_UP_MS,
+  echoShare,
+  oneLineSaidAll,
   isEcho,
-  type PlaySpan,
+  isWholeLine,
+  LATE_WORDS_MS,
   ROLL_AFTER_MS,
   ROLL_LATEST_MS,
   SESSION_IDLE_MS,
   SOUND_WITHOUT_WORDS_MS,
   SPEECH_ONSET_LEVEL,
   SpeechStart,
+  type Stretch,
   tokens,
-  voiceAt,
+  withoutAddress,
+  withoutLines,
 } from './handsFree'
 
 export interface HandsFreeHost {
@@ -93,10 +91,8 @@ export interface HandsFreeHost {
   /** The field's words now, and its setter. */
   textRef: MutableRefObject<string>
   setText: (value: string) => void
-  /** Words judged meant for the agent: the panel sends or steers them. */
+  /** An utterance's words: the panel sends or steers them. */
   deliver: (words: string) => void
-  /** The agent's last written line, when nothing was read aloud. */
-  lastLine: () => string
   /** Computer Use is on, or not known yet. */
   available: boolean
   /** The session closed because its capture would not start again. */
@@ -112,23 +108,26 @@ type Phase = 'closed' | 'starting' | 'capturing' | 'waiting'
 const RESTART_RETRY_MS = 100
 const RESTART_TRIES = 20
 
-/** How many stretches of the agent's voice the echo rule remembers. */
-const PLAY_SPANS = 8
-
-/** A time window: an utterance that begins in it is a follow-up. */
-interface Window {
-  from: number
-  until: number
+/** An utterance that ended. *since*: when it began, or, not *dated*, the
+ *  earliest moment it can have begun. */
+interface Utterance {
+  words: string
+  since: number
+  /** The sounds the level meter heard in it. */
+  sounds: readonly Stretch[]
+  /** The next one had begun when it ended: the last of them can be that one's. */
+  nextBegan: boolean
+  /** When its sound began, where the recognizer says so: it can keep a voice it hardly hears
+   *  for a minute, and then give all its words at once, with those of a louder one. */
+  heardFrom: number | undefined
+  dated: boolean
+  /** When its words first came. */
+  came: number
+  /** When they last came. */
+  last: number
+  /** It had begun by then: the endpoint before it said so (`next_began`). */
+  begunBy: number | null
 }
-
-function inWindow(at: number, window: Window | null): boolean {
-  return window !== null && window.from <= at && at <= window.until
-}
-
-/** The turn window that opens at *at*. */
-const turnWindow = (at: number, asked: boolean) => ({ from: at, until: at + FOLLOW_UP_MS, asked, by: wordsBy(at) })
-/** The latest the words of an utterance come that began within `FOLLOW_UP_MS` of *at*. */
-const wordsBy = (at: number) => at + FOLLOW_UP_MS + SOUND_WITHOUT_WORDS_MS
 
 export function useHandsFreeSession(host: HandsFreeHost) {
   const hostRef = useRef(host)
@@ -163,92 +162,40 @@ export function useHandsFreeSession(host: HandsFreeHost) {
    *  every end of the capture the session makes asks `inProgress`. */
   const base = useRef('')
   const backlog = useRef('')
+  /** The phrases said after them that the field may hold: they go before these. */
+  const backlogBehind = useRef<ParkedPhrases | null>(null)
   const speech = useRef(new SpeechStart(0))
-  /** The last endpoint came once the utterance after it had begun (the
-   *  server's `next_began`): that one may be dated by the endpoint's arrival,
-   *  so it takes no reply's window, and no end of the capture the session
-   *  makes comes before its own end unless it drains (`inProgress`). */
-  const begunBefore = useRef(false)
+  /** When the utterance before began, while the last endpoint came once the one
+   *  after it had begun (the server's `next_began`): that one may be dated by
+   *  the endpoint's arrival, so it can have begun at any moment since this, and
+   *  no end of the capture the session makes comes before its own end unless it
+   *  drains (`inProgress`). Null otherwise. */
+  const begunAfter = useRef<number | null>(null)
+  /** When that endpoint came: the next one had begun by then. */
+  const begunBy = useRef<number | null>(null)
   /** Whether words of an utterance can still come on this capture: the person is
    *  speaking, or the last endpoint said the next utterance began and its own end
    *  has not come. Every end of the capture the session makes asks it. */
-  const inProgress = useCallback((now: number) => speech.current.speaking(now) || begunBefore.current, [])
-  /** Bumped on every open and close: an answer for an older session is dropped. */
+  const inProgress = useCallback((now: number) => speech.current.speaking(now) || begunAfter.current !== null, [])
+  /** Bumped on every open and close: a start or a send of an older session is none of this one's. */
   const generation = useRef(0)
-  /** This session's utterances whose decision-model answer is still out. A
-   *  close returns it to 0, and an answer for an older session counts nothing. */
-  const judging = useRef(0)
-  /** Utterances judged so far, and the newest of them whose words went to the
-   *  agent: an addressee answer for words older than ones already delivered
-   *  holds them, so a check that answers late never sends an instruction after
-   *  the one said since. */
-  const said = useRef(0)
-  const sent = useRef(0)
   const barge = useRef(new BargeIn())
   const bargeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  /** The turn window: after the person started listening, and after a reply
-   *  played to its end. *asked*: the reply ended on a question. *by*: the
-   *  latest its words may come. The other window is the one after a bare name. */
-  const turn = useRef<(Window & { asked: boolean; by: number }) | null>(null)
-  const named = useRef<Window | null>(null)
-  /** When the last utterance that was no echo began. */
-  const lastBegan = useRef(0)
+  /** When a reply that ended on a question played to its end, while nothing plays
+   *  since: what begins after it is the person's answer, which may repeat it. */
+  const asked = useRef<{ at: number; line: string } | null>(null)
   const lastEscape = useRef(0)
 
-  /** Words judged none, kept for `FOLLOW_UP_MS`, and the ghost's pulse count. */
-  const heard = useRef<string | null>(null)
-  const heardTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** How many times the agent's own voice was dropped: the ghost's pulses. */
   const [pulse, setPulse] = useState(0)
-  /** The words kept for a press, shown on the control that takes them. */
-  const [heardWords, setHeardWords] = useState<string | null>(null)
-  /** When they go, as `Date.now()` tells it: the timer's own end, so every
-   *  face that shows them counts down to the one moment. */
-  const [heardUntil, setHeardUntil] = useState(0)
-  const holding = heardWords !== null
 
-  // The agent's voice, as stretches of audio: what the echo rule reads.
   const playing = useAppSelector(s => s.chat.voicePlaying)
   const playingRef = useRef(playing)
   playingRef.current = playing
-  const spans = useRef<PlaySpan[]>([])
-  useEffect(() => {
-    const now = Date.now()
-    if (playing) {
-      spans.current = [...spans.current.slice(1 - PLAY_SPANS), { since: now, ended: null }]
-      return
-    }
-    const last = spans.current.at(-1)
-    if (last && last.ended === null) last.ended = now
-  }, [playing])
+  useEffect(() => { if (playing) asked.current = null }, [playing])
 
-  // A whole reply played to its end: the turn window opens at that end, only
-  // while a session is open. The turn can end well after its audio: a sentence
-  // said in between was the next one, so the one after it gets no window. A
-  // question's window stays open for the answer said again.
-  useEffect(() => onReplyPlayed(({ last, at }) => {
-    if (!openRef.current) return
-    const asked = asksQuestion(last)
-    turn.current = asked || lastBegan.current < at ? turnWindow(at, asked) : null
-  }), [])
-
-  const forgetHeard = useCallback(() => {
-    if (heardTimer.current) clearTimeout(heardTimer.current)
-    heardTimer.current = null
-    heard.current = null
-    setHeardWords(null)
-  }, [])
-
-  /** Keep *words*, which nothing sent, for `FOLLOW_UP_MS`: the ghost pulses,
-   *  and a press in that time takes them. */
-  const hold = useCallback((words: string) => {
-    forgetHeard()
-    heard.current = words
-    setHeardWords(words)
-    setHeardUntil(Date.now() + FOLLOW_UP_MS)
-    setPulse(n => n + 1)
-    heardTimer.current = setTimeout(forgetHeard, FOLLOW_UP_MS)
-  }, [forgetHeard])
+  useEffect(() => onReplyPlayed(({ last, at }) => { if (asksQuestion(last)) asked.current = { at, line: last } }), [])
 
   const clearBargeTimer = useCallback(() => {
     if (bargeTimer.current) clearTimeout(bargeTimer.current)
@@ -276,7 +223,7 @@ export function useHandsFreeSession(host: HandsFreeHost) {
     const own = run !== null && run.value === field && run.from !== null ? run : null
     const start = own?.from ?? field
     const back = backlog.current
-    return { field: back ? afterFieldText(start, back) : start, words: own === null ? '' : own.words.trim() }
+    return { field: back ? beforePhrases(start, back, backlogBehind.current) : start, words: own === null ? '' : own.words.trim() }
   }, [])
 
   /** Take the utterance's words out of the field and return them (`leftField`);
@@ -284,6 +231,7 @@ export function useHandsFreeSession(host: HandsFreeHost) {
   const restoreField = useCallback((): string => {
     const { field, words } = leftField()
     backlog.current = ''
+    backlogBehind.current = null
     hostRef.current.setText(field)
     base.current = field
     barge.current.reset()
@@ -291,7 +239,7 @@ export function useHandsFreeSession(host: HandsFreeHost) {
   }, [leftField])
 
   /** The field as a draft to keep past this document: with a session open,
-   *  the field `restoreField` would leave, so words no check has judged are
+   *  the field `restoreField` would leave, so words still being said are
    *  not kept; with none, the field as it is, dictation's words included,
    *  since only the person said those to the field. *switchedOff*: the preview went off and
    *  took the panel, so a provider's session keeps its words, as `switchedOff` does. Reads only. */
@@ -299,26 +247,28 @@ export function useHandsFreeSession(host: HandsFreeHost) {
     const field = hostRef.current.textRef.current
     if (!openRef.current) return field
     if (!switchedOff || !duplexSession()) return leftField().field
-    return backlog.current ? afterFieldText(field, backlog.current) : field
+    return backlog.current ? beforePhrases(field, backlog.current, backlogBehind.current) : field
   }, [leftField])
 
   /** Words a send gave back during the utterance join the field as it stands. */
   const keepBacklog = useCallback(() => {
     if (!backlog.current) return
     const h = hostRef.current
-    h.setText(afterFieldText(h.textRef.current, backlog.current))
+    h.setText(beforePhrases(h.textRef.current, backlog.current, backlogBehind.current))
     backlog.current = ''
+    backlogBehind.current = null
   }, [])
 
   const close = useCallback((opts?: { keepCapture?: boolean; keepField?: boolean }) => {
     if (!openRef.current) return
     openRef.current = false
+    // What was asked is not answered in a later session.
+    asked.current = null
     endVoiceSession()
     const wasStarting = phase.current === 'starting'
     const wasCapturing = phase.current === 'capturing'
     phase.current = 'closed'
     generation.current += 1
-    judging.current = 0
     setOpen(false)
     for (const timer of [idleTimer, retryTimer]) {
       if (timer.current) clearTimeout(timer.current)
@@ -326,12 +276,6 @@ export function useHandsFreeSession(host: HandsFreeHost) {
     }
     clearBargeTimer()
     clearRollTimer()
-    // Words kept for a press were never the field's (judged none or an echo,
-    // or cut off by an end with no error): every close forgets them, whatever
-    // it does with the field.
-    forgetHeard()
-    turn.current = null
-    named.current = null
     lastEscape.current = 0
     rolling.current = false
     barge.current = new BargeIn()
@@ -367,10 +311,10 @@ export function useHandsFreeSession(host: HandsFreeHost) {
       keepBacklog()
       return
     }
-    // Nothing judged the utterance in progress: its words leave the field.
+    // The utterance in progress is not sent: its words leave the field.
     if (live) v.cancelVoice()
     restoreField()
-  }, [clearBargeTimer, clearRollTimer, forgetHeard, restoreField, keepBacklog])
+  }, [clearBargeTimer, clearRollTimer, restoreField, keepBacklog])
 
   /** The capture would not start again: the session closes, and says so. */
   const lose = useCallback(() => {
@@ -389,23 +333,94 @@ export function useHandsFreeSession(host: HandsFreeHost) {
   }, [close])
   useEffect(() => onListeningOff(switchedOff), [switchedOff])
 
-  /** An utterance meant for the agent came: the session stays open for
-   *  `SESSION_IDLE_MS` more. It then waits for a decision still out, and for
-   *  an utterance in progress (`inProgress`) up to `FOLLOW_UP_MS`, so it is
-   *  judged first; one still in progress then stays in the field. */
+  /** An utterance came: the session stays open for `SESSION_IDLE_MS` more. It
+   *  then waits for an utterance in progress (`inProgress`) up to
+   *  `LATE_WORDS_MS`, so it is sent first; one still in progress then stays in
+   *  the field. */
   const touch = useCallback(() => {
     if (idleTimer.current) clearTimeout(idleTimer.current)
     const idle = (waited: boolean) => {
       idleTimer.current = null
       const speaking = inProgress(Date.now())
-      if (judging.current > 0 || (speaking && !waited)) {
-        idleTimer.current = setTimeout(() => idle(true), FOLLOW_UP_MS)
+      if (speaking && !waited) {
+        idleTimer.current = setTimeout(() => idle(true), LATE_WORDS_MS)
         return
       }
       close({ keepField: speaking })
     }
     idleTimer.current = setTimeout(() => idle(false), SESSION_IDLE_MS)
   }, [close, inProgress])
+
+  /** An utterance goes to the agent, unless it is the agent's own voice. The name
+   *  alone sends nothing. */
+  const hear = useCallback(({ words, since, sounds, nextBegan, heardFrom, dated, came, last, begunBy: by }: Utterance) => {
+    if (tokens(words).length === 0) return
+    const question = asked.current
+    const answers = dated && question !== null && since >= question.at
+    const began = heardFrom ?? since
+    // The lines it begins with are the voice's, and the rest is not compared with them again: it can
+    // be the same words after a "Do not". What began after a question can say it back.
+    const read = linesSince(began - ECHO_TAIL_MS, last)
+    const begins = question !== null && began >= question.at ? null : withoutLines(words, read)
+    // An echo that reaches an answer went through the question, the last line read and not one before it
+    // with the same words: with that not in front, the answer goes as it is.
+    const cut = answers && begins?.off.at(-1) !== read.at(-1) ? null : begins
+    const said = cut?.rest ?? words
+    // Lines heard wrongly and nothing else are the voice's too, but for one whose sound the meter dates later
+    // than its start. The first began when it was read, or stands behind a line that came off. Its words can be
+    // there before it ends: its sound is quiet at the end. What began in silence, before all of them, is the
+    // person's; between two the recognizer, not the meter, tells a start early.
+    const now = linesSince(began - ECHO_TAIL_MS, last + ECHO_TAIL_MS).filter(line => line.from <= last)
+      .map(line => ({ ...line, whole: line.whole && beganWith(line, dated ? since : began, sounds) }))
+    const ended = now.length - linesSince(began, last).length
+    const known = dated || heardFrom !== undefined
+    const starts = cut ? [read.indexOf(cut.off.at(-1)!) + 1] : now.flatMap((line, n) => (known && n >= ended && began >= (heardFrom === undefined ? line : now[0]).from && Math.abs(began - line.from) <= ECHO_TAIL_MS ? [n] : []))
+    // The live voice has its own recognizer, and this was not measured with it.
+    const misheard = !answers && !duplexSession() && starts.some(n => areMisheard(said, now.slice(n)))
+    const lines = cut?.left ?? linesSince(since - ECHO_TAIL_MS, last)
+    // A correction has most words of its line, and one that was not read. An echo ends with the voice, and a cough or
+    // a knock is short: one sound that was still heard for `ECHO_TAIL_MS` once the last line was over is the person's.
+    // What sounds, or is read, only after its last words came is not in them. Where nothing says how late the
+    // loudspeaker plays, that sound can be the line's own.
+    const all = cut?.left ?? read
+    const corrects = !duplexSession() && !nextBegan && echoShare(said, [...formsOf(all), ...all.map(line => line.said)]) < 1
+      && sounds.some(({ from, until }) => until !== null && Math.min(until, last) - from >= ECHO_TAIL_MS
+        && lines.every(({ over }) => over !== null && over < Math.min(until, last) - ECHO_TAIL_MS))
+    // Words of no known start that came once a question had ended are its late sound only
+    // as the whole question, or with nothing in them that one line before it did not say.
+    const echo = !dated && question !== null && came >= question.at && (by === null || by >= question.at)
+      ? isWholeLine(said, formsOf(lines)) || oneLineSaidAll(said, formsOf(lines, question.line))
+      : !corrects && isEcho(said, formsOf(lines))
+    if (tokens(said).length === 0 || misheard || (!answers && echo)) {
+      setPulse(n => n + 1)
+      return
+    }
+    touch()
+    const request = withoutAddress(said, getProductName())
+    // After a question the name alone is the answer ("Which app?").
+    if (tokens(request).length > 0) hostRef.current.deliver(request)
+    else if (question !== null) hostRef.current.deliver(said)
+  }, [touch])
+
+  /** The utterance in progress ended: its words leave the field. *nextBegan*:
+   *  the server says that the next one had begun by then. *beganAt*: when the sound
+   *  of its words began, where the recognizer says so. */
+  const endUtterance = useCallback((nextBegan = false, beganAt?: number): Utterance => {
+    const now = Date.now()
+    const at = speech.current.at(now)
+    const earliest = begunAfter.current ?? at
+    const dated = speech.current.undated(now) === null && begunAfter.current === null
+    const came = speech.current.firstWords(now)
+    const since = dated ? at : Math.max(earliest, came - LATE_WORDS_MS)
+    const last = speech.current.lastWords(now)
+    const by = begunBy.current
+    begunAfter.current = nextBegan ? since : null
+    begunBy.current = nextBegan ? now : null
+    const sounds = speech.current.sounds(now)
+    const words = restoreField()
+    speech.current.ended(now, at)
+    return { words, since, sounds, nextBegan, heardFrom: beganAt, dated, came, last, begunBy: by }
+  }, [restoreField])
 
   /** Try the next start again after `RESTART_RETRY_MS`, or give up. */
   const waitToStart = useCallback(() => {
@@ -424,7 +439,7 @@ export function useHandsFreeSession(host: HandsFreeHost) {
     const h = hostRef.current
     base.current = h.textRef.current
     speech.current.reset(Date.now())
-    begunBefore.current = false
+    begunAfter.current = begunBy.current = null
     barge.current.reset()
     clearBargeTimer()
     clearRollTimer()
@@ -459,10 +474,9 @@ export function useHandsFreeSession(host: HandsFreeHost) {
 
   /** End the capture and start the next one, below the stream's duration
    *  cap: at a quiet moment, or, past `ROLL_LATEST_MS`, with an utterance in
-   *  progress (*quiet* false). Nothing judges that one: its capture stops as a
-   *  draft, so the drain still writes its last words to the field, and the
-   *  capture's end keeps them for a press, as those of any capture that ended
-   *  with no error. */
+   *  progress (*quiet* false). That one's capture stops as a draft, so the
+   *  drain still writes its last words to the field, and the capture's end
+   *  sends them, as those of any capture that ended with no error. */
   const roll = useCallback((quiet = true) => {
     clearRollTimer()
     if (!openRef.current || phase.current !== 'capturing') return
@@ -505,25 +519,11 @@ export function useHandsFreeSession(host: HandsFreeHost) {
     barge.current = new BargeIn()
     refusals.current = 0
     backlog.current = ''
+    backlogBehind.current = null
     setOpen(true)
     touch()
     startCapture(true)
   }, [startCapture, touch])
-
-  // A speech model still loading gets what the microphone recorded only once
-  // it is ready: the sound is kept until then, and its words have a whole
-  // window's time from there.
-  const loading = !!voice.voice.download
-  useEffect(() => {
-    if (!loading) return
-    const s = speech.current
-    s.keep(Infinity)
-    return () => {
-      const by = wordsBy(Date.now())
-      s.keep(by)
-      if (turn.current) turn.current.by = by
-    }
-  }, [loading])
 
   // The capture's course: a start that recorded is the session's capture; one
   // that recorded nothing is tried again (the first one closes the session); a
@@ -534,12 +534,8 @@ export function useHandsFreeSession(host: HandsFreeHost) {
       phase.current = 'capturing'
       refusals.current = 0
       captureSince.current = Date.now()
-      // The session's first capture is the person's own start. No utterance of
-      // it began before the microphone recorded.
-      if (firstStart.current) {
-        speech.current.reset(captureSince.current)
-        turn.current = turnWindow(captureSince.current, false)
-      }
+      // No utterance of the session began before the microphone recorded.
+      if (firstStart.current) speech.current.reset(captureSince.current)
       clearRollTimer()
       rollTimer.current = setTimeout(rollWhenQuiet, ROLL_AFTER_MS)
       return
@@ -562,18 +558,12 @@ export function useHandsFreeSession(host: HandsFreeHost) {
     }
     if (phase.current === 'capturing' && !recording && !transcribing) {
       // Ended by the session (`roll`), by a send, or by the voice on its own
-      // with no error. Words the voice's own end cut off were never judged:
-      // they leave the field and are kept, as a none is, for a press to take.
-      // A send's end leaves the field to the send (`restoreField`). Either way
-      // the sentence of an open window is spent.
-      if (!rolling.current) {
-        turn.current = null
-        const words = restoreField()
-        if (tokens(words).length > 0) hold(words)
-      }
+      // with no error. Words the voice's own end cut off are sent as at an
+      // endpoint. A send's end leaves the field to the send (`restoreField`).
+      if (!rolling.current) hear(endUtterance())
       startCapture(false)
     }
-  }, [recording, transcribing, settled, voiceError, clearRollTimer, rollWhenQuiet, lose, waitToStart, startCapture, restoreField, hold])
+  }, [recording, transcribing, settled, voiceError, clearRollTimer, rollWhenQuiet, lose, waitToStart, startCapture, hear, endUtterance])
 
   // A voice error ends the session: the next capture would fail the same way.
   // This close alone settles a capture that ended with one, and the field keeps
@@ -594,11 +584,22 @@ export function useHandsFreeSession(host: HandsFreeHost) {
   // capture's endpoints, and the field now holds the person's own words.
   const edited = voice.voiceOwned && voice.voice.recording && voice.editedDuringCapture
   useEffect(() => { if (edited) close({ keepField: true }) }, [edited, close])
+  // A reply waits for the person's phrase while the capture hears them. A phrase that is only
+  // said to have begun counts as long as a sound with no words: a noise has no end to wait for.
+  useEffect(() => {
+    if (!open) return
+    setPersonSpeaks(() => {
+      const now = Date.now()
+      const said = begunBy.current !== null && now - begunBy.current < SOUND_WITHOUT_WORDS_MS
+      return phase.current === 'capturing' && (said || speech.current.hears(now))
+    })
+    return () => setPersonSpeaks(null)
+  }, [open])
   // A closed panel document listens to nothing.
   useEffect(() => () => {
     if (openRef.current) endVoiceSession()
     generation.current += 1
-    for (const timer of [idleTimer, bargeTimer, heardTimer, retryTimer, rollTimer]) if (timer.current) clearTimeout(timer.current)
+    for (const timer of [idleTimer, bargeTimer, retryTimer, rollTimer]) if (timer.current) clearTimeout(timer.current)
   }, [])
 
   /** Stop the reply now when the speech over it says so. */
@@ -633,128 +634,33 @@ export function useHandsFreeSession(host: HandsFreeHost) {
     scheduleBarge()
   }, [partial, scheduleBarge])
 
-  /** *words* go to the agent; *seq* is the utterance they are, the newest by
-   *  default (a press). */
-  const meant = useCallback((words: string, seq = said.current) => {
-    sent.current = seq
-    touch()
-    forgetHeard()
-    hostRef.current.deliver(words)
-  }, [touch, forgetHeard])
-
-  /** Who *words*, which began at *at*, are for, and what that does. *came*:
-   *  when its words came (`SpeechStart.came`). *early*: they began before the
-   *  last endpoint came, so no reply's window takes them. */
-  const judge = useCallback((words: string, at: number, came: Came, early: boolean) => {
-    const h = hostRef.current
-    const now = Date.now()
-    const seq = ++said.current
-    // An utterance the endpoint's arrival may date still began after the start.
-    const next = early && turn.current?.from !== captureSince.current ? null : turn.current
-    // Words of no sound the meter showed began at some moment up to
-    // `SOUND_WITHOUT_WORDS_MS` before they came. The window takes them when all
-    // of that is in it; they use it up when any of it is, unless they are a reply's.
-    const soonest = came.heard ? at : Math.max(at, came.at - SOUND_WITHOUT_WORDS_MS)
-    // An answer may repeat the question's words; after any other reply, words
-    // that repeat it may be its sound, however late they come.
-    const own = !came.heard && isEcho(words, playedSince(next?.asked ? soonest : at))
-    const inTurn = next !== null && (came.heard
-      ? inWindow(at, next) && came.at <= next.by
-      : !own && soonest >= next.from && came.at <= next.until)
-    // The answer to a question goes before the check.
-    const answers = next?.asked === true && inTurn
-    const verdict = addressee(words, {
-      voice: voiceAt(at, spans.current),
-      followUp: answers || inWindow(at, named.current),
-      // Its echo is what played from just before the words began on, not a
-      // line still queued.
-      spoken: playedSince(at - ECHO_TAIL_MS),
-      productName: getProductName(),
-    })
-    if (verdict.to === 'empty') return
-    if (verdict.to === 'echo') {
-      // The echo rule decides only that nothing sends it: words that repeat
-      // the voice may still be the person's, so they are kept, as a none is,
-      // for a press to take.
-      hold(words)
-      return
-    }
-    // A window takes one utterance, sent or held: the first that began in it,
-    // or whose words came in it when no sound dates it. One that began before
-    // it opened leaves it to the next. A question waits for its answer: one
-    // with no name that no sound dates, or that began before the last endpoint
-    // came, leaves it open too.
-    const byName = verdict.to !== 'open'
-    const quiet = !came.heard && (!own || byName)
-    const held = turn.current
-    if (inTurn || (held && (!held.asked || (next !== null && (came.heard || byName)))
-      && (came.heard ? at >= held.from : quiet && came.at >= held.from))) turn.current = null
-    if (came.heard || quiet) lastBegan.current = came.heard ? at : came.at
-    if (inWindow(at, named.current)) named.current = null
-    switch (verdict.to) {
-      case 'name':
-        touch()
-        // The window opens where the name ended: at a sound already going
-        // after it (`SpeechStart.ended`), else now.
-        named.current = { from: speech.current.at(now), until: now + FOLLOW_UP_MS }
-        return
-      case 'agent':
-        meant(verdict.words, seq)
-        return
-      case 'open': {
-        const gen = generation.current
-        const lastLine = lastHeard() ?? h.lastLine()
-        const lastSpan = spans.current.at(-1)
-        const spokeRecently = playingRef.current
-          || (lastSpan?.ended != null && at - lastSpan.ended <= FOLLOW_UP_MS)
-        judging.current += 1
-        // The check answers within its deadline (`ADDRESSED_DEADLINE_MS`), so a
-        // stalled one ends as a none and the idle timeout does not wait on it.
-        void api.desktopAgentAddressed(verdict.words, lastLine, spokeRecently).then(answer => {
-          if (gen !== generation.current) return
-          judging.current -= 1
-          // Words a later utterance's delivery overtook are held, not sent
-          // after it.
-          const taken = answer === 'unjudged' ? inTurn : answer !== 'none'
-          if (!taken || seq < sent.current) hold(verdict.words)
-          else meant(verdict.words, seq)
-        })
-        return
-      }
-    }
-  }, [meant, hold, touch])
-
   /** The end of an utterance (the endpoint): its words leave the field, the
-   *  capture goes on with the next utterance, and the words are judged. */
-  const onEndpoint = useCallback((nextBegan = false) => {
+   *  capture goes on with the next utterance, and the words are sent. */
+  const onEndpoint = useCallback((nextBegan = false, beganAt?: number) => {
     if (!openRef.current) return
     const h = hostRef.current
     const now = Date.now()
-    const at = speech.current.at(now)
-    const came = speech.current.came(now)
-    const early = begunBefore.current
-    begunBefore.current = nextBegan
-    const words = restoreField()
-    speech.current.ended(now, at)
+    const utterance = endUtterance(nextBegan, beganAt)
     clearBargeTimer()
     // An utterance already going, or the one this endpoint says began, waits
     // for its own end to roll (`rollWhenQuiet`). It is asked after the mark is
-    // set and `speech.ended` ran above, so it reads this endpoint's.
+    // set and `speech.ended` ran (`endUtterance`), so it reads this endpoint's.
     if (now - captureSince.current >= ROLL_AFTER_MS && !inProgress(now) && !readsHere()) roll()
     else if (!h.voice.cutUtterance()) {
       // No stream to cut: the capture ends, and the next one starts once it drained.
       rolling.current = true
       h.voice.disarmForSend()
     }
-    judge(words, at, came, early)
-  }, [restoreField, clearBargeTimer, roll, judge, inProgress, readsHere])
+    hear(utterance)
+  }, [endUtterance, clearBargeTimer, roll, hear, inProgress, readsHere])
 
   /** Words a send did not deliver come back: into the field now when no
    *  utterance is in progress, else at its end (or when the session closes).
-   *  False when no session is open. */
-  const handBack = useCallback((words: string): boolean => {
+   *  *behind*: the phrases said after them. False when no session is open. */
+  const handBack = useCallback((words: string, behind: ParkedPhrases | null = null): boolean => {
     if (!openRef.current) return false
     const h = hostRef.current
+    if (behind && !backlog.current) backlogBehind.current = behind
     backlog.current = backlog.current ? afterFieldText(backlog.current, words) : words
     // Only between utterances, and only with no start out: a write under a live
     // span, or under one about to open, reads as typing and ends the session's
@@ -776,21 +682,12 @@ export function useHandsFreeSession(host: HandsFreeHost) {
   /** A check, taken now, that says whether the session that is current now
    *  (open, or the closed state after one) still is: every open and every
    *  close moves it on. A delivery that waits (the shell's live answer, the
-   *  summon, `ask`) asks it before it sends, so words judged by a session Stop
+   *  summon, `ask`) asks it before it sends, so words said in a session Stop
    *  listening, a hide or a screen lock ended are never sent after that end. */
   const sameSession = useCallback((): (() => boolean) => {
     const gen = generation.current
     return () => gen === generation.current
   }, [])
-
-  /** A press on the ghost while words judged none are kept: they are taken as
-   *  meant for the agent. False when none are kept. */
-  const takeHeard = useCallback((shown: string | null = heard.current): boolean => {
-    const words = heard.current
-    if (words === null || words !== shown) return false
-    meant(words)
-    return true
-  }, [meant])
 
   /** An Escape while the session is open: the first arms, a second within
    *  `DOUBLE_ESCAPE_MS` closes it. False when no session is open. */
@@ -811,7 +708,7 @@ export function useHandsFreeSession(host: HandsFreeHost) {
   const shownLevel = listens ? level : 0
   const hearing = listens && (level >= SPEECH_ONSET_LEVEL || partial.trim() !== '')
 
-  return { open, isOpen, openSession, close, onEndpoint, handBack, takeHeard, escape, draft, holding, heard: heardWords, heardUntil, pulse, sameSession, level: shownLevel, hearing }
+  return { open, isOpen, openSession, close, onEndpoint, handBack, escape, draft, pulse, sameSession, level: shownLevel, hearing }
 }
 
 export type HandsFreeSession = ReturnType<typeof useHandsFreeSession>

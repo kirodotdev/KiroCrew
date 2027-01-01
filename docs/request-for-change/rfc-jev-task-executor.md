@@ -1,5 +1,6 @@
 ---
 title: Jev task executor — closed browser and desktop subtasks without an LLM in the loop
+summary: "Accepted 2026-09-29. Only rollout step 2, the wider question types, is on main ([#16014](https://github.com/kirodotdev/KiroCrew/pull/16014)); the executor itself and the `browser_text` and `desktop_text` scopes are not built. Re-audited 2026-11-20 against `0c5d8bd5f3`."
 status: partial
 author: Ray Xu
 created: 2026-09-28
@@ -41,14 +42,11 @@ The model is picking one line out of a list the harness already wrote.
 Kiro Crew already has a cheap model for that kind of question. The decisions
 seam (`src/kiro_crew/decisions/`, spec
 [`decisions.md`](../system-specs/modules/decisions.md)) sends Jev a closed menu
-and gets back one pick with a calibrated probability. Eight points use it today
+and gets back one pick with a calibrated probability. Seven points use it today
 (`skills.select`, `message.steer`, `model.route`, `compaction.keep`,
-`memory.recall`, `nudge.wake`, `browser.step`, `voice.addressed`;
-`decisions/gate.DECISION_POINT_NAMES`). Each point answers one bounded question. Most sit
-inside a turn; `voice.addressed` runs before one, when a hands-free utterance is
-ambiguous (`useHandsFreeSession` calls `/api/computer-use/desktop-agent/addressed`),
-and the utterance reaches the provider only when the gate allows it (`desktop_text`
-consent granted), even when its answer starts no chat turn. None of them runs a
+`memory.recall`, `nudge.wake`, `browser.step`;
+`decisions/gate.DECISION_POINT_NAMES`, which has gained `computer.task` since).
+Each point answers one bounded question. None of them runs a
 loop of twenty steps that observes, acts, checks the result and undoes a wrong
 move.
 

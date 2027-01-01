@@ -74,7 +74,7 @@ const { armCrashCollector, collectCrashReports } = require("./crash-collector");
 const { initGpuPolicy } = require("./disable-gpu");
 const { applyAuthServerAllowlist } = require("./auth-allowlist");
 const { initGpuCrashFallback } = require("./gpu-crash-fallback");
-const { isRelaunching, comesBack, watchRelaunch, relaunchAsChild } = require("./relaunch-intent");
+const { isRelaunching, restartKind, comesBack, watchRelaunch, relaunchAsChild } = require("./relaunch-intent");
 const { opensBehind, takeOpenedBehind } = require("./opened-behind");
 const { createQuitHold } = require("./quit-hold");
 const { cancelPendingTrayHide } = require("./hide-to-tray");
@@ -795,6 +795,8 @@ windows = createWindowLifecycle({
   downloadExpectations,
   desktopSharing,
   trayExtraItems: () => desktopAgent?.trayItems() || [],
+  // A run whose panel is hidden may have had its only Stop there.
+  onTrayRemoved: () => { void desktopAgent?.refresh(); },
   // The panel starts listening on a global shortcut, not a click on its page,
   // so it never raises the mic prompt; its setup step asks instead.
   mayAskForMic: (wc) => desktopAgent?.isPanelContents(wc) !== true,
@@ -1482,7 +1484,7 @@ app.on("before-quit", () => {
   if (sessionEndStop.claimQuitStop()) {
     quitHold.until(gateway.stopOnQuit({
       userStop: !quittingForUpdate && !osSessionEnding && !isRelaunching(),
-      restart: isRelaunching(),
+      restart: restartKind(),
     }));
   }
 });

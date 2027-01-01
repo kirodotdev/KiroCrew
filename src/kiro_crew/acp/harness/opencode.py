@@ -137,7 +137,7 @@ def _opencode_version_check_remedy() -> str:
         "Kiro Crew runs this check with a time limit and, when one is on, its sandbox, "
         "so it can fail on a busy computer even when a tested release is installed. "
         "Send the message again to retry. If it keeps failing, run "
-        f"'{OPENCODE_BIN} {' '.join(_OPENCODE_VERSION_ARGS)}' and install a tested release "
+        f"'{OPENCODE_BIN} {' '.join(_OPENCODE_VERSION_ARGS)}' and reinstall "
         f"with '{OPENCODE_INSTALL_COMMAND}' if that command fails too."
     )
 
@@ -276,7 +276,14 @@ async def _opencode_version_refusal(
     try:
         major = await asyncio.to_thread(_opencode_reported_major, session, version_argv)
     except (OSError, subprocess_mod.SubprocessError) as exc:
-        outcome = version_check_outcome("opencode", exc, time.monotonic() - started)
+        outcome = await asyncio.to_thread(
+            version_check_outcome,
+            "opencode",
+            exc,
+            time.monotonic() - started,
+            cwd=session._spawn_work_dir,
+            record_stderr=session.memory_mode == "persistent",
+        )
         return (
             f"the version check of the resolved binary did not finish ({outcome}), so the "
             f"launch cannot establish it is the tested major {tested}",

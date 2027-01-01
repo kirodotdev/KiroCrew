@@ -152,6 +152,8 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # such settings over stdin beside the launcher's own ``--settings``. The
         # refusal is kept for the client's life: the launcher does not change.
         self._claude_rules_past_budget = False
+        # The left-out project files with deny or ask rules, and how many each has.
+        self._claude_rules_files: tuple[tuple[str, int], ...] = ()
         self._claude_stdin_settings_refused = False
         # Whether the last envelope sent its settings over stdin (_claude_session_meta).
         self._claude_sent_settings_over_stdin = False

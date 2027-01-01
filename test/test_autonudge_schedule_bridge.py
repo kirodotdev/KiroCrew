@@ -257,18 +257,22 @@ async def test_the_readers_that_skip_a_looping_chat_see_it(
 async def test_a_refused_edit_changes_nothing(
     key: None, home: Path, host: Host, chat: Chat
 ) -> None:
-    """The whole patch is checked first: a refused quiet time or text leaves the caps."""
+    """The whole patch is checked first: a refused cap or text leaves the rest. A quiet time
+    out of range is clamped, as the old engine's edit clamps it."""
     wakes = await _started()
     try:
         svc, _seen = await _service(home, wakes)
         job_id, loop_id = await _loop_id(wakes, max_cycles=5)
         with pytest.raises(ValueError):
-            await svc.update(loop_id, max_cycles=2, banner="New", idle_secs=30)
+            await svc.update(loop_id, banner="New", idle_secs=600, max_cycles=5000)
+        assert _job(wakes, job_id).schedule.every_secs != 600
         with pytest.raises(ValueError, match="too long"):
             await svc.update(loop_id, max_cycles=2, message="x" * 70_000)
         row = wakes.loops.row(job_id)
         assert (row.max_cycles, row.banner) == (5, "")
         assert _job(wakes, job_id).message == "check the build"
+        edited = await svc.update(loop_id, idle_secs=5)
+        assert edited is not None and _job(wakes, job_id).schedule.every_secs == 15
     finally:
         await wakes.stop()
 

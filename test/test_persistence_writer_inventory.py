@@ -122,6 +122,7 @@ EXEMPT = {
     "eval/bench/member_v2.py::_edge_report": "bench harness, isolated workspace",
     "eval/bench/lesson_recall.py::_write_rules": "bench harness, isolated workspace",
     "eval/bench/lesson_budget.py::_write": "bench harness, isolated workspace",
+    "eval/bench/lesson_effect.py::lesson_effect_report": "bench harness, isolated workspace",
     # The CLI's own explicit `kirocrew learn add`, which carries its own check
     # (a refusal message rather than a silent skip) — see cli_commands.
     "cli_commands_learn.py::_learn": "carries its own refusal",

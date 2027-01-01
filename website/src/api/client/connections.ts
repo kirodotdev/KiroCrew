@@ -27,6 +27,9 @@ export interface ConnectionMintState {
   /** The loopback port a Kiro Crew sign-in could not bind. Present only beside
    *  reason === 'crew_oauth_callback_port_busy'. */
   port?: number
+  /** The config file to repair. Present only beside
+   *  reason === 'crew_oauth_config_unreadable'. */
+  config_file?: string
   /** A `granted` sign-in the KAS engine keeps in memory only: nothing was
    *  saved, so a chat asks to sign in again when it needs the server. */
   not_saved?: boolean
@@ -109,6 +112,8 @@ export interface ConnectionStatus {
   mintFailure?: string
   /** The mint's `port`, beside `mintFailure` 'crew_oauth_callback_port_busy'. */
   mintFailurePort?: number
+  /** The mint's `config_file`, beside `mintFailure` 'crew_oauth_config_unreadable'. */
+  mintFailureFile?: string
   /** True while this provider's mint is `minting` or `waiting`, whatever `status`
    *  says: over grant files already on disk the row reads `connected` while it
    *  runs. Present only when true. */

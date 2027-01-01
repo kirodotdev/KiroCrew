@@ -1,5 +1,6 @@
 # In a voice conversation with Ask Kiro Crew, the first sentence and the next one after a reply need no name
 
+Summary: When no decision model answers, the first sentence after the person starts a voice conversation with Ask Kiro Crew counts as meant for it without its name, and so does the next sentence that begins within 8 seconds after it finished a reply (supersedes, in part, the 2026-12-16 entry on speech meant for it).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-28
 Supersedes: 2026-12-16-ask-kiro-crew-voice-is-full-duplex-and-answers-only-speech-meant-for-it.md (in part: "staying silent and still" for people talking to each other, only for the first sentence after the person starts and the next one after each reply, and only while no decision model answers)

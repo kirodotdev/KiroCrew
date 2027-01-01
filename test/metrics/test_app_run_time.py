@@ -22,6 +22,7 @@ from kiro_crew.acp.types import (
     AcpEvent,
     TurnUsage,
 )
+from kiro_crew.metrics import app_days
 from kiro_crew.metrics import feature_usage as fu
 from kiro_crew.metrics import turns
 
@@ -63,6 +64,9 @@ def _run(duration_ms, *, owning_app="weather-app", elapsed_ms=None, rec=None):
             elapsed_ms=elapsed_ms,
             owning_app=owning_app,
         )
+        # The app's daily and weekly use points come from the app days writer thread;
+        # wait for it here, so they land in *rec* every time, never after the patch.
+        app_days.flush()
     return rec
 
 
@@ -113,7 +117,11 @@ def test_a_raising_recorder_leaves_the_turn_metric_unchanged(public):
     plain = _run(5_000, owning_app="")
     raising = _run(5_000, rec=_Rec(raise_on=fu.APP_RUN_TIME))
     assert raising.hist == plain.hist
-    assert raising.counters == plain.counters
+    # The turn of an app also counts ``app.turns`` and the app's daily and weekly use;
+    # the turn metrics stay the same.
+    app_use = {fu.APP_TURNS, fu.APP_ACTIVE, fu.APP_ACTIVE_WEEK}
+    assert {c["name"] for c in raising.counters} - {c["name"] for c in plain.counters} == app_use
+    assert [c for c in raising.counters if c["name"] not in app_use] == plain.counters
     assert any(h["name"] == turns.TURN_METRIC for h in raising.hist)
 
 

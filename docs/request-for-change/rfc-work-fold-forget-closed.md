@@ -1,5 +1,6 @@
 ---
 title: Work fold forgets closed items — bound a board by what is open, not by what it ever created
+summary: "Shipped in [#19068](https://github.com/kirodotdev/KiroCrew/pull/19068) (`37fcadd4a7`). Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: kirocrew agent session
 created: 2026-10-10

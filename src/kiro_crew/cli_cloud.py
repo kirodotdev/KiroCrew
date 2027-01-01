@@ -27,6 +27,7 @@ from kiro_crew.cloud.aws import AWSError, CloudActionDenied
 from kiro_crew.cloud.config import DEFAULT_REGION
 from kiro_crew.cloud.launch_state import LaunchState
 from kiro_crew.cloud.login_target import (
+    ACCOUNT_TYPE_EXTERNAL_IDP,
     KiroLoginTarget,
     LoginTargetError,
     discover_local_identity,
@@ -104,9 +105,9 @@ def _resolve_login_target(args: argparse.Namespace, *, inherit: bool) -> "KiroLo
     and never because discovery FAILED: when ``whoami`` could not run, or exited
     nonzero without an identity, the identity is unknown, and the command refuses
     until the caller names the target (``--identity-provider`` + ``--idp-region``)
-    or opts out of inheritance with ``--no-inherit-identity``. Only a ``whoami``
-    that ran cleanly and reported no Identity Center sign-in falls through to the
-    Builder ID default.
+    or opts out of inheritance with ``--no-inherit-identity``. A Work account is
+    refused the same way. Only a ``whoami`` that ran cleanly and reported a personal
+    sign-in, or none, falls through to the Builder ID default.
     """
     explicit_url = getattr(args, "identity_provider", "") or ""
     explicit_lic = getattr(args, "license", "") or ""
@@ -131,6 +132,12 @@ def _resolve_login_target(args: argparse.Namespace, *, inherit: bool) -> "KiroLo
         if not ident and (lapsed := lapsed_local_vault_sign_in()):
             ui.warn(lapsed)
         inherited_target = target_from_whoami(ident)
+        if ident.get("account_type") == ACCOUNT_TYPE_EXTERNAL_IDP:
+            raise LoginTargetError(
+                "this computer uses a Work account, and a new crew can't sign in with one. "
+                "For Company SSO, pass --identity-provider URL --idp-region REGION. For "
+                "Builder ID, pass --no-inherit-identity"
+            )
         if inherited_target is None:
             raise LoginTargetError(
                 "this computer is signed in to IAM Identity Center but kiro-cli whoami reported "

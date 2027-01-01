@@ -103,6 +103,7 @@ _STANDALONE_THEME_VARS: dict[str, str] = {
     "--border": "#e5e7eb",
     "--border-strong": "#d1d5db",
     "--accent": "#d97706",
+    "--accent-fg": "#000000",
     "--accent-hover": "#b45309",
     "--accent-subtle": "#fef3c7",
     "--ok": "#16a34a",
@@ -115,9 +116,9 @@ _STANDALONE_THEME_VARS: dict[str, str] = {
 }
 
 # Monotonically increasing revision counter for the wrap_widget_html envelope.
-# Bump this whenever the wrapper's CSP, scripts, or structural HTML changes so
-# that already-published widgets are detected as stale and re-pushed.
-WRAPPER_REVISION: int = 3
+# Bump this whenever the wrapper's CSP, scripts, theme CSS, or structural HTML
+# changes so already-published widgets are detected as stale and re-pushed.
+WRAPPER_REVISION: int = 4
 
 # CSP for the published standalone widget document (wrap_widget_html).
 #

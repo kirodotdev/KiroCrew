@@ -123,6 +123,8 @@ def test_the_chat_id_is_the_one_the_chat_list_serves(log, store, clock) -> None:
         (_row("temp", 1, memory_mode="temporary"), _slot()),
         (_row("switching", 1), _slot(_pending_memory_mode="incognito")),
         (_row("app-owned", 1, app="another-app"), _slot()),
+        # A chat an app made with chats:write (crew_api_app_chats): no line, the owner's none.
+        (_row("grant-chat", 1, app="local-grant:grt_AAAAAAAAAAAAAAAA"), _slot()),
         (_row("responses", 1), _slot(_dashboard_card_exempt=True)),
         (_row("channel", 1), _slot(channel_origin=True)),
         (_row("slack-born", 1, slack_origin_channel="C1"), _slot()),

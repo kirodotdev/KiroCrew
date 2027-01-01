@@ -23,6 +23,8 @@ import { useFrameLinkBridge } from '../hooks/useFrameLinkBridge'
 import { blockedLinkFor, type BlockedLink } from './blockedLinkRecords'
 import { useSilentLoadWatch } from '../hooks/useSilentLoadWatch'
 import { useNearViewport } from '../hooks/useNearViewport'
+import { useWidgetKit } from '../hooks/useWidgetKit'
+import { htmlUsesKit } from '../lib/widgetKit'
 import { offerWidgetAction } from '../lib/widgetAction'
 import { htmlNamesIcons, useWidgetIconInliner } from '../hooks/useWidgetIconInliner'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
@@ -202,10 +204,12 @@ function WidgetDocumentFrame({ html, title = 'Widget', slug, messageTs, slotKey,
   // Analyze widget complexity to decide rendering path. Cached per html content.
   const complexity = useMemo(() => analyzeWidgetComplexity(html), [html])
 
-  // A widget that names Lucide icons waits for the on-demand icon module, so
-  // its frame is built once, with the icons in it.
+  // A widget that names Lucide icons waits for the on-demand icon module, and a
+  // fragment with the `kc` root class waits for the kit chunk (lib/widgetKit.ts),
+  // so its frame is built once, with both in it.
   const icons = useWidgetIconInliner(useMemo(() => htmlNamesIcons(html), [html]))
-  const buildable = visible && icons.ready
+  const widgetKit = useWidgetKit(useMemo(() => htmlUsesKit(html), [html]))
+  const buildable = visible && icons.ready && widgetKit.ready
 
   const srcdoc = useMemo(
     () => buildable ? buildSrcdoc({
@@ -225,8 +229,9 @@ function WidgetDocumentFrame({ html, title = 'Widget', slug, messageTs, slotKey,
       // Answers the host's ping, so a reload onto the spent url is re-minted.
       aliveReply: true,
       inlineIcons: icons.inline,
+      widgetKit: widgetKit.kit,
     }) : '',
-    [html, themeVars, theme, buildable, complexity.needsProgressIndicator, policy, icons.inline],
+    [html, themeVars, theme, buildable, complexity.needsProgressIndicator, policy, icons.inline, widgetKit.kit],
   )
 
   // Blob URL — only created once the frame can be built
@@ -407,7 +412,7 @@ function WidgetDocumentFrame({ html, title = 'Widget', slug, messageTs, slotKey,
     <div
       ref={containerRef}
       data-fills-bubble=""
-      className={`group my-2 transition-colors ${expanded ? 'fixed inset-4 z-[100] flex flex-col rounded-xl border border-border bg-card overflow-hidden shadow-2xl' : ''}`}
+      className={`mc-md-chrome group my-2 transition-colors ${expanded ? 'fixed inset-4 z-[100] flex flex-col rounded-xl border border-border bg-card overflow-hidden shadow-2xl' : ''}`}
     >
       {!buildable ? (
         /* Skeleton — mirrors the visible layout (same header bar + a reserved

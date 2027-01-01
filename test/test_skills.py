@@ -704,8 +704,8 @@ class TestLazyLoadContext:
         """A skills dir of *n_shipped* shipped skills plus *n_user* cold user skills.
 
         Shipped is marked the way the builtin sync marks every copy it installs.
-        User skills are aged past the new-skill boost window and never used, so
-        rank alone puts every one of them last; each shipped skill carries
+        User skills carry an old modification time and no use, so rank alone
+        puts them after every used skill; each shipped skill carries
         *shipped_hits* hits, and *hot* (a shipped index) carries several more.
         """
         import os
@@ -754,7 +754,7 @@ class TestLazyLoadContext:
         # user skills are named, and shipped skills fill the remaining slots.
         loader = self._shipped_and_user(tmp_path, n_shipped=60, n_user=3, shipped_hits=0)
         names = self._pointer_names(loader)
-        assert names[:3] == ["zz-mine00", "zz-mine01", "zz-mine02"]
+        assert sorted(names[:3]) == ["zz-mine00", "zz-mine01", "zz-mine02"]
         assert len(names) == 8
         assert all(n.startswith("shipped") for n in names[3:])
 
@@ -767,6 +767,53 @@ class TestLazyLoadContext:
         assert len(names) == 8
         assert "shipped05" in names
         assert sum(n.startswith("zz-mine") for n in names) == 6
+
+    def test_a_skill_copied_with_its_old_file_times_ranks_as_new(self, tmp_path):
+        import os
+        import shutil
+        import time
+
+        stale = time.time() - 2 * _NEW_SKILL_BOOST_WINDOW_SECS
+        text = "---\nname: {0}\ndescription: d\n---\n# S\n"
+        source = tmp_path / "source"
+        for name in ("zz-new", "zz-shipped"):
+            _create_skill(source, name, text.format(name))
+            os.utime(source / name / "SKILL.md", (stale, stale))
+        skills_dir = tmp_path / "skills"
+        shutil.copytree(source, skills_dir)
+        (skills_dir / "zz-shipped" / ".builtin-skill-provenance").write_text("2:x")
+        loader = _settled(SkillsLoader(skills_path=skills_dir, install_builtins=False))
+        rows = {r["key"]: r for r in loader.list_skills()}
+
+        # The premise: the copy kept the old modification time.
+        assert loader._recency_boost(rows["zz-new"]["path"], rows["zz-new"]["fingerprint"]) == 0.0
+        assert loader._rank_key(rows["zz-new"]) > (0.0, stale)
+        # A sync re-copies shipped skills on an update; that does not make them new.
+        assert loader._rank_key(rows["zz-shipped"]) == (0.0, 0.0)
+
+    @pytest.mark.parametrize("mapping_root", ["", ":/mapped/root", ":C:\\mapped"])
+    def test_arrival_time_decides_only_inside_the_boost_window(self, tmp_path, mapping_root):
+        import os
+        import time
+
+        loader = self._make(tmp_path, n_on_demand=1)
+        row = loader.list_skills()[0]
+        now = time.time()
+        stale = now - 2 * _NEW_SKILL_BOOST_WINDOW_SECS
+        os.utime(row["path"], (stale, stale))
+
+        def rank(changed: float, modified: float = stale) -> tuple[float, float]:
+            stamps = f"{int(changed) * 10**9}:{int(modified) * 10**9}"
+            return loader._rank_key({**row, "fingerprint": f"1:2:{stamps}:9{mapping_root}"})
+
+        assert rank(now - 3600) == (0.0, float(int(now - 3600)))
+        assert rank(stale) == (0.0, 0.0)
+        # The later time wins, so two skills copied together rank together
+        # whatever modification times they brought.
+        assert rank(now - 3600, now - 6 * 86400) == rank(now - 3600)
+        # No fingerprint, or one that does not parse, gives no arrival time.
+        assert loader._rank_key({**row, "fingerprint": ""}) == (0.0, 0.0)
+        assert loader._rank_key({**row, "fingerprint": "1:2:x:y:9"}) == (0.0, 0.0)
 
     def test_user_first_order_is_quota_then_rank_then_user_tail(self, tmp_path):
         loader = self._make(tmp_path, n_on_demand=0)

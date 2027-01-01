@@ -917,6 +917,7 @@ class TestUsernsCapZeroVerdict:
         monkeypatch.setattr(
             "kiro_crew.sandbox_probe.is_wsl", functools.lru_cache(maxsize=1)(lambda: False)
         )
+        monkeypatch.setattr(sb, "is_docker_container", lambda: False)
 
         verdict = self._parent(monkeypatch, pipe_fds, *reports)
 

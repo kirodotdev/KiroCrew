@@ -1938,10 +1938,10 @@ jobs:
         run: |
           set -euo pipefail
           echo "::remove-matcher owner=python::"
-          # Worker count as in Backend Tests: one per 2.5 GiB after 2 GiB for
+          # Worker count as in Backend Tests: one per 3 GiB after 2 GiB for
           # the host, capped at the core count.
           mem_mib=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo)
-          by_mem=$(( (mem_mib - 2048) / 2560 ))
+          by_mem=$(( (mem_mib - 2048) / 3072 ))
           WORKERS=$(( $(nproc) < by_mem ? $(nproc) : by_mem ))
           [ "$WORKERS" -ge 1 ] || WORKERS=1
           echo "pytest workers: $WORKERS"
@@ -2240,15 +2240,15 @@ jobs:
           # An explicit worker count, like the macOS lane's `-n 2`, instead of the
           # xdist budget: that budget reserves 5 GiB a worker for a FULL-suite
           # collection (at 3 GiB it granted a file shard 4 of the fleet runner's 8 cores).
-          # Sized from the shards' own measurement instead: at 6 workers the
-          # heaviest shard (6) peaked at 14,695-15,101 of 15,738 MiB on pull
-          # requests (~2.3 GiB a worker), and with that little left the host
-          # stalled every worker at once and killed one. So one worker
-          # per 2.5 GiB after 2 GiB for the host, capped at the core count: 5 on
-          # the 15 GiB fleet runner, 4 on a 4-core hosted runner.
+          # Sized from the shards' own measurement instead: at 5 workers the
+          # heaviest shard (3) peaked at 14,837-15,219 of 15,738 MiB on pull
+          # requests (~2.6 GiB a worker), and with that little left the host
+          # stalled, or a worker was killed. So one worker per 3 GiB after
+          # 2 GiB for the host, capped at the core count: 4 on the 15 GiB fleet
+          # runner and on a 4-core hosted runner.
           # The step prints its peak memory after the run.
           mem_mib=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo)
-          by_mem=$(( (mem_mib - 2048) / 2560 ))
+          by_mem=$(( (mem_mib - 2048) / 3072 ))
           WORKERS=$(( $(nproc) < by_mem ? $(nproc) : by_mem ))
           [ "$WORKERS" -ge 1 ] || WORKERS=1
           echo "pytest workers: $WORKERS"
@@ -2549,6 +2549,12 @@ jobs:
     env:
       SHARD_COUNT: 8
       KIROCREW_TMP_RESIDUE_STRICT: "1"
+      # The C locale. On the CodeBuild Windows container every Git for Windows
+      # start spends ~85 ms in setlocale(LC_CTYPE, "") and ~430 ms when seven
+      # xdist workers start git at once; under C it takes ~8 ms. A full shard
+      # runs 26-32% faster with it (shard 7 1,872 -> 1,277 s, shard 4 1,840 ->
+      # 1,368 s, probe PR #63099). C.UTF-8 still costs ~23 ms.
+      LANG: C
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -3769,6 +3775,7 @@ jobs:
             test/test_pinned_order_real_sandbox.py \
             test/test_update_approval_real_sandbox.py \
             test/test_channel_host_state_real_sandbox.py \
+            test/test_channel_host_proof_real_sandbox.py \
             test/test_deployed_hosts_real_sandbox.py \
             test/test_md_notebook_real_sandbox.py \
             test/test_app_backend_secret_files_real_sandbox.py \
@@ -3776,6 +3783,7 @@ jobs:
             test/test_app_backend_spawns_real_sandbox_secret_files.py \
             test/test_sandbox_hidden_leaf_parent_pins.py \
             test/test_app_credential_mask_dirs.py \
+            test/test_app_update_keeps_data_in_place.py \
             test/test_session_record_directory_sealed.py \
             test/test_member_records_real_sandbox.py \
             test/test_seal_parent_pin_real_sandbox.py \
@@ -4306,6 +4314,38 @@ jobs:
           print(f"{len(cases)} real-adapter contract tests executed, none skipped: {names}")
           PY
 
+  # Crew against the REAL pinned KAS engine (test/test_kas_real_engine.py): the
+  # engine from its published, sha-pinned bundle, a placeholder sign-in, and a
+  # loopback fake for every service it calls, inside a network namespace that has
+  # only loopback. No account, no secret. Every backend pull request runs it, for
+  # the reason real-adapter-contract gives (any projection change can move what the
+  # engine does), and a pin bump always does, since it changes kas_pin.py. The steps
+  # live in .github/actions/kas-real-engine, shared with the nightly run.
+  kas-real-engine:
+    name: KAS Real Engine
+    needs: [changes, await-fast-gate, lint-gate]
+    if: ${{ !cancelled() && needs.lint-gate.result == 'success' && needs.changes.outputs.only_frontend != 'true' }}
+    # Hosted is the requirement, as for e2e-private-namespace: the network block is
+    # an unprivileged user namespace, which the CodeBuild container refuses.
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            setup.cfg
+      - name: Install dependencies
+        run: uv pip install --system -e "." --group dev
+      - uses: ./.github/actions/kas-real-engine
+
   coverage-combine:
     name: Coverage Combine
     needs: [backend-test, backend-test-ipv6, backend-test-kernel-lock-owner, changes]
@@ -4371,7 +4411,7 @@ jobs:
       # the version range is the one setup.cfg declares and Coverage Gate
       # installs.
       - name: Install coverage
-        run: uv pip install --system coverage==7.10.6 'defusedxml>=0.7,<1'
+        run: uv pip install --system coverage==7.18.0 'defusedxml>=0.7,<1'
 
       - name: Download shard coverage data
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -5316,6 +5356,8 @@ jobs:
   # gateway-stop.test.js holds the Windows-only check that a SIGTERM-ignoring
   # gateway child is gone once stopGatewayGracefully resolves; no other job
   # runs that case.
+  # wedge-tree-kill.test.js ends a real gateway and its child through the quit
+  # stop; it needs only the stdlib.
   # pyspy-dump.test.js pins the Windows branch of the py-spy lookup (bare PATH
   # name, no folder probed); it needs only the stdlib.
   electron-test-windows:
@@ -5339,7 +5381,7 @@ jobs:
 
       - name: Windows port-identity tests
         working-directory: website/electron
-        run: node --test test/windows-port.test.js test/windows-port-junction.test.js test/windows-port-real-junction.test.js test/find-bin-real-ssh.test.js test/managed-exec-real-tree.test.js test/gateway-stop.test.js test/pyspy-dump.test.js
+        run: node --test test/windows-port.test.js test/windows-port-junction.test.js test/windows-port-real-junction.test.js test/find-bin-real-ssh.test.js test/managed-exec-real-tree.test.js test/gateway-stop.test.js test/wedge-tree-kill.test.js test/pyspy-dump.test.js
 
   frontend-test:
     name: Frontend Tests

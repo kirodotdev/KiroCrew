@@ -1,5 +1,6 @@
 # `kirocrew token` prints its URL lines last, after the gateway id line
 
+Summary: `kirocrew token` prints its URL lines last, after the stderr line that names the gateway id (supersedes, in part, the 2026-12-03 entry on the short gateway id: only the order of these lines).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-29
 Supersedes: 2026-12-03-the-cli-and-the-sign-in-refusal-name-the-gateway-by-a-short-id.md (in part: only "on stderr after its URL lines")

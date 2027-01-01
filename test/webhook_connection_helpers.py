@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import os
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_runner_coverage_helpers import _complete, _quiet_sel, _runner_state
+from local_asyncio_helpers import asyncio_with_sleep
 from real_data_home import refuse_real_home
 from webhooks_api_helpers import wired_fixture  # noqa: F401 - the fixture ``desk`` builds on
 
@@ -232,6 +234,10 @@ def add_bot(name: str, **fields: Any) -> None:
 @pytest_asyncio.fixture(name="desk")
 async def desk_fixture(tmp_path, monkeypatch, wired):  # noqa: F811 - the fixture's name
     monkeypatch.setattr(cron, "_sel", lambda: MagicMock())
+    # One queued turn costs several fsyncs (transcript saves, event log appends), so a
+    # stalled runner disk outlasts any wait on that turn. No ``desk`` test is about
+    # durability.
+    monkeypatch.setattr(os, "fsync", lambda _fd: None)
     desk = Desk(tmp_path)
     with _quiet_sel():
         async with TestClient(TestServer(desk.app())) as client:
@@ -249,10 +255,26 @@ def stored(token_id: str) -> dict[str, Any]:
 
 
 def retry_at_once(monkeypatch) -> None:
-    """A chat whose webhook messages cannot be read is tried again with no pause, and
-    for as long as the test waits."""
+    """A chat whose webhook messages cannot be read is tried again as soon as it runs no
+    turn, and for as long as the test waits.
+
+    A try while the chat runs a turn starts nothing, so each pause awaits the running
+    turns of the chats being tried: the loop idles while that turn's work runs on
+    worker threads, and does not spin beside it.
+    """
     from kiro_crew.dashboard import webhook_queue
+
+    async def after_running_turns(_seconds: float) -> None:
+        turns = {
+            slot.task
+            for slot in webhook_queue._retrying
+            if slot.task is not None and not slot.task.done()
+        }
+        if turns:
+            await asyncio.wait(turns)
+        await asyncio.sleep(0)
 
     monkeypatch.setattr(
         webhook_queue, "RETRY_SECONDS", itertools.repeat(0)
-    )  # flake-ok: no pause and no end, so it bounds nothing
+    )  # flake-ok: no end; each pause is after_running_turns, which awaits the work
+    monkeypatch.setattr(webhook_queue, "asyncio", asyncio_with_sleep(after_running_turns))

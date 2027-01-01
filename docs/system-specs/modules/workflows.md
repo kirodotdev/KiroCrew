@@ -62,6 +62,8 @@ agent_exec, agent_pool, preview, budget_watch   (leaves: no sibling imports, or 
 library                         (definition persistence; may import store, validate)
 update_from_run                 (run-to-revision update; may import library, validate, registry;
                                  handed the service, never imports it)
+guarded_remove                  (a save card's Undo: the remove under the definition lock;
+                                 handed the service, imports it for typing only)
     ↑
 context      (may import: __init__, validate)
     ↑
@@ -1224,7 +1226,8 @@ delivery into another live session. Every allow or deny decision at these
 authorization gates is SEL-audited.
 
 An agent may PROPOSE a save, never perform one. The `workflow.save` and
-`workflow.update` change-card kinds (`change_card_catalog_kinds.py`, raised with
+`workflow.update` change-card kinds (`change_card_catalog_kinds.py`, their checks in
+`change_card_catalog_params.py`, raised with
 the guide server's `propose_change`) carry a Python script of at most
 `WORKFLOW_SOURCE_MAX` bytes once JSON-encoded, the way the card store counts a
 record, so a script at the cap still fits one card with its copies and diff. The
@@ -1321,8 +1324,17 @@ card hook (`HOOKED_ROUTES`), so the owner-dashboard gates above are unchanged an
 the definition is written under the owner's identity. An update's step targets the
 definition id and sends the previewed revision as `expected_revision`; a save made
 in between is refused (`changed_since_preview`, or the route's own 409). Declining
-writes nothing. Neither card offers Undo: the library has no delete, and an update
-keeps every earlier revision in `revisions`. Only the main assistant's own
+writes nothing. A save card's Undo removes the workflow it saved, through the
+Workflows tab's own `DELETE /api/workflows/definitions/{ref}` (hooked for it, no
+memory line) addressed by the id the save returned with `expected_id`, and only at
+the revision it saved: the Undo step arms that revision's fingerprint (id, revision,
+content hash and `apps_allowed_revision`, so letting apps run it is an edit too;
+`undo_identity_guard.workflow_fingerprint`) and
+`workflows/guarded_remove.py` compares it with the live record under the
+definition lock the tombstone is written under, so a revision saved since is kept
+and the route answers `409 changed_since_apply`. An update card offers no Undo:
+going back is a save of the earlier revision, and every revision stays in
+`revisions`. Only the main assistant's own
 dashboard chat may propose one: the shared card caller check already refuses
 sub-agents, scheduled and app sessions, channel turns and turns the user did not
 send, and the propose route also refuses a Bot's thread and its workers
@@ -1461,7 +1473,8 @@ that still returns it. `save_definition` checks `derived_from` against that read
 so drafts and runs adapted from a removed workflow keep saving and a
 completed run's provenance keeps resolving. Lineage names a parent by id and
 revision, never by slug. Removal is a human action only: the owner-only dashboard
-route below is the single entry point, and no agent tool, MCP tool or CLI command
+route below is the single entry point (a save card's Undo is the owner's press
+on that route), and no agent tool, MCP tool or CLI command
 can remove a saved workflow, for the same reason agents cannot write the library
 directory. Restoring a removed workflow is not offered; the tombstone keeps that
 possible later.
@@ -1798,7 +1811,21 @@ never spawns `kiro-cli` in tests. Two production adapters:
   step session's `channel_spec_hooks.SessionSpecGate`, which asks the step agent's
   own spec `preToolUse` hooks first on each permission request of a session that
   reports Crew firing them, so their exit 2 refuses the call before the automatic
-  approval. With `hooks.fail_closed_unattended` on (off by default), both also pass
+  approval. Both also fire the other hook events through
+  `workflows.step_hooks.open_step_hooks` (the Hooks page's hooks and the step agent's
+  own spec hooks, as a chat turn does): `AgentSpawn` on a new session and
+  `UserPromptSubmit` with the step's prompt before it is sent, `PostToolUse` on each
+  call's result, `Stop` with the reply once the turn has landed. Each fire runs inside
+  `hook_event_governance.governed_as(agent, app)` for the agent the session runs then
+  and the run's app, so the hook runner's per-hook checks (`capabilities.script_hooks`,
+  its `events`, `hooks` and `commands` lists) ask as on any other fire
+  (`deciding_agents`: the surface, or for a sealed user spec's hook its agent's task
+  profile alone), then the profile bound to that agent, the one bound to that app and
+  the surface profile of the session that launched the run (the worker key names no
+  surface), each where it names the row (`hook_event_governance.governed_asks`); any
+  refusal refuses, so these only narrow; the launching surface is not asked where a
+  sealed user spec's task profile decides alone. A step's folder- and bot-scoped hooks
+  match the launching chat's folder and bot (`hook_scope._scope_lookup`). With `hooks.fail_closed_unattended` on (off by default), both also pass
   `unattended=True` (`unattended_fail_closed.unattended_kwargs`, read on each step),
   so a governance evaluation that raises refuses the step's call, as on a cron turn
   ([governance](governance.md), "Unattended turns at the PreToolUse gate"). Both pass
@@ -1953,6 +1980,8 @@ never spawns `kiro-cli` in tests. Two production adapters:
   and fewer than `KAS_SHARED_NODES_PER_PARENT` (8) steps sit on it. Otherwise, and
   whenever the shared open raises or `open_task_session` takes its own dedicated
   path, the step gets the `get_or_create` start above with every argument it had.
+  The same holds when the chat no longer answers for that runtime once the open
+  returns (the account check the open runs can flag or replace the chat).
   A shared step's session is always destroyed at its end on the cold path, and at
   `shutdown` on the pool. Covered by `test/test_workflows_shared_nodes.py` and the
   opt-in live lane `test/test_workflows_shared_nodes_real.py`.
@@ -2061,10 +2090,13 @@ caller class:
 - **A start the model asks for** (an `X-Internal-Secret` caller on the four launch
   routes: the `workflow_run` and `workflow_rerun_subtree` tools) is held to the
   sub-agent spawn ladder while the gateway's approval mode
-  (`DashboardState.gateway_approval_mode`: `--approval`, else
-  `agent.approval_mode`, which `service_boot` passes to `start_dashboard` and
-  `start_api_server`; each sets it on its state as soon as it builds it, before its
-  runner serves a request) is `interactive` or `reads`
+  (`DashboardState.gateway_approval_mode` holds the `--approval` flag, which
+  `service_boot` passes to `start_dashboard` and `start_api_server`; each sets it on
+  its state as soon as it builds it, before its runner serves a request; with no flag
+  the start reads `agent.approval_mode` live through
+  `approval_mode_live.configured_approval_mode`, keeping the boot copy
+  `DashboardState.boot_config` while the `agent` section is degraded, as every
+  reader of the mode does) is `interactive` or `reads`
   (`dashboard/handlers/workflow_start_ask.model_start_refusal`). It runs after the
   route's body, memory-scope and folder checks and before admission reserves
   capacity. The rungs are `subagent_manager/admission/start_rungs.admitting_rung`,
@@ -2354,7 +2386,9 @@ transcript. A tool's output is not kept.
 Every attempt the stream carries stays, in order (a `schema=` re-ask, a transient
 retry, a dependency re-run), and the first reply or reasoning chunk after an attempt
 ends (`close()`) opens an entry of its own, so a re-ask's reply never reads as the
-end of the rejected one. Memory only, in one table keyed by (run id, call id): a
+end of the rejected one. So do the first chunk after a model fallback or a completion
+(a timed-out prompt's continuation) and the CLI's notice of an interrupted tool: a steering
+note cut before them does not take them in. Memory only, in one table keyed by (run id, call id): a
 transcript joins at its first entry, so a call still queued for a slot holds no room;
 the table keeps `MAX_STEPS` (100) across all runs, each to its latest
 `MAX_CHARS` (50,000, a sub-agent's `STREAMING_TEXT_MAX_CHARS`; each entry counts one
@@ -2565,7 +2599,12 @@ graph, the source panel and the Runs list. They read only the core run registry
 render them whether or not the app is installed. The app's own UI is the
 `/workflows` page in `website/src/apps/workflows/` (the Author view over its
 backend, plus the core Runs list), reached from core only through its
-`builtinRegistry.ts` row; `workflowsBoundary.test.ts` pins that.
+`builtinRegistry.ts` row; `workflowsBoundary.test.ts` pins that. The client of
+Kiro Agent's own workflow engine (`agent.kas_workflows`) is core for the same
+reason: `website/src/components/workflows/kas/` holds its run model, query
+hooks, launch helper and rewind guard, which call `/api/workflows/kas/*` and the
+chat routes and never the app's backend, and the views drawn on them, which
+Customize and the Projects page render.
 
 `/examples` serves the scripts in [`examples/workflows/`](examples/workflows/),
 which `server.py::_examples_dir()` locates by walking up from the module toward the

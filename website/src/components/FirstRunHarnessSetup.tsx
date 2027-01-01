@@ -28,7 +28,7 @@ import {
   notReadyReason,
   sandboxOffFor,
 } from './KiroPrerequisiteGate'
-import { AgentNotReadyDetail, AgentStatusBadge, HarnessPickerList, harnessList, RecheckStillMissing } from './agentHarness'
+import { agentInstalledLine, AgentNotReadyDetail, AgentStatusBadge, HarnessPickerList, harnessList, RecheckStillMissing } from './agentHarness'
 import { useConfigSchemaQuery } from './settingRef/useConfigSchema'
 import { Btn, IconButton, SendBtn } from './ui'
 import { LookingGhost } from '../assets/onboarding/LookingGhost'
@@ -517,9 +517,10 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
                 sandboxOff={sandboxOffFor(status, b)}
               />
             ),
-            // Only a blocking state gets a detail; the harness's own sign-in
-            // sentence waits for the ready screen, where it is the next step.
-            detail: reason ? <><AgentNotReadyDetail reason={reason} name={list.nameOf(id)} probe={b} sandboxRemedy={status?.sandbox_remedy} wslDistro={status?.wsl_distro_name} sandboxFixCommand={status?.sandbox_fix_command} />{checkAgain}</> : undefined,
+            // Only a blocking state or an unreadable release gets a detail; the harness's
+            // own sign-in sentence waits for the ready screen, where it is the next step.
+            detail: reason ? <><AgentNotReadyDetail reason={reason} name={list.nameOf(id)} probe={b} sandboxRemedy={status?.sandbox_remedy} wslDistro={status?.wsl_distro_name} sandboxFixCommand={status?.sandbox_fix_command} />{checkAgain}</>
+              : b.required_version ? <p className="text-[13px] leading-relaxed text-text">{agentInstalledLine(list.nameOf(id), b)}</p> : undefined,
           }
         }}
       />

@@ -20,7 +20,7 @@ describe('an answered decision card in the chat', () => {
     const card = screen.getByRole('group', { name: 'Ship it?' })
     expect(card).toHaveTextContent('All green.')
     expect(card).toHaveTextContent('Checked at noon.')
-    expect([...card.querySelectorAll('li')].map(e => e.textContent)).toEqual(['ShipRecommended', 'WaitChosen'])
+    expect([...card.querySelectorAll('li')].map(e => e.textContent)).toEqual(['Ship', 'WaitChosen'])
     expect(card.querySelector('[data-chosen]')).toHaveTextContent('Wait')
     expect(card.querySelector('[role=radio], [data-decision-send]')).toBeNull()
     expect(screen.queryByText(LINE)).toBeNull()
@@ -45,7 +45,7 @@ describe('an answered decision card in the chat', () => {
       row({ decisionCardId: 'c1', decisionCardFace: DRAWN })
       expect(screen.getByTestId('decision-card-big')).toHaveTextContent(/Failed runs a day.*120.*4/)
       expect(screen.getByRole('rowheader', { name: 'Retries' }).closest('tr')).toHaveTextContent('Retries13')
-      expect([...document.querySelectorAll('li')].map(e => e.textContent)).toEqual(['ShipRecommendedIt is live today.', 'WaitChosenNothing changes.'])
+      expect([...document.querySelectorAll('li')].map(e => e.textContent)).toEqual(['ShipIt is live today.','WaitChosenNothing changes.'])
       expect(document.querySelector('li[data-chosen]')).toHaveTextContent('Wait')
       // When it was checked stands at the top, once.
       expect(screen.getByTestId('decision-card-checked')).toHaveTextContent('Checked 09:40')
@@ -72,7 +72,7 @@ describe('an answered decision card in the chat', () => {
 
   it('shows a reply the owner typed as text under the answers, none of which is marked', () => {
     row({ decisionCardId: 'c1', decisionCardFace: { ...FACE, chosen: '_typed', reply: 'Only to <b>Ann</b>.\nThen all.' } })
-    expect([...document.querySelectorAll('li')].map(e => e.textContent)).toEqual(['ShipRecommended', 'Wait'])
+    expect([...document.querySelectorAll('li')].map(e => e.textContent)).toEqual(['Ship', 'Wait'])
     expect(document.querySelector('li[data-chosen]')).toBeNull()
     const reply = screen.getByTestId('decision-card-reply')
     expect(reply).toHaveTextContent('Your reply')
@@ -132,7 +132,7 @@ describe('an answered decision card in the chat', () => {
       expect(within(card).getByTestId('decision-card-art')).toHaveAttribute('src', expect.stringMatching(/^data:image\/svg\+xml/))
       expect(await within(card).findByTitle('Ship it?')).toHaveAttribute('src', expect.stringContaining('/sandbox-doc/x'))
       const answers = [...card.querySelectorAll('li')]
-      expect(answers.map(e => e.textContent)).toEqual(['RecommendedShipsmall', 'WaitChosenlarge'])
+      expect(answers.map(e => e.textContent)).toEqual(['Shipsmall','WaitChosenlarge'])
       expect(answers.map(e => e.querySelector('img')!.getAttribute('src'))).toEqual(Object.values(DESIGNED.media.pictures))
       expect(answers[1]).toHaveAttribute('data-chosen')
     })

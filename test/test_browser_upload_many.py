@@ -90,8 +90,8 @@ def test_several_files_on_a_single_input_are_refused_before_any_file_is_read(
     assert not (fake.tmp / "uploads").exists() and audits == []
 
 
-@pytest.mark.parametrize("path", [[], ["/a"] * 11, None])
-def test_a_path_list_must_hold_one_to_ten(fake: FakeBrowser, path: Any) -> None:
+@pytest.mark.parametrize("path", [[], ["/a"] * 101, None])
+def test_a_path_list_must_hold_one_to_a_hundred(fake: FakeBrowser, path: Any) -> None:
     assert _upload(fake, {"path": path})["code"] == "bad_path"
 
 

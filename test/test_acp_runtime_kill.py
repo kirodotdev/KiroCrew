@@ -17,7 +17,7 @@ import sys
 import threading
 from collections import deque
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -346,6 +346,77 @@ async def test_kill_ends_a_member_that_joins_the_group_after_the_sigterm(monkeyp
     assert tree == [rt.platform_compat.SIGTERM]
     assert spawn_group == [(54321, rt.platform_compat.SIGKILL, "inst-abc")]
     runtime_group.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("root", ["ends", "holds-its-pipes", "was-gone"])
+@pytest.mark.parametrize("stays", [False, True], ids=["reaped", "stays"])
+async def test_kill_waits_until_a_member_it_ended_is_reaped(monkeypatch, root: str, stays: bool):
+    """Until then its number still reads as alive. One that stays is no confirmed end and gets
+    a record, also when no scan had listed it. The root ends on the SIGTERM, or it does and the
+    member keeps its pipes open until the SIGKILL, or it was gone before the kill."""
+    from kiro_crew.acp import runtime_tree_kill
+
+    r = _bare_runtime()
+    held, sigkill = root == "holds-its-pipes", rt.platform_compat.SIGKILL
+    monkeypatch.setattr(rt.AcpRuntime, "_KILL_TERM_TIMEOUT", 0.0 if held else 0.01)
+    monkeypatch.setattr(
+        rt.AcpRuntime, "_KILL_REAP_TIMEOUT", 0.01 if stays else FALLBACK_TIMEOUT_SECS
+    )
+    monkeypatch.setattr(rt.platform_compat, "IS_POSIX", True)
+    identity = "someone-else" if root == "was-gone" else "root-start"
+    monkeypatch.setattr(rt.platform_compat, "get_process_start_id", lambda _pid: identity)
+    reads_to_go: list[int] = []  # filled by the SIGKILL: how long the group still reads as there
+    member = {777: "s777"}
+
+    async def _exits_on_the_sigterm() -> int:
+        r._process.returncode = -15
+        return -15
+
+    def _group_there(_pgid: int) -> bool:
+        return stays or not reads_to_go or bool(reads_to_go.pop())
+
+    def _signalled(sig: int) -> dict[int, str]:
+        if sig == sigkill and not reads_to_go:
+            reads_to_go.extend([0, 1, 1])
+        return dict(member)
+
+    def _spawn_group(_pgid: int, sig: int, _instance: str, **_kw: object):
+        # One that the first SIGKILL ended is no live member any more, unless it stays.
+        gone = held and not stays
+        return ({}, {}) if gone else (_signalled(sig), dict(member))
+
+    r._process.wait = _exits_on_the_sigterm
+    r._child_pids = {} if stays else {777: MagicMock()}
+    recorded: list[object] = []
+    monkeypatch.setattr(
+        runtime_tree_kill, "_track_child_pids", lambda *a: recorded.append(a), raising=False
+    )
+    monkeypatch.setattr(
+        rt.platform_compat, "kill_process_tree_pinned", lambda _p, _s, sig: bool(_signalled(sig))
+    )
+    monkeypatch.setattr(
+        rt, "_signal_orphaned_runtime_group", lambda _p, sig, _i, **_kw: _signalled(sig)
+    )
+    monkeypatch.setattr(rt.platform_compat, "pgroup_exists", _group_there)
+    monkeypatch.setattr(rt.platform_compat, "pid_exists", lambda _pid: False)
+    monkeypatch.setattr(rt, "_untrack_pid", lambda _pid: None)
+    monkeypatch.setattr(rt, "_untrack_session_pid", lambda _pid: None)
+    monkeypatch.setattr(rt, "signal_orphaned_spawn_group", _spawn_group, raising=False)
+    left: list[int] = []
+
+    def _prune(saved: dict[int, object]) -> list[int]:
+        left.append(len(reads_to_go))
+        return [777] if stays else []
+
+    monkeypatch.setattr(rt, "_prune_dead_descendants", _prune)
+
+    await r.kill()
+
+    assert stays or left == [0]
+    assert r._process_tree_confirmed_dead is not stays
+    assert r._unreaped_pids == ((777,) if stays else ())
+    assert recorded == ([(member, 54321)] if stays else [])
 
 
 @pytest.mark.asyncio
@@ -704,6 +775,38 @@ async def test_kill_cancelled_inside_the_grace_still_escalates(monkeypatch):
         await r.kill()
 
     assert signalled == [rt.platform_compat.SIGTERM, rt.platform_compat.SIGKILL]
+
+
+@pytest.mark.asyncio
+async def test_a_member_whose_signal_was_refused_is_no_confirmed_end(monkeypatch):
+    """The signal reached nobody, so only a second read of the group names the member."""
+    from kiro_crew.acp import runtime_tree_kill
+
+    r = _bare_runtime()
+    r._child_pids = {}
+    r._process.wait = AsyncMock(return_value=-9)
+    r._process.returncode = -9
+    monkeypatch.setattr(rt.AcpRuntime, "_KILL_TERM_TIMEOUT", 0.01)
+    monkeypatch.setattr(rt.platform_compat, "IS_POSIX", True)
+    monkeypatch.setattr(rt.platform_compat, "get_process_start_id", lambda _pid: "someone-else")
+    monkeypatch.setattr(rt.platform_compat, "pid_exists", lambda _pid: False)
+    monkeypatch.setattr(rt, "_signal_orphaned_runtime_group", lambda *_a, **_kw: {})
+    monkeypatch.setattr(
+        runtime_tree_kill,
+        "_marked_group_members",
+        lambda pgid, instance: {777: "s777"} if (pgid, instance) == (54321, "inst-abc") else {},
+        raising=False,
+    )
+    monkeypatch.setattr(rt, "_untrack_pid", lambda _pid: None)
+    monkeypatch.setattr(rt, "_untrack_session_pid", lambda _pid: None)
+    monkeypatch.setattr(rt, "_prune_dead_descendants", list)
+    recorded: list[object] = []
+    monkeypatch.setattr(runtime_tree_kill, "_track_child_pids", lambda *a: recorded.append(a))
+
+    await r.kill()
+
+    assert recorded == [({777: "s777"}, 54321)]
+    assert not r._process_tree_confirmed_dead and r._unreaped_pids == (777,)
 
 
 @pytest.mark.asyncio

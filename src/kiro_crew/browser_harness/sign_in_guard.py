@@ -468,6 +468,9 @@ class SignInGuard:
         request_id = event.get("requestId")
         if not isinstance(request_id, str):
             return
+        if self._bare(target_id):
+            await self._continue(session_id, request_id)
+            return
         main = event.get("frameId") == target_id
         if main and event.get("resourceType") == "Document":
             # Remembered before any answer: the request a redirect leads to then knows
@@ -1236,6 +1239,9 @@ class SignInGuard:
             target_id = self.relay.opener_of(target_id)
         return False
 
+    def _bare(self, target_id: str) -> bool:
+        return self.relay.context_of(target_id) in getattr(self.relay, "bare_contexts", ())
+
     def _allowed(self, host: str) -> bool:
         """May *host* be signed at all: a host, and not a sign-in host."""
         return bool(host) and host not in self.hosts
@@ -1255,12 +1261,12 @@ class SignInGuard:
         if await self.browse_denied(keys):
             return False
         if self.settings_of is None:
-            return True
+            return not self._bare(target_id)
         try:
             now = await asyncio.to_thread(self.settings_of, self.provider)
         except Exception:  # noqa: BLE001 - settings that cannot be read allow nothing
             return False
-        return bool(now.enabled)
+        return bool(now.enabled) and not self._bare(target_id)
 
     async def _ask(
         self,
@@ -1334,6 +1340,8 @@ class SignInGuard:
         """Set *cookies* into *context*, then read them back by name and host."""
         # Remembered BEFORE the write: a stop that cancels it mid-reply still deletes
         # and purges whatever landed.
+        if context in getattr(self.relay, "bare_contexts", ()):
+            return False
         self.placed._record(context, cookies, {})
         landed = await credentials._set_cookies(self.relay, cookies, context)
         if len(landed) != len(cookies):

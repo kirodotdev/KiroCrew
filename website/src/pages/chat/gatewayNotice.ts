@@ -163,6 +163,8 @@ const NOTICE_FAMILIES = {
   signed_in_refused: { role: 'error', card: 'error' },
   sign_in_not_renewed: { role: 'error', card: 'error' },
   kiro_profile_gone: { role: 'error', card: 'error' },
+  kiro_no_answer: { role: 'error', card: 'error' },
+  mcp_settings_unread: { role: 'error', card: 'error' },
   windows_spawn_blocked: { role: 'error', card: 'error' },
   install_removed: { role: 'error', card: 'error' },
   tools_not_ready: { role: 'error', card: 'error' },
@@ -304,6 +306,8 @@ const COPY_KEY = {
   signed_in_refused: 'pages.chat.gatewayNotice.signed_in_refused',
   sign_in_not_renewed: 'pages.chat.gatewayNotice.sign_in_not_renewed',
   kiro_profile_gone: 'pages.chat.gatewayNotice.kiro_profile_gone',
+  kiro_no_answer: 'pages.chat.gatewayNotice.kiro_no_answer',
+  mcp_settings_unread: 'pages.chat.gatewayNotice.mcp_settings_unread',
   windows_spawn_blocked: 'pages.chat.gatewayNotice.windows_spawn_blocked',
   install_removed: 'pages.chat.gatewayNotice.install_removed',
   tools_not_ready: 'pages.chat.gatewayNotice.tools_not_ready',
@@ -343,6 +347,8 @@ const RESUME_KEY = {
   tool_stalled_give_up: 'pages.chat.errorCard.retry_tool_stalled',
   tools_not_ready: 'pages.chat.errorCard.retry_tools_not_ready',
   kiro_profile_gone: 'pages.chat.errorCard.retry_kiro_profile_gone',
+  kiro_no_answer: 'pages.chat.errorCard.retry_kiro_no_answer',
+  mcp_settings_unread: 'pages.chat.errorCard.retry_mcp_settings_unread',
 } as const satisfies Partial<Record<GatewayNoticeToken, string>>
 
 const RESTORED_KEY = 'pages.chat.transientNotice.restored'
@@ -380,6 +386,8 @@ const RECOVERED_KEY = {
   turn_stalled_give_up: 'pages.chat.gatewayNotice.turn_stalled_recovered',
   tool_stalled_give_up: 'pages.chat.gatewayNotice.tool_stalled_recovered',
   tools_not_ready: 'pages.chat.gatewayNotice.tools_not_ready_recovered',
+  kiro_no_answer: 'pages.chat.gatewayNotice.kiro_no_answer_recovered',
+  mcp_settings_unread: 'pages.chat.gatewayNotice.mcp_settings_unread_recovered',
   sign_in_not_renewed: 'pages.chat.gatewayNotice.sign_in_not_renewed_recovered',
   organization_blocked: 'pages.chat.gatewayNotice.organization_blocked_recovered',
 } as const satisfies Partial<Record<GatewayNoticeToken, string>>

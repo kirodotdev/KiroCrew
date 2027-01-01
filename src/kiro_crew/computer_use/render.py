@@ -710,8 +710,9 @@ def describe_record(rec: ElementRec) -> str:
         label += f"/{clip_alone(rec.subrole, ROLE_LIMIT)}"
     if rec.secure:
         return f"{label} {SECURE_PLACEHOLDER}"
-    if rec.title:
-        return f'{label} "{clip_alone(rec.title, DESCRIBE_TITLE_LIMIT)}"'
+    title = rec.title.strip() or (rec.value if rec.described else "")
+    if title := rec.value if rec.iconic else title:
+        return f'{label} "{clip_alone(title, DESCRIBE_TITLE_LIMIT)}"'
     return label
 
 
@@ -749,6 +750,9 @@ def record_words(rec: ElementRec, *, text_limit: int) -> str:
 def _render_record(rec: ElementRec, *, text_limit: int, most: int = 0) -> str:
     """One tree line: ``<indent><index> <role> "<title>" [<actions>] <traits> <frame>``.
 
+    A switch, a check box and a radio button say ``on``, ``off`` or ``mixed`` ahead of the
+    traits, when the record has their state (``ElementRec.on_state``).
+
     A line longer than *most*, when that is set, loses the end of its texts, and what
     stands after them too when that alone is more than half of it.
 
@@ -775,8 +779,11 @@ def _render_record(rec: ElementRec, *, text_limit: int, most: int = 0) -> str:
         end += f" [{', '.join(listed)}]"
     if not rec.enabled:
         end += " (disabled)"
-    if rec.traits:
-        end += f" ({', '.join(rec.traits)})"
+    # A tab that is not selected needs no word, as a row does not.
+    state = rec.on_state
+    words = (*((state,) if rec.on or state in ("off", "mixed") else ()), *rec.traits)
+    if words:
+        end += f" ({', '.join(dict.fromkeys(words))})"
     if rec.focused:
         # Marked inline rather than only in the trailing summary line: the summary
         # says WHICH element has focus, this says "this one" at the point the model

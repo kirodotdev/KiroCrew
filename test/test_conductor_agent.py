@@ -488,6 +488,8 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         )
         assert "keep only the entries whose item is currently `status: done`" in ref
         assert "Never pipe the unfiltered document" in ref
+        assert "(no `compact`, `item_id`, `state` or `since`)" in ref
+        assert "Keep an entry only when a row in that read has its `item_id`" in ref
 
     def test_prompt_and_skill_settle_a_pass_with_one_write(self, tmp_path, monkeypatch):
         """A pass is recorded and closed by one ``close`` that carries the verdict,

@@ -1,5 +1,6 @@
 # A shell deny with an alternation inside a group, a `$` assertion or a named group is judged per command
 
+Summary: A `shell.deniedCommands` regex with an alternation inside a group, a `$` assertion before its end or a named group is judged per command when it writes no redirect, separator or substitution character: it refuses a command only when it matches one of the command's pieces, and on a Bot's worker holds a command that is not read-only for a person's answer when it may match it whole or by a leading piece or the gate cannot read it, while a top-level alternation and an entry writing such a character still hold every such command (supersedes, in part, the 2026-11-13 entry for which deny shapes count as judged).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-15
 Supersedes: 2026-11-13-a-bots-worker-carries-the-agents-tool-grants.md (in part: which `shell.deniedCommands` entries count as ones that "cannot be enforced exactly", and its option not chosen "teach Kiro Crew's command reader regex alternation so those denies are refused outright", which this entry takes; every other part of that entry stands, including that while an entry Kiro Crew cannot judge is carried, a shell command that is not read-only never runs on that worker without a person's answer)

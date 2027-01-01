@@ -368,7 +368,7 @@ def _holds_exactly(path: Path, data: bytes) -> bool:
 
 #: The version a refused launch carries. ``secrets.token_hex`` only yields hex, so
 #: no written snapshot can ever be named with it, and the launcher refuses it.
-_UNWRITTEN_VERSION = "unwritten"
+UNWRITTEN_VERSION = "unwritten"
 
 
 def _shim_entry(
@@ -458,7 +458,7 @@ def relay_withheld_env(
             exc_info=True,
         )
         return (
-            _shim_entry(projected, session_key, agent_id, server, _UNWRITTEN_VERSION),
+            _shim_entry(projected, session_key, agent_id, server, UNWRITTEN_VERSION),
             False,
             False,
         )
@@ -650,7 +650,7 @@ def relay_withheld_headers(
             server,
             exc_info=True,
         )
-        return _shim_entry(stdio, session_key, agent_id, server, _UNWRITTEN_VERSION), False
+        return _shim_entry(stdio, session_key, agent_id, server, UNWRITTEN_VERSION), False
     return _shim_entry(stdio, SHARED_SESSION, agent_id, server, version), True
 
 
@@ -906,7 +906,7 @@ def relay_crew_connection(
             server,
             exc_info=True,
         )
-        return _shim_entry(stdio, session_key, agent_id, server, _UNWRITTEN_VERSION)
+        return _shim_entry(stdio, session_key, agent_id, server, UNWRITTEN_VERSION)
     name = snapshot_name(session_key, agent_id, server, version)
     if not crew_oauth_proxy.register_bridge(
         version=version,
@@ -925,7 +925,7 @@ def relay_crew_connection(
             server,
         )
         _remove([snapshot_dir(BRIDGE_LEAF) / name])
-        return _shim_entry(stdio, session_key, agent_id, server, _UNWRITTEN_VERSION)
+        return _shim_entry(stdio, session_key, agent_id, server, UNWRITTEN_VERSION)
     return _shim_entry(stdio, session_key, agent_id, server, version)
 
 

@@ -261,6 +261,12 @@ const EXPECTED: Record<string, string[]> = {
 // The service worker answers the shell from its cache, around this spec's routes.
 test.use({ serviceWorkers: 'block' })
 
+test.afterEach(async ({ context }) => {
+  // A document still inside the probe's route.fetch when the test ends throws once
+  // the context closes; drop the handlers so it cannot fail the test.
+  await context.unrouteAll({ behavior: 'ignoreErrors' })
+})
+
 test('the shell runs under the strict script policy', async ({ page }) => {
   const seen = await probe(page.context())
   await page.goto('/')
@@ -302,6 +308,8 @@ test('the sign-in page runs under the strict script policy', async ({ browser })
     await page.getByRole('button', { name: 'Connect' }).click()
     await expect(page).toHaveURL(/[?&]token=probe-token\b/)
   } finally {
+    // This context is the test's own, so the afterEach above does not reach it.
+    await context.unrouteAll({ behavior: 'ignoreErrors' })
     await context.close()
   }
 })

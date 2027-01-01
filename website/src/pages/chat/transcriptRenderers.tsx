@@ -41,7 +41,8 @@ import RecoveryCard, { opensTurn, resolveNoteCard } from './RecoveryCard'
 import { SystemNoticeRow } from './CompactionCard'
 import { isSystemNoticeRow } from '../../lib/systemNotice'
 import SkillLoadCard, { isSkillLoadRow } from './SkillLoadCard'
-import { ErrorCard, SESSION_START_REPEAT_REFUSAL_AT, capabilityRefusal, isAppAgentRefused, isAuthRequired, isKiroCliSignIn, kiroCliRowOffersCrewSignIn, isContextOverflow, isImageRepair, isKiroCliMissing, isModelUnentitled, isSessionStartFailed, isTurnTimeout, isUsageLimit, sessionStartFailureStreak, type CapabilityFix, type FreshSessionState, type RepairImagesState } from './ErrorCard'
+import { ErrorCard } from './lazyErrorCard'
+import { SESSION_START_REPEAT_REFUSAL_AT, capabilityRefusal, isAppAgentRefused, isAuthRequired, isKiroCliSignIn, kiroCliRowOffersCrewSignIn, isContextOverflow, isImageRepair, isKiroCliMissing, isModelUnentitled, isSessionStartFailed, isTurnTimeout, isUsageLimit, sessionStartFailureStreak, type CapabilityFix, type FreshSessionState, type RepairImagesState } from './errorCardKinds'
 import { isFeatureRequestRow } from '../../prompts/featureRequest'
 import { feedbackTracker } from '../../feedbackTracker'
 import NoticeCard from './NoticeCard'
@@ -65,6 +66,7 @@ import { joinProjectRelative } from '../../components/markdown/pathReferences'
 import { parseFileRecord } from '../../lib/fileRecord'
 import { isModelUnavailable } from '../../lib/modelUnavailable'
 import UserMessage from './UserMessage'
+import { QueuedSendLabel } from './shared-crew/QueuedSendLabel'
 import { continuesAuthorRun } from '../../api/sharedCrewUi'
 import SessionMessageCard from './SessionMessageCard'
 import { isSessionSendTool, parseSessionSend } from './sessionRelay'
@@ -74,7 +76,9 @@ import { crewmateBubbleClass, crewmateCornerClass, crewmateRunPosition } from '.
 import { withTimeBreak } from '../../components/chat/CrewmateTimeDivider'
 import { CardCornersContext } from '../../cards/cardCorners'
 import { CardAuthorContext } from '../../cards/cardAuthor'
-import { formatTs, quoteMessageFor, renderAssistantBubble, replyInThreadFor, threadFooterFor, type MessageRenderer, type MessageRenderContext } from '../../app-sdk/messageRenderers'
+import { formatTs, quoteMessageFor, renderAssistantBubble, replyInThreadFor, threadFooterFor, threadMidOf, type MessageRenderer, type MessageRenderContext } from '../../app-sdk/messageRenderers'
+import { isMarkedReply } from './replyUnreadMark'
+import type { UnreadFrom } from '../../store/dashboard/unread'
 import { renderUserContent } from './ChatPageMessageContent'
 import { fmtMessageTimeFull } from './messageTime'
 import type { ChatMessage } from '../../types'
@@ -186,6 +190,11 @@ export interface TranscriptRendererOptions {
    *  the very mechanics the surface hides. Off (default) the SDK's `user`
    *  entry is used unchanged. */
   hideSteerBadge?: boolean
+  /** The user row (by `ts`) that carries the Shared Crew queued line and its
+   *  Start now, chosen by `queuedLabelRow` over these same rows. Drawn by the
+   *  user entry below, so only where that entry is used (a crewmate's chat, a
+   *  steer-only surface). Omitted: no row carries it. */
+  queuedSend?: { ts: string; admissionQueued: boolean; workId?: string }
   /** Set where the surface offers Kiro Crew's own sign-in on an `auth_required`
    *  row: the row then draws the Sign in strip, which opens the sign-in dialog
    *  in place. Omitted (embed, popout, a crew window's peer rows): plain text. */
@@ -251,6 +260,42 @@ export interface TranscriptRendererOptions {
    *  host draws, as the Sessions chat hands its own. Absent: both off. */
   copyOnSelect?: boolean
   linkPreviews?: boolean
+  /** A Bot's chat: Copy link and Pin on its messages and Mark unread on its
+   *  replies, as the Sessions chat offers them (`transcriptRendering`). Read
+   *  only with `crewmate`. Absent: none of the three. */
+  rowActions?: CrewmateRowActions
+}
+
+/** What a Bot's chat hands its rows for Copy link, Pin and Mark unread. */
+export interface CrewmateRowActions {
+  /** The thread's slot, which Copy link names. */
+  slot: string
+  isPinned: (mid: string) => boolean
+  onTogglePin: (mid: string, ts: string, role: 'user' | 'assistant', content: string) => void
+  /** Open the Pins tab, from a pinned message's mark. */
+  onShowPins?: () => void
+  markedReply?: UnreadFrom
+  onToggleUnread: (ts: string, mid?: string) => void
+}
+
+/** The Copy link and Pin props of one row in a Bot's chat. A row with no
+ *  stored `ts` or `mid` cannot be found again, so it offers neither Pin nor
+ *  Mark unread; a streaming reply offers neither. */
+function crewmateRowProps(m: ChatMessage, ra: CrewmateRowActions | undefined, role: 'user' | 'assistant') {
+  const ts = m.ts
+  if (!ra || !ts) return {}
+  const mid = threadMidOf(m)
+  const finished = m.role !== 'streaming'
+  return {
+    slotKey: ra.slot,
+    pinned: mid ? ra.isPinned(mid) : false,
+    onTogglePin: mid && finished ? () => ra.onTogglePin(mid, ts, role, m.content) : undefined,
+    onShowPins: ra.onShowPins,
+    ...(role === 'assistant' ? {
+      markedUnread: isMarkedReply(ra.markedReply, ts, mid),
+      onToggleUnread: finished ? () => ra.onToggleUnread(ts, mid) : undefined,
+    } : {}),
+  }
 }
 
 /** True when the error row at `index` is the seeded feature-request turn's own
@@ -567,6 +612,13 @@ export function createTranscriptRenderers(
       id: 'warm_task_brief_claim',
       roles: ['notice'],
       match: m => m.meta?.kind === 'warm_task_brief_claim',
+      render: () => null,
+    },
+    {
+      // Where a reset_conversation landed: the gateway's replay boundary, not a message.
+      id: 'conversation_reset',
+      roles: ['notice'],
+      match: m => m.meta?.kind === 'conversation_reset',
       render: () => null,
     },
     {
@@ -904,6 +956,7 @@ export function createTranscriptRenderers(
               // the action row sits to the right of the bubble.
               hideTimestamp: true,
               actionsBeside: true,
+              ...crewmateRowProps(m, o.rowActions, 'assistant'),
             })
             if (bubble === null) return null
             return withTimeBreak(m, ctx, ctx.row(
@@ -1150,7 +1203,19 @@ export function createTranscriptRenderers(
                 onQuoteMessage={quoteMessageFor(m, ctx, 'user')}
                 onJumpToQuote={ctx.onJumpToQuote}
                 onJumpToQuotedText={ctx.onJumpToQuotedText}
+                {...(crewmate ? crewmateRowProps(m, o.rowActions, 'user') : {})}
               />
+              {o.slot && o.queuedSend && m.ts && m.ts === o.queuedSend.ts && (
+                <QueuedSendLabel
+                  slotKey={o.slot}
+                  meta={m.meta}
+                  admissionQueued={o.queuedSend.admissionQueued}
+                  admissionWorkId={o.queuedSend.workId}
+                  // No hand-off: only a Bot's pane sets `queuedSend`, and leaving it drops a staged quote.
+                  handOff={false}
+                  ownsCapabilityRead
+                />
+              )}
               {threadFooterFor(m, ctx, 'end')}
             </>,
             true,

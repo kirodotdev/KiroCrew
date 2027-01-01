@@ -62,7 +62,7 @@ export function handoffErrorToAgent({
   leaveGranted = false,
   onHandoff,
 }: {
-  report?: ErrorReport
+  report?: ErrorReport | { message: string; detail?: string }
   message?: string
   /** A request staged verbatim, in place of an error report. */
   prompt?: string

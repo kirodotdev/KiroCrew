@@ -20,6 +20,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from kiro_crew import platform_compat
 from kiro_crew.config.paths import data_home
 from kiro_crew.history import ARCHIVE_DIR_NAME, ARCHIVE_SEGMENT_DELIMITER, SESSIONS_DIR_NAME
 
@@ -281,27 +282,43 @@ def _archive_index() -> dict[str, list[tuple[Path, int, float]]]:
     return index
 
 
-def _tree_files(directory: Path) -> list[tuple[int, float]]:
-    """``(size, mtime)`` of every regular file under *directory*, links not followed."""
+def _tree_files(directory: Path, *, skip_unreadable: bool = False) -> list[tuple[int, float]]:
+    """``(size, mtime)`` of every regular file under *directory*, links not followed.
+
+    An entry or a folder that cannot be read raises ``OSError``, or is left out with
+    *skip_unreadable*.
+    """
     found: list[tuple[int, float]] = []
     pending = [directory]
     while pending:
-        with os.scandir(pending.pop()) as it:
-            for entry in it:
+        try:
+            with os.scandir(pending.pop()) as it:
+                entries = list(it)
+        except OSError:
+            if not skip_unreadable:
+                raise
+            continue
+        for entry in entries:
+            try:
+                # A junction reads as a directory: is_dir() alone would walk its target.
+                if entry.is_junction():
+                    continue
                 if entry.is_dir(follow_symlinks=False):
                     pending.append(Path(entry.path))
                 elif entry.is_file(follow_symlinks=False):
                     info = entry.stat(follow_symlinks=False)
                     found.append((info.st_size, info.st_mtime))
+            except OSError:
+                if not skip_unreadable:
+                    raise
     return found
 
 
 def _tree_bytes(directory: Path) -> int:
-    """Total size of the regular files under *directory*; 0 when it cannot be read."""
-    try:
-        return sum(size for size, _mtime in _tree_files(directory))
-    except OSError:
+    """Total size of the regular files under *directory* that can be read; 0 for a link."""
+    if platform_compat.is_link_or_junction(directory):
         return 0
+    return sum(size for size, _mtime in _tree_files(directory, skip_unreadable=True))
 
 
 # Called with the running total of bytes freed by an empty. See :func:`empty_trash`.

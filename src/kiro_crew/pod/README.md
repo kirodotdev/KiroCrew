@@ -669,9 +669,10 @@ printed apart, as a unit systemd still holds, with no reclaim line; one whose st
 cannot be read is printed in a section of its own, also with no reclaim line. The
 `--json` documents do not ask the unit state, so `--orphans` still lists such a
 HOME with `unused` `true`.
-Windows has no `/proc`, so there the `gateway.lock` probe alone decides: once the
-pod's own processes are gone, a HOME whose lock is still held is not listed, and
-`pod down` refuses to delete it. On Linux a process table that cannot be listed
+macOS and Windows have no `/proc`, so there the `gateway.lock` probe alone decides: a
+HOME whose lock is held is not listed, and `pod down` refuses to delete one whose lock
+is still held once the pod's own service is gone (it asks again for up to 15 s on
+macOS and 3 s on Windows, since the pod's own lock can clear a moment late). On Linux a process table that cannot be listed
 counts as in use too, so no HOME is deleted on a scan that did not happen.
 `pod ls --json --orphans` prints `{pods, orphans}` for a program: `pods` is the bare
 `--json` array, unchanged, and `orphans` lists every HOME left behind, the in-use ones
@@ -867,7 +868,14 @@ pod checkout's own interpreter is asked which engine its resolver picks with the
 pod's home and that root set, so a root with no complete engine for the
 checkout's pin, or one shadowed by an engine already in the package or the pod
 home, fails `up` before anything changes (asked with the service's engine pins,
-not the caller shell's). A recorded root that stops resolving later refuses the
+not the caller shell's). `up` and `exec` read the pins the service manager sets
+(`pod/manager_env.py`): `systemctl --user show-environment` and the pod unit's
+`Environment=` and `UnsetEnvironment=` with its drop-ins, or `launchctl getenv` on macOS
+(the caller's launchd domain). `exec` takes engine pins from the loaded unit or the
+installed plist's `EnvironmentVariables`, even if the current shell selects a different
+plane engine root. `up` reloads a stale unit before it reads it. If the definition is unavailable, `exec` uses the plane settings as
+`up` does. A unit's
+`EnvironmentFile=` and the Windows task's registry environment are not read. A recorded root that stops resolving later refuses the
 boot instead of starting the real engine; clear it with a `pod up` without that
 `--env`.
 `KIROCREW_KIRO_BIN` is refused with that migration: no chat runs kiro-cli, so a
@@ -883,8 +891,11 @@ applied after the env scrub at boot. Each `pod up` replaces the overrides, so an
 - Every pod's `config.json` forces `enabled=false` on the tunnel and on every
   channel that carries a config-level enable (`runtime.SEED_DISABLED_SECTIONS`),
   and `relay_enabled=false` on the tunnel, so a pod never dials the Kiro relay,
-  and the booted env scrubs `SLACK_*`, `WECOM_*`, `MICROSOFT_APP_*`, `FEISHU_*` and non-AWS
-  `*_TOKEN`, so a pod can never grab a live messaging identity — not even a
+  and the booted env scrubs `SLACK_*`, `WECOM_*`, `MICROSOFT_APP_*`, `FEISHU_*`, the loader's
+  credential keys and non-AWS names ending in `_TOKEN`, `_API_KEY`, `_SECRET`, `_PASSWORD` or
+  `_PAT` (bar two entries a pod keeps: `KIRO_API_KEY`, the pod agent's model credential, and
+  `KIROCREW_OWNER_ID`, the dashboard owner's ID, which is not a messaging credential), so a pod can
+  never grab a live messaging identity — not even a
   seeded one, which is the point: `--seed ~/.kiro/crew` clones the real config.
   It also drops every inherited temp or scratch variable (`TMPDIR`, `TMP`, `TEMP`,
   `KIROCREW_SCRATCH`, `KIRO_CHAT_LOG_FILE`) that points under the caller's scratch

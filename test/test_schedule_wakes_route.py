@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 from member_memory_helpers import make_request
 
-from kiro_crew.channel_host import inbox_worker, wake_receiver, wake_rights
+from kiro_crew.channel_host import chat_gone, inbox_worker, wake_receiver, wake_rights
 from kiro_crew.channel_host.wake_receiver import build
 from kiro_crew.dashboard.handlers import automation as handler
 from kiro_crew.portable_events.api import Fault
@@ -37,7 +37,9 @@ class Wakes:
         self.fail: Exception | None = None
         self.rows: list[dict[str, Any]] = []
 
-    async def schedule(self, chat: Any, text: str, when: Any, *, follows: bool, lends: Any) -> dict:
+    async def schedule(
+        self, chat: Any, text: str, when: Any, *, follows: bool, lends: Any, agents_of: Any
+    ) -> dict:
         if self.fail:
             raise self.fail
         self.calls.append(("schedule", (text, when, follows)))
@@ -80,8 +82,9 @@ def _state(wakes: Any, *, running: bool = True) -> Any:
 def setup(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     seen: dict[str, Any] = {"its_call": True}
 
-    async def its_call(state: Any, key: str, tool: str, args: Any) -> bool:
+    async def its_call(state: Any, key: str, tool: str, args: Any, **kw: Any) -> bool:
         seen["checked"] = (tool, args)
+        seen["request_id"] = kw.get("request_id")
         return seen["its_call"]
 
     async def conversation(state: Any, slot: Any, op: object) -> Any:
@@ -158,9 +161,12 @@ async def test_with_no_chat_inbox_each_call_says_which_is_off(
 async def test_a_schedule_is_set_from_the_checked_copy(setup: Any) -> None:
     wakes = Wakes()
     args = {"text": "check", "cron": "0 9 * * *", "timezone": "Asia/Tokyo"}
-    _, body = await _call(_state(wakes), {"op": "schedule", "tool": "schedule", "args": args})
+    call = {"op": "schedule", "tool": "schedule", "args": args, "tool_call_id": "toolu_1"}
+    _, body = await _call(_state(wakes), call)
     assert body["text"].startswith("Set.") and "j1" in body["text"]
     assert setup["checked"] == ("schedule", args)
+    # The harness id the call came under is the one its open frame is matched on.
+    assert setup["request_id"] == "toolu_1"
     assert wakes.calls == [
         ("schedule", ("check", {"cron_expr": "0 9 * * *", "timezone": "Asia/Tokyo"}, True))
     ]
@@ -292,15 +298,23 @@ async def test_list_cancel_and_an_unknown_op(setup: Any) -> None:
 async def test_the_running_turn_must_have_made_the_call(monkeypatch: pytest.MonkeyPatch) -> None:
     taken: list[Any] = []
 
-    def take(provider: Any, tool: str, args: Any, *, exact: bool = False) -> bool:
-        taken.append((tool, args, exact))
+    def take(
+        provider: Any, tool: str, args: Any, *, exact: bool = False, request_id: str = ""
+    ) -> bool:
+        taken.append((tool, args, exact, request_id))
         return len(taken) > 1
 
     monkeypatch.setattr("kiro_crew.agent_sdk.open_calls.take_open_call", take)
     monkeypatch.setattr(handler, "_OPEN_CALL_LOOKS", 3)
     state = SimpleNamespace(sessions=SimpleNamespace(get_provider=lambda key: None))
-    assert await handler._is_its_call(state, SESSION, "schedule", {"text": "x"})
-    assert taken[0] == ("schedule", {"text": "x"}, True)
+    assert await handler._is_its_call(
+        state, SESSION, "schedule", {"text": "x"}, request_id="toolu_1"
+    )
+    assert taken[0] == ("schedule", {"text": "x"}, True, "toolu_1")
+    # An id that is not a string names no call.
+    taken.clear()
+    assert await handler._is_its_call(state, SESSION, "schedule", {"text": "x"}, request_id=7)
+    assert taken[0][3] == ""
     monkeypatch.setattr(handler, "_OPEN_CALL_LOOKS", 1)
     taken.clear()
     monkeypatch.setattr("kiro_crew.agent_sdk.open_calls.take_open_call", lambda *a, **k: False)
@@ -355,7 +369,7 @@ async def test_a_closed_chat_is_told_once_and_a_gone_chat_drops_it(
     monkeypatch.setattr(inbox_worker, "_receive", closed)
     monkeypatch.setattr(wake_rights, "event_follows", lambda inbox, event: None)
     gone = {"value": False}
-    monkeypatch.setattr(chat_wakes, "_is_gone", lambda state, chat, late: gone["value"])
+    monkeypatch.setattr(chat_gone, "is_gone", lambda state, chat, late: gone["value"])
     wakes = build(_orch(state), {"path": "w.db", "account": "a"})
     event = {"id": "sch_j_60", "type": "kiro.schedule.due", "data": {"text": "x", "due": 60.0}}
     # The fire's own send, as ``_fire`` makes it: an unsigned row settles only the send the
@@ -458,17 +472,17 @@ def test_a_chat_is_gone_only_when_surely_gone(
     log.root = tmp_path
     (tmp_path / "other.jsonl").write_text("{}\n")
     state = SimpleNamespace(conversation_log=log)
-    assert not chat_wakes._is_gone(SimpleNamespace(conversation_log=None), CHAT, 10**6)
-    assert not chat_wakes._is_gone(state, CHAT, 10)  # not long enough yet
-    assert chat_wakes._is_gone(state, CHAT, 10**6)  # transcript gone, others are there
+    assert not chat_gone.is_gone(SimpleNamespace(conversation_log=None), CHAT, 10**6)
+    assert not chat_gone.is_gone(state, CHAT, 10)  # not long enough yet
+    assert chat_gone.is_gone(state, CHAT, 10**6)  # transcript gone, others are there
     log.found = {CHAT.history: {"created_at": CHAT.born}}
-    assert not chat_wakes._is_gone(state, CHAT, 10**6)  # still the same chat
+    assert not chat_gone.is_gone(state, CHAT, 10**6)  # still the same chat
     log.found = {CHAT.history: {"created_at": "another beginning"}}
-    assert chat_wakes._is_gone(state, CHAT, 0)  # another chat took its name
+    assert chat_gone.is_gone(state, CHAT, 0)  # another chat took its name
     log.found, log.readable = {}, False
-    assert not chat_wakes._is_gone(state, CHAT, 10**6)  # cannot be read: kept
+    assert not chat_gone.is_gone(state, CHAT, 10**6)  # cannot be read: kept
     (tmp_path / f"{CHAT.history}.jsonl").write_text("{}\n")
-    assert not chat_wakes._was_deleted(state, CHAT.history)
+    assert not chat_gone.was_deleted(state, CHAT.history)
 
 
 @pytest.mark.asyncio

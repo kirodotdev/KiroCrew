@@ -76,6 +76,8 @@ Dock and takes it back a moment later.
 
 **The crop window lives for one capture.** The capture shortcut opens the crop window hidden, from the crew the pet shows, and registers it with `capture-trust.js` as a one-shot surface: its first trusted request unregisters it, so a second request is refused. The stream that one request returns lives as long as the window, so the app bounds the window, not the page: it closes when its page asks (`mochi-snip:close`), when the pet moves to another crew or the reconcile tears Mochi down, and `SNIP_LIFETIME_MS` (90 s) after it opened, whatever the page sent; asking to be shown does not move that deadline. On macOS, where the session uses the system picker (`useSystemPicker`, `website/electron/runtime/window/session-security.js`), Electron may not call the display-media handler, so the one-shot grant does not apply there: a second request shows the OS picker again and needs the user to confirm it. Only the lifetime and teardown bounds hold on that path. Handing the page one still instead of a stream is #58141.
 
+**The chat panel's capture switches return one value.** `createPanelWindow` calls `registerCaptureSurface` (`capture-trust.js`) for the chat panel's window without the one-shot option. `mochi/panelWindow.js` keeps one value, `panelCaptureOff`; before that call, `createPanelWindow` gives the new window's webContents to `suspendCaptureSurfaceWhile` with a switch that returns the value. `hidePanelOnDisable` sets the value to true, and `mochi/index.js` has one call site of it, in the branch of `reconcileMochi` whose test is `state === "hosted" || (state === "disabled" && hostDisabledMeansTeardown(...))`. `setPanelTarget` sets it to false, and its one call site in `mochi/index.js` comes after that branch's `return` and before the `openPetWindow` call that follows it. A tick whose state is `unknown` returns before that branch. When the gate in `capture-trust.js` finds a registered webContents for a request, it refuses the request if that webContents has a switch and the switch throws or returns a value other than `false`. For a request the gate refused, `display-media.js` asks `isSuspendedCaptureRequest` (which `session-security.js` passes it) and reports `suspended` on a truthy answer, `untrusted-frame` otherwise; the `onPermissionNeeded` in `session-security.js` logs its line for `untrusted-frame` and has no line for `suspended`. `display-media.js` also asks `isSuspendedCaptureRequest` about a request the gate passed, once the screen sources are here, and hands over nothing on a truthy answer. `mochi/test/panelWindow.test.js` drives this with fake windows: a panel page's request is refused after `hidePanelOnDisable` with the window hidden, with it shown by `mochi-pet:open-chat` or by a `did-finish-load` event, and with a window made after that call; with the hidden window and with the window made after the call it is granted after `setPanelTarget`. The gate does not read whether a window is visible, so it also refuses a request from a panel that is on screen while the value is true. Limits: a stream the page was handed earlier is not ended; on macOS the session uses the system picker (`useSystemPicker`), where Electron may not call the display-media handler, and then the gate is not asked; `isSuspendedCaptureRequest` looks up the request object, so if one object reached the handler for two requests it would answer for the webContents the gate last found for that object, and whether Electron reuses a request object was not tested; `reconcileMochi` has one call site of `mochiEnabledState()` and awaits other calls before its `setPanelTarget` call, so the state it acts on can be older than that call; a tick that throws before its `hidePanelOnDisable` call does not set the value, and one that throws before its `setPanelTarget` call does not clear it, so a value that is true stays true until a later tick reaches that call; apart from its initial `false`, `panelWindow.js` assigns the value nowhere else, so hiding the panel from the pet, its close button or hide-all leaves the value as it is.
+
 **The pet page works in page pixels.** It loads from the dashboard's origin, so it
 renders at the dashboard's zoom. The shell converts these to page pixels at that
 zoom: the cursor and drag (`toPagePixels`), each display's bounds and work area in
@@ -143,6 +145,10 @@ answer has Copy, in sight under the pointer or with keyboard focus. The row offe
 no Edit: an edit names a row by its `ts`, which the panel doesn't keep. A message
 sent since the panel opened offers one.
 
+An answer is shown and copied without the agent's steering note, also while it
+arrives (`extractSteeringAcks`; messaging.md, steering frames). The panel draws no
+"Steered" chip, and an answer that is only a note is no row.
+
 New work for a responsibility in the table goes to its owner; anything else starts
 in `ChatPanel.tsx`. A fix ported from upstream Mochi's `ChatPanel.tsx` lands in
 whichever of the four files holds that code. `ChatPanel.owners.test.tsx` pins the
@@ -186,6 +192,8 @@ filenames containing a literal backslash retain that character.
 Shortcut hints resolve `CommandOrControl` for the current platform via
 `website/src/apps/mochi/src/shared/shortcut.ts` (⌘ on macOS, `Ctrl` on
 Windows/Linux) — the pet's Hide hint is the only recovery path once hidden, so a
-wrong glyph there strands the user. Route/pageUrl and window discovery are
+wrong glyph there strands the user. The time in the same menu's quiet row is
+written in the language of its words (`fmtDateFields`), not in the computer's
+format. Route/pageUrl and window discovery are
 generic App Kit mechanisms (`/app-windows/<app>/<name>.html`), carrying no
 mochi-specific branching in core.

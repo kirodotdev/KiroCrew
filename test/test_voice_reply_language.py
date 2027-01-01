@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import plistlib
+import sys
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -13,6 +15,8 @@ import pytest
 from voice_reply_helpers import _mock_subprocess
 
 from kiro_crew import voice_reply
+from kiro_crew.platform_compat import IS_WINDOWS
+from kiro_crew.voice_reply_language import system_language, system_languages
 
 #: As ``say -v '?'`` lists them, shortened. The first name leaves one space before its locale.
 SAY = """\
@@ -126,9 +130,62 @@ def test_cantonese_of_espeak_is_hong_kongs(mandarin: str, cantonese: str) -> Non
     assert named == [cantonese, mandarin]
 
 
-def test_the_first_language_of_each_system(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    from kiro_crew.voice_reply_language import system_language
+def _windows(monkeypatch: pytest.MonkeyPatch, shown: int, preferred: object, region: str) -> None:
+    """*preferred* is the list in the registry, or what reading it raises."""
 
+    def name(out: Any, _room: int) -> int:
+        out.value = region
+        return len(region) and len(region) + 1
+
+    def value(_key: object, name: str) -> tuple[object, int]:
+        assert name == "Languages"
+        if isinstance(preferred, Exception):
+            raise preferred
+        return preferred, 7
+
+    kernel = SimpleNamespace(GetUserDefaultUILanguage=lambda: shown, GetUserDefaultLocaleName=name)
+    monkeypatch.setattr("ctypes.windll", SimpleNamespace(kernel32=kernel), raising=False)
+    winreg = SimpleNamespace(
+        HKEY_CURRENT_USER=1, OpenKey=lambda _root, _path: nullcontext(), QueryValueEx=value
+    )
+    monkeypatch.setitem(sys.modules, "winreg", winreg)
+    monkeypatch.setattr(f"{LANGUAGE}.IS_MACOS", False)
+    monkeypatch.setattr(f"{LANGUAGE}.IS_WINDOWS", True)
+
+
+@pytest.mark.parametrize(
+    ("preferred", "region", "tags"),
+    [
+        (["en-US", "zh-Hant-TW"], "en-US", ["en_US", "en-US", "zh-Hant-TW", "en-US"]),
+        (["en-US"], "zh-TW", ["en_US", "en-US", "zh-TW"]),
+        (FileNotFoundError(), "zh-TW", ["en_US", "zh-TW"]),  # a list that was never changed
+    ],
+)
+def test_windows_counts_the_preferred_languages_and_the_region(
+    monkeypatch: pytest.MonkeyPatch, preferred: object, region: str, tags: list[str]
+) -> None:
+    _windows(monkeypatch, 0x0409, preferred, region)
+    assert system_languages() == tags
+
+
+@pytest.mark.parametrize(("preferred", "region"), [(PermissionError(), "en-US"), ([], "")])
+def test_windows_languages_that_can_not_be_read_are_not_an_empty_list(
+    monkeypatch: pytest.MonkeyPatch, preferred: object, region: str
+) -> None:
+    _windows(monkeypatch, 0x0409, preferred, region)
+    with pytest.raises(OSError):
+        system_languages()
+    assert system_language() == ""
+
+
+@pytest.mark.skipif(not IS_WINDOWS, reason="reads the languages of Windows itself")
+def test_the_real_languages_of_windows() -> None:
+    """If this raised, every text would silently stay as the recognizer wrote it."""
+    _shown, *others = system_languages()
+    assert others and all(tag.partition("-")[0].isalpha() for tag in others)
+
+
+def test_the_first_language_of_each_system(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     def on(system: str) -> str:
         monkeypatch.setattr(f"{LANGUAGE}.IS_MACOS", system == "mac")
         monkeypatch.setattr(f"{LANGUAGE}.IS_WINDOWS", system == "windows")
@@ -136,12 +193,13 @@ def test_the_first_language_of_each_system(monkeypatch: pytest.MonkeyPatch, tmp_
 
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     assert on("mac") == ""  # it can not be read
+    with pytest.raises(OSError):
+        system_languages()
     file = tmp_path / "Library" / "Preferences" / ".GlobalPreferences.plist"
     file.parent.mkdir(parents=True)
     file.write_bytes(plistlib.dumps({"AppleLanguages": ["zh-Hant-HK", "en"]}))
     assert on("mac") == "zh-Hant-HK"
-    kernel = SimpleNamespace(GetUserDefaultUILanguage=lambda: 0x0C04)
-    monkeypatch.setattr("ctypes.windll", SimpleNamespace(kernel32=kernel), raising=False)
+    _windows(monkeypatch, shown=0x0C04, preferred=["en-US"], region="en-US")
     assert on("windows") == "zh_HK"
     for name in ("LC_ALL", "LC_MESSAGES"):
         monkeypatch.delenv(name, raising=False)

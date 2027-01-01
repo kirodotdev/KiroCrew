@@ -26,7 +26,16 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from kiro_crew import irq, platform_compat
-from kiro_crew.events.pr_watch import FLIGHT, PROCESS, STATE, Step, watch_of
+from kiro_crew.events.pr_watch import (
+    ARMED,
+    FLIGHT,
+    PROCESS,
+    STATE,
+    Step,
+    armed_anchor,
+    armed_stamp,
+    watch_of,
+)
 from kiro_crew.monitoring import gated_rules as rules
 from kiro_crew.monitoring import gated_tick
 from kiro_crew.monitoring.models import (
@@ -56,6 +65,15 @@ TURN_END = "turn_end"
 #: The row state's key for its approval hold, ``{"at": wall time}``: a tool approval in
 #: its chat went unanswered (:func:`hold`) and nobody has come back yet (:func:`unhold`).
 HELD = "held"
+#: The row state's key for the wake whose turn may still label its judge delivery: set
+#: only when that wake's own start stamped a verdict delivered (``confirm_delivery``),
+#: so a label can only reach that verdict (:func:`turn_labelled`).
+LABEL_DUE = "label_due"
+#: The row state's key for a person's Pause, ``{"at": wall time}``
+#: (``events.watch_controls``): a paused row ticks nothing until Resume, and its budget
+#: does not end it while paused; the paused time still counts. Not the row's
+#: ``paused`` health, which says the policy paused it until a time.
+PAUSED = "paused"
 #: The tool whose ceiling a gated row is judged by (``mcp_owned_watch``).
 TOOL = "kirocrew-core/monitor_start"
 #: How soon after a turn a row at its cycle cap settles, as the loop's
@@ -74,6 +92,11 @@ WAKE_HEADER_ROOM = 512
 DELIVERED_FAILED_MAX = 1_200
 #: The longest message a gated row takes, after redaction.
 MESSAGE_CHARS_MAX = WAKE_CHARS_MAX - WAKE_HEADER_ROOM
+#: The longest a wake's body may take to compose (its session-ledger snapshot), since
+#: it is composed under the row's lock; past it the wake carries the plain message.
+COMPOSE_SECS_MAX = 5.0
+#: Each chat's snapshot read still running, by slot key: one at a time per chat.
+_COMPOSING: dict[str, "asyncio.Future[str]"] = {}
 
 
 def message_too_long(limit: int) -> str:
@@ -91,6 +114,13 @@ RUNTIME_BUDGET_REASON = "runtime_budget"
 MONITOR_TERMINAL_REASON = "monitor_terminal"
 APPROVAL_STALL_REASON = "approval_stalled"
 CONSECUTIVE_FAILURE_REASON = "consecutive_failures"
+SESSION_START_FAILURE_REASON = "session_start_failures"
+MODEL_REFUSED_REASON = "model_refused"
+#: A wake turn's cause, as the chat turn tells it (``slot._last_turn_cause``): it never
+#: got a model session, the plan's usage limit was spent, or the model refused it.
+CAUSE_START_FAILURE = "start_failure"
+CAUSE_USAGE_LIMIT = "usage_limit"
+CAUSE_MODEL_REFUSED = "model_refused"
 #: The stop reasons a gated row shares with the gated loop, told in the loop's words.
 LOOP_STOP_REASONS = frozenset(
     {
@@ -99,8 +129,13 @@ LOOP_STOP_REASONS = frozenset(
         MONITOR_TERMINAL_REASON,
         APPROVAL_STALL_REASON,
         CONSECUTIVE_FAILURE_REASON,
+        MODEL_REFUSED_REASON,
     }
 )
+#: The stop reasons after which a row still takes its last turn's label: they stop it
+#: only after that turn ended, as the loop is still active when that turn completes. Any
+#: other end (a person's stop, the server's) drops it, as a deleted loop's is dropped.
+LABELLED_AFTER_STOP = frozenset({MONITOR_TERMINAL_REASON, CYCLE_CAP_REASON, RUNTIME_BUDGET_REASON})
 #: Failed turns in a row that stop the watch, as the loop's stand-down.
 FAILED_TURNS_STANDDOWN = 5
 
@@ -167,7 +202,17 @@ def new_state(
         "tool": TOOL,
         LOOP: loop.dumped(),
         PROBE: probe,
+        ARMED: armed_stamp(_anchored(loop)),
     }
+
+
+def _anchored(loop: GatedLoop) -> Any:
+    """The budget anchor a first read of *loop* takes, taken now and kept only on it."""
+    from kiro_crew.autonudge_service.model import runtime_elapsed
+
+    view: Any = loop  # The helper reads plain fields, as of a NudgeLoop.
+    runtime_elapsed(view, loop.created_ts)
+    return loop.__dict__.get(_ANCHOR_KEY)
 
 
 def is_gated(state: Mapping[str, Any]) -> bool:
@@ -202,6 +247,9 @@ def _loop_of(state: Mapping[str, Any]) -> GatedLoop | None:
         return None
     loop.monitor = monitor
     anchor = _ANCHORS.get(loop.id)
+    if anchor is None or anchor[0] != loop.created_ts:
+        # Another arming's clock under the same id reads as none: this row's own stamp.
+        anchor = armed_anchor(state, loop.created_ts) or anchor
     if anchor is not None:
         loop.__dict__[_ANCHOR_KEY] = anchor
     return loop
@@ -397,9 +445,44 @@ async def on_page(
     or when ``interval_secs`` passed since the last tick. *compose* builds a wake's body
     from the message and the chat's key, as the loop's composer does; without it the body
     is the message. *turn_running* answers whether the turn that took a wake still runs in
-    this process (``mcp_watch_turns.holds``); without it such a turn is trusted to run."""
+    this process (``mcp_watch_turns.holds``); without it such a turn is trusted to run.
+
+    The step carries the loop's tick outcomes it decided (``Step.ticks``): ``quiet`` for a
+    quiet tick, as the probe gate's, and ``refused`` for a wake no turn took by the
+    completion deadline, as a refused fire's, whatever the page then decides."""
+    ticks: list[str] = []
+    step = await _tick(
+        state,
+        events,
+        ticks,
+        target=target,
+        now=now,
+        fetch=fetch,
+        compose=compose,
+        turn_running=turn_running,
+    )
+    step.ticks[:0] = ticks
+    return step
+
+
+async def _tick(
+    state: Mapping[str, Any],
+    events: list[dict[str, Any]],
+    ticks: list[str],
+    *,
+    target: str,
+    now: float,
+    fetch: Callable[[str], Awaitable[Any]],
+    compose: Compose | None = None,
+    turn_running: Callable[[str], bool] | None = None,
+) -> Step:
+    from kiro_crew.metrics import monitor_loops
+
     loop = _loop_of(state)
-    if loop is None or loop.monitor.outcome is not None:
+    if loop is None or loop.monitor.outcome is not None or is_paused(state):
+        # Paused, it reads nothing and sends nothing, as a paused loop has no timer. Its
+        # runtime clock still runs, as a paused loop's does; Resume ticks at the next page
+        # (``watch_controls.gated_resumed``).
         return Step(dict(state))
     monitor = loop.monitor
     flight = state.get(FLIGHT) if isinstance(state.get(FLIGHT), dict) else None
@@ -423,6 +506,7 @@ async def on_page(
             return Step(dict(state))  # One wake at a time, as the loop fires one turn.
         # A wake no turn ever took: nothing was charged, so every debt stays owed, and
         # one gate-free tick retries the delivery, as a refused fire's does.
+        ticks.append(monitor_loops.OUTCOME_REFUSED)
         monitor.followup_ticks = rules._WAKE_FOLLOWUP_TICKS
         state = {k: v for k, v in _kept(state, loop).items() if k != FLIGHT}
     last = float(state.get(LAST_TICK) or 0)
@@ -474,7 +558,8 @@ async def on_page(
         else:
             _REREADS[loop.id] = _REREADS.get(loop.id, 0) + 1
         if not bound:
-            return Step(_kept(kept, loop))
+            # A settlement-only tick that did not settle answers quiet, as the gate's does.
+            return Step(_kept(kept, loop), ticks=[monitor_loops.OUTCOME_QUIET])
     if bound:
         return _stopped(kept, loop, bound, MonitorOutcome.BUDGET)
     owed = rules._owed_turn(monitor, pushed=False)
@@ -537,7 +622,7 @@ async def on_page(
         staged_for_message=loop.message,
     )
     if quiet:
-        step = Step(_kept(kept, loop))
+        step = Step(_kept(kept, loop), ticks=[monitor_loops.OUTCOME_QUIET])
     else:
         step = await _wake(kept, loop, now, compose, claimed_floor=loop.id in host._floor)
     step.notices = host.notices
@@ -574,7 +659,7 @@ def runtime_spent(state: Mapping[str, Any]) -> Step | None:
     loop = _loop_of(state) if is_gated(state) else None
     if loop is None or loop.monitor.outcome is not None or not loop.max_runtime_secs:
         return None
-    if is_held(state) or _elapsed(loop) < loop.max_runtime_secs:
+    if is_held(state) or is_paused(state) or _elapsed(loop) < loop.max_runtime_secs:
         return None
     return _stopped(state, loop, RUNTIME_BUDGET_REASON, MonitorOutcome.BUDGET)
 
@@ -647,15 +732,42 @@ async def _composed(loop: GatedLoop, compose: Compose | None, *, room: int) -> s
     A gated row has no stop file, so ``{{STOP_FILE}}`` renders empty."""
     from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
-    plain = loop.message.replace("{{STOP_FILE}}", "")
+    # The substitution can join text into a credential, so the message passes the two
+    # redactors again, as a composed body does.
+    plain, _ = redact_exfiltration_urls(loop.message.replace("{{STOP_FILE}}", ""))
+    plain, _ = redact_credentials(plain)
     if compose is None:
+        return plain
+    running = _COMPOSING.get(loop.slot_key)
+    if (
+        running is not None
+        and not running.done()
+        and running.get_loop() is asyncio.get_running_loop()
+    ):
+        # The last wake's read still runs in its thread: no second one beside it.
+        return plain
+    task = asyncio.ensure_future(compose(loop.message, loop.slot_key))
+    _COMPOSING[loop.slot_key] = task
+    task.add_done_callback(lambda done: _composing_done(loop.slot_key, done))
+    try:
+        # It runs under the row's lock, so a slow read sends the plain message; the
+        # shielded read finishes on its own and warms the ledger for the next wake.
+        body = await asyncio.wait_for(asyncio.shield(task), COMPOSE_SECS_MAX)
+    except asyncio.TimeoutError:
+        logger.info("events: the wake snapshot for %s took too long", loop.slot_key)
         return plain
     # The snapshot is stored with the wake in the outbox and the inbox, so it passes the
     # message's two redactors first; the room is measured on what is stored.
-    body = await compose(loop.message, loop.slot_key)
     body, _ = redact_exfiltration_urls(body)
     body, _ = redact_credentials(body)
     return body if len(body) <= room else plain
+
+
+def _composing_done(slot_key: str, task: "asyncio.Future[str]") -> None:
+    if _COMPOSING.get(slot_key) is task:
+        del _COMPOSING[slot_key]
+    if not task.cancelled():
+        task.exception()  # Read, so a failure no wake waited for is not logged as lost.
 
 
 async def probe_admission() -> bool:
@@ -673,6 +785,49 @@ async def probe_admission() -> bool:
 
 #: The reader :func:`on_page` asks, looked up at each read.
 read_admission = probe_admission
+
+
+def wake_taken(state: Mapping[str, Any], occurrence: str, *, now: float) -> dict[str, Any] | None:
+    """:func:`pr_watch.wake_taken` for a row of either kind: a gated row's wake no turn
+    took yet is owed its turn by the completion deadline from *now*, the flight's ``at``."""
+    from kiro_crew.events import pr_watch
+
+    if not is_gated(state):
+        return pr_watch.wake_taken(state, occurrence, now=now)
+    flight = state.get(FLIGHT)
+    if not isinstance(flight, dict) or flight.get("occurrence") != occurrence or flight.get("chat"):
+        return None
+    return {**state, FLIGHT: {**flight, "at": now}}
+
+
+def wake_refused(state: Mapping[str, Any], occurrence: str, *, now: float) -> Step | None:
+    """The inbox refused the wake *occurrence* for good before any turn took it: nothing
+    was charged, so every debt stays owed and the next tick retries it, as a refused fire
+    retries. It counts as a cycle that never got a session (``consecutive_start_failures``),
+    and :data:`FAILED_TURNS_STANDDOWN` of them in a row stop the watch, as they stand a
+    loop down. None when that is not the row's wake in flight."""
+    loop = _loop_of(state)
+    flight = state.get(FLIGHT)
+    if (
+        loop is None
+        or loop.monitor.outcome is not None
+        or not isinstance(flight, dict)
+        or flight.get("occurrence") != occurrence
+        or flight.get("chat")
+    ):
+        return None
+    from kiro_crew.metrics.monitor_loops import OUTCOME_REFUSED
+
+    loop.consecutive_start_failures += 1
+    loop.monitor.followup_ticks = rules._WAKE_FOLLOWUP_TICKS
+    # The last tick stays: a quiet page retries at the cadence, a change at once.
+    kept = {k: v for k, v in _kept(state, loop).items() if k != FLIGHT}
+    if loop.consecutive_start_failures >= FAILED_TURNS_STANDDOWN:
+        # Counted on the stop too: the loop counts the refusal before its stand-down.
+        step = _stopped(kept, loop, SESSION_START_FAILURE_REASON, MonitorOutcome.BLOCKED)
+        step.ticks.append(OUTCOME_REFUSED)
+        return step
+    return Step(kept, ticks=[OUTCOME_REFUSED])
 
 
 def turn_reowned(state: Mapping[str, Any], occurrence: str, chat: str) -> Step:
@@ -702,7 +857,10 @@ def turn_started(state: Mapping[str, Any], occurrence: str, chat: str, *, now: f
         return Step(dict(state))
     if flight.get("chat"):
         return Step(dict(state))
+    from kiro_crew.metrics.monitor_loops import OUTCOME_DELIVERED
+
     rules._charge_delivered_turn(loop, now)
+    stamped = False
     try:
         history, stamped = judge.confirm_delivery(loop.judge_recent_verdicts)
         if stamped:
@@ -724,7 +882,33 @@ def turn_started(state: Mapping[str, Any], occurrence: str, chat: str, *, now: f
     )
     kept = _kept(state, loop)
     kept[FLIGHT] = {**flight, "chat": chat, "process": _PROCESS}
-    return Step(kept)
+    # Only a start that stamped its own verdict may label one: an older delivery whose
+    # label was lost can then never take this turn's.
+    kept.pop(LABEL_DUE, None)
+    if stamped:
+        kept[LABEL_DUE] = occurrence
+    return Step(kept, ticks=[OUTCOME_DELIVERED])
+
+
+def turn_labelled(
+    state: Mapping[str, Any], occurrence: str, acted: bool
+) -> tuple[dict[str, Any], list[dict[str, Any]]] | None:
+    """The turn of the wake *occurrence* landed, and *acted* is what it did
+    (``judge.owner_action_reading``): label the verdict its start stamped, and the
+    suppressions behind it, as the loop labels its delivery at the turn's end
+    (``judge.label_latest_delivery``). The state to store and the rows whose label
+    changed, or ``None`` when no label is owed to that wake, or the row ended in a way
+    other than :data:`LABELLED_AFTER_STOP`."""
+    from kiro_crew import autonudge_judge as judge
+
+    loop = _loop_of(state) if state.get(LABEL_DUE) == occurrence else None
+    if loop is None:
+        return None
+    if loop.monitor.outcome is not None and loop.monitor.stopped_reason not in LABELLED_AFTER_STOP:
+        return None
+    history, changed = judge.label_latest_delivery(loop.judge_recent_verdicts, acted=acted)
+    loop.judge_recent_verdicts = history
+    return {k: v for k, v in _kept(state, loop).items() if k != LABEL_DUE}, changed
 
 
 def turn_ended(
@@ -734,10 +918,15 @@ def turn_ended(
     *,
     occurrence: str,
     now: float,
+    cause: str = "",
 ) -> Step:
     """The wake's turn ended: a failed one counts toward the stand-down, as it stops a
     loop. One whose approval went unanswered counts neither way: the row is held for it
-    (:func:`hold`), as the loop is, not stopped."""
+    (:func:`hold`), as the loop is, not stopped. With the turn's *cause*, as the loop
+    reads it: a turn that never got a model session counts toward its own stand-down
+    (``notify_cycle_start_failed``), a spent usage limit charges the whole streak
+    (``notify_cycle_failed(spent_limit=True)``), and a refused one stops the watch as
+    ``model_refused``."""
     loop = _loop_of(state)
     flight = state.get(FLIGHT)
     if (
@@ -750,8 +939,22 @@ def turn_ended(
     kept = _kept(state, loop)
     kept.pop(FLIGHT, None)
     kept[TURN_END] = now
+    # A cause counts only on a failed turn: one the owner stopped, or held for an
+    # approval, counts neither way whatever cause the slot was left with.
+    cause = cause if disposition is MonitorActionDisposition.FAILURE else ""
+    if cause == CAUSE_MODEL_REFUSED:
+        return _stopped(kept, loop, MODEL_REFUSED_REASON, MonitorOutcome.BLOCKED)
+    if cause == CAUSE_START_FAILURE:
+        loop.consecutive_start_failures += 1
+        if loop.consecutive_start_failures >= FAILED_TURNS_STANDDOWN:
+            return _stopped(kept, loop, SESSION_START_FAILURE_REASON, MonitorOutcome.BLOCKED)
+        return Step(_kept(kept, loop))
+    if cause == CAUSE_USAGE_LIMIT:
+        loop.consecutive_failed_cycles = FAILED_TURNS_STANDDOWN
+        return _stopped(kept, loop, CONSECUTIVE_FAILURE_REASON, MonitorOutcome.BLOCKED)
     if disposition is MonitorActionDisposition.SUCCESS:
         loop.consecutive_failed_cycles = 0
+        loop.consecutive_start_failures = 0
     elif disposition is MonitorActionDisposition.FAILURE:
         # A turn that errored or timed out, as the loop counts it
         # (``notify_cycle_failed``); a turn the owner stopped counts neither way.
@@ -759,6 +962,29 @@ def turn_ended(
         if loop.consecutive_failed_cycles >= FAILED_TURNS_STANDDOWN:
             return _stopped(kept, loop, CONSECUTIVE_FAILURE_REASON, MonitorOutcome.BLOCKED)
     return Step(_kept(kept, loop))
+
+
+def streak_of(state: Mapping[str, Any]) -> bool:
+    """Whether a gated row counts failed turns or failed starts in a row."""
+    raw = state.get(LOOP) if is_gated(state) else None
+    return isinstance(raw, dict) and bool(
+        raw.get("consecutive_failed_cycles") or raw.get("consecutive_start_failures")
+    )
+
+
+def streak_cleared(state: Mapping[str, Any]) -> Step | None:
+    """A turn landed in the row's chat: both failure streaks start again, as any landed
+    turn on a loop's slot clears them. None when there was none."""
+    loop = _loop_of(state)
+    if loop is None or loop.monitor.outcome is not None or not streak_of(state):
+        return None
+    loop.consecutive_failed_cycles = loop.consecutive_start_failures = 0
+    return Step(_kept(state, loop))
+
+
+def is_paused(state: Mapping[str, Any]) -> bool:
+    """Whether a person paused this gated row."""
+    return is_gated(state) and isinstance(state.get(PAUSED), dict)
 
 
 def is_held(state: Mapping[str, Any]) -> bool:

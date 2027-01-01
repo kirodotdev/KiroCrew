@@ -33,6 +33,7 @@ from kiro_crew.change_card_catalog_kinds import (
     _CODE_EXEC_SETTINGS,
     _PLACEHOLDER,
     _SETTING_ORDER,
+    APP_KINDS,
     CREWMATE_CREATE_SCHEDULE_STEP,
     DEFAULT_CREWMATE_TEMPLATE,
     HEARTBEAT_HOURS_KEY,
@@ -45,7 +46,6 @@ from kiro_crew.change_card_catalog_kinds import (
     KIND_CREWMATE_IMPORT,
     KIND_CREWMATE_KEY_RESULTS,
     KIND_CREWMATE_UPDATE,
-    KIND_DENIED_COMMAND,
     KIND_FOLDER_STEERING,
     KIND_MCP_ADD_CUSTOM,
     KIND_MCP_INSTALL,
@@ -55,6 +55,7 @@ from kiro_crew.change_card_catalog_kinds import (
     KIND_OWNER_ACTION_GRANT,
     KIND_OWNER_ACTION_REVOKE,
     KIND_PROJECT_MCP_SERVER,
+    KIND_RESTART_GATEWAY,
     KIND_SCHEDULE_CREATE,
     KIND_SCHEDULE_UPDATE,
     KIND_SECRET_SAVE,
@@ -69,7 +70,10 @@ from kiro_crew.change_card_catalog_kinds import (
     RISK_NORMAL,
     RISK_TIGHTEN,
     RISK_WIDEN,
+    SKILL_KINDS,
     _fail,
+)
+from kiro_crew.change_card_catalog_params import (
     workflow_save_slug,
 )
 from kiro_crew.config.sections import (
@@ -171,6 +175,11 @@ def _order_risk(order: tuple[Any, ...], before: Any, after: Any) -> str:
 
 #: Listener ports where 0 is off and every other port opens a way in.
 _LISTENER_PORT_SETTINGS = frozenset({"dashboard.shared_crew.tailnet_direct_https_port"})
+#: Switches whose every change widens, each way for its own reason.
+#: ``channel_servers.loops_on_schedule``: on, Loop check-ins keep waking through
+#: restarts with no one watching; off, new ones arm on the old engine, whose wakes take
+#: the chat's mode whoever set them.
+_EITHER_WAY_WIDENS_SETTINGS = frozenset({"channel_servers.loops_on_schedule"})
 
 
 def _listener_port_risk(before: Any, after: Any) -> str:
@@ -194,6 +203,8 @@ def _setting_risk(path: str, before: Any, after: Any) -> str:
         return RISK_CODE_EXEC
     if path in _LISTENER_PORT_SETTINGS:
         return _listener_port_risk(before, after)
+    if path in _EITHER_WAY_WIDENS_SETTINGS:
+        return RISK_NORMAL if before == after else RISK_WIDEN
     order = _SETTING_ORDER.get(path)
     if path == "session.max_per_creator" and isinstance(after, float) and math.isfinite(after):
         # The route saves ``int(value)``, so a card for 449.5 writes 449: rank the
@@ -203,6 +214,9 @@ def _setting_risk(path: str, before: Any, after: Any) -> str:
         # The route takes any short string and the loader applies its
         # normalised form, so rank the values the gateway will apply.
         before, after = effective_pin_scope(before), effective_pin_scope(after)
+    if path == "computer_use.desktop_agent.start_mode" and after == "trust_reads" != before:
+        # Reads runs where Approve for me cannot and the chat starts on Normal: wider there.
+        return RISK_WIDEN
     if order is not None and before in order and after in order:
         return _order_risk(order, before, after)
     segments = set(guide_catalog._SEGMENT_SPLIT.split(path.lower()))
@@ -347,6 +361,8 @@ def _server_spec_rows(name: str, spec: dict[str, Any]) -> list[dict[str, Any]]:
         launch = str(spec["url"])
     else:
         launch = shlex.join([str(spec.get("command"))] + [str(a) for a in spec.get("args") or []])
+    from kiro_crew.change_card_mcp_server import PAIR_NAMES_KEY, pair_names
+
     rows: list[dict[str, Any]] = [{"label": name, "after": _display(launch)}]
     for field, sep in (("env", "="), ("headers", ": ")):
         values = spec.get(field)
@@ -355,6 +371,7 @@ def _server_spec_rows(name: str, spec: dict[str, Any]) -> list[dict[str, Any]]:
                 {
                     "label": f"{name} {field}",
                     "add": [f"{k}{sep}{_display(_plain(v))}" for k, v in sorted(values.items())],
+                    PAIR_NAMES_KEY: pair_names(values, ()),
                 }
             )
     for field in sorted(set(spec) - {"command", "args", "url", "env", "headers"}):
@@ -476,6 +493,8 @@ def build_preview(
         if before == p["value"]:
             raise _fail("no_change", f"'{label}' already has that value")
         out["title"] = f"Change {label}"
+        # The part a press restarts is added where the card is read
+        # (``CardStore.public``), not stored: a record keeps the rows it was built with.
         out["changes"] = [{"label": label, "before": before, "after": p["value"]}]
         out["risk"] = _setting_risk(_setting_risk_key(p, snapshot), before, p["value"])
         out["apply"] = [setting_write_step(p, snapshot, p["value"])]
@@ -865,6 +884,11 @@ def build_preview(
                 row if _widening_row(row, impact) else {**row, "detail": True}
                 for row in out["changes"]
             ]
+        if context.get("broker_restart"):
+            # Shown in the main view: the press restarts the MCP servers every chat shares.
+            from kiro_crew.config.component_restart import part_rows
+
+            out["changes"] += part_rows("mcp_broker", gateway_wide=True)
         out["scope"] = {"members": [label], "count": 1, "only_this_member": True}
         # An auto-approval this draft grants widens what the member runs without
         # asking, and a launch line runs third-party code. Both can be true at
@@ -941,6 +965,12 @@ def build_preview(
                 if detail.get("repo_url")
                 else []
             ),
+            # This card's install lands switched off (``mcp_discover``), so the card says it.
+            *(
+                [{"field": "enabled", "label": "Enabled", "after": False}]
+                if p["provider"] != "capability"
+                else []
+            ),
         ]
         out["risk"] = RISK_CODE_EXEC
         out["apply"] = [step("POST", "/api/mcp/discover/install", dict(p))]
@@ -968,10 +998,22 @@ def build_preview(
         from kiro_crew.change_card_project_mcp import build_preview as _project_mcp_preview
 
         _project_mcp_preview(p, snapshot, out, legacy)
+    elif kind == KIND_RESTART_GATEWAY:
+        from kiro_crew.change_card_restart import build_preview as _restart_preview
+
+        _restart_preview(p, snapshot, out)
     elif kind in (KIND_OWNER_ACTION, KIND_OWNER_ACTION_GRANT, KIND_OWNER_ACTION_REVOKE):
         from kiro_crew import change_card_owner_kinds
 
         change_card_owner_kinds.build_preview(kind, p, snapshot, out)
+    elif kind in APP_KINDS:
+        from kiro_crew import change_card_app_plans
+
+        change_card_app_plans.build_preview(kind, p, snapshot, out)
+    elif kind in SKILL_KINDS:
+        from kiro_crew import change_card_skill_plans
+
+        change_card_skill_plans.build_preview(kind, p, snapshot, out)
     elif kind == _memory_kind.KIND_CREWMATE_MEMORY:
         _memory_kind.build_preview(p, snapshot, out, str(context.get("label") or p["member"]))
     elif kind == _memory_send_kind.KIND_MEMORY_SEND:
@@ -1022,16 +1064,9 @@ def build_preview(
         if snapshot.get("exists"):
             out["undo_unavailable_reason"] = "overwrites_existing"
     elif kind == KIND_TRUST_APP:
-        if snapshot.get("trusted"):
-            raise _fail("no_change", f"'{p['name']}' is already trusted")
-        out["title"] = f"Trust app {p['name']}"
-        out["changes"] = [{"label": p["name"], "before": "not trusted", "after": "trusted"}]
-        if p.get("repository"):
-            # Apply sends this repository as the one the person saw, so it is shown.
-            out["changes"].append({"label": "Repository", "after": _display(p["repository"])})
-        out["risk"] = RISK_WIDEN
-        body = {"repository": p["repository"]} if p.get("repository") else None
-        out["apply"] = [step("POST", f"/api/security/trusted-apps/{_q(p['name'])}", body)]
+        from kiro_crew import change_card_app_plans
+
+        change_card_app_plans.trust_preview(p, snapshot, out)
     elif kind == KIND_FOLDER_STEERING:
         if not snapshot.get("exists"):
             raise _fail("not_found", f"no folder with id '{p['folder']}'")
@@ -1330,39 +1365,34 @@ UNDO_NO_IDENTITY_CHECK = "no_identity_check"
 def offers_no_undo(kind: str, params: dict[str, Any]) -> bool:
     """True for kinds whose Undo could not bind its write to the entry this card wrote.
 
-    Uninstalling an MCP server, disconnecting an account, removing a trusted app
-    and deleting a denied-command rule all go through stores that take no
-    revision or fingerprint, so an Undo could not tell the entry this card wrote
-    from one the user put there since under the same name. A schedule update is
-    reversed by a cron PATCH, which writes unconditionally, so an Undo could
-    overwrite an edit saved from another tab. These cards apply and are reversed
-    from their settings page; the card offers no Undo.
+    Uninstalling an MCP server and disconnecting an account reach their entries by
+    name through writes that check no revision or fingerprint under the lock they
+    write under, so an Undo could not tell the entry this card wrote from one put
+    there since under the same name. A schedule update, a denied-command rule, a
+    trusted app, a saved workflow and a hook are reversed with such a check
+    (``change_card_undo_plans``). These cards apply and are reversed from their
+    settings page; the card offers no Undo.
     """
-    if kind in (
+    return kind in (
         KIND_MCP_INSTALL,
         KIND_MCP_ADD_CUSTOM,
         KIND_MCP_SERVER,
         KIND_PROJECT_MCP_SERVER,
+        # Each joined setting goes back on its own card or in Settings.
+        KIND_RESTART_GATEWAY,
         KIND_OWNER_ACTION,
         KIND_OWNER_ACTION_GRANT,
         KIND_OWNER_ACTION_REVOKE,
         KIND_CONNECTION_CONNECT,
-        KIND_TRUST_APP,
-        KIND_SCHEDULE_UPDATE,
         # The yes only starts a wake; the page it leads to goes back with
         # ``dashboard_rollback``, a version like any other.
         KIND_CREWMATE_DASHBOARD_PAGE,
-        # The library has no delete, and a revision is never taken back: an earlier
-        # revision stays in the definition's history.
-        KIND_WORKFLOW_SAVE,
+        # A revision is never taken back: the one before stays in the definition's
+        # history, and going back to it is a save of its own on the Workflows tab.
         KIND_WORKFLOW_UPDATE,
         # Each record keeps its history on the memory page, which restores a version.
         _memory_kind.KIND_CREWMATE_MEMORY,
-        # The Hooks tab edits, switches off and deletes the hook the card made.
-        _hook_kind.KIND_HOOK_CREATE,
-    ):
-        return True
-    return kind == KIND_DENIED_COMMAND and params.get("action") == "add"
+    )
 
 
 def _workflow_save_body(p: dict[str, Any]) -> dict[str, Any]:

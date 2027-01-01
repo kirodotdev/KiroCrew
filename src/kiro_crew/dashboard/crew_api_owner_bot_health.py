@@ -22,7 +22,8 @@ each turn of a Bot's chat, and it ends with the turn. No timer runs while no Bot
 
 No event tells a change: a client reads this route when it wants to know.
 
-Who may call: the machine owner alone, as on the other owner Bot routes.
+Who may call: the machine owner, and the owner's ``owner_remote`` credential with
+``bots:restart`` for the Bots it made.
 """
 
 from __future__ import annotations
@@ -41,7 +42,11 @@ from aiohttp import web
 from kiro_crew.dashboard import session_health
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_owner import Handler, owner_route
-from kiro_crew.dashboard.crew_api_owner_bot_config import _resolve_bot, audit_gated
+from kiro_crew.dashboard.crew_api_owner_bot_config import (
+    _resolve_bot,
+    audit_gated,
+    remote_refusal,
+)
 from kiro_crew.messaging.link import canonical_key
 
 if TYPE_CHECKING:
@@ -424,6 +429,8 @@ async def _health(request: web.Request) -> web.StreamResponse:
     if isinstance(resolved, web.Response):
         return resolved
     name, cfg = resolved
+    if (refused := await remote_refusal(request, name, cfg, OPERATION)) is not None:
+        return refused
     state: DashboardState = request.app["state"]
     key = await asyncio.to_thread(_bot_thread, members.member_slug(name, cfg), name)
     slot = state._slots.get(key) if key else None

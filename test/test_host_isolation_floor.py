@@ -54,6 +54,7 @@ from host_isolation_floor_helpers import (
 )
 
 from kiro_crew import platform_compat
+from kiro_crew.testing.wait import wait_until
 
 _SRC = _REPO_ROOT / "src" / "kiro_crew"
 
@@ -378,9 +379,8 @@ class TestNoConsentWorkerOutlivesItsTest:
                 "a worker is already in flight; test order? " + describe_consent_workers()
             )
             provider._schedule_consent_check_locked()
-        workers = _root._live_telemetry_consent_workers()
-        assert len(workers) == 1, workers
-        return provider, workers[0]
+        assert _root._live_telemetry_consent_workers() == ["metrics"]
+        return provider
 
     def test_a_worker_still_reading_config_is_joined_under_this_tests_pins(
         self, monkeypatch
@@ -397,10 +397,10 @@ class TestNoConsentWorkerOutlivesItsTest:
             home_seen.append(os.environ.get("KIROCREW_HOME"))
             raise RuntimeError("scripted: no config to read")
 
-        provider, worker = self._schedule_worker(monkeypatch, held_load)
+        provider = self._schedule_worker(monkeypatch, held_load)
         try:
             assert reading.wait(5.0), "the worker never started its read"
-            assert worker.is_alive(), "control: the read must still be in flight"
+            assert provider._check_in_flight, "control: the read must still be in flight"
             # The join runs on a side thread so this one can observe it WAITING: the
             # worker cannot exit before the read is released, so the join cannot
             # return before it either. No clock is consulted on either side.
@@ -415,14 +415,13 @@ class TestNoConsentWorkerOutlivesItsTest:
             joiner.join(10.0)
             assert not joiner.is_alive(), "the join did not return once the read finished"
             assert outcome == [None]
-            assert not worker.is_alive()
             # The read finished while THIS test's pin was still in force -- the whole
             # point of joining before any fixture unwinds.
             assert home_seen == [os.environ["KIROCREW_HOME"]]
             assert not provider._check_in_flight
         finally:
             release.set()
-            worker.join(5.0)
+            wait_until(lambda: not provider._check_in_flight)
 
     def test_a_worker_past_the_bound_is_reported_not_waited_for_forever(self, monkeypatch) -> None:
         release = threading.Event()
@@ -432,20 +431,32 @@ class TestNoConsentWorkerOutlivesItsTest:
             raise RuntimeError("scripted: released")
 
         monkeypatch.setattr(_root, "_EXECUTOR_JOIN_SECS", 0.2)
-        provider, worker = self._schedule_worker(monkeypatch, stuck_load)
+        provider = self._schedule_worker(monkeypatch, stuck_load)
         try:
             # The read is never released before the join returns, so a return at all
-            # proves the bound was honoured; the worker being alive afterwards proves
+            # proves the bound was honoured; the read in flight afterwards proves
             # the join did not wait for it. No wall-clock measurement is needed.
             failure = _root._join_telemetry_consent_worker()
             assert isinstance(failure, AssertionError)
-            assert _root._TELEMETRY_CONSENT_THREAD in str(failure)
+            assert "metrics" in str(failure)
             assert "KIROCREW_HOME" in str(failure)
-            assert worker.is_alive(), "control: the worker was still stuck when reported"
+            assert provider._check_in_flight, "control: the worker was still stuck when reported"
         finally:
             release.set()
-            worker.join(5.0)
-        assert not worker.is_alive()
+            wait_until(lambda: not provider._check_in_flight)
+
+    def test_the_bound_goes_by_the_sessions_clock_not_by_one_a_test_pinned(
+        self, monkeypatch
+    ) -> None:
+        from kiro_crew.metrics import provider
+
+        ticks, slept = iter([0.0, 0.0, _root._EXECUTOR_JOIN_SECS]), []
+        with monkeypatch.context() as patch:  # over before this test's own teardown joins
+            patch.setattr(_root, "_WAIT_CLOCKS", (lambda: next(ticks), slept.append))
+            patch.setattr(provider, "_check_in_flight", True)
+            failure = _root._join_telemetry_consent_worker()
+        assert isinstance(failure, AssertionError)
+        assert slept == [0.001]
 
     def test_with_no_worker_the_join_is_a_no_op(self) -> None:
         assert _root._live_telemetry_consent_workers() == []

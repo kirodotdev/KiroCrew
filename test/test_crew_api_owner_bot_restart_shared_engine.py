@@ -181,6 +181,13 @@ def test_a_worker_a_bot_command_started_is_not_the_bots() -> None:
     assert own.find_commands(100, "bot", view) == [(200, "s200")]
 
 
+def test_an_engine_that_cannot_be_read_still_loses_the_bots_commands() -> None:
+    """It was started with the gateway's environment, which is asked as well."""
+    view, sessions = _host()
+    assert sessions.get(100) is None
+    assert own.find_commands(100, "bot", view) == [(201, "s201"), (200, "s200")]
+
+
 def test_an_engine_that_inherited_the_bots_id_loses_nothing(monkeypatch) -> None:
     """The gateway was started from the Bot's own shell, so all below it carry the Bot's id."""
     view, sessions = _host(leftovers=(500,))

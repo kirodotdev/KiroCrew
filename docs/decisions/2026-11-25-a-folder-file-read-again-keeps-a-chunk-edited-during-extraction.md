@@ -1,5 +1,6 @@
 # A folder file read again keeps a chunk the user edited or archived while its new version was extracted
 
+Summary: An item of a folder file's group edited or archived while the file's new version is extracted keeps the old group whole; the read's new chunks are dropped and the new text waits for the file's next change. Covers the folder watcher's file reads only.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-25
 

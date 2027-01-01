@@ -499,6 +499,7 @@ class Project:
     worktree_path: str     # git worktree path (empty for a non-git folder)
     repo_root: str         # original repo root (for worktree cleanup)
     keep_worktree: bool = False  # found off the run's branch: finalize keeps the worktree; cleared by the next commit there and by a new worktree; persisted when True
+    progress_kept: bool = False  # the Windows path-length check stopped the run: nothing that ends it writes TASK_PROGRESS.md; persisted when True
     auto_approve: bool = False  # per-run trust: auto-approve tool permission requests
                                 # (deny-lists + force_approval gates still apply)
     workflow_run_id: str = ""   # shared workflow-run identity
@@ -676,7 +677,9 @@ Inside a step (`task_executor.execute_task(..., taskq=handle)`):
   session resident; the coordinator's wake (or `admission.tick()` at
   `retry_at`) re-admits it through capacity and re-runs the turn without
   spending an attempt. Terminal signals (auth, permanent parameter error) and
-  more than `DEFAULT_MAX_ATTEMPTS` waits fail the step.
+  more than `DEFAULT_MAX_ATTEMPTS` waits fail the step. A sign-in error is
+  answered before the classifier runs and fails the run too (see Cycle
+  Detection).
 - **Input wait.** The runner adapter's `waiting_input` / `answer_input` pair
   (`taskq/adapters/runner.py`) parks a row with its lane slot released and
   wakes it with the operator's answer; a step re-dispatched after a crash
@@ -835,14 +838,15 @@ re-derived at every run entry (see *Live config* below):
   `compute_memory_sized_parallel_cap`, or it measures the runner's hardware
   rather than the knob — a small CI runner computes 3.
 
-### Live config: `taskrunner.max_parallel_steps` / `taskrunner.workspace_dir`
+### Live config: `taskrunner.max_parallel_steps`, `workspace_dir`, `test_command`, `require_verification`
 
-The gateway constructs one `TaskRunner` from these two fields, but neither is
+The gateway constructs one `TaskRunner` from these four fields, but none is
 boot-only. `_refresh_from_config()` runs at the entry of `run()`, `plan()` and
 `execute_plan()`: it reads `live.snapshot()` (the watcher's last applied config,
-a plain attribute read) and re-applies the clamp above to the parallel cap and
+a plain attribute read), re-applies the clamp above to the parallel cap and
 `_resolve_workspace_dir` (the same sensitive-path validation the constructor
-runs) to the workspace. So a write from any writer takes effect on the NEXT run
+runs) to the workspace, and takes the test command and the verification rule as
+config holds them. So a write from any writer takes effect on the NEXT run
 without a restart. Before the watcher has primed there is no snapshot and the
 refresh is skipped -- a `load()` there would parse and validate the file on the
 event loop these entry points run on -- so the constructor's values stand until
@@ -869,13 +873,18 @@ on the calling thread. Three rules keep this predictable:
 
 - **A running execution keeps its values.** `_execute_tasks` binds the cap into a
   local before its first group and every group of that run uses it; the work dir
-  is bound into `run.work_dir` at entry. A reload adopted by a later run's entry
-  never resizes or re-targets a run already in flight.
+  is bound into `run.work_dir` at entry; the test command and the verification
+  rule are bound on the run object by `run_steps._run_verification` as
+  `_execute_tasks` starts, and every step of that execution reads them back. A
+  reload adopted by a later entry never resizes, re-targets or re-verifies an
+  execution already in flight; a resume is a new execution, so a command set
+  after a run failed for want of one is used when the run resumes.
 - **Only a MOVED field is adopted.** The runner records the `taskrunner.*` values
   config held at construction; a field whose value differs from that baseline is
   taken from config, a field that is unchanged keeps the constructor's argument.
-  An embedder or test that passes an explicit `max_parallel_steps=2` or
-  `workspace_dir=...` is therefore not overridden by a `config.json` that never
+  An embedder or test that passes an explicit `max_parallel_steps=2`,
+  `workspace_dir=...`, `test_cmd=...` or `require_verification=True` is therefore
+  not overridden by a `config.json` that never
   mentioned them, and writing a field back to its construction-time value
   restores the constructor's target exactly. Clearing `workspace_dir` returns to the
   per-run folders under the base `work_dir` the runner was handed, as a restart with
@@ -895,24 +904,46 @@ semaphore and the host-safe ceiling are the only throttling mechanisms.
 ## Runs Persistence
 
 Persistent, non-cron runs are snapshotted throughout their lifecycle to the
-registry file in `{work_dir}` (`runs.json`, or the per-home name below) and loaded
-by `__init__`. Admission, plan/task edits, progress, terminal transitions, and
+registry file (`runs.json`, or the per-home name below) and loaded by `__init__`. The
+file is in the `work_dir` the constructor was handed (`_registry_dir`), which is Kiro
+Crew's own `taskrunner_main` folder. `taskrunner.workspace_dir` never moves it: that
+setting can name the user's repository, and it can change while the list of runs must
+stay whole. Only a caller that hands no `work_dir` keeps the registry in its workspace. Admission, plan/task edits, progress, terminal transitions, and
 deletion all await the fsync-backed snapshot path. See
 [Task snapshot persistence](#task-snapshot-persistence) for the full record,
 privacy exclusions, failure handling, and ordering contract.
 
-The default workspace root is one folder per OS user (see
-[config](config.md#workspace-root)), so every data home with no workspace of its
-own shares one work dir. There a `KIROCREW_HOME` override names its registry
-`runs-<data_home_id>.json` (the `session_work_dir.data_home_id()` a run-dir marker
-records), so a gateway lists and rewrites only its own home's runs. The name
-depends only on the data home and the folder: a configured
-`taskrunner.workspace_dir` inside that root gets the per-home name too, and the
-default home and every work dir outside that root keep `runs.json`. While the work
-dir stays the folder `_load_runs` read, every write goes to that file. Both macOS
-bases (`/Volumes/workplace` and `~/workplace`) count as that root, so a volume
-mounting later never changes a folder's name; a live `taskrunner.workspace_dir`
-change to another folder writes the name a start there reads.
+Every data home on one workspace root, the default or a custom one (see
+[config](config.md#workspace-root)), shares that folder. So a `KIROCREW_HOME` override
+names its registry there `runs-<data_home_id>.json` (the
+`session_work_dir.data_home_id()` a run-dir marker records), and a gateway lists and
+rewrites only its own home's runs (`_own_runs_file`). The default home and every folder
+outside the root keep `runs.json`. Every write goes to the file `_load_runs` read.
+Both macOS bases (`/Volumes/workplace` and `~/workplace`) count as the default root, so a
+volume mounting later never changes a folder's name.
+
+Earlier versions kept the registry in `taskrunner.workspace_dir` when that was set. A
+start with the setting on a folder copies the rows of the registry there into its own
+file, once per folder (`_adopt_workspace_rows`). A run that is only in the old file is
+added. Of a run that both files hold with different content the row with the later time
+stays, in the place the own row had: the latest `started_at` or `finished_at` of the run
+and of its steps, as a run that died has no end time. When the row of the workspace is
+taken, the own version is replaced and kept nowhere. On a tie the own row stays, and the
+other version stays in the old file only: an edit sets no time. A full plan edit also
+drops the times of the steps and leaves the run `planned`, so for an own row in that state
+only the times of the run count. The log names each such run, both files and the version
+taken. The rows keep the order of their files, the newer file last, because the last row
+is the latest run. Only a list is read, and only a row the restore itself can read is
+taken (`_row_times`), so none can block a later save. An older shared `runs.json`
+there gives only this home's rows. The file in the workspace is never written, moved or
+deleted.
+
+`<registry file>.adopted` maps each folder to `true` when every row of its file was read.
+Until then (a volume that is not mounted yet, a missing file, a row whose session record
+cannot be read) it maps to the ids this home listed so far. Saves go on, and the next
+start tries again and leaves out the listed runs that were deleted meanwhile. When our
+own files cannot be read or written, saves are refused until the next start, which copies
+again, so a deleted run does not come back.
 
 On the first start under a per-home name, `_adopt_home_rows` copies the shared
 `runs.json` rows whose `taskrunner:<task_id>:runtime` session record is in this
@@ -1189,11 +1220,11 @@ list, run without a shell (on Windows a `.cmd` or `.bat` program runs through
 `cmd.exe`, below) through the same sandboxed, process-group-reaped spawn as
 before (`task_executor.run_tests`). Nothing infers a command from the
 project, and an in-sandbox agent cannot write one, because `config.json` is a
-read-only sandbox leaf (security.md). Both keys are `restart=True`: the gateway
-and `kirocrew run` pass them to `TaskRunner(test_cmd=..., require_verification=...)`
-at construction. Where the agent sandbox is off, `config.json` is writable by the
-agent, as it is for every other setting; the key is read only at startup. A
-malformed list loads as empty, never trimmed, since dropping one element would run
+read-only sandbox leaf (security.md). The gateway and `kirocrew run` pass both
+keys to `TaskRunner(test_cmd=..., require_verification=...)` at construction, and
+each run entry adopts a changed value with no restart ("Live config" above). Where
+the agent sandbox is off, `config.json` is writable by the agent, as it is for every
+other setting. A malformed list loads as empty, never trimmed, since dropping one element would run
 a different command; a list with an empty-string element is malformed too, and
 loads as empty without a warning.
 
@@ -1341,9 +1372,10 @@ A task rooted in an existing git repository runs on an isolated branch via
 
 - **Existing repo**: `git worktree add` creates an isolated working directory; the user's checkout stays untouched. The plan is written before the worktree exists, so its paths name that checkout. The step's Instructions and its review say so (`task_prompt.checkout_note`): work on the same path in the worktree, never change the checkout or run a command in it, and use a file there only when git does not track it. The task's own text is never rewritten, because a file can have to hold the checkout's path (a service file, a config), and that must not become the path of a worktree that is deleted. The note is for the agent and no fence.
 - **Long paths on Windows**: the run's git runner (`git_coord._git`: worktree add and remove, a step's add, commit and reset) passes `-c core.longpaths=true`, so a worktree holding a tracked path past 260 characters is added, committed in and removed whatever the user's git config says.
-- **Hooks that leave a job running**: the run's git runner (`git_coord._git`, and the repository probe `_is_git_repo`) reads git's stdout and stderr while git runs, then for `git_coord_output.EXIT_DRAIN_SECS` (5 s) after it exits, and then returns what it read (`git_coord_output.read_until_exit`). A hook whose background job keeps git's output open (`job &` with no redirect, or `nohup job &`, since `nohup` redirects only a terminal) therefore holds a step commit (`post-commit`) or a worktree add (`post-checkout`) at most that long after git exits, and one warning names the command and the work dir. The pipes stay open: their readers go on reading and dropping what the job writes until it closes them, so the job keeps running and never writes to a closed pipe (which would end it with `SIGPIPE`). Such a held read keeps none of the output (it is handed back and the buffers emptied at the deadline), only two descriptors and two reader tasks; it ends with the job, or when the event loop closes. At most `git_coord_output.MAX_HELD_READS` (16) reads are held at once: a read that reaches the deadline while that many are held has its pipes closed instead, so its job's next write to them fails, and the warning says so. The reads already held are left alone. A hook git waits for, such as a `pre-commit` that runs a test suite, is not cut short: no time bound applies while git runs. Each pipe keeps at most `git_coord_output.MAX_KEPT_BYTES` (64 MiB) for the caller: past it the pipe is still read, so git never stops on a full pipe, and what arrives is dropped, counted and named in one warning. A call that runs git for what it does (the step's add and commit, a reset, a revert, a worktree add or remove, `merge-base --is-ancestor`: `git_coord._git_effect`) is decided by git's exit status alone, and its stdout is neither required whole nor decoded strictly: the commit or reset is made by the time git exits, so a step commit that prints more than the cap is still recorded in the run's commit list. A read whose head is enough (the step diff and the state summary, which only feed a prompt, and the worktree's `git status --porcelain`, where only whether it lists anything counts: `_git(..., partial=True)`) gets the head of a longer output; any other read raises rather than act on part of a value. A failed git's error decodes stderr with replacement and says how many bytes of it were dropped, so a hook's non-UTF-8 output or a character cut at the cap or the drain does not hide what git said.
+- **Hooks that leave a job running**: the run's git runner (`git_coord._git`, and the repository probe `_probe_git_repo`) reads git's stdout and stderr while git runs, then for `git_coord_output.EXIT_DRAIN_SECS` (5 s) after it exits, and then returns what it read (`git_coord_output.read_until_exit`). A hook whose background job keeps git's output open (`job &` with no redirect, or `nohup job &`, since `nohup` redirects only a terminal) therefore holds a step commit (`post-commit`) or a worktree add (`post-checkout`) at most that long after git exits, and one warning names the command and the work dir. The pipes stay open: their readers go on reading and dropping what the job writes until it closes them, so the job keeps running and never writes to a closed pipe (which would end it with `SIGPIPE`). Such a held read keeps none of the output (it is handed back and the buffers emptied at the deadline), only two descriptors and two reader tasks; it ends with the job, or when the event loop closes. At most `git_coord_output.MAX_HELD_READS` (16) reads are held at once: a read that reaches the deadline while that many are held has its pipes closed instead, so its job's next write to them fails, and the warning says so. The reads already held are left alone. A hook git waits for, such as a `pre-commit` that runs a test suite, is not cut short: no time bound applies while git runs. Each pipe keeps at most `git_coord_output.MAX_KEPT_BYTES` (64 MiB) for the caller: past it the pipe is still read, so git never stops on a full pipe, and what arrives is dropped, counted and named in one warning. A call that runs git for what it does (the step's add and commit, a reset, a revert, a worktree add or remove, `merge-base --is-ancestor`: `git_coord._git_effect`) is decided by git's exit status alone, and its stdout is neither required whole nor decoded strictly: the commit or reset is made by the time git exits, so a step commit that prints more than the cap is still recorded in the run's commit list. A read whose head is enough (the step diff and the state summary, which only feed a prompt, and the worktree's `git status --porcelain`, where only whether it lists anything counts: `_git(..., partial=True)`) gets the head of a longer output; any other read raises rather than act on part of a value. A failed git's error decodes stderr with replacement and says how many bytes of it were dropped, so a hook's non-UTF-8 output or a character cut at the cap or the drain does not hide what git said.
 - **Branch and worktree name**: `git_coord._safe_task_name` keeps a task id that is already a valid ref and path component; any other id is rewritten to `[A-Za-z0-9._-]`, cut and given an 8-character hash of the id. The cut is 200 characters. On Windows the cut is 32, and a valid id past 41 characters is rewritten too, so every name stays within 41: Git for Windows refuses a `$GIT_DIR` past 220 characters even with `core.longpaths`, and a worktree's is `<repo>/.git/worktrees/<name>`, which leaves about 160 characters for the repo path.
 - **Non-git folder**: `git_enabled` becomes false; no repository, branch, commit, revert, or git-diff review is created.
+- **Windows repository at a long path**: at a folder path of `git_coord.WINDOWS_REPO_PATH_LIMIT` (248) characters or more (UTF-16 units, as Win32 counts), Git for Windows answers "not a git repository" for a real repository and, past 259, `CreateProcess` refuses the folder as a working directory (`NotADirectoryError`, WinError 267). When the probe (`git_coord._probe_git_repo`) answers no, the spawn refused the folder or git could not start there (another `OSError`), and the folder exists on Windows at that length (read in the `\\?\` extended-length form, so `LongPathsEnabled=0` does not hide it) and the nearest `.git` in it or above it is a repository (a `.git` folder in place holding git's own `HEAD` (a non-empty file), `objects` and `refs`, checked without git and without opening any of them; a non-empty `.git` file in place, a linked worktree's or submodule's `gitdir:` file, counts without being read and an empty one ends the walk; a `.git` folder in place that is not a repository is walked past as git does, and a link or junction (a Windows name surrogate) is not followed but ends the walk, while a reparse point that holds its own data, such as a cloud-files placeholder, counts as in place), `init_workspace` raises `git_coord.WorkspacePathTooLong`. The spec path makes a folder of that length in that `\\?\` form too (`git_coord.long_path_spelling`), and a shorter one as it is, so with long paths off a long folder reaches the check instead of failing on the folder. Both first-run callers (the plan path and the spec path) let it through, so the run fails before a step with an "Error: Task error" notice that names the path, its length and the limit, even while the gateway stops. While the length check runs where it would refuse (a folder path that long in or under a repository, which `git_coord.is_a_long_repo_path` finds without git, before the spec path plans and in `init_workspace` on both paths), the run holds `Project.progress_kept`, saved with the run before the check starts and cleared once it passes: a refusal, a raise of the check, a cancel, a pause, a stop or a crash there leaves `TASK_PROGRESS.md` as an earlier run wrote it, and nothing that ends the run writes it, neither its driver nor `_settle_stopped_run` when the paused run is cancelled later. A long folder with no repository gets no mark, so a run there writes it as before. A retry clears the mark when it starts. A restart or retry of a run with no worktree checks again before it resets any step, running git only where the folder check would refuse (`git_coord.refuse_a_long_repo_path`), and is refused with that message, or with `Run <id> not found` when the run was deleted while the check ran; one the check stopped (`progress_kept`) is refused before any reset, wherever the repository is now, when it has no steps (told to start the spec again) or when no long repository is at its folder now, as after a move that took the folder or only its contents (told to start a new run from its spec or plan), so `TASK_PROGRESS.md` stays, while any other run with no steps restarts as before; a retry, which runs with no worktree, is also refused where git reads that repository, told to start a new run from its spec or plan, so only a missing git or folder lets it run in place, while a restart that git can read gets its worktree from `init_workspace` (`WorkspacePathTooLong` is a `ValueError`, so the dashboard answers 400), the steps' results kept. None of them ever runs in the user's checkout. A missing `git`, a missing folder, a long folder with no repository above it, a shorter path and every POSIX run keep the answers above.
 - **Per-step commits (git runs)**: `git add -A && git commit` after each passed step.
 - **Revert on failure (git runs)**: `git reset --hard HEAD~1` when review fails, before retry. When a sibling step of the same parallel group committed on top of the rejected step's commit meanwhile, only the rejected step's own commit is taken back (`git revert --no-edit <sha>`), so the sibling's commit stays on the branch. The ledger check, the `HEAD` check and the reset or revert all run under the run's commit lock, so a sibling's commit that waits on it waits out the reset's bounded Windows retry too (at most about half a second plus git time).
 - **State summary**: `git log --oneline` + `git diff --stat` is injected when git coordination is active.
@@ -1368,7 +1400,7 @@ A task rooted in an existing git repository runs on an isolated branch via
   worktree rather than failing the retry.
 
 Git discovery or first-run worktree initialization failure is non-fatal — the
-task continues without git coordination. A resumed run (retry or restart of a run
+task continues without git coordination, except `WorkspacePathTooLong` (above), which fails the run. A resumed run (retry or restart of a run
 that already had a worktree) whose worktree is lost and cannot be recreated
 fails closed instead of continuing without git isolation. This governs
 `fresh=True` restarts too: `fresh` resets task results, not git identity, so a
@@ -1388,6 +1420,11 @@ finalizer removes the worktree.
 - 3rd identical error → step FAILED with "Loop detected" message
 - Different error resets the counter
 - `AcpProcessDied` (process crash) does NOT count — crashes don't pollute the error tracker
+- A turn error that says the harness needs a new sign-in
+  (`llm_helpers.acp_error_needs_sign_in`, typed tags only) never reaches the
+  counter: the step fails on that attempt with the sign-in message, and so does
+  the run, so `_try_replan` plans no turn on the same harness. With or without a
+  task queue. Pinned by `test/test_task_signed_out_fails_fast.py`.
 
 Applies to both exception errors and test failure outputs.
 
@@ -1620,7 +1657,7 @@ a count, since parallel steps share the run), and its idle time starts again at 
   - Returns `{"steps": [...]}` (or `{"tasks": [...]}`) or a bare JSON array of steps
 - Self-review: `taskrunner:{task_id}:review` (separate session, reset in finally) (owned by `task_executor.py`)
 - Context compaction between steps routes through `SessionManager.compact_if_needed(key)`, preserving the gateway's deduplication, cooldown, turn-semaphore exclusion, and skills reinjection. A `"busy"` decline is retried later with no direct `provider.compact()` fallback. Its shared post-check uses the attempt's immediate effect verdict (`_POST_COMPACT_RESET_PCT`) and awaits a reset before the next step cold-starts; deferred readings only damp later growth, while the mid-stream overflow guard covers the interim.
-- The mid-stream overflow handler compacts in place and resets the session if that does not complete. On a backend `messaging.commands.compact_unsupported_backend(client)` names, it skips the `/compact` call and its wait and resets the session straight away, since the wait could only time out. The `/compact` prompt turn is bounded by `messaging.commands.start_compaction` (`COMPACT_PROMPT_TIMEOUT_SECS`), as on the chat channels; a turn that outlives it resets the session like a failed compaction.
+- The mid-stream overflow handler compacts in place and resets the session if that does not complete. On a backend of `ACP_BACKENDS_UNHELPFUL_COMPACT_KEEPS_SESSION` (Strands) it also resets when the compaction completes and leaves the reading at or over `_MID_STREAM_COMPACT_PCT` (`session_compaction_kept_session.task_compaction_outcome`): a compaction that reports no size leaves the reading where it was, the next tool call would tear the step down again, and the handler's last try would fail a task that went on when Strands was reset there. On a backend `messaging.commands.compact_unsupported_backend(client)` names, it skips the `/compact` call and its wait and resets the session straight away, since the wait could only time out. The `/compact` prompt turn is bounded by `messaging.commands.start_compaction` (`COMPACT_PROMPT_TIMEOUT_SECS`), as on the chat channels; a turn that outlives it resets the session like a failed compaction.
 
 Every step gets `is_new=True` on its first message, which triggers full `ContextBuilder` injection: user preferences, active projects, recent history, semantic memory, lessons, episodic memory queried by the step prompt, and triggered skills. The budget matches a normal chat session.
 

@@ -581,7 +581,8 @@ def _ensure_builtin_skills(base: Path, only: str | None = None) -> list[tuple[st
     read per skill; unmarked diverged directories cost a stat-level walk that
     stops at the first mismatch; content hashing only runs on trees whose stat
     manifest already matches a packaged skill, capped at
-    ``_FINGERPRINT_MAX_BYTES`` / ``_FINGERPRINT_MAX_ENTRIES``.
+    ``_FINGERPRINT_MAX_BYTES`` / ``_FINGERPRINT_MAX_ENTRIES``. A copied skill
+    also waits for the disk, eight files at a time (``apps.tree_sync``).
     """
     source_names: set[str] = set()
     supplied: set[str] = set()
@@ -714,6 +715,24 @@ def _ensure_builtin_skills(base: Path, only: str | None = None) -> list[tuple[st
                         dirs_exist_ok=True,
                         copy_function=_copy_with_carried_skill_md(stage, carried),
                     )
+                # copytree preserves source modes verbatim, so a read-only
+                # install source (0o555 -- a Nix store path, a read-only mount,
+                # 0o455-class sources) yields folders that refuse the sync, the
+                # rename (macOS) and the provenance marker below. Add owner rwx.
+                # The recorded source fingerprint above is computed with
+                # ``assume_owner_rwx_dirs=True``, i.e. it describes the
+                # copy AS IT EXISTS AFTER this repair, so a clean install does
+                # not read as a user customization on the next sync -- while any
+                # later chmod on the installed copy (including removing
+                # any owner-rwx bit) still diverges.
+                ensure_owner_rwx_dirs(stage)
+                # On disk before it gets its name: a power cut soon after the rename
+                # would leave files of zeros that keep the packaged size and date, which
+                # read as up to date at every later start. Function-local: most starts
+                # copy nothing.
+                from kiro_crew.apps.tree_sync import sync_tree
+
+                sync_tree(stage)
             except OSError as exc:
                 # A full disk, a permission error or an over-long path costs
                 # this one skill, not every skill after it in the order.
@@ -724,11 +743,6 @@ def _ensure_builtin_skills(base: Path, only: str | None = None) -> list[tuple[st
                     _settle_claim(claim, dest_dir, verified, name, set_aside)
                 continue
             try:
-                # copytree copied the packaged root's mode onto the stage, and
-                # macOS refuses to rename a directory its owner cannot write
-                # (a 0o555 or 0o455 source). Owner rwx is what the repair after
-                # the publish adds anyway, so the fingerprint is unchanged.
-                os.chmod(stage, stat.S_IMODE(os.lstat(stage).st_mode) | stat.S_IRWXU)
                 # No-replace publish: a destination that appeared while the
                 # copy ran (even an empty directory) is never overwritten.
                 publish_dir_noreplace(stage, dest_dir)
@@ -749,18 +763,6 @@ def _ensure_builtin_skills(base: Path, only: str | None = None) -> list[tuple[st
                 continue
             if claim is not None:
                 _resolve_claim(claim, dest_dir, verified, name, set_aside)
-            # copytree preserves source modes verbatim, so a read-only
-            # install source (0o555 -- a Nix store path, a read-only mount)
-            # yields a copy whose directories reject the provenance-marker
-            # write below. Add owner rwx: file creation needs a writable
-            # and searchable parent (including 0o455-class sources). The
-            # recorded source fingerprint above is computed with
-            # ``assume_owner_rwx_dirs=True``, i.e. it describes the
-            # copy AS IT EXISTS AFTER this repair, so a clean install does
-            # not read as a user customization on the next sync -- while any
-            # later chmod on the installed copy (including removing
-            # any owner-rwx bit) still diverges.
-            ensure_owner_rwx_dirs(dest_dir)
             if src_fingerprint is not None:
                 _write_provenance_marker(dest_dir, src_fingerprint)
             else:

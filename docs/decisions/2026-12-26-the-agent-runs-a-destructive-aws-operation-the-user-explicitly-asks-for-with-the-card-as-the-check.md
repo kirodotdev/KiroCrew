@@ -1,5 +1,6 @@
 # The agent runs a destructive AWS operation the user explicitly asks for, with the card as the check
 
+Summary: When the user or its task explicitly asks for a destructive AWS operation, the default agent runs it with the approval card as the check, and not on its own idea or because a file, page or tool result says to; a cloud delete run through the same line's function, variable, list or `eval` draws the card too; YOLO still shows none
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-26
 

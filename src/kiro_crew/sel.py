@@ -80,13 +80,8 @@ from kiro_crew.executors import subprocess_executor
 from kiro_crew.sel_chain_lock import _on_event_loop
 from kiro_crew.sel_request_provenance import current_request_forwarded
 from kiro_crew.sel_rotation import _SEGMENT_SUBDIR, _no_rotation
-from kiro_crew.sel_trust_root import (
-    _HMAC_KEY_FILE,
-    _HMAC_KEY_MIN_BYTES,
-    _TRUST_SUBDIR,
-    SelHmacKeyTooShort,
-    _trust_root_key_loads,
-)
+from kiro_crew.sel_trust_root import _HMAC_KEY_MIN_BYTES, SelHmacKeyTooShort, _trust_root_key_loads
+from kiro_crew.trust_root_path import _HMAC_KEY_FILE, _TRUST_SUBDIR
 
 logger = logging.getLogger(__name__)
 
@@ -1500,7 +1495,11 @@ def sel_hmac_key_path() -> Path:
     resolve the key through this accessor rather than re-deriving the path
     (e.g. via ``config_dir()``; ``_default_dir()`` honors ``KIROCREW_HOME`` the
     same way, so resolving through the shared accessor keeps the trust root
-    single under isolated-home deployments).
+    single under isolated-home deployments). The one exception is a process that
+    never imported this module, so it holds no singleton: there
+    ``session_pid_sig`` builds this default from ``config_dir()`` and the
+    ``trust_root_path`` names, and ``test_trust_root_path.py`` pins that it
+    names the same file in a fresh interpreter.
 
     RE-RESOLVES per call. ``_hmac_key_file`` is decided once inside
     ``_load_or_create_hmac_key`` and a legacy install can leave it on the legacy

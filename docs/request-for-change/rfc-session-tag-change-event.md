@@ -1,5 +1,6 @@
 ---
 title: Session Tag-Change Event as a server-side signal on lane transitions
+summary: "No acceptance is recorded, but phases 1 and 3 are on main under the name `SessionLaneChanged` ([#32962](https://github.com/kirodotdev/KiroCrew/pull/32962), [#36132](https://github.com/kirodotdev/KiroCrew/pull/36132)); phase 2 is not. The first implementation, #7669, closed unmerged. Needs a maintainer ruling. Re-audited 2026-11-20 against `0c5d8bd5f3`."
 status: draft
 author: (issue #7663 author)
 created: 2026-09-02

@@ -1,5 +1,6 @@
 ---
 title: Crew background jobs — run a long step off the chat and wake the same chat when it ends
+summary: "A long command runs as a background job, and the same chat wakes when it ends. On main for KAS sessions through KAS's own jobs; the job runner of Kiro Crew's own, for every backend, is not built."
 status: partial
 author: iamwhatever
 created: 2026-11-22
@@ -58,7 +59,7 @@ The owner ruled on 2026-12-16 that Kiro Crew turns on KAS's own background jobs 
 
 **Limits.**
 
-- The RSS watchdog stays on. Over the ceiling, a chat with a running KAS job keeps its session and the job whose processes hold the most memory is stopped instead (`stop_reason: memory_watchdog`, a notice row). KAS reports no per-job memory, so Crew measures each job's process group (`background_job_relief.job_groups`: RSS on Linux, working set or commit charge on Windows, `phys_footprint` on macOS); the longest-running job goes first only when no job could be measured.
+- The RSS watchdog stays on. Over the ceiling, a chat with a running KAS job keeps its session and one job is stopped instead (`stop_reason: memory_watchdog`, a notice row): of the jobs whose resident size alone covers what the engine is over by, the one that holds the most memory (by PSS on Linux), else the one with the largest resident size (rfc-host-memory-guard §4.6). KAS reports no per-job memory, so Crew measures each job's process group (`background_job_relief.job_groups`: RSS and PSS on Linux, working set or commit charge on Windows, `phys_footprint` on macOS); the longest-running job goes first only when no job could be measured.
 - A job runs for at most 2 hours, a host sleep not counted, then Kiro Crew stops it (`stop_reason: time_limit`, a notice row; `dashboard/background_job_limits.py`). The number of running jobs is not limited.
 - On a Mac whose kernel reports CRITICAL memory pressure while swap cannot grow, a thread of Kiro Crew's own kills the heaviest jobs' process groups until about 8 GiB of swap room is back (`stop_reason: memory_watchdog`, a notice row; `dashboard/background_job_swap_watch.py`, rfc-host-memory-guard §4.6). A job has one stop: this thread and every `crew_stop` claim it first, so no job is stopped or reported twice.
 - A person's or a peer agent's message sent into a running turn moves the shell command that holds it back to a KAS job after 1.5 s, unless Auto background is off or Kiro Crew would stop the job at once (the time-limited grant that approved its call is over) (`acp/kas_steer_move.py`).
@@ -229,7 +230,8 @@ The 60-minute default fits the builds named under [Who uses it](#who-uses-it); t
 
 | Event | Outcome |
 |---|---|
-| Chat busy when the job ends | The notice goes in as a steer, read at the agent's next model call, where the backend takes steers (`supports_steer` on the ACP client). A re-wake is owed: if the turn ends without the agent calling `job_output` for that job, the follow-up is queued with `enqueue_or_run_prompt`. A backend with no steer gets the queued follow-up only. A conductor "Pause all" also queues it (`crew_pause.holds_slot` in `chat_slot.py`). A wake KAS starts in a paused Bot's thread, or while its Resume all runs, is cancelled at its first event and nothing continues it; Pause all stopping a Bot's wake turn owes it nothing either. The job's record stays. |
+| Chat busy when the job ends | The notice goes in as a steer, read at the agent's next model call, where the backend takes steers (`supports_steer` on the ACP client). A re-wake is owed: if the turn ends without the agent calling `job_output` for that job, the follow-up is queued with `enqueue_or_run_prompt`. A backend with no steer gets the queued follow-up only. A conductor "Pause all" also queues it (`crew_pause.holds_slot` in `chat_slot.py`). A wake KAS starts in a paused Bot's thread, or while its Resume all runs, is cancelled at its first event and nothing continues it; Pause all stopping a Bot's wake turn owes it nothing either. In any other paused session such a wake is cancelled the same way and Resume all continues the session. The job's record stays. |
+| A conductor's Pause all while a job runs | The job is stopped with its session's turn, or alone when no turn runs, and the session counts as stopped: Resume all continues it once ([crew-mode](../system-specs/modules/crew-mode.md), "What Pause all stops"). |
 | Several jobs end together | Each appends its row. One queued follow-up per chat is enough: a second finish while one is queued adds its job id and state to that queued prompt instead of queuing a second one, so the prompt names every job that ended since the last follow-up. |
 | Session recycled or swept while the job runs | No effect on the job: Crew owns the process, not the backend. The follow-up turn starts or resumes the session as any queued turn does. |
 | Sub-agent released while its job runs | The job keeps running; the wake goes to `root_session_key or parent_session_key` (§4). |

@@ -1,5 +1,6 @@
 ---
 title: Projects — portable, syncable context bundles
+summary: "Nothing of the bundle. Re-audited 2026-09-18 at `04f8f9139c`: no project manifest format, registry or Project store exists on main; `slot.project` is a bare directory path whose `.kiro/skills`, project-local agents and `.kiro/steering` are discovered per session. PR #7181 is closed, superseded by the Revision 2 split: PR A (thin Project: fenced registry, synced workspace, session binding, registry-assigned id) was PR #11678, which closed unmerged on 2026-11-01 (re-audited 2026-11-20 at `c157748343`: still no Project store on main); `memory.mode` (PR B) and MCP by name (PR C) each add their manifest key when they land"
 status: draft
 author: kseam
 created: 2026-08-21

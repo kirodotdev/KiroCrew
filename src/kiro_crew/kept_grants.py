@@ -21,6 +21,10 @@ ends them. This module is the store both kinds share:
   leaves :data:`CLOSED_CARDS_RECORD` too, which grants nothing either: it holds what agents
   are to hear about the approval cards a stop closed (``dashboard.approval_news``), as
   :data:`OPEN_CARDS_RECORD` does for the cards open now, which a crash would close.
+  :data:`SESSION_YESES_RECORD` is written by a planned restart only, as one of its last
+  steps (``dashboard.kept_session_yeses``), so any other exit leaves none. It also
+  carries the restart card the restart ran for, with each asking chat's note for the
+  turn after it, which grants nothing.
 
 Everything lives in :data:`KEPT_GRANTS_LEAF` under the data home, a directory the
 agent sandbox masks in every mode (``sandbox_leaves._CREW_HIDDEN_LEAVES``) and the
@@ -57,7 +61,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import platform_compat
-from kiro_crew.atomic_write import atomic_write, fsync_dir, on_event_loop
+from kiro_crew.atomic_write import atomic_write, fsync_dir, on_event_loop, replace_with_retry
 from kiro_crew.bounded_read import bounded_read_fd
 from kiro_crew.config.loader import config_dir
 
@@ -86,6 +90,9 @@ CLOSED_CARDS_RECORD = "closed_cards.json"
 #: The same for the cards open and the background jobs running now, for a start after a crash
 #: (``dashboard.approval_news``, ``dashboard.crash_jobs``).
 OPEN_CARDS_RECORD = "open_cards.json"
+#: Trust's once-a-session answers and a mode's AWS confirms, kept by a planned restart
+#: alone, with the restart card it ran for (``dashboard.kept_session_yeses``).
+SESSION_YESES_RECORD = "session_yeses.json"
 
 #: Boot verdicts.
 VERDICT_USER_STOP = "user_stop"
@@ -109,6 +116,8 @@ _verdict_lock = threading.Lock()
 _verdict: str | None = None
 #: The records a user stop cleared at this boot, by name, for their owners' audits.
 _cleared: dict[str, dict[str, Any] | None] = {}
+#: The user-stop mark as this boot read it; ``""``: there was none, or it could not be read.
+_stop_mark = ""
 
 
 def kept_dir(home: Path | None = None) -> Path:
@@ -537,6 +546,18 @@ def mark_user_stop(via: str) -> bool:
     return True
 
 
+def mark_app_quit() -> str:
+    """The desktop app's Quit reached this gateway: the mark that the app left for it, ``""`` for
+    none. One is written here then, and another stop's stays."""
+    text = _read_bounded(kept_dir() / USER_STOP_FILE)
+    if text and _mark_via(text) == "desktop":
+        _audit("kept_grants:user_stop", "recorded", "via:desktop")
+        return text
+    if text is None:
+        mark_user_stop("desktop")
+    return ""
+
+
 def withdraw_user_stop() -> None:
     """Remove a mark whose stop stopped nothing (the CLI found no gateway to stop)."""
     try:
@@ -581,8 +602,7 @@ def run_user_stop(stop: Callable[[], None], *, via: str) -> None:
         raise
 
 
-def _mark_via(path: Path) -> str:
-    text = _read_bounded(path)
+def _mark_via(text: str | None) -> str:
     if text is None:
         return "unknown"
     try:
@@ -591,6 +611,25 @@ def _mark_via(path: Path) -> str:
         return "unknown"
     via = data.get("via") if isinstance(data, dict) else None
     return via[:32] if isinstance(via, str) and via.isascii() else "unknown"
+
+
+def _aside(mark: Path) -> Path:
+    return mark.with_name(f"{USER_STOP_FILE}.read")
+
+
+def _remove_read(mark: Path, text: str | None) -> None:
+    """Delete the *mark* this boot read as *text*, and not one that a stop made since then has
+    put there for the next boot. Moved first, so what is looked at is what goes."""
+    moved = _aside(mark)
+    try:
+        replace_with_retry(mark, moved)
+        if _read_bounded(moved) != text and not os.path.lexists(mark):
+            replace_with_retry(moved, mark)
+            return
+    except OSError:
+        logger.warning("kept grants: could not remove %s", mark, exc_info=True)
+        return
+    _remove(moved)
 
 
 def boot_verdict() -> str:
@@ -603,15 +642,19 @@ def boot_verdict() -> str:
     so an in-place restart decides again. Never raises; a mark that cannot be read is
     still a user stop.
     """
-    global _verdict
+    global _verdict, _stop_mark
     with _verdict_lock:
         if _verdict is not None:
             return _verdict
         verdict = VERDICT_KEPT
         try:
             mark = kept_dir() / USER_STOP_FILE
+            if not os.path.lexists(mark):
+                mark = _aside(mark)  # an earlier boot could not finish with it
             if mark.is_symlink() or mark.exists():
-                via = _mark_via(mark)
+                text = _read_bounded(mark)
+                via = _mark_via(text)
+                _stop_mark = text or ""
                 verdict = VERDICT_USER_STOP
                 left = False
                 # Read before the delete, so each owner can audit what the stop
@@ -623,6 +666,7 @@ def boot_verdict() -> str:
                     (CHAT_YOLO_RECORD, "chat_yolo"),
                     (MIGRATION_RECORD, "yolo_migration"),
                     (WAKE_MARKS_RECORD, "wake_marks"),
+                    (SESSION_YESES_RECORD, "session_yeses"),
                 ):
                     _cleared[name] = read_record(name, kind)
                     if not remove_record(name):
@@ -630,7 +674,7 @@ def boot_verdict() -> str:
                 # A record the disk kept keeps the mark too, so a later boot is still
                 # one after this stop and restores nothing.
                 if not left:
-                    _remove(mark)
+                    _remove_read(mark, text)
                 _audit("kept_grants:cleared", "disabled", f"reason:user_stop, via:{via}")
         except Exception:
             logger.warning("kept grants: could not read the user-stop mark", exc_info=True)
@@ -644,9 +688,16 @@ def cleared_record(name: str) -> dict[str, Any] | None:
         return _cleared.get(name)
 
 
+def stop_mark() -> str:
+    """The mark of the stop the user chose before this boot; ``""`` when there is none to read."""
+    with _verdict_lock:
+        return _stop_mark
+
+
 def _reset_for_tests() -> None:
     """Forget the boot verdict, so the next call decides again."""
-    global _verdict
+    global _verdict, _stop_mark
     with _verdict_lock:
         _verdict = None
+        _stop_mark = ""
         _cleared.clear()

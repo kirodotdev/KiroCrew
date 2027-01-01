@@ -25,6 +25,10 @@ from external_logout_detection_helpers import _write_store
 
 from kiro_crew import kiro_prerequisite as kp
 
+#: The moment the store recency cases count their stamps from: a whole even second after 1980,
+#: so every offset from it is a stamp that a volume keeping two-second stamps stores as set.
+_PAST = 946_684_800
+
 
 def _simulate_unsearchable_directory(monkeypatch: pytest.MonkeyPatch, directory: Path) -> None:
     """Answer for every path inside ``directory`` as the OS does when the gateway may not look in it.
@@ -1355,15 +1359,15 @@ class TestStorePathSelection:
             db.parent.mkdir(parents=True)
             db.touch()
 
-        os.utime(local, (1_000_000, 1_000_000))
-        os.utime(roaming, (2_000_000, 2_000_000))
+        os.utime(local, (_PAST + 1_000_000, _PAST + 1_000_000))
+        os.utime(roaming, (_PAST + 2_000_000, _PAST + 2_000_000))
         assert kp.kiro_identity_store_path("win32", tmp_path, {}) == roaming
 
-        os.utime(local, (3_000_000, 3_000_000))
+        os.utime(local, (_PAST + 3_000_000, _PAST + 3_000_000))
         assert kp.kiro_identity_store_path("win32", tmp_path, {}) == local
 
         # Equal timestamps prefer Local, the current layout.
-        os.utime(roaming, (3_000_000, 3_000_000))
+        os.utime(roaming, (_PAST + 3_000_000, _PAST + 3_000_000))
         assert kp.kiro_identity_store_path("win32", tmp_path, {}) == local
 
     def test_windows_recency_counts_the_wal_sidecar(self, tmp_path: Path) -> None:
@@ -1384,9 +1388,9 @@ class TestStorePathSelection:
         wal.touch()
 
         # Roaming main file is old, but its WAL carries the newest write.
-        os.utime(roaming, (1_000_000, 1_000_000))
-        os.utime(local, (2_000_000, 2_000_000))
-        os.utime(wal, (3_000_000, 3_000_000))
+        os.utime(roaming, (_PAST + 1_000_000, _PAST + 1_000_000))
+        os.utime(local, (_PAST + 2_000_000, _PAST + 2_000_000))
+        os.utime(wal, (_PAST + 3_000_000, _PAST + 3_000_000))
         assert kp.kiro_identity_store_path("win32", tmp_path, {}) == roaming
 
     def test_windows_path_ignores_a_redirected_appdata(self, tmp_path: Path) -> None:

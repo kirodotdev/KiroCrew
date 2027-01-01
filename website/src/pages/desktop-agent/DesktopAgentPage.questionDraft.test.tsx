@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, renderHook, screen, waitFor } from '@testing-library/react'
 const restore = vi.hoisted(() => vi.fn(() => true))
 vi.mock('../../utils/composerRestore', async (actual) => ({ ...(await actual<object>()), restoreToComposer: restore }))
-import { endDesktopAgentPageCase, field, mount, openIsland, resetDesktopAgentPageCase, SLOT, state, viewIs } from '../../test/desktopAgentPageSetup'
+import { endDesktopAgentPageCase, field, mount, resetDesktopAgentPageCase, SLOT, state, viewIs } from '../../test/desktopAgentPageSetup'
 import { api } from '../../api/client'
 import { store as appStore } from '../../store'
 import { useComposerCards } from '../../hooks/useWebSocket'
@@ -24,7 +24,7 @@ describe('desktop agent panel: a dismissed question\u2019s draft', () => {
     vi.spyOn(api, 'answerQuestion').mockImplementation((() => new Promise((resolve) => { land = resolve })) as never)
     try {
       mount(state('running'), appStore)
-      await viewIs('mark')
+      await viewIs('island')
       act(() => { appStore.dispatch(setQuestionCard({ slot: SLOT, ask_id: 'ask-panel', questions: QUESTIONS })) })
       fireEvent.change(await screen.findByTestId('compact-question-answer'), { target: { value: 'ap-south-1' } })
       fireEvent.click(screen.getByTestId('compact-question-dismiss'))
@@ -35,7 +35,7 @@ describe('desktop agent panel: a dismissed question\u2019s draft', () => {
       await waitFor(() => expect(appStore.getState().chat.questionRequestsInFlight?.['ask-panel']).toBeFalsy())
 
       expect(restore).not.toHaveBeenCalled()
-      await openIsland().catch(() => {})
+      await viewIs('island').catch(() => {})
       expect(field().value).toContain('ap-south-2')
     } finally {
       detach()

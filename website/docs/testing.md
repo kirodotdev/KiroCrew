@@ -554,7 +554,9 @@ one is a rule:
   than a second in 3 of 5 runs. The same for `PierreWorkspaceTree`'s `@pierre/trees`
   chunk. When the element you query sits behind a dynamic import, pass an explicit
   timeout (`{ timeout: 5000 }`) **and say which lazy boundary it is waiting for** in a
-  comment, so the next reader knows the wait is a chunk load and not a guess.
+  comment, so the next reader knows the wait is a chunk load and not a guess. Preload the chunk in
+  `beforeAll` too, and keep the timeout: see "A first `findBy` on a `React.lazy` chunk" in
+  [the testing spec](../../docs/system-specs/common/testing-conventions.md).
 - **Expensive engines built per test hit the 15s `testTimeout`.**
   `approvalOneShotDecisionRule.test.ts` constructed a new `ESLint` instance — which
   re-parses `eslint.config.js` and the whole plugin graph — inside `lint()`, for 17

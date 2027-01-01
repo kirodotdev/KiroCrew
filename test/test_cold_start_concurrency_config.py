@@ -341,14 +341,14 @@ async def test_widening_moves_both_queues_to_the_host_sized_widths(
     [((1, 1), (32, 32), 1, 1), (("auto", "auto"), (3, 1), 16, 8)],
     ids=["explicit-then-wider", "auto-then-explicit"],
 )
-def test_widening_sizes_from_the_settings_the_manager_was_built_with(
+def test_widening_sizes_from_the_settings_the_queues_were_sized_from(
     monkeypatch: pytest.MonkeyPatch,
     built_with: tuple[object, object],
     edited_to: tuple[object, object],
     background: int,
     spawn: int,
 ) -> None:
-    """A config change replaces ``_cfg``; both widths stay restart settings."""
+    """``_cfg`` alone is not what the queues follow: the config applier moves them."""
     monkeypatch.setattr(session_start_sizing, "_host_cached", None)
     cfg = KiroCrewConfig()
     cfg.agent.cold_start_concurrency, cfg.agent.runtime_spawn_concurrency = built_with  # type: ignore[assignment]
@@ -448,7 +448,7 @@ async def test_an_admission_made_before_the_manager_grows_to_its_width() -> None
 
 
 @pytest.mark.asyncio
-async def test_an_admission_never_shrinks() -> None:
+async def test_an_admission_follows_the_published_width_either_way() -> None:
     cfg = KiroCrewConfig()
     cfg.agent.runtime_spawn_concurrency = 6
     _manager(cfg)
@@ -456,7 +456,7 @@ async def test_an_admission_never_shrinks() -> None:
     cfg.agent.runtime_spawn_concurrency = 1
     _manager(cfg)
     assert runtime_start._cold_start_admission() is first
-    assert first.semaphore.limit == 6
+    assert first.semaphore.limit == 1
 
 
 def test_gateway_builds_the_session_manager_before_anything_can_spawn() -> None:

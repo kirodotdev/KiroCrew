@@ -146,6 +146,7 @@ _SEAMS = frozenset(
         "datetime",
         "get_local_tz",
         "published_config_timezone",
+        "published_config_timezone_history",
         "cron_expr_matches",
         "config_dir",
         "_record_is_enabled",
@@ -486,6 +487,25 @@ class TestAPatchOnTheFacadeReachesTheMovedCode:
             assert cron.get_local_tz() == ("Asia/Tokyo", ZoneInfo("Asia/Tokyo"))
         with mock.patch.object(cron, "published_config_timezone", return_value=""):
             assert cron._job_tz(job) == ZoneInfo("UTC")
+
+    def test_published_config_timezone_history_reaches_the_repeat_guard(self) -> None:
+        new_york, los_angeles = ZoneInfo("America/New_York"), ZoneInfo("America/Los_Angeles")
+        ran = datetime(2026, 12, 18, 9, 0, tzinfo=new_york).timestamp()
+        job = CronJob(
+            id="j",
+            name="n",
+            message="m",
+            schedule=CronSchedule(kind="cron", cron_expr="0 9 * * *"),
+            last_run_ts=ran + 60,
+        )
+        repeat = datetime(2026, 12, 18, 9, 0, tzinfo=los_angeles).timestamp() + 10
+        moved = ((ran - 3600, "America/New_York"), (ran + 3600, "America/Los_Angeles"))
+        with mock.patch.object(
+            cron, "published_config_timezone", return_value="America/Los_Angeles"
+        ):
+            assert cron.is_due(job, repeat) is True
+            with mock.patch.object(cron, "published_config_timezone_history", return_value=moved):
+                assert cron.is_due(job, repeat) is False
 
     def test_cron_expr_matches_reaches_the_due_decision(self) -> None:
         job = CronJob(

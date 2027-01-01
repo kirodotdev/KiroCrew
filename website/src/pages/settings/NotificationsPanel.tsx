@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Lock, Check, RadioTower, Bell, Volume2, ListMusic, Music } from 'lucide-react'
-import { SettingsSection, SettingsCard, SettingsToggle, SettingsSelect } from '../../components/settings'
+import { SettingsSection, SettingsCard, SettingsToggle, SettingsSelect, SettingsLearnMore } from '../../components/settings'
 import { SettingsSubNav, type SubNavItem } from '../../components/SettingsSubNav'
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from '../../components/ui/select'
 import SimpleSelect from '../../components/SimpleSelect'
@@ -133,18 +133,9 @@ const CATEGORY_LABEL_KEY: Record<SoundCategory, string> = {
   taskrunner: 'pages.settings.notificationsPanel.category_taskrunner',
   skills: 'pages.settings.notificationsPanel.category_skills',
 }
-const CATEGORY_DESCRIPTION_KEY: Record<SoundCategory, string> = {
-  all: 'pages.settings.notificationsPanel.category_all_description',
+const CATEGORY_DESCRIPTION_KEY: Partial<Record<SoundCategory, string>> = {
   turn: 'pages.settings.notificationsPanel.category_turn_description',
-  dictation: 'pages.settings.notificationsPanel.category_dictation_description',
-  agent: 'pages.settings.notificationsPanel.category_agent_description',
-  cron: 'pages.settings.notificationsPanel.category_cron_description',
   approval: 'pages.settings.notificationsPanel.category_approval_description',
-  hook: 'pages.settings.notificationsPanel.category_hook_description',
-  heartbeat: 'pages.settings.notificationsPanel.category_heartbeat_description',
-  subagent: 'pages.settings.notificationsPanel.category_subagent_description',
-  taskrunner: 'pages.settings.notificationsPanel.category_taskrunner_description',
-  skills: 'pages.settings.notificationsPanel.category_skills_description',
 }
 
 /** Sentinel for "this channel has no priority override". It is the select's
@@ -315,7 +306,7 @@ function ChannelsSection({ patch }: { patch: (channel: string, settings: Channel
     .sort((a, b) => (a === 'system' ? -1 : b === 'system' ? 1 : compareText(a, b)))
 
   return (
-    <SettingsSection title={i18nT('pages.settings.notificationsPanel.sources')} hint={i18nT('pages.settings.notificationsPanel.mute_notification_sources_or_override_their_prio')}>
+    <SettingsSection title={i18nT('pages.settings.notificationsPanel.sources')}>
       <div className="text-[12px] text-muted -mt-1 mb-2" data-setting-label={i18nT('pages.settings.notificationsPanel.sources')}>{i18nT('pages.settings.notificationsPanel.mute_notification_sources_or_override_their_prio_summary')}</div>
       {sources.map((source, i) => (
         <Fragment key={source}>
@@ -898,6 +889,7 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
       railWidth={220}
       listLabel={i18nT('settings.tabs.notifications.label')}
       banner={banner}
+      footer={<SettingsLearnMore doc="dashboard.md#notifications" />}
     >
       {(active, select) => {
         switch (active) {
@@ -923,7 +915,6 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
               never shows a value that vanishes on reload. */}
           <SettingsToggle
             label={i18nT('pages.settings.notificationsPanel.show_banner_for_new_notifications')}
-            hint={i18nT('pages.settings.notificationsPanel.show_banner_for_new_notifications_description')}
             checked={bannerEnabled}
             onChange={v => { if (saveBannerEnabled(v)) setBannerEnabled(v) }}
           />
@@ -933,13 +924,12 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
               "Allow" row above. */}
           <SettingsToggle
             label={i18nT('pages.settings.notificationsPanel.notify_when_a_background_chat_finishes')}
-            hint={i18nT('pages.settings.notificationsPanel.notify_when_a_background_chat_finishes_description')}
             checked={notifyChatComplete}
             onChange={saveChatCompleteNotify}
           />
           <SettingsSelect
             label={i18nT('pages.settings.notificationsPanel.notify_min_turn')}
-            hint={i18nT('pages.settings.notificationsPanel.notify_min_turn_description')}
+            description={notifyChatComplete ? undefined : i18nT('pages.settings.notificationsPanel.notify_min_turn_locked')}
             value={String(minTurnSeconds)}
             options={minTurnChoices.map(String)}
             optionLabels={minTurnChoices.map(minTurnLabel)}
@@ -955,7 +945,6 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
           />
           <SettingsToggle
             label={i18nT('pages.settings.notificationsPanel.unread_only_when_done_or_waiting')}
-            hint={i18nT('pages.settings.notificationsPanel.unread_only_when_done_or_waiting_description')}
             checked={unreadOnAttention}
             onChange={v => { if (saveUnreadOnAttention(v)) setUnreadOnAttention(v) }}
           />
@@ -976,7 +965,6 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
           />
           <SettingsSelect
             label={i18nT('pages.settings.notificationsPanel.mute_sounds')}
-            hint={i18nT('pages.settings.notificationsPanel.mute_sounds_description')}
             value={muted ? MUTED_NOW : 'off'}
             options={[...(muted ? [MUTED_NOW] : []), ...MUTE_CHOICES]}
             optionLabels={[
@@ -991,7 +979,6 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
           />
           <SettingsToggle
             label={i18nT('pages.settings.notificationsPanel.sound_hours')}
-            hint={i18nT('pages.settings.notificationsPanel.sound_hours_description')}
             checked={settings.schedule?.on ?? false}
             onChange={on => applySetting(current => ({ ...current, schedule: { on, days: current.schedule?.days ?? DEFAULT_SOUND_DAYS } }))}
             disabled={!settings.enabled}
@@ -1074,7 +1061,7 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
                 <div className="flex-1 min-w-0">
                   <SettingsSelect
                     label={i18nT(CATEGORY_LABEL_KEY[cat])}
-                    hint={i18nT(CATEGORY_DESCRIPTION_KEY[cat])}
+                    hint={CATEGORY_DESCRIPTION_KEY[cat] && i18nT(CATEGORY_DESCRIPTION_KEY[cat])}
                     value={selectValue}
                     options={opts}
                     optionLabels={optLabels}

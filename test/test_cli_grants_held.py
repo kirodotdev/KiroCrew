@@ -813,6 +813,35 @@ def test_the_terms_of_bots_manage_say_it_reads_any_bot() -> None:
     assert "bots:manage: read any Bot by name; make Bots, and change or delete only those" in terms
 
 
+def test_the_terms_of_bots_restart_say_all_that_a_restart_stops() -> None:
+    terms = " ".join(" ".join(cli_grants_held._remote_terms(NAME, 30, ["bots:restart"])).split())
+    assert (
+        "A restart stops the turn that runs there, also one that you started, rejects the "
+        "approvals it waits for, withdraws its questions, and stops the sub-agents and background "
+        "jobs of that chat. A command that the engine no longer controls and a workflow of the "
+        "engine can go on, and a file that was being written can be left half written"
+    ) in terms
+
+
+def test_a_scope_without_the_one_it_needs_is_refused_before_the_owner_is_asked(
+    gateway, person, audit, capsys
+) -> None:
+    for scope in sorted(cli_grants.REMOTE_NEEDS_MANAGE):
+        audit.log_api_access.reset_mock()
+        person["types"] = NAME
+        assert _run("create-remote", NAME, "--scope", "owner:read", "--scope", scope) == 1
+        said = capsys.readouterr()
+        assert f"{scope} can be given only together with bots:manage" in said.err
+        assert "--scope bots:manage" in said.err and "It may" not in said.out
+        assert person["asked"] == [] and gateway.sent == []
+        assert _denied(audit) == [("cli_grants.create-remote", f"name={NAME}", "needs-manage")]
+        assert _run("create-remote", NAME, "--scope", "bots:manage", "--scope", scope) == 0
+        assert gateway.made.pop()["scopes"] == ["bots:manage", scope]
+        person["asked"].clear()
+        gateway.sent.clear()
+        capsys.readouterr()
+
+
 def test_create_remote_shows_the_terms_asks_for_the_name_and_prints_the_secret_once(
     gateway, person, audit, capsys
 ) -> None:

@@ -1,5 +1,6 @@
 ---
 title: Cron MCP server check -- name a scheduled job's missing MCP servers and sign-ins before its next run
+summary: "Built: [#53172](https://github.com/kirodotdev/KiroCrew/pull/53172) merged on 2026-12-19. Acceptance requested from a maintainer; the status flips to `implemented` when one records it in that document. Verified at `220e37b5746`: `McpCheck` (`cron_service/mcp_check.py`) names a job's missing MCP servers in the `cron_update` answer, on the Schedule row (`mcp_missing` in `GET /api/crons`) and in one bell note per build (`notifications/cron_mcp_check_note.py`)."
 status: draft
 author: jingchaodev
 created: 2026-12-17

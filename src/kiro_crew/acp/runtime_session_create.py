@@ -52,12 +52,13 @@ from kiro_crew.acp._dispatch import (
 from kiro_crew.acp.kas_agents import hoist_servers_for_session
 from kiro_crew.acp.kas_agents_session_hoist import waited_start_secs
 from kiro_crew.acp.kas_background_jobs import jobs_settings, kas_jobs_on, moves_long_calls
-from kiro_crew.acp.kas_client_secret import client_credentials_names
 from kiro_crew.acp.kas_settings_mcp import without_excluded_stubs
+from kiro_crew.acp.kas_start_agent import in_start_agent
 from kiro_crew.acp.mcp_projection_fingerprint import projection_fingerprint
 from kiro_crew.acp.mcp_prune import PruneResult, prune_session_servers, record_pruned
 from kiro_crew.acp.mcp_reattempt import retried_over_loopback
 from kiro_crew.acp.mcp_relay_note import record_stand_ins
+from kiro_crew.acp.mcp_start_reason import record_sent_entries
 from kiro_crew.acp.mcp_startable import PrunedServer
 from kiro_crew.acp.member_goal_mount import mount_member_goal_tools
 from kiro_crew.acp.runtime_models import _substitute_model_from_advisory
@@ -734,29 +735,19 @@ async def create_session(
 
     kas_memory_mode = kas_memory.runtime_memory_mode(self.acp_backend, kas_memory_mode)
     # KAS's own workflow surface, for a dashboard chat the operator opted in
-    # (kiro_crew.kas_workflows.chat). Only a runtime whose workflow sink routes
-    # runs can route the ones it would start (``workflow_sink.routes_runs``, which
-    # builds the router for a runtime that has none yet, so it is asked only for
-    # such a chat and a router that fails to build leaves the setting off).
-    # The agent's allowlist filters KAS's native tools too, so the wire copy
-    # of the active agent names the workflow tools the setting turns on.
+    # (``kas_workflows.chat.start_setting``).
     # Asked only on a harness that brings the engine (Kiro Agent): every other
     # harness's start is the one it was without workflows (harness-parity H13).
     wire_agents = kas_agents
     workflow_setting: dict[str, Any] | None = None
+    kas_workflows_on = False
     if self._acp_backend in ACP_BACKENDS_NATIVE_WORKFLOWS:
         # Imported only here, so a runtime on another harness loads no workflow module.
         from kiro_crew.kas_workflows import chat as kas_chat
 
-        kas_wants = await kas_chat.wants_workflows(session_key)
-        kas_workflows_on = kas_wants and routes_runs(self._workflow_sink)
-        kas_chat.record_session_workflows(session_key, kas_workflows_on)
-        if kas_workflows_on:
-            wire_agents = kas_chat.with_workflow_tools(kas_agents, active_agent)
-        if kas_chat.is_chat_session_key(session_key):
-            # A chat's start states the setting, on or off: KAS saves it on the
-            # session record and keeps it on any later load that states none.
-            workflow_setting = kas_chat.workflow_settings(kas_workflows_on)
+        kas_workflows_on, wire_agents, workflow_setting = await kas_chat.start_setting(
+            session_key, kas_agents, active_agent, lambda: routes_runs(self._workflow_sink)
+        )
     params = build_session_new_params(
         session_work_dir,
         mcp_servers=wire_servers,
@@ -1115,6 +1106,7 @@ async def create_session(
                 if self.acp_backend in ACP_BACKENDS_MCP_WIRE_REINJECT
                 else ""
             ),
+            kas_workflows_on=kas_workflows_on,
         )
         if harness_state is not None:
             # What the host's own setup decided that the handle enforces.
@@ -1152,7 +1144,7 @@ async def _create_session_with_harness_state(self: AcpRuntime, **kwargs: Any) ->
         session_key=kwargs["session_key"],
         channel_id=kwargs["channel_id"],
         memory_mode=kwargs["memory_mode"],
-        options=kwargs.get("harness_options"),
+        options={**(kwargs.get("harness_options") or {}), "agent_version": self._agent_version},
     )
     try:
         return await self.create_session(**kwargs, harness_state=state)
@@ -1400,6 +1392,7 @@ async def _finish_create_session(
     on_mode_set: Callable[[AcpSessionHandle], None] | None = None,
     phases: dict[str, float] | None = None,
     mcp_fingerprint: str = "",
+    kas_workflows_on: bool = False,
 ) -> AcpSessionHandle:
     """Everything after a successful ``session/new``: queue, handle, mode, drain.
 
@@ -1410,7 +1403,7 @@ async def _finish_create_session(
     (``SessionExtras.mcp_prereg_clients``) go to the engine before the session
     is claimed (``kas_client_secret.deliver_prereg_clients``). *phases* takes the
     ``session_new.mode`` and ``.mcp_ready`` steps (:func:`create_session`); an
-    adoption passes none.
+    adoption passes none, nor *kas_workflows_on* (``session/new`` set workflows on), so no pick.
     """
     # Register the session's queue, and its MCP report with it: no await in
     # between, so a frame that reaches the queue has reached the report.
@@ -1428,8 +1421,8 @@ async def _finish_create_session(
         withheld,
         wait_for_host=not mirror_used or registry_record_waits(self.acp_backend, session_key),
     )
-    # Which servers it sent as client-credentials ones, read off the sent entry.
-    report.record_client_credentials(client_credentials_names(kas_agents, active_agent))
+    # What it sent: the client-credentials servers, and each entry for a failed start's reason.
+    record_sent_entries(report, kas_agents, active_agent, mcp_servers)
     # A host with per-session state (claude) can start a turn on its own; its
     # queue tells the handle (``session_handle_agent_turns``). One flag read.
     # A KAS chat with background jobs on reads the turn a job's end starts, too.
@@ -1774,6 +1767,11 @@ async def _finish_create_session(
         # reach this session's report, and before the claim below, so a failure or a
         # cancellation in the wait still tears the session down.
         await kas_client_secret.deliver_prereg_clients(self, session_id, prereg_clients)
+    # A new dashboard chat takes the "Use workflows" pick here, unclaimed: its first prompt waits.
+    if kas_workflows_on:
+        from kiro_crew.kas_workflows import launch_setting  # only here: other harnesses load none
+
+        await launch_setting.apply_pick(handle, session_key)
 
     self._unclaimed_new_sessions.discard(session_id)
     logger.info("Created session %s on runtime PID %d", session_id, self._pid or 0)
@@ -1869,10 +1867,8 @@ async def probe_advertised_models(
     account state it holds at that instant — a lookup racing a token refresh
     or a cold start can answer with the default (free-tier) set. A long-lived
     session holding such an answer refuses models the account actually has,
-    and nothing ever corrects it. This re-asks the question on the SAME live
-    process with a throwaway minimal session (only project-server refusal stubs,
-    no mode activation), terminated before returning, or, when its ``session/new``
-    outlives the probe's budget or its caller, once the late answer lands.
+    and nothing ever corrects it. This re-asks on the SAME live process with a bare session
+    (refusal stubs only, on KAS in the start agent), ended before returning or on a late answer.
 
     Single-flight + short TTL, on TWO clocks. A non-empty SUCCESS is replayed
     for :data:`_ENTITLEMENT_PROBE_TTL_SECS` (its result clock); an empty or
@@ -1949,6 +1945,7 @@ async def probe_advertised_models(
                     build_session_new_params(await self._session_work_dir(), mcp_servers=[]),
                     agent_version=self._agent_version,
                 )
+                params = in_start_agent(self.acp_backend, params)
                 sending = self._send_and_await(
                     METHOD_SESSION_NEW, params, timeout=_ENTITLEMENT_PROBE_TIMEOUT
                 )

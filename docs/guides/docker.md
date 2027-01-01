@@ -20,6 +20,20 @@ docker run -d --name kirocrew \
 Or with compose: copy [`docker/compose.yaml`](../../docker/compose.yaml) and run
 `docker compose up -d`.
 
+### Let the agent run
+
+With the command above, the dashboard and the channel bots start, but Docker's
+default rules usually block the sandbox that the agent runs in. Chats then stop
+at **Sandbox unavailable**. Choose one of these:
+
+- **Keep the sandbox (recommended):** start the container with the options in
+  [Option A](#option-a--kiro-crew-seccomp-profile-recommended).
+- **Use the container as the only boundary:** see
+  [Option B](#option-b--explicit-unsandboxed-consent).
+
+If the container already runs, see
+[Move a running container to Option A](#move-a-running-container-to-option-a).
+
 ## Images and tags
 
 | Tag | Meaning |
@@ -362,14 +376,26 @@ allow-list extended with unconditional `unshare`, `clone`, `mount`, and
 This is strictly less permissive than `--security-opt seccomp=unconfined` or
 `--privileged` — all other Docker default restrictions apply.
 
-**Image-only users** (no repo checkout): download the profile directly:
+Download the profile to the folder where you run the commands below. In a checkout
+of the repo you can use `docker/seccomp/kirocrew-seccomp.json` instead:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/kirodotdev/KiroCrew/main/docker/seccomp/kirocrew-seccomp.json \
   -o kirocrew-seccomp.json
 ```
 
-Then start the container:
+Which options you need depends on the host's AppArmor. Run on the host:
+
+```bash
+cat /sys/module/apparmor/parameters/enabled
+sysctl -n kernel.apparmor_restrict_unprivileged_userns
+```
+
+| First line | Second line | Use |
+|---|---|---|
+| `Y` | `1`, the default on Ubuntu 23.10 or newer | [Hosts that restrict user namespaces](#hosts-that-restrict-user-namespaces) |
+| `Y` | `0` or an error, as on Debian | [Other hosts with AppArmor](#other-hosts-with-apparmor) |
+| `N` or an error, as on Amazon Linux 2023 | any | the command below |
 
 ```bash
 docker run -d --name kirocrew \
@@ -379,7 +405,8 @@ docker run -d --name kirocrew \
   ghcr.io/kirodotdev/kirocrew:stable
 ```
 
-Or in compose (add to the `kirocrew` service):
+Or in compose (add to the `kirocrew` service, with the `apparmor` line of your
+host if it has one):
 
 ```yaml
 security_opt:
@@ -392,9 +419,10 @@ file above, use `seccomp:./docker/seccomp/kirocrew-seccomp.json`.
 With this profile the inner sandbox runs normally and credential directories
 are hidden from agent subprocesses inside the container.
 
-**On a host where AppArmor is enabled** (Ubuntu and Debian families; check
-`cat /sys/module/apparmor/parameters/enabled`), the seccomp profile is only
-half the change: Docker also attaches its `docker-default` AppArmor profile,
+#### Other hosts with AppArmor
+
+On a host where AppArmor is enabled, the seccomp profile is only half the
+change. Docker also attaches its `docker-default` AppArmor profile,
 whose `deny mount` refuses the launcher's first mount with `EACCES` after both
 unshares succeeded. Add the AppArmor switch alongside the seccomp profile:
 
@@ -407,10 +435,119 @@ docker run -d --name kirocrew \
   ghcr.io/kirodotdev/kirocrew:stable
 ```
 
+In compose, the line is `- apparmor:unconfined`.
+
 `apparmor=unconfined` lifts only AppArmor's per-container rules; the seccomp
 profile, dropped capabilities and the non-root user still apply. No `root`
-or `CAP_SYS_ADMIN` is involved — inside the user namespace it creates, the
+or `CAP_SYS_ADMIN` is involved: inside the user namespace it creates, the
 launcher already holds the capabilities its own mount namespace needs.
+
+#### Hosts that restrict user namespaces
+
+Ubuntu 23.10 or newer refuses user namespaces to every program that has no
+AppArmor profile of its own. A container with `apparmor=unconfined` has none, so the second unshare
+fails with `EPERM`. Install a small profile on the host, once. It allows user
+namespaces for the containers that you start with it, and for nothing else:
+
+```bash
+sudo tee /etc/apparmor.d/kirocrew-docker >/dev/null <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile kirocrew-docker flags=(unconfined) {
+  userns,
+}
+EOF
+sudo apparmor_parser -r /etc/apparmor.d/kirocrew-docker
+```
+
+Then name that profile when you start the container:
+
+```bash
+docker run -d --name kirocrew \
+  -p 127.0.0.1:5476:5476 \
+  -v kirocrew-home:/home/kirocrew \
+  --security-opt apparmor=kirocrew-docker \
+  --security-opt seccomp=kirocrew-seccomp.json \
+  ghcr.io/kirodotdev/kirocrew:stable
+```
+
+In compose, the line is `- apparmor:kirocrew-docker`.
+
+If the container already runs, start it again in a way that keeps its data.
+
+**With compose:** change the `apparmor` line in your `compose.yaml` to
+`- apparmor:kirocrew-docker`. Then run `docker compose up -d` in that folder.
+
+**With `docker run`:** replace the container. The new one gets the volumes of the old
+one, which stays, stopped, as `kirocrew-old`. Add any other options you used. If your
+data is not in a volume, first copy it as in
+[Move a running container to Option A](#move-a-running-container-to-option-a).
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kirodotdev/KiroCrew/main/docker/seccomp/kirocrew-seccomp.json \
+  -o kirocrew-seccomp.json &&
+docker rename kirocrew kirocrew-old &&
+docker stop kirocrew-old &&
+docker run -d --name kirocrew \
+  --volumes-from kirocrew-old \
+  -p 127.0.0.1:5476:5476 \
+  --security-opt apparmor=kirocrew-docker \
+  --security-opt seccomp=kirocrew-seccomp.json \
+  ghcr.io/kirodotdev/kirocrew:stable
+```
+
+The old container keeps running until the download and the rename succeed. If the new
+one does not start, run `docker start kirocrew-old` to go back.
+
+In a Kubernetes Pod, load the profile on each node that can run the Pod. Then name it
+in the container's `securityContext`:
+
+```yaml
+appArmorProfile:
+  type: Localhost
+  localhostProfile: kirocrew-docker
+```
+
+Do not set the sysctl to `0` instead: that removes the restriction for every
+program on the host. `kirocrew service install` is for an install on the host
+and does not help in a container.
+
+#### Move a running container to Option A
+
+If you chose Option B before, first set `agent.sandbox_allow_unsandboxed_exec` to
+`false` in `config.json` (see [Configuration](#configuration)). Otherwise the agent
+runs with no sandbox if the new options do not work on your host.
+
+**With compose:** add the `security_opt` lines to the `kirocrew` service in the
+`compose.yaml` you already use. Then run `docker compose up -d` in that folder.
+
+**With `docker run`:**
+
+1. Check that your data is in a volume:
+
+   ```bash
+   docker inspect -f '{{range .Mounts}}{{println .Destination}}{{end}}' kirocrew
+   ```
+
+   This must print `/home/kirocrew`. If it does not, your data is only inside this
+   container, and step 2 would delete it. Copy it to a new volume first. If you
+   already have a volume named `kirocrew-home`, choose another name here and below:
+
+   ```bash
+   docker stop kirocrew
+   docker cp kirocrew:/home/kirocrew/. - | docker run --rm -i -u 0 --entrypoint tar \
+     -v kirocrew-home:/home/kirocrew ghcr.io/kirodotdev/kirocrew:stable \
+     -xpf - -C /home/kirocrew
+   ```
+
+2. Run `docker stop kirocrew`, then `docker rm kirocrew`.
+3. Run your own `docker run` command again with all its options, and add the two
+   `--security-opt` options for your host. Leave out
+   `-e KIROCREW_ALLOW_UNSANDBOXED=1`. If you copied the data in step 1, add
+   `-v kirocrew-home:/home/kirocrew`.
+
+Then check the result as in [Verifying your posture](#verifying-your-posture).
 
 ### Kubernetes and AppArmor
 
@@ -440,6 +577,10 @@ spec:
         appArmorProfile:
           type: Unconfined
 ```
+
+On a node that restricts user namespaces, such as Ubuntu 23.10 or newer,
+`Unconfined` is not enough. Use the profile in
+[Hosts that restrict user namespaces](#hosts-that-restrict-user-namespaces).
 
 If your cluster also enforces `seccompProfile: RuntimeDefault`, that profile
 blocks `unshare`; load `kirocrew-seccomp.json` on the node and reference it

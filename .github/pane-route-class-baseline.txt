@@ -426,9 +426,9 @@ POST /api/chat/slots/{slot}/question/dismiss
 POST /api/chat/slots/{slot}/question/steer
 POST /api/chat/slots/{slot}/start-now
 POST /api/chat/slots/{slot}/terminal-run
+POST /api/chat/slots/{slot}/workflow-launch
 POST /api/chat/work-items/pull
 POST /api/cloud/launch/{id}/forget
-POST /api/computer-use/desktop-agent/addressed
 POST /api/computer-use/desktop-agent/ask
 POST /api/computer-use/desktop-agent/opened
 POST /api/computer-use/desktop-agent/panel-input
@@ -452,6 +452,7 @@ POST /api/deploy/profiles
 POST /api/deploy/recall
 POST /api/deploy/verify
 POST /api/desktop-agent-screen/clear
+POST /api/desktop-agent-screen/clear-items
 POST /api/desktop-agent-screen/draw
 POST /api/desktop-agent-sessions/open
 POST /api/gateway/live-target/cutover
@@ -492,6 +493,7 @@ POST /api/mcp/project-servers/approve
 POST /api/mediated-secret-capability
 POST /api/mediated-secret-request
 POST /api/member-records/{slug}
+POST /api/member-routing/decision
 POST /api/member/self/capabilities
 POST /api/member/self/goals/key-result
 POST /api/member/self/goals/read

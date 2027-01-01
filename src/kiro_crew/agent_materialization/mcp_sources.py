@@ -39,6 +39,7 @@ from kiro_crew.env import (
     describe_search_path,
     emit_env,
     expand_spec_args,
+    spec_launch_command,
 )
 from kiro_crew.mcp_cleanup import (
     adopt_copied_launch,
@@ -333,7 +334,8 @@ def _load_scope(path: Path) -> tuple[dict[str, Any], bool]:
 def unmerged(path: str) -> bool:
     """Whether *path*, which gave :func:`_load_scope` no answer, cannot be read or has one now."""
     try:
-        data = user_json.loads_user_jsonc(Path(path).read_bytes().decode("utf-8"))
+        skip = Path(path).is_fifo() or Path(path).is_char_device()  # never opened: a read can wait
+        data = None if skip else user_json.loads_user_jsonc(Path(path).read_bytes().decode("utf-8"))
     except OSError:
         return True
     except (ValueError, RecursionError):
@@ -481,8 +483,7 @@ class McpSources(NamedTuple):
     #: Per edition server name, the highest-priority file declaring a server under
     #: it and that declaration, for :func:`unused_own_entries`.
     edition_claims: Mapping[str, tuple[Path, dict]] = MappingProxyType({})
-    #: The files :func:`_load_scope` got no answer from, each as ``str(path)``.
-    unanswered: frozenset[str] = frozenset()
+    unanswered: frozenset[str] = frozenset()  #: files ``_load_scope`` got no answer from
 
     @property
     def scopes(self) -> tuple[tuple[str, dict], ...]:
@@ -586,10 +587,10 @@ def _same_launch(entry: dict, spec: dict, *, server: str) -> bool:
 
         if not (isinstance(entry_cmd, str) and entry_cmd):
             return False
-        # Identity, not liveness: _commands_diverged also reports a resolved pin
-        # whose file is gone, and that pin still names this program (the merge
-        # re-resolves it once adopted). Only that branch is exempted here.
-        if _commands_diverged(source_cmd, entry_cmd) and not (
+        # Identity, not liveness: a resolved pin whose file is gone reads as diverged but
+        # still names this program (the merge re-resolves it), so that branch is exempt.
+        # Both sides follow a moved app runtime, as the declaration's comparison does.
+        if _commands_diverged(source_cmd, spec_launch_command(entry_cmd, server=server)) and not (
             _names_a_location(entry_cmd)
             and _basenames_match(entry_cmd, expand_spec_args([source_cmd], server=server)[0])
         ):
@@ -1308,9 +1309,8 @@ def _resolve_spec_command(
     *,
     server: str | None = None,
 ) -> tuple[str | None, str]:
-    # Resolution must search the same home/login-expanded values the spec emits.
-    if isinstance(cmd, str):
-        cmd = expand_spec_args([cmd], server=server)[0]
+    # Resolve the home/login-expanded values the spec emits, on the app's current runtime.
+    cmd = spec_launch_command(cmd, server=server)
     return resolve_command(
         cmd, _expand_env_values(env, server=server) if isinstance(env, dict) else env
     )

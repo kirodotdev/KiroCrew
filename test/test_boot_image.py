@@ -367,6 +367,7 @@ def test_an_open_loads_nothing_the_image_could_have_served(tree) -> None:
         "kiro_crew.boot_image",
         "kiro_crew.boot_prefetch",
         "kiro_crew.docstring_drop",
+        "kiro_crew.helper_codegen",  # the codegen key and pattern hook, stdlib only
         "kiro_crew.packed_modules",
         "kiro_crew.platform_compat_bundle",
     }

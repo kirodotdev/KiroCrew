@@ -1,5 +1,6 @@
 # A Kiro-family uninstaller that removes all of `~/.kiro/` is a documented accepted risk, not a release gate
 
+Summary: A Kiro-family uninstaller that removes `~/.kiro/` wholesale, and `~/.kiro/crew` with it, is a documented accepted risk (UNINSTALLER-EXCLUDE-CREW), not a release gate; the data-home spec lists the protections Kiro Crew owns.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-09
 

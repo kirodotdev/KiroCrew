@@ -1,5 +1,6 @@
 ---
 title: Issue Radar dispatch — let an agent complete an issue, not just investigate it
+summary: "Nothing. Issue Radar has Investigate and Review; no verb produces work, and issues carry no link to the change that resolves them"
 status: draft
 author: zezhexu
 created: 2026-08-12

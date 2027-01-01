@@ -240,6 +240,9 @@ class OpContext:
     #: The app's approved ``browserSites`` when the session is an app's own, so an
     #: app browser recipe judges them again inside its click call; empty otherwise.
     sites: tuple[str, ...] = ()
+    #: The session is a read-only app's own (``permissions.browserReadOnly``): the route
+    #: binds it to a bare context of its own (``session_contexts.prepare_bare``).
+    read_only_app: bool = False
     screenshot_dir: Path = field(default_factory=lambda: Path(os.getcwd()))
     sleep: _SleepFn = _no_sleep
     now: Callable[[], float] = time.monotonic
@@ -276,6 +279,12 @@ class OpContext:
     #: on. An ``upload`` re-reads the tab's host against it right before the files go; a
     #: ``js`` on the current tab checks it in the page, in one step with the script.
     approved_host: str = ""
+    #: The site on this call's own card, once a person said yes to it: no other approval
+    #: of the call, such as one that an identical earlier call left, goes before it.
+    carded_host: str = ""
+    #: Where an ``upload`` goes when its ref is in a cross-origin frame (``upload.frame_of``):
+    #: the card, the grant and ``approved_host`` are then about that frame's site.
+    upload_frame: str | None = None
     #: Whether this ``upload`` runs with no card for any reason (an act site grant,
     #: or a chat that trusts all tools or that YOLO reaches): it then sends nothing
     #: under the strict sandbox's hidden folders and answers ``needs_card`` instead.
@@ -401,12 +410,22 @@ async def _frame_url_allowed(ctx: OpContext, url: str) -> bool:
     return bool(url) and (_frame_document_url(url) or await url_passes(ctx, url))
 
 
-async def url_passes(ctx: OpContext, url: str) -> bool:
-    """The navigate gate on *url*, then its second pass: the name must not resolve inward."""
-    if not ctx.url_allowed(url):
+async def url_passes(ctx: OpContext, url: str, *, found: bool = False) -> bool:
+    """The navigate gate on *url*, then its second pass: the name must not resolve inward.
+
+    With *found*, a name this computer cannot look up fails too: for a caller with no record
+    of where the document came from (``OpContext.landing_inward`` has one of the tab's only).
+    """
+    # Off the loop: the gate reads the operator's settings from disk.
+    if not await asyncio.to_thread(ctx.url_allowed, url):
         return False
     check = await ctx.check_host(url)
-    return check is None or not check.inward
+    return check is None or not (check.inward or (found and not check.addresses))
+
+
+async def landing_passes(ctx: OpContext, url: str) -> bool:
+    """Whether the page that a navigation left in the tab, at *url*, may be read."""
+    return await url_passes(ctx, url) and not await ctx.landing_inward(url)
 
 
 async def _refuse_current_url(ctx: OpContext) -> dict[str, Any] | None:
@@ -489,10 +508,14 @@ async def _closed_secrets(ctx: OpContext) -> int | None:
     return value
 
 
-async def _isolated_count(ctx: OpContext, method: str) -> int | None:
-    """A walker count taken in the top frame's isolated world, or ``None``."""
+async def _isolated_count(ctx: OpContext, method: str, at: str = "") -> int | None:
+    """A walker count taken in the top frame's isolated world, or ``None``. With *at*, nothing
+    is read of a page at any other address."""
+    expression = f"{WALKER_SOURCE}.{method}()"
+    if at:
+        expression = f"location.href !== {json.dumps(at)} ? null : {expression}"
     try:
-        value = await ctx.helper("js_isolated", expression=f"{WALKER_SOURCE}.{method}()")
+        value = await ctx.helper("js_isolated", expression=expression)
     except Exception:  # noqa: BLE001 - no count: the caller fails closed
         return None
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
@@ -753,7 +776,7 @@ async def _refuse_committed_url(ctx: OpContext, url: str) -> dict[str, Any] | No
     browser. The tab is moved to ``about:blank`` so the landed page is not left in
     front of the live view or the next op, and the refusal names the host.
     """
-    if await url_passes(ctx, url) and not await ctx.landing_inward(url):
+    if await landing_passes(ctx, url):
         return None
     try:
         await ctx.helper("goto", url="about:blank")
@@ -762,9 +785,9 @@ async def _refuse_committed_url(ctx: OpContext, url: str) -> dict[str, Any] | No
     return refusal(
         "redirect_refused",
         f"the page redirected to {url[:120]}, which is not a public http(s) URL other "
-        "than this dashboard or a loopback origin the user listed (or, for an app's own "
-        "session, not one of the pages the app may browse); the tab was moved to "
-        "about:blank",
+        "than this dashboard or a local address that is open to this chat (or, "
+        "for an app's own session, not one of the pages the app may browse); the tab was "
+        "moved to about:blank",
     )
 
 
@@ -1398,8 +1421,9 @@ async def _shot_clip(ctx: OpContext, options: dict[str, Any]) -> tuple[list[floa
     return [resolved["x"] - width / 2, resolved["y"] - height / 2, width, height], ""
 
 
-async def _screenshot(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
-    from kiro_crew.browser_harness.ops_shot_options import shot_options
+async def _screenshot(ctx: OpContext, args: dict[str, Any], again: bool = True) -> dict[str, Any]:
+    """*again*: a page that changed while its frames were blank is photographed once more."""
+    from kiro_crew.browser_harness.ops_shot_options import capture, shot_options
 
     options, notes = shot_options(args)
     # A field the person filled through `ask` would be in the pixels (a code, an
@@ -1407,9 +1431,11 @@ async def _screenshot(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
     refused = await _refuse_current_url(ctx)
     if refused is not None:
         return refused
-    blocked = await _screenshot_blocked(ctx)
-    if blocked is not None:
-        return blocked
+    frames = await _frame_check(ctx)
+    cover = bool(frames[0]) and await _cover().can_cover(ctx)
+    blocked = await _screenshot_blocked(ctx, frames=frames, covered=cover)
+    if blocked is not None:  # of another page, if one came while this one was looked at
+        return await _refuse_current_url(ctx) or blocked
     await _step(ctx, "Take a screenshot")
     clip, note = await _shot_clip(ctx, options)
     if note:
@@ -1418,30 +1444,27 @@ async def _screenshot(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
     # The gateway is the directory's only writer, so it bounds it on each write.
     await asyncio.to_thread(prune_snapshots, path.parent, time.time())
     staged = await asyncio.to_thread(_staged_path, ctx, path)
-    if clip is None:
-        # Only what was asked for is passed: no argument leaves today's call as it was.
-        extra = {k: options[k] for k in ("full", "max_dim") if k in options}
-        await ctx.helper("screenshot", path=str(staged), **extra)
-    else:
-        x, y, width, height = clip
-        magnify = SHOT_ZOOM_MAGNIFY if "region" in options else 1.0
-        fit = options.get("max_dim", SHOT_ZOOM_DIM if "region" in options else SHOT_MAX_DIM)
-        await ctx.helper(
-            "screenshot_clip",
-            path=str(staged),
-            x=x,
-            y=y,
-            width=width,
-            height=height,
-            max_dim=fit,
-            magnify=magnify,
-        )
-    if not await asyncio.to_thread(staged.exists):
-        return refusal("screenshot_error", "the browser wrote no image")
-    # Judged again AFTER the capture, as the decision hooks do: a filled field, a
-    # cross-origin frame no one can look inside, or a refused page that arrived
-    # while the image was taken discards it before the agent can read it.
-    blocked = await _screenshot_blocked(ctx, after=True)
+    try:
+        # Judged again AFTER the capture, as the decision hooks do: a filled field, a
+        # cross-origin frame no one can look inside, or a refused page that arrived
+        # while the image was taken discards it before the agent can read it.
+        if cover:
+            sure, blocked = await _cover().take(
+                ctx, lambda: capture(ctx, staged, clip, options), notes
+            )
+        else:
+            await capture(ctx, staged, clip, options)
+            sure, blocked = True, await _screenshot_blocked(ctx, after=True)
+        if blocked is None and not sure:
+            if again and await asyncio.to_thread(_unlink, staged):
+                return await _screenshot(ctx, args, again=False)
+            blocked = await _refuse_current_url(ctx)
+            blocked = blocked or await _screenshot_blocked(ctx, frames=frames)
+        if blocked is None and not await asyncio.to_thread(staged.exists):
+            return refusal("screenshot_error", "the browser wrote no image")
+    except BaseException:  # a takeover ends the op here too: nobody has judged the image
+        await asyncio.to_thread(_unlink, staged)
+        raise
     if blocked is not None:
         if not await asyncio.to_thread(_unlink, staged):
             blocked["error"] += f" The image could not be deleted: {staged}"
@@ -1454,8 +1477,29 @@ async def _screenshot(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-async def _screenshot_blocked(ctx: OpContext, *, after: bool = False) -> dict[str, Any] | None:
-    """The refusal ``screenshot`` answers now, or ``None`` when the image may be kept."""
+def _cover() -> Any:
+    """``browser_harness.frame_cover``, resolved at call time: it imports this module."""
+    return importlib.import_module("kiro_crew.browser_harness.frame_cover")
+
+
+async def _screenshot_blocked(
+    ctx: OpContext,
+    *,
+    after: bool = False,
+    frames: tuple[int | None, str] | None = None,
+    covered: bool = False,
+    at: str = "",
+) -> dict[str, Any] | None:
+    """The refusal ``screenshot`` answers now, or ``None`` when the image may be kept.
+
+    *frames* is :func:`_frame_check`'s answer, when it was asked before. *covered*: the frames
+    nobody can look inside are blank in it (``frame_cover``), so only what the page itself
+    holds is judged, at the address *at* if there is one.
+    """
+
+    async def count(ctx: OpContext, method: str) -> int | None:
+        return await (_isolated_count(ctx, method, at) if covered else _guard_count(ctx, method))
+
     if after:
         refused = await _refuse_current_url(ctx)
         if refused is not None:
@@ -1465,7 +1509,7 @@ async def _screenshot_blocked(ctx: OpContext, *, after: bool = False) -> dict[st
         if after
         else ""
     )
-    unreadable, why = await _frame_check(ctx)
+    unreadable, why = (0, "") if covered else frames or await _frame_check(ctx)
     if unreadable is None:
         return refusal(
             "secret_check_failed",
@@ -1490,7 +1534,7 @@ async def _screenshot_blocked(ctx: OpContext, *, after: bool = False) -> dict[st
             lead + "the page holds a password or one-time-code field that cannot be "
             "checked for a value, so no screenshot is taken; use snapshot instead",
         )
-    asked = await _guard_count(ctx, "askedValues")
+    asked = await count(ctx, "askedValues")
     if asked is None:
         return refusal(
             "secret_check_failed",
@@ -1505,7 +1549,7 @@ async def _screenshot_blocked(ctx: OpContext, *, after: bool = False) -> dict[st
         )
     # A code typed into a text field named otp/token/cvv during a takeover carries
     # no quick-ask marker, and its digits would be in the pixels.
-    filled = await _guard_count(ctx, "secretValues")
+    filled = await count(ctx, "secretValues")
     if filled is None:
         return refusal(
             "secret_check_failed",
@@ -1755,6 +1799,16 @@ async def _upload(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
     """``browser_harness.upload``, resolved at call time: it imports this module."""
     module = importlib.import_module("kiro_crew.browser_harness.upload")
     return await module.run(ctx, args)  # type: ignore[no-any-return]
+
+
+async def aim_upload(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any] | None:
+    """Set :attr:`OpContext.upload_frame` for an ``upload``, or the refusal of its frame."""
+    module = importlib.import_module("kiro_crew.browser_harness.upload")
+    aimed = await module.frame_of(ctx, args)
+    if isinstance(aimed, dict):
+        return aimed
+    ctx.upload_frame = aimed
+    return None
 
 
 def _raw_op(name: str) -> Callable[[OpContext, dict[str, Any]], Awaitable[dict[str, Any]]]:

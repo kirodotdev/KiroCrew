@@ -97,11 +97,12 @@ export function createVoiceEndpoints({ post, put, j, jfetch: fetch }: ClientTran
       window.dispatchEvent(new CustomEvent('voice-synthesis-start', { detail: { slot, request_id, clientFallback, text } }))
       return post('/api/voice/synthesize', { slot, text, ...synthOpts, request_id }).then(j).catch(error => {
         const code = error instanceof ApiError ? parseErrorCode(error.body) : undefined
-        // The gateway's cleaned (strip_markdown) text, carried on voice_unavailable
+        // The gateway's cleaned (strip_markdown) text and how the voice reads it, carried on voice_unavailable
         // so the client fallback voices placeholders rather than raw markup. Only
         // consulted when a WS voice_error frame did not already own the outcome.
         const speakable = error instanceof ApiError ? parseErrorField(error.body, 'speakable') : undefined
-        window.dispatchEvent(new CustomEvent('voice-synthesis-failed', { detail: { slot, request_id, code: code || 'voice_synthesis_failed', speakable } }))
+        const words = error instanceof ApiError ? parseErrorField(error.body, 'words') : undefined
+        window.dispatchEvent(new CustomEvent('voice-synthesis-failed', { detail: { slot, request_id, code: code || 'voice_synthesis_failed', speakable, words } }))
         throw error
       })
     },

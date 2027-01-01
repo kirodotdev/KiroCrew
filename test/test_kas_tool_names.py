@@ -472,17 +472,13 @@ def test_kas_block_names_both_loader_spellings(agent):
     assert "tool_search" not in line
 
 
-def test_a_bots_chat_is_given_the_exact_id_of_its_hand_off_tool():
-    """A Bot hands work over with ``session_create``, which its row leaves behind the loader.
-    With the bare name alone a small model ran `session_create --help` in the shell, or did
-    the work itself."""
-    hand_off = "kirocrew-dashboard::session_create"
-    bots = tool_names.tool_names_block(PROVIDER_LABEL_KAS, BOT_CHAT_AGENT)
-    assert f"`browser` is `tool::{CORE}::browser`, `session_create` is `tool::{hand_off}`)" in bots
-    assert hand_off not in JOB_TOOLS[BOT_CHAT_AGENT]
-    assert "session_create" in {
-        tool["name"] for tool in mcp_dashboard_tool_list._tool_definitions()
-    }
-    for agent in (None, CUSTOM_AGENT, *JOB_TOOLS):
-        if agent != BOT_CHAT_AGENT:
+def test_a_bots_chat_is_not_told_to_load_its_hand_off_tools():
+    """A Bot hands work over with ``session_create`` and ``work_dispatch``, which its row
+    keeps direct, so no block tells any agent to load them."""
+    for hand_off in ("kirocrew-dashboard::session_create", "kirocrew-dashboard::work_dispatch"):
+        assert hand_off in JOB_TOOLS[BOT_CHAT_AGENT]
+        assert hand_off.partition("::")[2] in {
+            tool["name"] for tool in mcp_dashboard_tool_list._tool_definitions()
+        }
+        for agent in (None, CUSTOM_AGENT, *JOB_TOOLS):
             assert hand_off not in tool_names.tool_names_block(PROVIDER_LABEL_KAS, agent)

@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 import pytest
 
+from kiro_crew import atomic_write as atomic_write_mod
 from kiro_crew import session_pid_sig, session_token_sig
 
 SESSION_KEY = "dashboard:chat-7-123456"
@@ -333,6 +334,24 @@ def _refuse_only(target: Path, error: OSError):
     return _side_effect
 
 
+def _no_space_for_mappings(cfg):
+    """Fail this test's mapping writes with ENOSPC and pass every other write through.
+
+    ``_write_mapping`` imports ``atomic_write`` when it runs, so the patch sits on the
+    owner module, which every lazy importer in the worker reads: a write another
+    thread makes meanwhile still lands.
+    """
+    real = atomic_write_mod.atomic_write
+    mapping_dir = cfg / session_token_sig.SESSION_TOKEN_DIR
+
+    def _write(path, *args, **kwargs):
+        if Path(path).parent == mapping_dir:
+            raise OSError(28, "No space left")
+        return real(path, *args, **kwargs)
+
+    return patch.object(atomic_write_mod, "atomic_write", _write)
+
+
 class TestFailedPublicationInvalidates:
     """A publication that does not succeed must not leave the last one standing.
 
@@ -345,9 +364,7 @@ class TestFailedPublicationInvalidates:
         session_token_sig.publish_session_token(TOKEN, SESSION_KEY)
         assert session_token_sig.verify_session_token(TOKEN) == SESSION_KEY
 
-        with patch.object(
-            session_token_sig, "atomic_write", side_effect=OSError(28, "No space left")
-        ):
+        with _no_space_for_mappings(cfg):
             session_token_sig.publish_session_token(TOKEN, OTHER_KEY)
 
         # Neither key: OTHER_KEY was never written, and SESSION_KEY must not survive.
@@ -359,9 +376,7 @@ class TestFailedPublicationInvalidates:
         session_token_sig.publish_session_token(TOKEN, SESSION_KEY)
         session_token_sig.publish_session_token(OTHER_TOKEN, OTHER_KEY)
 
-        with patch.object(
-            session_token_sig, "atomic_write", side_effect=OSError(28, "No space left")
-        ):
+        with _no_space_for_mappings(cfg):
             session_token_sig.publish_session_token(TOKEN, "dashboard:reclaimed")
 
         assert session_token_sig.verify_session_token(TOKEN) == ""
@@ -379,11 +394,7 @@ class TestFailedPublicationInvalidates:
         refuse_unlink.original = Path.unlink
 
         with (
-            patch.object(
-                session_token_sig,
-                "atomic_write",
-                side_effect=OSError(28, "No space left"),
-            ),
+            _no_space_for_mappings(cfg),
             patch.object(Path, "unlink", autospec=True, side_effect=refuse_unlink),
             caplog.at_level("WARNING", logger=LOGGER_NAME),
         ):
@@ -410,9 +421,7 @@ class TestFailedPublicationInvalidates:
         path = _path_for(cfg, TOKEN)
         path.symlink_to(target)
 
-        with patch.object(
-            session_token_sig, "atomic_write", side_effect=OSError(28, "No space left")
-        ):
+        with _no_space_for_mappings(cfg):
             session_token_sig.publish_session_token(TOKEN, OTHER_KEY)
 
         assert not path.exists() and not path.is_symlink()

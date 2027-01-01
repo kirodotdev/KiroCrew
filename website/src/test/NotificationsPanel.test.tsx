@@ -147,9 +147,13 @@ describe('NotificationsPanel', () => {
     const minTurn = () => screen.getByRole('combobox', { name: 'Only notify for longer turns' })
     expect(minTurn().textContent).toBe('Every turn')
     expect(minTurn().hasAttribute('data-disabled')).toBe(true)
+    // The locked row names the switch that unlocks it, and drops the line once it is on.
+    const lock = 'Turn on Notify when a background chat finishes to change this.'
+    expect(screen.getByText(lock)).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('switch', { name: /Notify when a background chat finishes/i }))
     expect(minTurn().hasAttribute('data-disabled')).toBe(false)
+    expect(screen.queryByText(lock)).toBeNull()
     fireEvent.click(minTurn())
     fireEvent.click(screen.getByRole('option', { name: /1\s+minute/ }))
     expect(localStorage.getItem('mc-notify-min-turn-seconds')).toBe('60')

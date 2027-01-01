@@ -1,5 +1,6 @@
 ---
 title: "MCP gateway: routed servers and the session working directory"
+summary: "Decision F is on main from [#36277](https://github.com/kirodotdev/KiroCrew/pull/36277) (merged 2026-11-14, `538bad7fc7`); proposal C stays a proposal awaiting a maintainer. Re-audited 2026-11-14 against `1d08e941b3`."
 status: partial
 author: kirocrew agent session, directed by the repository owner
 created: 2026-11-12

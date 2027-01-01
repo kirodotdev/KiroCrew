@@ -13,6 +13,7 @@
  *
  *   ?scene=joblogs      job history load failure + cancel failure
  *   ?scene=executions   execution history load failure
+ *   ?scene=heartbeat    execution history of a listed job, a Bot's heartbeat and a job that is gone
  *   ?theme=dark|light
  */
 import { createRoot } from 'react-dom/client'
@@ -24,7 +25,7 @@ import { initI18n } from '../src/i18n/all'
 import '../src/index.css'
 
 const params = new URLSearchParams(location.search)
-const scene = params.get('scene') === 'executions' ? 'executions' : 'joblogs'
+const scene = ['executions', 'heartbeat'].includes(params.get('scene') ?? '') ? 'executions' : 'joblogs'
 const theme = params.get('theme') === 'light' ? 'light' : 'dark'
 
 document.documentElement.dataset.mode = theme
@@ -36,6 +37,11 @@ initI18n()
 // useQuery surfaces as `error`, which is what the migrated notice renders.
 window.fetch = () =>
   Promise.reject(new TypeError('Failed to fetch: gateway unreachable'))
+if (params.get('scene') === 'heartbeat') {
+  const run = (job_id: string, job_name: string) => ({ job_id, job_name, run_id: job_id, job_exists: job_id !== 'gone', started_at: 1790000000, duration_ms: 1200, status: 'success', trigger: 'scheduled', summary: 'Done' })
+  const runs = [run('j1', 'Morning report'), run('hb', 'Heartbeat: Helper'), run('gone', 'Old digest')]
+  window.fetch = async input => Response.json(/history/.test(String(input)) ? { runs, total: 3 } : { jobs: [{ id: 'j1', name: 'Morning report' }] })
+}
 
 // Retries would keep the view in `isLoading` for the whole capture window;
 // the settled error state is the frame under test.

@@ -729,7 +729,65 @@ def _credential_mint_reading(text_lower: str, *, raw_text: "str | None" = None) 
     return False
 
 
-_is_credential_mint = reads_escapes(reads_quoted_separators(_credential_mint_reading))
+_GLUED_ASSIGNMENT_RE = re.compile(r"(&&|\|\||;|&)(?=[A-Za-z_][A-Za-z0-9_]*\+?=)")
+
+
+def _spaced_glued_assignments(text: str) -> str:
+    """*text* with a space on both sides of each control operator glued to an assignment.
+
+    ``true;T=token`` is one shell word to the tokenizer, so ``T`` is never bound; bash
+    runs ``true ; T=token``.  Only an operator outside quotes and outside ``${ }``, not
+    the tail of a longer operator or redirect, and right before ``NAME=`` or ``NAME+=``
+    is spaced; a blank before it changes nothing (``true ;T=token`` binds ``T`` too).
+    """
+    out: "list[str]" = []
+    quote = ""
+    brace = 0
+    i = 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and quote != "'":
+            out.append(text[i : i + 2])
+            i += 2
+            continue
+        if quote:
+            quote = "" if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif text.startswith("${", i):
+            brace += 1
+        elif c == "}" and brace:
+            brace -= 1
+        elif not brace and i and text[i - 1] not in ";&|<>":
+            if m := _GLUED_ASSIGNMENT_RE.match(text, i):
+                out.append(f" {m.group(1)} ")
+                i = m.end()
+                continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _reads_glued_assignments(predicate: "Callable[..., bool]") -> "Callable[..., bool]":
+    """*predicate* on the text as given, then once more with glued assignments spaced."""
+
+    @functools.wraps(predicate)
+    def wrapper(text_lower: str, *args: object, **kwargs: object) -> bool:
+        if predicate(text_lower, *args, **kwargs):
+            return True
+        spaced = _spaced_glued_assignments(text_lower)
+        if spaced == text_lower:
+            return False
+        if isinstance(raw := kwargs.get("raw_text"), str):
+            kwargs["raw_text"] = _spaced_glued_assignments(raw)
+        return bool(predicate(spaced, *args, **kwargs))
+
+    return wrapper
+
+
+_is_credential_mint = _reads_glued_assignments(
+    reads_escapes(reads_quoted_separators(_credential_mint_reading))
+)
 
 
 def _static_substitution_output(body: str) -> str:

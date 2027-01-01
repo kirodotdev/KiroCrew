@@ -308,7 +308,13 @@ def test_an_unknown_or_broken_name_is_unresolved(_home: Path, broken: str) -> No
 
 @pytest.mark.parametrize(
     ("agent", "kind"),
-    [("kirocrew-conductor", "template"), ("kirocrew-conductor", ""), ("kirocrew-worker", "member")],
+    [
+        ("kirocrew-conductor", "template"),
+        ("kirocrew-conductor", ""),
+        ("kirocrew-worker", "member"),
+        ("kirocrew-mate-worker", "member"),
+        ("kirocrew-mate-conductor", "template"),
+    ],
 )
 def test_guidance_for_another_agent_is_refused(_home: Path, agent: str, kind: str) -> None:
     _write(_home / "workers", "test-writer", _guidance("test-writer"))
@@ -426,6 +432,35 @@ def test_the_worker_contract_ends_with_its_guidance_and_others_do_not(_home: Pat
     assert "Worker guidance" not in other
 
 
+def test_a_bots_worker_contract_ends_with_its_items_guidance(_home: Path) -> None:
+    """A Bot's worker is handed its item's guidance after its prompt, as the
+    conductor's worker is; the Bot's own chat is not."""
+    from kiro_crew.context_assembly import agent_spec
+
+    _write(_home / "workers", "test-writer", _guidance("test-writer", body="Paste real output."))
+    wl.ensure_conductor(CONDUCTOR, depth=0)
+    chosen = _resolve("test-writer", agent="kirocrew-mate-worker")
+    wg.keep_body(chosen)
+    record = {"name": chosen.name, "path": chosen.path, "hash": chosen.sha256}
+    made = wl.apply_conductor_action(
+        CONDUCTOR, "create", title="t", acceptance=_ACCEPT, guidance=record
+    )
+    worker = "chat-g-mate-worker"
+    wl.apply_conductor_action(
+        CONDUCTOR, "bind", item_id=made["item"].item_id, worker_session_key=worker
+    )
+    text = agent_spec.render_live_contract(
+        "kirocrew-mate-worker", "Stock prompt.", worker, "kiro-cli"
+    )
+    assert text.startswith("Stock prompt.")
+    assert text.endswith("Paste real output.")
+    assert "## Worker guidance (from " in text
+    thread = agent_spec.render_live_contract(
+        "kirocrew-mate-conductor", "Stock prompt.", worker, "kiro-cli"
+    )
+    assert "Worker guidance" not in thread
+
+
 def test_a_tampered_body_is_not_read(_home: Path) -> None:
     _write(_home / "workers", "w", _guidance("w"))
     chosen = _listed(None)[0]
@@ -485,6 +520,90 @@ def test_the_conductor_note_lists_every_usable_file_of_both_layers(
     assert "broken" not in note and "Global tests." not in note
     assert "this chat allows" not in note and "default" not in note
     assert [f.description for f in wg.offered(repo)] == ["Writes tests.", "Fixes UI."]
+
+
+def test_a_bots_chat_is_offered_the_list_for_its_own_worker(_home: Path) -> None:
+    """The Bot's chat sees the same list a conductor does, worded for the agent every
+    worker it opens runs on."""
+    _write(_home / "workers", "test-writer", _guidance("test-writer", "Writes tests."))
+    note = wg.conductor_note("kirocrew-mate-conductor", None)
+    assert note.endswith("you.\n- test-writer: Writes tests.)")
+    assert "For each kirocrew-mate-worker item" in note
+    assert "For each kirocrew-worker item" in wg.conductor_note("kirocrew-conductor", None)
+    assert wg.conductor_note("kirocrew-mate-worker", None) == ""
+
+
+@pytest.mark.parametrize(
+    ("mode", "mounted", "ledger", "offered"),
+    [
+        ("trust", True, True, True),
+        ("trust", None, True, True),
+        ("normal", True, True, False),
+        ("trust", False, True, False),
+        ("trust", True, False, False),
+    ],
+)
+def test_a_bots_chat_is_offered_the_list_only_while_it_dispatches_in_one_call(
+    _floor_monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    mounted: bool | None,
+    ledger: bool,
+    offered: bool,
+) -> None:
+    """A Bot's chat is offered the list only where it is taught ``work_dispatch``:
+    its session holds the dispatch tools, it has ledger tools, and it is in Trust.
+    Elsewhere it has no ``work_dispatch`` to pass guidance to, or dispatches with the
+    four pre-approved calls, which carry none."""
+    from kiro_crew import context as ctx
+    from kiro_crew import crewmate_harness, member_mate_tools
+    from kiro_crew.context_assembly import turn
+
+    mp = _floor_monkeypatch
+    mp.setattr(crewmate_harness, "crewmate_for_session", lambda cfg, key: "pixel")
+    mp.setattr(member_mate_tools, "binding_has_ledger_tools", lambda record: ledger)
+    # No session evidence: the configured backend decides, as operating_mode_part's.
+    mp.setattr(ctx, "_member_backend_can_dispatch", lambda cfg, crew: True)
+    config = SimpleNamespace(agents={"pixel": SimpleNamespace(approval_mode=mode)})
+    got = turn._bot_chat_dispatches_in_one_call(config, "dashboard_member-pixel", mounted)
+    assert got is offered
+    assert turn._bot_chat_dispatches_in_one_call(SimpleNamespace(agents={}), "x", True) is False
+
+
+@pytest.mark.parametrize(("one_call", "offered"), [(True, True), (False, False)])
+def test_a_bots_chat_turn_carries_the_note_only_while_it_dispatches_in_one_call(
+    _home: Path, _floor_monkeypatch: pytest.MonkeyPatch, one_call: bool, offered: bool
+) -> None:
+    """The gate is applied where the turn is built: the note reaches a Bot's chat
+    turn only while the chat is taught ``work_dispatch``."""
+    from kiro_crew import context as ctx
+    from kiro_crew.context_assembly import turn
+
+    _write(_home / "workers", "test-writer", _guidance("test-writer", "Writes tests."))
+    mp = _floor_monkeypatch
+    cfg = SimpleNamespace(
+        dashboard=SimpleNamespace(feature_previews={}, dynamic_dashboard_cards=False)
+    )
+    mp.setattr(ctx.live, "snapshot", lambda: cfg)
+    mp.setattr(ctx, "has_dashboard_surface", lambda key: True)
+    seen: list[Any] = []
+
+    def _gate(config: Any, key: Any, mounted: Any) -> bool:
+        seen.append(mounted)
+        return one_call
+
+    mp.setattr(turn, "_bot_chat_dispatches_in_one_call", _gate)
+    text = "".join(
+        turn.interactive_guidance(
+            interactive=True,
+            session_key="dashboard_member-pixel",
+            agent="kirocrew-mate-conductor",
+            minimal_context=False,
+            producer_is_user_facing=True,
+            dispatch_mounted=False,
+        )
+    )
+    assert ("For each kirocrew-mate-worker item" in text) is offered
+    assert seen == [False]
 
 
 def test_no_usable_file_means_no_note(_home: Path) -> None:
@@ -549,13 +668,15 @@ async def test_route_lts_without_guidance_creates_as_before(_route: None, lts: N
 
 
 @pytest.mark.asyncio
-async def test_route_on_records_the_guidance_on_the_item(_route: None, _home: Path) -> None:
+@pytest.mark.parametrize("worker_agent", ["kirocrew-worker", "kirocrew-mate-worker"])
+async def test_route_on_records_the_guidance_on_the_item(
+    _route: None, _home: Path, worker_agent: str
+) -> None:
+    """A conductor's worker and a Bot's worker take the same guidance dispatch."""
     _write(_home / "workers", "test-writer", _guidance("test-writer"))
     assert (await _record({"action": "goal", "goal": "g"}))[0] == 200
     status, body = await _record(
-        _create(
-            guidance="test-writer", worker_agent="kirocrew-worker", worker_agent_kind="template"
-        )
+        _create(guidance="test-writer", worker_agent=worker_agent, worker_agent_kind="template")
     )
     assert status == 200, body
     recorded = body["item"]["guidance"]

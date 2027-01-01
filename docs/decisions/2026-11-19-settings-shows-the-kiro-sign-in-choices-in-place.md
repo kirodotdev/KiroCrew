@@ -1,5 +1,6 @@
 # Settings shows the Kiro sign-in choices in place; chat keeps the Sign in button and dialog
 
+Summary: Signed out, Settings > Kiro account shows the sign-in choices and the device-code step in its card, with no Sign in button and no dialog; the chat keeps its Sign in button and the shared dialog, and both render the same shared sign-in content.
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-11-19
 

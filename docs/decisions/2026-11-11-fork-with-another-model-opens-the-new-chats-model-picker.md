@@ -1,5 +1,6 @@
 # "Fork with another model" opens the new chat's own model picker
 
+Summary: "Fork with another model" forks with the earlier messages and opens the new chat's own model picker, so model and effort are picked in that one control; the fork request carries no model.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-11
 

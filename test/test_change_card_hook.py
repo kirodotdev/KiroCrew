@@ -172,15 +172,16 @@ def test_a_card_for_a_deleted_bot_is_refused():
     assert exc.value.code == "bot_deleted"
 
 
-def test_the_card_offers_no_undo():
-    """The Hooks tab edits, switches off and deletes the hook; the card has no Undo."""
+def test_the_cards_undo_deletes_the_hook_it_made():
+    """Undo deletes the hook the create returned, through the Hooks tab's own route."""
     p = catalog.validate_params(KIND, _params())
+    assert "undo_unavailable_reason" not in _preview(_params())
     created = {"id": "x1", "name": "n", "command": GUARD}
     evidence = catalog.extract_evidence(KIND, "apply", 0, {"ok": True, "hook": created})
     plan, reason = catalog.build_undo(KIND, p, {}, [evidence], 1)
-    assert plan is None
-    assert reason == catalog.UNDO_NO_IDENTITY_CHECK
-    assert ("DELETE", "/api/hooks/{hook_id}") not in catalog.HOOKED_ROUTES
+    assert reason is None
+    assert plan == [{"method": "DELETE", "path": "/api/hooks/x1", "body": None}]
+    assert ("DELETE", "/api/hooks/{hook_id}") in catalog.HOOKED_ROUTES
 
 
 def test_the_create_route_is_hooked_but_writes_no_memory_line():
@@ -313,7 +314,8 @@ def test_nothing_is_created_until_the_press_and_then_exactly_the_ticks(tmp_path,
         applied = await r.json()
         assert applied["status"] == "applied", applied
         assert REPO in applied["title"]
-        assert not applied["plan"].get("undo")
+        (undo,) = applied["plan"]["undo"]
+        assert (undo["method"], undo["path"]) == ("DELETE", f"/api/hooks/{hook.id}")
 
     _run(state, go, monkeypatch)
 

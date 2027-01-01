@@ -330,6 +330,37 @@ def test_the_write_check_reads_the_document_as_the_loader_does(stored, choice) -
 
 
 @pytest.mark.asyncio
+async def test_a_mode_press_changed_while_it_waited_saves_no_entry(
+    press: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refused before the save, so a crash before the answer has nothing to restore."""
+    now = {"mode": "off"}
+    saves: list[str] = []
+
+    async def _plan(*_a, **_k):
+        now["mode"] = "normal"  # another process wrote the default meanwhile
+        return []
+
+    async def _save(*_a, **_k):
+        saves.append("saved")
+        return True
+
+    async def _record(_state, yolo_saved=True):
+        pass
+
+    monkeypatch.setattr(mode_scope, "_all_chats_now", lambda: now["mode"])
+    monkeypatch.setattr(mode_scope, "all_chats_plan", _plan)
+    monkeypatch.setattr(mode_scope, "save_widening", _save)
+    monkeypatch.setattr(mode_scope, "record_or_notify", _record)
+    state = SimpleNamespace(_slots={})
+    resp = await mode_scope.api_all_chats_mode(_Req(state, {"mode": "trust", "shown": "off"}))
+    assert resp.status == 409
+    assert (_body(resp)["code"], _body(resp)["mode"]) == ("all_chats_changed", "normal")
+    assert saves == [] and press.defaults == []
+    mode_scope.apply_all_chats.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_a_mode_press_superseded_at_the_write_drops_its_saved_entries(
     press: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:

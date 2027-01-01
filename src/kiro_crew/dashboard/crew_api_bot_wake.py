@@ -509,7 +509,7 @@ def _new_slot(state: Any, wake: _Wake) -> Any:
     suffix = uuid.uuid4().hex
     if wake.grant_id is None:
         key = ClearedName(OWNER_WAKE_PREFIX + suffix)
-        slot = state.get_or_create_slot(key, memory_mode="incognito")
+        slot = state.get_or_create_slot(key, workspace=None, memory_mode="incognito")
     else:
         key = ClearedName(GRANT_WAKE_PREFIX + suffix)
         _GRANT_WAKE_SLOTS.add(key)

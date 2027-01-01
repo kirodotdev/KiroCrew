@@ -103,18 +103,6 @@ describe('SttSettings model download disclosure', () => {
   })
   afterEach(() => cleanup())
 
-  it('says model download is the only desktop setup action', async () => {
-    mount()
-    await waitFor(() => expect(modelSelect()).toBeTruthy())
-    // Read off the tip's `title`, not the row: this sentence explains what the
-    // Model row IS rather than deciding which model to pick, so it moved behind a
-    // "?" when the panel stopped spending permanent space on prose. `InfoTip`
-    // always carries its text as `title`, so the copy is still asserted verbatim.
-    const desc = screen.getByTitle(/models download on demand/i)
-    expect(desc.title).toMatch(/click Download now/i)
-    expect(desc.title).toMatch(/every other runtime dependency/i)
-  })
-
   it('states each model size in its own option, from the served catalog', async () => {
     // The size is what makes the choice informed, and it has to be visible in the
     // list rather than after the commit. Sizes are formatted for the active locale
@@ -130,8 +118,8 @@ describe('SttSettings model download disclosure', () => {
   it('offers a download control naming the one-time cost, and calls prepare', async () => {
     mount()
     await waitFor(() => expect(modelSelect()).toBeTruthy())
-    // The cost, before the press.
-    expect(screen.getByTitle(/one-time 148MB download/i)).toBeTruthy()
+    // The cost, before the press: the picked model's size, in the picker above the button.
+    expect(modelSelect().textContent).toMatch(/base \(148MB\)/)
     fireEvent.click(screen.getByRole('button', { name: /download now/i }))
     // The SELECTED model, explicitly: sending no id would race the config write.
     await waitFor(() => expect(mockApi.sttPrepare).toHaveBeenCalledWith('base'))

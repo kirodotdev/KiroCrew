@@ -410,6 +410,7 @@ def dispatch_hidden_turn(
     sound_automation: bool | None = None,
     goal_checkin: bool = False,
     job_wake: bool = False,
+    rests_on: tuple[str, ...] = (),
 ) -> bool:
     """Run *prompt* as one gateway-authored turn in *slot*, with no user row for it.
 
@@ -433,6 +434,10 @@ def dispatch_hidden_turn(
     *job_wake* marks the turn as a background job's wake, as one KAS starts for a job's
     end (``interrupted_job_turns`` and ``failed_job_turns`` pass it): its cards and its mark on the chat
     follow the job-wake rules (``background_tasks.wake_asks_nobody``).
+
+    *rests_on* names the teammates whose words the turn goes on with
+    (``turn_sender.Senders``; ``browser_continue`` passes them). They give it no rights: each
+    call, and what the turn starts, asks again whether they are still admitted.
 
     *sound_automation* is a server-only sound hint for runtime-authored turns such
     as worker reports and an app's Bot wake. ``None`` lets the turn actor decide,
@@ -467,6 +472,7 @@ def dispatch_hidden_turn(
     slot._has_reader = False  # delivered over the WebSocket, like a ws send
     slot._file_changes = []
     _sweep_stale_permissions(slot)
+    resting: dict[str, Any] = {"_directive_rests_on": rests_on} if rests_on else {}
     task = spawn_guarded_turn(
         state,
         slot,
@@ -485,6 +491,7 @@ def dispatch_hidden_turn(
                 _sound_automation=sound_automation,
                 _goal_checkin=goal_checkin,
                 _job_wake=job_wake,
+                **resting,
             ),
         ),
     )

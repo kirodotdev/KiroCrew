@@ -1,5 +1,6 @@
 # A Task Runner step whose reply ends with an `[OPTIONS:]` ask pauses the run instead of passing
 
+Summary: A Task Runner step whose final reply ends with an `[OPTIONS: ...]` ask goes back to pending with the question shown on it and pauses the run, which is not re-planned (a denied approval's pause included); the steps after it and queued siblings do not start, Resume runs it again after the person edits in the answer, and prose that says a step is blocked is not read.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-28
 

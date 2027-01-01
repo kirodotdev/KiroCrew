@@ -744,7 +744,7 @@ def _rss_relief(state: Any) -> Callable[[str, int, int, int], bool]:
             groups = await asyncio.to_thread(background_job_relief.job_groups, pid)
             running = eligible(session_id)
             if running:
-                victim = background_job_relief.heaviest_job(running, groups) or min(
+                victim = background_job_relief.heaviest_job(running, groups, rss - limit) or min(
                     running, key=lambda t: t.started_mono
                 )
                 stop(session_id, victim, rss, limit)
@@ -770,8 +770,8 @@ def _rss_relief(state: Any) -> Callable[[str, int, int, int], bool]:
                 return True  # a pick is under way; it stops one job
             if len(running) == 1 or pid <= 1:
                 return stop(session_id, min(running, key=lambda t: t.started_mono), rss, limit)
-            # The job whose own process group is heaviest, measured off the loop;
-            # the one that has run longest only when no job's group could be measured.
+            # The job ``heaviest_job`` picks, measured off the loop; the one that has
+            # run longest only when no job's group could be measured.
             picking.add(session_id)
             try:
                 _spawn(state, pick(session_id, rss, limit, pid))

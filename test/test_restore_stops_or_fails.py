@@ -335,7 +335,8 @@ async def test_the_second_pass_names_its_chats_and_takes_an_asked_for_one_first(
         write_chat(home, key, folder_id="f1")
     state = next_start(home)
     for age, key in enumerate(others):
-        os.utime(transcript_path(state, key), (3_000_000 + age, 3_000_000 + age))
+        stamp = 1_600_000_000 + 2 * age
+        os.utime(transcript_path(state, key), (stamp, stamp))
     built: list[str] = []
     real = chat_trust_restart.restore_chat
 

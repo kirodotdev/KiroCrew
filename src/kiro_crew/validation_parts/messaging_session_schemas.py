@@ -34,8 +34,8 @@ from kiro_crew.validation_parts.input_bounds import (
     MAX_LONG_STRING,
     MAX_MEDIUM_STRING,
     MAX_OPEN_IN_APP_TARGET,
+    MAX_SCREEN_CLEAR_IDS,
     MAX_SCREEN_DRAW_ITEMS,
-    MAX_SCREEN_DRAW_SECONDS,
     MAX_SESSIONS_FIND_QUERY,
     MAX_TRIGGER_SKILL_KEY_LEN,
     MAX_TRIGGER_SKILLS,
@@ -465,11 +465,14 @@ SCREEN_DRAW_SCHEMA = ToolSchema(
         FieldSpec("items", list, required=True, max_items=MAX_SCREEN_DRAW_ITEMS),
         FieldSpec("app", str, max_len=MAX_SHORT_STRING),
         FieldSpec("display", int, min_val=1, max_val=16),
-        FieldSpec("seconds", int, min_val=1, max_val=MAX_SCREEN_DRAW_SECONDS),
+        FieldSpec("seconds", int, min_val=1),
     ],
 )
 
-SCREEN_CLEAR_SCHEMA = ToolSchema(tool_name="screen_clear", fields=[])
+SCREEN_CLEAR_SCHEMA = ToolSchema(
+    tool_name="screen_clear",
+    fields=[FieldSpec("ids", list, max_items=MAX_SCREEN_CLEAR_IDS, item_type=str, item_max_len=20)],
+)
 
 #: ``skills`` on ``session_create`` and ``work_dispatch``: a worker's trigger list.
 _TRIGGER_SKILLS_FIELD = FieldSpec(

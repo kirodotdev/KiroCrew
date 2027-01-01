@@ -70,6 +70,12 @@ def _csp_for(offline_scripts: bool = False) -> dict[str, list[str]]:
     branch = r"\1" if offline_scripts else r"\2"
     body, picked = re.subn(r"\(offlineScripts \? ('[^']*') : ('[^']*')\)", branch, body)
     assert picked == 1, "cspFor no longer picks a widget's sources in one ternary; update this test"
+    # The widget kit's chart URLs join script-src only for a kit page that draws a
+    # chart; neither harness page is one, so both mirror the policy without them.
+    body, joined = re.subn(r"chartScripts\.map\(src => ` \$\{src\}`\)\.join\(''\)", "", body)
+    assert (
+        joined == 1
+    ), "cspFor no longer appends the kit's chart scripts this way; update this test"
     policy = "".join(m.group(2) for m in re.finditer(r"([\"'`])(.*?)\1", body))
     return _directives(policy)
 

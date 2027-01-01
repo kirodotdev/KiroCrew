@@ -103,6 +103,10 @@ def _resolved(path: object, base: str) -> str:
     ``..`` and follows links. A path that names a variable or the home folder
     (``$``, ``%``, ``~``) is not resolved here: the engine does not expand a
     variable, and such a spelling leaves the card in place.
+
+    The case is kept as ``realpath`` gives it (on Windows the folder's own case on
+    disk), so the listing names the folder as it is spelled. Two spellings that
+    differ only in case compare as different folders, which keeps the card.
     """
     if not isinstance(path, str) or not path.strip() or any(c in path for c in "$%~"):
         return ""
@@ -110,14 +114,15 @@ def _resolved(path: object, base: str) -> str:
         if not base:
             return ""
         path = os.path.join(base, path)
-    return os.path.normcase(os.path.realpath(path))
+    return os.path.realpath(path)
 
 
 def _inside(folder: str, root: str) -> bool:
-    try:
-        return os.path.commonpath([folder, root]) == root
-    except ValueError:
-        return False
+    """Whether *folder* is *root* or under it, compared exactly (no case folding)."""
+    if folder == root:
+        return True
+    prefix = root if root.endswith(os.sep) else root + os.sep
+    return folder.startswith(prefix)
 
 
 def folder_round_target(event: AcpEvent, params: object, session_folder: str) -> str:
@@ -156,14 +161,23 @@ def listing_event(event: AcpEvent, folder: str) -> AcpEvent:
     input or in-flight state that this request does not restate its call, and keeps
     it out of path grants (``AcpEvent.path_scope_trusted``): no card for it saves a
     grant on the folder, and no saved grant answers it.
+
+    ``raw_tool_params`` keeps the folder as it is, for hooks and the gate. The shown
+    ``tool_input`` goes through the redaction the permission builder applies to an
+    input it renders, and ``tool_input_redacted`` says whether that changed it.
     """
+    from kiro_crew.acp._dispatch import redact_text
+
+    shown = json.dumps({"path": folder}, indent=2)
+    safe = redact_text(shown)
     return dataclasses.replace(
         event,
         is_shell=False,
         shell_classified=True,
         folder_round=True,
         raw_tool_params={"path": folder},
-        tool_input=json.dumps({"path": folder}, indent=2),
+        tool_input=safe,
+        tool_input_redacted=safe != shown,
     )
 
 

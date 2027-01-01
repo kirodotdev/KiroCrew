@@ -105,10 +105,13 @@ from kiro_crew.computer_use import (
     floors,
     keymap,
     launch_windows,
+    line_breaks,
     live_capture_windows,
+    point_click,
     point_click_windows,
     point_hit_windows,
     scroll_windows,
+    served_call,
     snapshot_windows,
     windows_desktop,
     windows_ffi,
@@ -189,6 +192,7 @@ _REFUSE_AUTO_POINT = (
     "never resolves onto a pointer-moving method. Name click_method 'global' "
     "explicitly to accept the cursor move"
 )
+
 #: A drag whose method is not ``global``. Windows has only the real-cursor route, and
 #: ``DragRequest.method`` defaults to the macOS ``app_post`` — for which
 #: ``moves_pointer`` is False, so the SEL audit and the cursor overlay both skip the
@@ -701,7 +705,7 @@ class WindowsBackend(ComputerUseBackend):
 
         return _guarded("snapshot", run)
 
-    def app_windows(self, app: AppRef) -> DriverResult:
+    def app_windows(self, app: AppRef, *, max_secs: "float | None" = None) -> DriverResult:
         """The windows of *app*'s program (:func:`apps_windows.windows_of`), never its pid's."""
 
         def run() -> DriverResult:
@@ -1043,7 +1047,7 @@ class WindowsBackend(ComputerUseBackend):
             return DriverResult(ok=False, text=_point_refusal(app, x, y))
 
         def confirm(element: Any) -> "str | None":
-            return point_hit_windows.confirm(app, (x, y), element, rec)
+            return point_hit_windows.confirm(app, (x, y), element, rec, req.resolved_to)
 
         if point_click_windows.selects(rec, req.count):
             result = self._element_action(
@@ -1058,7 +1062,7 @@ class WindowsBackend(ComputerUseBackend):
             )
         else:
             result = self._press_element(app, rec, budget, confirm=confirm)
-        return point_click_windows.named(result, rec, x, y)
+        return point_click.named(result, rec, x, y)
 
     def _click_global(self, app: AppRef, req: ClickRequest) -> DriverResult:
         """THE pointer-moving path: warp the operator's real cursor and click.
@@ -1080,11 +1084,18 @@ class WindowsBackend(ComputerUseBackend):
         assert req.point is not None  # checked by the caller
         x, y = req.point
 
+        def elsewhere() -> "str | None":
+            return None if apps_windows.hwnd_owns_point(app, x, y) else _point_refusal(app, x, y)
+
         def run() -> DriverResult:
             with windows_ffi.dpi_awareness_scope():
-                if not apps_windows.hwnd_owns_point(app, x, y):
-                    return DriverResult(ok=False, text=_point_refusal(app, x, y))
-                windows_ffi.post_mouse_click(x, y, button=req.button, count=req.count)
+                if refused := elsewhere():
+                    return DriverResult(ok=False, text=refused)
+                # Again right before each press of a call that asked nobody: its look at the
+                # control waits for the app. And before each further click of any call, since the
+                # one before can close the window over another app's.
+                with served_call.asking_last(elsewhere, later=elsewhere):
+                    windows_ffi.post_mouse_click(x, y, button=req.button, count=req.count)
             return DriverResult(
                 ok=True,
                 text=(
@@ -1245,24 +1256,30 @@ class WindowsBackend(ComputerUseBackend):
 
         def run() -> DriverResult:
             nonlocal focused
+            words, left_out = line_breaks.without_edges(
+                line_breaks.typed(text), line_breaks.WHY_LINES_UNKNOWN
+            )
             if rec is not None:
                 refusal, focused = self._focus(app, rec, budget, instead=_SET_VALUE_STILL_WRITES)
                 if refusal is not None:
                     return refusal
             with windows_ffi.dpi_awareness_scope():
                 # Raises when Windows accepted none of the records: nothing was typed.
-                sent = windows_ffi.send_text(text)
+                sent = windows_ffi.send_text(words)
             target = "the focused element" if rec is None else f"element {rec.index}"
-            if sent < len(text):
+            if sent < len(words):
                 # A short accept means the system input queue rejected the tail, so
                 # the field may hold a PARTIAL value, even at 0 whole characters.
                 # Reporting success would leave the model believing it typed something
                 # it did not.
-                return DriverResult(
-                    ok=False, text=_ERR_TEXT_SHORT.format(sent=sent, total=len(text))
-                )
+                short = _ERR_TEXT_SHORT.format(sent=sent, total=len(words))
+                counted = line_breaks.counted(text, words)
+                return DriverResult(ok=False, text=f"{short}. {counted}" if counted else short)
             return DriverResult(
-                ok=True, text=f"typed {len(text)} character(s) into {target}", app=app
+                ok=True,
+                text=f"typed {len(words)} character(s) into {target}"
+                f"{left_out}{line_breaks.as_characters(words)}",
+                app=app,
             )
 
         result = _guarded("type_text", run)

@@ -39,10 +39,15 @@ from kiro_crew.dashboard.request_priority import owner_start_priority
 from kiro_crew.dashboard.slot_ownership import TASK_REVIEW_SLOT_PREFIX, task_review_session_key
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.dashboard.task_run_notices import runs_the_bell_leads_to
+from kiro_crew.deny_notice import host_reject_kwargs
 from kiro_crew.execution_context import ExecutionContext, bind_session_execution
 from kiro_crew.hooks import FileTooLargeError, validate_file_path
 from kiro_crew.llm_helpers import RefusalHopText, _steer_host_deny, unfinished_turn_error
-from kiro_crew.messaging.driver import strip_steering_markers
+from kiro_crew.messaging.driver import (
+    _SteeringMarkerFilter,
+    drop_steering_acks,
+    strip_steering_markers,
+)
 from kiro_crew.security import (
     is_sensitive_path,
     is_sensitive_resolved_path,
@@ -1751,6 +1756,7 @@ async def _run_refine(
     )
 
     session_key = f"taskrunner:refine:{int(_time.time() * 1000)}"
+    notes = _SteeringMarkerFilter()
     _last_push = 0.0
     state._refine_session_key = session_key
     state._refine_answer_future = None  # type: ignore[attr-defined]
@@ -1773,7 +1779,7 @@ async def _run_refine(
             session_key, start_priority=start_priority
         )
         refusal = RefusalHopText()
-        async for event in client.stream(prompt):
+        async for event in drop_steering_acks(client.stream(prompt), notes):
             state._refine_text = refusal.fold(event, state._refine_text)
             if event.kind == EVENT_TEXT_CHUNK:
                 state._refine_text += event.text
@@ -1797,10 +1803,17 @@ async def _run_refine(
                     source="taskrunner_refine",
                     request_id=str(event.request_id),
                 )
-                await _steer_host_deny(
-                    client, event, _REFINE_DENY_REASON, cause=DENY_CAUSE_SURFACE_POLICY
+                reject_kwargs = host_reject_kwargs(
+                    event, _REFINE_DENY_REASON, cause=DENY_CAUSE_SURFACE_POLICY
                 )
-                await client.reject_tool(event.request_id)
+                await _steer_host_deny(
+                    client,
+                    event,
+                    _REFINE_DENY_REASON,
+                    cause=DENY_CAUSE_SURFACE_POLICY,
+                    reason_sent=bool(reject_kwargs),
+                )
+                await client.reject_tool(event.request_id, **reject_kwargs)
             elif event.kind == EVENT_COMPLETE:
                 # A refine the backend never finished, or cut at a limit, is not a
                 # finished spec: the error branch below sets status "error", and the
@@ -1825,6 +1838,8 @@ async def _run_refine(
         # protocol: drop them before any await below. A refine already replaced
         # leaves the shared state to its replacement and only ends its own session.
         if _refine_owns_state(state):
+            # A cancelled turn did not reach the event that ends the held text.
+            state._refine_text += notes.finish()
             state._refine_text = strip_quoted_markers(strip_steering_markers(state._refine_text))
             state._refine_answer_future = None  # type: ignore[attr-defined]
             state._refine_session_key = ""  # type: ignore[attr-defined]

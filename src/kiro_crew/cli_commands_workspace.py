@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
-import shutil
 import sys
 import uuid
 from pathlib import Path
@@ -305,6 +304,7 @@ def _handle_workspace(args: argparse.Namespace) -> None:
         copy_from = getattr(args, "copy_from", None)
         staged_path: Path | None = None
         install_state = {"installed": False}
+        left_out: list[tuple[str, str]] = []  # named once the workspace is registered
 
         def _name_left_copy(path: Path) -> None:
             # The staged copy keeps the source's .git, whose read-only files
@@ -409,13 +409,11 @@ def _handle_workspace(args: argparse.Namespace) -> None:
                 # tree is installed inside the locked mutate below, only after
                 # the in-lock checks pass.
                 staging = dst_path.parent / f".{dst_path.name}.staging-{uuid.uuid4().hex[:8]}"
+                # Read here, not at module level: the facade's import inventory is frozen.
+                from kiro_crew.workspace_copy import copy_workspace_tree, left_out_line
+
                 try:
-                    shutil.copytree(
-                        src_path,
-                        staging,
-                        symlinks=True,
-                        ignore=_ignore_sensitive,
-                    )
+                    left_out = copy_workspace_tree(src_path, staging, ignore=_ignore_sensitive)
                 except OSError as exc:
                     # A source that cannot be read (a folder that denies
                     # listing, a file copytree cannot open) copies nothing;
@@ -536,6 +534,13 @@ def _handle_workspace(args: argparse.Namespace) -> None:
             resources=args.name,
         )
         print(f"Created workspace: {args.name}")
+        import contextlib  # best effort: a closed stderr must not undo a finished create
+
+        from kiro_crew.terminal_safe import safe_terminal_line
+
+        with contextlib.suppress(OSError, ValueError):
+            for entry in left_out:  # any entry means the copy above imported left_out_line
+                print(f"Warning: {safe_terminal_line(left_out_line(*entry))}", file=sys.stderr)
 
     elif action == "update":
         if args.name not in cfg.workspaces:

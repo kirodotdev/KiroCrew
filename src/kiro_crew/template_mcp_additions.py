@@ -49,8 +49,10 @@ from typing import Any, Iterator, Mapping, overload
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.config.paths import config_dir
+from kiro_crew.env import expand_spec_args
 from kiro_crew.mcp_cleanup import mcp_entry_names_launch
 from kiro_crew.owner_only_files import mkdirs_owner_only
+from kiro_crew.platform_compat import current_bundle_command
 
 logger = logging.getLogger(__name__)
 
@@ -320,10 +322,21 @@ def merge_into(
 
 
 def _recorded_entry(addition: McpAddition) -> dict[str, Any]:
-    """A copy of *addition*'s entry; a managed server launches its current invocation."""
+    """A copy of *addition*'s entry, launching what the installed app has now.
+
+    A managed server launches its current invocation; any other server saved with the
+    desktop app's own runtime follows it (:func:`current_bundle_command`), read with its
+    home and login names expanded. A command that did not move is emitted as approved.
+    The record keeps the approved line.
+    """
     from kiro_crew.agent import managed_mcp_spec_entry, with_managed_launch  # circular import
 
     entry = copy.deepcopy(dict(addition.entry))
+    if "command" in entry:
+        saved = expand_spec_args([entry["command"]], server=addition.server)[0]
+        started = current_bundle_command(saved)
+        if started != saved:
+            entry["command"] = started
     managed = managed_mcp_spec_entry(addition.server, include_opt_in=True)
     return with_managed_launch(entry, managed)
 

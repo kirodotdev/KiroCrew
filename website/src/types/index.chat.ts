@@ -144,6 +144,12 @@ export interface McpSessionReport {
   /** Server name -> its redacted failure reason, when one was reported. */
   failures: Record<string, string>
   /**
+   * Server name -> the case, command and technical step behind its `failures`
+   * text, when Kiro Crew named the cause itself: the row's "Ask the agent" prompt
+   * carries it. Optional because an older gateway sends no such key.
+   */
+  failure_details?: Record<string, string>
+  /**
    * Failed servers whose reason reads as a credential they did not have when
    * they started: a new session loads them once the credential exists.
    * Optional because an older gateway sends no such key.
@@ -547,6 +553,9 @@ export interface ChatSlot extends TurnIdentityFields {
    * accepts the turn). Only ever true while `running`; absent from an older
    * gateway. */
   wake_starting?: boolean
+  /** The running turn still waits for its agent session, whose start is slow. Absent
+   * from an older gateway. */
+  session_starting?: boolean
   /** Shared Crew: the turn is accepted but still waits in fair admission, so it
    *  has not started. Only ever true while `running`; absent from an older gateway. */
   admission_queued?: boolean
@@ -1159,6 +1168,8 @@ export interface PendingApproval {
   /** A held irreversible cloud command's catalog row and reason (soft confirm). */
   soft_confirm?: string
   soft_confirm_why?: string
+  /** "1" when Kiro's own safety check flagged the call (`SafetyFlagLine`). */
+  safety_flagged?: string
   /** Set when a yes covers more than this call: the CLI and service it covers for the
    *  session (`aws ec2`), or "1" for a kind with no short name. */
   session_allow?: string
@@ -1223,6 +1234,9 @@ export interface CrewWorker {
   /** Its direct dispatcher by the lineage the server walks (the parent edge,
    *  `created_by`, the saved creator): the root, a sub-conductor's key, or "". */
   dispatched_by?: string
+  /** Whether Pause all stops it: a turn or a background command of its own runs and
+   *  it waits on nobody. Absent on a closed or remote worker and from an older gateway. */
+  pause_stops?: boolean
   /** Set when remote dispatch placed the worker on another crew: that crew's
    *  display name (else its instance id). Its `key` names no local session, so
    *  the row offers no open, steer or approval. Absent on a local worker. */

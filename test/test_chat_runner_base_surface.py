@@ -562,7 +562,11 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("_MAX_TCID_SOURCES", "value", "int"),
         ("_MAX_TCID_LEN", "value", "int"),
         ("_tcid_identity_key", "function", "(tcid: 'str | None') -> 'str'"),
-        ("_tool_meta", "function", "(event: \"'LLMEvent'\") -> 'dict[str, str] | None'"),
+        (
+            "_tool_meta",
+            "function",
+            "(event: \"'LLMEvent'\", *, refusal: 'bool' = False) -> 'dict[str, str] | None'",
+        ),
         ("_tool_call_ws_payload", "function", "(event: \"'LLMEvent'\") -> 'dict[str, str | bool]'"),
     ),
     "turn_spec_hooks": (
@@ -715,7 +719,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_slot_binding",
             "function",
-            "(slot: \"'_ChatSlot'\") -> 'tuple[str, str, str, str, str, str, int]'",
+            "(slot: \"'_ChatSlot'\") -> 'tuple[str, str, str, str, str, str, str, int]'",
         ),
         (
             "_eager_spawn",
@@ -805,9 +809,9 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_segment_row_meta",
             "function",
-            # text: keyword-only and defaulted, so every old caller keeps its shape.
+            # text and answered: keyword-only and defaulted, so every old caller keeps its shape.
             "(slot: '_ChatSlot', redactions: 'list[dict] | None' = None,"
-            " *, text: 'str | None' = None) -> 'dict | None'",
+            " *, text: 'str | None' = None, answered: 'bool' = False) -> 'dict | None'",
         ),
         ("_SEGMENT_RAW_MAX_CHARS", "value", "int"),
         (
@@ -832,7 +836,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_flush_segment",
             "function",
-            "(state: 'DashboardState', slot: '_ChatSlot', assistant_text: 'str', *, broadcast: 'bool' = True, quiet_persist: 'bool' = False, interrupted: 'bool' = False, strip_provider_banner: 'bool' = False) -> 'dict[str, Any] | None'",
+            "(state: 'DashboardState', slot: '_ChatSlot', assistant_text: 'str', *, broadcast: 'bool' = True, quiet_persist: 'bool' = False, interrupted: 'bool' = False, answered: 'bool' = False, strip_provider_banner: 'bool' = False) -> 'dict[str, Any] | None'",
         ),
         (
             "_schedule_widget_registration",

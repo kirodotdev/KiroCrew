@@ -527,7 +527,13 @@ custom-rules:
           counting or recording spy set through `<mod>.os.<name>` (the stdlib
           module itself) belongs here too when it counts every caller: count
           only calls whose caller is the function under test, or set it on
-          the module's own `os` binding.
+          the module's own `os` binding. The same holds for a NEWLY ADDED
+          count of `builtins.open` (or `io.open`, a `Path` read method) taken
+          around code that leaves work on a thread: cancelling the task does
+          not stop the thread, so its reads join the count
+          (`test_each_archived_chat_is_opened_once`, #63074). Keep that work
+          from starting in the test, or count only the code under test's calls
+          (testing-conventions § Order dependence and shared state).
       12. (D11) A NEWLY ADDED autouse fixture that requests the shared
           `monkeypatch` (use `_floor_monkeypatch`), or a bare
           `monkeypatch.undo()` in a test body (scope the patch with
@@ -751,6 +757,29 @@ custom-rules:
           `test_a_list_reads_each_chat_once`, red on four macOS PRs and once
           on Linux, #60830). Wait in the fixture for the task's own result
           (testing-conventions § Startup tasks).
+      33. (D1) A loop that waits for a task set to empty (`while tasks:`, or
+          `while tasks := [*a, *b]:`) whose body only awaits those tasks
+          (`asyncio.gather`, `asyncio.wait_for(asyncio.gather(...))`, `await
+          task`), when a done callback removes them. On Python 3.12 an await of
+          finished tasks does not yield, so the callback never runs and the
+          loop hangs until pytest-timeout (#63211). Gather the whole set and
+          then `await asyncio.sleep(0)` in the body. Waiting only for
+          unfinished tasks (`if not t.done()`) also ends, but drops the
+          exception of a task that already failed: FLAG it unless the test
+          observes task failures another way. Do not flag a body that already yields (`asyncio.wait`, `await_until`, a
+          sleep) or a set whose task removes itself before it ends
+          (testing-conventions § A hang is a lost run).
+      34. (D7) An exact backend call list, or a call or walk count, recorded
+          across a product path that polls on the real clock, with the wait
+          not pinned. After a click, `computer_perform_action` or key,
+          `ComputerUseService.snapshot` walks again until the outcome shows or
+          `what_changed.WAIT_SECS` ends, so a fake that changes nothing is
+          walked a different number of times on each runner
+          (`assert asked.calls == expected_calls`, one extra `snapshot`,
+          #63414). Pin the wait (`monkeypatch.setattr(what_changed,
+          "WAIT_SECS", 0.0)`) or control the clock. Do not flag a filtered
+          assertion that holds for any number of walks (`all(...)`, non-empty)
+          (testing-conventions § Wall-clock races).
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits
@@ -1248,7 +1277,7 @@ custom-rules:
       - "src/kiro_crew/**"
     rule: |
       docs/decisions/ is the team's record of product and design decisions a
-      person made: one immutable file per decision, indexed by its README. The
+      person made: one immutable file per decision, each with its own summary. The
       rules are in docs/decisions/README.md. This rule exists because a
       recorded decision was reversed by a pull request that read as an ordinary
       fix: a single nightly friction row asked for a longer button label, the
@@ -1259,7 +1288,9 @@ custom-rules:
       - FLAG any diff that EDITS, RENAMES or DELETES an existing file under
         docs/decisions/ other than README.md. An entry is written once. A
         change of mind is a NEW entry carrying a `Supersedes:` line that names
-        the old one, and the old file stays byte-identical.
+        the old one, and the old file stays byte-identical. The one exception:
+        an entry dated before 2027-01-08 without a `Summary:` line may get one,
+        with no other change.
         `scripts/check_decisions_history.py` refuses this mechanically in Fast
         Gate, so spend your attention on the next three points; report it only
         if the gate somehow did not.
@@ -1292,14 +1323,14 @@ custom-rules:
 
       Allowed (do NOT flag):
       - Adding a new entry that names the person who decided and links the
-        evidence, with the matching index row in docs/decisions/README.md.
+        evidence, with a one-line `Summary:` in its header.
       - Adding a founding entry (one with no `Supersedes:` line) that records
         the outcome a person already decided AND links that person's on-record
         statement of it, in the SAME PR as a change that RESTORES that outcome
         after an unrecorded reversal. Nothing is being changed; the ledger is
         catching up with what was decided, and the link is what keeps this
         path from being a way to write a decision nobody made.
-      - Editing docs/decisions/README.md itself (index rows, rule wording).
+      - Editing docs/decisions/README.md itself (rule wording, how to search).
       - A change to a label, placement or behaviour that no entry records.
 
   - id: yolo-and-trust-stay-unbound
@@ -1423,7 +1454,12 @@ custom-rules:
         bots heard only through "*" until a person writes there. By
         docs/decisions/2026-12-28-a-wake-up-a-listed-slack-senders-turn-sets-follows-the-chats-trust.md,
         a wake-up such a turn sets for its own chat runs as such a turn
-        (`wake_rights.LISTED`), never with more. Still findings
+        (`wake_rights.LISTED`), never with more. By
+        docs/decisions/2026-12-30-a-listed-senders-live-wecom-message-to-a-channel-server-bot-follows-the-chats-approval-settings.md,
+        the same holds on a Bot connected to WeCom through a channel server,
+        for a one-to-one message its server received from WeCom in its
+        current run, from a sender whose id is written in `allow_senders`
+        ("*" admits nobody there). Still findings
         there: a deny-rule override card, a
         confirm-only MCP ask or Approve-for-me answered on such a turn; a new
         "Always allow" saved by anything but the owner's own click in the
@@ -1432,8 +1468,8 @@ custom-rules:
         a Bot that hears its own post, or a run of posts from bots heard
         only through "*" that nothing bounds;
         a grant for a message not proven live or an MCP event wake; the
-        owner label on a post that is not a person's own; and any Slack
-        turn that is trusted while the YOLO grant armed by the gateway's
+        owner label on a post that is not a person's own; and any Slack or
+        WeCom turn that is trusted while the YOLO grant armed by the gateway's
         `--approval yolo` launch flag stands.
       - A grant that skips the re-judge with only the offered key waived,
         PreToolUse hooks, the transport floor, a self-guard key or the
@@ -2734,6 +2770,13 @@ custom-rules:
         does not give its fake every field the condition reads.
       - FLAG a new or edited test of such a path that reads the platform value
         from the host, so that each host checks only one branch.
+      - FLAG a new or edited test that sets one platform flag (`IS_WINDOWS` to
+        True) and leaves another that the path reads (`IS_MACOS`) to the host,
+        above all when it also replaces `subprocess.Popen` or `subprocess.run`
+        for the whole process. On a Mac the real macOS branch runs and its
+        spawn lands in the fake (`launchctl getenv` after #63587, four
+        `test_pod_self_contained.py` tests). Set every flag, and replace the
+        name in the module under test only.
 
       Allowed (do NOT flag): a test parametrized or looped over the platform
       values; a test that needs the real host and is skipped elsewhere with a

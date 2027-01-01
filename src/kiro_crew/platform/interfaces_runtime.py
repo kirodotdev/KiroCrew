@@ -972,6 +972,8 @@ DUPLEX_NO_PERMISSION = "duplex_no_permission"
 DUPLEX_NO_ANSWER = "duplex_no_answer"
 #: The person's account has not answered an earlier start yet: its own program may wait for a sign-in.
 DUPLEX_ACCOUNT_WAITS = "duplex_account_waits"
+#: The person's account has as many sessions open as the service lets it.
+DUPLEX_TOO_MANY = "duplex_too_many"
 
 
 class DuplexSession(Protocol):

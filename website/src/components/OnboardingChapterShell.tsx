@@ -103,7 +103,10 @@ export function ShellAside({ copy, compact = false }: { copy: ShellAsideCopy; co
 // Narrow viewports stack the aside above the section and the SCRIM scrolls, so
 // the heights use `svh` (the viewport with the URL bar showing) rather than
 // `100vh`, which on iOS Safari is the LARGE viewport and pushed the footer below
-// the toolbar. The panel clips with `overflow-clip`, not `overflow-hidden`: a
+// the toolbar. `self-start` lets the panel grow with its content: stretched, it would
+// end at the scrim's bottom and clip the rest, which no scroll reaches. `min-h-full`
+// keeps a short one as tall as the scrim, which outgrows `svh` once the toolbar hides.
+// The panel clips with `overflow-clip`, not `overflow-hidden`: a
 // hidden ancestor would become the sticky footer's scrollport and stop it
 // pinning to the bottom of the scrim.
 export const SECTION_CLASS =
@@ -117,14 +120,17 @@ export const SECTION_CLASS =
 export const SCRIM_CLASS =
   'fixed inset-0 z-[120] flex min-h-0 overflow-y-auto bg-bg/70 backdrop-blur-xs p-0 text-text sm:items-center sm:justify-center sm:p-safe-or-6'
 export const PANEL_CLASS =
-  'relative flex min-h-svh w-full flex-col overflow-clip bg-card shadow-xl pt-safe px-safe sm:h-[calc(100vh-48px)] sm:max-h-[760px] sm:min-h-0 sm:pt-0 sm:px-0 sm:max-w-6xl sm:flex-row sm:rounded-2xl sm:border sm:border-border'
+  'relative flex min-h-full w-full flex-col self-start overflow-clip bg-card shadow-xl pt-safe px-safe sm:self-auto sm:h-[calc(100vh-48px)] sm:max-h-[760px] sm:min-h-0 sm:pt-0 sm:px-0 sm:max-w-6xl sm:flex-row sm:rounded-2xl sm:border sm:border-border'
 
 // The pinned-footer behaviour every consumer of the stacked shell needs: on a
 // narrow viewport the SCRIM scrolls, so the actions stick to its bottom (the
 // panel's `overflow-clip` keeps it the sticky scrollport); from `sm` up the
 // section scrolls internally and the footer is ordinary flow. Each footer adds
-// its own padding, bottom padding clearing the safe-area inset.
-export const PINNED_FOOTER_CLASS = 'sticky bottom-0 z-10 bg-card sm:static'
+// its own padding, bottom padding clearing the safe-area inset. The fade above the
+// pinned footer says that the page goes on; it is as tall as the body's own bottom
+// padding (`pb-8`), so at the end of the scroll it lies on nothing.
+export const PINNED_FOOTER_CLASS =
+  'sticky bottom-0 z-10 bg-card before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:mb-px before:h-8 before:bg-gradient-to-t before:from-card before:to-transparent sm:static sm:before:hidden'
 
 // Embedded mode: the same aside + section, laid out inside a page region
 // instead of over the viewport. No `fixed`, no scrim, no viewport min-height:

@@ -3,6 +3,7 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 const {
+  defaultWindowsRoot,
   parseNetstatListenPids,
   windowsGatewayExecutablePaths,
   windowsSystemToolPaths,
@@ -18,6 +19,28 @@ const {
 } = require("../gateway-stop");
 
 const TEST_TOOLS = windowsSystemToolPaths("D:\\Windows");
+
+test("the tool table's Windows directory is the kernel's before any SystemRoot", () => {
+  const kernel = (answer) => ({
+    realpathSync: {
+      native: (p) => {
+        assert.strictEqual(p, "\\\\?\\GLOBALROOT\\SystemRoot");
+        if (answer instanceof Error) throw answer;
+        return answer;
+      },
+    },
+  });
+  const planted = { SystemRoot: "E:\\Windows" };
+  assert.strictEqual(
+    defaultWindowsRoot("win32", kernel("\\\\?\\D:\\Windows"), planted),
+    "D:\\Windows"
+  );
+  // No plain `X:\Windows` from the kernel: the variables, as before, then `C:\Windows`.
+  assert.strictEqual(defaultWindowsRoot("win32", kernel(new Error("ENOENT")), planted), "E:\\Windows");
+  assert.strictEqual(defaultWindowsRoot("win32", kernel("\\\\?\\D:\\Other"), { WINDIR: "D:\\Windows" }), "D:\\Windows");
+  assert.strictEqual(defaultWindowsRoot("win32", kernel(new Error("ENOENT")), {}), "C:\\Windows");
+  assert.strictEqual(defaultWindowsRoot("linux", kernel("\\\\?\\D:\\Windows"), planted), "C:\\Windows");
+});
 
 test("windowsSystemToolPaths resolves every utility beneath the system root", () => {
   assert.deepStrictEqual(TEST_TOOLS, {

@@ -695,6 +695,7 @@ describe('selectResumeInterrupted below wake-ups', () => {
   it.each([
     ['a reminder', reminder],
     ['reminders in one turn', [msg('user', 'wake', { inboxDeliveryId: ['sch_a_1', 'schq_b_1'] }), msg('assistant')]],
+    ['a kept pause', [msg('user', 'You waited for this', { inboxDeliveryId: 'schp_a_1' }), msg('assistant', 'read it')]],
     ['a webhook message', [msg('inject', 'build failed', { injectKind: 'webhook' }), msg('assistant')]],
     ['a cron report', [msg('inject', 'report', { injectKind: 'cron' }), msg('assistant')]],
     ['a Resume that failed and a reminder', [msg('inject', 'continue', { injectKind: 'recovery' }), msg('assistant', 'The fi'), msg('error', 'throttled'), ...reminder]],

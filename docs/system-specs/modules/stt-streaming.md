@@ -159,8 +159,9 @@ connection. Codex selects the spoken language automatically, so its settings hid
 the language picker rather than offering an ineffective preference.
 
 Neither the gateway nor the user's AWS account keeps dictation audio, and
-**Settings -> Voice** answers "Is my audio kept?" in one line under the provider
-picker, with the detail in its info tip (`pages/settings/SttRetentionNote.tsx`).
+**Settings -> Voice** says where the audio goes in the one line of the provider
+row (`pages/settings/SttRetentionNote.tsx`); the detail is in the user guide
+(`src/kiro_crew/docs/configuration.md`, "Where your audio goes").
 
 - **Gateway.** The live socket never writes PCM to disk. The batch endpoint
   streams an upload to a temp file that its `finally` unlinks on every exit path.
@@ -330,9 +331,10 @@ option is named: where the resolver can read the backing device it reads
 `System default (<device>)` (`components.micSourceMenu.system_default_named`
 in the composer's `MicSourceMenu`, `pages.settings.sttSettings.system_default_named`
 in the Settings picker), both folding Chromium's `default` pseudo-device through
-`selectableMicrophones`/`defaultMicName` in `website/src/hooks/mic.ts`. Under the
-Settings picker a **Test microphone** strip (`website/src/components/MicTestStrip.tsx`)
-opens the selected input, or the system default, and shows its live level through
+`selectableMicrophones`/`defaultMicName` in `website/src/hooks/mic.ts`. Beside the
+Settings picker a **Test** button (`website/src/components/MicTestStrip.tsx`)
+opens the selected input, or the system default, and shows its live level in the
+picker's row through
 an `AnalyserNode` only -- no recorder, upload or transcription -- releasing
 capture on Stop, on a device change, and on unmount.
 
@@ -415,6 +417,7 @@ and the capture goes on with the old device.
 | Native preflight | `src/kiro_crew/stt/preflight.py` | Decides before the first native call whether this build can run on this CPU, and the load fuse that stops a crash loop |
 | Local session | `src/kiro_crew/stt/session.py` | Turns a PCM stream into partials and a final |
 | Endpointing VAD | `src/kiro_crew/stt/vad.py` | Adaptive-RMS speech detection and end-of-utterance |
+| Chinese script | `src/kiro_crew/stt/chinese_script.py` | Simplified characters for Chinese that the recogniser wrote in Traditional ones |
 | Model catalog | `src/kiro_crew/stt/models.py` | The offered models, their sizes, and the sha256-pinned download |
 | Apple helper | `src/kiro_crew/apple_speech/` | Swift `AppleTranscribe.swift` plus its Python driver |
 | Config fields | `src/kiro_crew/config/sections_stt.py` | `SttConfig`, and the degradation rules for a stored provider or model |
@@ -545,15 +548,15 @@ Server to client, JSON. `stt.session.SttEvent.kind` supplies the local provider'
   on any other stream the semantic endpointer judged it a finished request, so the
   composer may submit without a keypress, and only when `stt.endpointing` is on.
   `"next_began":true` is added when the next utterance had already begun as the
-  frame went (below); every other frame carries no such key.
+  frame went, and `"began_at_ms"` where the recogniser told where in the stream the
+  sound of the words begins (both below); every other frame carries no such key.
 
 ### The model-free endpoint
 
 The semantic endpointer sends each finished phrase to a background session-LLM
 turn (`run_bg_oneliner`, `sel_source="stt_endpointing"`). That is fine for the
 person's own dictation, which they chose to send, and wrong for a capture that hears
-the room: the desktop agent's hands-free session must keep what it hears on this
-machine until its addressee check has judged it. So a stream opened with
+the room: the desktop agent's hands-free session ends each phrase with no model in the way. So a stream opened with
 `?endpoint=vad` (`stt_stream_endpointer.ENDPOINT_QUERY`, `ENDPOINT_VAD`) gets
 `_VadEndpointer` from `_build_endpointer` before `stt.endpointing` is read, on every
 streaming path (`local`, `apple`, `transcribe`, a registered provider, and the
@@ -564,8 +567,7 @@ adapted streams), and never the semantic `_Endpointer`. It calls no model:
   relay sends the final, then `after_audio_final` sends its frame, before any newer
   transcript. That holds while the decoder is still behind speech heard since:
   that speech followed the silence and is the next utterance's, so holding the
-  frame for it would make the client take both as one, and a leading name on the
-  first would carry the second to the agent with no check of its own. Speech past
+  frame for it would make the client take both as one, and the first would wait for the second. Speech past
   that final's audio already confirmed (`can_submit` false) means the next
   utterance began before the frame went, so the frame says `next_began`: the
   client cannot date that utterance by when the frame arrived. A final the
@@ -576,7 +578,15 @@ adapted streams), and never the semantic `_Endpointer`. It calls no model:
   chunk it receives, and until `can_submit` says the decoder has caught up with
   every confirmed speech frame (the acknowledgement the semantic path uses below,
   where submitting while later speech is undecoded would cut a request short). A
-  final silence ended waits on neither.
+  final silence ended waits on neither. The frame also says at which millisecond of the
+  stream the sound of its words begins (`began_at_ms`), from the first final it ends
+  that kept any (`SttEvent.audio_start_sample`): at the detected speech when all ahead of it is quiet,
+  also where that quiet is short and decoded with it. It can be a minute back: speech the detector
+  does not hear (under 12 dB over the room) is kept, and all of its words come once a
+  louder voice is heard. With too little ahead of the speech to tell the two apart, the place is not
+  known and the frame has no such key. It is a place and not a time, since the client knows when each part
+  of the stream came from its microphone: no slow decode and no late frame moves it. No other
+  recogniser tells such a place, so its frame has no such key.
 - On every other path a recogniser's final can land at a short pause, so the frame
   waits `stt.silence_ms` after it, and a partial in that time cancels it. That
   timing alone can end an utterance mid-request: a final can land in a hesitation
@@ -608,8 +618,7 @@ adapted streams), and never the semantic `_Endpointer`. It calls no model:
 
 The client never runs AI Cleanup on a duplex capture either
 ([Tidying a finished transcript](#tidying-a-finished-transcript)), so on such a
-stream the speech recognizer is the only thing the words reach before the
-addressee check. Tests: `test_stt_endpointing.py` (the vad tests: two utterances on
+stream the speech recognizer is the only thing the words reach before they are sent. Tests: `test_stt_endpointing.py` (the vad tests: two utterances on
 one stream with `stt.endpointing` on and off and zero judgments, a local final that lands after the next onset still ending its own utterance first with `next_began`, no mark once the decoder has caught up, the decoder hold for a cut final,
 the silence wait, a request spoken across the `local` length ceiling and the builder), `test_stt_vad_endpoint_audio.py` (the hold while
 the audio holds speech or a partial waits for its final, through the helper driver
@@ -891,6 +900,31 @@ the stream, the SDK and the voice memo describe the `transcribe` provider only.
 whisper.cpp is not a streaming recogniser: it decodes a buffer. Live text is
 therefore produced by decoding repeatedly as audio arrives, and the interesting
 question is *what* to re-decode.
+
+**Chinese is written in Simplified characters.** Whisper has one language for Chinese and no setting
+for its script: it wrote 31 of 40 sentences of mainland voices in Traditional characters, which the person
+then sees in the field and which no comparison with a Simplified text matches. When a decode ran in
+Chinese (`whisper_full_lang_id`), `chinese_script.for_the_person` hands each segment, partial and final, to
+the system: `CFStringTransform` with `Hant-Hans` on macOS, `LCMapStringEx` with `LCMAP_SIMPLIFIED_CHINESE` on
+Windows. The recogniser is not touched, so the words are the ones it heard.
+
+That call expects a Traditional text and misspells words that are the same in both scripts (俱乐部 becomes
+具乐部). So of the answer only the characters are taken that a Simplified text does not use: those that
+GB2312 lacks, and the few it has for Traditional text (`_ALSO_TRADITIONAL`, such as 後 and 於). The call of
+Windows leaves some of those few, so there they come from a table (`_ON_WINDOWS`). 著 and 甚 depend on the
+word, which only macOS reads, so on Windows they stay. A segment that GB2312 can hold is handed over only for
+a character that no Simplified text uses (`_ONLY_TRADITIONAL`). 乾 and 於 are not among those: the names 乾隆
+and 於先生 are the same in both scripts. GB2312 also lacks characters that are ordinary in a Simplified text:
+the long and the short dash, the dot in 马克·吐温, 啰, 〇, 镕. The system leaves them as they are, so a segment
+without one of `_ONLY_TRADITIONAL` is written over only when the answer changes a character that GB2312 lacks.
+
+The text also stays as it is on Linux, which has nothing for it in the system; when `stt.language_code`,
+`dashboard.language`, `dashboard.preferred_language` or a language of the system is Traditional Chinese; and
+when a call fails, a setting or the list of languages can not be read, or the answer has another number of
+characters. The languages of the system are all of `AppleLanguages` on macOS, and on Windows the display
+language, the preferred languages and the region's format (`voice_reply_language.system_languages`). They are
+read once for a decode. A text that starts the decode (`initial_prompt`) is not used:
+it changed the words too.
 
 **Endpointing.** `stt.vad.Endpointer` consumes the same PCM as the recogniser and tracks an adaptive noise floor rather than a fixed dBFS threshold. A frame must clear `SPEECH_MARGIN_DB`, speech must persist for `MIN_SPEECH_FRAMES`, and quiet for `stt.silence_ms` ends an utterance; `DEFAULT_MAX_UTTERANCE_MS` bounds a session that never becomes quiet, and `capped` says that ceiling, not silence, ended it. `max_utterance_ms=None` builds a detector with no ceiling, for a caller that only reads whether the audio holds speech and keeps no buffer to bound. `test/test_stt_vad.py` pins the frame, threshold, and endpointing behavior. The floor falls quickly and rises slowly so sustained speech does not raise it enough to terminate the speaker mid-sentence.
 
@@ -1523,8 +1557,8 @@ through -- a setting that is honoured only sometimes is a decoration.
 Polish runs only in the chat composer (`useComposerVoice.polishDictation`):
 comment-box dictation skips it ([Comment-box dictation](#comment-box-dictation)),
 and so does a duplex capture (`startVoice({ duplex: true })`, the desktop agent's
-hands-free session), at both of its sites: its words may be other people talking
-until the addressee check takes them, and the `stt.polish` consent covers the
+hands-free session), at both of its sites: its words go to the agent as each phrase
+ends, with no model in the way, and the `stt.polish` consent covers the
 person's own dictation only. The skip is per capture, so the next ordinary capture
 polishes again.
 
@@ -1672,21 +1706,40 @@ Five properties, each with a test:
   on -- the capture generation and not just the epoch, because a new `start()` clears
   the notice and bumps the capture generation but does not bump the epoch.
 
-- **Not applied to a manually-stopped stream, which is a known gap.** After a manual
-  stop the partial route (not the delivery route) is what turns the last hypothesis
-  into the real transcript, and it keeps firing while the socket drains -- so there is
-  no "this one is final" signal to polish against, and polishing a mid-drain
-  hypothesis would be overwritten by the next partial. The falling edge of
-  `useVoiceInput`'s `streamDraining` is the signal a fix would use; wiring it is a
-  change to the streaming path rather than to this feature, so it is recorded here
-  rather than guessed at. A manually-stopped stream therefore delivers an unpolished
-  transcript even with the setting on.
+- **Applied after a stop too.** Here a Stop is the person's or one the capture
+  makes by itself, for example at the readiness-buffer ceiling of 60 seconds of
+  buffered PCM. A stopped stream keeps sending hypotheses while
+  its socket drains, and none of them is polished, because the next one would replace
+  the result. The drain ends when the socket closes: the close delivers one final
+  with the whole transcript, and `useStreamingStt` reads no frame from that socket
+  after it. `useComposerVoice` polishes that final as it polishes a stream that ended
+  without a stop, as long as the person has not edited the dictated words. An edit
+  before or after the stop makes the words the person's, even one the composer has
+  not rendered when the final arrives, and those words land as the recogniser wrote
+  them. The reply can arrive after the next dictation was stopped and before its
+  words came; that stop fixed where they will land, and the rewrite moves that place
+  with the text, so they still go after the tidied words. A place inside the text the
+  reply would rewrite (a word selected to be dictated again, pinned by that Stop or
+  still the live selection while the next recording opens or runs) has no
+  counterpart in the tidied text, so that reply is dropped; a dictation's own reply
+  is never dropped for its own selection. A send that stop asked for moves with the
+  text too, and still goes out once those words land, and the rewrite is no part of
+  that dictation's record of what it wrote, which starts from the tidied text. While
+  the next dictation holds a span, even for a guess it took back, a reply for words a
+  Stop left is dropped: that dictation places its words against the text as it
+  stands, and the earlier words stay as heard. A
+  reply for a stream that ended without a Stop still lands then. If that dictation
+  took its guess back, its final finds the text before it changed and places none of
+  its words. Such a final counts as an edit: nothing is polished, the send is
+  dropped, and those words are lost, which is a known gap.
 
 - **Never overwrites the user.** `useComposerVoice.polishDictation` rewrites only the
   span it wrote itself, and only while the composer value is still byte-identical to
   what the delivery left. If the user typed, sent, or another utterance landed, the
   replacement is dropped rather than merged -- guessing at a merge there deletes text
   the user authored after they stopped talking, which is worse than not polishing.
+  A composer that unmounts ends its deliveries too: its refs still match its last
+  draft, and a reopened window reads that draft back, so a later reply is dropped.
   It never auto-submits.
 
 ## Model download

@@ -1,5 +1,6 @@
 ---
 title: Slack v2 busy chat - hand every waiting message to the Bot in one turn, each under its sender
+summary: "Nothing built; it changes no code. Joe Guo (maintainer, @iamwhatever) decided its four questions on 2026-12-20 (that document's section 11); a maintainer's approval of [#56225](https://github.com/kirodotdev/KiroCrew/pull/56225) is the sign-off. A Slack v2 Bot's chat takes every message that waited behind its running turn as one turn, each under its own sender header, with one trust mark per turn; a turn holds at most 5 messages by default (the setting `channel_servers.join_waiting_max_messages`, 1 to 50) and 8,000 characters, and a message over 2,000 characters runs alone (bounds changed 2026-12-29 at the owner's request). Verified at `25dbe3aedb`: `deliver_to_session` (`channel_host/deliver.py`) refuses a message while the chat runs a turn, `EventsShim._take` (`channel_host/shim.py`) starts one turn per event of a poll page, and no code joins waiting channel events into one turn. Synced to main `1797089ac4` on 2026-12-29: the Slack path now hands `_take` one stream frame per call, `*` covers listed channels, a turn carries one reply destination and one sender block, a Stop withdraws waiting messages of its thread, a card line goes to one thread, and the retry timer fix is on main; the document's section 12 lists the five design questions this opens."
 status: accepted
 author: zejiangg
 created: 2026-12-20
@@ -235,7 +236,7 @@ and how many messages it holds. It never changes a mark.
 | Two messages read back after a server restart, then one live | Two turns: untrusted, then Trust | The same |
 | A reaction or button press between two live messages | Three turns; the press is untrusted, as today | The same |
 | Any, under the `--approval yolo` launch flag | One turn, untrusted | One turn, untrusted |
-| Any, on the Rust build or off Linux (no message proven live) | One turn, untrusted | One turn, untrusted |
+| Any, on the Rust build (no message proven live) | One turn, untrusted | One turn, untrusted |
 
 For Bot (i) the owner's position holds in full: in normal running every waiting message has the same
 mark, and all of them go in one turn. The cut shows only where the record itself draws a line.

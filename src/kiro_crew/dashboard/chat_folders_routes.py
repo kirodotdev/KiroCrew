@@ -12,6 +12,7 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew.chat_list_pool import chat_list_pool_off_loop
 from kiro_crew.config.fields import _coerce_bool
 from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.chat_folders_icons import (
@@ -87,7 +88,6 @@ from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.dashboard.token_auth import MEMBER_CHAT_PRINCIPAL_KEY
 from kiro_crew.dashboard.token_auth import effective_request_app as _effective_request_app
 from kiro_crew.dashboard.token_auth import folder_principal
-from kiro_crew.executors import discovery_executor
 from kiro_crew.instances.crew_ref import clean_crew_ref
 from kiro_crew.sel import sel
 
@@ -123,15 +123,14 @@ async def api_chat_folders(request: web.Request) -> web.Response:
         async with state._folders_lock:
             with contextlib.suppress(OSError):
                 await asyncio.to_thread(state._reload_folders_if_unknown)
-    # _folders_with_history_counts walks the on-disk session list (a synchronous
-    # filesystem scan) that is user-triggered (every GET) and scales with the
-    # archived-session count. Offload it to keep the event loop responsive, on
-    # discovery_executor, the pool for the dashboard's read-only filesystem scans:
-    # process-tree walks can hold every subprocess_executor worker past their
-    # callers' timeouts, and maintenance_executor's sweeps (the orphan reaper)
-    # must stay responsive.
+    # _folders_with_history_counts reads the session listing index, which can stat
+    # the store or build the index, so it runs off the loop. On the chat list pool,
+    # not discovery_executor: the catalog scans there can hold every worker for
+    # seconds to minutes, and this read of tens of milliseconds waited behind them.
     loop = asyncio.get_running_loop()
-    folders = await loop.run_in_executor(discovery_executor(), _folders_with_history_counts, state)
+    folders = await loop.run_in_executor(
+        await chat_list_pool_off_loop(), _folders_with_history_counts, state
+    )
     member_principal = str(request.get(MEMBER_CHAT_PRINCIPAL_KEY) or "")
     if member_principal.startswith("member:"):
         # The member also sees the folder its own session is filed in, and that
@@ -1430,7 +1429,9 @@ async def api_chat_folder_delete(request: web.Request) -> web.Response:
         archived, listed = (
             ({}, True)
             if not_yours
-            else await loop.run_in_executor(discovery_executor(), archived_folder_counts, state)
+            else await loop.run_in_executor(
+                await chat_list_pool_off_loop(), archived_folder_counts, state
+            )
         )
         if archived.get(fid, 0):
             return web.json_response(

@@ -1,5 +1,6 @@
 # The gateway's own inherited PATH and package-installer updates to it are not an MCP launch change
 
+Summary: The part of a declared MCP spec `PATH` that the gateway appends (its own `PATH` plus the well-known MCP directories) does not count toward a stubbed server's launch approval; the spec's own entries, the command and the arguments still do.
 Decided by: Ray Xu (maintainer, @buluoray)
 Date: 2026-11-20
 

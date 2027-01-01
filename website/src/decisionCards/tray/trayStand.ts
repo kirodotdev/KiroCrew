@@ -19,6 +19,8 @@ export const KEYBOARD_PX = 80
 const keyless = ['button', 'checkbox', 'radio', 'range', 'submit', 'reset', 'file', 'color']
 /** A click later than this after the finger came down is another press. */
 const PRESS_MS = 1000
+/** A browser's bars take less of the window than this as they come and go; a keyboard that makes the window shorter takes more. */
+const BARS_PX = 140
 export const isText = (el: Element | null) => (el instanceof HTMLInputElement
   ? !keyless.includes(el.type)
   : el?.matches('textarea,[contenteditable=""],[contenteditable="true"]') === true)
@@ -39,6 +41,18 @@ export class TrayStand {
 
   /** The window's height as it is once the keyboard has gone. */
   get height(): number { return this.going ? Math.max(this.full.h, window.innerHeight) : window.innerHeight }
+  /** The window an open card took its height from; no width while none is open. */
+  private opened = { w: 0, h: 0 }
+  /** A card opened, or the next one did: it keeps the window of the first. */
+  opens(): void { if (!this.opened.w) this.opened = { w: window.innerWidth, h: this.height } }
+  closes(): void { this.opened = { w: 0, h: 0 } }
+  /** The window's height for an open card: as it was when the card opened while only the browser's bars come and go, so the card does not grow under a finger. A turned phone starts anew. */
+  get openHeight(): number {
+    const h = this.height, o = this.opened
+    if (!o.w) return h
+    if (o.w !== window.innerWidth) this.opened = { w: window.innerWidth, h }
+    return Math.abs(h - this.opened.h) < BARS_PX ? this.opened.h : h
+  }
   /** Where its bottom edge comes to rest. */
   get rests(): number { return this.y?.to ?? this.laid }
   /**

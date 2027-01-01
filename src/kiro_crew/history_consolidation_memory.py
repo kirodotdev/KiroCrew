@@ -35,7 +35,6 @@ the patch surface; this owner imports only ``history_consolidation_span``.
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import json
 import logging
@@ -149,9 +148,9 @@ async def _semantic_snapshot(
     their record metadata on *run_pool* (the background memory pool), and each entry
     carries its revision and metadata.
     """
-    selection = await asyncio.to_thread(_consolidation_selection, logger)
+    selection = await run_pool(_consolidation_selection, logger)
     fetched_in = vector_store.space_generation
-    rows = await asyncio.to_thread(
+    rows = await run_pool(
         _semantic_snapshot_in_pages, vector_store, vectors=selection == "relevance"
     )
 

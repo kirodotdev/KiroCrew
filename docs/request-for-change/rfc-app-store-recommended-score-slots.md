@@ -1,5 +1,6 @@
 ---
 title: App Store Recommended order draws its score slots instead of fixing a best-8
+summary: "Nothing on main. Stacked on [#49220](https://github.com/kirodotdev/KiroCrew/pull/49220), read at `ba32841ff00c`, where `rankByUsage` in `website/src/components/appstore/usageRank.ts` keeps the eight best scores (`ranked.slice(0, kept)`) on every first screen. The implementing PR draws those eight slots by `score ** 8`. Acceptance requested from a maintainer."
 status: in-progress
 author: zejiangg
 created: 2026-12-09

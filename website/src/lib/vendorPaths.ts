@@ -39,3 +39,30 @@ export const MERMAID_RUNTIME_PATH = '/vendor/mermaid.min.js'
  * npm dependency (already a direct dependency for chat markdown rendering, so
  * this adds no new supply-chain surface). vite.config.ts only. */
 export const MERMAID_RUNTIME_SRC = './node_modules/mermaid/dist/mermaid.min.js'
+
+/** Public URL paths the dashboard serves d3 and Observable Plot from, for the
+ * widget kit's charts (lib/widgetKit.ts). Same three-site contract as the
+ * Tailwind runtime above, and the same reason: the `<mcwidget>` frame is
+ * null-origin with `connect-src 'none'`, so its charts load from our own origin,
+ * never a CDN. Plot's UMD build reads the `d3` global, so d3 loads first. */
+export const D3_RUNTIME_PATH = '/vendor/d3.min.js'
+export const PLOT_RUNTIME_PATH = '/vendor/plot.umd.min.js'
+
+/** Build-time sources, copied from the tracked `d3` and `@observablehq/plot` npm
+ * dependencies (one d3 copy: Plot shares the app's). vite.config.ts only. */
+export const D3_RUNTIME_SRC = './node_modules/d3/dist/d3.min.js'
+export const PLOT_RUNTIME_SRC = './node_modules/@observablehq/plot/dist/plot.umd.min.js'
+
+/** Build-only copies of the widget kit for the `widgets` skill's lint
+ * (`builtin_skills/widgets/scripts/lint.py`), which draws a fragment the way the
+ * chat frame does on an installed package, with no Node and no web app source.
+ * The lint reads them from the built bundle on disk; no page loads them. The
+ * kit's own text is the same file the frame gets (lib/widgetKitAssets.ts), and
+ * the icon file maps each Lucide name to the path list the frame inlines
+ * (lib/widgetIcons.ts). vite.config.ts emits them; the lint names the same
+ * three paths. */
+export const WIDGET_KIT_LINT_CSS_PATH = '/vendor/widget-kit/kit.css'
+export const WIDGET_KIT_LINT_RUNTIME_PATH = '/vendor/widget-kit/runtime.js'
+export const WIDGET_KIT_LINT_ICONS_PATH = '/vendor/widget-kit/lucide-icons.json'
+export const WIDGET_KIT_CSS_SRC = './src/lib/widgetKit.css'
+export const WIDGET_KIT_RUNTIME_SRC = './src/lib/widgetKitRuntime.js'

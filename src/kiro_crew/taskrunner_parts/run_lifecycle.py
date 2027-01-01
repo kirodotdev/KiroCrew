@@ -26,6 +26,13 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import git_coord, shutdown_event
 from kiro_crew.execution_context import ExecutionContext
+from kiro_crew.git_coord import (
+    WorkspacePathTooLong,
+    is_a_long_repo_path,
+    long_path_spelling,
+    long_windows_path,
+    refuse_a_long_repo_path,
+)
 from kiro_crew.messaging import owner_grants
 from kiro_crew.task_models import Project, TaskStatus
 from kiro_crew.task_planner import auto_name
@@ -172,7 +179,10 @@ async def run(
     if admitted is not None and admitted.status == "planning" and admitted.work_dir:
         # The folder ``start_background`` named to its caller, whatever the setting says now.
         task_dir = Path(admitted.work_dir)
-    await asyncio.to_thread(task_dir.mkdir, parents=True, exist_ok=True)
+    folder = task_dir
+    if long_windows_path(str(task_dir)) is not None:  # the spelling that reaches it, long paths off
+        folder = Path(long_path_spelling(str(task_dir)))
+    await asyncio.to_thread(folder.mkdir, parents=True, exist_ok=True)
     # Named before `existing` is read, so naming adds no wait between that read and the
     # write of the run below.
     run_name = name or await asyncio.to_thread(auto_name, spec_content, str(spec_path))
@@ -225,6 +235,16 @@ async def run(
             "that checkout cannot be made, they work straight in the folder.",
             run=run,
         )
+        # Held, and saved first, while the length check runs at a long repository (here
+        # before any planning is spent, then in init_workspace): a stop or a crash in it
+        # keeps TASK_PROGRESS.md.
+        if await is_a_long_repo_path(run.work_dir):
+            run.progress_kept = True
+            await self._apersist_runs()
+        await refuse_a_long_repo_path(run.work_dir)
+        if run.progress_kept:  # past the check: saved clear, as a crash while planning reads it
+            run.progress_kept = False
+            await self._apersist_runs()
         if source == "yaml":
             run.tasks = _decompose_yaml_with_audit(
                 spec_content, task_id, source=source, spec_name=spec_path.name
@@ -262,9 +282,12 @@ async def run(
             await self._notify("Error: Task failed", run.error, run=run)
             return run
         await self._workflow_set_plan(run)
+        run.progress_kept = await is_a_long_repo_path(run.work_dir)
         await self._apersist_runs()  # persist tasks so resume works after crash
         try:
             await git_coord.init_workspace(run)
+        except WorkspacePathTooLong:
+            raise
         except Exception as exc:
             logger.warning("Git coordination init failed: %s", exc)
         checkpoint = load_checkpoint_steps(spec_path, spec_content)
@@ -286,6 +309,7 @@ async def run(
                 pending = [t for t in run.tasks if t.status == TaskStatus.PENDING]
                 if pending:
                     pending[0].description = resume_ctx + "\n\n" + pending[0].description
+        run.progress_kept = False  # from here this run writes its own progress
         save_progress(run)
         task_list = "\n".join(f"  {t.index}. {t.title}" for t in run.tasks)
         await self._notify("Plan ready", f"{len(run.tasks)} task(s):\n{task_list}", run=run)
@@ -306,7 +330,7 @@ async def run(
             run.status = "cancelling"
         self._reset_incomplete_tasks(run)
     except Exception as exc:
-        if self._stopping():
+        if self._stopping() and not isinstance(exc, WorkspacePathTooLong):
             # Most likely a service the stop took away; the restart resumes the run.
             logger.warning(
                 "Task run %s stopped by the shutdown (%s)", run.task_id, type(exc).__name__
@@ -327,7 +351,8 @@ async def run(
                 # Cut short by the process stopping: record the progress, still
                 # ``running``, and leave the queue row and the worktree for the
                 # restart to resume (``begin_shutdown``).
-                save_progress(run)
+                if not run.progress_kept:
+                    save_progress(run)
                 try:
                     await self._apersist_runs()
                 except asyncio.CancelledError:
@@ -344,7 +369,8 @@ async def run(
                 if run.status in ("cancelling", "pausing"):
                     run.status = "paused" if run.status == "pausing" else "cancelled"
                 run.finished_at = time.time()
-                save_progress(run)
+                if not run.progress_kept:
+                    save_progress(run)
                 await self._apersist_runs()
                 await self._taskq_end_run(run)
                 if run.branch_name:
@@ -795,7 +821,8 @@ async def _settle_stopped_run(self: TaskRunner, run: Project, *, finalize_git: b
     try:
         run.status = "paused" if run.status == "pausing" else "cancelled"
         run.finished_at = time.time()
-        save_progress(run)
+        if not run.progress_kept:
+            save_progress(run)
         await self._apersist_runs()
         await self._taskq_end_run(run)
         if run.branch_name and finalize_git:

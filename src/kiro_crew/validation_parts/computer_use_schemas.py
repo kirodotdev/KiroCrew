@@ -176,7 +176,13 @@ MCP_COMPUTER_SCHEMAS: dict[str, ToolSchema] = {
         tool_name=_cu_types.TOOL_TYPE_TEXT,
         fields=[
             _CU_APP_FIELD,
-            FieldSpec("text", str, required=True, max_len=_cu_types.MAX_TYPE_TEXT_LEN),
+            FieldSpec(
+                "text",
+                str,
+                required=True,
+                max_len=_cu_types.MAX_TYPE_TEXT_LEN,
+                keep_edges=True,
+            ),
             # REQUIRED, and a security control rather than an ergonomic choice: an
             # unnamed target has no role or subrole, so ``policy.check_input_target``
             # has nothing to inspect and the keystrokes would land in whatever the
@@ -210,7 +216,13 @@ MCP_COMPUTER_SCHEMAS: dict[str, ToolSchema] = {
         fields=[
             _CU_APP_FIELD,
             _CU_ELEMENT_FIELD,
-            FieldSpec("value", str, required=True, max_len=_cu_types.MAX_TYPE_TEXT_LEN),
+            FieldSpec(
+                "value",
+                str,
+                required=True,
+                max_len=_cu_types.MAX_TYPE_TEXT_LEN,
+                keep_edges=True,
+            ),
         ],
     ),
     _cu_types.TOOL_SCROLL: ToolSchema(

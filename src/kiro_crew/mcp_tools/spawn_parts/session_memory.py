@@ -82,6 +82,9 @@ def render_session_memory(view: Mapping[str, object]) -> list[str]:
                 "  Worker growth wakes: off (session.watchdog_rss_max_mb = 0), "
                 "so no wake comes when a worker grows"
             )
+    unread = view.get("workers_unread_secs")
+    if isinstance(unread, (int, float)) and not isinstance(unread, bool):
+        out.append(f"  Your workers: not shown, the read took longer than {unread:g} s")
     return out
 
 

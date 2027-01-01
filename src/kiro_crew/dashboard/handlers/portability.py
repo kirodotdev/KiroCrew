@@ -28,6 +28,7 @@ from kiro_crew.dashboard.handlers._shared import (
 )
 from kiro_crew.dashboard.side_readonly_spec import _home_relative
 from kiro_crew.portability import (
+    DatabaseUnverified,
     apply_import_zip,
     is_agent_template_stem,
     manifest_is_memory_only,
@@ -251,6 +252,14 @@ def _discard_import_spool(spool: Path) -> None:
         root.rmdir(spool.name)
 
 
+async def _wait_for_builtin_skills(request: web.Request) -> None:
+    """Wait for this gateway's startup skill writer without taking ownership of it."""
+    task = getattr(request.app.get("state"), "builtin_skills_sync_task", None)
+    if task is not None:
+        # A disconnected export or import must not cancel the gateway's startup work.
+        await asyncio.shield(task)
+
+
 async def api_portability_export(request: web.Request) -> web.StreamResponse:
     """GET /api/portability/export — download Kiro Crew state as zip.
 
@@ -303,6 +312,8 @@ async def api_portability_export(request: web.Request) -> web.StreamResponse:
     if memory_only:
         include_sessions = False
         include_agent_templates = False
+    else:
+        await _wait_for_builtin_skills(request)
 
     # Phase 1 -- stat only, no bytes built. This can still fail (a filesystem error
     # in the pre-pass); while nothing has been sent, a failure is a coded 500.
@@ -312,6 +323,19 @@ async def api_portability_export(request: web.Request) -> web.StreamResponse:
             include_sessions=include_sessions,
             memory_only=memory_only,
             include_agent_templates=include_agent_templates,
+        )
+    except DatabaseUnverified as e:
+        # A refusal the person can act on: the sentence names the database and what is in
+        # the way, by names inside the data home only.
+        logger.warning("Export refused: %s", e)
+        _sel().log_api_access(
+            caller=caller,
+            operation="portability.export",
+            outcome="denied",
+            error=str(e),
+        )
+        return web.json_response(
+            {"error": str(e), "code": "export_database_unverified"}, status=409
         )
     except Exception as e:
         logger.exception("Export planning failed")
@@ -626,6 +650,9 @@ async def api_portability_import(request: web.Request) -> web.Response:
                 },
                 status=400,
             )
+
+        if mode == "replace":
+            await _wait_for_builtin_skills(request)
 
         # The running gateway's notification-settings store, so restored mutes apply at
         # once instead of being written back over by its in-memory copy.

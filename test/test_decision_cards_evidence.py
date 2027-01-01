@@ -171,7 +171,7 @@ async def test_a_refused_answer_under_pause_all_owes_resume_nothing(env, monkeyp
     monkeypatch.setattr(decision_cards_gate, "ANSWER_ROW_WRITE_SECS", 0.0)
     monkeypatch.setattr(decision_cards_gate, "_save_answer_snapshot", put_off)
     monkeypatch.setattr(crew_pause, "holds_slot", lambda s: bool(paused))
-    monkeypatch.setattr(crew_pause, "owe_turn", lambda key: owed.append(key) or True)
+    monkeypatch.setattr(crew_pause, "owe_turn", lambda key, **_: owed.append(key) or True)
     async with TestClient(TestServer(app)) as client:
         resp = await client.post("/api/chat?ws=1", json=_answer(slot, rec))
         assert resp.status == 503

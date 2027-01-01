@@ -1,9 +1,10 @@
-"""The chat folders' archived-session scans answer while ``subprocess_executor`` is full.
+"""The chat folders' archived-session reads answer while other pools are full.
 
 ``GET /api/chat/folders`` and the empty-only ``DELETE`` count archived sessions on a
 worker thread. Process-tree walks share ``subprocess_executor`` and can hold every one
-of its workers past their callers' timeouts, so the scans run on ``discovery_executor``,
-the pool for the dashboard's read-only filesystem scans.
+of its workers past their callers' timeouts, and skill and agent catalog scans share
+``discovery_executor`` and can hold every one of its workers for seconds to minutes,
+so the reads run on ``chat_list_executor``, a pool of their own.
 """
 
 from __future__ import annotations
@@ -27,8 +28,7 @@ _AGENT_HEADERS = {
 }
 
 
-def _hold_every_subprocess_worker(release: threading.Event) -> list[Any]:
-    pool = executors.subprocess_executor()
+def _hold_every_worker(pool: Any, release: threading.Event) -> list[Any]:
     started = threading.Barrier(pool._max_workers + 1)
 
     def hold() -> None:
@@ -46,13 +46,14 @@ async def _answered(request: Awaitable[Any]) -> Any:
     done, _ = await asyncio.wait({task}, timeout=FALLBACK_TIMEOUT_SECS)
     if task not in done:
         task.cancel()
-    assert task in done, "the route waited for a subprocess_executor worker"
+    assert task in done, "the route waited for a worker of a full pool"
     return task.result()
 
 
 @pytest.mark.asyncio
-async def test_folder_list_and_empty_delete_answer_while_subprocess_pool_is_full(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("full_pool", ["subprocess_executor", "discovery_executor"])
+async def test_folder_list_and_empty_delete_answer_while_another_pool_is_full(
+    tmp_path, monkeypatch, full_pool: str
 ) -> None:
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
     state = _make_state(tmp_path)
@@ -64,7 +65,7 @@ async def test_folder_list_and_empty_delete_answer_while_subprocess_pool_is_full
         )
         assert created.status in (200, 201), await created.text()
         fid = (await created.json())["id"]
-        holders = _hold_every_subprocess_worker(release)
+        holders = _hold_every_worker(getattr(executors, full_pool)(), release)
         try:
             listed = await _answered(client.get("/api/chat/folders"))
             assert not release.is_set()

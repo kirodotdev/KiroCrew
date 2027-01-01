@@ -164,9 +164,15 @@ export const RIDER = { size: 24, left: 8, top: -12, openSize: 30, openLeft: 12, 
 export const PILL_H = 32
 /** The open card stops this far below the area's top. */
 export const OPEN_TOP_ROOM = 8
-/** The open card is never taller than this (the list sheet's `min(62vh, 540px)`). */
-export const OPEN_MAX_H = 540
-export const OPEN_MAX_VH = 0.62
+/** The open card is never taller than this, nor than a share of the window (`openShare`): a question of two lines, its Bot's three lines, a drawing as tall as a card takes and two answers that say what they do stand whole. */
+export const OPEN_MAX_H = 680
+/** A window up to `OPEN_LOW_H` high keeps the page behind the card in sight, one from `OPEN_TALL_H` on shows the card whole. Between the two the share grows evenly, so no height of the window makes the card jump. */
+export const OPEN_LOW_H = 640
+export const OPEN_LOW_VH = 0.62
+export const OPEN_TALL_H = 800
+export const OPEN_TALL_VH = 0.85
+/** The tallest an open card stands in a low window. */
+export const OPEN_LOW_ROOM = OPEN_LOW_H * OPEN_LOW_VH
 /** What an open card needs to show some evidence and its answers. A window too short for it (a phone on its side) lets the card stand over the page's title too. */
 export const OPEN_ANSWERS_H = 336
 

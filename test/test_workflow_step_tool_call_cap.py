@@ -134,7 +134,9 @@ async def test_a_step_within_the_cap_keeps_its_answer(quiet_stream, tool_calls) 
     provider, _sessions, res, finished = await _run(tool_calls)
 
     assert [e.data["ok"] for e in finished] == [True]
-    assert res.result == _OPENING + _ANSWER
+    # Text after a tool call starts a new paragraph.
+    gap = "\n\n" if tool_calls else ""
+    assert res.result == _OPENING + gap + _ANSWER
 
 
 @pytest.mark.asyncio
@@ -151,5 +153,5 @@ async def test_the_pooled_executor_keeps_a_step_at_the_cap(quiet_stream) -> None
     provider = _Provider(_turn(_CAP))
 
     assert await agent_pool._run_step(provider, "refactor", key="wf-pool:wf_cap:0") == (
-        _OPENING + _ANSWER
+        _OPENING + "\n\n" + _ANSWER
     )

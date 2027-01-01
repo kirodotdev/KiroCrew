@@ -68,7 +68,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Mapping
 from typing import TYPE_CHECKING, Callable
 
 from kiro_crew import platform_compat
@@ -205,17 +205,22 @@ def worker_growth() -> dict[str, tuple[str, float, float, float]]:
 
 
 def growth_steps(
-    rss_mb: "Mapping[str, float]", host_total_mb: float, level: str | None, now: float
+    rss_mb: "Mapping[str, float]",
+    host_total_mb: float,
+    level: str | None,
+    now: float,
+    unmeasured: "Collection[str]" = (),
 ) -> list[str]:
     """Advance every session's growth marks by one watchdog reading; the keys that stepped.
 
     A first sight sets the mark and wakes nobody unless the tree already holds
     the share. The share wake re-arms only below :data:`WORKER_SHARE_REARM`, so a
-    tree sitting on the line wakes once.
+    tree sitting on the line wakes once. A session in *unmeasured* keeps its marks as
+    they were: no size was read for it, which says nothing about its tree.
     """
     global _worker_growth, _session_marks
-    growth = {key: value for key, value in _worker_growth.items() if key in rss_mb}
-    marks: dict[str, tuple[float, bool]] = {}
+    growth = {k: v for k, v in _worker_growth.items() if k in rss_mb or k in unmeasured}
+    marks = {key: mark for key, mark in _session_marks.items() if key in unmeasured}
     stepped: list[str] = []
     pressed = level in WORSEN_STEPS
     for key, size in rss_mb.items():
@@ -237,7 +242,7 @@ def growth_steps(
 
 
 def note_watchdog_sizes(
-    sessions: "Iterable[tuple[str, int, object]]", rss_by_pid: "Mapping[int, int]"
+    sessions: "Collection[tuple[str, int, object]]", rss_by_pid: "Mapping[int, int]"
 ) -> None:
     """Hand one cleanup-watchdog tick's tree sizes to the worker growth wake.
 
@@ -254,13 +259,14 @@ def note_watchdog_sizes(
             for key, pid, _session in sessions
             if pid in rss_by_pid and RUNTIME_OWNERSHIP.leases_on_pid(pid) <= 1
         }
+        unmeasured = [key for key, pid, _session in sessions if pid not in rss_by_pid]
     except Exception:
         logger.debug("worker growth sizes could not be read", exc_info=True)
         return
-    note_session_rss(sizes)
+    note_session_rss(sizes, unmeasured)
 
 
-def note_session_rss(rss_mb: "Mapping[str, float]") -> None:
+def note_session_rss(rss_mb: "Mapping[str, float]", unmeasured: "Collection[str]" = ()) -> None:
     """One cleanup-watchdog reading of each own-runtime session's tree, in MB.
 
     Called from ``SessionCleanup._rss_threshold_check`` with the sizes it already
@@ -279,7 +285,11 @@ def note_session_rss(rss_mb: "Mapping[str, float]") -> None:
         for key, size in rss_mb.items():
             folded.setdefault(ledger_key(key), float(size))
         stepped = growth_steps(
-            folded, float(host_total_mib()), posture[0] if posture else None, time.time()
+            folded,
+            float(host_total_mib()),
+            posture[0] if posture else None,
+            time.time(),
+            {ledger_key(key) for key in unmeasured},
         )
         if stepped:
             _pull_watching_conductors()
@@ -536,6 +546,11 @@ class ResourcePressureNotifier:
         # Publishes the guard's inputs for the loop watchdog's off-loop step, on the
         # loop, every sample (``session_memory_guard_hold.publish``). None until wired.
         self.guard_inputs: Callable[[ResourceStatus], None] | None = None
+        # ``session_pressure_recycle.observe``, after the guard hand-off; ``guard`` is
+        # what that hand-off returned this sample, or None. None until wired.
+        self.pressure_recycle: (
+            Callable[[ResourceStatus, bool | None, float | None, object], None] | None
+        ) = None
         # Free memory (GB) and worst disk free space (%) the next step is measured
         # from: the reading at the last posture wake, never raised by a recovery.
         self._worsen_ref: tuple[float, float | None] = (0.0, None)
@@ -681,6 +696,7 @@ class ResourcePressureNotifier:
             psi_for_fall = self._fall_rate
             self._fall_rate = None
             self._maybe_guard(status, trigger, fall_rate=psi_for_fall)
+            self._maybe_pressure_recycle(status, trigger)
         except Exception:
             logger.debug("resource-pressure sample failed", exc_info=True)
 
@@ -708,6 +724,19 @@ class ResourcePressureNotifier:
         self._next_sample = 0.0
         if self._fall_sample is None or self._fall_sample.done():
             self._fall_sample = asyncio.get_running_loop().create_task(self.maybe_sample())
+
+    def fall_continues(self) -> bool:
+        """False once the free-memory watch shows the fall levelled off
+        (``MemoryFallWatch.levelled_off``); then the watch is re-armed, so a fall
+        that resumes signals at its next reading instead of after the cool-down.
+
+        True with no watch running: the guard then acts as it would without this check.
+        """
+        watch = self._fall_watch
+        if watch is None or not watch.levelled_off:
+            return True
+        watch.rearm()
+        return False
 
     def _deliver_kernel_oom(self) -> None:
         """Hand the kills the probe thread read to ``kernel_oom``. Never raises."""
@@ -871,6 +900,21 @@ class ResourcePressureNotifier:
             self._guard_pass = guard(status, psi, trigger)
         except Exception:
             logger.warning("memory guard request failed", exc_info=True)
+
+    def _maybe_pressure_recycle(self, status: ResourceStatus, trigger: str | None) -> None:
+        """Hand every sample to the idle pressure recycle. Never raises."""
+        hook = self.pressure_recycle
+        if hook is None:
+            return
+        stall = self._view_share if self._view_share is not None else self._psi
+        guard = self._guard_pass if trigger is not None else None
+        armed: bool | None = trigger is not None
+        if not armed and self._view_reading is not None and self._view_share is None:
+            armed = None  # the cgroup baseline was only rebuilt: nothing was measured
+        try:
+            hook(status, armed, stall, guard)
+        except Exception:
+            logger.debug("pressure recycle hook failed", exc_info=True)
 
     def observe(self, status: ResourceStatus, now: float) -> None:
         """Advance the episode state machine with one bell-posture reading."""

@@ -3,6 +3,9 @@
 This module is a leaf, importing the standard library and the default-ignorable table
 only, so CLI, doctor, lightweight HTTP clients and the credential scanner can share one
 control-sequence policy without importing each other.
+
+The agent's steering notes are found here for the same reason: a reader of a reply sees it
+without them, and the credential scanner and the channels have to agree on where one ends.
 """
 
 from __future__ import annotations
@@ -11,6 +14,7 @@ import functools
 import re
 import sys
 import unicodedata
+from typing import NamedTuple
 
 from kiro_crew.default_ignorable import DEFAULT_IGNORABLE_RANGES
 
@@ -18,13 +22,23 @@ __all__ = [
     "CONTROL_RE",
     "CONTROL_RUN_RE",
     "MARKED_CODE_RE",
+    "STEER_MARKER_RE",
+    "STEER_PREFIX",
+    "STEER_PREFIX_RE",
+    "SteerAck",
     "TERMINAL_CODE_RE",
+    "balanced_close",
+    "escape_hidden_characters",
+    "find_steering_acks",
     "holds_control",
     "normalize_for_scanning",
+    "note_spans",
+    "open_steering_ack",
     "reads_as_written",
     "safe_terminal_line",
     "streamed_terminal_text",
     "strip_control_characters",
+    "strip_steering_acks",
 ]
 
 # Strip complete OSC and CSI sequences, other two-byte ESC sequences, and C0/C1
@@ -117,6 +131,30 @@ def hidden_as_markers(text: str) -> str:
         return text
     marks = {ord(ch): f"[U+{ord(ch):04X}]" for ch in set(text) if _is_invisible(ch)}
     return text.translate(marks) if marks else text
+
+
+def escape_hidden_characters(text: str) -> str:
+    """*text* with every character that draws as nothing, or out of place, spelled out.
+
+    Format characters (``Cf``: bidi controls, zero-width characters), line and
+    paragraph separators (``Zl``/``Zp``), control characters but tab (``Cc``,
+    U+0085 among them) and Default_Ignorable_Code_Points read as ``\\uXXXX``
+    (``\\UXXXXXXXX`` past U+FFFF). A card shows a removed diff line this way: that
+    line comes from a revision saved earlier, which never passed the card's own
+    character checks, and drawn raw it could split in two or reorder.
+    """
+
+    def spelled(ch: str) -> str:
+        if (
+            unicodedata.category(ch) in ("Cf", "Zl", "Zp")
+            or (unicodedata.category(ch) == "Cc" and ch != "\t")
+            or _is_invisible(ch)
+        ):
+            cp = ord(ch)
+            return f"\\u{cp:04X}" if cp <= 0xFFFF else f"\\U{cp:08X}"
+        return ch
+
+    return "".join(spelled(ch) for ch in text)
 
 
 def _ascii_holds(value: str, unwanted: bytes) -> bool:
@@ -390,3 +428,161 @@ def streamed_terminal_text(held: str, chunk: str, *, end: bool = False) -> tuple
     if code is not None and code.end() > len(text):
         text, held = text[:start], text[start:]
     return TERMINAL_CODE_RE.sub(_kept, text).replace("\r", "").replace("\x00", ""), held
+
+
+# Where the agent CLI's inline steer acknowledgement ends.
+#
+# The CLI folds a mid-turn steer into the turn and the model acknowledges it inline as
+# ``[STEERING steer-<id>: <summary>]``. The summary is the model's own words, so it can
+# hold a markdown link such as ``[PR #7](https://...)``. A frame therefore ends at the
+# ``]`` that balances its own ``[``. A summary whose brackets never balance ends at the
+# first ``]`` after the head, where every reader ended it before. A frame nothing closes
+# is one the turn was stopped in: :func:`strip_steering_acks`, which reads finished text,
+# drops it to the end of its line, and no other reader takes it for a frame.
+
+STEER_PREFIX = "[STEERING"
+# No ``\s*`` after the colon: the lazy group already admits that whitespace, and
+# two quantifiers that can both take it make a failed match quadratic. The
+# readers of the group strip it.
+_FRAME = r"\[STEERING\s+steer-[0-9a-f-]+(?:\s*:(.*?))?\]"
+#: One closed frame, matched against a whole candidate string.
+STEER_MARKER_RE = re.compile(rf"^{_FRAME}$", re.IGNORECASE | re.DOTALL)
+# The frame's head up to the end of its id. Nothing it matches can be a bracket,
+# so a frame's own ``]`` is never inside it; what follows the id is read by hand
+# in ``_summary_of`` rather than by a pattern that runs on to the ``]``.
+_HEAD_RE = re.compile(r"\[STEERING\s+steer-[0-9a-f-]+", re.IGNORECASE)
+STEER_PREFIX_RE = re.compile(re.escape(STEER_PREFIX), re.IGNORECASE)
+_BRACKET_RE = re.compile(r"[\[\]]")
+#: A head with no id yet, and the room it is looked for in.
+_BARE_HEAD = ["[steering", "steer-"]
+_HEAD_ROOM = 64
+
+
+class SteerAck(NamedTuple):
+    start: int
+    #: One past the frame's closing ``]``.
+    end: int
+    #: The text after the colon, untrimmed; empty for a frame with none.
+    summary: str
+
+
+def balanced_close(text: str, start: int) -> int:
+    """Index of the ``]`` that balances the ``[`` at *start*, or ``-1``."""
+    depth = 0
+    for bracket in _BRACKET_RE.finditer(text, start):
+        depth += 1 if bracket.group() == "[" else -1
+        if depth == 0:
+            return bracket.start()
+    return -1
+
+
+def _balanced_closers(text: str) -> dict[int, int]:
+    """The balancing ``]`` of every ``[`` that has one, in one pass over *text*."""
+    closers: dict[int, int] = {}
+    openers: list[int] = []
+    for bracket in _BRACKET_RE.finditer(text):
+        if bracket.group() == "[":
+            openers.append(bracket.start())
+        elif openers:
+            closers[openers.pop()] = bracket.start()
+    return closers
+
+
+def find_steering_acks(text: str, *, unbalanced: bool = True) -> list[SteerAck]:
+    """Every complete frame in *text*, left to right; a frame inside another is part of it.
+
+    ``unbalanced=False`` leaves out a frame whose brackets never balance. A reader
+    that acts on a frame for good while the text is still arriving passes it,
+    because the first ``]`` there may close a link inside a frame whose own ``]``
+    has not arrived yet.
+    """
+    acks: list[SteerAck] = []
+    closers: dict[int, int] | None = None
+    # The first "]" at or after the last head that needed one. Heads only move
+    # right, so it is searched for again only once a head passes it, which keeps
+    # a run of unbalanced heads linear.
+    next_close = -1
+    pos = 0
+    # A search, not ``text.upper().find``: upper-casing can change the length
+    # (``ß`` -> ``SS``), which would shift every index after it.
+    while (hit := STEER_PREFIX_RE.search(text, pos)) is not None:
+        start = hit.start()
+        if closers is None:
+            closers = _balanced_closers(text)
+        close = closers.get(start, -1)
+        if close < 0 and unbalanced:
+            if next_close < start:
+                next_close = text.find("]", start)
+                if next_close < 0:
+                    break
+            close = next_close
+        summary = _summary_of(text, start, close) if close >= 0 else None
+        if summary is None:
+            pos = start + 1
+            continue
+        acks.append(SteerAck(start, close + 1, summary))
+        pos = close + 1
+    return acks
+
+
+def _summary_of(text: str, start: int, close: int) -> str | None:
+    """The summary of the frame at ``text[start : close + 1]``, or None when it is no frame.
+
+    The frame is ``STEER_MARKER_RE``'s grammar: the head and id, then the ``]``
+    at once, or optional whitespace, a ``:`` and the summary up to the ``]``.
+    """
+    head = _HEAD_RE.match(text, start, close)
+    if head is None:
+        return None
+    if head.end() == close:
+        return ""
+    colon = head.end()
+    while colon < close and text[colon].isspace():
+        colon += 1
+    if colon < close and text[colon] == ":":
+        return text[colon + 1 : close]
+    return None
+
+
+def strip_steering_acks(text: str, *, left_open: bool = True) -> str:
+    """A finished *text* without its frames, the one a stopped turn left open included.
+
+    ``left_open=False`` keeps that one, for a text that a person may have written.
+    """
+    out: list[str] = []
+    pos = 0
+    for start, end in note_spans(text, left_open=left_open):
+        out.append(text[pos:start])
+        pos = end
+    return "".join([*out, text[pos:]])
+
+
+def note_spans(text: str, *, left_open: bool = True) -> list[tuple[int, int]]:
+    """Where the frames :func:`strip_steering_acks` takes out of *text* start and end."""
+    spans = [(ack.start, ack.end) for ack in find_steering_acks(text)]
+    after = spans[-1][1] if spans else 0
+    if left_open and (cut := open_steering_ack(text[after:])) is not None:
+        spans.append((after + cut[0], after + cut[1]))
+    return spans
+
+
+def open_steering_ack(text: str) -> tuple[int, int] | None:
+    """The first frame in *text* that no ``]`` closes, to the end of its line.
+
+    After the id only a ``:`` or the text's end may come: a shorter ``[STEER…``
+    tail, or one that goes on in words, is prose.
+    """
+    for hit in STEER_PREFIX_RE.finditer(text, text.rfind("]") + 1):
+        start = hit.start()
+        head = _HEAD_RE.match(text, start)
+        if head is None:
+            # The text can end before the id's first character.
+            if len(text) - start < _HEAD_ROOM and text[start:].lower().split() == _BARE_HEAD:
+                return start, len(text)
+            continue
+        at = head.end()
+        while at < len(text) and text[at].isspace():
+            at += 1
+        if at == len(text) or text[at] == ":":
+            return start, next((i for i in range(at, len(text)) if text[i] in "\r\n"), len(text))
+    return None

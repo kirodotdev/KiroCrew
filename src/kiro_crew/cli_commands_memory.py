@@ -265,10 +265,14 @@ def _memory_search_embedding(store: VectorMemoryStore, query: str) -> list[float
     if not query:
         return None
     # Imported here so the cli_commands facade keeps serving only its owners' names.
-    from kiro_crew.embeddings import ollama_backend_selected
+    from kiro_crew.embeddings import embedding_model_is_custom, ollama_backend_selected
 
     if not model_file_present() and not ollama_backend_selected():
-        print(_SEARCH_KEYWORD_ONLY_NO_MODEL, file=sys.stderr)
+        # A custom model is never downloaded, so its missing file is a fault to fix.
+        # `kirocrew run` has its own copy of these words (cli_server.py), left for another change.
+        missing = embedding_model_is_custom()
+        why = _SEARCH_KEYWORD_ONLY_NOT_READY if missing else _SEARCH_KEYWORD_ONLY_NO_MODEL
+        print(why, file=sys.stderr)
         return None
     if store_embedding_space_is_stale(store):
         print(_SEARCH_KEYWORD_ONLY_STALE_SPACE, file=sys.stderr)

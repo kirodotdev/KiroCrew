@@ -42,6 +42,12 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
+from kiro_crew.chat_sandbox_floor import (
+    ChatBelowSandboxFloor,
+    inherit_floor,
+    refuse_below_floor,
+    restore_saved_floor,
+)
 from kiro_crew.dashboard import crash_marks
 from kiro_crew.tool_permission import Evidence, Hit, ParentPolicyAuto
 
@@ -191,6 +197,45 @@ def approval_policy_of(manager: Any, key: str) -> str:
         return ""
     revoked = parent_trust_revoked(manager._sessions, lineage)
     return "auto" if revoked is not None and not revoked() else ""
+
+
+def is_jobs_own(manager: Any, parent_key: str, root: str, follows: bool | None) -> bool:
+    """Whether what *parent_key* asks is the own work of the scheduled job behind the session
+    *root*: its turn asks (*follows*), or a run such a turn started, whoever steered it since."""
+    if not root.startswith("cron:"):
+        return False
+    run = _run_on(manager, parent_key) if parent_key.startswith("subagent:") else None
+    return follows is True or getattr(run, "_jobs_own", False) is True
+
+
+def mark_jobs_own(manager: Any, info: SubagentInfo) -> None:
+    """Note on the admitted run *info* whether it is a scheduled job's own work."""
+    parent = info.parent_session_key or ""
+    root = info.root_session_key or parent
+    info._jobs_own = is_jobs_own(manager, parent, root, info._deny_follows_chat_mode)
+
+
+async def holds_at_start(
+    manager: Any, parent: str, agent: str, params: dict[str, Any]
+) -> tuple[str, ...]:
+    """What holds the queued spawn *params* for a person as it starts
+    (``subagent_backend_guards.spawn_holds``), read off the loop. The scheduled job behind it
+    is read from the store too: it can have left Trust while the row waited."""
+    from kiro_crew.dashboard import answering_mode
+    from kiro_crew.subagent_backend_guards import spawn_holds
+
+    root = str(params.get("_root_session_key") or "") or parent
+    await answering_mode.refresh_job(root, getattr(manager, "spawn_dashboard_state", None))
+    return await asyncio.to_thread(spawn_holds, manager, parent, agent, params)
+
+
+def job_withdrew(manager: Any, parent_key: str, root: str, follows: bool | None) -> bool:
+    """Whether the scheduled job behind *root* is off Trust now, for its own work
+    (:func:`is_jobs_own`): an ``"auto"`` stored or forwarded while it was on then counts no
+    more. The caller has read the job from the store (``answering_mode.refresh_job``)."""
+    from kiro_crew.cron_service import run_mode
+
+    return is_jobs_own(manager, parent_key, root, follows) and not run_mode.trusts(root)
 
 
 def parent_auto_starts_spawn(
@@ -724,6 +769,11 @@ async def _start_session(
 ) -> tuple[Any, bool, bool, bool, bool]:
     """``acquire_session``'s start, shared or dedicated, with the same arguments and result."""
     _sa = _facade()
+    root_key = getattr(info, "root_session_key", "") or ""
+    for chat_key in (info.parent_session_key or "", root_key):
+        await restore_saved_floor(chat_key)
+    inherit_floor(info.parent_session_key or "", root_key)
+    inherit_floor(session_key, info.parent_session_key)
     # Each arm judges the backend it is about to start on before the session is
     # asked for; ``run_turn`` judges the session that came back once more.
     from kiro_crew import subagent_backend_guards as guards
@@ -890,6 +940,13 @@ async def _start_session(
         # dead server would cost every spawn the whole bound.
         parent = _parent_provider(self._manager, info.parent_session_key)
         await wait_for_declared_mcp(client, UNATTENDED_MCP_WAIT_SECS, seen_by=parent)
+    if use_session_sharing:
+        try:
+            for floored in (session_key, info.parent_session_key):
+                refuse_below_floor(getattr(client, "_runtime", None), floored)
+        except ChatBelowSandboxFloor:
+            await client.shutdown()
+            raise
     return client, is_new, _resumed, is_cc, use_session_sharing
 
 

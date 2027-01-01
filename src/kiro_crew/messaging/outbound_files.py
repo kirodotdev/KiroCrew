@@ -932,7 +932,7 @@ def local_path(clean: str) -> Path | None:
         # respect to the PATH (`expanduser` reads the environment, or the
         # local account database for `~user` -- never the path itself), so
         # the documented lexical-only contract holds. Mirrors the both-forms
-        # screening in dashboard/handlers/themes.py::_resolve_local_source.
+        # screening in dashboard/handlers/themes_install.py::_resolve_local_source.
         if os.name == "nt" and is_unc_shape(str(path)) and not unc_probe_allowed(str(path)):
             return None
         if not path.is_absolute():
