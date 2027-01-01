@@ -498,7 +498,7 @@ export function useDesktopAgentPanel() {
   /** Ask the gateway to read the app in front now, the target hint the next
    *  ask seats. The read passes over Kiro Crew, so it names the person's app
    *  even after a click in the panel made Kiro Crew active. It also starts the session
-   *  of the chat in use, unless New is chosen. This summon is the newest from here on. */
+   *  of the chat in use or, with New chosen, of the next one. This summon is the newest from here on. */
   const summonNow = useCallback(() => {
     // The chip that is left is of the newest summon's app, and so is the request.
     if (contextRef.current?.settled && contextRef.current.id && summonRef.current) return summonRef.current
@@ -1289,11 +1289,14 @@ export function useDesktopAgentPanel() {
     setFresh(true)
     setText('')
     freshRef.current = true
+    // The gateway starts the next chat now, while its words are typed or said.
+    const read = contextRef.current?.settled
     nextDraft()
+    if (!read) void summonNow()
     setError('')
     setUnconfirmed(false)
     focusField()
-  }, [focusField, setText, nextDraft])
+  }, [focusField, setText, nextDraft, summonNow])
 
   const sttReadyRef = useRef(voice.sttReady)
   sttReadyRef.current = voice.sttReady

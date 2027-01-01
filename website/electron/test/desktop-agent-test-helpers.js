@@ -577,7 +577,8 @@ const PRELOAD = path.join(__dirname, "..", "preload.js");
  * The dashboard preload, loaded against a fake `electron`: `exposed` holds every
  * bridge it exposed, `api` the desktop agent's. `emit(channel)` delivers a
  * main-process send with a payload; `listening(channel)` counts its listeners.
- * `options.invoke(channel, ...args)`, when given, is what main answers an invoke.
+ * `options.invoke(channel, ...args)`, when given, is what main answers an invoke, and
+ * `options.sync` what it answers each synchronous read, by channel.
  */
 function loadPreload(options = {}) {
   // `remote` is what the shell answers the preload's remote check; given as
@@ -591,7 +592,7 @@ function loadPreload(options = {}) {
     contextBridge: { exposeInMainWorld: (key, api) => { exposed[key] = api; } },
     ipcRenderer: {
       send: (channel, ...args) => calls.push(["send", channel, ...args]),
-      sendSync: (channel) => (channel === "dashboard:is-remote-gateway" ? remote : undefined),
+      sendSync: (channel) => (channel === "dashboard:is-remote-gateway" ? remote : options.sync?.[channel]),
       invoke: (channel, ...args) => {
         calls.push(["invoke", channel, ...args]);
         return Promise.resolve(options.invoke ? options.invoke(channel, ...args) : `answer:${channel}`);

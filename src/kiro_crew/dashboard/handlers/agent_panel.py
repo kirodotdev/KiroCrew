@@ -230,6 +230,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         app_record_type,
     )
     from kiro_crew.dashboard.handlers.agent_panel_snapshot import (  # noqa: F401
+        _TRUE_FALSE,
         BUSY,
         NOT_COMPOSED,
         SHOT_FILE_MODE,
@@ -239,6 +240,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         SHOT_ROOT,
         STATUS_IMAGE,
         STATUS_NO_IMAGE,
+        VIEW_ARGUMENTS,
         _await_run,
         _no_image,
         _NoPage,
@@ -247,6 +249,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _page_in_force,
         _shot_root,
         _trim,
+        _view_from_query,
         _with_text,
         spool_png,
     )

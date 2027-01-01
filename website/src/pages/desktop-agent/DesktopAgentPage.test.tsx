@@ -63,6 +63,13 @@ describe('desktop agent panel: its faces', () => {
     expect(document.documentElement.hasAttribute('data-desktop-agent-island')).toBe(true)
   })
 
+  it('with nothing to say, the notices have no element in them, so they take no room under the row', async () => {
+    // `empty:hidden` drops their padding only while they are empty: one child, even a hidden one, keeps it.
+    mount(state('idle'))
+    await ready()
+    expect(screen.getByTestId('desktop-agent-notes')).toBeEmptyDOMElement()
+  })
+
   it('listening, the ghost listens in its breathing ring beside Stop listening and the switch to typing, with no level bars beside the ring', async () => {
     mount(state('idle'))
     await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
@@ -313,8 +320,11 @@ describe('desktop agent panel: its faces', () => {
     await viewIs('pill')
     // New shows its word, not the icon alone.
     expect(screen.getByTestId('desktop-agent-new')).toHaveTextContent(/^New$/)
-    fireEvent.click(screen.getByTestId('desktop-agent-new'))
     expect(api.summonDesktopAgent).toHaveBeenLastCalledWith(false)
+    fireEvent.click(screen.getByTestId('desktop-agent-new'))
+    // At the press, before a word: the gateway starts the next chat then.
+    expect(api.summonDesktopAgent).toHaveBeenLastCalledWith(true)
+    expect(api.askDesktopAgent).not.toHaveBeenCalled()
     act(() => shortcut())
     await waitFor(() => expect(api.summonDesktopAgent).toHaveBeenLastCalledWith(true))
     expect(screen.queryByTestId('desktop-agent-new')).toBeNull()
@@ -330,7 +340,7 @@ describe('desktop agent panel: its faces', () => {
       return { width, height, x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, toJSON: () => ({}) } as DOMRect
     })
     mount(state('idle'))
-    await waitFor(() => expect(bridge.setPanelSize).toHaveBeenCalledWith({ width: 392, height: 112 }))
+    await waitFor(() => expect(bridge.setPanelSize).toHaveBeenCalledWith({ width: 392, height: 112, icon: 112 }))
   })
 
   it('shows nothing, and takes no press, until the shell took a size for this document', async () => {

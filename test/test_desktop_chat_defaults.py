@@ -172,6 +172,36 @@ async def test_a_model_that_is_not_listed_leaves_model_and_effort_alone(
     assert _mode(state, slot) == "approve_for_me"
 
 
+@pytest.mark.parametrize(
+    ("made_with", "why", "now"),
+    [
+        ([], "", (SONNET, "low")),  # the list came in after the chat was made
+        (["auto", SONNET], "", None),
+        ([], "no list yet", None),
+        (["auto", SONNET], "the list is gone", None),
+        ([], "auto chosen", None),
+        ([], "theirs is not in it", ("", "")),
+        ([], "unreadable", None),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_chat_made_ahead_learns_the_model_its_list_named_since(
+    cfg, lists, state, monkeypatch, made_with, why, now
+) -> None:
+    if why == "auto chosen":
+        cfg.agent.role_models = {"ask_panel": "auto"}
+    elif why == "theirs is not in it":
+        cfg.agent.role_models = {"ask_panel": "claude-opus-9.9"}
+    lists["me"] = made_with
+    asked, _ = await asyncio.to_thread(desktop_chat_defaults._read_blocking)
+    model, effort = await desktop_chat_defaults._model_and_effort(state, None, asked)
+    start = desktop_chat_defaults.Start(model=model, effort=effort)
+    lists["me"] = [] if why in ("no list yet", "the list is gone") else ["auto", SONNET]
+    if why == "unreadable":
+        monkeypatch.setattr(desktop_chat_defaults, "_read_blocking", lambda: 1 / 0)
+    assert await desktop_chat_defaults.model_now(state, None, start) == now
+
+
 @pytest.mark.asyncio
 async def test_a_list_of_another_account_is_no_evidence(cfg, lists, state, monkeypatch) -> None:
     monkeypatch.setattr(kas_model_catalog, "vault_identity", lambda: "somebody else")
@@ -270,6 +300,8 @@ async def test_the_stricter_of_the_panels_mode_and_every_chats_wins(
     cfg.dashboard.default_approval_mode = every_chat
     (slot,) = await _ask(state, {})
     assert (_mode(state, slot), slot.model) == (mode, SONNET)
+    # The gateway notes that it is the panel's, also on a mode that ends with the app's Quit.
+    assert slot._panel_mode == (mode if mode == "approve_for_me" else "")
 
 
 @pytest.mark.parametrize(
@@ -356,6 +388,7 @@ def test_a_routines_chat_takes_none_of_it(cfg, lists, state) -> None:
     )
     assert (slot.model, slot.reasoning_effort) == ("", "")
     assert _mode(state, slot) == "normal"
+    assert slot._panel_mode is None
 
 
 @pytest.mark.asyncio

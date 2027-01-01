@@ -377,7 +377,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         sk, err = _strict_session_key()
         if err:
             return err
-        own, gateway = mcp_panel_snapshot.call_snapshot(sk, _get, _render_verification)
+        own, gateway = mcp_panel_snapshot.call_snapshot(sk, _get, _render_verification, args)
         # The spool path and its numbers are this server's own and skip the pass, like
         # ``kirocrew-computer``'s screenshot note; everything the gateway sent crosses it.
         return own + (redact(gateway) if gateway else "")

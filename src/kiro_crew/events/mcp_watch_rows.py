@@ -84,6 +84,27 @@ def _src() -> ModuleType:
     return mcp_source
 
 
+def _count_ticks(state: dict[str, Any], ticks: list[str]) -> None:
+    """Count a stored gated step's tick outcomes as the loop counts its own
+    (``monitor_loops.record_tick``). Never raises: the step is stored and its wake sent."""
+    if not ticks:
+        return
+    try:
+        from kiro_crew.metrics import monitor_loops
+
+        loop = pr_watch_gated._loop_of(state)
+        if loop is not None:
+            for outcome in ticks:
+                monitor_loops.record_tick(loop, outcome)
+    except Exception:  # noqa: BLE001 - telemetry never breaks a stored step
+        logger.warning("events: a watch's tick was not counted", exc_info=True)
+
+
+#: Each detached decisions-log write of a row's labels until it is done
+#: (``gated_tick.append_judge_labels``), as the service keeps its own.
+_LABEL_WRITES: "set[asyncio.Future[None]]" = set()
+
+
 class WatchRows:
     """The watch-row half of the MCP source; mixed into ``McpSource``."""
 
@@ -163,18 +184,32 @@ class WatchRows:
         stopped watch ends the row and tells its owner. True when the row ended."""
         entries = [("w:" + step.wake["occurrence"], {"wake": step.wake})] if step.wake else []
         if step.stopped is None:
-            await asyncio.to_thread(
-                functools.partial(
-                    self._events.take, row["id"], state=step.state, entries=entries, health=health
+            try:
+                written = await asyncio.to_thread(
+                    functools.partial(
+                        self._events.take,
+                        row["id"],
+                        state=step.state,
+                        entries=entries,
+                        health=health,
+                    )
                 )
-            )
+            except Exception:
+                if entries and pr_watch_gated.is_gated(step.state):
+                    # The decided wake was never sent: the loop's fire that raised.
+                    from kiro_crew.metrics.monitor_loops import OUTCOME_FAILED
+
+                    _count_ticks(step.state, [OUTCOME_FAILED])
+                raise
             self._note_flight(row, step.state)
             if entries:
                 self._send_soon(row["id"])
+            if written:
+                _count_ticks(step.state, step.ticks)
             await self._told(row, step)
             return False
         reason = _src()._cut(str(step.stopped.stopped_reason or "stopped"), _src().REASON_MAX_CHARS)
-        await asyncio.to_thread(
+        written = await asyncio.to_thread(
             functools.partial(
                 self._events.take,
                 row["id"],
@@ -183,6 +218,8 @@ class WatchRows:
                 reason=reason,
             )
         )
+        if written:
+            _count_ticks(step.state, step.ticks)
         self._checked.pop(row["id"], None)
         from kiro_crew.events import pr_watch
 
@@ -572,6 +609,53 @@ class WatchRows:
                 self._settle_later(row_id, delay, _arming(step.state)), "events-watch-settle"
             )
         return True
+
+    async def watch_label(
+        self,
+        row_id: str,
+        occurrence: str,
+        chat: str,
+        *,
+        acted: bool,
+        tool_calls: Optional[int],
+        reply_chars: int,
+        tool_names_known: bool,
+    ) -> bool:
+        """The turn that took watch row *row_id*'s wake *occurrence* in the chat whose inbox
+        is *chat* landed: label the judge delivery its start stamped
+        (``pr_watch_gated.turn_labelled``), then write the decisions-log rows, once the row
+        stored it, as the loop writes them once its record did
+        (``judge_tick._label_judge_delivery_locked``). True when a label was stored."""
+        from kiro_crew.monitoring import gated_tick
+
+        if self._closed:
+            return False
+        async with self._lock(row_id):
+            current = await asyncio.to_thread(self._events.get, row_id)
+            if (
+                current is None
+                or _src().source_kind(current) != SOURCE_WATCH
+                or current["to"] != chat
+            ):
+                return False
+            labelled = pr_watch_gated.turn_labelled(current["state"], occurrence, acted)
+            if labelled is None:
+                return False
+            state, changed = labelled
+            written = await asyncio.to_thread(
+                functools.partial(self._events.take, row_id, state=state)
+            )
+        loop = pr_watch_gated._loop_of(state)
+        if written and changed and loop is not None:
+            gated_tick.append_judge_labels(
+                _LABEL_WRITES,
+                loop,
+                changed,
+                tool_calls=tool_calls,
+                reply_chars=reply_chars,
+                tool_names_known=tool_names_known,
+            )
+        return bool(written)
 
     async def _settle_later(self, row_id: str, delay: float, arming: tuple[str, float]) -> None:
         """After *delay*, tick a gated row whose final turn landed or whose cap is spent, so
