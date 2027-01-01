@@ -161,10 +161,6 @@ export function PttTestStrip({ binding, mode, holdMs, modeLabel, fieldLabel }: P
             : 'border border-accent bg-accent/10'
       }`}
     >
-      {/* The privacy reassurance LEADS. It used to be a grey footnote below the
-          verdicts, where it read as fine print contradicting them. */}
-      <p className="text-[12px] text-text mb-2.5">{i18nT('components.pttTestStrip.no_mic_note')}</p>
-
       <div className="flex items-center justify-between gap-3 mb-1.5">
         <span className="flex items-center gap-2 text-[12.5px] font-semibold text-text-strong">
           <span
@@ -233,9 +229,8 @@ function stateNote(s: Status, p: { mode: PttMode; holdMs: number }): string {
 }
 
 /**
- * What would have happened, in the conditional. Never the present indicative —
- * "this records while you hold" next to "your microphone stays off" is a
- * self-contradiction a first-run reader resolves by distrusting both.
+ * What would have happened, in the conditional. Never the present indicative:
+ * the test records nothing.
  */
 function verdict(
   press: Pressed,

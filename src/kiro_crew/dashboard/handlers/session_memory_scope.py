@@ -39,6 +39,7 @@ from aiohttp import web
 
 from kiro_crew import ledger_wake
 from kiro_crew.dashboard.handlers._shared import member_request_scope
+from kiro_crew.dashboard.memory_scope_pool import memory_scope_executor_off_loop
 from kiro_crew.dashboard.session_memory import SessionMemorySampler
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.resource_status import temp_headroom
@@ -53,12 +54,16 @@ _scope_sampler = SessionMemorySampler()
 
 #: One host sample serves every caller for this long. ``resource_status`` is called
 #: before heavy steps and fan-outs, so a wave of agents would otherwise each pay a
-#: full ``/proc`` walk of every session tree on the shared subprocess pool.
+#: full ``/proc`` walk of every session tree.
 _SAMPLE_REUSE_SECS = 5.0
 _sample_lock = LoopBoundLock()
 _last_sample: tuple[float, dict[str, object]] | None = None
 #: The reuse window's clock, a module binding so a test can drive it.
 _clock = time.monotonic
+#: How long a conductor's ``workers`` rows may take. ``resource_status`` waits 8 s for
+#: the whole answer; rows not read by then are left out of it, and
+#: ``workers_unread_secs`` says so.
+_WORKER_ROWS_SECS = 4.0
 
 #: The per-runtime figures a row may carry. Each is a count or a size.
 _ROW_FIELDS = ("rss_mb", "procs", "mcp")
@@ -355,7 +360,11 @@ async def _host_sample(state: Any) -> dict[str, object]:
             return _last_sample[1]
         # ``get_slot`` is deliberately not passed: titles are never resolved here,
         # so none can reach the projection even by mistake.
-        payload = await _scope_sampler.sample(state.sessions, getattr(state, "subagents", None))
+        payload = await _scope_sampler.sample(
+            state.sessions,
+            getattr(state, "subagents", None),
+            executor=await memory_scope_executor_off_loop(),
+        )
         _last_sample = (_clock(), payload)
         return payload
 
@@ -371,7 +380,9 @@ async def api_spawn_session_memory(request: web.Request) -> web.Response:
             },
             status=403,
         )
-    scope = await member_request_scope(request)
+    # The caller check and the sample run on the route's own pool: ``resource_status``
+    # waits 8 s, and a busy host holds the shared pools' workers for longer.
+    scope = await member_request_scope(request, executor=await memory_scope_executor_off_loop())
     if not scope.verified or not scope.session:
         return web.json_response(
             {
@@ -384,13 +395,24 @@ async def api_spawn_session_memory(request: web.Request) -> web.Response:
     payload = await _host_sample(state)
     view = caller_memory_view(payload, scope.session)
     try:
-        workers = await asyncio.to_thread(
-            caller_worker_rows,
-            payload,
-            scope.session,
-            running=lambda key: ledger_wake.worker_running(state, key),
-            project_of=lambda key: _slot_project(state, key),
+        # Not on the route's pool: a worker project on a stalled mount can hold this
+        # read's thread, and two of them would leave no worker for any caller's check.
+        # Bounded, so a full default executor drops the rows rather than the answer.
+        workers = await asyncio.wait_for(
+            asyncio.to_thread(
+                caller_worker_rows,
+                payload,
+                scope.session,
+                running=lambda key: ledger_wake.worker_running(state, key),
+                project_of=lambda key: _slot_project(state, key),
+            ),
+            timeout=_WORKER_ROWS_SECS,
         )
+    except TimeoutError:
+        # Said in the answer, so a conductor does not read the missing rows as no workers.
+        logger.debug("session-memory: worker rows not read within %s s", _WORKER_ROWS_SECS)
+        workers = []
+        view["workers_unread_secs"] = _WORKER_ROWS_SECS
     except Exception:
         logger.debug("session-memory: worker rows could not be read", exc_info=True)
         workers = []

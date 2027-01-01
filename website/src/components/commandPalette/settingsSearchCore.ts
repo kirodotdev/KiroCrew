@@ -44,7 +44,7 @@ import { PREVIEW_CREW_CLIENT, PREVIEW_EXPLORE, PREVIEW_SESSION_ENVIRONMENTS, pre
 import { i18nT } from '../../i18n/t'
 import { isMac } from '../../utils/platform'
 import { KIRO_SIGN_IN_SETTING_ID } from './kiroSignInSettingId'
-import { SETTINGS_KEYWORDS } from './settingsKeywords'
+import { FORMER_NAME_KEYS, SETTINGS_KEYWORDS } from './settingsKeywords'
 import { settingsTabLabel } from './settingsTabLabel'
 import { settingHelpText, type SettingEntry } from './settingsTypes'
 
@@ -172,6 +172,7 @@ export const PREVIEW_FLAG_SETTING_IDS: ReadonlySet<string> = new Set([
   'developer.session-environments',
   'developer.kiro-managed-environments',
   'developer.ask-kiro-crew',
+  'developer.use-kiro-workflows',
 ])
 
 /** With `dashboard.tips_enabled` off the rail can drop Discovery, and `sub=discovery`
@@ -190,8 +191,9 @@ export const CHANNELS_SWITCH_KEY = 'dashboard.channels_enabled'
  *  Connections offers the Slack card or the switch is already on. */
 export const SLACK_TOOLS_SWITCH_KEY = 'slack.slack_mcp'
 
-/** Registry ids of the Instances tab's two rows: RemoteCrewPanel draws the enable
- *  card only while remote crews are off, and the auto-connect switch only while on. */
+/** Registry ids of two Instances tab rows: the "Use Remote Crew" switch, drawn on
+ *  RemoteCrewPanel whether remote crews are on or off, and the auto-connect
+ *  switch, drawn only while on. */
 export const ENABLE_REMOTE_CREWS_SETTING_ID = 'instances.enable-remote-crew-management'
 /** Settings > Remote Crew's Remote Control card (manual entry in settingsManual.ts). */
 const REMOTE_CONTROL_SETTING_ID = 'instances.remote-control'
@@ -343,7 +345,6 @@ export function settingEntryOffered(
   // About draws it where either updater owns the install.
   if (entry.id === GATEWAY_AUTO_UPDATE_SETTING_ID) return governance.updateSwitches.gateway || governance.updateSwitches.app
   if (entry.id === KIRO_SIGN_IN_SETTING_ID) return governance.kiroSignInOffered !== false
-  if (entry.id === ENABLE_REMOTE_CREWS_SETTING_ID) return governance.remoteCrewsEnabled !== true
   if (entry.id === AUTO_CONNECT_CREWS_SETTING_ID) return governance.remoteCrewsEnabled !== false
   if (entry.configKey === CHANNELS_SWITCH_KEY) return governance.channelsOn === true
   if (entry.id === REMOTE_CONTROL_SETTING_ID) return governance.remoteControlShown === true
@@ -415,7 +416,9 @@ export function scoreSettingEntry(
   opts: { includeTab?: boolean } = {},
 ): SettingEntryScore | null {
   const localizedLabel = localizedSettingLabel(entry)
-  const kws = SETTINGS_KEYWORDS[entry.id]
+  const kws = FORMER_NAME_KEYS[entry.id]
+    ? [...(SETTINGS_KEYWORDS[entry.id] ?? []), i18nT(FORMER_NAME_KEYS[entry.id])]
+    : SETTINGS_KEYWORDS[entry.id]
 
   const localizedLabelMatch = fuzzyMatch(query, localizedLabel)
   const labelScore = Math.max(

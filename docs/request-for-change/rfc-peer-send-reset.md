@@ -1,5 +1,6 @@
 ---
 title: Peer-sent reset -- a session sent work by another session may drop its own chat context
+summary: "Nothing yet. Verified at `cda68bf2b4`: `apply_session_directive_outcome` in `src/kiro_crew/dashboard/session_directive_apply.py` refuses `reset_conversation`, which `src/kiro_crew/directive_origin.py` lists in `USER_SURFACE_DIRECTIVES`, on any turn a person did not start, except a conductor's own self-armed wake (`_refuse_unvouched_wake_reset` in `session_directive_apply_slot.py`), so a turn delivered by `session_send` is refused. Not yet implemented; [#17493](https://github.com/kirodotdev/KiroCrew/pull/17493) was closed unmerged; tracked in [#17471](https://github.com/kirodotdev/KiroCrew/issues/17471). Acceptance requested from a maintainer."
 status: draft
 author: Pearcekieser, with kirocrew-worker
 created: 2026-10-09

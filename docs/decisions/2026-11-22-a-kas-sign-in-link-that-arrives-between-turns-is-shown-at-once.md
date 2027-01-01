@@ -1,5 +1,6 @@
 # A KAS sign-in link that arrives between turns is shown at once, and a server is named without its separators
 
+Summary: On KAS a consent link that reaches a dashboard chat between turns is drawn at once as the same Authorize banner, through the same pipeline; a server name also matches with its separators left out (`acmedocs` names `acme-docs`); the slot timeout is unchanged, the Sign in button moved to #40501 and the other ways to start a sign-in to #41147.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-22
 

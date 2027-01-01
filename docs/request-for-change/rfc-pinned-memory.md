@@ -1,5 +1,6 @@
 ---
 title: Pinned memory -- a chat pins existing memories, sent again after every compaction, and a starter chat pins them onto its workers
+summary: "Nothing on main. Answers [#46328](https://github.com/kirodotdev/KiroCrew/issues/46328). Sections 1-9 describe the open stack [#46364](https://github.com/kirodotdev/KiroCrew/pull/46364), [#46450](https://github.com/kirodotdev/KiroCrew/pull/46450), [#47044](https://github.com/kirodotdev/KiroCrew/pull/47044) and [#47068](https://github.com/kirodotdev/KiroCrew/pull/47068), read at `9eb15e0ec67`: a chat pins existing memories of its own store and the gateway sends them again after every compaction, behind `memory.pinned_memory` (on by default since the 2026-12-18 decision record). Section 10 (reading pins in a side-panel item) is in progress with no pull request; section 11 (a starter chat pins onto its workers) is proposed, not built."
 status: in-progress
 author: buluoray, with kirocrew-worker
 created: 2026-12-04

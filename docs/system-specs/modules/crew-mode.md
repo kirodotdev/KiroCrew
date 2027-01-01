@@ -83,7 +83,7 @@ which restates what a member's DM session carries in its context.
 | `src/kiro_crew/dashboard/agent_admin/` | Crew CRUD on `/api/agents` (`crew_records.py`, `crew_update.py`, `crew_removal.py`), the roster row serializer (`roster.py`), the Custom agents tab's detail, fork, publish and reset (`agent_detail.py`, `fork_publish.py`, `template_lineage.py`) and the default-agent write (`default_agent.py`) |
 | `src/kiro_crew/dashboard/handlers/agent_catalog.py` | Read-only `/api/agents/catalog` execution choices, with separate member and template namespaces, plus conductor mode's `crew_mode_agent` and `conductor_agents` |
 | `src/kiro_crew/crew_mode.py` | Conductor mode's facts: the configured conductor (`agent.crew_mode_agent`), the one conductor set (every conductor runs conductor mode, `conductor_agents`), the stamp that marks a chat as conductor mode, the known roots and the persisted lineage, which slot rows are conductor mode roots and which are their workers (`stamp_rows`), and the session list's view (`list_view`) |
-| `src/kiro_crew/dashboard/mate_user_actions.py` + `handlers/mate_terminal_run.py` + `dashboard/terminal_run_output.py` + `dashboard/terminal_run_wake.py` | What the user did with a Bot's card or Run in terminal command, as one queued `[User action]` line on that Bot's own thread, and what a run printed, to that thread or as context for a turn started in any other chat ("The user's answer reaches the Bot"); the route is `POST /api/chat/slots/{slot}/terminal-run` |
+| `src/kiro_crew/dashboard/mate_user_actions.py` + `handlers/mate_terminal_run.py` + `dashboard/terminal_run_output.py` + `dashboard/terminal_run_wake.py` + `dashboard/card_continuation.py` + `dashboard/gateway_wake.py` | What the user did with a Bot's card or Run in terminal command, as one queued `[User action]` line on that Bot's own thread, and what a run printed, to that thread or as context for a turn started in any other chat; in any other chat a card's outcome starts a turn too, and both such turns share one idle wait ("The user's answer reaches the Bot"); the route is `POST /api/chat/slots/{slot}/terminal-run` |
 | `src/kiro_crew/dashboard/handlers/crew_workers.py` | A conductor mode root's or a Bot thread's worker list (`GET /api/chat/slots/{slot}/crew-workers`), its timeline (`GET .../crew-timeline`) and the person's steer into one worker (`POST .../crew-workers/{worker}/steer`), owner only. The steer names its sender (the request's server-derived author; the owner gate admits a Shared Crew teammate too) on its row, its `steer_push` frame and its queue entry, which the drained row and `queue_pop` frame read, as a send from the worker's own composer does |
 | `src/kiro_crew/dashboard/handlers/crew_worker_status.py` | A worker's status in that list (approval, question card, running turn, idle, closed) and its side panel group, from real signals only |
 | `src/kiro_crew/crew_timeline.py` | The timeline's lanes, bars, marks, hand-offs and header, derived from recorded transcript rows only, and the named gaps it does not draw; a lane's credits are the per-turn usage store's for its slot since its first loaded row (`add_billed_credits`), so a turn that ended with no reply still counts |
@@ -1692,8 +1692,10 @@ keeps matching rows, returning the unfiltered result with `topic_matched: false`
 nothing matches. The card renders in the proposing chat as a row of the conversation, and
 only the owner's click applies it through the existing settings route, verified by the
 card hook. A secret's value is typed into the card and never passes through the agent.
-Card outcomes reach the agent's next turn as a `[CHANGE CARD RESULTS]` block that never
-starts a turn. A turn that starts while a card of its slot is still open (an automation
+Card outcomes reach the agent's next turn as a `[CHANGE CARD RESULTS]` block. In any chat
+but a Bot's own thread a person's Apply, failed Apply or Undo starts that turn once the
+chat is idle ([learn-cron-dashboard](learn-cron-dashboard.md), "A card's outcome continues
+the asking chat"). A turn that starts while a card of its slot is still open (an automation
 turn right after the card reply) gets the block with a line saying so and naming
 `get_change_status`, because a press during that turn reaches neither the block nor the
 model it runs on; a card raised in a Bot's own thread also starts one `[User action]`
@@ -2044,7 +2046,12 @@ Until that turn is handed back, whatever starts or queues without a person (a lo
 finished terminal command, another chat's or an app's message, a job's or a sub-agent's
 report) waits behind it and then runs once, in order. All of them ask one question,
 `crew_pause.holds_automatic` (`holds_queue` for a queue). A person's own words run first,
-and carry the thread on in place of a Continue. The pause also cancels a retry the stopped
+and carry the thread on in place of a Continue. A session
+whose turn or job the pause stopped is then told so in that message's prompt: one line says
+the pause cut its last turn and background commands, and to answer and then carry on unless
+the message changes that (`dashboard/pause_cut_note.py`). The line is added only when the
+message starts a turn, stays owed while the model has not read it, and a person's Stop takes
+it back. The pause also cancels a retry the stopped
 turn had queued for itself, so the turn is continued in its place, by Resume all and by the
 member's own Continue (`handlers/crew_pause.py::continues_first`), which runs it before what
 queued without a person, as Resume all does. A person's Stop ends what is owed, before,
@@ -4515,7 +4522,7 @@ view: a stage opened for another of its sessions closes the older one.
   `member_goals.HEARTBEAT_INTERVALS` (10, 30, 60, 120, 240 minutes; anything
   else is refused `invalid_interval`, and a stored value outside the list reads
   as 60), and its one schedule (`goal-heartbeat:<slug>`, removed with the
-  Bot by `crew_removal._remove_goal_check_ins` like the others) runs on the
+  Bot like the others) runs on the
   clock's marks (`goal_reminder.cron_expr_for`: `*/10 * * * *`, `*/30 * * * *`,
   `0 * * * *`, `0 */2 * * *`, `0 */4 * * *`), never at the shared time of day. Its active
   hours (`member_goals_hours.active_hours`), `active_from` (a whole hour, 0-23)
@@ -4696,9 +4703,15 @@ scrubs every reading the record holds. The goal
 and key-results compare-and-sets accept the scrubbed form the page was shown as
 `expected`, and a saved string that is exactly the scrubbed form of the stored one
 keeps the stored text (`member_goals.keep_unscrubbed`), so saving one milestone
-never replaces another's real text with redaction placeholders. Deleting a Bot removes its check-in schedules
-(`crew_removal._remove_goal_check_ins`) unless another live crew still derives
-the slug; the goal record stays, like the rules file. The other schedules that wake the
+never replaces another's real text with redaction placeholders. With a cron store, when each step works
+and no other live crew derives the slug, deleting a Bot removes those of its check-in schedules
+that the delete's listing of the store holds
+(`crew_removal._remove_goal_check_ins`, or for the route's delete the step inside
+`crew_removal._delete_crew_member` described below). A check-in or another schedule of the
+deleted Bot can stay after a delete, for one when the cron store is busy for the whole delete; see
+`_remove_slug_things` inside `crew_removal._delete_crew_member`, `crew_removal._remove_goal_check_ins`
+and `member_schedules.pause_member_schedules`. The goal record stays,
+like the rules file. The other schedules that wake the
 Bot (`bot_pause.runs_as_bot_alone`, so a Crew API schedule that stores only its name too) are
 paused and kept (`member_schedules.pause_member_schedules`, by the same rule about the
 slug): every run would fail. One that selects no Bot and whose name is also an agent the
@@ -4706,12 +4719,26 @@ person or its project has installed, readable now and no Bot's private copy, run
 stays on (`member_schedules._runs_without_the_bot`), as a schedule made for a Bot of the older
 agent sync does; a Crew API schedule must also pass the judgement each of its runs starts
 with. The deleted Bot's own file, which stays in `mates/agents`, never counts. A reminder, a
-script, a command and an app's schedule run no turn of the Bot and stay on. One that cannot be paused does not keep the others on. Every removal of a Bot
-runs both through `crew_removal._remove_member_leftovers`: the route,
-`kirocrew agent delete`, the `POST /api/agents/sync` prune of a package Bot
-whose spec is gone, the startup prune of never-chatted generated mates, and an
-app retiring a Bot of its own (`ctx.members.retire`), which runs the route's own
-delete (`crew_removal._delete_crew_member`) armed with the Bot's `member_id`.
+script, a command and an app's schedule run no turn of the Bot and stay on. One that cannot be paused does not keep the others on. Which code runs
+the two steps depends on who removes the Bot. `kirocrew agent delete`, the
+`POST /api/agents/sync` prune of a package Bot whose spec is gone and the startup prune of
+never-chatted generated mates run both through `crew_removal._remove_member_leftovers`.
+The route (`DELETE /api/agents/{name}`) and an app retiring a Bot of its own
+(`ctx.members.retire`, which runs the route's own delete armed with the Bot's `member_id`)
+run both in `crew_removal._delete_crew_member`. With a cron store, when each step works and
+no other live crew derives the slug, the worker that removes the record lists the store and
+removes the Bot's check-in schedules that listing holds
+before it gives `memory_store_namespace_lock` back: a `kirocrew agent create` in another process
+commits its record under that lock (`memory_stores.persist_member_config`), so it cannot
+land between the record's removal and the removal of the schedules. With a cron store, when
+that listing worked, the route's delete hands the ids the listing held (`only=`) to a
+`pause_member_schedules` call it makes after the lock is given back, so that pause turns off no
+schedule whose id is not among them: one made later may belong to
+a Bot made since on the same slug. With a cron store, the route's delete hands no ids
+(`only=None`) to a pause call it makes when that listing was not made or did not work,
+so that pause leaves no schedule out by its id. The route's delete hands no cron store to a
+`_remove_member_leftovers` call it makes, so that teardown runs neither the check-in removal nor
+the pause. With no cron store, no delete runs either step.
 
 Since such a Bot has a goal and no description, the Profile card's About
 shows its first goal, marked **From the goal**, while the description is
@@ -7316,6 +7343,14 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   status stays `failed`). Expiry, a closed
   conversation's retirement and hiding a finished card are not the user's answer and
   say nothing.
+- **Every other chat continues by itself.** A card raised anywhere but a Bot's own
+  thread (a plain chat, a conductor chat, a chat linked to a channel thread, a Bot's
+  worker) gets no note: its Apply, failed Apply and Undo start one gateway turn there
+  once it is idle (`dashboard/card_continuation.py`, the `[Change card result]`
+  envelope), and its Decline starts none. That turn and the one a finished terminal
+  command starts share their idle wait (`dashboard/gateway_wake.py`). See
+  [learn-cron-dashboard](learn-cron-dashboard.md), "A card's outcome continues the
+  asking chat".
 - **One note per answer.** An apply whose route already wakes the Bot marks the
   request `mate_user_actions.REQ_CARD_OWN_WAKE` and sends no second note: the
   milestones card's `schedule_milestones_nudge`, the page offer's write-and-apply
@@ -7705,8 +7740,10 @@ An apply that copies a gateway-routed server (the rewriter's own rule over
 `mcp_gateway.stub_servers`) writes the file inside the gateway's overlay refresh,
 as the capabilities change card's save does
 ([mcp](../../architecture/mcp.md#bot-overlays)), and reloads the workers the same
-way; when the refresh does not publish that server's stub, it answers
-`gateway_restart_required: true`.
+way; when the refresh does not publish that server's stub, it restarts the MCP
+broker alone on the saved settings (a Share press's restart: open chats keep their
+conversations), and it answers `gateway_restart_required: true` only when that
+restart does not bring the server up either.
 Other refusals: `not_a_mate_file`,
 `template_unreadable`, `template_required`, `revision_required`,
 `invalid_spec`, `413 spec_too_large` when the file would grow past what the
@@ -8422,7 +8459,7 @@ reads `worker_spec` for that case) say which of those decided it. The panel's Bo
 shows each Bot's own pick (`pins`, `crewmate_harness.crewmate_pins`: owner only, and an
 unknown spelling leaves as `unknown`) and offers `harnesses`
 (`crewmate_harness.crewmate_harnesses`), less the ones known not to start here;
-`inherits_kas` says which Bots "Use default" keeps on KAS, pinned ones too; a pick there is the same
+`inherits_kas` says which Bots "Default" keeps on KAS, pinned ones too; a pick there is the same
 `PUT /api/agents/{name}` the Bot's own Settings page sends, with the harness alone: the
 gateway judges the stored `model` and `worker_model` on the new harness, on evidence it
 reads first, and the panel clears one only on `invalid_model` or `invalid_worker_model`.
@@ -9036,6 +9073,8 @@ above each one says so. Tests: `test/test_worker_guidance.py`.
 | `test/test_mate_user_actions.py` | A card's Apply, Decline, Undo and failed Apply each queue one line on the Bot thread that raised it, a replay none; a card answer that `[CHANGE CARD RESULTS]` reports is one line pointing at that block and never restates the card, and only a refused Undo or a repeated failed Apply names it; an apply that woke on its own (`REQ_CARD_OWN_WAKE`) sends no second note; a goal card's Apply and Undo send none; a milestones card's Decline sends none; a card in the main assistant's chat tells nobody; Run in terminal ran, copied and failed reach only the owning Bot thread; queued lines go out as one idle turn and wait out a busy one |
 | `test/test_terminal_bash_end_mark.py` | The table in "When a run has ended", fed through the real transport: which run our mark ends, with which exit code and output, and what falls back to the prompt; a mark split over two reads, another id or another tool's mark, output past the scrollback, typing after and into a run, Ctrl-Z. Then this host's real Bash through the real route: each kind of command, `$?`, `$_`, `PIPESTATUS`, history and environment under `set -u`, `set -a`, `set -x`, an odd `IFS`, traps and profile additions, a wrapping tool, and a lost hook |
 | `test/test_terminal_run_output.py` | A run's output is cleaned (escapes, carriage returns, the echo, a two-line prompt with a clock, an erase-to-end-of-line redraw, the next prompt; output that ends like the command or looks like one prompt line is kept), scrubbed before the cut, and a key body without its header is dropped while commit ids stay; an exit mark inside the output is not the run's status; a line above the first prompt costs no output; output equal to the prompt is kept (bash's too) and a `cd` leaves only its changed line; the tab notes the paste-off mark as it records output; the first key typed after the command ends the read (the terminal's own replies do not), an unmarked builtin is not reported finished, a builtin waiting for input is not done, the terminal source keeps the per-source context limit, every line of a multi-line block keeps its output, and a zsh run waits for its line editor to take the command, cut to 200 lines and 16 KB, and its exit code read from OSC 133; the line says exit 0, non-zero, still running or no code, scrubs a secret and keeps injection text inside its fence; a Bot thread and a Bot's conductor chat hear it as their line, and a plain chat, a conductor mode root, a folder's conductor and a worker get it as context and a turn is scheduled, and a full queue says so in a notice; a run past the wait is queued with no turn and its end delivered once; a run that was typed into is delivered when it ends; a copied, failed or unreadable run says so in the chat; a tab closed mid-run starts no turn; another chat's tab is not read, a tab is read once; a chat opened again under the same key gets nothing; a tab closed mid-run is not reported finished; a child too quick for a poll ends on the prompt drawn again; typing at the returned prompt keeps the run done; a long first line whose mark the scrollback lost keeps its tail; a teammate and an app token are refused |
+| `test/test_gateway_wake.py` | The idle wait both gateway turns share, on a real slot: an idle chat starts at once, a running turn, a queued message, an open approval and a Pause are waited for, one wake per kind and chat, none once no longer needed, a held wake says so and starts nothing, a closed or replaced chat and a stopping gateway start nothing, and a failing look ends the wake so the next call starts again |
+| `test/test_card_continuation.py` | A card's Apply, failed Apply and Undo start one gateway turn in the chat that asked once it is idle, with the results in its model message and no person's request; a Decline, a turn that heard the results first, a Stop after the outcome (the chat's or its linked thread's), a spent limit, a closed or replaced chat and a stopping gateway start none; cards answered together share one turn; a Bot's own thread keeps its note; a linked chat answers in its thread |
 | `test/test_terminal_run_wake.py` | On a real slot, an ended run starts one turn holding its output, as the gateway's own words; runs that end together or mid-turn share it; a message sent or queued first takes the output and no turn follows; an open approval is waited for; a Stop, a spent limit, a closed or replaced chat and a stopping gateway start none |
 | `test/test_mate_thread_wakes.py` | A worker's turn end wakes its Bot once; no wake for a session the Bot did not create or that this process did not witness; a busy thread gets one report (the latest, with the turn count) after its turn ends; a held report waits for the thread's next turn end; the excerpt's end marker cannot be forged; only the creator's send witnesses the link; a quiet worker end (`nothing_to_do`, no text) reports nothing and leaves a pending report as it was, while an empty reply without it or a reply with text still reports; every top-level turn end reaches the wake path with its quiet-end fact; after a person's dashboard Stop nothing held or newly arrived (a report, a user action, an app wake, a rebind or kept notice) starts a turn until the next turn that starts in the thread ends, an app token's Stop holds nothing, the turn that ends the hold delivers what was held at its end with no turn-end note of its own (a depth-1 turn's), and through real `_run_chat` turns (`turn_harness`) a synthetic recovery turn and a replay leave the hold while a person's message and a saved prompt's depth-1 turn (`/prompts get`) each end it |
 | `test/test_worker_report_usage_limit.py` | Through real `_run_chat` turns (`wake_scenario.py`), a report wake a spent usage limit refused leaves every report owed, repeats no wake at once, and delivers them all after the reset on a person's message or the card's Resume, while a clean, a server-error and a dead-process wake lose nothing; a report waits only while the limit row's reset is ahead, and for 20 minutes when the row names none or one already past; a wake refused with no reset ahead starts no turn by itself and sets no timer, also with an app's wake behind it, and the next report after those 20 minutes delivers it; a turn past the limit delivers at once, and a reset ahead starts no timer, also when a close is refused; the scenario refuses to run when a link in its folders leads out of them; a limit that lands while the flush reads the Dashboard line still holds the report; a limit hold the Bot's own chat does not show keeps no report; a newer report from the same worker is the one owed again, and an older one refused late never follows it; a queued message that meets the limit first keeps the report held; app refs behind a held report wait with it, through the reset and a flush nobody asked for, until the next ask after the hold, and none goes into the limit; a report sent again names the sign-in the refused wake was the first to name, and not one an earlier wake delivered; a wake that ends quietly after an older limit reset is not sent again, nor are reports the Bot began to answer before the limit, while a gateway notice, a workflow or sub-agent completion row or an empty reply is no answer; a refused wake is owed again when a full window drops its oldest row or the row it started after is gone; a message sent right after the limit row does not lose the reports, even when the row the wake started after is gone by then; a closed chat whose turn ends late leaves the reports of the chat opened again under its key alone, and a report a limit refused it reaches that chat; a turn that only ran a tool ends the hold; a chat opened again tells the Bot every turn end of a worker report it takes over; a completion row after the limit row neither hides it nor lets a wake start, while one a person pastes moves the chat on; reports stay owed when the retry of a wake that met a server error meets the limit, and are sent once when a retry gets through, when the process died, or when both happen; a thread with a new report reads nothing on the loop: its ask reads the tail the thread was rebuilt with, and its flush reads the rest off the loop before the limit check |

@@ -26,15 +26,18 @@
 // Stop in reach until a later attempt says otherwise.
 
 const STOP_PATH = "/api/computer-use/desktop-agent/stop";
-/** A stop. One sent again says that it was pressed *at*, by this computer's clock: what was asked
- *  for later is not stopped, and what was drawn later stays, however late it arrives. *lost*: the panel is gone and nobody
- *  pressed, so the run ends and what is drawn stays. *drawn*: the run is over, and only what was
+/** A stop. It says when it was pressed (*at*), by this computer's clock: what was asked for since
+ *  is not stopped. *fresh*: it is the press itself, sent at once, so all that is drawn goes, and it can
+ *  be the person's second press, which ends the turn the hard way. One that goes out later can not,
+ *  and what was drawn since stays. *lost*: the panel is gone and
+ *  nobody pressed, so the run ends and what is drawn stays. *drawn*: the run is over, and only what was
  *  drawn until then goes. */
-function stopPath({ at, lost = false, drawn = false }) {
+function stopPath({ at, fresh = false, lost = false, drawn = false }) {
   const query = new URLSearchParams();
   if (lost) query.set("lost", "1");
   if (drawn) query.set("drawn", "1");
   if (at) query.set("pressed", String(Math.round(at)));
+  if (fresh) query.set("fresh", "1");
   return query.size ? `${STOP_PATH}?${query}` : STOP_PATH;
 }
 const STATE_PATH = "/api/computer-use/desktop-agent";
@@ -65,6 +68,11 @@ const GOING = Object.freeze(["running", "paused"]);
 function runNotGoing(body) {
   const run = body && typeof body === "object" ? body.run : null;
   return Boolean(run) && typeof run === "object" && NOT_GOING.includes(run.state) && run.helpers !== true;
+}
+
+/** Whether a request of the person's waits for its turn, which it takes by itself. Pure. */
+function requestWaits(body) {
+  return Boolean(body) && typeof body === "object" && body.waiting > 0;
 }
 
 /**
@@ -170,28 +178,29 @@ function createRunStopper({
   }
 
   /**
-   * Stop the run. Resolves `true` once the run is known not to be going: the
-   * stop answered with a run that is not going, or, when the stop failed, a
+   * Stop the run, and every request that waits. Resolves `true` once the run is known not to be
+   * going and none waits: the stop answered so, or, when it failed, a
    * read of the state says so. `false` otherwise. Never rejects. *mayHaveEnded*: a
    * stop tried again later, which goes out only for a run that is known to be going. *lost*:
-   * the panel is gone, and it is not the person who stops. *at*: when that was, which only a stop
-   * tried again says: the first one stops whatever goes on. *onHeard*: called once the gateway
+   * the panel is gone, and it is not the person who stops. *at*, *fresh*: as for `stopPath`.
+   * Without a time it stops whatever goes on. *onHeard*: called once the gateway
    * answered the stop itself.
    */
-  async function stop({ mayHaveEnded = false, lost = false, at = 0, onHeard = () => {} } = {}) {
-    const path = stopPath({ at: mayHaveEnded ? at : 0, lost });
+  async function stop({ mayHaveEnded = false, lost = false, at = 0, fresh = false, onHeard = () => {} } = {}) {
+    const over = (state) => runNotGoing(state) && !requestWaits(state);
+    const path = stopPath({ at, fresh, lost });
     if (mayHaveEnded) {
       const state = await readState();
-      if (runNotGoing(state)) return true;
+      if (over(state)) return true;
       // Unread or unknown: the chat may be in a newer turn, so nothing is stopped yet.
-      if (!GOING.includes(state?.run?.state)) return false;
+      if (!GOING.includes(state?.run?.state) && !requestWaits(state)) return false;
     }
     // One press is one stop: the gateway takes a second for the person's second press, which
     // ends the turn the hard way. So only a stop that was refused is sent again.
     const state = await post(path);
     if (state) onHeard();
-    if (runNotGoing(state)) return true;
-    return runNotGoing(await call("GET", STATE_PATH));
+    if (over(state)) return true;
+    return over(await call("GET", STATE_PATH));
   }
 
   /** The `State` a stop answered, by the session, or signed in anew when that was refused. */

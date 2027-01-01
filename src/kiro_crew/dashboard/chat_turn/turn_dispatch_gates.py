@@ -158,6 +158,7 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
         _asked, skill_context = _detach_appended_context(_asked, expanded_message)
         _request_prefix_context += skill_context
         turn._request_prefix_context = _request_prefix_context
+        turn.skill_expanded = bool(_n_skills)
         if _n_skills:
             sel().log_tool_invocation(
                 session_key=session_key,
@@ -988,6 +989,11 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
             owed = True  # end it, as the hold says; Continue still reaches it
             logger.warning("crew pause: could not record the turn owed to %s", slot.key)
         ends = owed or crew_pause.holds_slot(slot) or _stop_pressed(turn)
+        if ends:
+            # Also a turn that got here after Resume all read what the pause stopped.
+            from kiro_crew.dashboard import pause_cut_note
+
+            pause_cut_note.mark(slot)
         if ends and turn._agent_started:
             # The engine already runs it (the end of a job, one that the pause stopped
             # included), so ending it here would let it work through the pause: its
@@ -1171,10 +1177,11 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
             if not turn._this_turn_is_clear:
                 stop_report_hold.release(turn.state, slot)
         if _persons_message:
-            from kiro_crew.dashboard import terminal_run_wake
+            from kiro_crew.dashboard import browser_continue, terminal_run_wake
 
             # A turn the gateway or an agent started leaves this hold in place.
             terminal_run_wake.release(turn.state, slot)
+            browser_continue.forget(slot.key)  # their message is the turn
             # A person's message starts a new run, timed from this turn's own
             # start, so work an earlier run waited on that then ended with no turn
             # (a loop switched off, a failed activity probe, a cancelled child)

@@ -254,7 +254,7 @@ async def test_a_loop_job_is_no_schedule_of_the_chat(
         return "dashboard:tab-1"
 
     monkeypatch.setattr(chat_wakes, "session_key_of", session_key)
-    monkeypatch.setattr(chat_wakes, "governance_refusal", lambda *_a: None)
+    monkeypatch.setattr(chat_wakes, "governance_refusal", lambda *_a, **_k: None)
     wakes = await _started()
     try:
         job_id = await _loop(wakes)
@@ -1378,3 +1378,45 @@ def test_its_turn_is_the_loops_own_cycle(monkeypatch: pytest.MonkeyPatch) -> Non
     runs.clear()
     deliver._start_loop_turn(state, slot, "p", nudge, untrusted=False, delivery="schq_j_2")
     assert "_card_origin" not in runs[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("loops_on", [False, True])
+@pytest.mark.parametrize("claim_on", [False, True])
+async def test_a_loops_wake_meets_no_schedule_policy_check_with_either_switch(
+    key: None,
+    home: Path,
+    host: Host,
+    chat: Chat,
+    monkeypatch: pytest.MonkeyPatch,
+    loops_on: bool,
+    claim_on: bool,
+) -> None:
+    """``channel_servers.loops_on_schedule`` and ``wake_policy_at_claim``, each on or off:
+    a loop's wake keeps the loop's own rules (its cycles, budget and host reads), so neither
+    its fire nor the Receiver's claim judges it against a schedule's policy."""
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.dashboard import dev_switches_at_start
+
+    cfg = KiroCrewConfig()
+    cfg.channel_servers.loops_on_schedule = loops_on
+    cfg.channel_servers.wake_policy_at_claim = claim_on
+    dev_switches_at_start.record(cfg)
+    judged: list[Any] = []
+
+    def refused(*args: Any, **kw: Any) -> str:
+        judged.append((args, kw))
+        return "Error: cron scheduling blocked by governance policy"
+
+    monkeypatch.setattr(chat_wakes, "governance_refusal", refused)
+    orch = _orch()
+    orch._cfg = cfg
+    wakes = build(orch, ENTRY)
+    await wakes.start()
+    try:
+        assert wakes.policy_at_claim is claim_on
+        job_id = await _loop(wakes)
+        await _wake(wakes, job_id, chat)
+        assert judged == [] and len(chat.taken) == 1
+    finally:
+        await wakes.stop()

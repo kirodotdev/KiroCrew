@@ -1,5 +1,6 @@
 # A cron run a deny rule refuses tells the owner, who can allow that rule for that job
 
+Summary: A cron run a turned-on deny rule refuses still refuses the call and tells the owner (bell, plus the job's channel) with the job, rule and command; for a rule a person may override, the job's Schedule entry offers Always allow for this job, Allow once and rerun now, and Dismiss, and lists allowed rules with Remove; owner only, audited, other jobs unaffected; floors, pins and self-guard rules are never offered.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-13
 

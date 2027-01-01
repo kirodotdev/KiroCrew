@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { screen, waitFor, within, act, fireEvent } from '@testing-library/react'
+import { screen, waitFor, within, act, fireEvent, createEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from './helpers'
 import SchedulePage from '../pages/SchedulePage'
@@ -47,6 +47,13 @@ vi.mock('../api/client', () => ({
 
 const rowOf = (name: string) => screen.getByText(name).closest('tr') as HTMLElement
 
+/** A click at a time of its own, so no test waits: `detail` is a mouse's click count, 0 for a key. */
+function pressAt(button: HTMLElement, ms: number, detail: number) {
+  const click = createEvent.click(button, { detail })
+  Object.defineProperty(click, 'timeStamp', { value: ms })
+  fireEvent(button, click)
+}
+
 /** A request the test answers itself, so the busy state can be read. */
 function held<T>() {
   let answer: (v: T) => void = () => {}
@@ -57,6 +64,40 @@ function held<T>() {
 describe('SchedulePage row Run, Cancel and Delete while busy', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+  })
+
+  it.each([['a double click', 1, 2], ['two quick Enters', 0, 0]])('runs the job once by %s, though Cancel stands there by the second press', async (_how, first, second) => {
+    const { api } = await import('../api/client')
+    const other = mkJob({ id: 'job-2', name: 'Weekly report' })
+    vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob(), other] })
+    vi.mocked(api).runCron.mockImplementation(async () => { vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob({ is_running: true }), other] }); return {} as never })
+    vi.mocked(api).cancelCron.mockResolvedValue({} as never)
+    renderWithProviders(<SchedulePage />)
+    await screen.findByText('Nightly report')
+    pressAt(within(rowOf('Nightly report')).getByRole('button', { name: 'Run' }), 1000, first)
+    const cancel = await within(rowOf('Nightly report')).findByRole('button', { name: 'Cancel' })
+    pressAt(cancel, 1400, second)
+    expect(api.runCron).toHaveBeenCalledTimes(1)
+    expect(api.cancelCron).not.toHaveBeenCalled()
+    expect(fireEvent.keyDown(cancel, { key: 'Enter', repeat: true })).toBe(false) // a held Enter does not click again
+    pressAt(cancel, 1900, first) // half a second later it is a new press
+    await waitFor(() => expect(api.cancelCron).toHaveBeenCalledTimes(1))
+    pressAt(within(rowOf('Weekly report')).getByRole('button', { name: 'Run' }), 2000, first) // another job's button
+    expect(vi.mocked(api).runCron.mock.calls).toEqual([['job-1'], ['job-2']])
+  })
+
+  it.each([['a click, then Enter', [1, 0]], ['Enter, a click, then Enter', [0, 1, 0]]])('takes each press as meant: %s', async (_how, presses) => {
+    const { api } = await import('../api/client')
+    const list = (is_running: boolean) => vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob({ is_running })] })
+    list(false)
+    vi.mocked(api).runCron.mockImplementation(async () => { list(true); return {} as never })
+    vi.mocked(api).cancelCron.mockImplementation(async () => { list(false); return {} as never })
+    renderWithProviders(<SchedulePage />)
+    await screen.findByText('Nightly report')
+    for (const [at, detail] of presses.entries()) {
+      pressAt(await within(rowOf('Nightly report')).findByRole('button', { name: at % 2 ? 'Cancel' : 'Run' }), 1000 + at * 150, detail)
+    }
+    await waitFor(() => expect([vi.mocked(api).runCron.mock.calls.length, vi.mocked(api).cancelCron.mock.calls.length]).toEqual([presses.length - 1, 1]))
   })
 
   it('keeps focus on Run, keeps its name, and ignores a second press', async () => {

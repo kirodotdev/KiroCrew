@@ -1,5 +1,6 @@
 # The launch form says above the size cards what a stopped crew still bills for
 
+Summary: The Remote Crew launch form says under the Size heading, above the size cards and in every Region, that a stopped crew still bills for its disk and any setup file kept in S3 until the crew is deleted; the billing box above Launch and the CLI price line are unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-22
 

@@ -63,6 +63,7 @@ import { deliveringHeld, redeliverPending } from '../../hooks/voiceTranscriptInb
 import type { ShownSpan } from '../../hooks/voiceTranscriptInbox'
 import { haptic } from '../../lib/haptic'
 import { clearDictated, isDictated, markDictated } from './dictationProvenance'
+import type { OwnDraft } from './ownDraft'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** How long the "dictation added" cue stays after a held transcript lands. */
@@ -118,6 +119,8 @@ export interface DictationWriteRun {
   value: string
   from: string | null
   words: string
+  /** A model rewrote some of the words, so they are not all the person's. */
+  polished?: boolean
 }
 
 export interface ComposerVoiceHost {
@@ -126,6 +129,8 @@ export interface ComposerVoiceHost {
   /** Live composer text, fresh every render. */
   inputRef: React.MutableRefObject<string>
   setInput: (value: string) => void
+  /** Where the words are noted as the person's own, for a composer that sends them so. */
+  own?: OwnDraft
   /**
    * Is THIS host's composer the one on screen for `target`? Defaults to
    * `target === sessionId`, which is exact for a per-slot composer. ChatPage
@@ -141,8 +146,9 @@ export interface ComposerVoiceHost {
    */
   deliverOffScreen?: (target: string, append: (base: string) => string) => string | void
   /** Streaming semantic endpointing judged the utterance complete: submit.
-   *  *nextBegan*: the endpoint came once the next utterance had begun. */
-  onAutoSubmit?: (nextBegan?: boolean) => void
+   *  *nextBegan*: the endpoint came once the next utterance had begun. *beganAt*:
+   *  when this one's sound began, where the recognizer told that. */
+  onAutoSubmit?: (nextBegan?: boolean, beganAt?: number) => void
   /** Own the document-wide push-to-talk key binding. Default false. */
   pushToTalk?: boolean
   /** No new capture may start (someone else holds this chat's typing lock).
@@ -210,18 +216,20 @@ interface ReleaseSubmit {
 }
 
 export function useComposerVoice(host: ComposerVoiceHost) {
-  const { sessionId, inputRef, setInput: hostSetInput } = host
+  const { sessionId, inputRef, setInput: hostSetInput, own } = host
   /** Dictation's run of writes into the composer this utterance
    *  (`DictationWriteRun`). Every dictation write goes through `setInput`
    *  below with the recognizer's *words* it carries, so a composer holding any
    *  other value than the run's last one was written by someone else since. */
   const writeRunRef = useRef<DictationWriteRun | null>(null)
-  const setInput = useCallback((value: string, words: string) => {
+  const setInput = useCallback((value: string, words: string, polished = false) => {
     const before = inputRef.current ?? ''
     const run = writeRunRef.current
-    writeRunRef.current = { value, from: run === null ? before : run.value === before ? run.from : null, words }
+    writeRunRef.current = { value, from: run === null ? before : run.value === before ? run.from : null, words, polished: polished || run?.polished }
+    if (polished) own?.drop()
+    else own?.edit(before, value)
     hostSetInput(value)
-  }, [hostSetInput, inputRef])
+  }, [hostSetInput, inputRef, own])
   const lastWrite = useCallback(() => writeRunRef.current, [])
   const instanceId = useId()
   /**
@@ -532,7 +540,7 @@ export function useComposerVoice(host: ComposerVoiceHost) {
           { caret: polishedEnd, replacementEnd: polishedEnd },
         )
         const caretTarget = mapped.start === mapped.end ? mapped.start : mapped
-        setInput(next, res.text)
+        setInput(next, res.text, true)
         voicePendingCaretRef.current = caretTarget
         voiceCaretRef.current = mapped
       })
@@ -663,13 +671,13 @@ export function useComposerVoice(host: ComposerVoiceHost) {
   }, [dispatchSpan, streamingCapture])
 
   // Semantic endpointing submits only an untouched, fully landed capture.
-  const onEndpoint = useCallback((nextBegan: boolean) => {
+  const onEndpoint = useCallback((nextBegan: boolean, beganAt?: number) => {
     const span = spanRef.current
     if (
       span.disarmed || span.appendDisarmed || span.stopped || span.composing
       || span.held || span.pending || userEditedRef.current
     ) return
-    onAutoSubmitRef.current?.(nextBegan)
+    onAutoSubmitRef.current?.(nextBegan, beganAt)
   }, [])
 
   // The composer reports one composition state for both editors. Dictation

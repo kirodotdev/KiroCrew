@@ -39,6 +39,8 @@ const PINNED: Record<string, Counts> = {
   'src/shell/appShell.tsx': { gesture: 0, announced: 1, keepTarget: 0, plain: 0, reason: 'the popout nav-intent supplier announces; a forwarded intent is not a gesture in this window, so it marks none' },
   'src/components/commandBar/CommandBarOverlayRootRows.tsx': { gesture: 2, announced: 2, keepTarget: 0, plain: 0, reason: 'attention row and recent row announce' },
   'src/components/commandBar/useCommandBarOverlayActivation.ts': { gesture: 0, announced: 0, keepTarget: 1, plain: 0, reason: 'create path keeps target on the create/fetch race' },
+  'src/components/workflows/kas/KasRunView.tsx': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: "a KAS run card's Open chat goes to the run's chat, which may since have been deleted" },
+  'src/cards/RestartCardRows.tsx': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'the link to the chat that asked for a restart card row announces' },
   'src/components/AgentSwitchNoticeBanner.tsx': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'the Open session button on a background follow-up run announces' },
   'src/components/ChatInput.tsx': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'mic-owner status-row click announces' },
   'src/components/ImportSessionItem.tsx': { gesture: 1, announced: 1, keepTarget: 1, plain: 0, reason: 'on upload the just-imported slot is new, so a 404 is a create/fetch race (#6309); the shell notice\'s later Open is a click, so it announces and is a gesture' },

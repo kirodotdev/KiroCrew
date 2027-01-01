@@ -7,9 +7,12 @@
  * schema that has not loaded yet all show NOTHING.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render } from '@testing-library/react'
-import { RestartRequiredBadge, SchemaRestartBadge, schemaRequiresRestart } from './RestartRequiredBadge'
+import { fireEvent, render, screen } from '@testing-library/react'
+import { PartRestartNote, RestartRequiredBadge, SchemaRestartBadge, partRestartFromRows, partRestartWords, schemaRequiresRestart } from './RestartRequiredBadge'
 import type { SchemaEntry } from './resolveSettingRef'
+import { i18next } from '../../i18n/all'
+import { i18nT } from '../../i18n/t'
+import zh from '../../i18n/locales/zh-CN.json'
 
 // The hook is mocked so the component needs no QueryClientProvider. `hookSchema`
 // stands in for the fetch result; a test flips it to exercise the loading case.
@@ -119,5 +122,91 @@ describe('<RestartRequiredBadge>', () => {
     } finally {
       hookError = null
     }
+  })
+})
+
+describe('a field that restarts one part alone', () => {
+  const PART_SCHEMA = new Map<string, SchemaEntry>([
+    [
+      'cron.max_workers',
+      {
+        path: 'cron.max_workers',
+        type: 'integer',
+        restartsComponent: 'cron_pool',
+      },
+    ],
+  ])
+
+  it('names the part and what restarting it interrupts, not a gateway restart', () => {
+    const { queryByTestId } = render(
+      <SchemaRestartBadge configKey="cron.max_workers" schemaIndex={PART_SCHEMA} />,
+    )
+    expect(queryByTestId('restart-required-badge')).toBeNull()
+    const badge = queryByTestId('restarts-part-badge')
+    expect(badge?.textContent).toBe('Changing this restarts the cron worker pool')
+    // Not on hover only: the one thing a user notices is text beside the badge, and
+    // the rest opens from a tip that Tab or a tap reaches.
+    expect(badge?.getAttribute('title')).toBeNull()
+    const consequence = queryByTestId('restarts-part-consequence')
+    expect(consequence?.textContent?.trim()).toBe(i18nT('components.restartRequiredBadge.parts.cron_pool.consequence'))
+    const tip = screen.getByRole('button', { name: i18nT('components.infoTip.more_information') })
+    fireEvent.focus(tip)
+    expect(screen.getByRole('tooltip').textContent).toBe(i18nT('components.restartRequiredBadge.parts.cron_pool.interrupts'))
+  })
+
+  it('says the shared MCP servers\' restart fails open tool calls and asks again for a sign-in held only in memory', () => {
+    const words = partRestartWords('mcp_broker')
+    expect(words?.consequence).toMatch(/tool calls .* fail/)
+    expect(words?.consequence).toMatch(/sign-in only in memory asks for it again/)
+  })
+
+  it('names a gateway-wide reach only when a preview row says so', () => {
+    const rows = [
+      { field: 'restarts_part', part: 'mcp_broker' },
+      { field: 'restart_interrupts', part: 'mcp_broker' },
+    ]
+    const narrow = partRestartFromRows(rows)
+    expect(narrow?.wide).toBe(false)
+    const wide = partRestartFromRows([...rows, { field: 'restart_scope', part: 'mcp_broker' }])
+    expect(wide?.wide).toBe(true)
+    render(<PartRestartNote words={wide!.words} wide testId="note" />)
+    expect(screen.getByTestId('note-scope').textContent).toBe(i18nT('components.restartRequiredBadge.gateway_wide'))
+    expect(partRestartFromRows([{ field: 'restarts_part', part: 'a_newer_part' }])).toBeNull()
+  })
+
+  it('words the part from the reader\'s catalog, not the backend\'s English', async () => {
+    await i18next.changeLanguage('zh-CN')
+    try {
+      const { queryByTestId } = render(
+        <SchemaRestartBadge configKey="cron.max_workers" schemaIndex={PART_SCHEMA} />,
+      )
+      expect(queryByTestId('restarts-part-badge')?.textContent).toBe(
+        zh.components.restartRequiredBadge.parts.cron_pool.label,
+      )
+    } finally {
+      await i18next.changeLanguage('en')
+    }
+  })
+
+  it('shows no hint for a part this bundle has no words for, rather than a wrong one', () => {
+    const unknown = new Map<string, SchemaEntry>([
+      ['x.y', { path: 'x.y', type: 'integer', restartsComponent: 'a_part_from_a_newer_backend' }],
+    ])
+    const { container } = render(<SchemaRestartBadge configKey="x.y" schemaIndex={unknown} />)
+    expect(container.textContent).toBe('')
+  })
+
+  it('has words for every part', () => {
+    for (const name of ['cron_pool', 'kas_engines', 'mcp_broker', 'mcp_subscriptions']) {
+      const words = partRestartWords(name)
+      expect(words?.label).toBeTruthy()
+      expect(words?.consequence).toBeTruthy()
+      expect(words?.interrupts).toBeTruthy()
+    }
+    expect(partRestartWords('toString')).toBeUndefined()
+  })
+
+  it('is not a restart-required field', () => {
+    expect(schemaRequiresRestart('cron.max_workers', PART_SCHEMA)).toBe(false)
   })
 })

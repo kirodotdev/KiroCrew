@@ -1,5 +1,6 @@
 # The Slack card's sign-in button says it opens the setting, and its steps name the Agent Harness tab
 
+Summary: The Slack card's button and the MCP Servers row's link read "Open Kiro Crew sign-in setting" and still open the Feature Previews switch; the steps say to make sure it is on and name Settings → Agent Harness by its shown label; a server Kiro Crew does not sign in is "listed in MCP Servers" and "handles its own sign-in".
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-24
 

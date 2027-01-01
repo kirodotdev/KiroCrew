@@ -4,7 +4,8 @@
  */
 import { describe, expect, it } from 'vitest'
 import type { ChatMessage, ToolActivity } from '../../types'
-import { computerToolNamed, desktopAgentFeed, isToolErrorOutput, stepFromRow, stepLabel } from './desktopAgentSteps'
+import { computerToolNamed, desktopAgentFeed, stepFromRow, stepLabel } from './desktopAgentSteps'
+import { isToolErrorOutput } from '../../utils/computerCallFailed'
 
 const tool = (title: string, meta: Record<string, unknown> = {}): ChatMessage =>
   ({ role: 'tool', content: `Tool: ${title}`, cls: 'msg msg-t', meta })
@@ -107,6 +108,18 @@ describe('stepFromRow', () => {
 })
 
 describe('desktopAgentFeed', () => {
+  const routine = (ts: string): ChatMessage => ({ role: 'notice', content: 'Routine: Notes', cls: 'msg msg-info', ts, meta: { routine: 'Notes' } })
+
+  it('reads only the newest run of a routine, which works in one chat each time', () => {
+    const before = [routine('09:00'), tool('computer_click', { tool_call_id: 'old', input: { app: 'Mail' } }), assistant('Written at nine.')]
+    const begun = desktopAgentFeed([...before, routine('10:00')])
+    expect(begun).toMatchObject({ steps: [], reply: '', routine: 'Notes' })
+    expect(begun.request).not.toBe(desktopAgentFeed(before).request)
+    const after = desktopAgentFeed([...before, routine('10:00'), assistant('Written at ten.'), user('and Mail')])
+    expect(after).toMatchObject({ steps: [], reply: '' })
+    expect(after).not.toHaveProperty('routine')
+  })
+
   it('reads only the request sent last, and its reply', () => {
     const feed = desktopAgentFeed([
       user('first'),
@@ -134,6 +147,12 @@ describe('desktopAgentFeed', () => {
     expect(desktopAgentFeed([user('hi'), assistant('Done. Next? [OPTION: Save | Discard]')]).reply).toBe('Done. Next?')
     // While it streams, a marker still being written shows no part of itself.
     expect(desktopAgentFeed([user('hi'), assistant('Pick one\n[OPTIONS: Ye', 'streaming')]).reply).toBe('Pick one')
+    for (const note of ['[ST', '[STEERING steer-398b', '[STEERING steer-398b: I did not repeat'])
+      expect(desktopAgentFeed([user('hi'), assistant(`Not added yet.\n\n${note}`, 'streaming')]).reply).toBe('Not added yet.')
+  })
+
+  it('a reply covers a credential that a steering note stood inside', () => {
+    expect(desktopAgentFeed([user('hi'), assistant('Use AKIAIOSF[STEERING steer-1a: ok]ODNN7EXAMPLE.')]).reply).toBe('Use [REDACTED].')
   })
 
   it('a reply that is only a marker offering choices has no words to show', () => {

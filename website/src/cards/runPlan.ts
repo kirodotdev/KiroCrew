@@ -6,6 +6,11 @@
  * record of these requests, read back afterwards; nothing here decides it.
  */
 import { errorCode, replayedCard, sendCardStep, type Card, type CardOp, type CardPlanStep } from '../api/cards'
+import { ApiError } from '../api/apiError'
+import { clearGatewayRestart, noteGatewayRestart } from '../lib/gatewayRestart'
+
+/** The step that restarts the gateway (a restart card's last). */
+const restartsGateway = (step: CardPlanStep) => step.method.toUpperCase() === 'POST' && step.path === '/api/restart'
 
 /** How often a `repeat` step is resent, and for how long at most. */
 export const REPEAT_POLL_MS = 2_000
@@ -85,11 +90,17 @@ export async function runCardPlan(card: Card, op: CardOp, opts: RunOptions = {})
   for (let i = opts.resume?.step ?? 0; i < steps.length; i++) {
     const step = steps[i]
     const deadline = Date.now() + (opts.deadlineMs ?? REPEAT_DEADLINE_MS)
+    // Noted before it is sent, as the socket can drop before it answers: the drop
+    // then reads as the restart this tab asked for, and the tab waits through it.
+    const restarts = restartsGateway(step)
+    if (restarts) noteGatewayRestart(Date.now(), { keepTab: true })
     for (;;) {
       let response: unknown
       try {
         response = await sendCardStep(card, op, i, { ...step, path: fillPath(step, responses) }, fillBody(step, inputs, responses))
       } catch (error) {
+        // A refusal restarts nothing; a dropped connection may be the restart itself.
+        if (restarts && error instanceof ApiError) clearGatewayRestart()
         // Another view's poll of this same step is in flight: a poll only reads,
         // so this view waits its turn instead of failing the press.
         if (step.repeat && errorCode(error) === 'card_busy' && Date.now() < deadline) {

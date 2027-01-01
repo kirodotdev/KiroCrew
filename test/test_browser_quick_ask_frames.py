@@ -721,7 +721,7 @@ async def test_frame_secrets_count_toward_the_screenshot_guard(tmp_path: Path) -
     assert (await ops.run_op("screenshot", {}, ctx))["ok"] is True
 
 
-async def test_an_object_document_refuses_the_screenshot_with_the_live_view_open(
+async def test_an_object_document_that_cannot_be_left_blank_refuses_with_the_live_view_open(
     tmp_path: Path,
 ) -> None:
     # The live view counts cross-origin frames inside, but nothing walks an

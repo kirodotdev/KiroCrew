@@ -7747,7 +7747,8 @@ card's own outcome and words: `decided`, `settled` (another person decided first
 `already_resolved`, `settledElsewhereLine`), `gone` (`isTerminalApprovalRefusal`) or
 `failed` with the card's sentence and the journaled error report. A pending approval
 whose slot carries `aws_first_use` (a first-use AWS card, whose account and role only the
-chat's own card shows, [security](security.md)) is `rejectOnly`: this form names the tool
+chat's own card shows, [security](security.md)) or `safety_flagged` (Kiro's safety check
+flagged the call) is `rejectOnly`: this form names the tool
 alone, so an approve of it sends nothing and resolves to `reject-only` with a sentence that
 sends the person to the chat, while its reject is sent as any other. The flag and the
 outcome ride level 8 with the hook, as `needsFullChat` does: the refusal is host code, so
@@ -8989,6 +8990,11 @@ escaped once with `urllib.parse.quote` (safe `/:@!$&'()*+,=`), so a backend that
 decodes once reads exactly that path. An app that does not opt in receives no principal header. A
 signer refusal returns 502 `proxy_principal_sign_failed` rather than forwarding
 an opted-in request without its claim.
+
+The backend that `kirocrew app init --backend` writes (`_BACKEND_TEMPLATE` in
+`apps/scaffold.py`) serves its sample route at `/api/status`, the target the proxy
+sends for `/apps/<app>/api/status`, and `/health` for the health probe. It compares
+the path without the query, so a query never changes which route answers.
 
 `apps/proxy_auth.py::verify_proxy_principal_claim` fails closed on every
 malformed field, an issue time outside 60 seconds, and a signature mismatch, and
@@ -19392,9 +19398,10 @@ Bot's name and the agent the session runs, the stricter verdict holding. Pinned 
 
 **Retire.** `retire(member_id)` deletes the app's own Bot through the dashboard delete's own
 steps (`crew_removal._delete_crew_member`, which `DELETE /api/agents/{name}` runs too): the
-record, its team membership, crew log and page offer under the namespace lock, then its
-avatar, goal check-ins, thread sessions, worktrees and private template copy, with its memory
-store kept as every delete keeps one. The thread teardown
+record, its team membership, crew log, page offer and, with a cron store, the goal check-ins
+of a slug no other live crew derives under the namespace lock, then its avatar, thread
+sessions, worktrees and private template copy, with its memory store kept as every delete
+keeps one. The thread teardown
 (`_destroy_member_thread_sessions`) ends every mapped session past the thread key's
 `.memory-` boundary, the app's turn session for the Bot among them, so a retire ends a turn
 the app is running on the Bot with no selector of its own. It is armed with the Bot's `member_id`,

@@ -663,7 +663,6 @@ class TestShippedScenarios:
         steps = " ".join(sc.steps)
         for key in ("transcript", "show_timestamps"):
             assert f'"{chat[key]}"' in steps, key
-        assert chat["display_time_on_each_message"] not in steps
         hovers = [s for s in sc.steps if "Move the mouse" in s]
         assert len(hovers) == 2
         for step in hovers:

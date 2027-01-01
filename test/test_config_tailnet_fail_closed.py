@@ -31,6 +31,7 @@ from kiro_crew.config.loader import (
     tailnet_identity_unknown,
 )
 from kiro_crew.config.resolution import observed_degraded_sections
+from kiro_crew.config.sections_tailnet import allowlist_read_whole
 from kiro_crew.dashboard import tailnet
 from kiro_crew.dashboard.tailnet import (
     TailnetTrust,
@@ -759,3 +760,30 @@ class TestHttpsPort:
         assert getattr(cfg, "https_port", None) == 443
         warned = [r for r in caplog.records if "dashboard.tailscale.https_port" in r.getMessage()]
         assert len(warned) == 1
+
+
+@pytest.mark.parametrize("trust_identity", [True, False])
+@pytest.mark.parametrize(
+    ("logins", "whole"),
+    [
+        ("alice@example.com", False),
+        (None, False),
+        (["alice@example.com", ""], False),
+        ([1], False),
+        (["alice@example.com"], True),
+        ([], True),
+    ],
+)
+def test_the_loaded_section_says_whether_its_allowlist_read_whole(
+    tmp_path: Path, trust_identity: bool, logins: object, whole: bool
+) -> None:
+    """Whatever ``trust_identity`` says, so a seed is never taken from a list that did not read."""
+    tailscale = {"enabled": True, "trust_identity": trust_identity, "allowed_logins": logins}
+    cfg = _loaded(tmp_path, {"tailscale": tailscale})
+    assert allowlist_read_whole(cfg.dashboard.tailscale) is whole
+
+
+def test_a_section_with_no_allowlist_reads_whole(tmp_path: Path) -> None:
+    assert allowlist_read_whole(
+        _loaded(tmp_path, {"tailscale": {"enabled": True}}).dashboard.tailscale
+    )

@@ -619,7 +619,7 @@ def test_gateway_wires_the_transport_into_the_dispatcher_before_connect(tmp_path
         _weixin_allowed_user_ids=["friend"],
         _approval_mode="auto",
         _cfg=_Cfg(),
-        sessions=object(),
+        sessions=SimpleNamespace(is_busy=lambda key: False),
         ctx_builder=_CtxBuilder(),
         dashboard_state=None,
     )

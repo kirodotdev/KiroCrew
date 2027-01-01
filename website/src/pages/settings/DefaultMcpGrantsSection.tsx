@@ -17,7 +17,6 @@ import { api } from '../../api/client'
 import { ApiError, apiErrorCode } from '../../api/apiError'
 import { useConfirm } from '../../components/ConfirmDialog'
 import ErrorNotice from '../../components/ErrorNotice'
-import InfoTip from '../../components/InfoTip'
 import { Btn } from '../../components/ui'
 import { SettingsCard, SettingsSection } from '../../components/settings'
 import { i18nT } from '../../i18n/t'
@@ -66,16 +65,10 @@ function stateLabel(state: SetState | undefined): string {
   return ''
 }
 
-function Row({ label, desc, state, testId }: { label: string; desc: string; state: SetState | undefined; testId: string }) {
+function Row({ label, state, testId }: { label: string; state: SetState | undefined; testId: string }) {
   return (
     <div className="flex flex-col gap-1 py-1.5 md:flex-row md:items-start md:justify-between md:gap-4">
-      <div className="min-w-0">
-        {/* What the set holds is the tip; the row shows its name and its state. */}
-        <div className="flex items-center gap-1.5 text-[13px] font-semibold text-text">
-          {label}
-          <InfoTip text={desc} placement="top" />
-        </div>
-      </div>
+      <div className="min-w-0 text-[13px] font-semibold text-text">{label}</div>
       <div className="text-[12px] text-muted md:shrink-0 md:max-w-[40%]" data-testid={testId}>
         {stateLabel(state)}
       </div>
@@ -149,7 +142,6 @@ export function DefaultMcpGrantsSection() {
         <div className="pb-2 text-[13px] text-muted">{i18nT('pages.settings.defaultMcpGrantsSection.intro')}</div>
         <Row
           label={i18nT('pages.settings.defaultMcpGrantsSection.dashboard_label')}
-          desc={i18nT('pages.settings.defaultMcpGrantsSection.dashboard_desc')}
           state={states[0]}
           testId="default-mcp-state-kirocrew-dashboard"
         />
@@ -173,7 +165,6 @@ export function DefaultMcpGrantsSection() {
         )}
         <Row
           label={i18nT('pages.settings.defaultMcpGrantsSection.debug_label')}
-          desc={i18nT('pages.settings.defaultMcpGrantsSection.debug_desc')}
           state={states[1]}
           testId="default-mcp-state-kirocrew-debug"
         />

@@ -21,7 +21,7 @@ const fx = vi.hoisted(() => ({
   cancelVoice: vi.fn(),
   cutUtterance: vi.fn(),
   disarmForSend: vi.fn(),
-  host: null as null | { inputRef: { current: string }; setInput: (v: string) => void; onAutoSubmit: () => void },
+  host: null as null | { inputRef: { current: string }; setInput: (v: string) => void; onAutoSubmit: (nextBegan?: boolean, beganAt?: number) => void },
   /** Ends or starts the fake's capture from outside, as the transport would. */
   setRecording: null as null | ((v: boolean) => void),
   stopSpeaking: vi.fn(),
@@ -36,6 +36,8 @@ const fx = vi.hoisted(() => ({
   voiceError: null as string | null,
   /** The stream's code for it (`useVoiceInput.errorCode`). */
   voiceErrorCode: '',
+  /** The microphone's level, 0 to 1. */
+  level: 0,
   /** Whether the window took the page's first size: true here, where nothing is
    *  laid out to measure; null leaves it to the page's own fit. */
   placed: true as boolean | null,
@@ -57,6 +59,10 @@ const fx = vi.hoisted(() => ({
   forwardToMain: vi.fn(),
   /** A release waits for its transcript, to send it (`sendWaits`). */
   sendWaits: false,
+  /** The panel opens its chat in the store, as it does in the app; else the chat is there. */
+  opensChat: false,
+  /** A model rewrote what the voice writes (`DictationWriteRun.polished`). */
+  polished: false,
 }))
 
 vi.mock('@radix-ui/react-dropdown-menu', async () => await import('./__mocks__/@radix-ui/react-dropdown-menu'))
@@ -70,7 +76,7 @@ vi.mock('../utils/filePopout', async importOriginal => ({
 vi.mock('../chat-core/composer/useComposerVoice', async () => {
   const React = await import('react')
   const { i18nT: t } = await import('../i18n/t')
-  type Host = { inputRef: { current: string }; setInput: (v: string) => void; onAutoSubmit: () => void }
+  type Host = { inputRef: { current: string }; setInput: (v: string) => void; onAutoSubmit: (nextBegan?: boolean, beganAt?: number) => void }
   return {
     useComposerVoice: (host: Host) => {
       const [recording, setRecording] = React.useState(false)
@@ -81,7 +87,7 @@ vi.mock('../chat-core/composer/useComposerVoice', async () => {
       // The voice's run of writes, as the real hook records it: a test's
       // `fx.host.setInput` is the voice writing the field, at its end, so the
       // recognizer's words a write carries are what follows the run's start.
-      const run = React.useRef<{ value: string; from: string | null; words: string } | null>(null)
+      const run = React.useRef<{ value: string; from: string | null; words: string; polished: boolean } | null>(null)
       fx.host = {
         ...host,
         setInput: (value: string) => {
@@ -89,7 +95,7 @@ vi.mock('../chat-core/composer/useComposerVoice', async () => {
           const last = run.current
           const from = last === null ? before : last.value === before ? last.from : null
           if (from !== null && !value.startsWith(from)) throw new Error(`the fake voice writes only at the field's end, not '${value}' over '${from}'`)
-          run.current = { value, from, words: from === null ? '' : value.slice(from.length).trim() }
+          run.current = { value, from, words: from === null ? '' : value.slice(from.length).trim(), polished: fx.polished }
           host.setInput(value)
         },
       }
@@ -126,7 +132,7 @@ vi.mock('../chat-core/composer/useComposerVoice', async () => {
         lastWrite,
         noteComposerValue: () => {},
         noteUserInput: () => {},
-        voice: { recording, transcribing: false, level: 0, partial: '', error: fx.voiceError ?? startError, errorCode: fx.voiceErrorCode, streamEnabled: fx.streaming },
+        voice: { recording, transcribing: false, level: fx.level, partial: '', error: fx.voiceError ?? startError, errorCode: fx.voiceErrorCode, streamEnabled: fx.streaming },
         voiceOwned: true,
         sttReady: fx.sttReady,
         sttKnown: fx.sttKnown,
@@ -141,9 +147,10 @@ vi.mock('../chat-core/transport/sendTurn', () => ({
   abortPendingSends: () => false,
   mintSendId: () => 'send-1',
 }))
-vi.mock('../hooks/useOwnSlotChat', () => ({
-  useOwnSlotChat: () => ({ showChat: true, failure: null, retry: () => {} }),
-}))
+vi.mock('../hooks/useOwnSlotChat', async importOriginal => {
+  const own = await importOriginal<typeof import('../hooks/useOwnSlotChat')>()
+  return { useOwnSlotChat: (opts: Parameters<typeof own.useOwnSlotChat>[0]) => (fx.opensChat ? own.useOwnSlotChat(opts) : { showChat: true, failure: null, retry: () => {} }) }
+})
 vi.mock('../components/chat-input/approval', async () => {
   const { useAppSelector } = await import('../store')
   const { selectSlotPendingApproval } = await import('../store/chatSlice')
@@ -198,6 +205,7 @@ export { fx }
 
 import { api } from '../api/client'
 import type { DesktopAgentState } from '../api/client/browserAndComputerUse'
+import { editField } from './editField'
 import { createTestStore, renderWithProviders } from './helpers'
 import { appendSlotMessage, selectSlotMessages } from '../store/chatSlice'
 import { i18nT } from '../i18n/t'
@@ -257,12 +265,16 @@ export function installBridge(mic: DesktopAgentMicStatus = 'granted', answerRepo
     onOpenField: vi.fn((cb: () => void) => { openField = cb; return () => {} }),
     reportState: vi.fn(answerReport),
     hidePanel: vi.fn(),
+    // The keys go to the window the person was in.
+    giveKeys: vi.fn(() => { windowKeys.here = false; window.dispatchEvent(new Event('blur')) }),
+    pressAgain: vi.fn(async () => true),
     getMicStatus: vi.fn(async () => mic),
     askMic: vi.fn(async () => ({ granted: true, error: '' })),
     onShellStop: vi.fn((cb: () => void) => { shellStop = cb; return () => {} }),
     // The page and its panel hook each listen.
     onPanelHidden: vi.fn((cb: () => void) => { const before = panelHidden; panelHidden = () => { before(); cb() }; return () => { panelHidden = before } }),
     onPanelShown: vi.fn((cb: () => void) => { const before = panelShown; panelShown = () => { before(); cb() }; return () => { panelShown = before } }),
+    isPanelShown: vi.fn(async () => true),
     // The page marks it as input, and the surface finds what it is on.
     onFirstClick: vi.fn((cb: FirstClick) => { const before = firstClick; firstClick = at => { before(at); cb(at) }; return () => { firstClick = before } }),
     onStopOtherVoice: vi.fn(() => () => {}),
@@ -284,7 +296,7 @@ export const SLOT = 'desktop-1'
 export const sendFailed = () => i18nT('desktopAgent.panel.send_failed')
 export const panel = () => screen.getByTestId('desktop-agent-panel')
 export const field = () => screen.getByTestId('desktop-agent-field') as HTMLInputElement
-export const type = (text: string) => fireEvent.change(field(), { target: { value: text } })
+export const type = (text: string) => editField(field(), text)
 export const enter = () => fireEvent.keyDown(field(), { key: 'Enter', code: 'Enter' })
 export const press = (init: KeyboardEventInit) => act(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })) })
 export const escape = () => press({ key: 'Escape', code: 'Escape' })
@@ -327,10 +339,12 @@ export function resetDesktopAgentPageCase() {
   fx.sttReady = true
   fx.sttKnown = true
   fx.streaming = true
+  fx.opensChat = false
   _resetSpoken()
   fx.sttReason = 'disabled'
   fx.sttNotice = null
   fx.voiceErrorCode = ''
+  fx.level = 0
   fx.voiceError = null
   fx.placed = true
   fx.held = false
@@ -341,6 +355,7 @@ export function resetDesktopAgentPageCase() {
   fx.setApprovalNotice.mockReset()
   fx.forwardToMain.mockReset()
   fx.sendWaits = false
+  fx.polished = false
   fx.startVoice.mockReset().mockImplementation(() => { calls.push('startVoice') })
   fx.stopVoice.mockReset()
   fx.cancelVoice.mockReset()
@@ -356,6 +371,7 @@ export function resetDesktopAgentPageCase() {
   vi.spyOn(api, 'pauseDesktopAgent').mockResolvedValue(state('paused'))
   vi.spyOn(api, 'resumeDesktopAgent').mockResolvedValue(state('running'))
   vi.spyOn(api, 'noteDesktopAgentPanelInput').mockResolvedValue({ ok: true })
+  vi.spyOn(api, 'desktopAgentPresses').mockResolvedValue(null)
   installBridge()
 }
 

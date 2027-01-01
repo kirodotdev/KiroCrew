@@ -293,9 +293,10 @@ _BASELINE_LOG_SITE_CENSUS: dict[str, int] = {
     "dashboard/state_parts/slot_turns.py": 1,
     "mcp_cron_vet.py": 1,
     # The pooled-backend daemon never composes a companion context. Its
-    # declared-temp warnings therefore use the baseline pass deliberately.
+    # declared-temp warnings therefore use the baseline pass deliberately: the
+    # backend's own and the daemon's spawn transaction (``daemon/spawn.py``).
     "mcp_gateway/backend.py": 3,
-    "mcp_gateway/gatewayd.py": 1,
+    "mcp_gateway/daemon/spawn.py": 1,
     "mcp_tools/knowledge.py": 2,
     "mcp_tools/messaging.py": 1,
     "mcp_tools/skills.py": 2,

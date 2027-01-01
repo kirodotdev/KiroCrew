@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from aiohttp.test_utils import make_mocked_request
@@ -90,11 +89,13 @@ def test_a_file_of_each_kind_gets_the_command_it_needs(
     _refuse(monkeypatch, record, lock)
     monkeypatch.setattr(ledger.os, "getuid", lambda: 7, raising=False)
     uid = {record: 0, lock: 7}
-    monkeypatch.setattr(
-        ledger.os,
-        "lstat",
-        lambda p, **k: SimpleNamespace(st_uid=uid[p]) if p in uid else real(p, **k),
-    )
+
+    def owned(path: Path, **kwargs: object) -> os.stat_result:
+        found = real(path, **kwargs)
+        # A whole answer: from Python 3.14 pathlib asks ``os.lstat`` for the mode too.
+        return os.stat_result((*found[:4], uid[path], *found[5:])) if path in uid else found
+
+    monkeypatch.setattr(ledger.os, "lstat", owned)
     quoted = ledger.shlex.quote
     command = f"sudo chown 7 {quoted(str(record))} && chmod u+rw {quoted(str(lock))}"
     assert f"`{command}`" in (ledger.blocked_record_files() or "")

@@ -9,6 +9,7 @@ import { useMemo, useRef } from 'react'
 import { store, type AppDispatch } from '../../store'
 import { setVoicePlaying, setVoicePreparing, setVoicePaused, setVoiceAudio, selectSlotMessages } from '../../store/chatSlice'
 import { api } from '../../api/client'
+import { cutSteeringNotes } from '../../app-sdk/protocol/steering'
 import { VoicePcmPlayer, voiceBoundary, voiceSentences, createVoiceRequestId } from '../../lib/voicePlayback'
 import { reportVoiceFailure } from '../../lib/voiceFailure'
 import { voiceSpeedMultiplier } from '../../lib/voiceSpeed'
@@ -262,7 +263,7 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
         onStart: () => noteAudible(spoken),
         // Speech the webview stopped short of its end: the reply was not
         // heard to its end either.
-        onCut: noteVoiceCut,
+        onCut: () => noteVoiceCut(true),
         onError: failCode => reportVoiceFailure({ slot, code: failCode }),
         rate: voiceSpeedMultiplier(speechRateRef.current),
         queue: entry.queue,
@@ -282,13 +283,13 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
     // Tears down all output and in-flight requests, leaving the playback
     // context (spoken requests, speech progress) intact.
     const silenceVoice = () => {
-      noteVoiceCut()
+      noteVoiceCut(true)
       voiceMutedRef.current = true
       voiceEpochRef.current++
       playAttemptRef.current++
-      // Any client-side fallback speech shares the one output channel, so Stop,
-      // a new manual request, and a new turn must silence it too.
-      stopClientSpeech()
+      // Any client-side fallback speech of a chat shares the one output channel, so Stop,
+      // a new manual request, and a new turn must silence it too. The live voice ends its own.
+      if (clientSpeakingRef.current) stopClientSpeech()
       clientSpeakingRef.current = false
       const stopped = interruptDuplex()
       for (const [requestId, slot] of voiceRequestsRef.current) {
@@ -440,7 +441,7 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
           if (epoch !== voiceEpochRef.current) return
           if (how !== 'tts') {
             lastAskedRef.current = { id: request_id, duplex: true }
-            if (how === 'cut') noteVoiceCut()
+            if (how === 'cut') noteVoiceCut(true)
             playback.onVoiceComplete({ slot, request_id })
             return
           }
@@ -480,13 +481,18 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
       }
     }
 
+    /** What of a reply is read aloud: its text without the steering notes, and while it
+     *  is `growing` without the one still arriving. A place in it stays one as it grows. */
+    const speechOf = (message: ChatMessage, growing: boolean) => cutSteeringNotes(message.content, growing).said
+
     const flushVoiceTail = (slot: string, message: ChatMessage) => {
       const progress = voiceProgressFor(slot, message)
       if (!progress) return
-      const remaining = message.content.slice(progress.spokenLen).trim()
+      const speech = speechOf(message, false)
+      const remaining = speech.slice(progress.spokenLen).trim()
       // Mark the whole message consumed so a later completion event cannot
       // reconsider or repeat a tail already queued for speech.
-      progress.spokenLen = message.content.length
+      progress.spokenLen = speech.length
       if (remaining) enqueueVoiceSynthesis(slot, remaining)
     }
 
@@ -590,7 +596,7 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
           const progress = voiceProgressFor(slot, streaming)
           if (!progress) return
           if (voiceMutedRef.current) return
-          const full = streaming.content
+          const full = speechOf(streaming, true)
           const lastBound = voiceBoundary(full, progress.spokenLen, speaksRepliesBySentence(slot))
           if (lastBound > progress.spokenLen) {
             const newText = full.slice(progress.spokenLen, lastBound).trim()

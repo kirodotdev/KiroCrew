@@ -1,5 +1,6 @@
 ---
 title: Per-person execution and roles - a shared Crew runs each person's work as that person
+summary: "Accepted 2026-11-01 by the maintainer Bolin Chen (@bolichen97), with the seven decisions in §12; the roles boundary change is recorded in `docs/decisions/2026-11-01-shared-crews-give-each-person-one-role.md`. Amended 2026-11-16 in R5 (a Connection grant issued to the Crew's own OAuth app is gateway-held) and R9 (a Bot's own wake needs the same consent as a cron job); §15 records it. Nothing built yet. Verified at `414641cc1a`: every ACP runtime starts in the gateway's own uid (`acp/launch.py`), Shared Crew has no roles and reports containment as `best_effort`, and an SSH-forwarded dashboard is always the local operator. With no `people_policy.json` the gateway behaves as it does today. Tracked in [#27006](https://github.com/kirodotdev/KiroCrew/issues/27006)."
 status: accepted
 author: bolichen
 created: 2026-11-01

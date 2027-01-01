@@ -184,6 +184,8 @@ class _MapBackedRefresh:
 
     Fails toward rebuilding rather than skipping: a token that could not be read is
     ``None``, which never compares equal, so an unreadable map pays a real re-read.
+    A map that cannot be read or parsed raises ``OSError``: it names no session, and an empty index
+    would make every mapped one reclaimable. ``move_to_trash`` then starts no batch.
 
     RESIDUAL: ``SessionMap`` defers its write by ``_FLUSH_DEBOUNCE_SECS`` and this
     reads the FILE, not the live in-process map, so a resume is invisible here for
@@ -206,7 +208,10 @@ class _MapBackedRefresh:
             return self._index
         # Deliberately without *state*: the running-session signal only LABELS a
         # refusal, and this index is used to widen refusals, never to explain them.
-        self._index = _build_index()
+        session_map = SessionMap()
+        if session_map.bindings_unknown():
+            raise OSError("the session map could not be read or parsed")
+        self._index = _build_index(session_map=session_map)
         self._token = token
         return self._index
 

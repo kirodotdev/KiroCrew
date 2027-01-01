@@ -16,6 +16,7 @@ import { renderWithProviders, createTestStore } from './helpers'
 import ChatInput from '../components/ChatInput'
 import { api, ApiError } from '../api/client'
 import { i18nT } from '../i18n/t'
+import backendPhrases from '../lib/backendPhrases.json'
 import { queryPendingApprovalAction } from '../pages/chat/composerFocus'
 import { sseSubagentPending, sseSubagentSpawn, sseSubagentTool } from '../store/chatSlice'
 import type { RootState } from '../store'
@@ -412,6 +413,47 @@ describe('ChatInput approval flow', () => {
     // No grantable command, so no command box: the tool's arguments show instead.
     expect(screen.queryByTestId('approval-command')).not.toBeInTheDocument()
     expect(screen.getByTestId('approval-input')).toHaveTextContent('#team')
+  })
+
+  it.each([
+    ['simplified', '', true], ['raw', '', false], ['raw, of a request the gateway could not verify', backendPhrases.unverifiedChildPrefix, false],
+  ] as const)('titles a Computer Use call by what it does and where, with the tool named under it: %s names', (_how, warning, simplified) => {
+    if (!simplified) {
+      localStorage.setItem('mc-chat-config', JSON.stringify({ simplifiedToolNames: false }))
+      onTestFinished(() => localStorage.removeItem('mc-chat-config'))
+    }
+    const state = stateWithApproval()
+    const msg = state.chat!.messages[1]
+    msg.content = `Tool: ${warning}@kirocrew-computer/computer_set_value`
+    msg.meta = { ...msg.meta, is_shell: '', is_read_only: '', tool_name: 'computer_set_value', mcp_server: 'kirocrew-computer', computer_control: 'Date', tool_input: '{"app":"TextEdit","element_index":4,"value":"3"}', full_command: undefined, base_command: undefined, trust_command_grantable: undefined, trust_base_grantable: undefined }
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
+    expect(screen.getByText(`${warning}Fill in "Date" in TextEdit`)).toBeInTheDocument()
+    expect(screen.queryByText('Computer set value')).not.toBeInTheDocument()
+    expect(screen.getByText('computer_set_value')).toBeInTheDocument()
+    expect(screen.getByTestId('approval-input')).toHaveTextContent('value')
+  })
+
+  it.each([['', 'Update the date', 'Fill in a field in TextEdit, button or field not named: Tidy up'], [backendPhrases.unverifiedChildPrefix, `${backendPhrases.unverifiedChildPrefix}Fill in a field in TextEdit, button or field not named: Tidy up`, 'Update the date']])(
+    'keeps a Computer Use call and the gateway\'s warning (%s) beside the agent\'s own words, the warning first', (warning, heading, under) => {
+      const state = stateWithApproval()
+      const msg = state.chat!.messages[1]
+      msg.content = `Tool: ${warning}Tidy up`
+      msg.meta = { ...msg.meta, is_shell: '', tool_name: 'computer_set_value', mcp_server: 'kirocrew-computer', tool_purpose: 'Update the date', tool_input: '{"app":"TextEdit","element_index":4,"value":"3"}', full_command: undefined, base_command: undefined }
+      renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
+      expect(screen.getByText(heading)).toBeInTheDocument()
+      expect(screen.getByTestId('approval-purpose')).toHaveTextContent(under)
+    })
+
+  it.each([['a command that is called like one', { is_shell: '1' }], ['a tool name that is no text', { is_shell: '', tool_name: 7 }]])('a card stands, with its own title, for %s', (_what, meta) => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ simplifiedToolNames: false }))
+    onTestFinished(() => localStorage.removeItem('mc-chat-config'))
+    const state = stateWithApproval()
+    const msg = state.chat!.messages[1]
+    msg.content = meta.is_shell ? 'mcp__kirocrew-computer__computer_list_apps' : 'Tidy up'
+    msg.meta = { ...msg.meta, tool_input: '', full_command: undefined, base_command: undefined, ...meta }
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
+    expect(screen.getByTestId('approval-card')).toHaveTextContent(msg.content!)
+    expect(screen.queryByText('Look at open apps')).not.toBeInTheDocument()
   })
 
   it('opens with a status pill where the lock was', async () => {

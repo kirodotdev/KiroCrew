@@ -1,5 +1,6 @@
 ---
 title: Agent-started turns — show a turn the agent starts between user turns as its own reply
+summary: "Phases 1 and 2 shipped ([#18285](https://github.com/kirodotdev/KiroCrew/pull/18285), [#25132](https://github.com/kirodotdev/KiroCrew/pull/25132), [#25133](https://github.com/kirodotdev/KiroCrew/pull/25133), [#29269](https://github.com/kirodotdev/KiroCrew/pull/29269)): `on_agent_turn` in `acp/client_transport.py` and `dashboard/chat_turn/agent_started.py`. Phase 3 is blocked and the \"started by the agent\" label is not built. Re-audited 2026-11-14 against `1d08e941b3`."
 status: partial
 author: iamwhatever
 created: 2026-10-08

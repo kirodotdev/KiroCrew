@@ -557,7 +557,11 @@ def _output_parts(update: dict[str, Any]) -> list[str]:
 
 
 def _build_tool_result_event(
-    update: dict[str, Any], cache_scope: str = "", *, duration_known: bool = True
+    update: dict[str, Any],
+    cache_scope: str = "",
+    *,
+    duration_known: bool = True,
+    output_dropped: bool = False,
 ) -> AcpEvent | None:
     """Build an ``EVENT_TOOL_RESULT`` from output or a terminal tool status.
 
@@ -574,6 +578,9 @@ def _build_tool_result_event(
     duration histogram closes the same registry entry its start opened.
     ``duration_known`` is False for a ``tool_call`` that is the call's start and
     its result at once: the call is closed with no duration sample.
+    ``output_dropped`` marks the reader's stand-in for a result it dropped as
+    oversize: its notice shows on the row and reaches hooks as cut output, with no
+    facts measured from it.
     """
     tool_use_id = update.get("toolCallId", "")
     if not tool_use_id:
@@ -615,6 +622,17 @@ def _build_tool_result_event(
             mcp_app_input=mcp_app_input,
         )
     joined = "\n".join(output_parts)
+    if output_dropped:
+        return AcpEvent(
+            kind=EVENT_TOOL_RESULT,
+            tool_call_id=tool_use_id,
+            tool_output=joined,
+            tool_facts=read_tool_call_facts(update),
+            hook_tool_output_cut=True,
+            tool_output_dropped=True,
+            tool_final=tool_status == "completed",
+            tool_status=tool_status,
+        )
     # The whole-output facts: precomputed off the loop for a large result
     # (``tool_output_facts``), computed here otherwise. The digest pair is
     # measured only when the crew log is on (``_measure_tool_output``).

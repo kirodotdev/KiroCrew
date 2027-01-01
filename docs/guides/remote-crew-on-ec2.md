@@ -33,8 +33,10 @@ registered in **Settings → Remote Crew**.
    port — see [the port gotcha](#porttunnel-mismatch-the-common-one)):
 
    ```bash
-   ssh -N -L 5476:localhost:5476 <user>@<ec2-host>
+   ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5476:127.0.0.1:5476 -L "[::1]:5476:127.0.0.1:5476" <user>@<ec2-host>
    ```
+
+   These commands reach a gateway on `127.0.0.1`. If it holds only `[::1]`, use the command `kirocrew doctor` prints on that host.
 
    Then open `http://localhost:5476`. Run `kirocrew token` on the box to mint the
    sign-in URL. (Full details, including a non-default port, in
@@ -195,7 +197,9 @@ property of the launch, not of whichever `kiro-cli login` happens to run:
   dashboard form offers the same choice. If `kiro-cli whoami` fails to run on the
   launching computer (it hangs, errors out, or the binary cannot be resolved), the
   identity is unknown and the launch refuses rather than guessing Builder ID — pass
-  one of those two forms. A computer with no kiro-cli at all has no sign-in to
+  one of those two forms. A computer signed in with a Work account is refused the
+  same way, because a new crew cannot sign in with one. A computer with no
+  kiro-cli at all has no sign-in to
   inherit and gets the Builder ID flow.
 - **Durable.** The target is stored with the launch job and used on every start
   *and* resume of the device flow, so a gateway restart or an expired device code
@@ -230,7 +234,7 @@ port:
 
 ```bash
 # service has KIROCREW_PORT=7777 → tunnel 7777, not 5476:
-ssh -N -L 7777:localhost:7777 <ec2-host>
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:7777:127.0.0.1:7777 -L "[::1]:7777:127.0.0.1:7777" <ec2-host>
 # then open http://localhost:7777
 ```
 

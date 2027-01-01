@@ -524,8 +524,10 @@ export default function DecisionTray() {
     if (allDoneTimer.current) { clearTimeout(allDoneTimer.current); allDoneTimer.current = null }
     setAllDone(false)
     setQuietExit(false)
-    // A tray whose last card was leaving keeps its room for the card that came.
+    // A tray whose last card was leaving keeps its room for the card that came, and is drawn in full
+    // again: here when that card has gone, in its own `finish` while it still leaves.
     reserve.current?.stay()
+    if (tray.current && !leavingIds.current.size) trayAtRest(tray.current)
   }, [cards.length])
 
   // Parts of cards no longer in the row are let go.

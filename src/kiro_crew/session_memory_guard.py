@@ -122,7 +122,7 @@ class ProcessView:
     #: an MCP server whose configured command is ``bash -c ...`` has the same shape
     #: and parent as the shell tool, but not its environment.
     is_shell_tool: Callable[[int], bool] = lambda _pid: False
-    #: The ACP session id a shell-tool root carries (``KIRO_SESSION_ID``), or None.
+    #: The ACP session id a shell-tool root carries (``KIRO_SESSION_ID``), empty or None.
     #: On a runtime several sessions share it names which of them started the tree.
     session_id: Callable[[int], str | None] = lambda _pid: None
     #: Whether runtime *pid*'s own cgroup scope uses more than its ``memory.high``.
@@ -157,7 +157,7 @@ class Candidate:
     #: ``(pid, start_id)`` leaf first, as ``terminate_pids_pinned`` takes them.
     targets: tuple[tuple[int, str], ...]
     members: tuple[Member, ...] = ()
-    #: The root's ``KIRO_SESSION_ID``, or None.
+    #: The root's ``KIRO_SESSION_ID``, empty or None.
     acp_session: str | None = None
     #: The runtime's scope was over its own ``memory.high`` when the tree was read.
     over_high: bool = False
@@ -194,6 +194,9 @@ class MemoryGuardState:
     seen: dict[int, Seen] = field(default_factory=dict)
     #: Kernel OOM reports still being told, held so the loop keeps them alive.
     oom_tasks: set[asyncio.Task[Any]] = field(default_factory=set)
+    #: Whether the last pass chose a tree or job to stop; None while one runs or
+    #: after one failed. The idle pressure recycle acts only on False.
+    last_found: bool | None = None
 
 
 def _safe_label(raw: bytes) -> str:
@@ -232,12 +235,14 @@ def _linux_pss_mb(pid: int) -> float:
 SHELL_TOOL_MARKERS = (b"KIRO_SESSION_ID=",)
 
 
-def _linux_environ(pid: int) -> list[bytes] | None:
+def _linux_environ(pid: int, proc: str = "/proc") -> list[bytes] | None:
     try:
-        with open(f"/proc/{pid}/environ", "rb") as handle:
-            return handle.read().split(b"\x00")
+        with open(f"{proc}/{pid}/environ", "rb") as handle:
+            raw = handle.read()
     except OSError:
         return None
+    # An exiting process has no memory left: its environment and argv both read as empty.
+    return raw.split(b"\x00") if raw or _pid_cmdline(pid, Path(proc)) else None
 
 
 def _linux_is_shell_tool(pid: int) -> bool:
@@ -245,12 +250,18 @@ def _linux_is_shell_tool(pid: int) -> bool:
     return any(item.startswith(SHELL_TOOL_MARKERS) for item in env)
 
 
-def _linux_session_id(pid: int) -> str | None:
-    for item in _linux_environ(pid) or []:
-        if item.startswith(SHELL_TOOL_MARKERS[0]):
-            value = item[len(SHELL_TOOL_MARKERS[0]) :].decode("ascii", errors="ignore")
-            return value or None
-    return None
+def linux_session_id(pid: int, proc: str = "/proc") -> str | None:
+    """The ``KIRO_SESSION_ID`` *pid* was exec'd with; None when its environment cannot be read.
+
+    Empty when it carries none. A second entry, or a value that is not ASCII, reads as a
+    text that is no session's id: a signal follows from it, so a doubt names no chat.
+    """
+    env = _linux_environ(pid, proc)
+    if env is None:
+        return None
+    marker = SHELL_TOOL_MARKERS[0]
+    ids = [item[len(marker) :] for item in env if item.startswith(marker)]
+    return b"\x00".join(ids).decode("ascii", errors="backslashreplace")
 
 
 def _darwin_is_shell_tool(pid: int) -> bool:
@@ -394,7 +405,7 @@ def host_view() -> ProcessView | None:
             parent_of=platform_compat.parent_pid,
             verifies_parents=True,
             is_shell_tool=_linux_is_shell_tool,
-            session_id=_linux_session_id,
+            session_id=linux_session_id,
             over_high=_linux_over_high,
         )
     if platform_compat.IS_MACOS:
@@ -1045,6 +1056,7 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
     loop = asyncio.get_running_loop()
     from kiro_crew import session_memory_guard_hold
 
+    state.last_found = None  # unknown until this pass ends on a verdict
     inputs = await guard_inputs(manager)
     # The loop watchdog's step reads these when this loop is the thing that is silent.
     session_memory_guard_hold.publish(inputs)
@@ -1059,6 +1071,7 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
         relieve = getattr(manager, "memory_guard_job_relief", None)
         if relieve is not None and trigger == "critical":
             if await relieve(_was_low(status, trigger)):
+                state.last_found = True
                 return
         if not state.unsupported_warned:
             state.unsupported_warned = True
@@ -1067,6 +1080,7 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
                 "read tool process trees, so nothing was stopped",
                 status.available_gb,
             )
+        state.last_found = False
         return
     now = time.monotonic()
     items = await loop.run_in_executor(executor, bound_items, manager, candidates, tenants, acp_ids)
@@ -1085,13 +1099,16 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
         remember(state, again or [], time.monotonic(), tenants, acp_ids, items, inputs.unheld)
         growing = pick_growing(candidates, again or [])
         if growing is None:
+            state.last_found = False
             return  # memory falls, but no Crew tree is the one growing
         chosen, grew_mb = growing
     else:
         picked = pick(candidates, state.stopped_at, now)
         if picked is None:
+            state.last_found = False
             return
         chosen = picked
+    state.last_found = True
     identity = (chosen.root_pid, chosen.root_start)
     can_stop = can_stop_trees()
     first = identity not in state.handled

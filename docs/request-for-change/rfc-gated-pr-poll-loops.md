@@ -1,5 +1,6 @@
 ---
 title: Gated PR poll loops -- the prepare-pr and babysit recipes arm their pull-request loop gated, with the judge off
+summary: "Accepted 2026-10-21 by maintainer Joe Guo (@iamwhatever); shipped in [#22442](https://github.com/kirodotdev/KiroCrew/pull/22442), verified at `098bc0a174` with that change applied. The prepare-pr recipe (`SKILL.md` Phase 3 step 5) and the babysit comment-aware example arm their pull-request poll loop gated with `judge=False`, so an unchanged pull request costs no turn and each change to its reading wakes the loop once; `_monitor_tick_is_quiet` in `autonudge_service/gate.py` is the judge-less path that makes it so, and `test/test_prepare_pr_gated_poll_loop.py` drives both recipes through it. `docs/system-specs/modules/learn-cron-dashboard.md` owns the shipped behaviour, and prepare-pr's `references/rationale.md` carries the reasons. Related: [rfc-wake-judge.md](rfc-wake-judge.md) § 8 PR F. Tracks [#22418](https://github.com/kirodotdev/KiroCrew/issues/22418)."
 status: implemented
 author: iamwhatever, with kirocrew-worker
 created: 2026-10-20

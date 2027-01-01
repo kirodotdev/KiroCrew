@@ -8,9 +8,13 @@ next element, and the lines before a selection for the label of what is selected
 
 from __future__ import annotations
 
+from kiro_crew.computer_use.types import MAX_TEXT_LIMIT
+
 #: How far past the text limit a text is read, so that a credential lying across the limit
 #: is known before the text is cut there.
 READ_PAST_LIMIT = 4_096
+#: The longest name kept: as far past the largest text limit as a text is read.
+NAME_LIMIT = MAX_TEXT_LIMIT + READ_PAST_LIMIT
 #: How much of the end of a longer text is read, and of what stands on each side of a
 #: selection: more than the longest private key.
 READ_END = 20_000
@@ -35,11 +39,18 @@ def both_ends(text: str, most: int) -> str:
     return text if len(text) <= most + READ_END else f"{text[:most]}{GAP}{text[-READ_END:]}"
 
 
+def name(answered: str | None) -> str:
+    """What is kept of the name an app gave, ``None`` when it did not answer."""
+    return both_ends(clean_text(answered or ""), NAME_LIMIT)
+
+
 def ranges(count: int, text_limit: int) -> list[tuple[int, int]]:
-    """The parts to read of a text of *count* characters, none of them past its length."""
+    """The parts to read of a text of *count* characters, none of them past its length:
+    LibreOffice answers an end past the text with an empty string, and an end of -1 would
+    pull a whole document."""
     most = text_limit + READ_PAST_LIMIT
     if count <= most:
-        return [(0, count)]
+        return [(0, count)] if count else []
     return [(0, most), (max(most, count - READ_END), count)]
 
 

@@ -6,20 +6,20 @@
  * shows it after a failed voice too. A key held through a move of the keys
  * presses nothing on the control that took them. Under a card and beside an
  * ending the voice keeps its stop, and a second request
- * shows its own words, never a step of the run before. The level bars follow one
- * plain capture as they follow a session, and nothing in a face scrolls the
+ * shows its own words, never a step of the run before. Nothing in a face scrolls the
  * surface. What only a browser lays out or scrolls is the harness's
  * (`scripts/lib/desktop-agent-voice-scenes.mjs`).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { bridge, commandD, endDesktopAgentPageCase, enter, field, fx, mount, panel, press, ready, resetDesktopAgentPageCase, shortcut, SLOT, state, summon, tool, type, viewIs } from '../../test/desktopAgentPageSetup'
+import { bridge, commandD, endDesktopAgentPageCase, enter, field, fx, mount, panel, panelHidden, panelShown, press, ready, resetDesktopAgentPageCase, shellStop, shortcut, SLOT, state, summon, tool, type, viewIs } from '../../test/desktopAgentPageSetup'
 import { api } from '../../api/client'
 import { DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
 import { appendSlotMessage, clearQuestionCard, setQuestionCard, setVoicePlaying, startServerTurn } from '../../store/chatSlice'
 import { i18nT } from '../../i18n/t'
 import { AWAY_ATTR } from '../../components/pressArm'
-import { INPUT_MODE_STORAGE_KEY } from './useDesktopAgentPanel'
+import { afterPaint } from '../../lib/pageDrawn'
+import { INPUT_MODE_STORAGE_KEY, UNSENT_WORDS_STORAGE_KEY } from './useDesktopAgentPanel'
 
 beforeEach(() => {
   resetDesktopAgentPageCase()
@@ -337,8 +337,19 @@ describe('desktop agent panel: a draft in a field that other words stand over', 
     expect(fx.stopVoice).toHaveBeenLastCalledWith('send')
     hears('read the first one')
     await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
-    expect(sent()).toBe('read the first one')
+    expect(fx.sendTurn).toHaveBeenCalledWith(expect.objectContaining({ message: 'read the first one', typed: 'read the first one' }))
     expect(draft()).toBe('open my mail and')
+  })
+
+  it('words that a model rewrote are sent, and not as the person\'s own', async () => {
+    fx.polished = true
+    const view = await draftThenSession()
+    act(() => { view.store.dispatch(setVoicePlaying(true)) })
+    act(() => shortcut())
+    hears('open localhost:5173')
+    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
+    expect(sent()).toBe('open localhost:5173')
+    expect((fx.sendTurn.mock.calls[0][0] as { typed?: string }).typed).toBeUndefined()
   })
 
   it('the shortcut over a hidden draft that changed since the words were heard brings the field into view, with both, and sends nothing', async () => {
@@ -359,12 +370,10 @@ describe('desktop agent panel: a draft in a field that other words stand over', 
     expect(sent()).toBe('open my mail and read the first one open Notes')
   })
 
-  it('a field on a face that waits out of view for the window\'s room counts as hidden: Enter sends nothing, and the shortcut the words heard alone', async () => {
+  it('a field on a face that waits out of view for the window\'s room counts as hidden: the shortcut sends the words heard alone', async () => {
     await draftThenSession()
     const waiting = field().closest('[data-desktop-agent-face]') as HTMLElement
     waiting.setAttribute(AWAY_ATTR, '')
-    enter()
-    expect(fx.sendTurn).not.toHaveBeenCalled()
     act(() => shortcut())
     waiting.removeAttribute(AWAY_ATTR)
     hears('read the first one')
@@ -383,6 +392,101 @@ describe('desktop agent panel: a draft in a field that other words stand over', 
     await act(async () => {})
     expect(fx.sendTurn).not.toHaveBeenCalled()
     expect(field()).toHaveValue('open my mail and')
+  })
+})
+
+describe('desktop agent panel: Enter before the field shows', () => {
+  const waiting = () => field().closest('[data-desktop-agent-face]') as HTMLElement
+  const sent = () => fx.sendTurn.mock.calls.map(([turn]) => (turn as { message: string }).message)
+  /** Time enough for an Enter that waits to go. */
+  const painted = () => act(async () => { for (let n = 0; n < 3; n++) await afterPaint() })
+
+  /** Words typed on a face that waits for the window's room, and Enter. */
+  async function pressedEarly() {
+    localStorage.setItem(INPUT_MODE_STORAGE_KEY, 'typing')
+    mount(state('idle'))
+    await ready()
+    act(() => { field().focus() })
+    type('ok')
+    waiting().setAttribute(AWAY_ATTR, '')
+    enter()
+    await painted()
+    expect(sent()).toEqual([])
+  }
+  const shows = async () => {
+    waiting().removeAttribute(AWAY_ATTR)
+    await painted()
+  }
+
+  it.each([
+    ['at once', () => {}],
+    ['also after a key that changes no word', () => { fireEvent.keyDown(field(), { key: 'ArrowLeft', code: 'ArrowLeft' }) }],
+    ['once, however often it was pressed', () => { enter(); enter() }],
+  ])('sends the words as the field shows, %s', async (_how, meanwhile) => {
+    await pressedEarly()
+    act(meanwhile)
+    await shows()
+    await waitFor(() => expect(sent()).toEqual(['ok']))
+    await painted()
+    expect(sent()).toEqual(['ok'])
+  })
+
+  it.each([
+    ['the words changed', () => { type('ok, but not yet') }],
+    ['a letter was typed and taken back', () => { fireEvent.input(field(), { target: { value: 'ok!' } }); fireEvent.input(field(), { target: { value: 'ok' } }) }],
+    ['a Stop was pressed', () => { shellStop() }],
+    ['the field lost the keys', () => { field().blur(); field().focus() }],
+    ['the panel hid', () => { panelHidden(); panelShown() }],
+  ])('sends nothing when %s meanwhile, until the next Enter', async (_what, meanwhile) => {
+    await pressedEarly()
+    act(meanwhile)
+    const words = (field() as HTMLInputElement).value
+    await shows()
+    expect(sent()).toEqual([])
+    enter()
+    await waitFor(() => expect(sent()).toEqual([words]))
+  })
+
+  it.each([
+    ['sends words typed meanwhile', '', 'open Mail', ['open Mail']],
+    ['sends words typed once the draft was taken out', 'open Notes', ['', 'open Mail'], ['open Mail']],
+    ['sends no draft the page came with, which nobody has seen', 'open Notes', '', []],
+    ['sends no such draft with words typed after it either', 'open Notes', 'open Notes and Mail', []],
+    ['sends no such draft with a letter taken off it either', 'open Notes', 'open Note', []],
+  ] as [string, string, string | string[], string[]][])('on a panel that is not shown yet %s', async (_what, draft, typed, goes) => {
+    localStorage.setItem(INPUT_MODE_STORAGE_KEY, 'typing')
+    if (draft) localStorage.setItem(UNSENT_WORDS_STORAGE_KEY, draft)
+    mount(state('idle'))
+    await ready()
+    act(() => panelHidden())
+    if (typed) for (const words of [typed].flat()) type(words)
+    enter()
+    await painted()
+    expect(sent()).toEqual([])
+    act(() => panelShown())
+    await painted()
+    await waitFor(() => expect(sent()).toEqual(goes))
+    if (goes.length) return
+    enter()
+    await waitFor(() => expect(sent()).toEqual([typed || draft]))
+  })
+})
+
+describe('desktop agent panel: a draft the page came with', () => {
+  it('counts as seen once it was changed on the screen: Enter then waits for the field, and sends it', async () => {
+    localStorage.setItem(INPUT_MODE_STORAGE_KEY, 'typing')
+    localStorage.setItem(UNSENT_WORDS_STORAGE_KEY, 'open Notes')
+    mount(state('idle'))
+    await ready()
+    type('open Notes and Mail')
+    const face = field().closest('[data-desktop-agent-face]') as HTMLElement
+    face.setAttribute(AWAY_ATTR, '')
+    enter()
+    await act(async () => { await afterPaint() })
+    expect(fx.sendTurn).not.toHaveBeenCalled()
+    face.removeAttribute(AWAY_ATTR)
+    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
+    expect(fx.sendTurn.mock.calls[0][0]).toMatchObject({ message: 'open Notes and Mail' })
   })
 })
 
