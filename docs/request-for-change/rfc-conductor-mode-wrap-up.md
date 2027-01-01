@@ -4,8 +4,8 @@ summary: "Nothing built; it changes no code. Proposes a **Wrap up crew** action:
 status: draft
 author: unstablebrainiac
 created: 2026-11-21
-last-audited: 2026-12-02
-audited-at: 88928409be
+last-audited: 2027-01-01
+audited-at: 19cb1d73af
 doc-pr: 40478
 implementation-prs: []
 tracking-issues: [39557]
@@ -18,7 +18,8 @@ superseded-by: []
 > **Status:** `draft`. Nothing in this document is built, and it changes no
 > code. It needs a maintainer's and the owner's sign-off, because it reopens a
 > recorded decision: a conductor mode chat is locked on its conductor after its
-> first message. The baseline was verified at `88928409be`.
+> first message. The baseline was verified at `88928409be` and re-checked at
+> `19cb1d73af`.
 
 ## Summary
 
@@ -249,6 +250,14 @@ Steps, in order:
    manager inside the tree. Closing a session already retires its one loop or
    monitor (`autonudge_service/mutations.py`, `remove_by_slot`: a loop stops
    with `stop_reason` `session_closed`, and a structured monitor is retired).
+   The run also closes the root's untaken ready worker with
+   `ready_worker.close_for` (`dashboard/ready_worker.py`), the call the
+   person's close of a conductor makes in `chat_api/slot_lifecycle.py`.
+   `_conductor_line` leaves that session out (`ready_worker.unlisted`: an
+   untaken ready worker is no member), and the person's close reaches it only
+   because the root itself closes. Here the root stays open and stops being a
+   conductor, so without this step the ready worker would stay live, held for
+   a root that is no longer a conductor, until the gateway restarts.
 6. **Stop the root's ledger watch.** The root's `work-ledger` loop (a slot
    holds one: the default patrol from `conductor_patrol.ensure_patrol`, or one
    the conductor armed itself) is stopped as a system stop with a new reason,
@@ -355,6 +364,7 @@ of the conversation. No new import path is needed.
 | The root holds a watch that is not a `work-ledger` loop | Left running and named in the summary (step 6). |
 | The crew is paused (Pause all) | The run is refused with `409 crew_paused` and nothing changes; the card asks the person to press Resume all first. |
 | A worker's close fails | The switch is refused, the chat stays in conductor mode, the card reports which worker. |
+| The root holds an untaken ready worker | Closed in step 5 through `ready_worker.close_for`. It ran nothing and holds no item, so the summary does not name it. |
 | A grandchild session | Closed down the line by `_close_managed`, like a person's close of the conductor. |
 | The gateway restarts mid-run | The mark is in memory, so it is gone. Nothing switched, because the switch is last. Already closed workers stay closed. Crons the run paused stay paused, and the persisted `crew_wrap_up_paused_crons` field names them on the next preview and summary; the person can run wrap-up again. |
 | The summary turn fails | The gateway appends the ledger-built summary and still switches. |
@@ -379,6 +389,8 @@ Exit criteria:
 
 - A wrap-up of a root with two open workers closes both, switches the root to
   the default template, and leaves `crew_mode_root` false on the root's row.
+- A wrap-up of a root with one untaken ready worker leaves no ready worker
+  held for the root after the run, and that session is closed.
 - A worker whose close is forced to fail keeps the root on the conductor, and
   the run answers that worker in `failed_workers`.
 - After a successful run, `crew_mode.list_view(rows, "", agent=False)` holds no
