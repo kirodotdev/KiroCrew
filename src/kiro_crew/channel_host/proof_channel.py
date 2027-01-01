@@ -60,27 +60,27 @@ class ProofChannel:
         """
         loop = asyncio.get_running_loop()
         got = b""
-        if sys.platform != "win32":
-            self.mine.setblocking(False)
-            while len(got) <= SECRET_BYTES:
-                chunk = await loop.sock_recv(self.mine, SECRET_BYTES + 1 - len(got))
-                if not chunk:
-                    break
-                got += chunk
-            return got
-        reader = asyncio.StreamReader()
-        transport, _ = await loop.connect_read_pipe(
-            lambda: asyncio.StreamReaderProtocol(reader), self.mine
-        )
-        try:
-            while len(got) < SECRET_BYTES:
-                chunk = await reader.read(SECRET_BYTES + 1 - len(got))
-                if not chunk:
-                    break
-                got += chunk
-            return got
-        finally:
-            transport.close()
+        if sys.platform == "win32":  # pragma: no cover - exercised on Windows CI
+            reader = asyncio.StreamReader()
+            transport, _ = await loop.connect_read_pipe(
+                lambda: asyncio.StreamReaderProtocol(reader), self.mine
+            )
+            try:
+                while len(got) < SECRET_BYTES:
+                    chunk = await reader.read(SECRET_BYTES + 1 - len(got))
+                    if not chunk:
+                        break
+                    got += chunk
+                return got
+            finally:
+                transport.close()
+        self.mine.setblocking(False)
+        while len(got) <= SECRET_BYTES:
+            chunk = await loop.sock_recv(self.mine, SECRET_BYTES + 1 - len(got))
+            if not chunk:
+                break
+            got += chunk
+        return got
 
 
 def proves_live() -> bool:
@@ -92,7 +92,7 @@ def open_channel() -> ProofChannel | None:
     """A new channel, or None on a system the proof was not written for."""
     if not proves_live():
         return None
-    if sys.platform == "win32":
+    if sys.platform == "win32":  # pragma: no cover - exercised on Windows CI
         from asyncio import windows_utils
 
         # The host reads its end on the proactor loop; the server writes its own with a
