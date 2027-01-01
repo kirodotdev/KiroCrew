@@ -865,9 +865,9 @@ class TestArtifactRevert:
         # Step 1: GET the target version, with the time a large body takes to mask
         from kiro_crew.mcp_tools.artifacts import ARTIFACT_BODY_READ_TIMEOUT_SECS
 
-        get_mock.assert_called_once_with(
-            "/api/artifacts/doc/versions/2", timeout=ARTIFACT_BODY_READ_TIMEOUT_SECS
-        )
+        get_mock.assert_called_once()
+        assert get_mock.call_args.args == ("/api/artifacts/doc/versions/2",)
+        assert get_mock.call_args.kwargs == {"timeout": ARTIFACT_BODY_READ_TIMEOUT_SECS}
         # Step 2: PATCH with reverted event metadata
         req = urlopen_mock.call_args.args[0]
         assert req.method == "PATCH"

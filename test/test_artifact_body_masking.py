@@ -20,9 +20,9 @@ _PIPE_CHUNK = 65_536
 
 
 @pytest.fixture(autouse=True)
-def _fresh_cache(tmp_path, monkeypatch):
+def _fresh_cache(tmp_path, _floor_monkeypatch):
     # A masking child inherits the working directory: keep it in this test's own.
-    monkeypatch.chdir(tmp_path)
+    _floor_monkeypatch.chdir(tmp_path)
     body_masking._clear_for_tests()
     yield
     body_masking._clear_for_tests()
@@ -140,7 +140,9 @@ def test_the_event_loop_keeps_running_while_five_callers_wait(monkeypatch) -> No
         waiting = asyncio.gather(*tasks)
         # Bounded: the child's own timer ends every pass by CHILD_TIMEOUT_SECS.
         while not waiting.done():
-            await asyncio.wait([waiting], timeout=0.01)
+            await asyncio.wait(
+                [waiting], timeout=0.01
+            )  # flake-ok: a poll tick; no verdict reads its length
             ticks += 1
         return ticks, waiting.result()
 
@@ -216,11 +218,15 @@ def test_a_child_that_cannot_start_falls_back_to_the_gateway(monkeypatch) -> Non
 def test_a_child_that_outlives_its_timeout_is_stopped() -> None:
     text = _with_secrets(_doc("mix"))
     with pytest.raises(artifact_mask_child.ChildMaskFailed, match="timed out"):
-        artifact_mask_child.mask_in_child(text, (), timeout=0.05)
+        artifact_mask_child.mask_in_child(
+            text, (), timeout=0.05
+        )  # flake-ok: forces the timeout; a spawn start alone takes longer
 
 
 def test_a_child_running_other_code_is_not_trusted(monkeypatch, caplog) -> None:
-    monkeypatch.setattr(artifact_mask_child, "CODE_STAMP", ("changed",))
+    monkeypatch.setitem(
+        artifact_mask_child._GATEWAY_CODE, "kiro_crew.security.redaction", ("file", "older")
+    )
     text = _with_secrets(_doc("html"))
     with pytest.raises(artifact_mask_child.ChildMaskFailed, match="changed"):
         artifact_mask_child.mask_in_child(text, ())
@@ -241,3 +247,67 @@ def test_a_companion_prefix_set_reaches_the_child(monkeypatch) -> None:
     # The snapshot is part of the key: another set masks again.
     monkeypatch.setattr(redaction, "_token_param_exempt_prefixes", lambda: ())
     assert body_masking.masked_body(text, _mask_content) == _mask_content(text)
+
+
+def _probe_module(monkeypatch, tmp_path, name: str):
+    import os
+    import sys
+    import types
+
+    loose = tmp_path / f"{name}.py"
+    loose.write_text("A = 1\n")
+    module = types.ModuleType(f"kiro_crew._probe_{name}")
+    module.__file__ = str(loose)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    monkeypatch.setattr(artifact_mask_child, "_GATEWAY_CODE", {})
+    return module, loose, os.path.normcase(os.path.abspath(loose))
+
+
+def test_a_module_is_named_by_its_content_or_its_archive_row(monkeypatch, tmp_path) -> None:
+    import os
+    import sys
+    import types
+
+    module, loose, key = _probe_module(monkeypatch, tmp_path, "loose")
+    packed = types.ModuleType("kiro_crew._probe_packed")
+    packed.__file__ = str(tmp_path / "gone" / "packed.py")
+    packed.__loader__ = types.SimpleNamespace(archive=object(), row=(False, 0, 7, 0, 0, 1234))
+    monkeypatch.setitem(sys.modules, packed.__name__, packed)
+    monkeypatch.setitem(artifact_mask_child._START_FILES, key, artifact_mask_child._file_state(key))
+    first = artifact_mask_child.code_view()
+    assert first[packed.__name__] == ("packed", "7", "1234")
+    assert not artifact_mask_child._runs_other_code(first)
+    os.utime(loose, ns=(0, 9 * 10**18))
+    assert artifact_mask_child.code_view()[module.__name__] == first[module.__name__]
+    loose.write_text("A = 2\n")
+    assert artifact_mask_child._runs_other_code(artifact_mask_child.code_view())
+
+
+def test_a_module_whose_file_changed_since_start_is_not_trusted(monkeypatch, tmp_path) -> None:
+    _module, _loose, key = _probe_module(monkeypatch, tmp_path, "started")
+    monkeypatch.setitem(artifact_mask_child._START_FILES, key, (0, 0, 0))
+    assert artifact_mask_child._runs_other_code(artifact_mask_child.code_view())
+
+
+def test_a_module_the_gateway_loads_late_is_held_to_its_file_at_start(
+    monkeypatch, tmp_path
+) -> None:
+    import os
+
+    from kiro_crew.security import redaction
+
+    start = artifact_mask_child._START_FILES
+    assert os.path.normcase(os.path.abspath(redaction.__file__)) in start
+    _module, _loose, key = _probe_module(monkeypatch, tmp_path, "late")
+    assert key not in start
+    assert artifact_mask_child._runs_other_code(artifact_mask_child.code_view())
+
+
+def test_an_unreadable_module_is_never_the_same_code(monkeypatch) -> None:
+    monkeypatch.setitem(
+        artifact_mask_child._GATEWAY_CODE,
+        "kiro_crew.security.redaction",
+        artifact_mask_child._UNREADABLE,
+    )
+    view = {"kiro_crew.security.redaction": artifact_mask_child._UNREADABLE}
+    assert artifact_mask_child._runs_other_code(view)

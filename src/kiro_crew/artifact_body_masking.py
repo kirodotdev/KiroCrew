@@ -11,14 +11,19 @@ A small body is masked with them in the caller's thread, as before. A large one
 * is masked in a child process (:mod:`kiro_crew.artifact_mask_child`), whose own GIL
   leaves the event loop and every other thread of the gateway free. If the child
   fails, the same pass runs in the gateway, logged. A failure there raises: the raw
-  body is never returned.
+  body is never returned. A child that can never start (no process slots, a broken
+  interpreter) brings back the old cost: every large body is then masked in the
+  gateway, one at a time, with a warning each time.
+  shortcut: no back-off or alarm beyond that warning; add one if it is seen in use.
 * waits for its turn on one thread of its own (:data:`_POOL`), so one large body is
   masked at a time and no default-executor worker spends CPU on it.
 
-The cache key is the SHA-256 of the raw body plus every input that can change the
-masked text: the companion ``token`` prefix set (the one platform value the passes
-read, ``redaction._token_param_exempt_prefixes``) and the build (the rule table is
-code, :data:`_RULES`). A call whose context changes the passes (an owner-view scope,
+The cache key is the SHA-256 of the raw body plus the companion ``token`` prefix set
+(the one platform value the passes read, ``redaction._token_param_exempt_prefixes``).
+The rule table is code, fixed for the life of the process, so it needs no key; the
+gateway checks instead that every module the child loaded has the content it had when
+the gateway started (``artifact_mask_child._runs_other_code``), because an install can
+change under a running gateway. A call whose context changes the passes (an owner-view scope,
 an output seam, a stream's look-behind, a suspended or as-written reading) does not
 use this path at all: it masks in its own thread as before.
 """
@@ -32,7 +37,7 @@ from collections import OrderedDict
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 
-from kiro_crew import __version__, artifact_mask_child
+from kiro_crew import artifact_mask_child
 
 logger = logging.getLogger(__name__)
 
@@ -42,14 +47,11 @@ LARGE_BODY_CHARS = 1_000_000
 #: Characters of masked text kept. Guards gateway memory: about three bodies at the
 #: store's size limit. The oldest entry goes first; a body larger than this is not kept.
 CACHE_MAX_CHARS = 64 * 1024 * 1024
-#: The rule table is code, so the build names it.
-_RULES = __version__
-
 _POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="artifact-mask")
 _LOCK = threading.RLock()
-_CACHE: OrderedDict[tuple[str, tuple[str, ...], str], str] = OrderedDict()
+_CACHE: OrderedDict[tuple[str, tuple[str, ...]], str] = OrderedDict()
 _CACHED_CHARS = 0
-_IN_FLIGHT: dict[tuple[str, tuple[str, ...], str], Future[str]] = {}
+_IN_FLIGHT: dict[tuple[str, tuple[str, ...]], Future[str]] = {}
 
 
 def _plain_scope() -> bool:
@@ -82,7 +84,7 @@ def _mask_large(text: str, prefixes: tuple[str, ...]) -> str:
     return artifact_mask_child.mask(text, prefixes)
 
 
-def _keep(key: tuple[str, tuple[str, ...], str], masked: str) -> None:
+def _keep(key: tuple[str, tuple[str, ...]], masked: str) -> None:
     global _CACHED_CHARS
     if len(masked) > CACHE_MAX_CHARS:
         return
@@ -93,7 +95,7 @@ def _keep(key: tuple[str, tuple[str, ...], str], masked: str) -> None:
         _CACHED_CHARS -= len(old)
 
 
-def _settle(key: tuple[str, tuple[str, ...], str], fut: Future[str]) -> None:
+def _settle(key: tuple[str, tuple[str, ...]], fut: Future[str]) -> None:
     with _LOCK:
         _IN_FLIGHT.pop(key, None)
         if fut.exception() is None:
@@ -112,7 +114,7 @@ def masked_body(text: str, mask_here: Callable[[str], str]) -> str:
 
     prefixes = _token_param_exempt_prefixes()
     digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
-    key = (digest, prefixes, _RULES)
+    key = (digest, prefixes)
     with _LOCK:
         hit = _CACHE.get(key)
         if hit is not None:
