@@ -238,7 +238,7 @@ class _PumpMixin(ManagerComponent):
         # Read before the entry is taken, so a cancel during the read leaves the
         # claim retained. The teardown mark that also says the parent ended ages
         # out, and a retry can come after it has.
-        parent_end_recorded = await self._parent_end_recorded(agent_id)
+        parent_end_recorded = await self._read_before_retry(agent_id)
         entry = retained.pop(agent_id, None)
         if entry is None:
             # A stop settled the claim while the record was read.
@@ -469,13 +469,13 @@ class _PumpMixin(ManagerComponent):
                 str(params.get("parent_session_key") or ""),
                 params.get("_parent_project_dirs"),
             )
-            from kiro_crew.subagent_backend_guards import spawn_holds
+            from kiro_crew.subagent_manager.turn_session import holds_at_start
 
             # The parent Bot's held sub-agent limits (the live agent, else the row's)
             # and the guards its backend may run without, read off the loop the same way.
             parent = str(params.get("parent_session_key") or "")
             agent = str(params.get("_parent_live_agent") or "")
-            held = await asyncio.to_thread(spawn_holds, self._manager, parent, agent, params)
+            held = await holds_at_start(self._manager, parent, agent, params)
             from kiro_crew.session_work_dir import first_run_key
 
             # A follow-up's first-run key (``conversation_run_dir``), read off the loop too.
@@ -978,6 +978,7 @@ class _PumpMixin(ManagerComponent):
     # The claimer's half of a parent-end teardown: ``pump_parent_end``.
     _parent_ended = _pump_parent_end._parent_ended
     _parent_end_recorded = _pump_parent_end._parent_end_recorded
+    _read_before_retry = _pump_parent_end._read_before_retry
     _record_parent_end = _pump_parent_end._record_parent_end
     _cancel_torn_down_claim = _pump_parent_end._cancel_torn_down_claim
 

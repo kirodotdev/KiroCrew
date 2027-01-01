@@ -44,8 +44,9 @@ vi.mock('../pages/chat/ChatSettings', () => ({ loadChatConfig: () => ({ contentW
 // SidePanel: stub the component (pulls in xterm etc.) but keep the space
 // contract deterministic: threshold = 320 + 560 = 880, reopen at 920.
 vi.mock('../pages/chat/SidePanel', () => ({
-  default: ({ fillWidth, extraReserveW, onPutPinInComposer }: { fillWidth?: number; extraReserveW?: number; onPutPinInComposer?: (ts: string) => void }) => (
+  default: ({ fillWidth, extraReserveW, onPutPinInComposer, onClose }: { fillWidth?: number; extraReserveW?: number; onPutPinInComposer?: (ts: string) => void; onClose?: () => void }) => (
     <div data-testid="side-panel" data-fill-width={fillWidth ?? ''} data-extra-reserve-w={extraReserveW ?? ''}>
+      <button type="button" aria-label="Close panel" data-testid="close-panel" onClick={onClose} />
       {onPutPinInComposer && <button type="button" aria-label="Put in composer" data-testid="put-pin" onClick={() => onPutPinInComposer('pin-ts')} />}
     </div>
   ),
@@ -189,6 +190,18 @@ describe('ChatPage — activity panel open state is resize-independent', () => {
     expect(store.getState().chat.activityOpen).toBe(false)
 
     resizeTo(1000)
+    expect(store.getState().chat.activityOpen).toBe(false)
+  })
+
+  it('stays closed when the panel asks to close again while it slides out', async () => {
+    const { store } = renderChat()
+    act(() => { store.dispatch(toggleActivity()) })
+    const close = await screen.findByTestId('close-panel')
+    fireEvent.click(close)
+    expect(store.getState().chat.activityOpen).toBe(false)
+    // Still mounted for the slide-out, so its controls can still be pressed.
+    expect(close.isConnected).toBe(true)
+    fireEvent.click(close)
     expect(store.getState().chat.activityOpen).toBe(false)
   })
 

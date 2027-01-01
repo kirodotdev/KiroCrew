@@ -247,8 +247,7 @@ describe('ActivityDock hide', () => {
     act(() => { store.dispatch(openActivityPanel()) })
     fireEvent.click(screen.getByTestId('background-tasks-show-in-chat'))
     expect(onClose).toHaveBeenCalledTimes(1)
-    // The host's close alone: the chat page's own close toggles the store's flag,
-    // so closing it here as well would reopen the panel.
+    // The host's close alone: what it does to the store is the host's own call.
     expect(store.getState().chat.activityOpen).toBe(true)
   })
 

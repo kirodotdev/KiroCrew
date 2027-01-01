@@ -101,6 +101,7 @@ DECLARED_SITES = frozenset(
         ("apps/manager_tree.py", "ensure_update_staging_dir"),
         ("apps/manager_tree.py", "gateway_data_dir_obstruction"),
         ("apps/manager_uninstall.py", "_rmtree_app_dir"),
+        ("apps/manager_uninstall.py", "kept_data_refusal"),
         ("apps/manager_uninstall.py", "uninstall_app"),
         ("apps/plugin_import.py", "_convert_skills"),
         ("apps/plugin_import.py", "_copy_tree_without_links"),

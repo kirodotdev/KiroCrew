@@ -705,6 +705,10 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     turn._pre_tool_hook_note_child = bool(getattr(event, "sub_session_id", "")) or (
         getattr(event, "native_child_call", False) is True
     )
+    # A scheduled job's Trust, or the routine's this chat runs, as the store holds it now.
+    from kiro_crew.cron_service import run_mode
+
+    await run_mode.refresh(session_key)
     # The mode that answers this turn's calls (YOLO, Trust or none), read before the
     # holds below; the unconditional rung at the end reads it again.
     turn._grant = turn_grant(state, slot, turn)

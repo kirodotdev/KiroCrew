@@ -1170,6 +1170,13 @@ def _handle_app(args: argparse.Namespace) -> None:
                 file=sys.stderr,
             )
             sys.exit(1)
+        # Function-local, so the cli_commands facade serves no new name.
+        from kiro_crew.apps.manager import kept_data_refusal
+
+        refusal = "" if getattr(args, "purge_data", False) else kept_data_refusal(args.name)
+        if refusal:
+            print(f"❌ not uninstalling {args.name!r}: {refusal}", file=sys.stderr)
+            sys.exit(1)
         _cleanup_app_crons_from_scheduler(args.name)
         # A failed deregistration does not stop the uninstall: there is no
         # `--force`, so stopping here would leave an app whose deregistration

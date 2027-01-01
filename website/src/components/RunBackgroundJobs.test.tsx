@@ -224,6 +224,23 @@ describe('RunBackgroundJobs', () => {
     expect(list).toHaveBeenCalledTimes(1)
   })
 
+  it('takes the refusal header for owner-only when the body was cut, and no other 403', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    list.mockRejectedValue(new ApiError(403, 'Forbidden', '', false, false, 'owner_only'))
+    const { container, unmount } = render(<RunBackgroundJobs source="spawn" id="ab12" askAgent />)
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(1))
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(container.innerHTML).toBe('')
+    unmount()
+    // A proxy's sign-in page or a Host refusal: a 403 that names nothing stays a failed read.
+    list.mockReset().mockRejectedValue(new ApiError(403, 'Forbidden'))
+    render(<RunBackgroundJobs source="spawn" id="cd34" askAgent />)
+    expect(await screen.findByTestId('run-background-jobs-read-error')).toBeTruthy()
+    await vi.advanceTimersByTimeAsync(4100)
+    expect(list.mock.calls.length).toBeGreaterThan(1)
+  })
+
   it.each(['TimeoutError', 'AcceptedBodyUnreadable'])('says a Stop ending in %s left the outcome unknown, and keeps its Stop', async (name) => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     list.mockResolvedValue({ enabled: true, jobs: [job({})] })
