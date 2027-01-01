@@ -1,5 +1,6 @@
 ---
 title: Live computer use -- a streaming model watches the screen and acts while it watches (frames and voice in, actions out, the person always wins)
+summary: "Proposes live computer use: a streaming model watches screen frames and voice and acts while it watches, and the person always wins. Nothing built; answers [#55022](https://github.com/kirodotdev/KiroCrew/issues/55022). Verified at `af6f5c8ed4`: `computer_get_state` in `computer_use/tools.py` is the only route a screenshot reaches the model, and `dispatch_structured`, which Live depends on, is on main since [#60037](https://github.com/kirodotdev/KiroCrew/pull/60037)."
 status: draft
 author: unstablebrainiac
 created: 2026-12-23
