@@ -17,9 +17,17 @@ When the element is still paused just after ``play()``, one click at its centre 
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from kiro_crew.browser_harness import frame_check, ops
+from kiro_crew.browser_harness.ops_walker import load_script
+
+MEDIA_PATH = Path(__file__).with_name("snapshot_walker_media.js")
+#: Leaves the walker's ``media`` in the document's walker world; read once per process.
+INSTALL: str = load_script(MEDIA_PATH)
+#: The walker's refusal in a document it is not installed in.
+ABSENT = "media_absent"
 
 #: What the route accepts. ``state`` only reads.
 ACTIONS = ("state", "play", "pause", "seek", "volume")
@@ -29,6 +37,14 @@ PLAY_SETTLE_S = 0.3
 
 async def _media(ctx: ops.OpContext, action: str, value: Any) -> dict[str, Any]:
     result = await ops._page(ctx, "media", action, value)
+    if isinstance(result, dict) and result.get("code") == ABSENT:
+        # It goes to a document once, apart: the walker's line has no room. The tab is
+        # judged first, as before each walker call.
+        refused = await ops._refuse_current_url(ctx)
+        if refused is not None:
+            return refused
+        await ctx.helper("js_isolated", expression=INSTALL)
+        result = await ops._page(ctx, "media", action, value)
     if not isinstance(result, dict):
         return ops.refusal("browser_error", "the tab gave no media state")
     return result

@@ -20,6 +20,15 @@ SECRET_AUTOCOMPLETE = ("current-password", "new-password", "one-time-code", "cc-
 NO_VALUE_TYPES = ("checkbox", "radio", "submit", "button", "reset", "image")
 #: What a ``name`` or ``id`` can be and say nothing (the walker's ``EMPTY_NAMES``).
 EMPTY_NAMES = ("", "value", "input", "field")
+#: The roles of a box that is typed or chosen in (the walker's ``EDITABLE_ROLES`` and a listbox).
+FIELD_ROLES = frozenset({"textbox", "searchbox", "spinbutton", "combobox", "listbox"})
+#: The roles the walker knows (its ``explicitRole``), kept equal by a test.
+KNOWN_ROLES = frozenset(
+    "button link checkbox radio switch tab menuitem menuitemradio option gridcell combobox"
+    " textbox searchbox spinbutton slider heading listbox".split()
+)
+#: A character that draws something: an empty editor keeps some that do not (``boxTexts``).
+DRAWN_RE = re.compile(r"[^\s\u200b-\u200d\u2060\ufeff]")
 #: The walker's ``SECRET_NAME_RE`` (snapshot_walker.js), kept equal by a test.
 SECRET_NAME_RE = re.compile(
     r"(^|[^a-z])(pass[-_ ]?(word|wd|code|phrase)|pwd|otp|totp|mfa|cvv|cvc|secret|token|api[-_ ]?key|one[-_ ]?time[-_ ]?code)([^a-z]|$)",
@@ -50,7 +59,7 @@ def walk(root: Any) -> Iterator[tuple[dict[str, Any], bool]]:
         if kids is not None:
             if not isinstance(kids, list):
                 raise MalformedDocument("malformed node")
-            pending.extend((k, closed) for k in kids)
+            pending.extend((k, closed) for k in reversed(kids))
         roots = node.get("shadowRoots")
         if roots is not None:
             if not isinstance(roots, list):
@@ -93,37 +102,74 @@ def is_secret_field(node: dict[str, Any]) -> bool:
     return kind not in NO_VALUE_TYPES and _secret_name(attrs)
 
 
+def _role(node: dict[str, Any]) -> str:
+    """The role in use: ``role`` can list several, and the first one known here counts."""
+    roles = _attributes(node).get("role", "").lower().split()
+    return next((r for r in roles if r in KNOWN_ROLES), (roles or [""])[0])
+
+
+def _typed_box(node: dict[str, Any]) -> bool:
+    """Whether *node* is a box a person types or chooses in that is no native field: the host of
+    an editable region or an editable role (the walker's ``editingHost`` and ``fieldRole``)."""
+    attrs = _attributes(node)
+    if node["nodeName"].upper() in ("INPUT", "TEXTAREA", "SELECT"):
+        return False
+    return _edited(attrs) or not FIELD_ROLES.isdisjoint(attrs.get("role", "").lower().split())
+
+
+def _listed(node: dict[str, Any]) -> bool:
+    """Whether *node* is a list to choose from or a choice in one."""
+    return (_role(node) or node["nodeName"].lower()) in ("listbox", "option")
+
+
+def _chosen(node: dict[str, Any]) -> bool:
+    attrs = _attributes(node)
+    said = {attrs.get(key, "").lower() for key in ("aria-selected", "aria-checked")}
+    native = node["nodeName"].upper() == "OPTION" and "selected" in attrs
+    return native or bool(said - {"", "false", "undefined"})
+
+
+def _edited(attrs: dict[str, str]) -> bool:
+    return attrs.get("contenteditable", "no").lower() in ("", "true", "plaintext-only")
+
+
 def _nameless(node: dict[str, Any]) -> bool:
     """Whether a person types into *node* and it has no name of its own, or takes one letter."""
-    attrs = _attributes(node)
-    kinds = ("hidden", *NO_VALUE_TYPES) if node["nodeName"].upper() == "INPUT" else ()
-    if (
-        node["nodeName"].upper() not in ("INPUT", "TEXTAREA")
-        or attrs.get("type", "").lower() in kinds
-    ):
+    attrs, tag = _attributes(node), node["nodeName"].upper()
+    native = tag in ("INPUT", "TEXTAREA")
+    kinds = ("hidden", *NO_VALUE_TYPES) if tag == "INPUT" else ()
+    if attrs.get("type", "").lower() in kinds or not (native or _typed_box(node)):
         return False
     # A number as HTML reads one: "01" and " 1" are 1.
     length = attrs.get("maxlength", "").strip(" \t\n\f\r").removeprefix("+")
     digits = takewhile("0123456789".__contains__, length)
     if "".join(digits).lstrip("0") == "1":
         return True
-    named = any(attrs.get(k, "").strip().lower() not in EMPTY_NAMES for k in ("name", "id"))
+    if not native and _role(node) == "listbox":
+        return False
+    empty = EMPTY_NAMES if native else ("",)
+    named = any(attrs.get(k, "").strip().lower() not in empty for k in ("name", "id"))
     return not named and attrs.get("autocomplete", "").strip().lower() in ("", "on", "off")
 
 
-def _shell_fields(nodes: list[tuple[dict[str, Any], bool]]) -> set[int]:
-    """The ``id`` of each field that a custom element around it gives its secret name, where a
-    closed root hides one of them from the walker: its ``inShell``, on the browser's DOM."""
+def _below(node: dict[str, Any], by_id: dict[Any, dict[str, Any]]) -> list[dict[str, Any]]:
+    """What is drawn in *node*: its children, its roots and what is handed to it as a slot.
+    The children of a host are drawn where a slot of its root is given them, and those of a slot
+    where it is given nothing."""
+    given = [by_id.get(d.get("backendNodeId")) for d in node.get("distributedNodes") or []]
+    roots = node.get("shadowRoots") or []
+    slots = given or any(root.get("shadowRootType") != "user-agent" for root in roots)
+    return [*([] if slots else node.get("children") or []), *roots, *filter(None, given)]
+
+
+def _shell_fields(nodes: list[tuple[dict[str, Any], bool]]) -> dict[int, bool]:
+    """The ``id`` of each field that a custom element around it gives its secret name, the
+    walker's ``inShell`` on the browser's DOM, and whether a closed root hides one of them."""
     by_id = {node.get("backendNodeId"): node for node, _ in nodes}
-    closed, out = {id(node) for node, inside in nodes if inside}, set()
+    closed, out = {id(node) for node, inside in nodes if inside}, dict[int, bool]()
     above: dict[int, list[dict[str, Any]]] = {}
     for node, _ in nodes:
-        slotted = [by_id.get(d.get("backendNodeId")) for d in node.get("distributedNodes") or []]
-        for kid in [
-            *(node.get("children") or []),
-            *(node.get("shadowRoots") or []),
-            *filter(None, slotted),
-        ]:
+        for kid in _below(node, by_id):
             above.setdefault(id(kid), []).append(node)
     for field, _ in nodes:
         seen: set[int] = set()
@@ -135,8 +181,107 @@ def _shell_fields(nodes: list[tuple[dict[str, Any], bool]]) -> set[int]:
                 seen.add(id(node))
                 pending.append(node)
                 named = "-" in node["nodeName"] and _secret_name(_attributes(node))
-                if named and (id(field) in closed or id(node) in closed):
-                    out.add(id(field))
+                if named:
+                    hidden = id(field) in closed or id(node) in closed
+                    out[id(field)] = hidden or out.get(id(field), False)
+    return out
+
+
+def _part(node: dict[str, Any]) -> str:
+    """What *node* is in a box: a filled ``field``, a ``text``, what to look ``into``, a ``select``, or nothing."""
+    tag = node["nodeName"].upper()
+    if tag == "#TEXT":
+        return "text" if DRAWN_RE.search(str(node.get("nodeValue") or "")) else ""
+    if tag in ("INPUT", "TEXTAREA", *FRAME_OWNERS):
+        kind = _attributes(node).get("type", "").lower() if tag == "INPUT" else ""
+        return "" if kind in ("hidden", *NO_VALUE_TYPES) else "field"
+    if tag == "SELECT":
+        return "select"
+    # An option can show its label, and not the text in it.
+    if tag == "OPTION" and DRAWN_RE.search(_attributes(node).get("label", "")):
+        return "text"
+    return "" if tag in ("SCRIPT", "STYLE", "TEMPLATE") else "into"
+
+
+#: How many nodes the boxes of one page are followed through. A page can name one part from
+#: anywhere, so without an end it could hold the gateway; past it, each box counts as filled.
+LOOKS = 200_000
+
+
+def _boxed_secrets(nodes: list[tuple[dict[str, Any], bool]], named: dict[int, bool]) -> set[int]:
+    """The ``id`` of each secret box with a text in it, and of each field or frame in one, where a closed
+    root hides the box or what it holds from the walker (its ``filledSecret``). The DOM gives no
+    field's value, so a field counts filled or not; a box with no text in it does not. Of a list
+    that is only chosen from, the fields in it count and its words do not. What the box names by an id
+    as its own or as active (``aria-owns``, ``aria-activedescendant``) is in it. Of a list there, or
+    of one it controls (``aria-controls``), what is chosen or active is."""
+    by_id = {node.get("backendNodeId"): node for node, _ in nodes}
+    closed, out = {id(node) for node, inside in nodes if inside}, set[int]()
+    # What is editable, by itself or as a part of what is around it, and what an id names.
+    edits, ids, roots_of = set[int](), dict[Any, dict[str, Any]](), dict[int, int]()
+    if not closed:
+        return out
+    native = set[int]()  # what stands in a native `select`
+    for node, _ in nodes:  # what is around a node comes before it
+        if node["nodeName"].upper() == "SELECT" or id(node) in native:
+            native.update(id(n) for n in node.get("children") or [])
+        attrs, inside = _attributes(node), id(node) in edits
+        edits.discard(id(node))
+        if _edited(attrs) or (inside and attrs.get("contenteditable", "").lower() != "false"):
+            held = [node, *(node.get("children") or []), *(node.get("shadowRoots") or [])]
+            edits.update(id(n) for n in held)
+        # An id names the first that has it, in its own document or root alone.
+        top_id = roots_of.setdefault(id(node), id(node))
+        roots_of.update((id(n), top_id) for n in node.get("children") or [])
+        ids.setdefault((top_id, attrs.get("id")), node)
+    # What the browser builds inside a field is no box of the page.
+    roots = [root for node, _ in nodes for root in node.get("shadowRoots") or []]
+    built = [root for root in roots if root.get("shadowRootType") == "user-agent"]
+    inner = {id(node) for root in built for node, _ in walk(root)}
+    # Each node is read once: many boxes can lead to one that holds very much.
+    part = {id(node): _part(node) for node, _ in nodes}
+    lists = {id(node) for node, _ in nodes if _listed(node)}
+    # Each option of a `select` counts as taken: the browser picks one by itself, a person or a
+    # script another, and the DOM tree tells of neither.
+    picked = {id(node) for node, _ in nodes if _chosen(node)}
+    picked |= {id(n) for n, _ in nodes if id(n) in native and n["nodeName"].upper() == "OPTION"}
+    links = dict[int, list[list[dict[str, Any]]]]()
+    for node, _ in nodes:
+        attrs = _attributes(node)
+        said = [attrs.get(f"aria-{k}", "") for k in ("owns", "activedescendant", "controls")]
+        found = [[(roots_of[id(node)], n) for n in dict.fromkeys(s.split())] for s in said]
+        links[id(node)] = [[ids[key] for key in keys if key in ids] for keys in found]
+    looks = 0
+    for box, _ in nodes:
+        secret = id(box) in named or _secret_name(_attributes(box))
+        if not secret or id(box) in inner or not _typed_box(box):
+            continue
+        blind = id(box) in closed or named.get(id(box), False)
+        typed = id(box) in edits or _role(box) not in ("combobox", "listbox")
+        # How a node is met: 0 in the box, 1 as a part it names, 2 as one only offered, in a
+        # list there or by what it controls. What is chosen or active is a part (`boxTexts`).
+        seen, pending = [set[int]() for _ in range(3)], [(box, 0)]
+        while pending and looks < LOOKS:
+            at, how = pending.pop()
+            if id(at) in seen[how] or at.get("shadowRootType") == "user-agent":
+                continue
+            seen[how].add(id(at))
+            hidden, what = blind or id(at) in closed, "into" if at is box else part[id(at)]
+            if what == "field" and hidden and how < 2:
+                out.add(id(at))
+            elif what == "text" and hidden and typed and how < 2:
+                out.add(id(box))
+            owned, active, controlled = links[id(at)]
+            into = what == "into" or (what == "select" and how)
+            met = [(n, how) for n in _below(at, by_id)] if into else []
+            met += [(n, how or 1) for n in owned] + [(n, 2) for n in controlled if how < 2]
+            looks += len(met) + len(active)
+            pending += [(n, 1) for n in active]
+            for n, by in met:
+                offered = 2 if by and id(n) in lists else by
+                pending.append((n, min(by, 1) if id(n) in picked else offered))
+        if looks >= LOOKS:
+            out.add(id(box))
     return out
 
 
@@ -149,16 +294,49 @@ def uninspected_frame(node: dict[str, Any]) -> bool:
     return node["nodeName"].upper() in FRAME_OWNERS and node.get("contentDocument") is None
 
 
-def closed_secret_count(root: Any) -> int:
-    """How many secret-looking fields sit inside closed shadow roots under *root*.
+def _handed_in(nodes: list[tuple[dict[str, Any], bool]]) -> set[int]:
+    """The ``id`` of each text, and of each field that shows its value, in a slot of a closed
+    root, also where a slot of another component hands it on, and in a frame there. A frame that
+    cannot be read counts as such a field."""
+    by_id = {node.get("backendNodeId"): node for node, _ in nodes}
+    given = [d for node, inside in nodes if inside for d in node.get("distributedNodes") or []]
+    pending = [*filter(None, (by_id.get(d.get("backendNodeId")) for d in given))]
+    seen, out = set[int](), set[int]()
+    while pending:
+        node = pending.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        inside = node.get("contentDocument")
+        pending += [*_below(node, by_id), *([inside] if inside else [])]
+        tag = node["nodeName"].upper()
+        kind = _attributes(node).get("type", "").lower() if tag == "INPUT" else ""
+        blank = ("password", "hidden", *NO_VALUE_TYPES)
+        shows = tag in ("#TEXT", "INPUT", "TEXTAREA") and kind not in blank
+        if shows or uninspected_frame(node):
+            out.add(id(node))
+    return out
+
+
+def closed_secret_count(root: Any, handed: bool = False) -> int:
+    """How many secret-looking fields sit inside closed shadow roots under *root*, editable
+    boxes with a text in them included (:func:`_boxed_secrets`).
 
     A frame owner in a closed root with no document handed back inline runs out of
     process and nothing looked inside it, so it counts as one secret field.
+
+    With *handed*, a text or field of the page that a closed root is handed counts as one in
+    it. The walker reads it and the guards need no more, but no script can tell where, and
+    how often, the root draws it, which is what the turn replay has to know.
     """
     nodes = list(walk(root))
+    given = _handed_in(nodes) if handed else set[int]()
+    nodes = [(node, closed or id(node) in given) for node, closed in nodes]
     named = _shell_fields(nodes)
-    return sum(
-        1
+    found = {
+        id(node)
         for node, closed in nodes
-        if id(node) in named or (closed and (is_secret_field(node) or uninspected_frame(node)))
-    )
+        if (named.get(id(node)) and not _typed_box(node))
+        or (closed and (is_secret_field(node) or uninspected_frame(node)))
+    }
+    return len(found | _boxed_secrets(nodes, named))
