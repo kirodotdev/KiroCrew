@@ -454,17 +454,22 @@ auto-install (see the driver section).
 minutes after its last use, on a machine of any size, and the next use starts it again
 (`dashboard/handlers/browser_idle_fabric.py`; decided in
 `docs/decisions/2026-12-16-a-small-machine-does-not-warm-the-browser-and-may-end-idle-chats-at-critical.md`).
-It looks once a minute. The browser is in use while a call runs or a tab opens, while it
-holds a page or a browser context of a chat, an app or a run that still goes on, and
-while a person watches or holds the page of a run that ended. The 30 minutes count from
-the latest of its start, the last look that found it in use, the last helper call and the
-last news of a download, so a chat's window stays for as long as its chat, and a sign-in
-is on disk before the browser goes. Chromium tells only of downloads that begin after it
-was asked, so `window_call` asks a headless browser once, before its first tab; one
-that cannot be asked is not stopped. The stop is the supervisor's own teardown under its
-start lock: a use that comes meanwhile waits and gets a fresh browser, and a stop that
-hangs is cut after `PRE_EXEC_STOP_TIMEOUT_SECS`, for the next use or look to finish. A
+It looks once a minute. The browser is in use while a call runs or a tab opens, while a
+window has a page or a browser context in it, and while a person watches or holds a page.
+The 30 minutes count from the latest of its start, the last look that found it in use, the
+last helper call and the last news of a download, so a chat's window stays for as long as
+its chat, and a sign-in is on disk before the browser goes. Chromium tells only of downloads
+that begin after it was asked, so `window_call` asks a headless browser once, before its
+first tab; one that cannot be asked is not stopped. The stop is the supervisor's own teardown
+under its start lock: a use that comes meanwhile waits and gets a fresh browser, and a stop
+that hangs is cut after `PRE_EXEC_STOP_TIMEOUT_SECS`, for the next use or look to finish. A
 browser with a window on a screen, the person's own included, is never stopped.
+
+- **The window of a run.** That of a sub-agent or cron run that ended keeps the browser
+  only while a person watches or holds its page. After a stop, as after another chat's next
+  step (`reap_ended`, below), a continuation of the run, the job's next run and a person who
+  types in the job's tab begin on a blank page. Nothing tells when a step of a workflow or
+  of the task runner ends, so its page keeps the browser until its window closes.
 
 Each child stop writes one record, so a process that outlived a stop can be matched
 to it: `child stop: what=browser_child pid=… outcome=… waited=…s` after

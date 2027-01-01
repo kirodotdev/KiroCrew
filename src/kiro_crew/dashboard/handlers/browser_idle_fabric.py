@@ -4,12 +4,17 @@ Kiro's own headless Chromium holds about half a gigabyte for as long as it runs.
 gateway runs, :func:`watch` looks at it once a minute and stops it :data:`IDLE_STOP_S`
 after its last use; the next use starts it again (``HarnessSupervisor.ensure``).
 
-A browser is in use (:func:`_in_use`) while a call or a tab is on its way, while it holds a
-page of a chat, an app or a run that still goes on, and while a person is at a page. The 30
-minutes start at the latest of its own start, the last look that found it in use, the last
-helper call and the last word of a download. So a chat's window stays for as long as its
-chat, and what a person signed in to is on disk before the browser goes. One with a window
-on a screen, the person's own browser first of all, is not ours to stop.
+A browser is in use (:func:`_in_use`) while a call or a tab is on its way, while a window has
+a page in it, and while a person is at a page. The 30 minutes start at the latest of its own
+start, the last look that found it in use, the last helper call and the last word of a
+download. So a chat's window stays for as long as its chat, and what a person signed in to is
+on disk before the browser goes. One with a window on a screen, the person's own browser first
+of all, is not ours to stop.
+
+The window of a sub-agent or cron run that ended does not count: after a stop, the run's
+continuation, the job's next run and a person who types in the job's tab begin on a blank
+page. Nothing tells when a step of a workflow or of the task runner ends, so its page keeps the
+browser until its window closes.
 """
 
 from __future__ import annotations
@@ -82,8 +87,8 @@ def _in_use(
 ) -> bool:
     """Whether a call, a page or a person needs *relay*'s browser now.
 
-    A run that ended comes back to no page (``browser_windows._ended_run``), so its window
-    counts only while a person is at it.
+    The window of a run that ended (``browser_windows._ended_run``) counts only while a person
+    is at it.
     """
     if windows._LOCKS or sup._owner_locks or sup._call_lock.locked() or relay.opening():
         return True
