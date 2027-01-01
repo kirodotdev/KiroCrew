@@ -74,6 +74,12 @@ async def _patch(turn: Any, call: str, event: Any) -> tuple[dict[str, Any], dict
         return {}, {}
     if any(value is not None for value in (facts.raw_input, facts.diffs, facts.locations)):
         sent = turn._tool_data_sent.setdefault(call, {})
+        if runtime_fabric_on() and event.kind == EVENT_TOOL_RESULT:
+            from kiro_crew.hook_audit_fabric import ahead_of_hooks  # noqa: PLC0415 -- on only
+
+            # A finished call's hooks come next, with them the audit line of a command.
+            read = asyncio.to_thread(_shown_once, facts, sent)
+            return await ahead_of_hooks(read) or ({}, {})
         return await asyncio.to_thread(_shown_once, facts, sent)
     return crew_tool_data.shown_facts(facts)
 

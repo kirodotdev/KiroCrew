@@ -13055,7 +13055,13 @@ Merge rules (implemented in `_merge_kiro_hooks()` in `agent_materialization/kiro
   finished command's line is still written, and an append that fails then logs the
   warning the fire would have. A fire cancelled in a hook ahead of the audit hook, such
   as a Hooks-page script still running, starts the audit hook on its own
-  (`run_unreached`). The gateway's exit and in-place restart wait for the trips on their
+  (`run_unreached`). A run cut just ahead of its hooks, while a worker thread reads the
+  result's call data for the chat (`chat_tool_data._patch`) or writes the sub-agent's card
+  row (`CardToolResults.finish`), goes on and is cut in them (`ahead_of_hooks`). Still
+  without a line: a run cut before it has the result (an output of
+  `tool_output_facts.OFFLOAD_MIN_CHARS` or more is redacted in a worker thread first), or
+  while a notice about that call is steered into its turn (`_steer_repeat_loop_notice`).
+  The gateway's exit and in-place restart wait for the trips on their
   way (`pre_exec_stops`, within `PRE_EXEC_STOP_TIMEOUT_SECS`). A record that waits past
   the hook's timeout ends the fire as timed out and is still written once a worker takes
   it, and past 16 waiting appends a record is skipped only while an earlier one has

@@ -7,6 +7,10 @@ the audit pool itself. So the fire waits for the event loop once, and a turn tha
 meanwhile ends that wait alone: the line of its finished command is still written. The two
 pools stay apart, so a write stuck on the data home holds no worker other hooks' checks need.
 
+Between a command's result and its hooks no trip is on its way yet, so a run cut in one of the
+short waits there goes on and is cut in the hooks (:func:`ahead_of_hooks`). A run cut before
+the result reaches it, as while a long output is redacted for it, leaves no line.
+
 A trip is held here until it ends, and the gateway's stop waits for the ones on their way
 (:mod:`kiro_crew.pre_exec_stops`, under that stop's own bound).
 """
@@ -18,10 +22,10 @@ import json
 import logging
 import math
 import time
-from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping, Sequence
 from concurrent.futures import Future
 from contextvars import copy_context
-from typing import Any
+from typing import Any, TypeVar
 
 from kiro_crew import hook_fire_timing, shell_audit_record
 from kiro_crew.hook_fire_timing import FirePhase, HookFireTiming
@@ -35,6 +39,7 @@ from kiro_crew.pre_exec_stops import register_pre_exec_stop
 
 logger = logging.getLogger(__name__)
 
+_T = TypeVar("_T")
 _monotonic = time.monotonic
 
 #: The trips on their way; each leaves as it ends.
@@ -173,6 +178,22 @@ async def _records_written() -> None:
     """The gateway's stop: every trip on its way has ended."""
     for trip in tuple(_trips):
         await asyncio.wrap_future(trip.done)
+
+
+async def ahead_of_hooks(step: Awaitable[_T]) -> _T | None:
+    """Await *step*, which a run does between its command's result and its hooks.
+
+    A run cut meanwhile goes on without what *step* returns, and is cut at its next wait, in
+    those hooks.
+    """
+    try:
+        return await step
+    except asyncio.CancelledError as cut:
+        task = asyncio.current_task()
+        assert task is not None
+        task.uncancel()  # The same cut, not a second one: an ``asyncio.timeout`` counts them.
+        task.cancel(*cut.args)
+        return None
 
 
 def run_unreached(

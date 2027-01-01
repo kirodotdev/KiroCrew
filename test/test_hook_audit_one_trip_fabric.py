@@ -1,9 +1,11 @@
-"""The bundled audit hook with Runtime Fabric on: a finished command always gets its line.
+"""The bundled audit hook with Runtime Fabric on: a command's line outlives its run.
 
 Where Crew fires an agent spec's hooks, the gateway runs the bundled ``postToolUse`` hook
 itself: its checks, then one line appended to ``audit.log``. With the switch on the two are
 handed to the worker pools in one go, so a turn that ends meanwhile does not stop them, the
-turn waits for the event loop once, and the gateway's stop waits for a line on its way.
+turn waits for the event loop once, and the gateway's stop waits for a line on its way. A run
+cut just ahead of its hooks is cut in them instead; one cut before it has the command's
+result leaves no line.
 
 A test that takes ``fabric`` runs with the switch off and on and says what each side does.
 ``test_both_sides_answer_alike`` fires the same inputs through both and compares all they
@@ -19,25 +21,48 @@ import logging
 import os
 import re
 import threading
-from collections.abc import Callable, Iterator
+import types
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from acp_frame_replay_harness import CORPUS, read_fixture
+from chat_runner_coverage_helpers import _drive
+from subagent_helpers import _mock_ctx_builder_auto_spawn, _mock_sessions
+from test_kas_spec_hooks_turn_loop import _kas_turn, _write_spec
 
 import kiro_crew.hooks as hooks_mod
 from kiro_crew import hook_fire_timing, platform_compat, pre_exec_stops, shell_audit_record
+from kiro_crew.acp.session_handle import AcpSessionHandle
+from kiro_crew.acp.tool_call_facts import ToolCallFacts
+from kiro_crew.acp.types import (
+    ACP_BACKEND_KAS,
+    EVENT_PERMISSION_REQUEST,
+    EVENT_TOOL_CALL,
+    EVENT_TOOL_RESULT,
+    JsonRpcMessage,
+)
+from kiro_crew.agent_sdk import spec_hooks
+from kiro_crew.dashboard import chat_tool_data, crew_tool_data
+from kiro_crew.execution_context import execution_for_store
 from kiro_crew.hooks import (
     HOOK_EVENT_POST_TOOL_USE,
     HOOK_EVENT_PRE_TOOL_USE,
     ScriptHook,
     ScriptHookStore,
 )
+from kiro_crew.providers.acp_turns import _to_llm_event
+from kiro_crew.providers.base import LLMEvent
 from kiro_crew.sel import SecurityEventLog
 from kiro_crew.shell_audit_record import _bundled_audit_entries
+from kiro_crew.subagent import SubagentInfo, SubagentManager
+from kiro_crew.subagent_persistence import _agent_dir
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
 from kiro_crew.testing.wait import (
     FALLBACK_TIMEOUT_SECS,
@@ -446,6 +471,10 @@ async def test_a_line_that_fails_after_its_turn_ended_is_logged(
     assert SAMPLE_SLACK_BOT_TOKEN not in line
 
 
+async def _until_cut() -> None:
+    await asyncio.wait_for(asyncio.Event().wait(), default_timeout())
+
+
 def _hold_own_hooks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Keep every hook but the audit hook running until the fire is cut; the ids that ran."""
     real = hooks_mod.run_script_hook
@@ -454,7 +483,7 @@ def _hold_own_hooks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     async def run(hook: ScriptHook, *args: Any, **kwargs: Any) -> Any:
         if not hook.bundled_audit:
             ran.append(hook.id)
-            await asyncio.wait_for(asyncio.Event().wait(), default_timeout())
+            await _until_cut()
         return await real(hook, *args, **kwargs)
 
     monkeypatch.setattr(hooks_mod, "run_script_hook", run)
@@ -530,30 +559,184 @@ async def test_a_turn_that_ends_after_the_audit_hook_adds_no_second_line(
     assert _logged(crew) == ["ls"]
 
 
+# ── a whole run, cut once its command has finished ──
+
+
+class _Frames(asyncio.Queue[JsonRpcMessage]):
+    """What the engine sent a session, and when its run took the end of its command."""
+
+    command_ended = False
+    cut = False
+
+    def get_nowait(self) -> JsonRpcMessage:
+        message = super().get_nowait()
+        update = (message.params or {}).get("update") or {}
+        self.command_ended = self.command_ended or update.get("status") == "completed"
+        return message
+
+
+async def _recorded_command(frames: _Frames, output: str) -> AsyncIterator[LLMEvent]:
+    """A recorded KAS shell command as the real session handle reads it, *output* for its own."""
+    runtime = MagicMock(acp_backend=ACP_BACKEND_KAS, pid=None, _remote_workspace=None)
+    runtime.send_notification = AsyncMock()
+    handle = AcpSessionHandle("sess_kas_1", frames, runtime)
+    handle._turn_done.clear()
+    _meta, recorded = read_fixture(CORPUS / "kas" / "bundle-tool-path.jsonl")
+    for update in [(frame.get("params") or {}).get("update") or {} for frame in recorded]:
+        if "toolCallId" not in update:
+            continue
+        if output and update["status"] == "completed":
+            update["content"][0]["content"]["text"] = output
+        params = {"sessionId": "sess_kas_1", "update": update}
+        frames.put_nowait(JsonRpcMessage(method="session/update", params=params))
+    frames.put_nowait(JsonRpcMessage(id=1, result={"stopReason": "end_turn"}))
+    async for event in handle._dispatch_events(1, default_timeout()):
+        yield _to_llm_event(event)
+
+
+@types.coroutine
+def _cut_at(run: Coroutine[Any, Any, Any], frames: _Frames, wait: int) -> Iterator[Any]:
+    """Drive *run*; its task is cancelled at its *wait*-th wait after its command's end."""
+    step: Callable[[], Any] = partial(run.send, None)
+    while True:
+        try:
+            waited = step()
+        except StopIteration:
+            return
+        if frames.command_ended:
+            wait -= 1
+            if wait == 0:
+                frames.cut = True
+                task = asyncio.current_task()
+                assert task is not None
+                task.cancel()
+        try:
+            step = partial(run.send, (yield waited))
+        except BaseException as exc:
+            step = partial(run.throw, exc)
+
+
+def _sub_agents_run(client: Any, tmp_path: Path, name: str) -> Coroutine[Any, Any, None]:
+    sessions = _mock_sessions()
+    sessions.get_or_create = AsyncMock(return_value=(client, True, False))
+    manager = SubagentManager(sessions=sessions, ctx_builder=_mock_ctx_builder_auto_spawn())
+    manager.hook_store = ScriptHookStore(tmp_path / "hooks")
+    info = SubagentInfo(execution_context=execution_for_store(""), id=name, task="t")
+    _agent_dir(name).mkdir(parents=True)
+    manager._log_spawned(info)
+    return manager._run_inner(info, f"subagent:{name}")
+
+
 @pytest.mark.asyncio
-async def test_a_deleted_chats_turn_leaves_the_line_of_its_finished_command(
-    crew: Path, tmp_path: Path, fabric: bool, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.usefixtures("healthy_host_memory", "close_subagent_managers")
+@pytest.mark.parametrize(
+    ("whose", "output", "lines"),
+    [
+        pytest.param("a chat", "", [1, 1, 1, 1], id="a chat"),
+        pytest.param("a sub-agent", "", [1, 1, 1, 1], id="a sub-agent"),
+        # The line holds the redacted output, and one this long is redacted in a worker first.
+        pytest.param("a chat", "a log line\n" * 1500, [1, 0, 1, 1], id="a long output"),
+    ],
+)
+async def test_a_run_cut_once_its_command_has_finished_leaves_the_line(
+    crew: Path,
+    tmp_path: Path,
+    runtime_fabric_on,
+    monkeypatch: pytest.MonkeyPatch,
+    whose: str,
+    output: str,
+    lines: list[int],
 ) -> None:
-    """The real turn loop on a KAS session, its task cancelled as deleting the chat does."""
-    from chat_runner_coverage_helpers import _drive, _set_stream
-    from test_kas_spec_hooks_turn_loop import _kas_turn, _shell_call, _write_spec
-
-    from kiro_crew.agent_sdk import spec_hooks
-
+    """A recorded KAS shell command through the real session handle and run loop: whole, then
+    cut at the first wait after the frame that ends it, at the second, and at the third."""
     ((key, _index, entry),) = _bundled_audit_entries()
     spec_hooks._cache.clear()
     _write_spec(tmp_path, {key: [entry]})
-    state, client, slot = _kas_turn(tmp_path, is_new=False)
-    _set_stream(client, _shell_call(with_request=False))
-    checks = _hold_checks(monkeypatch)
-    turn = asyncio.ensure_future(_drive(state, slot))
-    await async_wait_until(checks.reached.is_set)
-    turn.cancel()
-    await async_wait_until(turn.done)
-    checks.go.set()
-    _drain()
+    monkeypatch.setattr("kiro_crew.subagent.Stats", MagicMock())
+    monkeypatch.setattr("kiro_crew.subagent.sel", MagicMock())
+    left = []
+    for wait in range(len(lines)):
+        frames = _Frames()
+        state, client, slot = _kas_turn(tmp_path, is_new=False)
+        client.stream = MagicMock(side_effect=lambda *_a, **_k: _recorded_command(frames, output))
+        if whose == "a chat":
+            run = _drive(state, slot)
+        else:
+            run = _sub_agents_run(client, tmp_path, f"run{wait}")
+        ran = asyncio.ensure_future(_cut_at(run, frames, wait))
+        await async_wait_until(ran.done)
+        assert ran.cancelled() or ran.exception() is None
+        assert frames.cut is (wait > 0)
+        _drain()
+        monkeypatch.setattr(hook_fire_timing, "_pool", None)
+        monkeypatch.setattr(hook_fire_timing, "_audit_pool", None)
+        left.append(len(_payloads(crew)) - sum(left))
     spec_hooks._cache.clear()
-    assert len(_payloads(crew)) == (1 if fabric else 0)
+    assert left == lines
+
+
+@pytest.mark.asyncio
+async def test_a_cut_ahead_of_the_hooks_comes_at_the_next_wait(runtime_fabric_on) -> None:
+    from kiro_crew.hook_audit_fabric import ahead_of_hooks
+
+    did: list[Any] = []
+
+    async def turn() -> None:
+        did.append(await ahead_of_hooks(asyncio.sleep(0, "read")))
+        did.append(await ahead_of_hooks(_until_cut()))
+        did.append("the hooks")
+        await _until_cut()
+        did.append("more")
+
+    run = asyncio.ensure_future(turn())
+    await async_wait_until(did.copy)
+    run.cancel("its chat was deleted")
+    with pytest.raises(asyncio.CancelledError, match="its chat was deleted"):
+        await run
+    assert did == ["read", None, "the hooks"]
+
+
+@pytest.mark.asyncio
+async def test_a_time_limit_that_ends_ahead_of_the_hooks_stays_a_time_limit(
+    runtime_fabric_on,
+) -> None:
+    from kiro_crew.hook_audit_fabric import ahead_of_hooks
+
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0):
+            await ahead_of_hooks(_until_cut())
+            await _until_cut()
+    task = asyncio.current_task()
+    assert task is not None and task.cancelling() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "goes_on"),
+    [(EVENT_TOOL_RESULT, True), (EVENT_TOOL_CALL, False), (EVENT_PERMISSION_REQUEST, False)],
+)
+async def test_a_turn_goes_on_past_a_cut_for_a_result_alone(
+    fabric: bool, monkeypatch: pytest.MonkeyPatch, kind: str, goes_on: bool
+) -> None:
+    """Its call has run. What follows another frame could still approve one."""
+    facts = ToolCallFacts(raw_input={"command": "ls"})
+    event = LLMEvent(kind=kind, tool_call_id="call-1", tool_facts=facts)
+    read: list[Any] = []
+
+    async def turn() -> None:
+        new = SimpleNamespace(_tool_data_sent={})
+        read.append(await chat_tool_data._patch(new, "call-1", event))
+
+    await turn()
+    assert read == [crew_tool_data.shown_facts(facts)]
+    read.clear()
+    held = _Held()
+    monkeypatch.setattr(chat_tool_data, "_shown_once", held)
+    run = asyncio.ensure_future(turn())
+    await async_wait_until(held.reached.is_set)
+    await _cut(run)
+    held.go.set()
+    assert read == [({}, {})] * (fabric and goes_on)
 
 
 # ── the same inputs through both sides ──
