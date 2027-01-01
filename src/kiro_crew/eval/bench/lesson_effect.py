@@ -41,13 +41,14 @@ import json
 import logging
 import tempfile
 from collections import Counter
+from collections.abc import Callable, Iterable, Mapping
 from datetime import timedelta
 from pathlib import Path
 
 from kiro_crew import injection_receipts
 from kiro_crew.eval.bench import lesson_budget as _budget
 from kiro_crew.eval.bench.lesson_recall import _FIRST_RULE_WRITTEN_AT, _store_clock_at
-from kiro_crew.vector_memory import VectorMemoryStore, _lesson_key
+from kiro_crew.vector_memory import LessonWriteResult, VectorMemoryStore, _lesson_key
 from kiro_crew.vector_memory import logger as _store_log
 
 _FIXTURE = Path(__file__).resolve().parent / "data" / "lesson_effect_v1.json"
@@ -134,6 +135,20 @@ def _knowledge(
     return lines
 
 
+def write_in_order(
+    write: Callable[..., LessonWriteResult], lessons: Iterable[Mapping[str, str]], first: int = 0
+) -> dict[str, LessonWriteResult]:
+    """Hand each of *lessons* (its ``source`` and ``applies`` when given) to *write*, a store's
+    ``write_lesson``, stamped *first* microseconds after ``_FIRST_RULE_WRITTEN_AT`` and one
+    microsecond per write, so the rows' order never depends on the clock; results by id."""
+    written: dict[str, LessonWriteResult] = {}
+    for index, lesson in enumerate(lessons, start=first):
+        named = {key: lesson[key] for key in ("source", "applies") if key in lesson}
+        with _store_clock_at(_FIRST_RULE_WRITTEN_AT + timedelta(microseconds=index)):
+            written[lesson["id"]] = write(lesson["rule"], **named)
+    return written
+
+
 def lesson_effect_report(fill: int, *, seed: int, knowledge: bool = False) -> str:
     """Teach a throwaway store *fill* filler lessons, then the labelled ones, and report each task.
 
@@ -160,11 +175,8 @@ def lesson_effect_report(fill: int, *, seed: int, knowledge: bool = False) -> st
             # A made-up lesson retired here is the bench's subject, not a warning for the log.
             _store_log.setLevel(logging.ERROR)
             try:
-                for index, lesson in enumerate(taught, start=fill):
-                    with _store_clock_at(_FIRST_RULE_WRITTEN_AT + timedelta(microseconds=index)):
-                        superseded[lesson["id"]] = store.write_lesson(
-                            lesson["rule"], source=lesson["source"], applies=lesson["applies"]
-                        ).superseded
+                for name, result in write_in_order(store.write_lesson, taught, fill).items():
+                    superseded[name] = result.superseded
             finally:
                 _store_log.setLevel(level)
             live = {row["key"] for row in store.get_lessons()}

@@ -13,7 +13,9 @@ import logging
 import os
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Callable
+from contextlib import ExitStack, closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -194,6 +196,8 @@ class ScenarioResult:
     #: them passed; ``passed`` is then true only when every run did (pass^k).
     runs: int = 1
     runs_passed: int = 0
+    #: Each ``seed.lesson_writes`` write in order: ``id``, ``outcome``, ``retired``. Else ``None``.
+    seed_writes: list[dict[str, Any]] | None = None
 
     @property
     def status(self) -> str:
@@ -245,6 +249,11 @@ class ScenarioResult:
         if self.runs > 1:
             data["runs"] = self.runs
             data["runs_passed"] = self.runs_passed
+        if self.seed_writes is not None:
+            data["seed_writes"] = [
+                {**w, "id": _redacted(w["id"]), "retired": [_redacted(n) for n in w["retired"]]}
+                for w in self.seed_writes
+            ]
         return data
 
 
@@ -277,6 +286,7 @@ def merge_repeats(rounds: list[list[ScenarioResult]]) -> list[ScenarioResult]:
                 ),
                 runs=len(runs),
                 runs_passed=sum(1 for r in runs if r.passed),
+                seed_writes=first.seed_writes,
             )
         )
     return merged
@@ -438,8 +448,9 @@ def _check_fs_tool_target(raw: str) -> tuple[str, bool]:
 # ── Profile seeding ──
 
 
-def _seed_profile(ws: Path, seed: SeedProfile) -> None:
-    """Write seed profile data into the workspace memory directory."""
+def _seed_profile(ws: Path, seed: SeedProfile) -> list[dict[str, Any]] | None:
+    """Write seed profile data into the workspace memory directory, ``lesson_writes`` through the
+    lesson store. Returns its ``seed_writes`` (a retired non-entry by its rule) or ``None``."""
     memory = MemoryStore(workspace=ws)
     memory.init()
     if seed.preferences:
@@ -452,6 +463,24 @@ def _seed_profile(ws: Path, seed: SeedProfile) -> None:
             for rule in seed.lessons:
                 entry = {"ts": "seed", "rule": rule, "category": "knowledge"}
                 f.write(json.dumps(entry) + "\n")
+    if seed.lesson_writes is None:
+        return None
+    from kiro_crew.eval.bench.lesson_effect import write_in_order
+    from kiro_crew.vector_memory import VectorMemoryStore
+
+    # Closed before the run opens the same file for its sessions.
+    with closing(VectorMemoryStore(db_path=ws / "vector_memory.db")) as store:
+        store.init()
+        written = write_in_order(store.write_lesson, seed.lesson_writes)
+    rule_of = {entry["id"]: entry["rule"] for entry in seed.lesson_writes}
+    rows: list[dict[str, Any]] = []
+    stored_by: dict[str, str] = {}  # each rule the store took as a new row, and its entry
+    for name, result in written.items():
+        retired = [stored_by.get(rule, rule) for rule in result.superseded]
+        rows.append({"id": name, "outcome": result.outcome.value, "retired": retired})
+        if result.outcome.value == "inserted" and name in rule_of:
+            stored_by[rule_of[name].strip()] = name
+    return rows
 
 
 def _memory_writes_off_key() -> str:
@@ -555,6 +584,7 @@ class EvalRunner:
         """Run scenario inside *ws*, wiring the memory loop between sessions."""
         from kiro_crew.config.loader import KiroCrewConfig
         from kiro_crew.context import ContextBuilder
+        from kiro_crew.eval.bench.lesson_budget import _reads_in_process
         from kiro_crew.history import ConversationLog, HistoryConsolidator
         from kiro_crew.history_consolidation import _cursor_moved
         from kiro_crew.learn import LessonStore
@@ -565,8 +595,9 @@ class EvalRunner:
         memory = MemoryStore(workspace=ws)
         await asyncio.to_thread(memory.init)
 
+        seed_writes = None  # what the seed's lesson writes did, for a seed with the field
         if scenario.seed:
-            await asyncio.to_thread(_seed_profile, ws, scenario.seed)
+            seed_writes = await asyncio.to_thread(_seed_profile, ws, scenario.seed)
 
         # Set env so providers share the same memory directory
         # NOTE: os.environ mutation is process-global — not safe for concurrent runs.
@@ -575,6 +606,7 @@ class EvalRunner:
 
         session_mgr = None
         vector_store = None
+        in_process = ExitStack()
         skills = None
         try:
             # Memory-loop components
@@ -588,6 +620,10 @@ class EvalRunner:
             # This runs once per scenario, so a synchronous call would stall
             # the loop on every one.
             await asyncio.to_thread(vector_store.init)
+            if seed_writes is not None:
+                # The prompts read that store, in this process only, until the workspace is left.
+                in_process.enter_context(_reads_in_process())
+                memory.vector_store = vector_store
 
             # Wrap provider factory so all sessions share the same workspace root
             # (default factory creates per-session subdirs, which isolates memory)
@@ -654,6 +690,7 @@ class EvalRunner:
                 name=scenario.name,
                 description=scenario.description,
                 dimensions=scenario.dimensions,
+                seed_writes=seed_writes,
             )
             t0 = time.monotonic()
 
@@ -661,7 +698,8 @@ class EvalRunner:
                 session_result = await self._run_session(
                     session_def, ws,
                     provider_factory=shared_ws_factory,
-                    ctx_builder=ctx_builder if idx > 0 else None,
+                    ctx_builder=ctx_builder if idx > 0 or seed_writes is not None else None,
+                    ranked=seed_writes is not None,
                 )
                 result.sessions.append(session_result)
 
@@ -729,6 +767,7 @@ class EvalRunner:
                 os.environ.pop("KIROCREW_WORKSPACE", None)
             else:
                 os.environ["KIROCREW_WORKSPACE"] = old_ws
+            in_process.close()
 
         result.elapsed_secs = time.monotonic() - t0
         return result
@@ -758,6 +797,7 @@ class EvalRunner:
         *,
         provider_factory: ProviderFactory | None = None,
         ctx_builder: Any = None,
+        ranked: bool = False,
     ) -> SessionResult:
         """Run a single session — create provider, send turns, tear down."""
         factory = provider_factory or self.provider_factory
@@ -772,17 +812,19 @@ class EvalRunner:
 
         session_result = SessionResult(name=session_def.name)
         try:
-            # Build memory context once for the first turn of non-first sessions
+            # Build memory context once, for the first turn; *ranked* ranks it by that turn.
             memory_context = ""
             if ctx_builder is not None:
+                leading = session_def.turns[:1] if ranked else []
                 memory_context = await asyncio.to_thread(
                     ctx_builder.build_session_context,
                     session_key=session_key,
                     memory_store=DEFAULT_MEMORY_STORE,
+                    **{"query_text": turn.user for turn in leading},
                 )
 
             for i, turn_def in enumerate(session_def.turns):
-                # Prepend memory context to the first turn of non-first sessions
+                # Prepend memory context to the session's first turn
                 effective_turn = turn_def
                 if i == 0 and memory_context:
                     effective_turn = Turn(
@@ -1151,6 +1193,13 @@ def format_results(results: list[ScenarioResult]) -> str:
             lines.append(f"Runs passed: {r.runs_passed}/{r.runs} (a scenario passes when all do)")
         if r.dimensions:
             lines.append(f"Dimensions: {', '.join(r.dimensions)}")
+        if r.seed_writes is not None:
+            # Each outcome's count in first-seen order, then each retired lesson and its write.
+            tally = Counter(write["outcome"] for write in r.seed_writes)
+            counts = ", ".join(f"{count} {outcome}" for outcome, count in tally.items())
+            pairs = [(old, write["id"]) for write in r.seed_writes for old in write["retired"]]
+            gone = ", ".join(f"{_printed(old)} by {_printed(new)}" for old, new in pairs)
+            lines.append(f"Seeded lessons: {counts or 'none'}{gone and '; retired: ' + gone}")
         if r.consolidation_failures > 0:
             lines.append(
                 f"Warning: {r.consolidation_failures} consolidation failure(s) — "
