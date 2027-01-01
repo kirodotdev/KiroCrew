@@ -308,6 +308,120 @@ def saved_without_vector(stores: Path, marker: str) -> int:
     return total
 
 
+def _live_without_vector(stores: Path, marker: str) -> int:
+    """Live lessons holding *marker* that still have no vector (throwaway A/B)."""
+    total = 0
+    for db in sorted(stores.glob("*/memory.db")):
+        uri = f"{db.resolve().as_uri()}?mode=ro"
+        with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=30)) as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM semantic_memory WHERE embedding IS NULL AND is_deleted = 0"
+                " AND key LIKE 'lesson.%' AND instr(value_json, ?) > 0",
+                (marker,),
+            ).fetchone()
+        total += int(row[0])
+    return total
+
+
+def _fill_secs(stores: Path, marker: str, since: float, cap: float = 900.0):
+    """Seconds from *since* until no live lesson holding *marker* lacks a vector."""
+    while True:
+        left = _live_without_vector(stores, marker)
+        if left == 0:
+            return round(time.time() - since, 1), 0
+        if time.time() - since > cap:
+            return None, left
+        time.sleep(2)  # flake-ok: throwaway A/B polling the store, capped
+
+
+def _stats(tool: str, label: str, level: int, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    ms = [row["ms"] for row in rows] or [0.0]
+    return {
+        "tool": tool,
+        "label": label,
+        "level": level,
+        "calls": len(rows),
+        "p50_ms": round(statistics.median(ms)),
+        "p95_ms": round(_pct(ms, 0.95)),
+        "max_ms": round(max(ms)),
+        "failures": sum(not row["ok"] for row in rows),
+        "reasons": sorted({row["reason"] for row in rows if row["reason"]})[:3],
+        "load1": round(os.getloadavg()[0], 1),
+    }
+
+
+def _mix(client, slots, args, work: Path, report, gateway) -> None:
+    """Throwaway A/B of learn_add answering before the embed (never merged).
+
+    Slots 0-19 save, 20-39 recall. Rows: learn_add x1 and x20, one save's fill
+    time, memory_recall x20 alone, memory_recall x20 while the 100 x20 saves get
+    their vectors, the fill time of those 100 saves, and memory_recall x20 during
+    20 savers (with the savers' own row).
+    """
+    import threading
+
+    stores = gateway.home / "memory_stores"
+    savers, recallers = slots[:20], slots[20:40]
+    asked = [0]
+
+    def emit(line: dict[str, Any]) -> None:
+        report["rows"].append(line)
+        print(json.dumps(line), flush=True)
+
+    def rounds(tool: str, use, level: int, count: int, label: str) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for number in range(count):
+            first = asked[0] if tool == "memory_recall" else 0
+            tag = f"{label}-{number}"
+            rows.extend(_round(client, use, tool, "per-session", level, work, tag, first))
+            if tool == "memory_recall":
+                asked[0] += level
+        return rows
+
+    rounds("learn_add", savers, 20, 1, "lawarm")
+    rounds("memory_recall", recallers, 20, 1, "mrwarm")
+    if args.index_mode == "on":
+        await_index_saved(stores / args.store / "memory.db.index")
+    emit(_stats("learn_add", "x1", 1, rounds("learn_add", savers, 1, 20, "la1")))
+    rounds("learn_add", savers, 1, 1, "fillone")
+    secs, left = _fill_secs(stores, "[fillone-", time.time())
+    emit({"tool": "fill", "label": "x1", "secs": secs, "left": left})
+    emit(_stats("memory_recall", "x20", 20, rounds("memory_recall", recallers, 20, 5, "mr20")))
+    emit(_stats("learn_add", "x20", 20, rounds("learn_add", savers, 20, 5, "la20")))
+    last_save = time.time()
+    during: list[dict[str, Any]] = []
+    left_at = []
+    for number in range(5):
+        left_now = _live_without_vector(stores, "[la20-")
+        left_at.append(left_now)
+        if number and left_now == 0:
+            break
+        during.extend(rounds("memory_recall", recallers, 20, 1, f"mrfill{number}"))
+    line = _stats("memory_recall", "during-fill", 20, during)
+    line["left_at_round_start"] = left_at
+    emit(line)
+    secs, left = _fill_secs(stores, "[la20-", last_save)
+    emit({"tool": "fill", "label": "x20", "secs": secs, "left": left})
+    stop = threading.Event()
+    saved: list[dict[str, Any]] = []
+
+    def save_loop() -> None:
+        number = 0
+        while not stop.is_set():
+            tag = f"las-{number}"
+            saved.extend(_round(client, savers, "learn_add", "per-session", 20, work, tag))
+            number += 1
+
+    saver = threading.Thread(target=save_loop, daemon=True)
+    saver.start()
+    time.sleep(1.0)  # flake-ok: throwaway A/B, let the savers start first
+    recalls = rounds("memory_recall", recallers, 20, 5, "mrsave")
+    stop.set()
+    saver.join(timeout=600)
+    emit(_stats("memory_recall", "during-saves", 20, recalls))
+    emit(_stats("learn_add", "during-recall", 20, saved))
+
+
 def _round(
     client, slots, tool, shape, level, work: Path, tag: str, first: int = 0
 ) -> list[dict[str, Any]]:
@@ -441,6 +555,7 @@ def main() -> int:
     parser.add_argument("--history-sessions", type=int, default=1000)
     parser.add_argument("--history-messages", type=int, default=40)
     parser.add_argument("--list", action="store_true", help="print each server's tools and stop")
+    parser.add_argument("--mix", action="store_true", help="throwaway learn_add A/B rows")
     parser.add_argument("--member", required=True, help="the member id the store copy belongs to")
     parser.add_argument("--store", required=True, help="the store name the copy was taken from")
     args = parser.parse_args()
@@ -515,7 +630,17 @@ def _run(args, work: Path, spawn_feature_gateway) -> int:
         timeout=180,  # flake-ok: bench script, gateway start budget
     ) as gateway:
         client = Client(gateway.port, gateway.token)
-        slots = [_new_slot(client, index, args.member) for index in range(max(levels))]
+        count = 40 if args.mix else max(levels)
+        slots = [_new_slot(client, index, args.member) for index in range(count)]
+        if args.mix:
+            try:
+                _mix(client, slots, args, work, report, gateway)
+            except Exception as exc:  # noqa: BLE001 - the row says why
+                line = {"tool": "mix", "harness_error": f"{type(exc).__name__}: {exc}"[:300]}
+                report["rows"].append(line)
+                print(json.dumps(line), flush=True)
+            args.out.write_text(json.dumps(report, indent=1), encoding="utf-8")
+            return 0
         if args.list:
             spec, out = work / "list.spec.json", work / "list.json"
             spec.write_text(json.dumps({"list": True, "out": str(out)}), encoding="utf-8")
