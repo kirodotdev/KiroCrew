@@ -20,6 +20,9 @@ itself when every one of these holds, and otherwise leaves the record to the eng
 Nothing else is touched: not ``.index/``, ``session-index/`` or ``session-leases/``.
 The engine repairs its own indexes.
 
+One call parses a bucket's index once, however many of its records are due, and again
+only when the file on disk is another one (``_IndexOwners``).
+
 This reads a layout private to KAS, written against 0.66.157. A layout this module does
 not recognise (no bucket directories, an index it cannot read) is never acted on: the
 record goes to the engine's delete, as before.
@@ -79,7 +82,7 @@ def _held(session_id: str) -> bool:
     return pid_exists(pid)
 
 
-def _owns_dependents(bucket: Path, session_id: str) -> bool:
+def _owns_dependents(bucket: Path, session_id: str, owners: _IndexOwners) -> bool:
     """Whether the bucket holds something the engine's delete would cascade to.
 
     A ``workflows/`` directory, or an index row whose ``ownerSessionId`` is this id.
@@ -87,28 +90,76 @@ def _owns_dependents(bucket: Path, session_id: str) -> bool:
     """
     if (bucket / "workflows").exists():
         return True
-    index = bucket / ".index" / "index.json"
+    named = owners.of(bucket)
+    return named is None or session_id in named
+
+
+class _IndexOwners:
+    """The session ids each bucket's index names as an owner, for one :func:`delete_unheld` call.
+
+    A bucket's index holds a row for every session of its workspace, and each row
+    carries that session's whole agent configuration. The index of a workspace that
+    scheduled jobs run in is hundreds of megabytes and takes seconds to parse, with
+    the interpreter held for all of it. The due records of one sweep mostly share a
+    bucket, so its index is parsed once and each of them is answered from the owners
+    found in it.
+
+    Before every answer the index is looked at again (one ``stat``), and parsed again
+    when it is not the file that was parsed: another inode, size or modification
+    time. KAS replaces its index by a rename (0.66.179), so a new index is another
+    file, and an answer is as current as one parsed for that record alone.
+    """
+
+    def __init__(self) -> None:
+        self._parsed: dict[Path, tuple[tuple[int, int, int], frozenset[str] | None]] = {}
+
+    def of(self, bucket: Path) -> frozenset[str] | None:
+        """The owners the bucket's index names: none without an index, ``None`` when unreadable."""
+        index = bucket / ".index" / "index.json"
+        try:
+            found = index.stat()
+        except FileNotFoundError:
+            return frozenset()
+        except OSError:
+            return None
+        stamp = (found.st_ino, found.st_size, found.st_mtime_ns)
+        kept = self._parsed.get(bucket)
+        if kept is None or kept[0] != stamp:
+            # Stamped before the parse: an index replaced between the two is kept under
+            # the older stamp, so the next record parses it again.
+            kept = (stamp, _parse_owners(index))
+            self._parsed[bucket] = kept
+        return kept[1]
+
+
+def _parse_owners(index: Path) -> frozenset[str] | None:
+    """Every ``ownerSessionId`` anywhere in the rows of one index file.
+
+    Empty when the file is gone, ``None`` when it cannot be read or is not the layout
+    this module knows.
+    """
     try:
         data = json.loads(index.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return False
+        return frozenset()
     except (OSError, ValueError):
-        return True
+        return None
     entries = data.get("entries") if isinstance(data, dict) else None
     if not isinstance(entries, list):
-        return True
-    return any(_names_owner(entry, session_id) for entry in entries)
-
-
-def _names_owner(node: object, session_id: str) -> bool:
-    """Whether an ``ownerSessionId`` anywhere in *node* is *session_id*."""
-    if isinstance(node, dict):
-        if node.get("ownerSessionId") == session_id:
-            return True
-        return any(_names_owner(v, session_id) for v in node.values())
-    if isinstance(node, list):
-        return any(_names_owner(v, session_id) for v in node)
-    return False
+        return None
+    owners: set[str] = set()
+    pending: list[object] = [entries]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, dict):
+            owner = node.get("ownerSessionId")
+            # A session id is a string, so a value of another type names no session.
+            if isinstance(owner, str):
+                owners.add(owner)
+            pending.extend(v for v in node.values() if isinstance(v, (dict, list)))
+        elif isinstance(node, list):
+            pending.extend(v for v in node if isinstance(v, (dict, list)))
+    return frozenset(owners)
 
 
 def _locate(root: Path, wanted: Collection[str]) -> tuple[dict[str, Path], set[str]] | None:
@@ -164,6 +215,7 @@ def delete_unheld(session_ids: Collection[str]) -> dict[str, str]:
     if located is None:
         return answers
     found, unsure = located
+    owners = _IndexOwners()
     for sid in wanted:
         try:
             if _held(sid):
@@ -182,7 +234,7 @@ def delete_unheld(session_ids: Collection[str]) -> dict[str, str]:
                 continue
             if bucket.resolve(strict=True).parent != real_root:
                 continue
-            if _owns_dependents(bucket, sid):
+            if _owns_dependents(bucket, sid, owners):
                 continue
             checked = target.lstat()
             # ``expect``: the directory checked above, not one put at its path since.

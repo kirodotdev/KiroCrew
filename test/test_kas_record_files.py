@@ -3,6 +3,9 @@
 Each test sweeps two due records: one that meets every condition of
 ``kas_record_files`` and one that breaks exactly one. The first is removed from disk
 with no engine call; the second is sent to the engine and its directory stays.
+
+The last three sweep records that share a bucket: its index is parsed once for all of
+them, parsed again when it changes under the sweep, and answers each record for itself.
 """
 
 from __future__ import annotations
@@ -22,9 +25,12 @@ from conftest import requires_symlinks
 from kiro_crew import kas_record_files, released_sessions
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.types import ACP_BACKEND_KAS, METHOD_KAS_SESSION_DELETE
+from kiro_crew.atomic_write import replace_with_retry
 
 _FREE = "sess_11111111-2222-4333-8444-555555555555"
 _OTHER = "sess_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+_THIRD = "sess_cccccccc-dddd-4eee-8fff-000000000000"
+_CHILD = "sess_99999999-2222-4333-8444-555555555555"
 _BUCKET = "0123456789abcdef"
 _BUCKET2 = "fedcba9876543210"
 
@@ -259,3 +265,79 @@ async def test_an_id_that_is_not_a_kas_session_id_goes_to_the_engine(tmp_path, k
 async def test_no_store_on_disk_sends_everything_to_the_engine(tmp_path, monkeypatch):
     monkeypatch.setattr(kas_record_files, "kiro_home", lambda: tmp_path / "no-kiro")
     assert await _sweep(tmp_path, _FREE) == [_FREE]
+
+
+@pytest.mark.asyncio
+async def test_one_sweep_parses_a_buckets_index_once(tmp_path, kiro, monkeypatch):
+    """Three due records of one bucket cost one read of its index, not one each."""
+    records = [_record(kiro, sid) for sid in (_FREE, _OTHER, _THIRD)]
+    index = (kiro / "sessions").resolve() / _BUCKET / ".index" / "index.json"
+    reads: list[Path] = []
+    read_text = Path.read_text
+
+    def counted(path: Path, *args, **kwargs) -> str:
+        if path == index:
+            reads.append(path)
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counted)
+
+    assert await _sweep(tmp_path, _FREE, _OTHER, _THIRD) == []
+
+    assert [record.exists() for record in records] == [False, False, False]
+    assert len(reads) == 1
+
+
+@pytest.mark.parametrize("change", ["renamed over", "rewritten in place"])
+@pytest.mark.asyncio
+async def test_an_index_that_changes_under_the_sweep_is_parsed_again(
+    tmp_path, kiro, monkeypatch, change
+):
+    """A subagent session that starts while the sweep runs keeps its parent's record.
+
+    Removing the first record gives the index a row that names the second as an owner,
+    so the second goes to the engine, whichever of the two the sweep takes first.
+    """
+    _record(kiro, _FREE)
+    _record(kiro, _OTHER)
+    bucket = kiro / "sessions" / _BUCKET
+    index = bucket / ".index" / "index.json"
+    remove = kas_record_files.rmtree_force
+    parents: list[str] = []
+
+    def remove_then_add_a_child(target: Path, **kwargs) -> bool:
+        removed = remove(target, **kwargs)
+        if not parents:
+            parents.append(_OTHER if target.name == _FREE else _FREE)
+            data = json.loads(index.read_text())
+            data["entries"].append({"id": _CHILD, "ownerSessionId": parents[0]})
+            if change == "rewritten in place":
+                index.write_text(json.dumps(data))
+            else:
+                fresh = index.with_name("index.json.tmp")
+                fresh.write_text(json.dumps(data))
+                replace_with_retry(fresh, index)
+        return removed
+
+    monkeypatch.setattr(kas_record_files, "rmtree_force", remove_then_add_a_child)
+
+    assert await _sweep(tmp_path, _FREE, _OTHER) == parents
+
+    assert len(parents) == 1
+    assert [p.name for p in bucket.iterdir() if p.name.startswith("sess_")] == parents
+
+
+@pytest.mark.asyncio
+async def test_one_parse_answers_each_record_of_the_bucket_for_itself(tmp_path, kiro):
+    """Of two records in one bucket, the one a row names as an owner goes to the engine
+    and the other is removed. An ``ownerSessionId`` that is not a string names nobody."""
+    _record(kiro, _FREE)
+    other = _record(kiro, _OTHER)
+    index = kiro / "sessions" / _BUCKET / ".index" / "index.json"
+    data = json.loads(index.read_text())
+    data["entries"] += [
+        {"id": _CHILD, "_meta": {"kiro": {"serverSession": {"ownerSessionId": _OTHER}}}},
+        {"id": _THIRD, "ownerSessionId": [_FREE]},
+    ]
+    index.write_text(json.dumps(data))
+    await _check_refused(tmp_path, kiro, other)
