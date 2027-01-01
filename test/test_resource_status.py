@@ -241,6 +241,19 @@ def test_summary_lines_report(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "Posture: TIGHT" in joined
 
 
+@pytest.mark.parametrize("wsl", [True, False])
+def test_summary_says_whose_memory_a_wsl_gateway_reads(
+    monkeypatch: pytest.MonkeyPatch, wsl: bool
+) -> None:
+    monkeypatch.setattr("kiro_crew.sandbox_probe.is_wsl", lambda: wsl)
+    monkeypatch.setattr(rs, "_read_available_gb", lambda: 23.3)
+    status = rs.probe(_cfg(4.0, 2.0))
+    text = "\n".join(status.summary_lines())
+    assert ("do not show what Windows has free" in text) is wsl
+    assert ("memory=" in text and "autoMemoryReclaim" in text) is wsl
+    assert status.posture == rs.POSTURE_AMPLE  # a note only: nothing else changes
+
+
 def test_summary_lines_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(rs, "_read_available_gb", lambda: -1.0)
     joined = "\n".join(rs.probe(_cfg(4.0, 2.0)).summary_lines())

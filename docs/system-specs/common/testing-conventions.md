@@ -1989,6 +1989,18 @@ It also pins the other real host paths a test must not reach: the subagent regis
 running gateway sweeps stray entries there as orphans), the 610MB embedding-model
 download, and the agent-state sidecar.
 
+It also hides the `KIROCREW_*` names that a developer's shell, or a shell a gateway or
+agent started, exports and that change what a test reads, such as
+`KIROCREW_KAS_VERSION`, which outranks the host's KAS pin. `_SHELL_OVERRIDES` in
+`test/conftest_floor_home.py` lists them, and `_isolate_kirocrew_home` clears each one
+for the test; a test of one sets it itself with `monkeypatch`. They are also dropped
+once when the rootdir conftest loads that part: a module- or session-scoped fixture is
+set up before that clear, a gateway it starts copies the environment, and some of the
+names are read at import. A name that another process reads from a process's
+environment to find it stays off the list, such as `KIROCREW_POD_RUN_ID`, by which
+`pod down` finds a pod run's processes; a test it changes clears it itself. The legacy
+SSO probe name is cleared beside the profile pin in `_reset_platform_context` instead.
+
 The floor holds only in a run that loads that `conftest.py`. A shared helper can also be
 imported by a file outside the checkout, a `--noconftest` run or a plain script, where
 `config.json` is the developer's live one. So a helper that saves a config or writes under
@@ -3547,9 +3559,11 @@ tests; the classes below are what the rest was made of.
   child it spawns; with no companion installed that profile FAILS CLOSED, and 150+
   builtin-app tests were red (every governance-gated route 500, every gated
   notification dropped) while `test/` was green. The pin is a rootdir autouse fixture
-  now (`_reset_platform_context`). The rule generalises: anything an operator's shell
-  can export that changes what production resolves is pinned at the ROOTDIR, and
-  `test_host_isolation_floor.py` asserts it for every testpath.
+  now (`_reset_platform_context`). That fixture also clears the legacy SSO probe name
+  through `profile._LEGACY_SSO_PROBE_ENV`, so a test that lifts the pin to resolve the
+  profile does not read a deployed launcher's opt-in. The rule generalises: anything
+  an operator's shell can export that changes what production resolves is pinned at
+  the ROOTDIR, and `test_host_isolation_floor.py` asserts it for every testpath.
 - **A metric emitted at import builds the recorder from the operator's config.**
   `ToolHookResult.allow()` as a module-level DEFAULT ARGUMENT ran during collection,
   before any pin existed; the recorder's first build read the real `config.json`

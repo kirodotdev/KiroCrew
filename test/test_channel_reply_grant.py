@@ -10,18 +10,20 @@ is ``test_card_turn_untrusted.py``'s.
 from __future__ import annotations
 
 import json
+from contextlib import ExitStack
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from chat_runner_coverage_helpers import _complete, _runner_state, _set_stream, _settle, _slot
+from test_crew_api_app_chat_loaders import app_chat, app_chat_session  # noqa: F401
 
 from kiro_crew.acp.types import EVENT_PERMISSION_REQUEST, AcpEvent
 from kiro_crew.channel_host import reply_grant
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard import slot_queue_repository as repo
-from kiro_crew.hooks import TOOL_ALLOW, TOOL_DENY, ToolHookResult
+from kiro_crew.hooks import TOOL_ALLOW, TOOL_AUTO_APPROVE, TOOL_DENY, ToolHookResult
 from kiro_crew.sel import SecurityEventLog
 
 HOME = ("slack-momo", "momo", "C0HOME")
@@ -256,8 +258,21 @@ def test_a_codex_envelope_is_read_for_the_same_tool_only() -> None:
     assert not reply_grant.allows({HOME}, event, MOUNTED)
 
 
-async def _turn(tmp_path, event: AcpEvent, gate: Any, replies: frozenset):
-    """One untrusted (card) turn with one permission request; its audit log."""
+async def _turn(
+    tmp_path,
+    event: AcpEvent,
+    gate: Any,
+    replies: frozenset,
+    *,
+    slot: Any = None,
+    untrusted: bool = True,
+):
+    """One channel turn with one permission request; its audit log.
+
+    Untrusted (a card's turn) unless *untrusted* is False. *slot* is the chat it runs in,
+    an ordinary one by default; an app's chat runs on its held KAS session, as in
+    ``test_crew_api_app_chat_loaders.py``.
+    """
     builder = MagicMock()
     if isinstance(gate, list) or callable(gate):
         builder.hooks.on_tool_call.side_effect = gate
@@ -267,22 +282,27 @@ async def _turn(tmp_path, event: AcpEvent, gate: Any, replies: frozenset):
     builder.build_message.return_value = ("hello", None)
     state, client = _runner_state(tmp_path, context_builder=builder)
     client._session_mcp_cache = [_element()]
-    slot = _slot()
+    slot = slot or _slot()
     _set_stream(client, [event, _complete()])
     with (
         patch.object(SecurityEventLog, "_instance", None),
         patch.object(SecurityEventLog, "_initialized", False),
     ):
         audit = SecurityEventLog(base_dir=tmp_path / "sel", sync=True)
-    with (
-        patch.object(chat_runner, "sel", return_value=audit),
-        patch.object(chat_runner, "tool_approval_timeout_secs", return_value=0.0),
-        patch.object(chat_runner, "_name_grant_refusal_for", new=AsyncMock(return_value=None)),
-    ):
-        slot._empty_response_retries = 2
-        await chat_runner._run_chat(
-            state, slot, "[slack] hi", _card_origin=True, _channel_replies=replies
+    with ExitStack() as stack:
+        if slot._app:
+            state.sessions.get_provider.return_value = client
+            stack.enter_context(app_chat_session())
+        stack.enter_context(patch.object(chat_runner, "sel", return_value=audit))
+        stack.enter_context(
+            patch.object(chat_runner, "tool_approval_timeout_secs", return_value=0.0)
         )
+        stack.enter_context(
+            patch.object(chat_runner, "_name_grant_refusal_for", new=AsyncMock(return_value=None))
+        )
+        slot._empty_response_retries = 2
+        marks = {"_card_origin": True} if untrusted else {}
+        await chat_runner._run_chat(state, slot, "[slack] hi", _channel_replies=replies, **marks)
         await _settle(slot)
     cards = [m for m in slot.messages if m.get("role") == "permission"]
     return client, audit, cards
@@ -297,6 +317,48 @@ async def test_an_untrusted_turn_s_reply_home_runs_with_no_card(tmp_path) -> Non
     assert cards == []
     rows = [e for e in audit.recent() if e.get("outcome") == "auto_approved"]
     assert [r.get("metadata") for r in rows] == [{"tier": reply_grant.TIER}]
+
+
+@pytest.mark.asyncio
+async def test_a_trusted_channel_turn_s_reply_home_runs_with_no_card(tmp_path) -> None:
+    client, audit, cards = await _turn(
+        tmp_path, _call(), ToolHookResult(action=TOOL_ALLOW), frozenset({HOME}), untrusted=False
+    )
+    client.approve_tool.assert_awaited_once()
+    assert cards == []
+    rows = [e for e in audit.recent() if e.get("outcome") == "auto_approved"]
+    assert [r.get("metadata") for r in rows] == [{"tier": reply_grant.TIER}]
+
+
+@pytest.mark.asyncio
+async def test_an_app_chat_s_channel_reply_waits_for_the_owner_like_every_other_call(
+    tmp_path, app_chat  # noqa: F811
+) -> None:
+    slot, _batch = app_chat
+    client, audit, cards = await _turn(
+        tmp_path, _call(), ToolHookResult(action=TOOL_ALLOW), frozenset({HOME}), slot=slot
+    )
+    client.approve_tool.assert_not_awaited()
+    assert len(cards) == 1
+    assert [e for e in audit.recent() if e.get("outcome") == "auto_approved"] == []
+
+
+@pytest.mark.asyncio
+async def test_the_owner_s_own_chat_still_asks_for_a_send_with_no_channel_mark(tmp_path) -> None:
+    client, _audit, cards = await _turn(
+        tmp_path, _call(), ToolHookResult(action=TOOL_ALLOW), frozenset(), untrusted=False
+    )
+    client.approve_tool.assert_not_awaited()
+    assert len(cards) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_owner_s_own_chat_still_runs_what_its_hook_gate_approves(tmp_path) -> None:
+    client, _audit, cards = await _turn(
+        tmp_path, _call(), ToolHookResult(action=TOOL_AUTO_APPROVE), frozenset(), untrusted=False
+    )
+    client.approve_tool.assert_awaited_once()
+    assert cards == []
 
 
 @pytest.mark.asyncio

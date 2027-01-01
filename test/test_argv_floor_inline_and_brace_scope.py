@@ -917,6 +917,8 @@ class TestInlinePayloadNamesTheMintSurface:
             # ``chat_list_edits_fabric``: the key only keys the same chat-id HMAC.
             "tell_rows": "writes edited chats' chat.updated lines to the streams; returns None",
             "tell_closed": "writes closed chats' chat.closed lines to the streams; returns None",
+            # ``crew_api_closed_chats``: the key only keys the same chat-id HMAC.
+            "closed_own": "whether a chat id names an app's own closed chat; returns a bool",
         }
         misses = []
         for mod in seeds:

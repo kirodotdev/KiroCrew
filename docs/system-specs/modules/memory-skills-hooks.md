@@ -5085,6 +5085,18 @@ root (below); a declared steering glob leaves such a link out instead. The manag
 resolved spelling, so it fires for resolved candidates on symlinked-home hosts
 exactly as it does elsewhere.
 
+A project that is a WSL distro folder with no drive letter linked to it
+(`\\wsl.localhost\<distro>\...` on a Windows gateway) is one the project gate admits and
+the file gate refuses, so the snapshot is built as for a member with no project: it opens
+nothing under the folder, the template's relative declarations are left out, and one
+`essential-context#wsl-project-skipped` note names the folder and how to load its files
+(`member_essential_roots._readable_project`). The KAS document reader leaves the relative
+declarations out as well, so the session starts. The agent prompt of a member's turn is
+looked up the same way, so a managed contract still arrives. `includeCrossSessionContext`
+is not: the project's own spec could set it, so stored memory and lessons stay withheld
+for a custom agent there, and the note says so. Any other project the file gate refuses
+still refuses the turn.
+
 These essentials are read and validated on every member turn. The builder
 stages a complete snapshot on the actual serving provider, which suppresses its
 wire envelope after successful consumption while its content, source list and

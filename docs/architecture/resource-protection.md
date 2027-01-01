@@ -547,6 +547,12 @@ and an operator may cap `kirocrew.slice`; any other unwrapped spawn enters none 
 the shared slice alone is read for it. With no slice in view, or a slice
 outside the mount being walked, every level counts as before.
 
+**On WSL 2 every figure is read inside the virtual machine.** The gate, the posture and the slice
+ceilings read Linux, so none of them sees what Windows has free, and page cache the virtual
+machine holds counts as available. `resource_status.wsl_memory_note()` says so in the
+`resource_status` tool and in `kirocrew doctor`, with the `.wslconfig` settings that bound
+the virtual machine. Admission does not change.
+
 **On macOS the advice follows the kernel's pressure level.** Available memory reads low on a
 small Mac that is not short of memory, so `resource_status_advice.advised_level` takes the
 level the dashboard's memory pill shows (`resource_status_memory_pill.memory_pill`): NORMAL

@@ -142,7 +142,6 @@ BYTE_MOVE: dict[str, str] = {
     "kiro_crew.acp.launch_readback": "L3",
     "kiro_crew.config.sections_agent_permissions": "L1",
     "kiro_crew.crew_log.session_tree_cycles": "L8b",
-    "kiro_crew.dashboard.chat_api.send_prep": "L9",
     "kiro_crew.dashboard.chat_api.slot_ownership": "L9",
     "kiro_crew.dashboard.chat_fork_withdraw": "L8b",
     "kiro_crew.dashboard.chat_turn.overflow": "L9",

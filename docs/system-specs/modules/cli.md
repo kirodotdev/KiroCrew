@@ -5077,7 +5077,9 @@ The memory line is the gateway's own resident set (`gateway_rss_mb`) and the
 per-session tree ceiling the cleanup watchdog recycles at
 (`watchdog_rss_max_mb`, spelled out as disabled when `0`). Both fields are
 published by `/api/status` for this line; `kirocrew doctor` prints the same two
-readings at the top of its Memory Pressure section, on every platform. While the
+readings at the top of its Memory Pressure section, on every platform. On WSL that
+section has one more line, which says the figures are read inside the Linux virtual machine
+(`resource_status.wsl_memory_note`). While the
 session map refuses writes after an unreadable startup read
 (`session_map_writes_refused`), a `Session map:` line after `Sessions:` prints the
 remedy `/api/status` carries in `session_map_remedy`. A body that parses as JSON but

@@ -14,7 +14,6 @@ from aiohttp import web
 from kiro_crew import chat_names, turn_timing
 
 if TYPE_CHECKING:
-    from kiro_crew.dashboard.chat_api.send_prep import _send_harness_command
     from kiro_crew.dashboard.chat_handlers import (
         _CREATABLE_MODES,
         _CREW_PERSON_STEER,
@@ -49,6 +48,7 @@ if TYPE_CHECKING:
         _record_explicit_agent_selection,
         _run_chat,
         _send_binds_agent,
+        _send_harness_command,
         _send_id_of,
         _send_writes_persona,
         _settle_send_race,
@@ -1109,6 +1109,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         if _panel_waits and (_again := desktop_run.sent_again(state, slot, user_meta)) is not None:
             await _sc_entry.cancel_parked(_queued_admission)
             return _again
+        from kiro_crew.dashboard.crew_api_app_chats import mark_meta
+
         qid = queue_for_next_turn(
             state,
             slot,
@@ -1135,6 +1137,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             banner=banner,
             knowledge=knowledge_meta(user_meta),
             pastes=paste_meta(user_meta, message),
+            grant_mark=mark_meta(user_meta),
             # The receipt travels whichever way the send went, including the one
             # case where the two disagree: `auto` answered steer and the steer was
             # UNAVAILABLE, so this path runs with a record saying steer. That is the
@@ -1852,6 +1855,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             state.push_slots_update()
 
         _turn_gate.note_turn_opener(slot, _turn_kwargs)
+        from kiro_crew.dashboard.crew_api_app_chats import door_grant
+
         # Opened here so the turn task's copied context carries the record.
         turn_timing.begin(slot.key, "ws" if ws_mode else "sse", _timing_t0)
         turn_timing.mark("dispatched")
@@ -1863,7 +1868,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                     slot.key,
                     turn_admission,
                     state.run_background_turn(
-                        slot, _run_chat(state, slot, message, **_turn_kwargs)
+                        slot,
+                        _run_chat(state, slot, message, **_turn_kwargs),
+                        # An app's own message runs under the cap after the owner typed too.
+                        app_turn=bool(request_app) and bool(door_grant(slot)),
                     ),
                     still_live=lambda: slot_is_live(state, slot),
                     on_ended=_admission_ended,
