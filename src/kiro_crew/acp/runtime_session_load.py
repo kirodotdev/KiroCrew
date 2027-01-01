@@ -707,6 +707,9 @@ async def load_session(
         # parked copy must be gone before the load below.
         if person_waits(start_priority, focus_resume=focus_resume) and self.can_release():
             parking = parking_load(load_params)
+        if runtime_fabric_on() and before_send is not None:
+            # A set sent again to an open chat, at its turn's own priority: one close, one load.
+            parking = None
     else:
         # The same last word every other host's session/new gets: codex asks its
         # adapter to hold the ``session/resume`` reply for the array's MCP startup.

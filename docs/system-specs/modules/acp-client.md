@@ -2958,6 +2958,17 @@ agent by name (an agent file was added). What a person declares of either is in 
 agent's spec, compared as it is. Such a rule on a sub-agent's entry may be its author's,
 which no other part shows, so there it is compared.
 
+With the Runtime Fabric on this load carries its turn's own start priority, which its grant
+and its waits follow. A re-open at a person's priority parks the stored session first, a
+load and a close more (below). A load with a `before_send` hook is never parked, so a
+changed set costs an open chat one close and one load, as it does with the fabric off.
+The agent's own block then connects first, and the turn waits for the same servers in
+either order: its prompt was built before this load and names none of the servers the load
+starts, so `hold_untold_first_turn` holds it for the agent's own, at most
+`MOUNTED_MCP_WAIT_SECS`. A session with no recorded digest was closed before its load was
+composed, so that load has no hook and parks as a re-open does. Pinned by
+`test_kas_mcp_reinject_one_reload_fabric.py`.
+
 With the runtime fabric on, a session on a shared engine is asked one question before any
 of this: whether its agent now has the engine start MCP servers itself. If so the session
 leaves for an engine of its own through the lost-session recovery, or, with live work,
@@ -3689,8 +3700,8 @@ the session in the start agent first (above). A caller that passes neither is a
 start nobody waits on: a sub-agent child, an unattended run (which also holds
 its first prompt up to `UNATTENDED_MCP_WAIT_SECS` for its declared servers), a
 warm start, a late collected start, a bulk Resume, every reload other than the
-owner's own, and a re-sent server set (`session_provider_mcp_reinject`), so each
-waits exactly as before.
+owner's own, and a re-sent server set (`session_provider_mcp_reinject`; with the Runtime
+Fabric on it carries its turn's priority), so each waits exactly as before.
 
 Kiro CLI does not wait for a user's servers either. Not waiting is safe because
 the host reads its server list when a tool is loaded, so a server that connects
