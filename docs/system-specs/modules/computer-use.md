@@ -12298,7 +12298,7 @@ after it, and the live flush before it cuts at sentence ends only (`voiceBoundar
 with `speaksRepliesBySentence`, never at the end of text still arriving): no request
 holds a second sentence or part of one, even
 when one stream flush brings several, and what played is the one sentence that plays. Every playback path notes it.
-The echo checks read only what played, `playedSince(since)`: every line that played
+The echo checks read only what played, `linesSince(since)`: every line that played
 at any moment from *since* on. A line is kept for `KEEP_AUDIBLE_MS` (5 minutes) after it stopped, as long as one
 phrase can last, so a phrase over a long reply is compared with all of it. A partial reads what played from `ECHO_TAIL_MS` before
 it, an utterance what played from `ECHO_TAIL_MS` before it began. Such a partial stops
@@ -12365,6 +12365,22 @@ words are mostly (`ECHO_SHARE`) those of what played from `ECHO_TAIL_MS` (500 ms
 also when a noise dates it before the reply. It is dropped, and the ghost pulses once (`GhostPulse`,
 scale or, under reduced motion, opacity); the words are not kept, stored or logged. They may have been the
 person's (an answer begun over the end of a question repeats its words), and then they are said again.
+The local recognizer keeps a voice it hardly hears for up to a minute and then gives all its words at once, so a
+soft echo of a whole reply can come late, alone or with what the person says next. It tells where in the stream the
+sound of the words began (`began_at_ms`: stt-streaming.md, "The model-free endpoint"), and `useStreamingStt` when that
+part of the stream came from the microphone (`beganAt`). The lines read since then come off the front of the phrase
+(`withoutLines`): each whole and word for word, in the order they were read, and only where a sentence of the phrase
+ends with it. The question is one of them, but nothing comes off what began after it, and an answer loses lines only with
+the question among them, since an echo that reaches an answer went through it: that very line, the last one read, and
+not one before it with the same words; a line that was stopped, or that
+ended only after the words had come, is none (`ReadLine.whole`). With nothing left, it was the voice. What is left is
+judged by the rules here against the other lines read since then, not against those that came off, since it can be one
+of them after a "Do not"; where the last line read came off, no echo can follow, and it goes. Where no line came off,
+the rules here judge the whole phrase as if no start had been told: a late echo whose first line was misheard, or that
+has no end marks (Chinese has hardly any), is still sent.
+A line read in the last 8 s also comes off where nothing tells a start: a soft echo of it with a request behind reads
+like a person who says it back first, so only the request goes. This was measured with the local recognizer and replies
+read aloud; the live voice was not measured for it, and its frames have no such key.
 What begins after a question the voice read to its end goes though it repeats the question's
 words, as "Mail" after "Notes or Mail?" does, while nothing plays since. When no sound dates such words
 (a voice too quiet for the meter), they go when they came after the question ended, unless they are the whole question, word for word (`isWholeLine`),

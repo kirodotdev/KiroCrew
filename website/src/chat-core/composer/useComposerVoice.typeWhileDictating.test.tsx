@@ -22,7 +22,7 @@ type Delivery = (
 ) => void
 type Opts = {
   onPartial?: (text: string, session: string | null, parts?: TranscriptParts) => void
-  onEndpoint?: (nextBegan: boolean) => void
+  onEndpoint?: (nextBegan: boolean, beganAt?: number) => void
   onCaptureStop?: () => void
 }
 type Caret = { start: number; end: number }
@@ -124,7 +124,7 @@ async function mount({ draft = '', caret, submitOnRelease = false, lagging = fal
       view.rerender()
     },
     /** The semantic endpointer judged the utterance complete. */
-    endpoint: (nextBegan = false) => act(() => { (fx.captured.opts as Opts).onEndpoint?.(nextBegan) }),
+    endpoint: (nextBegan = false, beganAt?: number) => act(() => { (fx.captured.opts as Opts).onEndpoint?.(nextBegan, beganAt) }),
     cancel: () => act(() => { voice().cancelVoice() }),
     stop: (intent?: 'finish') => act(() => { voice().stopVoice(intent) }),
     pending: () => voice().voicePendingCaretRef.current,
@@ -665,8 +665,8 @@ describe('a host whose composer renders a frame behind', () => {
 
     expect(t.writes).toEqual(['Hi foo', 'Hi foo bar', 'Hi foo bar baz'])
     expect(t.voice().editedDuringCapture).toBe(false)
-    t.endpoint(true)
-    expect(t.onAutoSubmit.mock.calls).toEqual([[true]])
+    t.endpoint(true, 48_000)
+    expect(t.onAutoSubmit.mock.calls).toEqual([[true, 48_000]])
     t.cancel()
     expect(t.writes.at(-1)).toBe('Hi')
   })

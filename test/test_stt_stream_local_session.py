@@ -650,7 +650,7 @@ class TestLocalStreamingSession:
             await ws.send_json({"type": "stop"})
             await ws.close()
         endpoint.note_final.assert_not_called()
-        endpoint.note_audio_final.assert_called_once_with("", cut=False)
+        endpoint.note_audio_final.assert_called_once_with("", cut=False, began_at_ms=None)
         endpoint.after_audio_final.assert_awaited_once()
 
     @pytest.mark.asyncio
