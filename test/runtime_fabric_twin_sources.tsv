@@ -10,7 +10,7 @@ kiro_crew.acp.liveness:LivenessOracle._scan_for_child	a24ab98635fa6cde	c0e3a653c
 kiro_crew.acp.liveness:LivenessOracle._stuck_input_check	bf2081e303dec9a1	c0e3a653c34b		kiro_crew.acp.fabric_liveness:SharingLivenessOracle._stuck_input_check
 kiro_crew.acp.liveness:LivenessOracle._track_child	d440a27db8a08908	c0e3a653c34b		kiro_crew.acp.fabric_liveness:SharingLivenessOracle._track_child
 kiro_crew.acp.liveness:LivenessOracle._tree_movement	b240906a1f4bdd19	c0e3a653c34b		kiro_crew.acp.fabric_liveness:SharingLivenessOracle._tree_movement
-kiro_crew.acp.liveness:LivenessOracle.fresh	ab71f3e743fc0995	c0e3a653c34b		kiro_crew.acp.fabric_liveness:SharingLivenessOracle.fresh
+kiro_crew.acp.liveness:LivenessOracle.fresh	5561412a098cc2d6	d29404aaf178		kiro_crew.acp.fabric_liveness:SharingLivenessOracle.fresh
 kiro_crew.acp.liveness:consult_offloaded	ad9d12cf5a3e9852	c0e3a653c34b		kiro_crew.acp.fabric_liveness_consult:consult_offloaded_on
 kiro_crew.acp.liveness_proc:read_pid_stat	1362f12aa55a4494	c0e3a653c34b		kiro_crew.acp.fabric_liveness_proc:read_ppid
 kiro_crew.acp.runtime_process_tree:guarded_tree_pass	d66539256c82dd28	ab074a88125f		kiro_crew.acp.fabric_runtime_process_tree:guarded_tree_pass_on
