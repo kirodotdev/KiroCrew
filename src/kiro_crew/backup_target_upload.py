@@ -14,7 +14,7 @@ import hashlib
 import json
 import tarfile
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
 from kiro_crew.backup_target import (
@@ -90,7 +90,8 @@ def _archive_manifest(archive: Path) -> dict[str, Any]:
     """The bundle's own ``MANIFEST.json`` (``<root>/MANIFEST.json``) from *archive*."""
     with tarfile.open(archive, mode="r:gz") as tar:
         for member in tar:
-            parts = member.name.split("/")
+            # Tar member names are POSIX paths on every platform.
+            parts = PurePosixPath(member.name).parts
             if member.isfile() and len(parts) == 2 and parts[1] == "MANIFEST.json":
                 fh = tar.extractfile(member)
                 if fh is not None:
