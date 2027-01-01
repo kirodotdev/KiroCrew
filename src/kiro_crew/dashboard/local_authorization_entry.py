@@ -150,6 +150,9 @@ def _checked_remote(terms: EntryTerms) -> None:
         raise TermsRefused(
             "scopes must be a non-empty list of scopes, each once: " + " ".join(owner_remote.SCOPES)
         )
+    if "bots:manage" not in terms.scopes and owner_remote.NEEDS_MANAGE & set(terms.scopes):
+        needing = " and ".join(sorted(owner_remote.NEEDS_MANAGE & set(terms.scopes)))
+        raise TermsRefused(f"{needing} can be given only together with bots:manage")
     if terms.bots or terms.chat_titles is not None:
         raise TermsRefused(REMOTE_TAKES_NONE)
     if not (1 <= terms.days <= REMOTE_MAX_DAYS):

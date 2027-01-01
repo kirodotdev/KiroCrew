@@ -118,8 +118,16 @@ PINNED = {
         ("GET", BOT + "/goals"),
         ("GET", "/v1/crew/info"),
     },
+    "bots:restart": {("POST", BOT + "/restart"), ("GET", BOT + "/health")},
 }
 ALL = sorted(PINNED)
+#: Every set of scopes a create takes: ``bots:restart`` comes only with ``bots:manage``.
+SETS = [
+    list(held)
+    for size in range(1, len(ALL) + 1)
+    for held in combinations(ALL, size)
+    if "bots:restart" not in held or "bots:manage" in held
+]
 
 
 # ── the list ─────────────────────────────────────────────────────────────────
@@ -136,6 +144,7 @@ def test_no_listed_route_is_of_a_kind_it_must_never_reach(word) -> None:
 
 def test_the_command_offers_the_scopes_and_days_the_route_takes() -> None:
     assert cli_grants.REMOTE_SCOPES == crew_api_owner_remote.SCOPES
+    assert cli_grants.REMOTE_NEEDS_MANAGE == crew_api_owner_remote.NEEDS_MANAGE
     assert cli_grants.REMOTE_DAYS == entry.REMOTE_DEFAULT_DAYS == 30
     assert cli_grants.REMOTE_DAYS_MAX == entry.REMOTE_MAX_DAYS == 90
 
@@ -295,10 +304,13 @@ async def test_it_opens_and_reads_no_chat_of_the_owners(gateway, key) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("scope", ALL)
 async def test_a_scope_opens_its_own_routes_and_no_other_listed_one(gateway, scope) -> None:
-    token = await _token(gateway, await _made(gateway, scopes=[scope]))
+    # ``bots:restart`` is given only together with ``bots:manage``.
+    held = [scope, "bots:manage"] if scope == "bots:restart" else [scope]
+    token = await _token(gateway, await _made(gateway, scopes=held))
+    opened = set().union(*(PINNED[name] for name in held))
     for method, path in sorted({key for keys in PINNED.values() for key in keys}):
         resp = await _send(gateway, method, _concrete(path), token=token)
-        if (method, path) in PINNED[scope]:
+        if (method, path) in opened:
             assert resp.status == 200, (method, path)
         else:
             assert await _code(resp) == (403, "insufficient_scope"), (method, path)
@@ -307,7 +319,7 @@ async def test_a_scope_opens_its_own_routes_and_no_other_listed_one(gateway, sco
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "scopes",
-    [list(held) for size in range(1, len(ALL) + 1) for held in combinations(ALL, size)],
+    SETS,
     ids="+".join,
 )
 async def test_no_set_of_scopes_is_told_the_capabilities(gateway, scopes) -> None:
@@ -478,6 +490,8 @@ async def test_a_whole_number_of_days_may_be_written_with_a_point(gateway) -> No
         ({"scopes": ["grants:manage"]}, "scopes"),
         ({"scopes": ["conversations:read"]}, "scopes"),
         ({"scopes": ["owner:read", "owner:read"]}, "scopes"),
+        ({"scopes": ["bots:restart"]}, "bots:manage"),
+        ({"scopes": ["bots:restart", "owner:read"]}, "bots:manage"),
         ({"expires_in_days": 91}, "1 to 90"),
         ({"expires_in_days": 0}, "1 to 90"),
         ({"bots": ["writer"]}, "no bots"),
