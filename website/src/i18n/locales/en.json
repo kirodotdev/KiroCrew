@@ -5561,7 +5561,7 @@
         "kiro_cli_description": "Kiro CLI is the kiro-cli program on this computer. It uses the sign-in you made with kiro-cli login.",
         "kas_kiro_agent_description": "Kiro Agent is Kiro's newest agent. It signs in with your Kiro account.",
         "claude_sign_in": "To sign in, run <run/> in a terminal on the computer that runs this Crew. If you have access to this Crew's Terminal panel, you can run it there.",
-        "claude_auto_mode": "In Auto mode, Claude can approve commands, file changes and web pages itself.",
+        "claude_auto_mode": "If Claude Code's Auto mode is on, Claude may approve commands, file changes and web pages without asking you.",
         "claude_summary_features": "{{available}} of {{total}} main features",
         "claude_main_features": "Main features",
         "claude_other_features": "Other features",
@@ -5609,7 +5609,7 @@
         "crewmate_harness_fallback": "Bots can't run on {{settings}} and use {{harness}} instead. To give one bot a different agent, change it in that bot's settings.",
         "crewmate_harness_settings_kept": "Bots use {{harness}} too, except {{bots}}: their own settings keep them on {{kas}}. To give one bot a different agent, change it in that bot's settings.",
         "bots_title": "Bot harnesses",
-        "bots_scope": "Choose what a bot uses for its own chat, the work it hands off and its scheduled runs. Slack threads, other chats, and scheduled runs of bots on a shared template use the default.",
+        "bots_scope": "Choose the harness for each bot. Messages from Slack and other messaging channels use the default, unless they go to the bot's own chat.",
         "default_title": "Default harness",
         "default_scope": "Select the harness for new chats and for bots without one of their own. Jump to <0>Set up harnesses</0> to add more.",
         "default_status": "Default. {{status}}",
@@ -5626,7 +5626,7 @@
         "sign_in_terminal": "The gateway owner can open one in the Terminal panel, where that panel is on.",
         "sign_in_unchecked": "{{productName}} can't check this sign-in for you.",
         "setup_action": "Add harness option",
-        "bots_use_default": "Use default ({{harness}})",
+        "bots_use_default": "Default ({{harness}})",
         "bots_pick_label": "Agent harness for {{bot}}",
         "bots_filter": "Filter bots",
         "bots_no_match": "No bots match your filter",
@@ -5638,9 +5638,8 @@
         "card_summary_runs_without_asking": "Some tools may run without asking",
         "missing_agent_summary": "Don't see an agent?",
         "bots_read_failed": "Could not load your bots.",
-        "bots_use_legacy": "Set for all bots ({{harness}})",
-        "bots_legacy_note": "An older setting for all bots decides what bots without one of their own use: {{harness}}. It wins over the default above.",
-        "bots_legacy_hint": "The setting is {{setting}} in config.json. Remove that line to let these bots follow the default."
+        "bots_use_legacy": "Inherited from your config file ({{harness}})",
+        "bots_legacy_note": "Bots without their own choice don't use the default above yet, because your config file sets {{harness}} for them. To use the default, remove member_acp_backend from config.json or config.local.json."
       },
       "debugToolsTab": {
         "overlays_the_chat_with_live_scroll_and_anchor_dia": "Overlays the chat with live scroll and anchor diagnostics",
@@ -9279,7 +9278,7 @@
       "watchesSection": {
         "new_watch": "New watch",
         "none": "No watches yet",
-        "hint": "{{productName}} checks a place for you and wakes the agent only when something new appears",
+        "hint": "A watch tells an agent when something changes, such as a file or a GitHub pull request.",
         "switched_off": "Webhooks are off. Watches are not running.",
         "checked": "Checked {{when}}",
         "not_checked": "Not checked yet",

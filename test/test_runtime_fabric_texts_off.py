@@ -533,6 +533,10 @@ CARRIED_FROM_MAIN = (
         "they do not depend on each other.",
     ),
     (
+        "dispatch_in_one_call",
+        "It never opens your ledger: while you have none, record the goal first",
+    ),
+    (
         "patrol_message",
         "When you close an item, check that the plan still holds, read the whole board "
         "with work_ledger_read, and open the plan's next independent line in this turn; "
@@ -541,13 +545,13 @@ CARRIED_FROM_MAIN = (
     ("desc:work_dispatch", "Dispatch one work item per call (several go in one block)"),
     (
         "crewmate:conductor.patrol",
-        "Then per item, one call at a time and in this order; another item's calls do not "
-        "wait for these, so different items' steps may share a block:",
+        "when you use `work_dispatch`, pass it `agent: kirocrew-mate-worker` with "
+        "`agent_kind: template`.",
     ),
     (
         "crewmate:worker.conducts",
-        "Then per sub-item, one call at a time and in this order; another sub-item's calls "
-        "do not wait for these, so different sub-items' steps may share a block:",
+        "When you use `work_dispatch`, which does need an `agent`, pass "
+        "`kirocrew-mate-worker` with `agent_kind: template`.",
     ),
     ("crewmate:worker.principles", "{split_line}"),
 )

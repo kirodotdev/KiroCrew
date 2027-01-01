@@ -9492,7 +9492,15 @@ either kind; after the eighth position the remaining user rows precede the
 shipped ones, each group in rank order. Reserving most of the head, not all of
 it, is deliberate: a new install's empty usage ledger cannot hand every slot to
 the ~60 shipped skills, and a large user tree cannot evict a shipped skill the
-user actually uses. `_is_user_authored` counts a packaged key, a copy carrying
+user actually uses. A never-used skill ranks by its file's modification time
+while that is under `_NEW_SKILL_BOOST_WINDOW_SECS` (7 days) old. One of the
+user's own skills ranks by the later of that and the change time in its row
+fingerprint, for the same window (`_arrival_boost`), so a copy or an unpack that
+kept the source's modification time still counts as new. A restore moves the
+change time too, so restored skills count as new for a week. Shipped skills are left
+out: the builtin sync re-copies them on an update with their packaged times, and
+their change time would make each updated one look new. A confined project row
+has no fingerprint and is not covered. `_is_user_authored` counts a packaged key, a copy carrying
 the builtin sync's provenance marker, an app skill resolving into a provider
 root, and an edition root as shipped; everything else — user-created,
 `skills.extra_paths`, trusted project, mapped — is the user's. Every build asks
@@ -12228,7 +12236,9 @@ environment, not the whole of `os.environ`.** The gateway process holds
 credentials (provider API keys, tokens) in its environment; copying that wholesale
 into every hook command would hand an untrusted shell line those secrets. The
 allowlist (`_HOOK_BASE_ENV_KEYS` in `hooks.py`) preserves only what a hook
-legitimately needs — `PATH`/`PATHEXT`/`COMSPEC`/`SYSTEMROOT`, the home/profile and
+legitimately needs — `PATH`/`PATHEXT`/`COMSPEC`/`SYSTEMROOT`, the user's own
+`NoDefaultCurrentDirectoryInExePath` (so `cmd.exe` does not run a same-named file
+from the hook's working folder for a bare program name), the home/profile and
 `KIROCREW_HOME` data-home vars, temp-dir and locale vars, and TLS-trust
 (`SSL_CERT_*`, `NO_PROXY`) — plus the hook-metadata vars set last (`KIROCREW_HOOK_*`,
 and `KIRO_SESSION_ID` / `KIROCREW_SESSION_MODEL` when known).

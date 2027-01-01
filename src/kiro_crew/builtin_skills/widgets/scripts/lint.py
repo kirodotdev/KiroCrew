@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""lint.py -- draw a widget body the way the chat frame does and list its geometry faults.
+"""lint.py -- draw a widget body the way the chat frame does and list its faults.
 
-    python3 lint.py BODY.html
+    python3 lint.py BODY.html [--shots DIR]
 
 BODY.html holds a widget body: the HTML that goes inside an ``<mcwidget>`` tag,
 or the whole tag. The script draws it three times in a headless Chromium:
@@ -9,6 +9,16 @@ or the whole tag. The script draws it three times in a headless Chromium:
 * 800 px wide in the light palette, to measure the drawing;
 * 800 px wide in the dark set of every built-in palette, to measure contrast;
 * 390 px wide, a phone, to find what is cut off or too small to read.
+
+``--shots DIR`` also saves those three drawings as ``light.png``, ``dark.png``
+and ``390.png`` in DIR (the dark one in the default palette), and names them on
+stderr. Look at them: the list below finds faults, not what looks wrong.
+
+A body whose root has the ``kc`` class is drawn with the widget kit, as the chat
+frame draws it: the kit stylesheet, the ``KC`` runtime, and d3 and Observable
+Plot when it names ``KC.chart`` or ``Plot.``. Every body gets its
+``<i data-lucide>`` icons drawn, kit or not. Motion is drawn reduced, so a
+stepper stays on its first step.
 
 It prints one JSON list on stdout. Each item names a fault the drawing has,
 never a taste:
@@ -20,6 +30,13 @@ never a taste:
 ``clipped-390``       text is cut off, or runs off the page, 390 px wide
 ``tiny-text-390``     SVG text shrinks below 8.5 px 390 px wide
 ``low-contrast-dark`` text under 3:1 against what is under it, in some dark palette
+``script-error``      a script threw, or a script file did not load
+``resource-error``    an image or another non-script resource did not load
+``csp-refused``       the frame's policy refused something (a fetch, ``eval``, a remote image)
+``wider-than-frame``  an element reaches past the frame's right edge, 800 or 390 px wide
+``unknown-icon``      ``data-lucide`` names no Lucide icon, so the icon is blank
+``icon-from-script``  a script writes ``data-lucide`` markup, which the frame never draws
+``no-kc-root``        kit classes sit outside a ``kc`` root, so they draw unstyled
 
 An empty list means none of these was found, not that the drawing is right.
 A last ``more-faults`` item says how many were found past the first 15.
@@ -41,7 +58,10 @@ The frame is the living-ui preview's (``living-ui/scripts/harness.py``): the
 chat frame's Content-Security-Policy, base body style and ``<mcwidget>`` unwrap
 are read from there, so one copy is pinned against the web app. When that skill
 was removed, the copy the ``kiro_crew`` package ships is used. The Tailwind
-runtime the gateway serves is inlined when this installation has a built one.
+runtime, the widget kit, the chart libraries and the Lucide icon data are read
+from the dashboard bundle this installation built (``static/dist/vendor/``, the
+files ``website/vite.config.ts`` emits); one that is missing is named on stderr
+and the drawing goes on without it.
 
 The browser is, in order: ``CHROME_PATH``; Kiro's Chromium under the data home
 (``browser-harness/chromium/``, installed from Settings -> Browser); a system
@@ -61,7 +81,9 @@ was measured -- say that you checked the code, not the pixels.
 
 from __future__ import annotations
 
+import base64
 import functools
+import html
 import json
 import os
 import re
@@ -72,12 +94,49 @@ import subprocess
 import sys
 import tempfile
 import time
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
 HERE = Path(__file__).resolve().parent
 HARNESS = HERE.parents[1] / "living-ui" / "scripts" / "harness.py"
 PALETTES = HERE / "palettes.json"
+
+#: Files of the built dashboard bundle, relative to it. The paths are the ones
+#: ``website/src/lib/vendorPaths.ts`` names and ``website/vite.config.ts`` emits.
+TAILWIND_FILE = Path("vendor") / "tailwindcss-browser.js"
+D3_FILE = Path("vendor") / "d3.min.js"
+PLOT_FILE = Path("vendor") / "plot.umd.min.js"
+KIT_CSS_FILE = Path("vendor") / "widget-kit" / "kit.css"
+KIT_RUNTIME_FILE = Path("vendor") / "widget-kit" / "runtime.js"
+KIT_ICONS_FILE = Path("vendor") / "widget-kit" / "lucide-icons.json"
+
+#: The class that turns the kit on (``KIT_ROOT_CLASS`` in ``lib/widgetKit.ts``).
+KIT_ROOT_CLASS = "kc"
+
+#: Kit class names too common to say a body meant the kit: modifiers and words a
+#: widget without the kit also uses. ``no-kc-root`` looks at the rest.
+GENERIC_KIT_CLASSES = frozenset(
+    "ok warn danger accent info primary ghost framed wide between on active done hl num end "
+    "up down small muted mono tabular grow row stack grid table title sub meta lead header "
+    "list chart canvas field controls split steps flow node arrow bar bars track fill legend "
+    "dots dot icon value lucide spin".split()
+)
+
+#: A kebab-case Lucide name, as ``ICON_NAME_RE`` in ``lib/widgetIcons.ts``.
+ICON_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+){0,7}$")
+
+#: Lucide's defaults for a 24-unit icon in the text colour (``SVG_DEFAULTS``).
+ICON_SVG_DEFAULTS = {
+    "width": "24",
+    "height": "24",
+    "viewBox": "0 0 24 24",
+    "fill": "none",
+    "stroke": "currentColor",
+    "stroke-width": "2",
+    "stroke-linecap": "round",
+    "stroke-linejoin": "round",
+}
 
 #: At most this many items, so a broken drawing does not flood the turn; a
 #: ``more-faults`` item after them says how many were left out.
@@ -166,6 +225,15 @@ function run() {
   for (const svg of svgs) for (const t of own(svg, 'text')) if (visible(t) && !skip(t) && short(t.textContent)) texts.push({ e: t, r: emBox(t), svg, s: short(t.textContent) });
 
   if (OPTS.geom) {
+    const remaining = new Map(Object.entries(OPTS.staticIcons || {}));
+    const unresolved = all.filter(e => e.hasAttribute('data-lucide') && e.localName !== 'svg');
+    for (const e of unresolved) {
+      const name = (e.getAttribute('data-lucide') || '').trim(), count = remaining.get(name) || 0;
+      if (count) { remaining.set(name, count - 1); continue; }
+      out.push({ kind: 'icon-from-script', text: name,
+        detail: 'an unresolved icon appeared after the frame converted the static icons',
+        fix: 'write the icon in the HTML and show or hide it from the script' });
+    }
     for (const t of texts) {
       const hosts = shapes.filter((s) => s.svg === t.svg && inter(t.r, s.r) >= 0.3 * area(t.r) && area(s.r) < 30 * area(t.r));
       if (!hosts.length) continue;
@@ -184,7 +252,7 @@ function run() {
       }
     }
     for (const svg of svgs) for (const ln of own(svg, 'line,path,polyline')) {
-      if (!visible(ln) || skip(ln)) continue;
+      if (!visible(ln) || skip(ln) || ln.closest('[aria-label="x-grid"], [aria-label="y-grid"]')) continue;
       const s = getComputedStyle(ln); if (s.stroke === 'none' || ln.getTotalLength() < 20) continue;
       if (s.fill !== 'none' && ln.localName !== 'line') continue;
       const m = ln.getScreenCTM(); if (!m) continue;
@@ -202,6 +270,8 @@ function run() {
       }
     }
     for (const svg of svgs) {
+      // An svg drawn with overflow visible (a Plot chart's axis labels) cuts nothing off.
+      if (getComputedStyle(svg).overflow === 'visible') continue;
       const sr = R(svg);
       for (const e of own(svg, 'text,rect,circle,ellipse,line,path,polygon,polyline')) {
         if (!visible(e) || skip(e)) continue;
@@ -228,12 +298,73 @@ function run() {
       if (eff < 8.5) out.push({ kind: 'tiny-text-390', text: t.s, detail: `the svg text shrinks to ${eff.toFixed(1)}px at 390px` });
     }
   }
+  if (OPTS.overflow) {
+    // The outermost element past the frame's right edge, unless an ancestor that
+    // fits the frame scrolls or clips it (a table-wrap, a pre).
+    const vw = document.documentElement.clientWidth, seen = [];
+    for (const e of all) {
+      if ((e.closest('svg') && e.localName !== 'svg') || !visible(e) || seen.some((s) => s.contains(e))) continue;
+      const r = R(e);
+      if (r.right <= vw + 1 && r.left >= -1) continue;
+      let held = false;
+      for (let a = e.parentElement; a && a !== document.body; a = a.parentElement) {
+        if (getComputedStyle(a).overflowX !== 'visible' && R(a).right <= vw + 1) { held = true; break; }
+      }
+      if (held) continue;
+      seen.push(e);
+      const name = e.localName + (e.classList[0] ? '.' + e.classList[0] : '');
+      out.push({ kind: 'wider-than-frame', text: (name + ' ' + short(e.textContent)).trim().slice(0, 60),
+        detail: `${Math.round(r.width)}px wide, reaching ${Math.round(r.right)}px in a ${vw}px frame`,
+        fix: 'let it wrap or shrink: no fixed width, a viewBox with width:100% on an svg, a table inside .table-wrap' });
+    }
+  }
+  if (OPTS.kitClasses && OPTS.kitClasses.length) {
+    // Class names the page's own CSS defines are the page's, not the kit's.
+    const own = new Set();
+    const walk = (rules) => { for (const r of rules) {
+      if (r.selectorText) for (const m of r.selectorText.matchAll(/\.([A-Za-z][\w-]*)/g)) own.add(m[1]);
+      if (r.cssRules) walk(r.cssRules);
+    } };
+    for (const sheet of document.styleSheets) {
+      const node = sheet.ownerNode;
+      if (node && node.hasAttribute && node.hasAttribute('data-lint-host')) continue;
+      try { walk(sheet.cssRules); } catch (err) { /* a sheet the page cannot read */ }
+    }
+    const names = new Set();
+    for (const e of all) {
+      if (e.closest('.' + OPTS.kitRoot)) continue;
+      for (const c of e.classList) if (OPTS.kitClasses.includes(c) && !own.has(c)) names.add(c);
+    }
+    if (names.size >= 2) out.push({ kind: 'no-kc-root', text: [...names].slice(0, 6).join(' '),
+      detail: `kit classes outside a ${OPTS.kitRoot} root draw unstyled`,
+      fix: `put the whole widget in one <div class="${OPTS.kitRoot}">` });
+  }
+  for (const e of (window.__lintErrors || [])) {
+    const line = e.line >= OPTS.bodyLine ? e.line - OPTS.bodyLine + 1 + OPTS.lineOffset : 0;
+    const at = line ? ` (line ${line})` : '';
+    if (e.kind === 'csp-refused') out.push({ kind: 'csp-refused', text: e.text, detail: `the frame's policy refuses this (${e.directive})${at}`,
+      fix: 'no network, no remote images or fonts, no eval: put every value and picture in the widget itself' });
+    else if (e.load && e.kind === 'resource-error') out.push({ kind: 'resource-error', text: e.text, detail: `the ${e.tag} resource did not load`,
+      fix: 'repair the embedded resource data or its format; the frame cannot fetch remote resources' });
+    else if (e.load) out.push({ kind: 'script-error', text: e.text, detail: 'the script file did not load: this check has no network, and in the chat many networks block CDNs',
+      fix: 'use what the frame has: the kit (KC.chart, Plot, d3) or your own inline script' });
+    else out.push({ kind: 'script-error', text: e.text, detail: `a script threw${at}`, fix: 'fix the script; the widget may draw half of what it should' });
+  }
   if (OPTS.contrast) contrast(out, all, visible, short, R);
   return out;
 }
 
 function contrast(out, all, visible, short, R) {
-  const parse = (c) => { const m = String(c).match(/rgba?\(([^)]+)\)/); if (!m) return null; const v = m[1].split(/[ ,/]+/).filter(Boolean).map(Number); return { r: v[0], g: v[1], b: v[2], a: v.length > 3 ? v[3] : 1 }; };
+  const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1;
+  const ctx = canvas.getContext('2d', {willReadFrequently: true, colorSpace: 'srgb'});
+  const parse = (c) => {
+    const m = String(c).match(/^rgba?\(([^)]+)\)$/);
+    if (m) { const v = m[1].split(/[ ,/]+/).filter(Boolean).map(Number); return { r: v[0], g: v[1], b: v[2], a: v.length > 3 ? v[3] : 1 }; }
+    if (!ctx || !CSS.supports('color', c)) return null;
+    ctx.clearRect(0, 0, 1, 1); ctx.fillStyle = c; ctx.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+    return { r, g, b, a: a / 255 };
+  };
   const lum = (c) => { const f = (x) => { x /= 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
   const mix = (fg, bg) => ({ r: fg.r * fg.a + bg.r * (1 - fg.a), g: fg.g * fg.a + bg.g * (1 - fg.a), b: fg.b * fg.a + bg.b * (1 - fg.a), a: 1 });
   const ratio = (a, b) => { const L1 = lum(a), L2 = lum(b); return (Math.max(L1, L2) + 0.05) / (Math.min(L1, L2) + 0.05); };
@@ -261,7 +392,9 @@ function contrast(out, all, visible, short, R) {
   probeEl.setAttribute('data-lint-probe', '');
   document.body.appendChild(probeEl);
   const resolve = (value) => { probeEl.style.color = ''; probeEl.style.color = value; return parse(getComputedStyle(probeEl).color); };
-  const nodes = all.filter((e) => visible(e) && [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()));
+  // A disabled control is meant to read faint, as WCAG exempts it.
+  const disabled = (e) => !!e.closest(':disabled, [aria-disabled="true"]');
+  const nodes = all.filter((e) => visible(e) && !disabled(e) && [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()));
   const worst = new Map();
   const root = document.documentElement;
   for (const [theme, vars] of Object.entries(PALETTES)) {
@@ -296,7 +429,7 @@ function contrast(out, all, visible, short, R) {
   const total = Object.keys(PALETTES).length;
   for (const [key, w] of worst) {
     const n = w.themes.size;
-    const where = n === total ? 'every built-in dark palette' : `${n} of ${total} built-in dark palettes, worst ${w.theme}`;
+    const where = total === 1 ? `dark palette ${w.theme}` : n === total ? 'every built-in dark palette' : `${n} of ${total} built-in dark palettes, worst ${w.theme}`;
     out.push({
       kind: 'low-contrast-dark', text: key,
       detail: w.hue
@@ -320,6 +453,221 @@ function report() {
 // page first, since elementsFromPoint sees only what is on screen.
 addEventListener('load', () => setTimeout(() => { window[OUT_ID] = report; }, __SETTLE__));
 })();"""
+
+
+#: The first script in the head: keeps every script error, file that did not load
+#: and policy refusal, for the probe to report with the body's line.
+ERROR_CAPTURE = r"""(function () {
+var E = window.__lintErrors = [];
+var cut = function (s, n) { return String(s == null ? '' : s).slice(0, n); };
+addEventListener('error', function (e) {
+  var t = e.target;
+  if (t && t !== window && t.tagName) {
+    var tag = t.tagName.toLowerCase();
+    E.push({ kind: tag === 'script' ? 'script-error' : 'resource-error', load: true, tag: tag,
+      text: cut(t.getAttribute('src') || t.getAttribute('href') || tag, 100), line: 0 }); return;
+  }
+  E.push({ kind: 'script-error', text: cut(e.message || 'error', 160), line: e.lineno || 0 });
+}, true);
+addEventListener('unhandledrejection', function (e) {
+  E.push({ kind: 'script-error', text: cut(e.reason && e.reason.message || e.reason, 160), line: 0 });
+});
+document.addEventListener('securitypolicyviolation', function (e) {
+  E.push({ kind: 'csp-refused', text: cut(e.blockedURI || e.violatedDirective, 100), directive: e.effectiveDirective, line: e.lineNumber || 0 });
+});
+})();"""
+
+
+class Kit:
+    """What the built bundle holds for drawing a body as the chat frame does.
+
+    An empty field means the bundle has no such file: the body is drawn without it.
+    A plain class, not a dataclass: the tests load this script without a
+    ``sys.modules`` entry, which ``@dataclass`` needs.
+    """
+
+    def __init__(
+        self,
+        css: str = "",
+        runtime: str = "",
+        d3: str = "",
+        plot: str = "",
+        icons: dict[str, list[Any]] | None = None,
+    ) -> None:
+        self.css = css
+        self.runtime = runtime
+        self.d3 = d3
+        self.plot = plot
+        self.icons: dict[str, list[Any]] = icons or {}
+
+    def classes(self) -> list[str]:
+        """The kit's own class names, without the generic ones."""
+        names = set(re.findall(r"\.([a-z][a-z0-9-]*)", self.css))
+        return sorted(
+            n
+            for n in names
+            if n not in GENERIC_KIT_CLASSES
+            and not n.startswith(KIT_ROOT_CLASS + "-")
+            and n != KIT_ROOT_CLASS
+        )
+
+
+def pascal_icon_name(name: str) -> str:
+    """``loader-circle`` -> ``LoaderCircle``, as ``pascalIconName`` in ``lib/widgetIcons.ts``."""
+    return re.sub(r"(?:^|-)([a-z0-9])", lambda m: m.group(1).upper(), name)
+
+
+class _Markup(HTMLParser):
+    """One pass over a body: live class tokens and static icon elements.
+
+    Template contents have icons but cannot activate the kit. Script text is
+    data here, as it is to the frame, so an icon in a script is never markup.
+    """
+
+    VOID = frozenset("area base br col embed hr img input link meta source track wbr".split())
+
+    def __init__(self, text: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self.text = text
+        self.starts = [0, *(match.end() for match in re.finditer("\n", text))]
+        self.classes: set[str] = set()
+        #: (start, end, attrs) of each element that names an icon.
+        self.icons: list[tuple[int, int, list[tuple[str, str | None]]]] = []
+        self.unresolved_icons: dict[str, int] = {}
+        self._template_depth = 0
+        self._open: tuple[str, int, list[tuple[str, str | None]]] | None = None
+        self._depth = 0
+
+    def _offset(self) -> int:
+        line, col = self.getpos()
+        return self.starts[line - 1] + col
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._start(tag, attrs, closed=tag in self.VOID)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._start(tag, attrs, closed=True)
+
+    def _start(self, tag: str, attrs: list[tuple[str, str | None]], closed: bool) -> None:
+        if not self._template_depth:
+            for name, value in attrs:
+                if name == "class" and value:
+                    self.classes.update(value.split())
+                if name == "data-lucide" and tag != "svg":
+                    icon = (value or "").strip()
+                    self.unresolved_icons[icon] = self.unresolved_icons.get(icon, 0) + 1
+        if tag == "template" and not closed:
+            self._template_depth += 1
+        if self._open is not None:
+            if tag == self._open[0] and not closed:
+                self._depth += 1
+            return
+        if not any(name == "data-lucide" for name, _ in attrs):
+            return
+        start = self._offset()
+        end = start + len(self.get_starttag_text() or "")
+        if closed:
+            self.icons.append((start, end, attrs))
+        else:
+            self._open = (tag, start, attrs)
+            self._depth = 0
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "template" and self._template_depth:
+            self._template_depth -= 1
+        if self._open is None or tag != self._open[0]:
+            return
+        if self._depth:
+            self._depth -= 1
+            return
+        start = self._offset()
+        close = self.text.find(">", start)
+        self.icons.append(
+            (self._open[1], len(self.text) if close < 0 else close + 1, self._open[2])
+        )
+        self._open = None
+
+
+def read_markup(body: str) -> _Markup:
+    parser = _Markup(body)
+    parser.feed(body)
+    parser.close()
+    return parser
+
+
+def uses_kit(markup: _Markup) -> bool:
+    """True when an element carries the ``kc`` class token (``htmlUsesKit``)."""
+    return KIT_ROOT_CLASS in markup.classes
+
+
+def uses_charts(body: str) -> bool:
+    """True when the body draws a chart, so the frame loads d3 and Plot (``htmlUsesCharts``)."""
+    return "KC.chart" in body or "Plot." in body
+
+
+def icon_svg(name: str, attrs: list[tuple[str, str | None]], node: list[Any]) -> str:
+    """The SVG the frame writes for an icon element, as ``buildIconSvg`` builds it."""
+    out = dict(ICON_SVG_DEFAULTS)
+    source = {key: "" if value is None else value for key, value in attrs}
+    for key, value in source.items():
+        if key != "class":
+            out[key] = value
+    extra = [
+        c for c in source.get("class", "").split() if c != "lucide" and not c.startswith("lucide-")
+    ]
+    out["class"] = " ".join(["lucide", f"lucide-{name}", *extra])
+    title = source.get("title", "").strip()
+    if title and "role" not in out:
+        out["role"] = "img"
+    labelled = {"aria-hidden", "aria-label", "aria-labelledby"} & set(out)
+    if not title and not labelled:
+        out["aria-hidden"] = "true"
+    parts = [f"<title>{html.escape(title)}</title>"] if title else []
+    for tag, child in node:
+        own = " ".join(f'{k}="{html.escape(str(v), quote=True)}"' for k, v in child.items())
+        parts.append(f"<{tag} {own}></{tag}>")
+    head = " ".join(f'{k}="{html.escape(v, quote=True)}"' for k, v in out.items())
+    return f"<svg {head}>{''.join(parts)}</svg>"
+
+
+def inline_icons(body: str, markup: _Markup, icons: dict[str, list[Any]]) -> tuple[str, list[str]]:
+    """*body* with each icon element swapped for its SVG, and the names that are no
+    Lucide icon, in order, without repeats. An unknown icon's element is kept."""
+    index = {pascal_icon_name(name): node for name, node in icons.items()}
+    unknown: list[str] = []
+    pieces: list[str] = []
+    at = 0
+    for start, end, attrs in sorted(markup.icons):
+        if start < at:
+            continue
+        name = next((v or "" for k, v in attrs if k == "data-lucide"), "").strip()
+        node = index.get(pascal_icon_name(name)) if ICON_NAME_RE.fullmatch(name) else None
+        if node is None:
+            if name not in unknown:
+                unknown.append(name)
+            continue
+        pieces.append(body[at:start])
+        replacement = icon_svg(name, attrs, node).replace("\n", "&#10;").replace("\r", "&#13;")
+        # Keep source lines inside the start tag so pre-wrap cannot render them.
+        replacement = replacement.replace("<svg ", "<svg " + "\n" * body[start:end].count("\n"), 1)
+        pieces.append(replacement)
+        at = end
+    pieces.append(body[at:])
+    return "".join(pieces), unknown
+
+
+def static_faults(markup: _Markup, unknown: list[str]) -> list[dict[str, Any]]:
+    """The faults read from the markup alone, before anything is drawn."""
+    found: list[dict[str, Any]] = [
+        {
+            "kind": "unknown-icon",
+            "text": name,
+            "detail": "no Lucide icon has this name, so it draws nothing",
+            "fix": "use a current Lucide name (triangle-alert, loader-circle, circle-check, ...)",
+        }
+        for name in unknown
+    ]
+    return found
 
 
 class NoBrowser(Exception):
@@ -435,12 +783,11 @@ def package_dir() -> Path | None:
     return Path(found) if found else None
 
 
-def tailwind_runtime() -> str:
-    """The built Tailwind runtime the gateway serves to the frame, or ``""``."""
+def built_file(rel: Path) -> str:
+    """The text of *rel* in the dashboard bundle this installation built, or ``""``."""
     package = package_dir()
     if package is None:
         return ""
-    rel = Path("vendor") / "tailwindcss-browser.js"
     # The universal macOS app ships its bundle once, beside both backends
     # (kiro_crew.served_dist): `backend-dist/dashboard-dist`, not `static/dist`.
     bundles = [package / "static" / "dist"]
@@ -455,6 +802,31 @@ def tailwind_runtime() -> str:
     return ""
 
 
+def tailwind_runtime() -> str:
+    """The built Tailwind runtime the gateway serves to the frame, or ``""``."""
+    return built_file(TAILWIND_FILE)
+
+
+def load_kit() -> Kit:
+    """The widget kit, chart libraries and icon data from the built bundle."""
+    try:
+        icons = json.loads(built_file(KIT_ICONS_FILE) or "{}")
+    except ValueError:
+        icons = {}
+    return Kit(
+        css=built_file(KIT_CSS_FILE),
+        runtime=built_file(KIT_RUNTIME_FILE),
+        d3=built_file(D3_FILE),
+        plot=built_file(PLOT_FILE),
+        icons=icons if isinstance(icons, dict) else {},
+    )
+
+
+def _inline_script(text: str) -> str:
+    """*text* as an inline script that a ``</script`` inside it cannot end."""
+    return "<script>" + re.sub(r"</(script)", r"<\\/\1", text, flags=re.I | re.A) + "</script>"
+
+
 def page(
     body: str,
     mode: str,
@@ -464,8 +836,17 @@ def page(
     harness: Any,
     tailwind: str,
     out_id: str,
+    kit: Kit | None = None,
+    line_offset: int = 0,
 ) -> str:
-    """One frame document: the chat frame's head, the widget, then the probe."""
+    """One frame document: the chat frame's head, the widget, then the probe.
+
+    With *kit* and a body that has the ``kc`` root, the document gets what the chat
+    frame adds for it (``appendWidgetKit``): the kit stylesheet after the theme, the
+    chart libraries in the head when the body draws a chart, and the ``KC`` runtime
+    just ahead of the body. *line_offset* is how many lines of the linted file sit
+    above the body, so a script error names the file's line.
+    """
     declarations = [f"{name}:{value}" for name, value in theme.items()]
     declarations += [
         f"{alias}:var({target})" for alias, target in ALIASES.items() if alias not in theme
@@ -474,26 +855,40 @@ def page(
         f":root{{{';'.join(declarations)};color-scheme:{mode}}}"
         "html{background:var(--bg)}body{background:var(--bg);color:var(--text)}"
     )
-    runtime = ""
-    if tailwind:
-        runtime = (
-            "<script>" + re.sub(r"</(script)", r"<\\/\1", tailwind, flags=re.I | re.A) + "</script>"
-        )
+    runtime = _inline_script(tailwind) if tailwind else ""
+    kit_on = kit is not None and bool(kit.css) and uses_kit(read_markup(body))
+    kit_head = kit_body = ""
+    if kit is not None and kit_on:
+        if uses_charts(body) and kit.d3 and kit.plot:
+            kit_head += _inline_script(kit.d3) + _inline_script(kit.plot)
+        kit_head += f"<style data-lint-host>{kit.css}</style>"
+        kit_body = _inline_script(kit.runtime) if kit.runtime else ""
+    head = (
+        '<!DOCTYPE html><html><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        f'<meta http-equiv="Content-Security-Policy" content="{harness.FRAME_CSP}">'
+        f"<script>{ERROR_CAPTURE}</script>"
+        f'<style type="text/tailwindcss">{TAILWIND_DIRECTIVES}</style>'
+        f"<style data-lint-host>{harness.BASE_BODY_CSS} {theme_css}</style>"
+        f'{runtime}{kit_head}</head><body data-mode="{mode}">{kit_body}\n'
+    )
+    probe_opts: dict[str, Any] = {
+        **opts,
+        "bodyLine": head.count("\n") + 1,
+        "lineOffset": line_offset,
+        "kitRoot": KIT_ROOT_CLASS,
+    }
+    if opts.get("geom"):
+        probe_opts["staticIcons"] = read_markup(body).unresolved_icons
+        if kit is not None:
+            probe_opts["kitClasses"] = kit.classes()
     probe = (
-        PROBE.replace("__OPTS__", json.dumps(opts))
+        PROBE.replace("__OPTS__", json.dumps(probe_opts))
         .replace("__PALETTES__", json.dumps(palettes))
         .replace("__SETTLE__", str(SETTLE_MS))
         .replace("__ID__", out_id)
     )
-    return (
-        '<!DOCTYPE html><html><head><meta charset="utf-8">'
-        '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        f'<meta http-equiv="Content-Security-Policy" content="{harness.FRAME_CSP}">'
-        f'<style type="text/tailwindcss">{TAILWIND_DIRECTIVES}</style>'
-        f"<style>{harness.BASE_BODY_CSS} {theme_css}</style>"
-        f'{runtime}</head><body data-mode="{mode}">\n{body}\n'
-        f"<script data-lint-probe>{probe}</script></body></html>"
-    )
+    return f"{head}{body}\n<script data-lint-probe>{probe}</script></body></html>"
 
 
 #: Runs between fork and exec as a fresh interpreter rather than a ``preexec_fn``:
@@ -583,8 +978,11 @@ class Browser:
                     raise NoBrowser("the browser exited")
                 self.buffer += chunk
 
-    def measure(self, url: str, width: int, out_id: str) -> list[dict[str, Any]]:
-        """Open *url* at *width* and wait for the probe's findings."""
+    def measure(
+        self, url: str, width: int, out_id: str, shot: Path | None = None
+    ) -> list[dict[str, Any]]:
+        """Open *url* at *width* and wait for the probe's findings, saving the
+        drawing to *shot* as a PNG first when one is named."""
         target = self.call("Target.createTarget", {"url": "about:blank"})["targetId"]
         session = self.call("Target.attachToTarget", {"targetId": target, "flatten": True})[
             "sessionId"
@@ -593,6 +991,13 @@ class Browser:
             self.call(
                 "Emulation.setDeviceMetricsOverride",
                 {"width": width, "height": 900, "deviceScaleFactor": 1, "mobile": False},
+                session,
+            )
+            # A stepper's autoplay and a moving part hold still, so every pass
+            # measures the same frame.
+            self.call(
+                "Emulation.setEmulatedMedia",
+                {"features": [{"name": "prefers-reduced-motion", "value": "reduce"}]},
                 session,
             )
             self.call("Page.navigate", {"url": url}, session)
@@ -618,6 +1023,14 @@ class Browser:
                         {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": False},
                         session,
                     )
+                    if shot is not None:
+                        try:
+                            png = self.call("Page.captureScreenshot", {"format": "png"}, session)
+                            shot.write_bytes(base64.b64decode(png.get("data", "")))
+                        except (OSError, ValueError, NoBrowser) as err:
+                            print(f"lint: cannot save screenshot {shot}: {err}", file=sys.stderr)
+                        else:
+                            print(f"lint: screenshot: {shot}", file=sys.stderr)
                     run = f"window[{key}](); document.getElementById({key}).textContent"
                     value = self.call(
                         "Runtime.evaluate", {"expression": run, "returnByValue": True}, session
@@ -699,35 +1112,75 @@ def open_browser(work: Path) -> Browser:
     raise NoBrowser(why)
 
 
-def lint(body: str) -> list[dict[str, Any]]:
+#: The three draws: (mode, width, checks, screenshot name).
+PASSES: tuple[tuple[str, int, dict[str, bool], str], ...] = (
+    ("light", 800, {"geom": True, "overflow": True}, "light.png"),
+    ("dark", 800, {"contrast": True}, "dark.png"),
+    ("light", 390, {"narrow": True, "overflow": True}, "390.png"),
+)
+
+
+def _missing_notices(body: str, markup: _Markup, tailwind: str, kit: Kit) -> list[str]:
+    """What this installation's bundle lacks for drawing *body*, one line each."""
+    notes = []
+    if not tailwind:
+        notes.append("no built Tailwind runtime here; Tailwind classes are drawn unstyled")
+    if uses_kit(markup) and not (kit.css and kit.runtime):
+        notes.append("no built widget kit here; kit classes are drawn unstyled and KC is undefined")
+    if uses_kit(markup) and uses_charts(body) and not (kit.d3 and kit.plot):
+        notes.append("no built d3 or Plot here; charts are drawn empty")
+    if markup.icons and not kit.icons:
+        notes.append("no built Lucide icon data here; icons are drawn blank and not checked")
+    return notes
+
+
+def lint(body: str, line_offset: int = 0, shots: Path | None = None) -> list[dict[str, Any]]:
+    """The faults of *body*, drawn three times. *shots* is a directory to save the
+    three drawings in; *line_offset* is how many file lines sit above the body."""
     harness = _load_harness()
     data = json.loads(PALETTES.read_text(encoding="utf-8"))
-    light = data["light"][data["default"]]
-    dark_default = data["dark"][data["default"]]
+    themes = {"light": data["light"][data["default"]], "dark": data["dark"][data["default"]]}
     tailwind = tailwind_runtime()
-    if not tailwind:
-        print(
-            "lint: no built Tailwind runtime here; Tailwind classes are drawn unstyled",
-            file=sys.stderr,
-        )
-    found: list[dict[str, Any]] = []
+    kit = load_kit()
+    markup = read_markup(body)
+    for note in _missing_notices(body, markup, tailwind, kit):
+        print(f"lint: {note}", file=sys.stderr)
+    drawn, unknown = inline_icons(body, markup, kit.icons) if kit.icons else (body, [])
+    found: list[dict[str, Any]] = static_faults(markup, unknown)
     with tempfile.TemporaryDirectory(prefix="widget-lint-") as tmp:
         work = Path(tmp)
         browser = open_browser(work)
         try:
-            passes: tuple[tuple[str, int, dict[str, str], dict[str, bool], dict[str, Any]], ...] = (
-                ("light", 800, light, {"geom": True}, {}),
-                ("dark", 800, dark_default, {"contrast": True}, data["dark"]),
-                ("light", 390, light, {"narrow": True}, {}),
-            )
-            for mode, width, theme, opts, palettes in passes:
-                out_id = "lint-" + secrets.token_hex(8)
-                target = work / f"{mode}-{width}.html"
-                target.write_text(
-                    page(body, mode, theme, opts, palettes, harness, tailwind, out_id),
-                    encoding="utf-8",
+            for mode, width, opts, shot_name in PASSES:
+                palettes = data["dark"] if opts.get("contrast") else {}
+                # Plot resolves theme variables when the script draws. Each palette
+                # needs its own rendering, not new variables behind old marks.
+                redraw = bool(palettes) and uses_charts(body)
+                renders = (
+                    {data["default"]: themes[mode], **palettes}
+                    if redraw
+                    else {data["default"]: themes[mode]}
                 )
-                found.extend(browser.measure(target.as_uri(), width, out_id))
+                for index, (name, theme) in enumerate(renders.items()):
+                    out_id = "lint-" + secrets.token_hex(8)
+                    target = work / f"{mode}-{width}-{index}.html"
+                    target.write_text(
+                        page(
+                            drawn,
+                            mode,
+                            theme,
+                            opts,
+                            {name: theme} if redraw else palettes,
+                            harness,
+                            tailwind,
+                            out_id,
+                            kit,
+                            line_offset,
+                        ),
+                        encoding="utf-8",
+                    )
+                    extra = {"shot": shots / shot_name} if shots is not None and index == 0 else {}
+                    found.extend(browser.measure(target.as_uri(), width, out_id, **extra))
         finally:
             browser.close()
     unique: list[dict[str, Any]] = []
@@ -751,7 +1204,15 @@ def lint(body: str) -> list[dict[str, Any]]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = sys.argv[1:] if argv is None else argv
+    args = list(sys.argv[1:] if argv is None else argv)
+    shots: Path | None = None
+    if "--shots" in args:
+        at = args.index("--shots")
+        if at + 1 >= len(args):
+            print(__doc__.split("\n\n")[1].strip(), file=sys.stderr)
+            return 2
+        shots = Path(args[at + 1]).expanduser().resolve()
+        del args[at : at + 2]
     if len(args) != 1 or args[0] in ("-h", "--help"):
         print(__doc__.split("\n\n")[1].strip(), file=sys.stderr)
         return 2
@@ -760,9 +1221,15 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, UnicodeDecodeError) as err:
         print(f"lint: cannot read {args[0]}: {err}", file=sys.stderr)
         return 2
+    if shots is not None:
+        try:
+            shots.mkdir(parents=True, exist_ok=True)
+        except OSError as err:
+            print(f"lint: cannot make screenshot directory {shots}: {err}", file=sys.stderr)
+            shots = None
     try:
-        body, _ = _load_harness().widget_body(text)
-        items = lint(body)
+        body, above = _load_harness().widget_body(text)
+        items = lint(body, line_offset=above, shots=shots)
     except NoBrowser as err:
         print(f"lint: nothing was drawn, so nothing was measured: {err}", file=sys.stderr)
         print("lint: say you checked the code, not the pixels", file=sys.stderr)

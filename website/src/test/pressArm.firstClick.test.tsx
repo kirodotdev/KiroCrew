@@ -8,8 +8,8 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render } from '@testing-library/react'
-import type { ReactNode } from 'react'
-import { AWAY_ATTR, IN_SIGHT_MS, firstClickCounts, MOVING_ATTR, usePressArm } from '../components/pressArm'
+import { createElement, type ReactNode } from 'react'
+import { ARM_MS, AWAY_ATTR, IN_SIGHT_MS, firstClickCounts, MOVING_ATTR, usePressArm } from '../components/pressArm'
 import CompactQuestionCard from '../components/CompactQuestionCard'
 import { ApprovalCard, type Approval } from '../pages/desktop-agent/DesktopAgentApproval'
 import { useFirstClick } from '../pages/desktop-agent/DesktopAgentHide'
@@ -27,6 +27,9 @@ let pointer: At = OFF
 let says: () => Promise<At | null>
 /** How far the card moved. */
 let moved = 0
+/** How tall the panel's face is, and the card on it. */
+let faceHeight = 60
+let cardHeight = 28
 let firstClick: (at: At & { down: boolean; when: number }) => void = () => {}
 const pressAgain = vi.fn(async () => true)
 
@@ -43,9 +46,10 @@ function Panel({ children, away = false, growing = false }: { children: ReactNod
   useFirstClick(noAct, noActs)
   return <div {...(away ? { [AWAY_ATTR]: '' } : {})} {...{ [MOVING_ATTR]: String(growing) }}><div data-desktop-agent-face="">{children}</div></div>
 }
-const cards: [string, (id: string, words: string) => ReactNode, string][] = [
-  ['an approval', (id, words) => <ApprovalCard key={id} approval={approval(words)} panel={panel} />, 'Allow'],
-  ['a question', (id, words) => <CompactQuestionCard key={id} questions={[{ question: words, options: [{ label: 'Groceries' }] }]} askId={id} onSubmit={() => {}} />, 'Groceries'],
+/** Each card, with an answer that waits for nothing last. */
+const cards: [string, (id: string, words: string) => ReactNode, string, string][] = [
+  ['an approval', (id, words) => <ApprovalCard key={id} approval={approval(words)} panel={panel} />, 'Allow', 'Deny'],
+  ['a question', (id, words) => <CompactQuestionCard key={id} questions={[{ question: words, options: [{ label: 'Groceries' }] }]} askId={id} onSubmit={() => {}} />, 'Groceries', 'Groceries'],
 ]
 
 beforeEach(() => {
@@ -54,14 +58,18 @@ beforeEach(() => {
   pointer = OFF
   says = async () => pointer
   moved = 0
-  pressAgain.mockClear()
+  faceHeight = 60
+  cardHeight = 28
+  pressAgain.mockReset().mockResolvedValue(true)
   window.desktopAgentAPI = {
     onFirstClick: (cb: typeof firstClick) => { firstClick = cb; return () => {} }, pressAgain, pointerAt: () => says(),
   } as unknown as typeof window.desktopAgentAPI
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-    const [left, top, right, bottom] = [100, 100 + moved, 200, (this.matches(FACE) ? 160 : 128) + moved]
+    const [left, top, right, bottom] = [100, 100 + moved, 200, 100 + (this.matches(FACE) ? faceHeight : this.matches(`${FACE} > *`) ? cardHeight : 28) + moved]
     return { left, top, right, bottom, x: left, y: top, width: right - left, height: bottom - top, toJSON: () => ({}) } as DOMRect
   })
+  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(100)
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(28)
 })
 afterEach(() => {
   vi.useRealTimers()
@@ -94,7 +102,17 @@ async function counts(name: string, el?: Element, late = 0) {
   return pressAgain.mock.calls.length > before
 }
 
-describe.each(cards)('the first click on %s', (_what, card, button) => {
+const PRESS = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']
+/** A click on *el*, and how many of its events that hears. */
+async function click(el: Element, at: At) {
+  document.elementFromPoint = () => el
+  const heard = vi.fn()
+  for (const type of PRESS) el.addEventListener(type, heard, { once: true })
+  await act(async () => { for (const type of PRESS) el.dispatchEvent(new MouseEvent(type, { bubbles: true, detail: 1, clientX: at.x, clientY: at.y })) })
+  return heard.mock.calls.length
+}
+
+describe.each(cards)('the first click on %s', (_what, card, button, atOnce) => {
   const shown = async (words = 'Type milk in Notes', id = 'one') => {
     const view = render(<Panel>{card(id, words)}</Panel>)
     await act(async () => {})
@@ -149,6 +167,9 @@ describe.each(cards)('the first click on %s', (_what, card, button) => {
     ['its words changed', show => show(<Panel>{card('one', 'Delete the note')}</Panel>)],
     ['it moved', async () => { moved = 4; await act(async () => { window.dispatchEvent(new Event('resize')) }) }],
     ['it moved with no word of it', async () => { moved = 4 }],
+    ['the window moved with it', async () => { vi.spyOn(window, 'screenY', 'get').mockReturnValue(40) }],
+    ['it alone grew', async () => { cardHeight = 36 }],
+    ['less of it was in sight', async () => { faceHeight = 14 }],
     ['what it holds was scrolled', async () => {
       const parent = named(button).parentElement as HTMLElement
       parent.scrollTop = 40
@@ -174,24 +195,75 @@ describe.each(cards)('the first click on %s', (_what, card, button) => {
   })
 
   // The card comes lower by so many px than where the panel, once grown, holds it.
-  it.each<[string, number, At, At | null, boolean]>([
-    ['went to it from beside it', 34, OFF, ON, true],
-    ['went to one that keeps its place', 0, OFF, ON, true],
-    ['rested where it grew to', 34, { x: 150, y: 104 }, null, false],
-    ['came to rest where it grew to', 34, OFF, { x: 150, y: 104 }, false],
-  ])('while the panel grew to it, a pointer that %s: the second runs from the end of that', async (_how, lower, from, to, takes) => {
+  it.each<[string, number, At, At | null, At | null, boolean]>([
+    ['went to it once that was over', 34, OFF, null, ON, true],
+    ['went to it once that was over, though it kept its place', 0, OFF, null, ON, true],
+    ['went to it before that was over', 10, OFF, ON, null, false],
+    ['went to it before that was over, once it stood in its place', 0, OFF, ON, null, true],
+    ['rested where it grew to', 34, { x: 150, y: 104 }, null, null, false],
+    ['came to rest where it grew to', 34, OFF, { x: 150, y: 104 }, null, false],
+  ])('while the panel grew to it, a pointer that %s: the second runs from the end of that', async (_how, lower, from, meanwhile, after, takes) => {
     moved = lower
     pointer = from
     const { show } = await shown()
     await show(<Panel growing>{card('one', 'Type milk in Notes')}</Panel>)
-    if (to) await go(to)
+    if (meanwhile) await go(meanwhile)
     await wait(300)
     moved = 0
     await show(<Panel>{card('one', 'Type milk in Notes')}</Panel>)
+    if (after) await go(after)
     await wait(IN_SIGHT_MS)
     expect(await counts(button)).toBe(false)
     await wait(1)
     expect(await counts(button)).toBe(takes)
+    await go(OFF)
+    await go(ON)
+    expect(await counts(button)).toBe(true)
+  })
+
+  it('while the panel grew, a pointer that stopped where the card then slid to does not count, though the page heard nothing of it', async () => {
+    moved = 34
+    const { show } = await shown()
+    await show(<Panel growing>{card('one', 'Type milk in Notes')}</Panel>)
+    pointer = { x: 150, y: 104 }
+    moved = 0
+    await show(<Panel>{card('one', 'Type milk in Notes')}</Panel>)
+    await wait(5 * IN_SIGHT_MS)
+    expect(await counts(button)).toBe(false)
+  })
+
+  it.each<[string, number, At, At]>([
+    ['was off it then and is on it now', 34, OFF, { x: 150, y: 104 }],
+    ['was on it then, where it is no more, and never left it', 10, { x: 150, y: 137 }, ON],
+  ])('what the app says late of a pointer that %s is of the card before it moved', async (_how, lower, then, now) => {
+    moved = lower
+    let late = () => {}
+    says = () => new Promise(resolve => { late = () => resolve(then) })
+    const { show } = await shown()
+    await show(<Panel growing>{card('one', 'Type milk in Notes')}</Panel>)
+    says = async () => pointer
+    pointer = now
+    moved = 0
+    await show(<Panel>{card('one', 'Type milk in Notes')}</Panel>)
+    await wait(ARM_MS)
+    await act(async () => { late() })
+    await wait(5 * IN_SIGHT_MS)
+    expect(await counts(button)).toBe(false)
+    await go(OFF)
+    await go(ON)
+    expect(await counts(button)).toBe(true)
+  })
+
+  it('a row that went from under the card starts the second over and leaves the pointer on it', async () => {
+    await shown()
+    await go(ON)
+    await wait(2 * IN_SIGHT_MS)
+    faceHeight = 40
+    await act(async () => { window.dispatchEvent(new Event('resize')) })
+    await wait(IN_SIGHT_MS)
+    expect(await counts(button)).toBe(false)
+    await wait(1)
+    expect(await counts(button)).toBe(true)
   })
 
   it('a scroll before the card stood still puts a choice under the pointer all the same', async () => {
@@ -215,6 +287,23 @@ describe.each(cards)('the first click on %s', (_what, card, button) => {
     await go(ON)
     await wait(5 * IN_SIGHT_MS)
     expect(await counts(button)).toBe(false)
+  })
+
+  const other = <Panel>{card('two', 'Type milk in Notes')}</Panel>
+  it.each<[string, boolean, (show: (next: ReactNode) => Promise<void>) => Promise<void>, number]>([
+    ['whose card is there still', true, async () => {}, PRESS.length],
+    ['whose card gave its place to another', true, show => show(other), 0],
+    ['that another press of the person came before', true, () => click(document.body, OFF), 0],
+    ['of the person, once the app sent none', false, show => show(other), PRESS.length],
+  ])('the next click there, one %s', async (_whose, sends, meanwhile, takes) => {
+    pressAgain.mockResolvedValueOnce(sends)
+    const { show } = await shown()
+    await go(ON)
+    await wait(IN_SIGHT_MS + 1)
+    expect(await counts(atOnce)).toBe(true)
+    await meanwhile(show)
+    expect(await click(named(atOnce), ON)).toBe(takes)
+    expect(await click(named(atOnce), ON)).toBe(PRESS.length)
   })
 
   it('only brings the keys beside the card', async () => {
@@ -241,6 +330,40 @@ it('a card that went and came back under the pointer is one that came', async ()
   view.rerender(<Card on />)
   await wait(IN_SIGHT_MS + 1)
   expect(firstClickCounts(ON.x, ON.y, Date.now())).toBe(false)
+})
+
+it.each(['summary', 'p'])('the click the app sends is not for a <%s> that took the place of the one it was for', async tag => {
+  const pointerAt = () => says()
+  const Card = ({ line }: { line: string }) => {
+    const arm = usePressArm(0, pointerAt)
+    return <Panel><div ref={arm.ref}><div key={line}>{createElement(tag, null, 'Details')}</div></div></Panel>
+  }
+  const view = render(<Card line="one" />)
+  await go(ON)
+  await wait(IN_SIGHT_MS + 1)
+  const on = () => document.querySelector(tag) as Element
+  expect(await counts('Details', on())).toBe(true)
+  view.rerender(<Card line="two" />)
+  expect(await click(on(), ON)).toBe(0)
+  const keyed = vi.fn()
+  on().addEventListener('click', keyed, { once: true })
+  await act(async () => { on().dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+  expect(keyed).toHaveBeenCalledOnce()
+  expect(await counts('Details', on())).toBe(true)
+  expect(await click(on(), ON)).toBe(PRESS.length)
+})
+
+it('the click the app sends is not for the Details that scrolled to where the words of its warning were', async () => {
+  const pointerAt = () => says()
+  const Card = () => {
+    const arm = usePressArm(0, pointerAt)
+    return <Panel><div ref={arm.ref}><div role="alert"><p>A rule says no</p><details><summary>Details</summary></details></div></div></Panel>
+  }
+  render(<Card />)
+  await go(ON)
+  await wait(IN_SIGHT_MS + 1)
+  expect(await counts('the words', document.querySelector('p') as Element)).toBe(true)
+  expect(await click(document.querySelector('summary') as Element, ON)).toBe(0)
 })
 
 it('the first click on the permissions card only brings the keys', async () => {

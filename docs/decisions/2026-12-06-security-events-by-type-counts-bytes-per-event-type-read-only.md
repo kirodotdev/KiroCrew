@@ -1,5 +1,6 @@
 # `kirocrew security events --by-type` reports count and stored bytes per event type, read-only; the rotation record is unchanged
 
+Summary: `kirocrew security events --by-type` prints the count and stored bytes of each event type in the window, from the live log and the closed segments, with the oldest and newest timestamp counted; it is read-only and the rotation record is unchanged.
 Decided by: Bolin Chen (@bolichen97), maintainer
 Date: 2026-12-06
 

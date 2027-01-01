@@ -1,5 +1,6 @@
 # With the Runtime Fabric on, sessions with different governance profiles share an engine
 
+Summary: With the Runtime Fabric preview on, a session's governance profile does not decide which KAS engine it runs on, so sessions with different profiles may share one; the tool gate still evaluates `POLICY ∩ PROFILE` for each session, and a session that takes a neighbour's token can reach a gateway route under the neighbour's profile (accepted gap).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-21
 

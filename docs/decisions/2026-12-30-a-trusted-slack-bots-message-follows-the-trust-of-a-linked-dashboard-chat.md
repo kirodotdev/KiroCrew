@@ -1,5 +1,6 @@
 # A trusted Slack bot's message follows the Trust of a linked dashboard chat
 
+Summary: In a dashboard chat linked to a Slack thread, a message from a bot on `slack.trusted_bot_ids` starts a turn that follows the chat's Trust, and so does the turn at the end of a background job it started, with no approval card added; it covers those bots in a linked dashboard chat and nothing else, and with the Shared Crew preview on the job-end turn takes no grant, as before.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-30
 

@@ -109,7 +109,7 @@ for (const [width, height] of [[390, 844], [669, 951]] as const) {
       })
       await openCard(page, request, `card-press-${width}`, ANSWERS.slice(0, 2))
       const card = page.locator('article[data-stage="open"]')
-      await expect(card.locator('[data-decision-answers] button')).toHaveText([ANSWERS[1].label, ANSWERS[0].label])
+      await expect(card.locator('[data-decision-answers] button')).toHaveText([ANSWERS[0].label, ANSWERS[1].label])
       await expect(page.getByTestId('decision-icon-flight')).toHaveCount(0)
       const seen = () => page.evaluate(() => (window as unknown as { seen: { early: number; sent: boolean } }).seen)
       const before = await seen()

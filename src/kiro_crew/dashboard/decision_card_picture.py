@@ -89,6 +89,8 @@ _CARD_CSS: Final[str] = (
     ".pair.told{display:grid;width:100%;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr))}"
     ".told>span{display:flex;flex-direction:column;justify-content:center;gap:2px;min-height:44px;padding:8px 12px}"
     ".told .does{font-size:12px;line-height:1.4}.on{border-color:var(--accent)}"
+    # Over the border every button has: nothing else marks the recommended one of a plain pair.
+    ".pair>.on{border-color:var(--accent)}"
     # The card once more at a computer's width: measured, never seen.
     f"main.wide{{position:absolute;left:0;top:0;margin:0;width:{COMPUTER_WIDTH}px;visibility:hidden}}"
     "svg{position:absolute;width:0;height:0}"
@@ -140,10 +142,9 @@ def _answers(card: Mapping[str, Any]) -> tuple[str, str]:
         tag = "<i>Recommended</i>" if best[i] else ""
         return f'<span class=name><b>{say(answers[i]["label"])}</b>{tag}</span>'
 
-    order = list(range(len(answers)))
+    order = range(len(answers))
     if len(answers) == 2 and not final and not pictures:
-        # One press sends; the recommended one stands last (``CardActions.tsx``, ``pressSends``).
-        order.sort(key=lambda i: best[i])
+        # One press sends (``CardActions.tsx``, ``pressSends``).
         buttons = "".join(
             f'<span{" class=on" if best[i] else ""}>'
             + (name(i) + _does(answers[i]) if told else say(answers[i]["label"]))

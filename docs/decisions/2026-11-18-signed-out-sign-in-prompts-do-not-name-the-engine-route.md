@@ -1,5 +1,6 @@
 # Signed-out sign-in prompts no longer name the engine route
 
+Summary: Signed-out sign-in prompts name no engine route (the route stays in Settings, `kirocrew doctor` and the log); on kiro-cli's relay they show kiro-cli's commands, then "or", then Kiro Crew's sign-in; on the bundle the Sign in button (supersedes the 2026-10-30 prompt clause).
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-11-18
 Supersedes: 2026-10-30-choosing-kas-runs-kiro-crews-own-engine-when-kiro-cli-cannot.md

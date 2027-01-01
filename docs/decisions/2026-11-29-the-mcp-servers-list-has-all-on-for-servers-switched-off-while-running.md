@@ -1,5 +1,6 @@
 # The MCP servers list has All on for servers that need no confirming
 
+Summary: The MCP Servers tab also has All on, in one Switch all menu with All off, which stages the Kiro Crew switch on for the usual Apply only for listed servers that need no confirming: one switched off there while it ran whose launch settings have not changed since, a built-in server and an installed app's server; a registry install or custom add nobody has switched on stays off (supersedes, in part, 2026-11-23-the-mcp-servers-list-has-all-off-and-no-all-on.md: "there is no All on").
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-29
 Supersedes: 2026-11-23-the-mcp-servers-list-has-all-off-and-no-all-on.md (in part: "there is no All on")

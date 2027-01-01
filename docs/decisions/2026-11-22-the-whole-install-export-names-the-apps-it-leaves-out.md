@@ -1,5 +1,6 @@
 # The whole-install export names the installed apps it leaves out and says their data stays behind
 
+Summary: When a whole-install export starts downloading, the Import / Export card names every app that is on and every app the person installed, but not a built-in app that is off, and says neither the apps nor their data are in the export; the import installs no app.
 Decided by: Bolin Chen (bolichen97), Kiro Crew maintainer, 2026-11-22
 Date: 2026-11-22
 

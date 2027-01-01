@@ -1,5 +1,6 @@
 # A Conductor whose session has a Dashboard tab does not open with an introduction card
 
+Summary: A Conductor whose session has a Dashboard tab, any template, skips its opening intro card; chats with no tab keep it. Supersedes the 2026-10-10 Conductor entry.
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-10-13
 Supersedes: 2026-10-10-conductor-board-tab-replaces-the-in-chat-board.md

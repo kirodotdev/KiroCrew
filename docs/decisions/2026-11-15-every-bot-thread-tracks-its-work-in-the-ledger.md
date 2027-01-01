@@ -1,5 +1,6 @@
 # The work ledger is a core component, on by default for Bots and conductor mode, and every Bot thread tracks its work in it
 
+Summary: The work ledger is a core component, on by default for Bots and conductor mode: a switch-off on the default agent no longer reaches a Bot's conductor, and a ledger the governance ceiling gates is taught and asks for approval; where the Bot's own configuration excludes it or its spec is unreadable, the Bot keeps the no-ledger text and its page and thread say why; a binding not on its own file moves at the next start, except those the startup migration keeps on purpose; other surfaces, cron and `spawn_run` are unchanged (supersedes, in part, "a Bot without the ledger keeps its old text" of the 2026-11-06 entry).
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-11-15
 Supersedes: 2026-11-06-every-task-a-bot-dispatches-goes-into-its-work-ledger.md (in part: "a Bot without the ledger keeps its old text"; every other part of that entry stands)

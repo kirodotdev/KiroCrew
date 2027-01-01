@@ -116,17 +116,16 @@ any item that is stalled, past budget with nothing to show, or on a wrong brief.
 With nothing wrong, reply as your patrol-reply rule says.
 
 """,
-    "dispatch_in_one_call": """## Dispatch, in this order
-
-Per item, `work_dispatch` runs the four steps below in one call and seeds only
-after the bind succeeded. It never opens your ledger, so record the goal first
-(`work_ledger_record` `action=goal`). Several items take several `work_dispatch`
-calls, sent together in one block: they do not depend on each other. For more
-than a handful of like items, send ONE `work_dispatch` with `items` instead: the title, acceptance and seed are
-templates with named placeholders, each item gives its values, and the
-gateway creates every item, then opens, binds and seeds the sessions in this
-same order, writing any failed start on its item. Run the steps as four calls yourself, one
-call at a time, only to bind an existing session. The order is not a preference:
+    "dispatch_in_one_call": """Per item, `work_dispatch` runs the four steps below in one call and seeds only
+after the bind succeeded. It never opens your ledger: while you have none,
+record the goal first (`work_ledger_record` `action=goal`). Several items take
+several `work_dispatch` calls, sent together in one block: they do not depend on
+each other. For more than a handful of like items, send ONE `work_dispatch` with
+`items` instead: the title, acceptance and seed are templates with named
+placeholders, each item gives its values, and the gateway creates every item,
+then opens, binds and seeds the sessions in this same order, writing any failed
+start on its item. Run the steps as four calls yourself, one call at a time, only to
+bind an existing session. The order is not a preference:
 
 """,
     "steer": """**A person's steer outranks your decision.** When the person types into a crew

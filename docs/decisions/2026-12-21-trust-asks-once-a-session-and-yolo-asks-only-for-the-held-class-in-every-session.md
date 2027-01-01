@@ -1,5 +1,6 @@
 # Trust asks once a session, and YOLO asks only for the class held for a person, in every kind of session
 
+Summary: In every kind of session, Trust shows one card per kind, remembered for the session, for a dangerous cloud command, a command a turned-on deny rule refuses and a held Bot limit; YOLO shows none for these; the class held for a person (a disk or home wipe, a protected push, a reverse shell) asks on every call under both; supersedes the earlier entries it lists, most in part.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-21
 Supersedes: 2026-11-14-a-bots-upgrade-move-carries-its-limits-or-holds-them-for-a-person.md (in part: a held limit asks once a session under Trust and not at all under YOLO)

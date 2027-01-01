@@ -1,5 +1,6 @@
 # `kirocrew stop` on an installed service says when it starts again and how to keep it stopped
 
+Summary: When `kirocrew stop` stops an installed service, its success line says that an enabled service starts again at the next boot or login and names a command that keeps it stopped (today `kirocrew service uninstall`).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-04
 

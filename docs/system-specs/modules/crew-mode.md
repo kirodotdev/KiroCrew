@@ -8447,7 +8447,7 @@ reads `worker_spec` for that case) say which of those decided it. The panel's Bo
 shows each Bot's own pick (`pins`, `crewmate_harness.crewmate_pins`: owner only, and an
 unknown spelling leaves as `unknown`) and offers `harnesses`
 (`crewmate_harness.crewmate_harnesses`), less the ones known not to start here;
-`inherits_kas` says which Bots "Use default" keeps on KAS, pinned ones too; a pick there is the same
+`inherits_kas` says which Bots "Default" keeps on KAS, pinned ones too; a pick there is the same
 `PUT /api/agents/{name}` the Bot's own Settings page sends, with the harness alone: the
 gateway judges the stored `model` and `worker_model` on the new harness, on evidence it
 reads first, and the panel clears one only on `invalid_model` or `invalid_worker_model`.

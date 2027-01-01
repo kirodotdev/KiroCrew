@@ -1,5 +1,6 @@
 # A Slack thread takes up to 200 bot posts in a row by default, and says so once when it stops
 
+Summary: The default of `slack.trusted_bot_turn_limit` is 200, not 5: a thread takes up to 200 bot posts in a row (from bots heard only through `*`, or trusted bots on the built-in Slack) until a person writes there, and the first refused post tells people once, by a dashboard notification and one line in the thread; supersedes the 2026-12-23 entry in that part.
 Decided by: Bolin Chen (maintainer, @bolichen97), at the Crew owner's request (Joe Guo, maintainer, @iamwhatever)
 Date: 2026-12-26
 Supersedes: 2026-12-23-star-in-a-slack-bots-sender-list-includes-other-bots-and-a-thread-takes-a-bounded-run-of-their-posts.md (in part: the default of `slack.trusted_bot_turn_limit`)

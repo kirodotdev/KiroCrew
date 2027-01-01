@@ -16,7 +16,7 @@ import { isSpawnRunTool } from './SubagentRunCard'
 import { isWorkflowCompletionMessage } from '../../lib/workflowCompletion'
 import { isSubagentCompletionMessage } from '../../lib/subagentCompletion'
 import { isReasoningBurst } from './groupDisplayItems'
-import { isTurnEnd, isRecoveryInjection, isTurnStatusRow, isEnvelopeRow, isSynthesisInjection } from './groupDisplayItems'
+import { isTurnEnd, isRecoveryInjection, isTurnStatusRow, isEnvelopeRow, isSynthesisInjection, startsNewTurnPart } from './groupDisplayItems'
 import { isSystemNoticeRow } from '../../lib/systemNotice'
 import { parseRecoveryMessage } from './RecoveryCard'
 import { isDiffToolMessage } from './toolDiff'
@@ -48,6 +48,18 @@ import { isRebuildableAppRow } from '../../lib/mcpAppRebuild'
 function livePlacement(items: TurnItem[], isCall: (msg: ChatMessage) => boolean, anchorOf = browserLiveAnchor): { anchor: PlacedCard['anchor']; after: number } | null {
   const calls = items.flatMap((it, at) => (it.kind === 'single' && isCall(it.msg) ? [{ msg: it.msg, at }] : []))
   return calls.length ? { anchor: anchorOf(calls[0].msg), after: calls[calls.length - 1].at } : null
+}
+
+/** The turn's browser card. A turn that was cut and goes on has a browser record for each
+ *  part, so the card's anchor is the first call of the newest part that has one. That holds
+ *  by choice also for a call the gateway refused before it opened a record: the rows alone
+ *  place the card, live and after a reload alike. A browser the person still holds from
+ *  before the cut is then handed back in the side panel's "Agent browser". */
+function browserPlacement(items: TurnItem[]): ReturnType<typeof livePlacement> {
+  const placed = livePlacement(items, isBrowserToolMessage)
+  if (!placed) return null
+  const cut = items.findLastIndex((it, at) => at < placed.after && it.kind === 'single' && startsNewTurnPart(it.msg))
+  return { ...placed, anchor: (livePlacement(items.slice(cut + 1), isBrowserToolMessage) ?? placed).anchor }
 }
 
 /** The turn's desktop cards: one for its calls, or one for each run turn that shares it. */
@@ -627,7 +639,7 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
   // turn shows one collapsed "Thought process" instead of a per-burst wall.
   const items = useMemo(() => mergeTurnThinking(turn.items), [turn.items])
   const pinnedRows = useMemo(() => findPinnedRows(items), [items])
-  const browserLive = useMemo(() => (browserLiveSessionKey ? livePlacement(items, isBrowserToolMessage) : null), [items, browserLiveSessionKey])
+  const browserLive = useMemo(() => (browserLiveSessionKey ? browserPlacement(items) : null), [items, browserLiveSessionKey])
   const desktopKey = browserLiveSessionKey ?? desktopLiveSessionKey
   const placedDesktop = live?.desktopCards
   const desktopCards = useMemo(() => (desktopKey ? desktopPlacements(items, placedDesktop) : []), [items, desktopKey, placedDesktop])
