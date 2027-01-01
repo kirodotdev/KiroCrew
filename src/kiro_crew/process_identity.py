@@ -276,15 +276,16 @@ def _retain_verified_group(source: Any) -> None:
     Read with :func:`isolated_group_of` (identity-bracketed, isolated leaders
     only) and stored with the ``(pid, start_id)`` it was read for, so it is
     only ever handed back for that same process incarnation: a respawned or
-    recycled leader has another start id and gets nothing from it. An isolated
-    leader's group is its own pid, so an incarnation is read once: a second read
-    could only find the same id, or fail, and a read that fails leaves the
-    retained value as it is. Sources that share an ``AcpRuntime`` share the
-    leader too, so the first turn to end on it reads for all of them.
+    recycled leader has another start id and gets nothing from it. A read that
+    fails leaves an earlier retained value as it is, since that value still
+    names the group of the incarnation it was read for.
     """
     raw_pid, raw_start = _client_identity(source)
     if raw_pid is None or raw_start is None:
         return
+    # An isolated leader's group is its own pid, so a second read of one incarnation could only
+    # find the same id, or fail. Sources that share an ``AcpRuntime`` share the leader too, so
+    # the first turn to end on it reads for all of them.
     runtime = getattr(source, "_runtime", None)
     for holder in (source, runtime):
         pgid = _retained_group_of(holder, raw_pid, raw_start)
