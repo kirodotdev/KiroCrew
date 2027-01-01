@@ -17,12 +17,12 @@ import logging
 import os
 import re
 import stat
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Callable, Container, Iterator, Mapping
 
 from kiro_crew import pinned_fs, platform_compat
-from kiro_crew.apps import agent_copies
+from kiro_crew.apps import agent_copies, agent_permissions_merge
 from kiro_crew.apps.agent_mcp_policy_entry import (
     AmbientMcpUnreadable,
     agent_entry,
@@ -32,6 +32,7 @@ from kiro_crew.apps.agent_mcp_policy_entry import (
     record_policy_applied,
     unreadable_policy,
 )
+from kiro_crew.apps.agent_permissions_merge import PERMISSIONS_KEY
 from kiro_crew.apps.agent_template_values import HOST_PLACEHOLDERS, host_placeholder_values
 from kiro_crew.apps.bridges_mcp_config import _health_reconcile_guard, _read_mcp_json
 from kiro_crew.apps.bridges_sources import (
@@ -850,119 +851,20 @@ def _template_record(
 
     A key the user owns stays out even when the new template happens to equal
     their value, so a later template that changes it again cannot take it back.
-    ``permissions`` is the exception: the template and the user share its rules
-    (:func:`_merge_agent_permissions`), so the record always keeps the template's
-    block, which is how a later update tells the template's rules from the user's.
+    ``permissions`` is the exception: the template and the user share its rules, so
+    the record keeps the template's block and the user's own rules
+    (:func:`agent_permissions_merge.refresh`), in the template key's place.
     """
     owned = _user_owned_agent_keys(prior, record)
-    return {
-        key: value
-        for key, value in fresh.items()
-        if key not in _FRAMEWORK_OWNED_AGENT_KEYS and (key not in owned or key == _PERMISSIONS_KEY)
-    }
-
-
-#: The agent key whose rules the template and the user share
-#: (:func:`_merge_agent_permissions`).
-_PERMISSIONS_KEY = "permissions"
-_RULE_FIELDS = frozenset({"capability", "effect", "match", "exclude"})
-
-#: One ``match`` item of one rule: ``(capability, effect, exclude as JSON, item as
-#: JSON)``. A rule with no ``match`` (every resource) is one entry with item None.
-_RuleEntry = tuple[str, str, str, str | None]
-
-
-def _rule_entries(block: object) -> list[_RuleEntry] | None:
-    """Every rule of a ``{"rules": [...]}`` block, one entry per ``match`` item, or
-    None when the block is not exactly that shape."""
-    if not isinstance(block, dict) or set(block) != {"rules"}:
-        return None
-    rules = block["rules"]
-    if not isinstance(rules, list):
-        return None
-    entries: list[_RuleEntry] = []
-    for rule in rules:
-        if not (
-            isinstance(rule, dict)
-            and set(rule) <= _RULE_FIELDS
-            and isinstance(rule.get("capability"), str)
-            and isinstance(rule.get("effect"), str)
-        ):
-            return None
-        exclude = json.dumps(rule.get("exclude"), sort_keys=True)
-        match = rule.get("match")
-        if match is None:
-            entries.append((rule["capability"], rule["effect"], exclude, None))
-        elif isinstance(match, list):
-            entries.extend(
-                (rule["capability"], rule["effect"], exclude, json.dumps(item, sort_keys=True))
-                for item in match
-            )
-        else:
-            return None
-    return entries
-
-
-def _rules_from_entries(entries: list[_RuleEntry]) -> list[dict[str, Any]]:
-    """The rules *entries* came from, one per capability, effect and exclude, in the
-    order each first appears. An entry with no item stays its own rule: folding it
-    into a ``match`` list would narrow "every resource" to the listed ones."""
-    rules: dict[tuple[str, str, str, bool], dict[str, Any]] = {}
-    for capability, effect, exclude, item in entries:
-        rule = rules.get((capability, effect, exclude, item is None))
-        if rule is None:
-            rule = {"capability": capability, "effect": effect}
-            if exclude != "null":
-                rule["exclude"] = json.loads(exclude)
-            rules[(capability, effect, exclude, item is None)] = rule
-        if item is not None:
-            rule.setdefault("match", []).append(json.loads(item))
-    return list(rules.values())
-
-
-def _merge_agent_permissions(
-    prior: object, fresh: object, record: Mapping[str, Any] | None
-) -> object:
-    """The installed ``permissions`` block after a refresh: the template's *fresh*
-    block, plus each rule the user added on disk (*prior*) that no template had.
-
-    The block mixes the template's rules with rules the user (or a tool acting for
-    them) adds, so neither side owns it whole. Kept whole, one added rule froze every
-    template rule beside it: a rule the template later dropped or narrowed stayed in
-    the install. Rules are compared one ``match`` item at a time, so a line added to a
-    template rule is the user's, and the template's old lines still follow it.
-
-    What the template had is the record's block (:func:`_template_record`) and the
-    fresh one. A *prior* block of another shape is returned unchanged: there is no rule
-    to tell apart, and KAS refuses such a block whole (``parse_user_permissions``).
-    """
-    prior_entries = _rule_entries(prior)
-    if prior_entries is None:
-        return prior
-    fresh_entries = [] if fresh is None else _rule_entries(fresh)
-    if fresh_entries is None:
-        return fresh
-    template_had = set(fresh_entries)
-    recorded = record is not None and _PERMISSIONS_KEY in record
-    if record is not None and recorded:
-        template_had.update(_rule_entries(record[_PERMISSIONS_KEY]) or [])
-    # shortcut: a record without the block (written before records kept it, or a
-    # template that shipped none) cannot say which older rules were the template's.
-    # An allow is taken as the template's where the new template allows the same
-    # capability; every deny and ask stays, since keeping one only narrows. A user's
-    # allow of such a capability is dropped once; the record holds the block after.
-    template_allows = {entry[0] for entry in fresh_entries if entry[1] == "allow"}
-    added = [
-        entry
-        for entry in dict.fromkeys(prior_entries)
-        if entry not in template_had
-        and (recorded or not (entry[1] == "allow" and entry[0] in template_allows))
-    ]
-    if not added:
-        return fresh
-    merged = dict(fresh) if isinstance(fresh, dict) else {}
-    merged["rules"] = [*merged.get("rules", []), *_rules_from_entries(added)]
-    return merged
+    shared = agent_permissions_merge.refresh(prior, fresh.get(PERMISSIONS_KEY), record).record
+    kept: dict[str, Any] = {}
+    for key, value in fresh.items():
+        if key == PERMISSIONS_KEY:
+            kept.update(shared)
+        elif key not in _FRAMEWORK_OWNED_AGENT_KEYS and key not in owned:
+            kept[key] = value
+    kept.update(shared)
+    return kept
 
 
 def _preserve_user_agent_edits(
@@ -970,6 +872,7 @@ def _preserve_user_agent_edits(
     prior: dict[str, Any] | None,
     fresh: dict[str, Any],
     template_record: Mapping[str, Any] | None = None,
+    withheld: list[str] | None = None,
 ) -> dict[str, Any]:
     """Carry a user's own edits in an existing agent config across a refresh.
 
@@ -1001,8 +904,10 @@ def _preserve_user_agent_edits(
       deletion forever. These are not user preferences to honour; they are the
       reason the app agent cannot reach ``spawn_run``/``cron_*``/``task_run`` or
       inherit the global mcp.json.
-    * ``permissions`` is shared: the template's rules follow the new template and
-      only the rules the user added stay on top (:func:`_merge_agent_permissions`).
+    * ``permissions`` is shared: the template's rules follow the new template, and
+      the rules the user added or removed stay that way
+      (:func:`agent_permissions_merge.refresh`). *withheld*, when given, collects
+      the allows a block from before records kept one lost.
 
     ``prior`` is the snapshot taken BEFORE the file was replaced; None (missing,
     unreadable, or not an object) means "nothing to preserve" and the fresh
@@ -1015,16 +920,20 @@ def _preserve_user_agent_edits(
     merged = dict(fresh)
     kept: list[str] = []
     for key, value in prior.items():
-        if key not in owned:
+        if key not in owned or key == PERMISSIONS_KEY:
             continue
-        if key == _PERMISSIONS_KEY:
-            value = _merge_agent_permissions(value, fresh.get(key), template_record)
-            if value is None:
-                merged.pop(key, None)
-                continue
         if merged.get(key) != value:
             merged[key] = value
             kept.append(key)
+    shared = agent_permissions_merge.refresh(prior, fresh.get(PERMISSIONS_KEY), template_record)
+    if shared.block is None:
+        merged.pop(PERMISSIONS_KEY, None)
+    else:
+        merged[PERMISSIONS_KEY] = shared.block
+    if shared.block != fresh.get(PERMISSIONS_KEY):
+        kept.append(PERMISSIONS_KEY)
+    if withheld is not None:
+        withheld.extend(shared.withheld)
     if kept:
         logger.info("Preserved user edits in %s: %s", name, ", ".join(sorted(kept)))
     return merged
@@ -1398,7 +1307,10 @@ def _register_agents(
                 record = _template_record(merged, prior_on_disk, prior_record)
                 if source:
                     record[agent_copies.SOURCE_KEY] = source
-                merged = _preserve_user_agent_edits(link_name, prior_on_disk, merged, prior_record)
+                withheld: list[str] = []
+                merged = _preserve_user_agent_edits(
+                    link_name, prior_on_disk, merged, prior_record, withheld
+                )
                 # LAST governance pass, on the map that is about to be written. By this
                 # point `autoApprove` could have come from the app's own manifest, the
                 # per-agent MCP policy, a materialized managed ref, or a preserved
@@ -1474,13 +1386,18 @@ def _register_agents(
                                     granted=granted_names,
                                     switched_off=switched_off_names,
                                 )
+                            agent_permissions_merge.report_withheld(app_name, agent_name, withheld)
                             try:
                                 atomic_write(record_path, record_text)
                             except OSError as exc:
-                                # The spec is in place and the previous record stays, so a
-                                # value this write took from a changed template reads as
-                                # the user's next time and is kept.
+                                # The spec is in place; its old record would be read
+                                # against it as the template's last values, and an
+                                # owner's rule equal to one this write dropped would go.
+                                # With no record every value on disk is the user's and
+                                # every installed deny and ask stays.
                                 logger.warning("Could not write %s: %s", record_path.name, exc)
+                                with suppress(OSError):
+                                    record_path.unlink()
                         _finish_agent_copy(
                             app_name, link_path, copied, used=use_copy, source=source
                         )

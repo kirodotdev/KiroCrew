@@ -1798,7 +1798,7 @@ servers:
   manifest, the per-app policy, or the running install — a stale value is a bug,
   not a preference.
 - **Everything else on disk wins when the user owns it**: `model`, `description`,
-  `toolsSettings`, `excludedTools`, `permissions`… The previous registration wrote
+  `toolsSettings`, `excludedTools`… The previous registration wrote
   the template's own values there too, so each registration keeps a **template
   record** beside the spec, `<app>--<agent>.template` (`_template_record`): what it
   wrote from the template for these keys. A value on disk that still equals the
@@ -1809,12 +1809,30 @@ servers:
   records existed) keeps every value on disk, and those keys stay the user's from
   then on. Preserved keys are logged so the reason a template change did not appear
   is visible.
+- **`permissions` is shared** (`apps/agent_permissions_merge.py`): the template's
+  rules and the user's sit in one list, so the block is merged one `match` item of
+  one rule at a time against the record, which always keeps the template's block
+  (`null` when it ships none) and, under `//owner-permissions`, the rules the user
+  added. A template item the user removed or narrowed (with an `exclude`) stays
+  that way; an item the user added stays, in its own rule as written, even after a
+  template that shipped the same item for a while drops it again; every other item
+  follows the new template, so a rule it drops or narrows is gone. An absent and an
+  empty `match` are one unconditional item, and an absent and an empty `exclude`
+  are the same. A block the merge cannot read item by item (`exclude: null`, an
+  unknown key), and a merged block the session projection would refuse whole (over
+  its rule cap), are left as installed, with the record unchanged. A record from
+  before records kept `permissions` cannot say which installed rules were the
+  template's: every installed `deny` and `ask` stays, and every installed `allow`
+  the new template does not have is withheld, logged at WARNING and audited in SEL
+  (`app_agent_permissions_withheld`).
 
 The record is not `.json`, so kiro-cli and every spec scan skip it. It sits in the
 agents directory, which the sandbox seals read-only like the spec, and is written
 after the spec, under the same lock, only when the spec write succeeded. A failed
-record write leaves the previous record, so a value that write took from a changed
-template reads as the user's next time and is kept. `_deregister_agents` removes the
+record write removes the previous record: read against the new spec, it would take
+a user's rule equal to one that write dropped for the template's and remove it.
+With no record every value on disk reads as the user's and is kept, and every
+installed `deny` and `ask` stays. `_deregister_agents` removes the
 record with the spec. The prune of an agent a new version dropped removes only the
 spec; its record stays until the app is disabled or uninstalled and is ignored
 meanwhile, because with no spec beside it there is nothing to compare.
