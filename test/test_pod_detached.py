@@ -384,6 +384,8 @@ class TestLogs:
     ) -> None:
         from pod_helpers import _ready_worktree
 
+        # A suite run inside a pod inherits its run id; the floor keeps it for pod down.
+        monkeypatch.delenv(detached.RUN_ID_ENV, raising=False)
         monkeypatch.setenv(detached.BACKEND_ENV, "systemd")
         c = PodConfig.load()
         rt.pin_checkout(c, "wt", _ready_worktree(tmp_path, "wt"))
